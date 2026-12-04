@@ -19,17 +19,17 @@ The initial crates are intentionally small. They will split as implementation gr
 north-core       NT scalar types, statuses, object attributes, shared ABI-independent primitives
 north-abi        machine-readable syscall/export/layout metadata generated from validated inventories
 north-hal-x64    x86-64 CPU/interrupt/timer/paging/SMP hardware abstraction
+north-mm         pre-heap physical memory primitives
 north-kernel     composition root; executive/kernel managers and boot initialization
+north-boot       UEFI loader/boot handoff and bare-metal boot proofs, informed by chily
 ```
 
 Expected future crates:
 
 ```text
-north-boot       UEFI loader/boot handoff, informed by chily
 north-ke         kernel nucleus: IRQL, traps, scheduler, dispatcher, DPC/APC
 north-ex         executive/runtime: pool, work items, RTL support
 north-ob         object manager
-north-mm         memory manager
 north-ps         process/thread manager
 north-se         security reference monitor
 north-io         I/O manager and driver model

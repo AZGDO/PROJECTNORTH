@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Bare-metal UEFI boot proof for the initial PROJECTNORTH kernel foundations.
+//!
+//! This is intentionally a bootstrap proof, not a claim of NT parity: firmware
+//! hands control to this image, boot services are exited, the memory map is
+//! validated through `north-kernel`, CPU facts come from `north-hal-x64`, and a
+//! physical frame is allocated/freed through `north-mm` before halting.
+
+#![no_std]
+#![forbid(unsafe_op_in_unsafe_fn)]
+
+pub mod serial;
+pub mod uefi;
+
+use north_hal_x64::{feature_supported, BootMemoryDescriptor, BootMemoryKind, X64Feature};
+use north_kernel::{
+    boot_memory_descriptors, validate_boot_handoff_static, BootHandoff, BOOT_HANDOFF_ABI_VERSION,
+    BOOT_HANDOFF_MAGIC,
+};
+use north_mm::{memory_map_stats, BitmapFrameAllocator};
+use uefi::{BootServicesRef, EfiHandle, EFI_SUCCESS};
+
+const MEMORY_MAP_BYTES: usize = 32 * 1024;
+const MAX_DESCRIPTORS: usize = 256;
+const BITMAP_WORDS: usize = 8192;
+
+static mut MEMORY_MAP_BUFFER: [u8; MEMORY_MAP_BYTES] = [0; MEMORY_MAP_BYTES];
+static mut FRAME_BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
+
+/// Run the bare-metal proof after firmware has supplied boot services.
+///
+/// # Safety
+/// `boot_services` must be the valid firmware boot-services table for this
+/// boot. On success this exits boot services and never uses firmware boot-time
+/// interfaces again.
+pub unsafe fn boot_proof(
+    image_handle: EfiHandle,
+    boot_services: BootServicesRef,
+) -> Result<(), uefi::EfiStatus> {
+    let map_buffer = unsafe { &mut *core::ptr::addr_of_mut!(MEMORY_MAP_BUFFER) };
+    let mut final_info = None;
+    for _ in 0..8 {
+        let info = unsafe { boot_services.memory_map(map_buffer) }?;
+        let status = unsafe { boot_services.exit_boot_services(image_handle, info.map_key) };
+        if status == EFI_SUCCESS {
+            final_info = Some(info);
+            break;
+        }
+    }
+    let Some(info) = final_info else {
+        serial::print_str("NORTH: ExitBootServices retry limit reached\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    };
+
+    unsafe { mask_legacy_pics() };
+    serial::print_str("NORTH: ExitBootServices ok\n");
+
+    let mut descriptors = [BootMemoryDescriptor {
+        physical_start: 0,
+        page_count: 0,
+        kind: BootMemoryKind::Reserved,
+    }; MAX_DESCRIPTORS];
+    let descriptor_count = convert_memory_map(
+        &map_buffer[..info.size],
+        info.descriptor_size,
+        &mut descriptors,
+    );
+    serial::print_fmt(format_args!(
+        "NORTH: memory map bytes {} descriptor_size {} descriptors {}\n",
+        info.size, info.descriptor_size, descriptor_count
+    ));
+
+    let handoff = BootHandoff {
+        magic: BOOT_HANDOFF_MAGIC,
+        abi_version: BOOT_HANDOFF_ABI_VERSION,
+        flags: 0,
+        memory_descriptors: descriptors.as_ptr(),
+        memory_descriptor_count: descriptor_count,
+        acpi_rsdp_physical: 0,
+        serial_port: 0x3f8,
+        reserved: [0; 10],
+    };
+    if !validate_boot_handoff_static(&handoff) {
+        serial::print_str("NORTH: static handoff validation failed\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    }
+    let boot_memory = match unsafe { boot_memory_descriptors(&handoff) } {
+        Ok(memory) => memory,
+        Err(error) => {
+            serial::print_fmt(format_args!("NORTH: handoff validation error {error:?}\n"));
+            return Err(uefi::EFI_LOAD_ERROR);
+        }
+    };
+    let Some(stats) = memory_map_stats(boot_memory) else {
+        serial::print_str("NORTH: no usable memory frames\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    };
+    serial::print_fmt(format_args!(
+        "NORTH: usable frames {} span {:#x}..{:#x}\n",
+        stats.usable_frames,
+        stats.lowest_frame << 12,
+        stats.highest_exclusive_frame << 12
+    ));
+
+    serial::print_fmt(format_args!(
+        "NORTH: cpu nx{} x2apic{} invariant_tsc{} smep{} smap{} avx{}\n",
+        feature_supported(X64Feature::Nx) as u8,
+        feature_supported(X64Feature::X2Apic) as u8,
+        feature_supported(X64Feature::InvariantTsc) as u8,
+        feature_supported(X64Feature::Smep) as u8,
+        feature_supported(X64Feature::Smap) as u8,
+        feature_supported(X64Feature::Avx) as u8
+    ));
+
+    let bitmap = unsafe { &mut *core::ptr::addr_of_mut!(FRAME_BITMAP) };
+    let mut allocator = match BitmapFrameAllocator::from_memory_map(bitmap, boot_memory) {
+        Ok(allocator) => allocator,
+        Err(error) => {
+            serial::print_fmt(format_args!(
+                "NORTH: frame allocator init error {error:?}\n"
+            ));
+            return Err(uefi::EFI_LOAD_ERROR);
+        }
+    };
+    let frame = match allocator.allocate(1, 1) {
+        Ok(frame) => frame,
+        Err(error) => {
+            serial::print_fmt(format_args!("NORTH: frame allocate error {error:?}\n"));
+            return Err(uefi::EFI_LOAD_ERROR);
+        }
+    };
+    let free_before = allocator.free_frames();
+    let free_result = allocator.free(frame, 1);
+    serial::print_fmt(format_args!(
+        "NORTH: frame lifecycle alloc {frame:#x} free_result {:?} free_frames {}->{}\n",
+        free_result,
+        free_before,
+        allocator.free_frames()
+    ));
+    if free_result.is_err() || allocator.free_frames() != free_before + 1 {
+        return Err(uefi::EFI_LOAD_ERROR);
+    }
+
+    serial::print_str("NORTH: proof complete\n");
+    Ok(())
+}
+
+pub fn convert_memory_map(
+    data: &[u8],
+    descriptor_size: usize,
+    out: &mut [BootMemoryDescriptor],
+) -> usize {
+    let mut count = 0usize;
+    let mut offset = 0usize;
+    while offset + 40 <= data.len() && count < out.len() {
+        let memory_type = u32_at(data, offset);
+        let physical_start = u64_at(data, offset + 8);
+        let page_count = u64_at(data, offset + 24);
+        let kind = match memory_type {
+            1 | 2 => BootMemoryKind::LoaderData,
+            3 | 4 => BootMemoryKind::BootServices,
+            7 => BootMemoryKind::Usable,
+            8 => BootMemoryKind::Bad,
+            9 => BootMemoryKind::AcpiReclaim,
+            10 => BootMemoryKind::AcpiNvs,
+            11 | 12 => BootMemoryKind::Mmio,
+            _ => BootMemoryKind::Reserved,
+        };
+        out[count] = BootMemoryDescriptor {
+            physical_start,
+            page_count,
+            kind,
+        };
+        count += 1;
+        offset += descriptor_size;
+    }
+    count
+}
+
+fn u32_at(data: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap())
+}
+
+fn u64_at(data: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap())
+}
+
+unsafe fn mask_legacy_pics() {
+    unsafe {
+        core::arch::asm!(
+            "cli",
+            "out 0x21, al",
+            "out 0xa1, al",
+            in("al") 0xffu8,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+}
+
+pub fn spin_forever() -> ! {
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uefi_memory_descriptors_convert_to_boot_kinds() {
+        let mut raw = [0u8; 80];
+        raw[0..4].copy_from_slice(&7u32.to_le_bytes());
+        raw[8..16].copy_from_slice(&0x1000u64.to_le_bytes());
+        raw[24..32].copy_from_slice(&2u64.to_le_bytes());
+        raw[40..44].copy_from_slice(&11u32.to_le_bytes());
+        raw[48..56].copy_from_slice(&0x5000u64.to_le_bytes());
+        raw[64..72].copy_from_slice(&1u64.to_le_bytes());
+        let mut out = [BootMemoryDescriptor {
+            physical_start: 0,
+            page_count: 0,
+            kind: BootMemoryKind::Reserved,
+        }; 2];
+        assert_eq!(convert_memory_map(&raw, 40, &mut out), 2);
+        assert_eq!(out[0].kind, BootMemoryKind::Usable);
+        assert_eq!(out[0].physical_start, 0x1000);
+        assert_eq!(out[0].page_count, 2);
+        assert_eq!(out[1].kind, BootMemoryKind::Mmio);
+    }
+}

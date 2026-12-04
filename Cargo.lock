@@ -7,6 +7,16 @@ name = "north-abi"
 version = "0.1.0"
 
 [[package]]
+name = "north-boot"
+version = "0.1.0"
+dependencies = [
+ "north-core",
+ "north-hal-x64",
+ "north-kernel",
+ "north-mm",
+]
+
+[[package]]
 name = "north-core"
 version = "0.1.0"
 

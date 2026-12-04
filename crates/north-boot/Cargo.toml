@@ -1,0 +1,22 @@
+[package]
+name = "north-boot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "north-boot"
+path = "src/main.rs"
+test = false
+bench = false
+required-features = ["uefi-boot"]
+
+[features]
+uefi-boot = []
+
+[dependencies]
+north-core = { path = "../north-core" }
+north-hal-x64 = { path = "../north-hal-x64" }
+north-mm = { path = "../north-mm" }
+north-kernel = { path = "../north-kernel" }

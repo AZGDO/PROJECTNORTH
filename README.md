@@ -4,7 +4,7 @@ PROJECTNORTH is a compatibility-first, clean-room reimplementation of the Window
 
 The project follows the measurement discipline started by [Project Chily](https://github.com/AZGDO/chily): implement data-driven NT semantics in reusable `no_std` Rust, prove behavior against real Windows artifacts, and publish only measurements that can be reproduced.
 
-> **Status:** early host-testable kernel foundations. NT ABI primitives, x64 CPU feature inventory, boot-handoff validation, and a pre-heap physical frame allocator are implemented with unit coverage. No bootable kernel, driver compatibility, syscall parity, or performance claim has been demonstrated.
+> **Status:** early kernel foundations with a QEMU/OVMF bare-metal proof. NT ABI primitives, x64 CPU feature inventory, boot-handoff validation, and a pre-heap physical frame allocator are implemented with unit coverage; the UEFI proof exits boot services and validates memory-map/CPU/frame lifecycle over serial. No Windows-compatible kernel services, driver compatibility, syscall parity, or performance claim has been demonstrated.
 
 ## Mission
 
@@ -57,6 +57,7 @@ crates/north-abi       machine-generated/targeted ABI metadata and syscall-table
 crates/north-hal-x64   x86-64 hardware abstraction nucleus
 crates/north-mm        pre-heap physical-memory management primitives
 crates/north-kernel    kernel composition root and boot validation
+crates/north-boot      UEFI bare-metal boot proof using the kernel foundations
 docs/                  research, architecture, compatibility, performance, reverse-engineering rules
 scripts/               reproducible evidence and inventory tools
 analysis/              local evidence/specification workspace; binaries are not committed

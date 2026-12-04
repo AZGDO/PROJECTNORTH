@@ -25,6 +25,14 @@ specs = ["NT-BOOT-0001"]
 notes = "Static handoff validation, descriptor borrowing, layout assertions, and memory-map usability validation are implemented; loader integration and ACPI/boot-driver payloads remain missing"
 
 [[component]]
+id = "uefi-boot-foundation-proof"
+name = "UEFI bare-metal foundation proof"
+owner = "boot"
+state = "implemented"
+specs = ["NT-BOOT-0002"]
+notes = "QEMU/OVMF proof exits boot services and validates memory-map, CPU inventory, and frame lifecycle over serial; not a Microsoft compatibility claim"
+
+[[component]]
 id = "x64-cpu-nucleus"
 name = "x86-64 CPU nucleus"
 owner = "hal"

@@ -6,6 +6,7 @@ members = [
     "crates/north-hal-x64",
     "crates/north-mm",
     "crates/north-kernel",
+    "crates/north-boot",
 ]
 
 [workspace.package]

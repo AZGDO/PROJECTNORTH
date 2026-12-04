@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Build and execute the PROJECTNORTH UEFI bare-metal boot proof in QEMU.
+
+The script is intended for Linux or WSL with `qemu-system-x86_64`, OVMF, and
+mtools installed. It exits nonzero unless the serial log contains the complete
+proof marker sequence.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PROOF_MARKERS = [
+    "NORTH boot proof 0.1",
+    "NORTH: ExitBootServices ok",
+    "NORTH: usable frames ",
+    "NORTH: frame lifecycle alloc ",
+    "NORTH: proof complete",
+]
+
+
+def require(command: str) -> str:
+    path = shutil.which(command)
+    if path is None:
+        raise RuntimeError(f"required command not found in PATH: {command}")
+    return path
+
+
+def cargo_command() -> str:
+    cargo = shutil.which("cargo")
+    if cargo:
+        return cargo
+    local = pathlib.Path.home() / ".cargo/bin/cargo"
+    if local.exists():
+        return str(local)
+    raise RuntimeError("cargo not found in PATH or ~/.cargo/bin")
+
+
+def run(command: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
+    print("+", " ".join(command))
+    return subprocess.run(command, check=True, text=True, **kwargs)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--workdir", type=pathlib.Path, help="temporary build/run directory")
+    parser.add_argument("--evidence", type=pathlib.Path, help="write a sanitized proof evidence log")
+    parser.add_argument("--timeout", type=int, default=20, help="QEMU timeout in seconds")
+    args = parser.parse_args()
+
+    require("qemu-system-x86_64")
+    require("mformat")
+    require("mmd")
+    require("mcopy")
+    require("dd")
+    ovmf_code_candidates = [
+        pathlib.Path("/usr/share/OVMF/OVMF_CODE_4M.fd"),
+        pathlib.Path("/usr/share/OVMF/OVMF_CODE.fd"),
+    ]
+    ovmf_code = next((path for path in ovmf_code_candidates if path.exists()), None)
+    if ovmf_code is None:
+        raise RuntimeError("OVMF code firmware not found")
+    ovmf_vars_candidates = [
+        pathlib.Path("/usr/share/OVMF/OVMF_VARS_4M.fd"),
+        pathlib.Path("/usr/share/OVMF/OVMF_VARS.fd"),
+    ]
+    ovmf_vars = next((path for path in ovmf_vars_candidates if path.exists()), None)
+
+    env = os.environ.copy()
+    env.setdefault("CARGO_TARGET_DIR", "/tmp/projectnorth-uefi-target")
+    run([
+        cargo_command(),
+        "build",
+        "-p",
+        "north-boot",
+        "--bin",
+        "north-boot",
+        "--target",
+        "x86_64-unknown-uefi",
+        "--release",
+        "--features",
+        "uefi-boot",
+    ], cwd=ROOT, env=env)
+
+    efi = pathlib.Path(env["CARGO_TARGET_DIR"]) / "x86_64-unknown-uefi/release/north-boot.efi"
+    if not efi.exists():
+        raise RuntimeError(f"built boot image missing: {efi}")
+
+    if args.workdir:
+        workdir = args.workdir
+        shutil.rmtree(workdir, ignore_errors=True)
+        workdir.mkdir(parents=True)
+        return run_proof(workdir, efi, ovmf_code, ovmf_vars, args)
+    with tempfile.TemporaryDirectory(prefix="north-boot-proof-") as temporary:
+        return run_proof(pathlib.Path(temporary), efi, ovmf_code, ovmf_vars, args)
+
+
+def run_proof(
+    workdir: pathlib.Path,
+    efi: pathlib.Path,
+    ovmf_code: pathlib.Path,
+    ovmf_vars: pathlib.Path | None,
+    args: argparse.Namespace,
+) -> int:
+    esp_image = workdir / "esp.img"
+    serial_log = workdir / "serial.log"
+    qemu_log = workdir / "qemu.log"
+    run(["dd", "if=/dev/zero", f"of={esp_image}", "bs=1M", "count=64", "status=none"])
+    run(["mformat", "-i", str(esp_image), "-F", "::"])
+    run(["mmd", "-i", str(esp_image), "::EFI"])
+    run(["mmd", "-i", str(esp_image), "::EFI/BOOT"])
+    run(["mcopy", "-i", str(esp_image), str(efi), "::EFI/BOOT/BOOTX64.EFI"])
+
+    qemu = [
+        "qemu-system-x86_64",
+        "-machine",
+        "q35",
+        "-m",
+        "128M",
+        "-display",
+        "none",
+        "-no-reboot",
+        "-drive",
+        f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
+    ]
+    if ovmf_vars is not None:
+        vars_copy = workdir / "OVMF_VARS.fd"
+        shutil.copyfile(ovmf_vars, vars_copy)
+        qemu.extend(["-drive", f"if=pflash,format=raw,file={vars_copy}"])
+    qemu.extend([
+        "-drive",
+        f"format=raw,file={esp_image}",
+        "-serial",
+        f"file:{serial_log}",
+    ])
+    with qemu_log.open("w", encoding="utf-8") as log:
+        try:
+            subprocess.run(qemu, stdout=log, stderr=log, timeout=args.timeout, check=False)
+        except subprocess.TimeoutExpired:
+            pass
+
+    serial = serial_log.read_text(errors="replace") if serial_log.exists() else ""
+    missing = [marker for marker in PROOF_MARKERS if marker not in serial]
+    print(serial)
+    if missing:
+        print(f"boot proof missing markers: {missing}", file=sys.stderr)
+        return 1
+
+    if args.evidence:
+        evidence = args.evidence
+        evidence.parent.mkdir(parents=True, exist_ok=True)
+        lines = [line for line in serial.replace("\r", "").splitlines() if line.startswith("NORTH")]
+        display_command = " ".join(qemu).replace(str(workdir), "$WORKDIR")
+        evidence.write_text(
+            "PROJECTNORTH QEMU UEFI boot proof\n"
+            f"command: {display_command}\n"
+            "result: PASS\n"
+            "--- serial markers ---\n" + "\n".join(lines) + "\n",
+            encoding="utf-8",
+        )
+        print(f"evidence written: {evidence}")
+    print("boot proof passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

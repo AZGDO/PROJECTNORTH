@@ -124,12 +124,13 @@ Early CI:
 2. host tests;
 3. spec schema validation;
 4. documentation link checks where practical;
-5. basic build of kernel crates.
+5. basic build of kernel crates;
+6. QEMU/OVMF serial boot proof through `scripts/run_boot_proof.py`.
 
 Later CI:
 
 1. custom-target kernel build;
-2. QEMU smoke tests;
+2. interrupt/exception/syscall smoke tests beyond the initial serial proof;
 3. deterministic scheduler/exception tests;
 4. boot-driver integration;
 5. selected differential artifacts from licensed/test-controlled environments.

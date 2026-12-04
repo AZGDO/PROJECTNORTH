@@ -25,5 +25,30 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
 
+      - name: Check formatting and lints
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+
       - name: Test Rust workspace
         run: cargo test --workspace
+
+  boot-proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install QEMU, OVMF, and mtools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 ovmf mtools
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - name: Run UEFI bare-metal boot proof
+        run: python scripts/run_boot_proof.py

@@ -1,0 +1,11 @@
+PROJECTNORTH QEMU UEFI boot proof
+command: qemu-system-x86_64 -machine q35 -m 128M -display none -no-reboot -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=$WORKDIR/OVMF_VARS.fd -drive format=raw,file=$WORKDIR/esp.img -serial file:$WORKDIR/serial.log
+result: PASS
+--- serial markers ---
+NORTH boot proof 0.1
+NORTH: ExitBootServices ok
+NORTH: memory map bytes 6144 descriptor_size 48 descriptors 128
+NORTH: usable frames 19967 span 0x1000..0x7e77000
+NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
+NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19966->19967
+NORTH: proof complete
