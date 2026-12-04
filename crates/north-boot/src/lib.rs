@@ -16,6 +16,10 @@ use north_hal_x64::cpu_tables::{
     initialize_kernel_gdt, install_idt_gate, load_idt, load_kernel_gdt, InterruptGateDescriptor,
     TaskStateSegment, IDT_VECTORS, KERNEL_CODE_SELECTOR, KERNEL_GDT_ENTRIES,
 };
+use north_hal_x64::paging::{
+    initialize_identity_2m, read_cr3, write_cr3, PageTable, CR3_ADDRESS_MASK,
+    IDENTITY_MAP_BYTES_1GIB, PAGE_TABLE_ENTRIES,
+};
 use north_hal_x64::{feature_supported, BootMemoryDescriptor, BootMemoryKind, X64Feature};
 use north_kernel::{
     boot_memory_descriptors, validate_boot_handoff_static, BootHandoff, BOOT_HANDOFF_ABI_VERSION,
@@ -43,6 +47,19 @@ static mut CPU_TABLES: CpuTables = CpuTables {
     tss: TaskStateSegment::new(),
     idt: [InterruptGateDescriptor::new(0, 0, 0, 0, InterruptGateDescriptor::INTERRUPT_GATE, false);
         IDT_VECTORS],
+};
+
+#[repr(C, align(4096))]
+struct IdentityPageTables {
+    pml4: PageTable,
+    pdpt: PageTable,
+    pd: PageTable,
+}
+
+static mut IDENTITY_PAGE_TABLES: IdentityPageTables = IdentityPageTables {
+    pml4: [0; PAGE_TABLE_ENTRIES],
+    pdpt: [0; PAGE_TABLE_ENTRIES],
+    pd: [0; PAGE_TABLE_ENTRIES],
 };
 
 #[no_mangle]
@@ -238,6 +255,53 @@ unsafe fn initialize_cpu_tables() -> bool {
     true
 }
 
+/// Replace the firmware page tables with a controlled 1 GiB identity map.
+///
+/// # Safety
+/// Must run before any non-identity kernel virtual addresses exist. The UEFI
+/// boot environment is expected to use identity mapping on x86-64, so static
+/// image addresses are valid both as current linear addresses and as the
+/// physical addresses encoded in the replacement tables.
+unsafe fn initialize_identity_paging() -> bool {
+    let tables = unsafe { &mut *core::ptr::addr_of_mut!(IDENTITY_PAGE_TABLES) };
+    let pml4_physical = core::ptr::from_ref(&tables.pml4) as u64;
+    let pdpt_physical = core::ptr::from_ref(&tables.pdpt) as u64;
+    let pd_physical = core::ptr::from_ref(&tables.pd) as u64;
+    if pml4_physical >= IDENTITY_MAP_BYTES_1GIB
+        || pdpt_physical >= IDENTITY_MAP_BYTES_1GIB
+        || pd_physical >= IDENTITY_MAP_BYTES_1GIB
+    {
+        serial::print_str("NORTH: paging tables outside identity range\n");
+        return false;
+    }
+    if initialize_identity_2m(
+        &mut tables.pml4,
+        &mut tables.pdpt,
+        &mut tables.pd,
+        pdpt_physical,
+        pd_physical,
+        0,
+        IDENTITY_MAP_BYTES_1GIB,
+    )
+    .is_err()
+    {
+        serial::print_str("NORTH: paging table construction failed\n");
+        return false;
+    }
+
+    unsafe { write_cr3(pml4_physical) };
+    let active = unsafe { read_cr3() };
+    serial::print_fmt(format_args!(
+        "NORTH: paging identity 1GiB cr3 {active:#x}\n"
+    ));
+    if active & CR3_ADDRESS_MASK != pml4_physical {
+        serial::print_str("NORTH: paging cr3 mismatch\n");
+        return false;
+    }
+    serial::print_str("NORTH: paging cr3 active\n");
+    true
+}
+
 /// Run the bare-metal proof after firmware has supplied boot services.
 ///
 /// # Safety
@@ -268,6 +332,10 @@ pub unsafe fn boot_proof(
 
     if !unsafe { initialize_cpu_tables() } {
         serial::print_str("NORTH: cpu table validation failed\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    }
+    if !unsafe { initialize_identity_paging() } {
+        serial::print_str("NORTH: paging validation failed\n");
         return Err(uefi::EFI_LOAD_ERROR);
     }
 
@@ -345,6 +413,24 @@ pub unsafe fn boot_proof(
             return Err(uefi::EFI_LOAD_ERROR);
         }
     };
+    let probe_pattern = 0x4e4f_5254_4850_4147u64;
+    let probe_ok = frame
+        .checked_add(core::mem::size_of::<u64>() as u64)
+        .is_some_and(|end| end <= IDENTITY_MAP_BYTES_1GIB)
+        && unsafe {
+            let probe = frame as *mut u64;
+            core::ptr::write_volatile(probe, probe_pattern);
+            core::ptr::read_volatile(probe) == probe_pattern
+        };
+    serial::print_fmt(format_args!(
+        "NORTH: paging memory probe ok{} frame {frame:#x}\n",
+        probe_ok as u8
+    ));
+    if !probe_ok {
+        let _ = allocator.free(frame, 1);
+        return Err(uefi::EFI_LOAD_ERROR);
+    }
+
     let free_before = allocator.free_frames();
     let free_result = allocator.free(frame, 1);
     serial::print_fmt(format_args!(

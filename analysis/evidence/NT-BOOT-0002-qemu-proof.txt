@@ -6,10 +6,13 @@ NORTH boot proof 0.1
 NORTH: ExitBootServices ok
 NORTH: cpu tables loaded int3_count 1
 NORTH: cpu int3 handled
+NORTH: paging identity 1GiB cr3 0x5da1000
+NORTH: paging cr3 active
 NORTH: memory map bytes 6240 descriptor_size 48 descriptors 130
-NORTH: usable frames 19980 span 0x1000..0x7e77000
+NORTH: usable frames 19977 span 0x1000..0x7e77000
 NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
-NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19979->19980
+NORTH: paging memory probe ok1 frame 0x1000
+NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19976->19977
 NORTH: proof complete
-NORTH: exception vector 0 error 0x0 rip 0x5d87548
+NORTH: exception vector 0 error 0x0 rip 0x5d837ba
 NORTH: controlled bugcheck exception

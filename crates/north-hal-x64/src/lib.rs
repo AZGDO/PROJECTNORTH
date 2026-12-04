@@ -5,6 +5,7 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod cpu_tables;
+pub mod paging;
 
 /// x86-64 architectural feature relevant to kernel policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
