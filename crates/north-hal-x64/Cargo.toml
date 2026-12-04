@@ -3,6 +3,7 @@ name = "north-hal-x64"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 description = "x86-64 hardware abstraction nucleus for PROJECTNORTH"
 
 [dependencies]

@@ -10,6 +10,13 @@
 
 use north_hal_x64::BootMemoryDescriptor;
 
+/// Initial target string shared with inventory and documentation tooling.
+pub const INITIAL_WINDOWS_TARGET: &str = north_core::target::INITIAL_WINDOWS_TARGET;
+
+/// External syscall inventory fact used by coverage scaffolding.
+pub const EXTERNAL_NT_SYSCALL_COUNT: usize =
+    north_abi::EXTERNAL_NT_SYSCALL_COUNT_SERVER2025_WIN11_25H2;
+
 /// Versioned handoff from the North boot loader.
 ///
 /// This is an internal PROJECTNORTH ABI. It is not intended to replicate the
