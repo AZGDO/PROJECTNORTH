@@ -4,6 +4,8 @@
 #![no_std]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub mod cpu_tables;
+
 /// x86-64 architectural feature relevant to kernel policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum X64Feature {

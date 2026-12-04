@@ -1,0 +1,34 @@
+id = "NT-HAL-0002"
+title = "x64 ring-zero CPU control-table foundation"
+state = "specified"
+owner = "hal"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-hal-x64/src/cpu_tables.rs"
+tests = ["cargo test --workspace: north-hal-x64 cpu_tables unit tests", "python3 scripts/run_boot_proof.py"]
+
+[behavior]
+summary = "The x64 nucleus constructs exact architectural ring-zero GDT, TSS, and IDT control structures, activates them during early bare-metal initialization, and proves that an architectural breakpoint exception returns through the installed IDT."
+preconditions = [
+  "execution target is x86-64 long mode",
+  "the boot processor is in ring zero",
+  "legacy external interrupt controllers are masked before table activation",
+  "the static control-table memory remains valid after activation",
+]
+requirements = [
+  "the 64-bit TSS uses the exact 104-byte architectural byte layout, including unaligned RSP/IST field offsets",
+  "the default TSS I/O-permission bitmap base points beyond the architectural structure and disables the bitmap",
+  "the minimal internal GDT contains null, 64-bit ring-zero code, ring-zero data, and a two-word available-TSS descriptor",
+  "GDT and TSS descriptor type, present, privilege, granularity, limit, base, and long-mode bits are architecturally encoded",
+  "interrupt gate descriptors use the exact 16-byte architectural layout and encode vector handler address, selector, IST, type, DPL, and present bits",
+  "unsafe table-loading instructions are isolated in narrow hardware-boundary functions with explicit preconditions",
+  "the QEMU/OVMF proof loads the tables, triggers INT3, observes exactly one handler execution, and continues the remaining boot proof",
+]
+uncertainty = [
+  "Only ring-zero proof tables are implemented; user-mode selector policy, complete exception/bugcheck handling, syscall MSRs, AP startup, and interrupt-controller routing remain missing",
+  "The selector layout is internal PROJECTNORTH design and is not claimed as a Microsoft compatibility contract",
+]
+
+[provenance]
+notes = "GDT, TSS, IDT, LGDT/LIDT/LTR, and INT3 behavior are public architectural Intel/AMD interface facts. QEMU execution is black-box evidence for PROJECTNORTH's implementation only, not Microsoft compatibility evidence."

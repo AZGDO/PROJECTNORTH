@@ -12,6 +12,10 @@
 pub mod serial;
 pub mod uefi;
 
+use north_hal_x64::cpu_tables::{
+    initialize_kernel_gdt, install_idt_gate, load_idt, load_kernel_gdt, InterruptGateDescriptor,
+    TaskStateSegment, IDT_VECTORS, KERNEL_CODE_SELECTOR, KERNEL_GDT_ENTRIES,
+};
 use north_hal_x64::{feature_supported, BootMemoryDescriptor, BootMemoryKind, X64Feature};
 use north_kernel::{
     boot_memory_descriptors, validate_boot_handoff_static, BootHandoff, BOOT_HANDOFF_ABI_VERSION,
@@ -26,6 +30,70 @@ const BITMAP_WORDS: usize = 8192;
 
 static mut MEMORY_MAP_BUFFER: [u8; MEMORY_MAP_BYTES] = [0; MEMORY_MAP_BYTES];
 static mut FRAME_BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
+
+#[repr(C, align(16))]
+struct CpuTables {
+    gdt: [u64; KERNEL_GDT_ENTRIES],
+    tss: TaskStateSegment,
+    idt: [InterruptGateDescriptor; IDT_VECTORS],
+}
+
+static mut CPU_TABLES: CpuTables = CpuTables {
+    gdt: [0; KERNEL_GDT_ENTRIES],
+    tss: TaskStateSegment::new(),
+    idt: [InterruptGateDescriptor::new(0, 0, 0, 0, InterruptGateDescriptor::INTERRUPT_GATE, false);
+        IDT_VECTORS],
+};
+
+#[no_mangle]
+static mut NORTH_INT3_SEEN: u8 = 0;
+
+#[unsafe(naked)]
+unsafe extern "C" fn breakpoint_handler() {
+    core::arch::naked_asm!(
+        "inc byte ptr [rip + {}]",
+        "iretq",
+        sym NORTH_INT3_SEEN
+    )
+}
+
+/// Build and activate the minimal ring-zero CPU control tables, then prove
+/// that the architectural interrupt path returns control through vector 3.
+///
+/// # Safety
+/// Must run on the boot processor in ring zero with external interrupt
+/// controllers quiesced. The static tables are mutable only because activation
+/// is a one-time boot transition; no concurrent accessors exist at this stage.
+unsafe fn initialize_cpu_tables() -> bool {
+    let tables = unsafe { &mut *core::ptr::addr_of_mut!(CPU_TABLES) };
+    initialize_kernel_gdt(&mut tables.gdt, &tables.tss);
+    install_idt_gate(
+        &mut tables.idt,
+        3,
+        InterruptGateDescriptor::new(
+            breakpoint_handler as *const () as usize as u64,
+            KERNEL_CODE_SELECTOR,
+            0,
+            3,
+            InterruptGateDescriptor::TRAP_GATE,
+            true,
+        ),
+    );
+
+    unsafe {
+        load_kernel_gdt(&tables.gdt);
+        load_idt(&tables.idt);
+        core::arch::asm!("int3");
+    }
+
+    let seen = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_INT3_SEEN)) };
+    serial::print_fmt(format_args!("NORTH: cpu tables loaded int3_count {seen}\n"));
+    if seen != 1 {
+        return false;
+    }
+    serial::print_str("NORTH: cpu int3 handled\n");
+    true
+}
 
 /// Run the bare-metal proof after firmware has supplied boot services.
 ///
@@ -54,6 +122,11 @@ pub unsafe fn boot_proof(
 
     unsafe { mask_legacy_pics() };
     serial::print_str("NORTH: ExitBootServices ok\n");
+
+    if !unsafe { initialize_cpu_tables() } {
+        serial::print_str("NORTH: cpu table validation failed\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    }
 
     let mut descriptors = [BootMemoryDescriptor {
         physical_start: 0,

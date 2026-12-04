@@ -20,6 +20,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROOF_MARKERS = [
     "NORTH boot proof 0.1",
     "NORTH: ExitBootServices ok",
+    "NORTH: cpu tables loaded int3_count 1",
+    "NORTH: cpu int3 handled",
     "NORTH: usable frames ",
     "NORTH: frame lifecycle alloc ",
     "NORTH: proof complete",

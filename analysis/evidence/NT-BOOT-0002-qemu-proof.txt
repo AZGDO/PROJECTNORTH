@@ -4,8 +4,10 @@ result: PASS
 --- serial markers ---
 NORTH boot proof 0.1
 NORTH: ExitBootServices ok
+NORTH: cpu tables loaded int3_count 1
+NORTH: cpu int3 handled
 NORTH: memory map bytes 6144 descriptor_size 48 descriptors 128
-NORTH: usable frames 19967 span 0x1000..0x7e77000
+NORTH: usable frames 19965 span 0x1000..0x7e77000
 NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
-NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19966->19967
+NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19964->19965
 NORTH: proof complete
