@@ -9,7 +9,7 @@ implementation = "crates/north-boot/src/lib.rs"
 tests = ["python3 scripts/run_boot_proof.py", "cargo test --workspace: north-boot unit tests"]
 
 [behavior]
-summary = "A UEFI x86-64 QEMU machine transfers control to the PROJECTNORTH boot-proof image, which exits boot services, activates ring-zero CPU control tables and proves breakpoint return, validates the memory map through the internal handoff, inventories CPU features, allocates and frees a physical frame, and emits ordered serial proof markers without firmware boot services."
+summary = "A UEFI x86-64 QEMU machine transfers control to the PROJECTNORTH boot-proof image, which exits boot services, activates ring-zero CPU control tables and proves breakpoint return, validates the memory map through the internal handoff, inventories CPU features, allocates and frees a physical frame, then captures a deliberate divide exception as controlled-bugcheck evidence without firmware boot services."
 preconditions = [
   "QEMU q35 x86-64 machine with OVMF UEFI firmware",
   "BOOTX64.EFI is present on a FAT EFI system partition",
@@ -24,11 +24,12 @@ requirements = [
   "UEFI memory descriptors are converted into the stable PROJECTNORTH handoff representation",
   "handoff magic, ABI version, alignment, and usable-memory validation succeed",
   "the physical frame allocator reports at least one usable frame and completes allocate/free lifecycle validation",
-  "the serial log contains ordered NORTH proof markers including proof completion",
+  "after non-fatal proof completion, a deliberate hardware divide error reports vector 0, zero error code, nonzero faulting RIP, and controlled-bugcheck markers",
+  "the serial log contains ordered NORTH proof markers including proof completion and controlled exception capture",
 ]
 uncertainty = [
   "This proves only the internal foundation path, not Microsoft boot compatibility or NT semantic parity",
-  "ACPI, graphics, boot-driver, registry, kernel-image loading, complete exception handling, user-mode transitions, and syscall entry are not yet part of the proof",
+  "ACPI, graphics, boot-driver, registry, kernel-image loading, production bugcheck semantics, crash dumps, user-mode transitions, and syscall entry are not yet part of the proof",
 ]
 
 [provenance]

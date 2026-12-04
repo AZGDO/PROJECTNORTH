@@ -30,15 +30,15 @@ name = "UEFI bare-metal foundation proof"
 owner = "boot"
 state = "implemented"
 specs = ["NT-BOOT-0002"]
-notes = "QEMU/OVMF proof exits boot services, activates ring-zero CPU tables with an INT3 round trip, and validates memory-map, CPU inventory, and frame lifecycle over serial; not a Microsoft compatibility claim"
+notes = "QEMU/OVMF proof exits boot services, activates ring-zero CPU tables with an INT3 round trip, validates memory-map/CPU/frame lifecycle, and captures a controlled divide exception over serial; not a Microsoft compatibility claim"
 
 [[component]]
 id = "x64-cpu-nucleus"
 name = "x86-64 CPU nucleus"
 owner = "hal"
 state = "partial"
-specs = ["NT-HAL-0002"]
-notes = "Exact ring-zero GDT/TSS/IDT construction and QEMU INT3 activation proof are implemented; full exception handling, syscall entry, control-register policy, APIC timers, SMP, and user-mode transitions remain missing"
+specs = ["NT-HAL-0002", "NT-HAL-0003"]
+notes = "Exact ring-zero GDT/TSS/IDT construction, QEMU INT3 activation, and controlled divide-error capture are implemented; production bugcheck context, syscall entry, control-register policy, APIC timers, SMP, and user-mode transitions remain missing"
 
 [[component]]
 id = "nt-core-primitives"

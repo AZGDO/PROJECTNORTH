@@ -48,6 +48,135 @@ static mut CPU_TABLES: CpuTables = CpuTables {
 #[no_mangle]
 static mut NORTH_INT3_SEEN: u8 = 0;
 
+macro_rules! exception_stub_no_error {
+    ($name:ident, $vector:expr) => {
+        #[unsafe(naked)]
+        unsafe extern "C" fn $name() {
+            core::arch::naked_asm!(
+                "push 0",
+                "push {}",
+                "jmp {}",
+                const $vector,
+                sym exception_common
+            )
+        }
+    };
+}
+
+macro_rules! exception_stub_error {
+    ($name:ident, $vector:expr) => {
+        #[unsafe(naked)]
+        unsafe extern "C" fn $name() {
+            core::arch::naked_asm!(
+                "push {}",
+                "jmp {}",
+                const $vector,
+                sym exception_common
+            )
+        }
+    };
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn exception_common() {
+    core::arch::naked_asm!(
+        "mov rcx, [rsp]",
+        "mov rdx, [rsp + 8]",
+        "mov r8, [rsp + 16]",
+        "xor r9d, r9d",
+        "and rsp, -16",
+        "sub rsp, 32",
+        "call {}",
+        sym north_exception_report
+    )
+}
+
+#[no_mangle]
+unsafe extern "efiapi" fn north_exception_report(
+    vector: u64,
+    error_code: u64,
+    rip: u64,
+    _unused: u64,
+) -> ! {
+    serial::print_fmt(format_args!(
+        "NORTH: exception vector {vector} error {error_code:#x} rip {rip:#x}\n"
+    ));
+    serial::print_str("NORTH: controlled bugcheck exception\n");
+    loop {
+        unsafe {
+            core::arch::asm!("cli", "hlt", options(nomem, nostack));
+        }
+    }
+}
+
+exception_stub_no_error!(exception0, 0);
+exception_stub_no_error!(exception1, 1);
+exception_stub_no_error!(exception2, 2);
+exception_stub_no_error!(exception3, 3);
+exception_stub_no_error!(exception4, 4);
+exception_stub_no_error!(exception5, 5);
+exception_stub_no_error!(exception6, 6);
+exception_stub_no_error!(exception7, 7);
+exception_stub_error!(exception8, 8);
+exception_stub_no_error!(exception9, 9);
+exception_stub_error!(exception10, 10);
+exception_stub_error!(exception11, 11);
+exception_stub_error!(exception12, 12);
+exception_stub_error!(exception13, 13);
+exception_stub_error!(exception14, 14);
+exception_stub_no_error!(exception15, 15);
+exception_stub_no_error!(exception16, 16);
+exception_stub_error!(exception17, 17);
+exception_stub_no_error!(exception18, 18);
+exception_stub_no_error!(exception19, 19);
+exception_stub_no_error!(exception20, 20);
+exception_stub_error!(exception21, 21);
+exception_stub_no_error!(exception22, 22);
+exception_stub_no_error!(exception23, 23);
+exception_stub_no_error!(exception24, 24);
+exception_stub_no_error!(exception25, 25);
+exception_stub_no_error!(exception26, 26);
+exception_stub_no_error!(exception27, 27);
+exception_stub_no_error!(exception28, 28);
+exception_stub_error!(exception29, 29);
+exception_stub_error!(exception30, 30);
+exception_stub_no_error!(exception31, 31);
+
+const EXCEPTION_STUBS: [unsafe extern "C" fn(); 32] = [
+    exception0,
+    exception1,
+    exception2,
+    exception3,
+    exception4,
+    exception5,
+    exception6,
+    exception7,
+    exception8,
+    exception9,
+    exception10,
+    exception11,
+    exception12,
+    exception13,
+    exception14,
+    exception15,
+    exception16,
+    exception17,
+    exception18,
+    exception19,
+    exception20,
+    exception21,
+    exception22,
+    exception23,
+    exception24,
+    exception25,
+    exception26,
+    exception27,
+    exception28,
+    exception29,
+    exception30,
+    exception31,
+];
+
 #[unsafe(naked)]
 unsafe extern "C" fn breakpoint_handler() {
     core::arch::naked_asm!(
@@ -67,6 +196,20 @@ unsafe extern "C" fn breakpoint_handler() {
 unsafe fn initialize_cpu_tables() -> bool {
     let tables = unsafe { &mut *core::ptr::addr_of_mut!(CPU_TABLES) };
     initialize_kernel_gdt(&mut tables.gdt, &tables.tss);
+    for vector in 0..32u8 {
+        install_idt_gate(
+            &mut tables.idt,
+            vector,
+            InterruptGateDescriptor::new(
+                EXCEPTION_STUBS[usize::from(vector)] as *const () as usize as u64,
+                KERNEL_CODE_SELECTOR,
+                0,
+                0,
+                InterruptGateDescriptor::INTERRUPT_GATE,
+                true,
+            ),
+        );
+    }
     install_idt_gate(
         &mut tables.idt,
         3,
@@ -215,7 +358,17 @@ pub unsafe fn boot_proof(
     }
 
     serial::print_str("NORTH: proof complete\n");
-    Ok(())
+    unsafe {
+        core::arch::asm!(
+            "xor eax, eax",
+            "xor edx, edx",
+            "div eax",
+            out("eax") _,
+            out("edx") _,
+        );
+    }
+    serial::print_str("NORTH: divide fault missing\n");
+    Err(uefi::EFI_LOAD_ERROR)
 }
 
 pub fn convert_memory_map(

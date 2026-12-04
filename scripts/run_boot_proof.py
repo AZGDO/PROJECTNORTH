@@ -25,6 +25,8 @@ PROOF_MARKERS = [
     "NORTH: usable frames ",
     "NORTH: frame lifecycle alloc ",
     "NORTH: proof complete",
+    "NORTH: exception vector 0 error 0x0 rip 0x",
+    "NORTH: controlled bugcheck exception",
 ]
 
 
