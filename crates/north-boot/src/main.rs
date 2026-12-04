@@ -6,7 +6,7 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use core::panic::PanicInfo;
-use north_boot::uefi::{BootServicesRef, EfiHandle, EfiStatus, SystemTable};
+use north_boot::uefi::{find_acpi_rsdp, BootServicesRef, EfiHandle, EfiStatus, SystemTable};
 use north_boot::{boot_proof, serial, spin_forever};
 
 #[panic_handler]
@@ -25,10 +25,11 @@ pub unsafe extern "efiapi" fn efi_main(
     serial::print_str("\nNORTH boot proof 0.1\n");
 
     let system_table = unsafe { &mut *system_table };
+    let acpi_rsdp_physical = unsafe { find_acpi_rsdp(system_table) };
     let boot_services = BootServicesRef(system_table.boot_services);
     unsafe { boot_services.set_watchdog(0) };
 
-    match unsafe { boot_proof(image_handle, boot_services) } {
+    match unsafe { boot_proof(image_handle, boot_services, acpi_rsdp_physical) } {
         Ok(()) => spin_forever(),
         Err(status) => {
             serial::print_fmt(format_args!(

@@ -125,7 +125,7 @@ Early CI:
 3. spec schema validation;
 4. documentation link checks where practical;
 5. basic build of kernel crates;
-6. QEMU/OVMF serial boot proof through `scripts/run_boot_proof.py`, currently including ring-zero CPU-table activation, an INT3 round trip, controlled identity-paging CR3 activation, and controlled divide-exception capture.
+6. QEMU/OVMF serial boot proof through `scripts/run_boot_proof.py`, currently including ring-zero CPU-table activation, an INT3 round trip, controlled identity-paging CR3 activation, checksum-validated ACPI inventory, and controlled divide-exception capture.
 
 Later CI:
 

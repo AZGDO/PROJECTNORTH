@@ -30,7 +30,7 @@ name = "UEFI bare-metal foundation proof"
 owner = "boot"
 state = "implemented"
 specs = ["NT-BOOT-0002"]
-notes = "QEMU/OVMF proof exits boot services, activates ring-zero CPU tables with an INT3 round trip, activates controlled identity paging, validates memory-map/CPU/frame lifecycle, and captures a controlled divide exception over serial; not a Microsoft compatibility claim"
+notes = "QEMU/OVMF proof exits boot services, activates ring-zero CPU tables with an INT3 round trip, activates controlled identity paging, validates checksum-verified ACPI inventory plus memory-map/CPU/frame lifecycle, and captures a controlled divide exception over serial; not a Microsoft compatibility claim"
 
 [[component]]
 id = "x64-cpu-nucleus"
@@ -62,15 +62,15 @@ name = "Pre-heap physical frame allocator"
 owner = "memory"
 state = "implemented"
 specs = ["NT-MM-0001"]
-notes = "Caller-buffer-backed contiguous frame allocation from boot memory descriptors; no paging, PFN database, or virtual memory yet"
+notes = "Caller-buffer-backed contiguous frame allocation from boot memory descriptors; no PFN database or NT virtual-memory manager yet"
 
 [[component]]
 id = "hal"
 name = "Hardware abstraction layer"
 owner = "hal"
-state = "missing"
-specs = []
-notes = "APIC/x2APIC, timers, ACPI, DMA, MSI, SMP"
+state = "partial"
+specs = ["NT-HAL-0005"]
+notes = "UEFI ACPI RSDP discovery, checksum-validated XSDT inventory, and QEMU APIC/FACP/HPET presence proof are implemented; MADT parsing, APIC/x2APIC control, timers, ACPI namespace/routing, DMA, MSI, and SMP remain missing"
 
 [[component]]
 id = "ke"

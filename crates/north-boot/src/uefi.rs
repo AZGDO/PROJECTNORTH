@@ -21,6 +21,57 @@ pub struct TableHeader {
 }
 
 #[repr(C)]
+pub struct ConfigurationTableEntry {
+    pub vendor_guid: [u8; 16],
+    pub vendor_table: *mut c_void,
+}
+
+pub const EFI_ACPI_TABLE_GUID: [u8; 16] = [
+    0x30, 0x2d, 0x9d, 0xeb, 0x88, 0x2d, 0xd3, 0x11, 0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d,
+];
+pub const EFI_ACPI_20_TABLE_GUID: [u8; 16] = [
+    0x71, 0xe8, 0x68, 0x88, 0xf1, 0xe4, 0xd3, 0x11, 0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81,
+];
+
+const _: () = assert!(core::mem::size_of::<ConfigurationTableEntry>() == 24);
+
+/// Choose the ACPI root table pointer from UEFI configuration entries,
+/// preferring the ACPI 2.0+ GUID over the ACPI 1.0 GUID.
+#[must_use]
+pub fn choose_acpi_rsdp(entries: &[ConfigurationTableEntry]) -> u64 {
+    let mut acpi1 = 0u64;
+    for entry in entries {
+        let table = entry.vendor_table as u64;
+        if entry.vendor_guid == EFI_ACPI_20_TABLE_GUID {
+            return table;
+        }
+        if entry.vendor_guid == EFI_ACPI_TABLE_GUID {
+            acpi1 = table;
+        }
+    }
+    acpi1
+}
+
+/// Find the firmware ACPI RSDP in the UEFI configuration table.
+///
+/// # Safety
+/// The system-table pointer and configuration-table memory must be valid UEFI
+/// boot memory. This must be called before `ExitBootServices` because the
+/// configuration table itself is not part of the PROJECTNORTH post-exit handoff.
+pub unsafe fn find_acpi_rsdp(system_table: &SystemTable) -> u64 {
+    if system_table.configuration_table.is_null() || system_table.number_of_table_entries == 0 {
+        return 0;
+    }
+    let entries = unsafe {
+        core::slice::from_raw_parts(
+            system_table.configuration_table,
+            system_table.number_of_table_entries,
+        )
+    };
+    choose_acpi_rsdp(entries)
+}
+
+#[repr(C)]
 pub struct SystemTable {
     pub hdr: TableHeader,
     pub firmware_vendor: *mut u16,
@@ -34,7 +85,7 @@ pub struct SystemTable {
     pub runtime_services: *mut c_void,
     pub boot_services: *mut BootServices,
     pub number_of_table_entries: usize,
-    pub configuration_table: *mut c_void,
+    pub configuration_table: *const ConfigurationTableEntry,
 }
 
 #[repr(C)]
@@ -149,4 +200,30 @@ pub struct MemoryMapInfo {
     pub map_key: usize,
     pub descriptor_size: usize,
     pub descriptor_version: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acpi_selection_prefers_version_two_and_falls_back_to_version_one() {
+        let entries = [
+            ConfigurationTableEntry {
+                vendor_guid: EFI_ACPI_TABLE_GUID,
+                vendor_table: 0x1000 as *mut c_void,
+            },
+            ConfigurationTableEntry {
+                vendor_guid: [0; 16],
+                vendor_table: 0x2000 as *mut c_void,
+            },
+            ConfigurationTableEntry {
+                vendor_guid: EFI_ACPI_20_TABLE_GUID,
+                vendor_table: 0x3000 as *mut c_void,
+            },
+        ];
+        assert_eq!(choose_acpi_rsdp(&entries), 0x3000);
+        assert_eq!(choose_acpi_rsdp(&entries[..2]), 0x1000);
+        assert_eq!(choose_acpi_rsdp(&entries[1..2]), 0);
+    }
 }

@@ -1,0 +1,34 @@
+id = "NT-HAL-0005"
+title = "UEFI ACPI root discovery and table inventory"
+state = "specified"
+owner = "hal"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-hal-x64/src/acpi.rs"
+tests = ["cargo test --workspace: north-hal-x64 acpi unit tests", "python3 scripts/run_boot_proof.py"]
+
+[behavior]
+summary = "The boot chain discovers the firmware ACPI RSDP through the UEFI configuration table before ExitBootServices, carries its physical address in the internal handoff, validates RSDP and XSDT signatures/checksums after controlled paging activation, and inventories boot-critical APIC/FACP/HPET table presence without allocation."
+preconditions = [
+  "UEFI firmware exposes ACPI through the public ACPI 1.0 or ACPI 2.0+ configuration-table GUID",
+  "the configuration table is scanned before ExitBootServices",
+  "ACPI physical memory is inside the controlled low-memory identity map used by the current proof",
+  "table memory is stable firmware-owned memory during enumeration",
+]
+requirements = [
+  "ACPI 2.0+ table GUID is preferred over the ACPI 1.0 GUID when both exist",
+  "RSDP signature, revision, v1 checksum, length, and extended checksum are validated according to the ACPI layout, including revision at byte offset 15",
+  "XSDT signature, length, and checksum are validated before entries are consumed",
+  "XSDT entries are bounded by table length and malformed/short inputs cannot panic or read outside caller-provided byte slices",
+  "the internal boot handoff carries the discovered nonzero RSDP physical address in the QEMU proof",
+  "the QEMU/OVMF proof reports RSDP revision 2, a nonzero XSDT address, at least one XSDT entry, and APIC plus FACP table presence over serial",
+]
+uncertainty = [
+  "Only root/table inventory is implemented; MADT interrupt-controller entries, FADT fields, HPET configuration, ACPI namespace interpretation, interrupt routing, and power/device methods remain missing",
+  "The fixed 4 KiB XSDT proof buffer is sufficient for the controlled QEMU milestone but is not a production table-size policy",
+  "The identity-map physical-memory precondition must be replaced by the production kernel virtual layout",
+]
+
+[provenance]
+notes = "UEFI configuration-table GUIDs and ACPI RSDP/XSDT layouts/checksums are public interface facts. QEMU/OVMF serial output is black-box evidence for PROJECTNORTH behavior only, not Microsoft compatibility evidence."

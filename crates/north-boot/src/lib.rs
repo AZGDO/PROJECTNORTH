@@ -12,6 +12,10 @@
 pub mod serial;
 pub mod uefi;
 
+use north_hal_x64::acpi::{
+    parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count, FADT_SIGNATURE, HPET_SIGNATURE,
+    MADT_SIGNATURE, XSDT_SIGNATURE,
+};
 use north_hal_x64::cpu_tables::{
     initialize_kernel_gdt, install_idt_gate, load_idt, load_kernel_gdt, InterruptGateDescriptor,
     TaskStateSegment, IDT_VECTORS, KERNEL_CODE_SELECTOR, KERNEL_GDT_ENTRIES,
@@ -302,6 +306,108 @@ unsafe fn initialize_identity_paging() -> bool {
     true
 }
 
+/// Copy bytes from an identity-mapped physical address.
+///
+/// # Safety
+/// The caller must ensure the physical range is valid firmware/kernel memory
+/// in the current controlled identity map. This proof explicitly bounds reads
+/// to the low 1 GiB region covered by that map.
+unsafe fn read_identity_bytes(physical: u64, out: &mut [u8]) -> bool {
+    let Some(end) = physical.checked_add(out.len() as u64) else {
+        return false;
+    };
+    if end > IDENTITY_MAP_BYTES_1GIB {
+        return false;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(physical as *const u8, out.as_mut_ptr(), out.len());
+    }
+    true
+}
+
+/// Validate the ACPI root and enumerate boot-critical table signatures.
+///
+/// # Safety
+/// Uses identity-mapped physical memory after the controlled paging proof. The
+/// firmware-provided RSDP/XSDT pointers must describe memory owned by ACPI/firmware
+/// and must not be mutated during the proof.
+unsafe fn acpi_inventory_proof(rsdp_physical: u64) -> bool {
+    if rsdp_physical == 0 {
+        serial::print_str("NORTH: acpi rsdp missing\n");
+        return false;
+    }
+    let mut rsdp_bytes = [0u8; 36];
+    if !unsafe { read_identity_bytes(rsdp_physical, &mut rsdp_bytes) } {
+        serial::print_str("NORTH: acpi rsdp unreadable\n");
+        return false;
+    }
+    let rsdp = match parse_rsdp(&rsdp_bytes) {
+        Ok(rsdp) => rsdp,
+        Err(error) => {
+            serial::print_fmt(format_args!("NORTH: acpi rsdp error {error:?}\n"));
+            return false;
+        }
+    };
+    serial::print_fmt(format_args!(
+        "NORTH: acpi rsdp rev{} xsdt {:#x}\n",
+        rsdp.revision, rsdp.xsdt_physical
+    ));
+    if rsdp.xsdt_physical == 0 {
+        serial::print_str("NORTH: acpi xsdt missing\n");
+        return false;
+    }
+
+    let mut prefix = [0u8; 36];
+    if !unsafe { read_identity_bytes(rsdp.xsdt_physical, &mut prefix) }
+        || &prefix[..4] != XSDT_SIGNATURE
+    {
+        serial::print_str("NORTH: acpi xsdt unreadable\n");
+        return false;
+    }
+    let xsdt_length = u32::from_le_bytes(prefix[4..8].try_into().unwrap()) as usize;
+    if xsdt_length > 4096 {
+        serial::print_str("NORTH: acpi xsdt too large for proof buffer\n");
+        return false;
+    }
+    let mut xsdt_bytes = [0u8; 4096];
+    if !unsafe { read_identity_bytes(rsdp.xsdt_physical, &mut xsdt_bytes[..xsdt_length]) } {
+        serial::print_str("NORTH: acpi xsdt body unreadable\n");
+        return false;
+    }
+    let header = match parse_sdt_header(&xsdt_bytes[..xsdt_length], Some(XSDT_SIGNATURE)) {
+        Ok(header) => header,
+        Err(error) => {
+            serial::print_fmt(format_args!("NORTH: acpi xsdt error {error:?}\n"));
+            return false;
+        }
+    };
+
+    let entries = xsdt_entry_count(header.length);
+    let mut apic = 0usize;
+    let mut facp = 0usize;
+    let mut hpet = 0usize;
+    for index in 0..entries {
+        let Some(table_physical) = xsdt_entry(&xsdt_bytes, header.length, index) else {
+            continue;
+        };
+        let mut signature = [0u8; 4];
+        if !unsafe { read_identity_bytes(table_physical, &mut signature) } {
+            continue;
+        }
+        if &signature == MADT_SIGNATURE {
+            apic += 1;
+        } else if &signature == FADT_SIGNATURE {
+            facp += 1;
+        } else if &signature == HPET_SIGNATURE {
+            hpet += 1;
+        }
+    }
+    serial::print_fmt(format_args!(
+        "NORTH: acpi xsdt entries {entries} apic{apic} facp{facp} hpet{hpet}\n"
+    ));
+    entries != 0 && apic != 0 && facp != 0
+}
+
 /// Run the bare-metal proof after firmware has supplied boot services.
 ///
 /// # Safety
@@ -311,6 +417,7 @@ unsafe fn initialize_identity_paging() -> bool {
 pub unsafe fn boot_proof(
     image_handle: EfiHandle,
     boot_services: BootServicesRef,
+    acpi_rsdp_physical: u64,
 ) -> Result<(), uefi::EfiStatus> {
     let map_buffer = unsafe { &mut *core::ptr::addr_of_mut!(MEMORY_MAP_BUFFER) };
     let mut final_info = None;
@@ -360,7 +467,7 @@ pub unsafe fn boot_proof(
         flags: 0,
         memory_descriptors: descriptors.as_ptr(),
         memory_descriptor_count: descriptor_count,
-        acpi_rsdp_physical: 0,
+        acpi_rsdp_physical,
         serial_port: 0x3f8,
         reserved: [0; 10],
     };
@@ -385,6 +492,11 @@ pub unsafe fn boot_proof(
         stats.lowest_frame << 12,
         stats.highest_exclusive_frame << 12
     ));
+
+    if !unsafe { acpi_inventory_proof(handoff.acpi_rsdp_physical) } {
+        serial::print_str("NORTH: acpi inventory validation failed\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    }
 
     serial::print_fmt(format_args!(
         "NORTH: cpu nx{} x2apic{} invariant_tsc{} smep{} smap{} avx{}\n",

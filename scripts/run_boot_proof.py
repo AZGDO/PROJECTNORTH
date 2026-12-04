@@ -24,6 +24,8 @@ PROOF_MARKERS = [
     "NORTH: cpu int3 handled",
     "NORTH: paging cr3 active",
     "NORTH: usable frames ",
+    "NORTH: acpi rsdp rev2 ",
+    "NORTH: acpi xsdt entries ",
     "NORTH: paging memory probe ok1 ",
     "NORTH: frame lifecycle alloc ",
     "NORTH: proof complete",
