@@ -20,9 +20,9 @@ win32k_scope = "outside-initial-scope"
 id = "boot-handoff"
 name = "Boot handoff"
 owner = "boot"
-state = "missing"
+state = "partial"
 specs = ["NT-BOOT-0001"]
-notes = "UEFI memory/config/kernel-entry handoff; chily boot-chain work is relevant but not directly sufficient"
+notes = "Static handoff validation, descriptor borrowing, layout assertions, and memory-map usability validation are implemented; loader integration and ACPI/boot-driver payloads remain missing"
 
 [[component]]
 id = "x64-cpu-nucleus"
@@ -31,6 +31,30 @@ owner = "hal"
 state = "missing"
 specs = []
 notes = "GDT/IDT/TSS, syscall entry, exceptions, control registers, processor initialization"
+
+[[component]]
+id = "nt-core-primitives"
+name = "NT core ABI primitives"
+owner = "executive"
+state = "implemented"
+specs = ["NT-CORE-0001"]
+notes = "Host-testable scalar/status/Unicode/object-attribute/time foundation; not yet wired to syscall or driver ABI dispatch"
+
+[[component]]
+id = "x64-feature-inventory"
+name = "x86-64 CPU feature inventory"
+owner = "hal"
+state = "implemented"
+specs = ["NT-HAL-0001"]
+notes = "CPUID feature queries and stable boot memory descriptor representation; CPU nucleus initialization remains missing"
+
+[[component]]
+id = "mm-physical-frame-allocator"
+name = "Pre-heap physical frame allocator"
+owner = "memory"
+state = "implemented"
+specs = ["NT-MM-0001"]
+notes = "Caller-buffer-backed contiguous frame allocation from boot memory descriptors; no paging, PFN database, or virtual memory yet"
 
 [[component]]
 id = "hal"

@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Shared target-independent NT primitives.
-//!
-//! This crate intentionally starts small. ABI layout and behavioral semantics
-//! must be linked to specification IDs as implementation grows.
 
 #![no_std]
 #![forbid(unsafe_op_in_unsafe_fn)]
@@ -14,12 +11,28 @@ pub struct NtStatus(pub u32);
 
 impl NtStatus {
     pub const SUCCESS: Self = Self(0x0000_0000);
-    pub const INVALID_PARAMETER: Self = Self(0xC000_000D);
+    pub const WAIT_0: Self = Self(0x0000_0000);
+    pub const TIMEOUT: Self = Self(0x0000_0102);
+    pub const PENDING: Self = Self(0x0000_0103);
+    pub const MORE_PROCESSING_REQUIRED: Self = Self(0x0000_0016);
+    pub const BUFFER_TOO_SMALL: Self = Self(0xC000_0023);
+    pub const OBJECT_TYPE_MISMATCH: Self = Self(0xC000_0024);
+    pub const OBJECT_NAME_INVALID: Self = Self(0xC000_0033);
+    pub const OBJECT_NAME_NOT_FOUND: Self = Self(0xC000_0034);
+    pub const OBJECT_NAME_COLLISION: Self = Self(0xC000_0035);
+    pub const OBJECT_PATH_NOT_FOUND: Self = Self(0xC000_003A);
+    pub const OBJECT_PATH_SYNTAX_BAD: Self = Self(0xC000_003B);
+    pub const UNSUCCESSFUL: Self = Self(0xC000_0001);
+    pub const NOT_IMPLEMENTED: Self = Self(0xC000_0002);
+    pub const INVALID_INFO_CLASS: Self = Self(0xC000_0003);
+    pub const INFO_LENGTH_MISMATCH: Self = Self(0xC000_0004);
     pub const ACCESS_VIOLATION: Self = Self(0xC000_0005);
     pub const INVALID_HANDLE: Self = Self(0xC000_0008);
-    pub const OBJECT_NAME_NOT_FOUND: Self = Self(0xC000_0034);
-    pub const OBJECT_TYPE_MISMATCH: Self = Self(0xC000_0024);
-    pub const UNSUCCESSFUL: Self = Self(0xC000_0001);
+    pub const INVALID_PARAMETER: Self = Self(0xC000_000D);
+    pub const NO_MEMORY: Self = Self(0xC000_0017);
+    pub const ACCESS_DENIED: Self = Self(0xC000_0022);
+    pub const INSUFFICIENT_RESOURCES: Self = Self(0xC000_009A);
+    pub const INVALID_ALIGNMENT: Self = Self(0xC000_0270);
 
     #[must_use]
     pub const fn severity(self) -> u32 {
@@ -27,8 +40,38 @@ impl NtStatus {
     }
 
     #[must_use]
+    pub const fn facility(self) -> u32 {
+        (self.0 >> 16) & 0xfff
+    }
+
+    #[must_use]
+    pub const fn code(self) -> u16 {
+        (self.0 & 0xffff) as u16
+    }
+
+    #[must_use]
+    pub const fn is_customer_defined(self) -> bool {
+        self.0 & 0x2000_0000 != 0
+    }
+
+    #[must_use]
     pub const fn is_success(self) -> bool {
         (self.0 as i32) >= 0
+    }
+
+    #[must_use]
+    pub const fn is_informational(self) -> bool {
+        self.severity() == 1
+    }
+
+    #[must_use]
+    pub const fn is_warning(self) -> bool {
+        self.severity() == 2
+    }
+
+    #[must_use]
+    pub const fn is_error(self) -> bool {
+        self.severity() == 3
     }
 }
 
@@ -37,12 +80,97 @@ pub type NtBoolean = u8;
 pub type NtHandle = usize;
 pub type NtAccessMask = u32;
 pub type NtLargeInteger = i64;
+pub type NtUnicodeChar = u16;
+
+pub const NT_HANDLE_INVALID: NtHandle = usize::MAX;
+
+pub mod access {
+    pub const DELETE: u32 = 0x0001_0000;
+    pub const READ_CONTROL: u32 = 0x0002_0000;
+    pub const WRITE_DAC: u32 = 0x0004_0000;
+    pub const WRITE_OWNER: u32 = 0x0008_0000;
+    pub const SYNCHRONIZE: u32 = 0x0010_0000;
+    pub const STANDARD_RIGHTS_REQUIRED: u32 = 0x000f_0000;
+    pub const STANDARD_RIGHTS_ALL: u32 = 0x001f_0000;
+    pub const SPECIFIC_RIGHTS_ALL: u32 = 0x0000_ffff;
+    pub const ACCESS_SYSTEM_SECURITY: u32 = 0x0100_0000;
+    pub const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
+    pub const GENERIC_READ: u32 = 0x8000_0000;
+    pub const GENERIC_WRITE: u32 = 0x4000_0000;
+    pub const GENERIC_EXECUTE: u32 = 0x2000_0000;
+    pub const GENERIC_ALL: u32 = 0x1000_0000;
+}
+
+/// UTF-16 string view used by NT native interfaces.
+///
+/// `length` and `maximum_length` are byte counts, excluding a terminator.
+/// The raw buffer representation matches the public WDK `UNICODE_STRING`
+/// contract; ownership remains with the caller.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct UnicodeString {
+    pub length: u16,
+    pub maximum_length: u16,
+    pub buffer: *mut NtUnicodeChar,
+}
+
+unsafe impl Send for UnicodeString {}
+unsafe impl Sync for UnicodeString {}
+
+impl UnicodeString {
+    pub const EMPTY: Self = Self {
+        length: 0,
+        maximum_length: 0,
+        buffer: core::ptr::null_mut(),
+    };
+
+    /// Constructs a string view from caller-owned UTF-16 storage.
+    ///
+    /// # Safety
+    /// `buffer` must remain valid for `len` bytes for the lifetime of the use.
+    /// `len` and `maximum_len` must be even, `len <= maximum_len`, and both
+    /// must fit in the ABI's 16-bit byte-count fields.
+    pub unsafe fn from_parts(
+        buffer: *mut NtUnicodeChar,
+        len: usize,
+        maximum_len: usize,
+    ) -> Result<Self, NtStatus> {
+        if len % 2 != 0 || maximum_len % 2 != 0 || len > maximum_len {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        if len > u16::MAX as usize || maximum_len > u16::MAX as usize {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        if len != 0 && buffer.is_null() {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        Ok(Self {
+            length: len as u16,
+            maximum_length: maximum_len as u16,
+            buffer,
+        })
+    }
+
+    #[must_use]
+    pub const fn len_bytes(&self) -> usize {
+        self.length as usize
+    }
+
+    #[must_use]
+    pub const fn len_chars(&self) -> usize {
+        self.length as usize / 2
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<UnicodeString>() == 16);
+const _: () = assert!(core::mem::align_of::<UnicodeString>() == 8);
 
 /// Object attributes as passed across NT native interfaces.
-///
-/// The layout assertion covers x86-64 Windows ABI expectations for the fields
-/// represented here. Pointer-sized fields use `usize` until the final ABI crate
-/// replaces them with exact serialized forms.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ObjectAttributes {
@@ -54,7 +182,62 @@ pub struct ObjectAttributes {
     pub security_quality_of_service: usize,
 }
 
+pub const OBJ_INHERIT: u32 = 0x0000_0002;
+pub const OBJ_PERMANENT: u32 = 0x0000_0010;
+pub const OBJ_EXCLUSIVE: u32 = 0x0000_0020;
+pub const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
+pub const OBJ_OPENIF: u32 = 0x0000_0080;
+pub const OBJ_OPENLINK: u32 = 0x0000_0100;
+pub const OBJ_KERNEL_HANDLE: u32 = 0x0000_0200;
+pub const OBJ_FORCE_ACCESS_CHECK: u32 = 0x0000_0400;
+pub const OBJ_VALID_ATTRIBUTES: u32 = 0x0000_07f2;
+
+impl ObjectAttributes {
+    pub fn validate(&self) -> Result<(), NtStatus> {
+        if self.length as usize != core::mem::size_of::<Self>() {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        if self.attributes & !OBJ_VALID_ATTRIBUTES != 0 {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        Ok(())
+    }
+}
+
 const _: () = assert!(core::mem::size_of::<ObjectAttributes>() == 48);
+const _: () = assert!(core::mem::offset_of!(ObjectAttributes, root_directory) == 8);
+const _: () = assert!(core::mem::offset_of!(ObjectAttributes, object_name) == 16);
+const _: () = assert!(core::mem::offset_of!(ObjectAttributes, security_descriptor) == 32);
+const _: () = assert!(core::mem::offset_of!(ObjectAttributes, security_quality_of_service) == 40);
+
+/// Windows file-time quantum: 100 ns.
+pub const FILETIME_TICKS_PER_SECOND: u64 = 10_000_000;
+/// Ticks between 1601-01-01 and 1970-01-01.
+pub const FILETIME_UNIX_EPOCH_OFFSET: u64 = 11_644_473_600 * FILETIME_TICKS_PER_SECOND;
+
+#[must_use]
+pub const fn unix_time_to_filetime(seconds: i64, nanoseconds: u32) -> Option<u64> {
+    if nanoseconds >= 1_000_000_000 {
+        return None;
+    }
+    let sec_ticks = (seconds as i128) * (FILETIME_TICKS_PER_SECOND as i128)
+        + FILETIME_UNIX_EPOCH_OFFSET as i128;
+    let sub_ticks = ((nanoseconds as u64) / 100) as i128;
+    let total = sec_ticks + sub_ticks;
+    if total < 0 || total > u64::MAX as i128 {
+        None
+    } else {
+        Some(total as u64)
+    }
+}
+
+#[must_use]
+pub const fn filetime_to_unix_time(filetime: u64) -> (i64, u32) {
+    let ticks = filetime as i128 - FILETIME_UNIX_EPOCH_OFFSET as i128;
+    let seconds = ticks.div_euclid(FILETIME_TICKS_PER_SECOND as i128) as i64;
+    let rem = ticks.rem_euclid(FILETIME_TICKS_PER_SECOND as i128) as u64;
+    (seconds, (rem * 100) as u32)
+}
 
 /// Compile-time target feature facts for the initial compatibility profile.
 pub mod target {
@@ -65,12 +248,63 @@ pub mod target {
 
 #[cfg(test)]
 mod tests {
-    use super::NtStatus;
+    use super::*;
 
     #[test]
     fn status_classification() {
         assert!(NtStatus::SUCCESS.is_success());
         assert!(!NtStatus::INVALID_PARAMETER.is_success());
         assert_eq!(NtStatus::INVALID_PARAMETER.severity(), 3);
+        assert_eq!(NtStatus::INVALID_PARAMETER.facility(), 0);
+        assert_eq!(NtStatus::INVALID_PARAMETER.code(), 0x000d);
+        assert!(NtStatus::INVALID_PARAMETER.is_error());
+        assert!(!NtStatus::SUCCESS.is_customer_defined());
+    }
+
+    #[test]
+    fn unicode_string_layout_and_validation() {
+        let mut data = [u16::from(b'A'), u16::from(b'B')];
+        let value = unsafe {
+            UnicodeString::from_parts(data.as_mut_ptr(), 4, 4).expect("valid unicode string")
+        };
+        assert_eq!(value.len_bytes(), 4);
+        assert_eq!(value.len_chars(), 2);
+        assert!(!value.is_empty());
+        assert!(unsafe { UnicodeString::from_parts(data.as_mut_ptr(), 3, 4) }.is_err());
+        assert!(unsafe { UnicodeString::from_parts(data.as_mut_ptr(), 6, 4) }.is_err());
+        assert!(unsafe { UnicodeString::from_parts(core::ptr::null_mut(), 2, 2) }.is_err());
+    }
+
+    #[test]
+    fn object_attribute_validation() {
+        let attributes = ObjectAttributes {
+            length: 48,
+            attributes: OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+            ..ObjectAttributes::default()
+        };
+        assert!(attributes.validate().is_ok());
+        assert!(ObjectAttributes::default().validate().is_err());
+        assert!(ObjectAttributes {
+            length: 48,
+            attributes: 0x8000_0000,
+            ..ObjectAttributes::default()
+        }
+        .validate()
+        .is_err());
+    }
+
+    #[test]
+    fn filetime_epoch_conversion() {
+        assert_eq!(
+            unix_time_to_filetime(0, 0),
+            Some(FILETIME_UNIX_EPOCH_OFFSET)
+        );
+        let filetime = unix_time_to_filetime(1_700_000_000, 123_456_700).unwrap();
+        assert_eq!(
+            filetime_to_unix_time(filetime),
+            (1_700_000_000, 123_456_700)
+        );
+        assert_eq!(unix_time_to_filetime(0, 1_000_000_000), None);
+        assert_eq!(filetime_to_unix_time(0).0, -11_644_473_600);
     }
 }

@@ -5,8 +5,8 @@ owner = "boot"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "inference"
 confidence = "medium"
-implementation = ""
-tests = []
+implementation = "crates/north-kernel/src/lib.rs"
+tests = ["cargo test --workspace: north-kernel unit tests"]
 
 [behavior]
 summary = "The boot loader transfers a versioned memory/configuration handoff to the kernel before any executive initialization."

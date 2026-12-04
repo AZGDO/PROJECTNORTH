@@ -1,0 +1,29 @@
+id = "NT-HAL-0001"
+title = "x64 CPU feature inventory and boot memory descriptor layout"
+state = "specified"
+owner = "hal"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-hal-x64/src/lib.rs"
+tests = ["cargo test --workspace: north-hal-x64 unit tests"]
+
+[behavior]
+summary = "The x64 hardware nucleus exposes architectural CPUID feature facts and a stable internal boot memory-descriptor ABI needed by kernel initialization."
+preconditions = [
+  "execution target is x86-64",
+  "CPUID leaves outside the advertised maximum are not used",
+]
+requirements = [
+  "CPUID feature queries return false for features whose required leaf is unavailable",
+  "APIC, x2APIC, TSC deadline, invariant TSC, PCID, INVPCID, NX, SMEP, SMAP, XSAVE, AVX, AVX2, and AVX512F use architecturally defined CPUID bits",
+  "IRQL preserves NT numeric ordering",
+  "boot memory descriptors have a stable repr(C) layout with a repr(u32) memory-kind discriminator",
+]
+uncertainty = [
+  "Mitigation policy and errata handling are not yet implemented",
+  "CPUID facts are hardware facts, not yet Windows compatibility evidence",
+]
+
+[provenance]
+notes = "Architectural CPUID bit assignments are public Intel/AMD interface facts; IRQL numeric ordering is documented in Microsoft driver documentation."

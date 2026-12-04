@@ -1,0 +1,30 @@
+id = "NT-CORE-0001"
+title = "NT scalar, status, Unicode string, object attribute, and time primitives"
+state = "specified"
+owner = "executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-core/src/lib.rs"
+tests = ["cargo test --workspace: north-core unit tests"]
+
+[behavior]
+summary = "Shared NT ABI primitives preserve documented widths, layouts, status bit fields, object-attribute validation, UTF-16 byte-count semantics, and Windows file-time epoch conversion."
+preconditions = [
+  "target architecture is x86-64 Windows ABI",
+  "callers retain ownership of memory referenced by UnicodeString and ObjectAttributes",
+]
+requirements = [
+  "NTSTATUS exposes severity, facility, code, customer bit, and success classification without changing the raw value",
+  "UNICODE_STRING-equivalent length fields are byte counts and reject odd or inconsistent lengths at construction boundaries",
+  "OBJECT_ATTRIBUTES-equivalent layout is 48 bytes on x64 with root/name/security fields at their documented offsets",
+  "ObjectAttributes validation rejects wrong length and undefined attribute bits",
+  "file time uses 100 ns ticks since 1601-01-01 and losslessly round-trips representable Unix timestamps",
+]
+uncertainty = [
+  "Object attribute validation order against real Windows is not yet black-box established",
+  "The complete public NTSTATUS inventory is not yet imported",
+]
+
+[provenance]
+notes = "Public WDK/SDK documented structure and status bit layout. This implementation uses interface facts only; no decompiler-derived implementation content."

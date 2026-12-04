@@ -10,3 +10,4 @@ description = "PROJECTNORTH kernel composition root"
 north-core = { path = "../north-core" }
 north-abi = { path = "../north-abi" }
 north-hal-x64 = { path = "../north-hal-x64" }
+north-mm = { path = "../north-mm" }

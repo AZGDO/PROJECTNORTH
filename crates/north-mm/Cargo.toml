@@ -1,0 +1,9 @@
+[package]
+name = "north-mm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+north-hal-x64 = { path = "../north-hal-x64" }

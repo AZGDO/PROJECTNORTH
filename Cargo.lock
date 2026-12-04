@@ -21,4 +21,12 @@ dependencies = [
  "north-abi",
  "north-core",
  "north-hal-x64",
+ "north-mm",
+]
+
+[[package]]
+name = "north-mm"
+version = "0.1.0"
+dependencies = [
+ "north-hal-x64",
 ]

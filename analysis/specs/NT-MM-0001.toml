@@ -1,0 +1,31 @@
+id = "NT-MM-0001"
+title = "Pre-heap physical frame allocation from boot memory descriptors"
+state = "specified"
+owner = "memory"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "medium"
+implementation = "crates/north-mm/src/lib.rs"
+tests = ["cargo test --workspace: north-mm unit tests"]
+
+[behavior]
+summary = "Before heap or demand paging exists, the kernel constructs a caller-buffer-backed contiguous physical frame allocator from immutable boot memory descriptors without allocating reserved holes or double-counting overlapping usable ranges."
+preconditions = [
+  "boot memory descriptors are immutable and use the PROJECTNORTH internal handoff layout",
+  "the caller supplies bitmap storage large enough for the frame span",
+]
+requirements = [
+  "only inward-aligned usable frames become allocatable",
+  "reserved, MMIO, firmware, loader, kernel-image, bad-memory, and holes remain allocated/reserved",
+  "overlapping usable ranges are counted once",
+  "allocation returns contiguous frame ranges with power-of-two physical frame alignment",
+  "free accepts only exactly allocated in-range page-aligned frames",
+  "allocation failure does not mutate allocator state",
+]
+uncertainty = [
+  "This is internal PROJECTNORTH behavior, not a claim about Microsoft memory-manager internals",
+  "Large-memory scalability and benchmark requirements are not yet established",
+]
+
+[provenance]
+notes = "Internal kernel-design requirement informed by public operating-system invariants. No Microsoft binary or decompiler evidence was used."

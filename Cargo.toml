@@ -4,6 +4,7 @@ members = [
     "crates/north-core",
     "crates/north-abi",
     "crates/north-hal-x64",
+    "crates/north-mm",
     "crates/north-kernel",
 ]
 
