@@ -1,0 +1,35 @@
+id = "NT-HAL-0006"
+title = "ACPI MADT interrupt-controller inventory"
+state = "specified"
+owner = "hal"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-hal-x64/src/acpi.rs"
+tests = ["cargo test --workspace: north-hal-x64 madt unit tests", "python3 scripts/run_boot_proof.py"]
+
+[behavior]
+summary = "The x64 HAL foundation parses a checksum-validated ACPI MADT and inventories local APIC address, processor local APIC/x2APIC entries, I/O APIC entries, and interrupt source overrides without allocation or unchecked length arithmetic."
+preconditions = [
+  "the XSDT inventory in NT-HAL-0005 has located a physical MADT",
+  "the MADT memory is readable in the controlled identity map",
+  "the table is checksum-validated before entries are consumed",
+]
+requirements = [
+  "the MADT standard header and fixed local-APIC fields are validated before entry iteration",
+  "processor local APIC entries have exact length 8 and count enabled/online-capable flags separately",
+  "I/O APIC entries have exact length 12 and expose the first address and global-system-interrupt base",
+  "interrupt source override entries have exact length 10",
+  "processor local x2APIC entries have exact length 16 and count enabled processors",
+  "unknown newer entry types are skipped only through valid nonzero length fields",
+  "zero-length, truncated, wrong-length, or table-overrunning entries are hard errors rather than desynchronizing iteration",
+  "the QEMU/OVMF proof reports at least one usable CPU and one I/O APIC with the architectural local APIC address",
+]
+uncertainty = [
+  "This is inventory only; local APIC/x2APIC programming, I/O APIC routing, interrupt source override policy, SMP startup, NMI/LINT configuration, and MSI remain unimplemented",
+  "The proof records aggregate counts, not yet a complete processor topology or interrupt-routing graph",
+  "The fixed proof buffer is controlled-test infrastructure, not production table-length policy",
+]
+
+[provenance]
+notes = "MADT layout, entry types, lengths, flags, and checksum rules are public ACPI interface facts. QEMU/OVMF serial output is black-box evidence for PROJECTNORTH behavior only, not Microsoft compatibility evidence."

@@ -137,6 +137,88 @@ pub fn xsdt_entry(data: &[u8], table_length: u32, index: usize) -> Option<u64> {
     Some(u64_at(data, offset))
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MadtInfo {
+    pub local_apic_address: u32,
+    pub processor_entries: usize,
+    pub enabled_processors: usize,
+    pub online_capable_processors: usize,
+    pub x2apic_entries: usize,
+    pub enabled_x2apic: usize,
+    pub ioapic_entries: usize,
+    pub interrupt_source_overrides: usize,
+    pub first_ioapic_address: u32,
+    pub first_ioapic_gsi_base: u32,
+}
+
+/// Parse a checksum-validated Multiple APIC Description Table.
+///
+/// Unknown entry types are skipped according to their architectural length
+/// byte so newer ACPI entry types do not make an otherwise valid table
+/// unusable. Malformed lengths are hard errors because skipping them could
+/// desynchronize all following entries.
+pub fn parse_madt(data: &[u8]) -> Result<MadtInfo, AcpiError> {
+    let header = parse_sdt_header(data, Some(MADT_SIGNATURE))?;
+    let table_length = header.length as usize;
+    if table_length < SDT_HEADER_BYTES + 8 {
+        return Err(AcpiError::BadLength);
+    }
+
+    let mut info = MadtInfo {
+        local_apic_address: u32_at(data, SDT_HEADER_BYTES),
+        ..MadtInfo::default()
+    };
+    let mut offset = SDT_HEADER_BYTES + 8;
+    while offset < table_length {
+        if offset + 2 > table_length {
+            return Err(AcpiError::BadLength);
+        }
+        let entry_type = data[offset];
+        let entry_length = usize::from(data[offset + 1]);
+        if entry_length < 2 || offset + entry_length > table_length {
+            return Err(AcpiError::BadLength);
+        }
+        match entry_type {
+            0 => {
+                if entry_length != 8 {
+                    return Err(AcpiError::BadLength);
+                }
+                let flags = u32_at(data, offset + 4);
+                info.processor_entries += 1;
+                info.enabled_processors += usize::from(flags & 1 != 0);
+                info.online_capable_processors += usize::from(flags & 2 != 0);
+            }
+            1 => {
+                if entry_length != 12 {
+                    return Err(AcpiError::BadLength);
+                }
+                if info.ioapic_entries == 0 {
+                    info.first_ioapic_address = u32_at(data, offset + 4);
+                    info.first_ioapic_gsi_base = u32_at(data, offset + 8);
+                }
+                info.ioapic_entries += 1;
+            }
+            2 => {
+                if entry_length != 10 {
+                    return Err(AcpiError::BadLength);
+                }
+                info.interrupt_source_overrides += 1;
+            }
+            9 => {
+                if entry_length != 16 {
+                    return Err(AcpiError::BadLength);
+                }
+                let flags = u32_at(data, offset + 8);
+                info.x2apic_entries += 1;
+                info.enabled_x2apic += usize::from(flags & 1 != 0);
+            }
+            _ => {}
+        }
+        offset += entry_length;
+    }
+    Ok(info)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +299,68 @@ mod tests {
             parse_sdt_header(&corrupted[..length as usize], Some(XSDT_SIGNATURE)),
             Err(AcpiError::BadChecksum)
         );
+    }
+
+    fn madt() -> ([u8; 128], usize) {
+        let mut data = [0u8; 128];
+        let length = SDT_HEADER_BYTES + 8 + 8 + 12 + 10 + 4;
+        data[..4].copy_from_slice(MADT_SIGNATURE);
+        data[4..8].copy_from_slice(&(length as u32).to_le_bytes());
+        data[8] = 3;
+        data[36..40].copy_from_slice(&0xfee0_0000u32.to_le_bytes());
+
+        let mut offset = SDT_HEADER_BYTES + 8;
+        data[offset] = 0;
+        data[offset + 1] = 8;
+        data[offset + 2] = 0;
+        data[offset + 3] = 1;
+        data[offset + 4..offset + 8].copy_from_slice(&1u32.to_le_bytes());
+        offset += 8;
+
+        data[offset] = 1;
+        data[offset + 1] = 12;
+        data[offset + 2] = 1;
+        data[offset + 4..offset + 8].copy_from_slice(&0xfec0_0000u32.to_le_bytes());
+        data[offset + 8..offset + 12].copy_from_slice(&0u32.to_le_bytes());
+        offset += 12;
+
+        data[offset] = 2;
+        data[offset + 1] = 10;
+        data[offset + 2] = 0;
+        data[offset + 3] = 0;
+        data[offset + 4..offset + 8].copy_from_slice(&2u32.to_le_bytes());
+        offset += 10;
+
+        data[offset] = 0x7f;
+        data[offset + 1] = 4;
+        fix_checksum(&mut data[..length], 9);
+        (data, length)
+    }
+
+    #[test]
+    fn madt_parses_processors_ioapic_overrides_and_skips_unknown_entries() {
+        let (table, length) = madt();
+        let parsed = parse_madt(&table[..length]).unwrap();
+        assert_eq!(parsed.local_apic_address, 0xfee0_0000);
+        assert_eq!(parsed.processor_entries, 1);
+        assert_eq!(parsed.enabled_processors, 1);
+        assert_eq!(parsed.online_capable_processors, 0);
+        assert_eq!(parsed.ioapic_entries, 1);
+        assert_eq!(parsed.first_ioapic_address, 0xfec0_0000);
+        assert_eq!(parsed.first_ioapic_gsi_base, 0);
+        assert_eq!(parsed.interrupt_source_overrides, 1);
+    }
+
+    #[test]
+    fn madt_rejects_desynchronizing_entry_lengths() {
+        let (mut table, length) = madt();
+        table[SDT_HEADER_BYTES + 9] = 7;
+        fix_checksum(&mut table[..length], 9);
+        assert_eq!(parse_madt(&table[..length]), Err(AcpiError::BadLength));
+
+        let (mut truncated, length) = madt();
+        truncated[SDT_HEADER_BYTES + 9] = 2;
+        fix_checksum(&mut truncated[..length], 9);
+        assert_eq!(parse_madt(&truncated[..length]), Err(AcpiError::BadLength));
     }
 }

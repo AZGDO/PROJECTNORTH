@@ -13,8 +13,8 @@ pub mod serial;
 pub mod uefi;
 
 use north_hal_x64::acpi::{
-    parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count, FADT_SIGNATURE, HPET_SIGNATURE,
-    MADT_SIGNATURE, XSDT_SIGNATURE,
+    parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count, FADT_SIGNATURE,
+    HPET_SIGNATURE, MADT_SIGNATURE, XSDT_SIGNATURE,
 };
 use north_hal_x64::cpu_tables::{
     initialize_kernel_gdt, install_idt_gate, load_idt, load_kernel_gdt, InterruptGateDescriptor,
@@ -331,7 +331,7 @@ unsafe fn read_identity_bytes(physical: u64, out: &mut [u8]) -> bool {
 /// Uses identity-mapped physical memory after the controlled paging proof. The
 /// firmware-provided RSDP/XSDT pointers must describe memory owned by ACPI/firmware
 /// and must not be mutated during the proof.
-unsafe fn acpi_inventory_proof(rsdp_physical: u64) -> bool {
+unsafe fn acpi_inventory_proof(rsdp_physical: u64, madt_physical: &mut u64) -> bool {
     if rsdp_physical == 0 {
         serial::print_str("NORTH: acpi rsdp missing\n");
         return false;
@@ -396,6 +396,9 @@ unsafe fn acpi_inventory_proof(rsdp_physical: u64) -> bool {
         }
         if &signature == MADT_SIGNATURE {
             apic += 1;
+            if *madt_physical == 0 {
+                *madt_physical = table_physical;
+            }
         } else if &signature == FADT_SIGNATURE {
             facp += 1;
         } else if &signature == HPET_SIGNATURE {
@@ -406,6 +409,53 @@ unsafe fn acpi_inventory_proof(rsdp_physical: u64) -> bool {
         "NORTH: acpi xsdt entries {entries} apic{apic} facp{facp} hpet{hpet}\n"
     ));
     entries != 0 && apic != 0 && facp != 0
+}
+
+/// Validate and summarize the real firmware MADT for later APIC/SMP work.
+///
+/// # Safety
+/// Uses the same bounded identity-mapped physical-memory access rules as
+/// `acpi_inventory_proof`.
+unsafe fn madt_inventory_proof(madt_physical: u64) -> bool {
+    if madt_physical == 0 {
+        serial::print_str("NORTH: madt missing\n");
+        return false;
+    }
+    let mut prefix = [0u8; 36];
+    if !unsafe { read_identity_bytes(madt_physical, &mut prefix) } || &prefix[..4] != MADT_SIGNATURE
+    {
+        serial::print_str("NORTH: madt unreadable\n");
+        return false;
+    }
+    let length = u32::from_le_bytes(prefix[4..8].try_into().unwrap()) as usize;
+    if length > 4096 {
+        serial::print_str("NORTH: madt too large for proof buffer\n");
+        return false;
+    }
+    let mut bytes = [0u8; 4096];
+    if !unsafe { read_identity_bytes(madt_physical, &mut bytes[..length]) } {
+        serial::print_str("NORTH: madt body unreadable\n");
+        return false;
+    }
+    let madt = match parse_madt(&bytes[..length]) {
+        Ok(madt) => madt,
+        Err(error) => {
+            serial::print_fmt(format_args!("NORTH: madt error {error:?}\n"));
+            return false;
+        }
+    };
+    let usable_cpus = madt.enabled_processors + madt.enabled_x2apic;
+    serial::print_fmt(format_args!(
+        "NORTH: madt lapic {:#x} cpus{}/{} x2apic{}/{} ioapic{} iso{}\n",
+        madt.local_apic_address,
+        usable_cpus,
+        madt.processor_entries + madt.x2apic_entries,
+        madt.enabled_x2apic,
+        madt.x2apic_entries,
+        madt.ioapic_entries,
+        madt.interrupt_source_overrides
+    ));
+    usable_cpus != 0 && madt.ioapic_entries != 0
 }
 
 /// Run the bare-metal proof after firmware has supplied boot services.
@@ -493,8 +543,13 @@ pub unsafe fn boot_proof(
         stats.highest_exclusive_frame << 12
     ));
 
-    if !unsafe { acpi_inventory_proof(handoff.acpi_rsdp_physical) } {
+    let mut madt_physical = 0u64;
+    if !unsafe { acpi_inventory_proof(handoff.acpi_rsdp_physical, &mut madt_physical) } {
         serial::print_str("NORTH: acpi inventory validation failed\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    }
+    if !unsafe { madt_inventory_proof(madt_physical) } {
+        serial::print_str("NORTH: madt validation failed\n");
         return Err(uefi::EFI_LOAD_ERROR);
     }
 

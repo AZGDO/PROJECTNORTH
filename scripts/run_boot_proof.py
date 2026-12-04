@@ -26,6 +26,7 @@ PROOF_MARKERS = [
     "NORTH: usable frames ",
     "NORTH: acpi rsdp rev2 ",
     "NORTH: acpi xsdt entries ",
+    "NORTH: madt lapic ",
     "NORTH: paging memory probe ok1 ",
     "NORTH: frame lifecycle alloc ",
     "NORTH: proof complete",

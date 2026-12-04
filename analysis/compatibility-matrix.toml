@@ -69,8 +69,8 @@ id = "hal"
 name = "Hardware abstraction layer"
 owner = "hal"
 state = "partial"
-specs = ["NT-HAL-0005"]
-notes = "UEFI ACPI RSDP discovery, checksum-validated XSDT inventory, and QEMU APIC/FACP/HPET presence proof are implemented; MADT parsing, APIC/x2APIC control, timers, ACPI namespace/routing, DMA, MSI, and SMP remain missing"
+specs = ["NT-HAL-0005", "NT-HAL-0006"]
+notes = "UEFI ACPI RSDP discovery, checksum-validated XSDT inventory, MADT CPU/I/O-APIC/interrupt-source-override inventory, and QEMU APIC/FACP/HPET presence proof are implemented; APIC/x2APIC control, interrupt routing, timers, ACPI namespace, DMA, MSI, and SMP remain missing"
 
 [[component]]
 id = "ke"
