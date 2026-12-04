@@ -1,0 +1,177 @@
+# PROJECTNORTH compatibility matrix seed.
+# States: missing, specified, partial, implemented, black-box-pass, driver-pass,
+# parity-claimed, versioned-out, not-applicable.
+
+[metadata]
+version = 1
+updated = "2026-12-04"
+primary_target = "windows-11-24h2-x64"
+secondary_target = "windows-server-2025-x64"
+rolling_target = "windows-11-25h2-x64"
+
+[summary]
+nt_syscall_count_server2025_win11_25h2 = 489
+win32k_syscall_count_server2025 = 1480
+win32k_syscall_count_win11_25h2 = 1485
+initial_scope = "ntoskrnl plus hal-facing x64 kernel compatibility"
+win32k_scope = "outside-initial-scope"
+
+[[component]]
+id = "boot-handoff"
+name = "Boot handoff"
+owner = "boot"
+state = "missing"
+specs = ["NT-BOOT-0001"]
+notes = "UEFI memory/config/kernel-entry handoff; chily boot-chain work is relevant but not directly sufficient"
+
+[[component]]
+id = "x64-cpu-nucleus"
+name = "x86-64 CPU nucleus"
+owner = "hal"
+state = "missing"
+specs = []
+notes = "GDT/IDT/TSS, syscall entry, exceptions, control registers, processor initialization"
+
+[[component]]
+id = "hal"
+name = "Hardware abstraction layer"
+owner = "hal"
+state = "missing"
+specs = []
+notes = "APIC/x2APIC, timers, ACPI, DMA, MSI, SMP"
+
+[[component]]
+id = "ke"
+name = "Kernel nucleus (Ke/Ki)"
+owner = "kernel"
+state = "missing"
+specs = ["NT-SYSCALL-DISPATCH-0001"]
+notes = "IRQL, dispatcher, scheduler, traps, DPC/APC, synchronization"
+
+[[component]]
+id = "ex"
+name = "Executive/runtime (Ex/RTL)"
+owner = "executive"
+state = "missing"
+specs = []
+notes = "Initialization, pools, work items, runtime support"
+
+[[component]]
+id = "ob"
+name = "Object manager"
+owner = "object"
+state = "missing"
+specs = []
+notes = "Types, namespace, handles, lifetime, callbacks"
+
+[[component]]
+id = "mm"
+name = "Memory manager"
+owner = "memory"
+state = "missing"
+specs = []
+notes = "Physical memory, virtual memory, sections, faults, working sets"
+
+[[component]]
+id = "ps"
+name = "Process and thread manager"
+owner = "process"
+state = "missing"
+specs = []
+notes = "Processes, threads, jobs, notifications, lifecycle"
+
+[[component]]
+id = "se"
+name = "Security reference monitor"
+owner = "security"
+state = "missing"
+specs = []
+notes = "Tokens, ACLs, privileges, auditing, impersonation"
+
+[[component]]
+id = "io"
+name = "I/O manager"
+owner = "io"
+state = "missing"
+specs = []
+notes = "Drivers, devices, files, IRPs, completion, buffering"
+
+[[component]]
+id = "pnp"
+name = "Plug and Play manager"
+owner = "io"
+state = "missing"
+specs = []
+notes = "Device tree, enumeration, resources, PnP state machines"
+
+[[component]]
+id = "power"
+name = "Power manager"
+owner = "power"
+state = "missing"
+specs = []
+notes = "System/device power states and power IRP ordering"
+
+[[component]]
+id = "cm"
+name = "Configuration manager"
+owner = "registry"
+state = "missing"
+specs = []
+notes = "Registry hives, keys, callbacks, security, transactions"
+
+[[component]]
+id = "cc"
+name = "Cache manager"
+owner = "memory"
+state = "missing"
+specs = []
+notes = "File cache maps, lazy writer, read-ahead/write-behind"
+
+[[component]]
+id = "alpc"
+name = "ALPC"
+owner = "ipc"
+state = "missing"
+specs = []
+notes = "Ports, messages, sections, completion lists, impersonation"
+
+[[component]]
+id = "etw-wmi"
+name = "ETW/WMI"
+owner = "diagnostics"
+state = "missing"
+specs = []
+notes = "Providers, sessions, kernel tracing, WMI interfaces"
+
+[[component]]
+id = "ktm-clfs"
+name = "KTM/CLFS"
+owner = "transactions"
+state = "missing"
+specs = []
+notes = "Transactions and common log file system"
+
+[[component]]
+id = "dbgk-kd"
+name = "Debugging infrastructure"
+owner = "debug"
+state = "missing"
+specs = []
+notes = "Debug objects, exception delivery, kernel debugger transport"
+
+[[component]]
+id = "whea"
+name = "WHEA"
+owner = "reliability"
+state = "missing"
+specs = []
+notes = "Hardware error architecture"
+
+[[component]]
+id = "verifier"
+name = "Driver/kernel verifier"
+owner = "validation"
+state = "missing"
+specs = []
+notes = "Strict validation and fault injection; internal analog can precede full compatibility"

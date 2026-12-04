@@ -1,0 +1,11 @@
+[package]
+name = "north-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PROJECTNORTH kernel composition root"
+
+[dependencies]
+north-core = { path = "../north-core" }
+north-abi = { path = "../north-abi" }
+north-hal-x64 = { path = "../north-hal-x64" }

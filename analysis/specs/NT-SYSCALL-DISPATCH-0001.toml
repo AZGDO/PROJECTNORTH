@@ -1,0 +1,29 @@
+id = "NT-SYSCALL-DISPATCH-0001"
+title = "x64 native syscall dispatch boundary"
+state = "draft"
+owner = "kernel"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = ""
+tests = []
+
+[behavior]
+summary = "User-mode native calls enter ring 0 through the x64 syscall path, are dispatched through a target-versioned system service table, and return NTSTATUS-compatible results without leaking kernel state."
+preconditions = [
+  "GDT/TSS and per-CPU kernel stack state are initialized",
+  "the target syscall table inventory has been imported and classified",
+]
+requirements = [
+  "syscall numbers outside the implemented target range return the target-compatible error behavior once black-box evidence establishes it",
+  "user pointers are validated according to each service's specification, never generically assumed safe",
+  "register preservation and user-visible side effects match target evidence",
+  "no kernel stack/register state leaks through uninitialized return values",
+]
+uncertainty = [
+  "Exact invalid-number behavior for the selected target build is not yet black-box established",
+  "Mitigation-specific entry/exit behavior requires hardware and configuration matrix research",
+]
+
+[provenance]
+notes = "Initial architectural requirement. Needs official documentation, syscall inventory, and black-box evidence before implementation can be considered specified."

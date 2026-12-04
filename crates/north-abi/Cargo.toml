@@ -1,0 +1,8 @@
+[package]
+name = "north-abi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Versioned NT ABI metadata schema and generated inventories"
+
+[dependencies]

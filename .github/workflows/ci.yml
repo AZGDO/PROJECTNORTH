@@ -1,0 +1,29 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate repository policy and Python tools
+        run: |
+          python -m py_compile scripts/*.py
+          python scripts/validate_repo.py
+          tmpdir="$(mktemp -d)"
+          python scripts/fetch_syscall_inventory.py --out "$tmpdir"
+          rm -rf "$tmpdir"
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - name: Test Rust workspace
+        run: cargo test --workspace

@@ -1,0 +1,3 @@
+# Reserved for reproducible PROJECTNORTH target configuration.
+# Keep global rustflags empty; experimental target settings belong in reviewed,
+# target-specific files with documentation.

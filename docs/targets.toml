@@ -1,0 +1,25 @@
+# Initial target profile seed. Exact media hashes and update levels are not yet
+# selected; this file is a schema placeholder, not a completed Phase 0 gate.
+
+[profile]
+architecture = "x86-64"
+primary_target = "windows-11-24h2-x64"
+secondary_target = "windows-server-2025-x64"
+rolling_target = "windows-11-25h2-x64"
+kernel_scope = "ntoskrnl-executive-kernel-plus-hal-abi"
+win32k_in_initial_scope = false
+
+[selection_status]
+reference_media_selected = false
+binary_hashes_recorded = false
+symbol_license_reviewed = false
+wdk_license_reviewed = false
+vm_topology_locked = false
+
+[vm_baseline_intent]
+accelerator = "hardware-accelerated-when-available"
+firmware = "UEFI"
+machine_type = "q35-or-equivalent"
+serial_logging = true
+gdbstub = true
+snapshot_reset = true

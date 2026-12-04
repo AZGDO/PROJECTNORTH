@@ -1,0 +1,28 @@
+id = "NT-BOOT-0001"
+title = "PROJECTNORTH internal boot handoff"
+state = "draft"
+owner = "boot"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "medium"
+implementation = ""
+tests = []
+
+[behavior]
+summary = "The boot loader transfers a versioned memory/configuration handoff to the kernel before any executive initialization."
+preconditions = [
+  "UEFI boot services have provided a complete memory map or a documented post-exit snapshot",
+  "serial or equivalent diagnostic output is available before complex initialization",
+]
+requirements = [
+  "handoff magic and ABI version are validated before dereference",
+  "memory descriptors are immutable during validation",
+  "ACPI table physical address may be zero only when explicitly marked absent",
+  "invalid handoff causes a controlled pre-kernel bugcheck-equivalent halt",
+]
+uncertainty = [
+  "Exact fields needed for ACPI, TPM, secure boot, hypervisor, graphics, and crashdump configuration are not yet inventoried",
+]
+
+[provenance]
+notes = "Internal design requirement, not a Microsoft compatibility contract. The private Microsoft winload/ntoskrnl handoff is explicitly out of scope unless future evidence requires it."
