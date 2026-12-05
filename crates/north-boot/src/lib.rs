@@ -40,9 +40,10 @@ use north_hal_x64::cpu_tables::{
     USER_CODE_SELECTOR, USER_DATA_SELECTOR,
 };
 use north_hal_x64::paging::{
-    initialize_identity_2m, large_page_entry_2m, map_small_page_identity, page_table_index,
-    read_cr3, translate_identity, write_cr3, PageTable, PageTableLevel, CR3_ADDRESS_MASK,
-    IDENTITY_MAP_BYTES_1GIB, PAGE_PRESENT, PAGE_SIZE_2M, PAGE_TABLE_ENTRIES, PAGE_WRITABLE,
+    initialize_identity_2m, invalidate_page, large_page_entry_2m, map_small_page_identity,
+    page_table_index, protect_small_page_identity, read_cr3, translate_identity, write_cr3,
+    PageTable, PageTableLevel, CR3_ADDRESS_MASK, IDENTITY_MAP_BYTES_1GIB, PAGE_PRESENT,
+    PAGE_SIZE_2M, PAGE_TABLE_ENTRIES, PAGE_WRITABLE,
 };
 use north_hal_x64::syscall::{
     read_msr, star_value, syscall_proof_sfmask, write_msr, EFER_SYSCALL_ENABLE, IA32_EFER,
@@ -115,6 +116,7 @@ static mut OBJECT_CLOSE_COUNT: u32 = 0;
 static mut DEMAND_PAGE_DATA_FRAME: u64 = 0;
 static mut DEMAND_PAGE_TABLE_FRAME: u64 = 0;
 static mut DEMAND_PAGE_RESOLVED: u8 = 0;
+static mut WRITE_PROTECT_PAGE_RESOLVED: u8 = 0;
 static mut CPU_LOCAL_STATE: CpuLocalState = CpuLocalState {
     self_address: 0,
     kernel_rsp0: 0,
@@ -126,6 +128,8 @@ static mut CPU_LOCAL_STATE: CpuLocalState = CpuLocalState {
 const LAPIC_EOI_ADDRESS: u64 = LAPIC_BASE + LAPIC_EOI as u64;
 const DEMAND_PAGE_VIRTUAL: u64 = 0xc020_0000;
 const DEMAND_PAGE_MAGIC: u64 = 0x4e4f_5254_4844_454d;
+const WRITE_PROTECT_PAGE_VIRTUAL: u64 = 0xc020_1000;
+const WRITE_PROTECT_PAGE_MAGIC: u64 = 0x4e4f_5254_4857_5254;
 const USER_CODE_VIRTUAL: u64 = 0xc000_0000;
 const USER_STACK_VIRTUAL: u64 = 0xc000_1000;
 const USER_STACK_TOP: u64 = 0xc000_2000;
@@ -216,6 +220,12 @@ unsafe extern "sysv64" fn north_exception_report(
     if vector == 14 && unsafe { resolve_demand_page_fault(cr2) } {
         serial::print_fmt(format_args!(
             "NORTH: demand fault resolved cr2 {cr2:#x} rip {rip:#x}\n"
+        ));
+        return 1;
+    }
+    if vector == 14 && unsafe { resolve_write_protect_fault(error_code, cr2) } {
+        serial::print_fmt(format_args!(
+            "NORTH: write fault resolved cr2 {cr2:#x} error {error_code:#x} rip {rip:#x}\n"
         ));
         return 1;
     }
@@ -1156,6 +1166,101 @@ unsafe fn demand_paging_proof(data_frame: u64, table_frame: u64) -> bool {
     value == DEMAND_PAGE_MAGIC
 }
 
+/// Resolve the single controlled write-protection fault by upgrading the
+/// proof page to writable and invalidating its stale TLB translation.
+///
+/// # Safety
+/// Runs in the controlled exception path with interrupts masked. The proof
+/// page hierarchy and backing frame must have been initialized exclusively
+/// for this fault-injection path.
+unsafe fn resolve_write_protect_fault(error_code: u64, cr2: u64) -> bool {
+    const PAGE_FAULT_PRESENT: u64 = 1;
+    const PAGE_FAULT_WRITE: u64 = 2;
+    if cr2 & !0xfff != WRITE_PROTECT_PAGE_VIRTUAL
+        || error_code & (PAGE_FAULT_PRESENT | PAGE_FAULT_WRITE)
+            != (PAGE_FAULT_PRESENT | PAGE_FAULT_WRITE)
+    {
+        return false;
+    }
+    let resolved =
+        unsafe { core::ptr::read_volatile(core::ptr::addr_of!(WRITE_PROTECT_PAGE_RESOLVED)) };
+    if resolved != 0 {
+        return false;
+    }
+    let tables = unsafe { &mut *core::ptr::addr_of_mut!(IDENTITY_PAGE_TABLES) };
+    let pml4_physical = core::ptr::from_mut(&mut tables.pml4) as u64;
+    let changed = unsafe {
+        protect_small_page_identity(pml4_physical, WRITE_PROTECT_PAGE_VIRTUAL, false, true, true)
+    };
+    if !matches!(changed, Ok(Some(_))) {
+        return false;
+    }
+    unsafe {
+        invalidate_page(WRITE_PROTECT_PAGE_VIRTUAL);
+        core::ptr::write_volatile(core::ptr::addr_of_mut!(WRITE_PROTECT_PAGE_RESOLVED), 1);
+    }
+    true
+}
+
+/// Prove that a present read-only small-page write faults, the fault handler
+/// can adjust permissions, and the faulting write resumes successfully.
+///
+/// # Safety
+/// Requires the demand-page proof's controlled small-page hierarchy and an
+/// exclusively owned aligned backing frame inside the identity range.
+unsafe fn write_protect_fault_proof(data_frame: u64) -> bool {
+    if data_frame >= IDENTITY_MAP_BYTES_1GIB {
+        serial::print_str("NORTH: write proof frame outside identity range\n");
+        return false;
+    }
+    let tables = unsafe { &mut *core::ptr::addr_of_mut!(IDENTITY_PAGE_TABLES) };
+    let pml4_physical = core::ptr::from_mut(&mut tables.pml4) as u64;
+    let mut allocate_table = || None;
+    if unsafe {
+        map_small_page_identity(
+            pml4_physical,
+            WRITE_PROTECT_PAGE_VIRTUAL,
+            data_frame,
+            false,
+            &mut allocate_table,
+        )
+    }
+    .is_err()
+    {
+        serial::print_str("NORTH: write proof map failed\n");
+        return false;
+    }
+    if !matches!(
+        unsafe {
+            protect_small_page_identity(
+                pml4_physical,
+                WRITE_PROTECT_PAGE_VIRTUAL,
+                false,
+                false,
+                true,
+            )
+        },
+        Ok(Some(_))
+    ) {
+        serial::print_str("NORTH: write proof protect failed\n");
+        return false;
+    }
+    unsafe {
+        invalidate_page(WRITE_PROTECT_PAGE_VIRTUAL);
+        core::ptr::write_volatile(core::ptr::addr_of_mut!(WRITE_PROTECT_PAGE_RESOLVED), 0);
+        core::ptr::write_volatile(
+            WRITE_PROTECT_PAGE_VIRTUAL as *mut u64,
+            WRITE_PROTECT_PAGE_MAGIC,
+        );
+    }
+    let value = unsafe { core::ptr::read_volatile(WRITE_PROTECT_PAGE_VIRTUAL as *const u64) };
+    serial::print_fmt(format_args!(
+        "NORTH: write protect fault ok{}\n",
+        (value == WRITE_PROTECT_PAGE_MAGIC) as u8
+    ));
+    value == WRITE_PROTECT_PAGE_MAGIC
+}
+
 /// Map and enter a two-instruction ring3 proof program whose second SYSCALL
 /// deliberately terminates in controlled kernel evidence.
 ///
@@ -1182,7 +1287,9 @@ unsafe fn enter_syscall_user_mode_proof(
         0xb8, 0x4e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_PROOF_SERVICE
         0x0f, 0x05, // syscall
         0x48, 0x3d, 0x54, 0x52, 0x4f, 0x4e, // cmp rax, SYSCALL_PROOF_RESULT
-        0x75, 0x07, // skip the second syscall sequence if the kernel returned the wrong value
+        0x75, 0x11, // skip the second syscall sequence if the kernel returned the wrong value
+        0x49, 0xba, 0xf0, 0x1f, 0x00, 0xc0, 0x00, 0x00, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 16 (caller-saved state does not survive the first service)
         0xb8, 0x4e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_PROOF_SERVICE
         0x0f, 0x05, // syscall
         0xb8, 0x48, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
@@ -1436,7 +1543,9 @@ pub unsafe fn boot_proof(
         Ok(page_table_frame),
         Ok(demand_data_frame),
         Ok(demand_table_frame),
+        Ok(protect_data_frame),
     ) = (
+        allocator.allocate(1, 1),
         allocator.allocate(1, 1),
         allocator.allocate(1, 1),
         allocator.allocate(1, 1),
@@ -1454,6 +1563,10 @@ pub unsafe fn boot_proof(
     }
     if !unsafe { demand_paging_proof(demand_data_frame, demand_table_frame) } {
         serial::print_str("NORTH: demand paging proof failed\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    }
+    if !unsafe { write_protect_fault_proof(protect_data_frame) } {
+        serial::print_str("NORTH: write protect proof failed\n");
         return Err(uefi::EFI_LOAD_ERROR);
     }
     if !unsafe { enter_syscall_user_mode_proof(code_frame, stack_frame, page_table_frame) } {

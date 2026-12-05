@@ -1,0 +1,28 @@
+id = "NT-MM-0010"
+title = "Write-protection fault resolution proof"
+state = "specified"
+owner = "memory"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["python3 scripts/run_boot_proof.py: QEMU write-protection fault serial markers"]
+
+[behavior]
+summary = "The controlled bare-metal memory proof maps a 4 KiB page through the proof page hierarchy, narrows it to read-only with the small-page protection primitive, invalidates its TLB entry, executes a volatile write, receives a present/write page fault, decodes the architectural error bits, upgrades the same leaf to writable, invalidates the stale translation, resumes the faulting instruction, and verifies the written backing memory. Serial output records CR2, error code, faulting RIP, and final success."
+preconditions = ["single-processor QEMU/OVMF proof boot", "controlled four-level small-page hierarchy established by the demand-page proof", "backing frame is page-aligned, exclusively owned, and inside the identity-mapped range", "interrupts are masked in the controlled exception path"]
+requirements = [
+  "the initial write must fault because the leaf is present but not writable",
+  "resolution accepts only the exact proof page and an error code containing present plus write bits",
+  "resolution must preserve the backing frame while changing leaf permissions",
+  "the faulting instruction must resume rather than skipping or emulating the write",
+  "the final memory read must observe the exact proof pattern",
+  "the proof is single-use; repeated faults after resolution must not be treated as the same controlled fault",
+]
+uncertainty = [
+  "This is fault-injection evidence for PROJECTNORTH paging primitives, not production NT memory-manager access-fault policy",
+  "copy-on-write, guard pages, demand-zero writes, user/supervisor policy, access validation ordering, working-set trimming, TLB shootdown, SMP coordination, NX behavior, and exact NTSTATUS/fastfail outcomes remain unimplemented",
+]
+
+[provenance]
+notes = "Black-box PROJECTNORTH QEMU proof; it does not assert corresponding Microsoft internal behavior."

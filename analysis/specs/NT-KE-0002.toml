@@ -17,6 +17,7 @@ requirements = [
   "nonvolatile registers used by the kernel transition must be restored",
   "the Rust dispatcher receives the service number and argument registers through a defined internal ABI",
   "the dispatcher return value is visible to ring3 code",
+  "ring3 reloads the caller-saved syscall argument register before re-entering the kernel",
 ]
 uncertainty = [
   "This is internal entry architecture and a proof service only; no Microsoft system-service semantics or exact Windows trap-frame layout is claimed",

@@ -16,7 +16,7 @@ requirements = [
   "noncanonical, overflowing, unmapped, or supervisor-only source addresses fail without a kernel dereference",
   "copying refreshes translation at architectural page boundaries so noncontiguous physical backing is not assumed",
   "the service returns success only when the copied bytes match the proof secret",
-  "ring3 validates the returned success value before issuing the second syscall",
+  "ring3 validates the returned success value and reloads the caller-saved argument register before issuing the second syscall",
 ]
 uncertainty = [
   "This is controlled proof plumbing only, not Windows user-memory probe/copy semantics",
