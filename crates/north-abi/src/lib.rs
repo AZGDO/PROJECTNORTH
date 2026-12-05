@@ -7,6 +7,7 @@
 #![no_std]
 
 pub mod pe;
+pub mod syscall_inventory;
 
 /// Compatibility state mirrored by machine-readable matrices.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

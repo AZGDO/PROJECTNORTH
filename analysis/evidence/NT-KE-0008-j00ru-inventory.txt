@@ -1,0 +1,8 @@
+PROJECTNORTH independent-reference syscall inventory evidence
+source_url: https://j00ru.vexillium.org/syscalls/nt/64/
+source_class: independent-reference
+retrieved_utc: 2026-12-04
+sha256: cc7b9975ec24373e74e76a0dc1f98eaec8804f2d8c7625909fcb2f32a9c79d5a
+columns: Windows 11 24H2 (column 32), Windows Server 2025 (column 33)
+rows: 489
+note: number inventory only; no semantics, signatures, or implementation behavior copied

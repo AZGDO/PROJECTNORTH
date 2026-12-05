@@ -1,0 +1,26 @@
+id = "NT-KE-0008"
+title = "Independent-reference x64 NT system-service number inventory"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "independent-reference"
+confidence = "medium"
+implementation = "crates/north-abi/src/syscall_inventory.rs"
+tests = ["cargo test --workspace: north-abi inventory count uniqueness ordering and anchor-number tests"]
+
+[behavior]
+summary = "The inventory records 489 externally published x64 NT system-service names and their numeric table indexes for Windows 11 24H2 and Windows Server 2025, with reproducible generator, source URL, SHA-256 input hash, uniqueness checks, alphabetical ordering checks, and anchor facts including NtClose=0x000f and NtCreateEvent=0x0048."
+preconditions = ["inventory facts are versioned data only", "service numbers are interpreted in the NT table rather than the win32k table"]
+requirements = [
+  "exactly 489 target rows are recorded for both target columns",
+  "service numbers are unique within each target column",
+  "generator input hash and source URL are preserved as independent-reference evidence",
+  "anchor numbers for NtClose and NtCreateEvent are regression-tested",
+]
+uncertainty = [
+  "This is number inventory only and does not implement syscall semantics or prove Microsoft-internal correctness",
+  "parameter counts/signatures, validation order, return behavior, service-table dispatch integration, version differences outside the two target columns, black-box confirmation, and semantic implementations remain missing for nearly all services",
+]
+
+[provenance]
+notes = "Generated from j00ru.vexillium.org's public independent x64 system-call table. The source HTML hash and extraction details are recorded in analysis/evidence/NT-KE-0008-j00ru-inventory.txt. No implementation code or pseudocode is copied."
