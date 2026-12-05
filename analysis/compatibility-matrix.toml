@@ -93,8 +93,8 @@ id = "ob"
 name = "Object manager"
 owner = "object"
 state = "partial"
-specs = ["NT-OB-0001"]
-notes = "Fixed-capacity type-tagged object lifetime and generation-protected handle-table infrastructure are implemented with host tests; object types, namespaces, security validation, callbacks, exact handle semantics, quotas, and concurrency remain missing"
+specs = ["NT-OB-0001", "NT-OB-0002"]
+notes = "Fixed-capacity type-tagged object lifetime and generation-protected handle-table and fixed-capacity namespace-directory infrastructure are implemented with host tests; object types, namespaces, security validation, callbacks, exact handle semantics, quotas, and concurrency remain missing"
 
 [[component]]
 id = "mm"

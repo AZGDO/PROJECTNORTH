@@ -6,6 +6,7 @@
 
 pub mod dispatcher;
 pub mod object;
+pub mod object_namespace;
 pub mod scheduler;
 pub mod sync;
 pub mod system_service;

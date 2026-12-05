@@ -1,0 +1,27 @@
+id = "NT-OB-0002"
+title = "Fixed-capacity object namespace directory foundation"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/object_namespace.rs"
+tests = ["cargo test --workspace: north-core object_namespace unit tests"]
+
+[behavior]
+summary = "The internal object namespace foundation stores bounded object-name components in fixed-capacity directories, supports configurable ASCII case-insensitive matching, validates names, rejects duplicates, acquires object references on insertion, releases them on removal or insertion rollback, and resolves exact directory entries to object/type pairs."
+preconditions = ["names are single components rather than paths", "object and directory access are externally synchronized before multiprocessor use"]
+requirements = [
+  "empty names, embedded NUL bytes, path separators, and names over 64 bytes are rejected before object-reference mutation",
+  "case-insensitive directories canonicalize ASCII uppercase bytes to lowercase for insertion, lookup, duplicate detection, and removal",
+  "insertion validates and references the object before duplicate/capacity checks and rolls the reference back on failure",
+  "successful lookup returns the object index and exact type tag without changing references",
+  "successful removal deletes the namespace entry and releases exactly one object reference",
+]
+uncertainty = [
+  "This is internal namespace infrastructure only and is not NT object-manager path compatibility",
+  "Unicode case mapping, multi-component path parsing, root directories, symbolic links, object type parse procedures, security checks, lookup sessions, exact NTSTATUS validation order, locking, and namespace teardown semantics remain unimplemented",
+]
+
+[provenance]
+notes = "The namespace design is PROJECTNORTH infrastructure inferred from required object-manager functionality; exact Microsoft behavior is not asserted."
