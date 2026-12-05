@@ -294,21 +294,70 @@ unsafe extern "efiapi" fn north_syscall_second_report() -> ! {
     }
 }
 
+const SYSCALL_PROOF_SERVICE: u64 = 0x4e;
+const SYSCALL_PROOF_RESULT: u64 = 0x4e4f_5254;
+
+#[no_mangle]
+unsafe extern "sysv64" fn north_syscall_dispatch(
+    service: u64,
+    _argument0: u64,
+    _argument1: u64,
+    _argument2: u64,
+    _argument3: u64,
+) -> u64 {
+    if service != SYSCALL_PROOF_SERVICE {
+        return u64::MAX;
+    }
+    let count_pointer = unsafe { core::ptr::addr_of_mut!(CPU_LOCAL_STATE.nested_entries) };
+    let count = unsafe { core::ptr::read_volatile(count_pointer) } + 1;
+    unsafe { core::ptr::write_volatile(count_pointer, count) };
+    if count == 2 {
+        unsafe { north_syscall_second_report() };
+    }
+    SYSCALL_PROOF_RESULT
+}
+
 #[unsafe(naked)]
 unsafe extern "C" fn syscall_proof_handler() {
     core::arch::naked_asm!(
         "swapgs",
-        "inc dword ptr gs:[28]",
-        "cmp dword ptr gs:[28], 2",
-        "jb 2f",
-        "cli",
-        "and rsp, -16",
-        "sub rsp, 32",
+        "mov gs:[16], rsp",
+        "mov rsp, gs:[8]",
+        "push rcx",
+        "push r11",
+        "push rbx",
+        "push rbp",
+        "push rdi",
+        "push rsi",
+        "push r12",
+        "push r13",
+        "push r14",
+        "push r15",
+        "mov rbx, r10",
+        "mov rbp, rdx",
+        "mov r12, r8",
+        "mov r13, r9",
+        "mov r14, rax",
+        "mov rdi, r14",
+        "mov rsi, rbx",
+        "mov rdx, rbp",
+        "mov rcx, r12",
+        "mov r8, r13",
         "call {}",
-        "2:",
+        "pop r15",
+        "pop r14",
+        "pop r13",
+        "pop r12",
+        "pop rsi",
+        "pop rdi",
+        "pop rbp",
+        "pop rbx",
+        "pop r11",
+        "pop rcx",
+        "mov rsp, gs:[16]",
         "swapgs",
         "sysretq",
-        sym north_syscall_second_report
+        sym north_syscall_dispatch
     )
 }
 
@@ -796,7 +845,14 @@ unsafe fn enter_syscall_user_mode_proof(
         serial::print_str("NORTH: syscall frames outside identity range\n");
         return false;
     }
-    let code = [0x0fu8, 0x05, 0x0f, 0x05];
+    let code = [
+        0xb8, 0x4e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_PROOF_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0x3d, 0x54, 0x52, 0x4f, 0x4e, // cmp rax, SYSCALL_PROOF_RESULT
+        0x75, 0x07, // skip the second syscall sequence if the kernel returned the wrong value
+        0xb8, 0x4e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_PROOF_SERVICE
+        0x0f, 0x05, // syscall
+    ];
     unsafe {
         core::ptr::copy_nonoverlapping(code.as_ptr(), code_frame as *mut u8, code.len());
     }
@@ -832,7 +888,9 @@ unsafe fn enter_syscall_user_mode_proof(
     let cpu_local = unsafe { &mut *core::ptr::addr_of_mut!(CPU_LOCAL_STATE) };
     let cpu_local_base = core::ptr::from_mut(cpu_local) as u64;
     cpu_local.self_address = cpu_local_base;
-    cpu_local.kernel_rsp0 = stack_frame + 4096;
+    let kernel_stack = unsafe { &mut *core::ptr::addr_of_mut!(SYSCALL_KERNEL_STACK) };
+    cpu_local.kernel_rsp0 =
+        core::ptr::addr_of_mut!(kernel_stack.0).cast::<u8>() as u64 + kernel_stack.0.len() as u64;
     cpu_local.nested_entries = 0;
     unsafe {
         write_msr(IA32_EFER, read_msr(IA32_EFER) | EFER_SYSCALL_ENABLE);

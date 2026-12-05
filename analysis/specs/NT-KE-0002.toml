@@ -1,0 +1,27 @@
+id = "NT-KE-0002"
+title = "Register-preserving kernel syscall dispatcher transition"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["scripts/run_boot_proof.py: QEMU ring3 user code validates the first service return value before issuing the second syscall; the kernel dispatcher count reaches 2"]
+
+[behavior]
+summary = "The controlled kernel entry switches from the user stack to the CPU-local kernel stack after swapgs, preserves user return context and nonvolatile registers, invokes a Rust system-service dispatcher with architectural argument registers, propagates its return value, restores the user context, and returns through sysret."
+preconditions = ["single controlled boot processor", "CPU-local GS state, TSS ring-zero stack, syscall MSRs, user mappings, and proof dispatcher are initialized"]
+requirements = [
+  "user RIP and RFLAGS supplied by the SYSCALL instruction must survive dispatch and be restored for SYSRET",
+  "the user stack pointer must be saved in CPU-local state and restored on return",
+  "nonvolatile registers used by the kernel transition must be restored",
+  "the Rust dispatcher receives the service number and argument registers through a defined internal ABI",
+  "the dispatcher return value is visible to ring3 code",
+]
+uncertainty = [
+  "This is internal entry architecture and a proof service only; no Microsoft system-service semantics or exact Windows trap-frame layout is claimed",
+  "full Windows syscall argument marshaling, user-memory validation, profiling, tracing, error conversion, nested kernel entries, threads, preemption, and multi-CPU state remain unimplemented",
+]
+
+[provenance]
+notes = "The transition is implemented from public x64 architecture and PROJECTNORTH design requirements. The exact internal Windows trap-frame layout is not asserted."
