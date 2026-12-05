@@ -102,7 +102,7 @@ name = "Memory manager"
 owner = "memory"
 state = "partial"
 specs = ["NT-MM-0002", "NT-MM-0003", "NT-MM-0004"]
-notes = "Canonical x64 virtual-address decomposition, controlled paging primitives, dynamic four-level small-page mapping, and fixed-capacity virtual range allocation are implemented; NT virtual-memory semantics, sections, faults, working sets, and production layout remain missing"
+notes = "Canonical x64 virtual-address decomposition, controlled paging primitives, dynamic four-level small-page mapping/translation, and fixed-capacity virtual range allocation are implemented; NT virtual-memory semantics, sections, faults, working sets, and production layout remain missing"
 
 [[component]]
 id = "ps"

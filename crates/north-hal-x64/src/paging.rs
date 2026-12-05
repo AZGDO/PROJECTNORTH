@@ -226,6 +226,93 @@ where
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Translation {
+    pub physical_address: u64,
+    pub page_size: u64,
+    pub user_accessible: bool,
+    pub writable: bool,
+    pub executable: bool,
+}
+
+/// Translate a virtual address through a four-level hierarchy whose table
+/// frames are directly accessible at their physical addresses.
+///
+/// Returns `Ok(None)` when any required entry is not present. Permission bits
+/// are the architectural intersection across all paging levels.
+///
+/// # Safety
+/// `root_physical` and every reachable table frame must be valid directly
+/// accessible memory. The hierarchy must not be concurrently mutated.
+pub unsafe fn translate_identity(
+    root_physical: u64,
+    virtual_address: u64,
+) -> Result<Option<Translation>, PagingError> {
+    if !is_canonical_address(virtual_address) {
+        return Err(PagingError::NonCanonicalAddress);
+    }
+    if !valid_table_address(root_physical) {
+        return Err(PagingError::MisalignedTableAddress);
+    }
+
+    let mut user_accessible = true;
+    let mut writable = true;
+    let mut executable = true;
+    let mut table_physical = root_physical;
+    for level in [
+        PageTableLevel::Pml4,
+        PageTableLevel::Pdpt,
+        PageTableLevel::Pd,
+    ] {
+        let entry = unsafe {
+            (table_physical as *const u64)
+                .add(page_table_index(virtual_address, level))
+                .read_volatile()
+        };
+        if entry & PAGE_PRESENT == 0 {
+            return Ok(None);
+        }
+        user_accessible &= entry & PAGE_USER != 0;
+        writable &= entry & PAGE_WRITABLE != 0;
+        executable &= entry & PAGE_NO_EXECUTE == 0;
+        if entry & PAGE_LARGE != 0 {
+            let (page_size, offset_mask) = match level {
+                PageTableLevel::Pdpt => (1u64 << 30, (1u64 << 30) - 1),
+                PageTableLevel::Pd => (PAGE_SIZE_2M, PAGE_SIZE_2M - 1),
+                _ => return Err(PagingError::MappingConflict),
+            };
+            let physical_base = entry & PAGE_ADDRESS_MASK & !offset_mask;
+            return Ok(Some(Translation {
+                physical_address: physical_base + (virtual_address & offset_mask),
+                page_size,
+                user_accessible,
+                writable,
+                executable,
+            }));
+        }
+        table_physical = entry & PAGE_ADDRESS_MASK;
+    }
+
+    let leaf = unsafe {
+        (table_physical as *const u64)
+            .add(page_table_index(virtual_address, PageTableLevel::Pt))
+            .read_volatile()
+    };
+    if leaf & PAGE_PRESENT == 0 {
+        return Ok(None);
+    }
+    user_accessible &= leaf & PAGE_USER != 0;
+    writable &= leaf & PAGE_WRITABLE != 0;
+    executable &= leaf & PAGE_NO_EXECUTE == 0;
+    Ok(Some(Translation {
+        physical_address: (leaf & PAGE_ADDRESS_MASK) + (virtual_address & (PAGE_SIZE_4K - 1)),
+        page_size: PAGE_SIZE_4K,
+        user_accessible,
+        writable,
+        executable,
+    }))
+}
+
 /// Read CR3.
 ///
 /// # Safety
@@ -353,6 +440,47 @@ mod tests {
                 )
             },
             Err(PagingError::NonCanonicalAddress)
+        );
+
+        let translation = unsafe { translate_identity(root_address, 0xc000_0123) }.unwrap();
+        assert_eq!(
+            translation,
+            Some(Translation {
+                physical_address: target_address + 0x123,
+                page_size: PAGE_SIZE_4K,
+                user_accessible: true,
+                writable: true,
+                executable: true,
+            })
+        );
+        assert_eq!(
+            unsafe { translate_identity(root_address, 0x4000_0000) },
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn translation_walks_large_pages_and_intersects_permissions() {
+        let mut root = Frame([0; 4096]);
+        let mut pdpt = Frame([0; 4096]);
+        let mut pd = Frame([0; 4096]);
+        unsafe {
+            *(core::ptr::from_mut(&mut root).cast::<u64>()) =
+                core::ptr::from_mut(&mut pdpt) as u64 | PAGE_PRESENT | PAGE_WRITABLE;
+            *(core::ptr::from_mut(&mut pdpt).cast::<u64>()) =
+                core::ptr::from_mut(&mut pd) as u64 | PAGE_PRESENT | PAGE_WRITABLE;
+            *(core::ptr::from_mut(&mut pd).cast::<u64>()) =
+                0x20_0000 | PAGE_PRESENT | PAGE_WRITABLE | PAGE_LARGE | PAGE_NO_EXECUTE;
+        }
+        assert_eq!(
+            unsafe { translate_identity(core::ptr::from_mut(&mut root) as u64, 0x1234) },
+            Ok(Some(Translation {
+                physical_address: 0x20_1234,
+                page_size: PAGE_SIZE_2M,
+                user_accessible: false,
+                writable: true,
+                executable: false,
+            }))
         );
     }
 
