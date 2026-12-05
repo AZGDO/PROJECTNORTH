@@ -10,6 +10,7 @@
 
 pub mod address_space;
 pub mod pool;
+pub mod section;
 pub mod virtual_space;
 
 use north_hal_x64::{BootMemoryDescriptor, BootMemoryKind};

@@ -1,0 +1,30 @@
+id = "NT-MM-0008"
+title = "Frame-backed section object and process view foundation"
+state = "specified"
+owner = "memory"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-ps/src/section.rs"
+tests = ["cargo test --workspace: north-mm frame-section validation tests", "cargo test --workspace: north-ps section map/read/write/unmap lifetime and rollback tests"]
+
+[behavior]
+summary = "The internal memory foundation creates fixed-capacity frame-backed section objects with validated nonzero size, exact page-frame count, capacity, and nonzero frames. Mapping a complete section into a process reserves virtual pages, records sparse frame mappings, narrows writable/executable permissions by intersecting section maximum permissions with handle map access, registers the view, and acquires the object reference that keeps backing state alive after the handle is closed. Unmapping removes the sparse mappings and virtual reservation, releases the view reference, and destroys backing object state when it was the final reference. Creation, mapping, view-registration, and close paths roll back partial state in the fixed single-threaded proof environment."
+preconditions = ["frames are supplied explicitly and frame ownership/refcounting is external", "single-threaded or externally synchronized proof use", "the fixed view registry keys virtual bases globally and therefore does not yet model cross-process namespace collisions", "views always cover the complete section"]
+requirements = [
+  "section size must be nonzero and its page-rounded count must exactly match supplied frame count",
+  "zero frames, capacity overflow, malformed sizes, and count mismatches fail before object mutation",
+  "a handle must contain at least one map access bit before a view can be created",
+  "view writable/executable permissions cannot exceed either section maximum permissions or handle access",
+  "preferred-base mapping reserves the exact requested aligned range; otherwise the process allocator selects a range",
+  "mapping failure releases the virtual reservation; view-registry failure also releases the object reference and sparse mappings",
+  "closing a section handle does not destroy backing state while a mapped view reference remains",
+  "unmapping the registered complete view releases exactly one object reference and cleans backing state only when object destruction occurs",
+]
+uncertainty = [
+  "This is not exact NtCreateSection, NtMapViewOfSection, NtUnmapViewOfSection, or NtClose behavior",
+  "file-backed and paging-backed sections, partial views, view offsets, commit/decommit, copy-on-write, image sections, shared-page refcounting, frame ownership integration, hardware page-table mutation, VADs, access validation order, exact NTSTATUS values, large pages, cache alignment, cross-process view identity, concurrency, and object deletion callbacks remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from documented section concepts; exact Microsoft memory-manager internals are not asserted."

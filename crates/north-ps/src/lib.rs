@@ -13,6 +13,7 @@ pub mod image_loader;
 pub mod image_memory;
 pub mod image_reloc;
 pub mod process_image;
+pub mod section;
 use north_core::object::HandleTable;
 use north_core::scheduler::{Scheduler, SchedulerError, ThreadState};
 use north_mm::address_space::AddressSpace;
