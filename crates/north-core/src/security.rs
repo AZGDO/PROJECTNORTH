@@ -1,0 +1,320 @@
+//! NT security identifier and access-control-list binary primitives.
+//!
+//! These parsers implement architecture-independent binary layout facts. The
+//! access evaluator is internal foundation code and is not yet the complete NT
+//! security-reference-monitor contract.
+
+pub const SID_REVISION: u8 = 1;
+pub const SID_MAX_SUBAUTHORITIES: usize = 15;
+pub const ACL_REVISION: u8 = 2;
+pub const ACL_HEADER_BYTES: usize = 8;
+pub const ACE_HEADER_BYTES: usize = 8;
+
+pub const ACCESS_ALLOWED_ACE_TYPE: u8 = 0x00;
+pub const ACCESS_DENIED_ACE_TYPE: u8 = 0x01;
+pub const SYSTEM_AUDIT_ACE_TYPE: u8 = 0x02;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SecurityError {
+    Truncated,
+    InvalidRevision,
+    InvalidLength,
+    InvalidSubAuthorityCount,
+    MalformedAcl,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Sid {
+    pub revision: u8,
+    pub identifier_authority: [u8; 6],
+    pub subauthority_count: u8,
+    pub subauthorities: [u32; SID_MAX_SUBAUTHORITIES],
+}
+
+impl Sid {
+    #[must_use]
+    pub const fn new(
+        identifier_authority: [u8; 6],
+        subauthorities: [u32; SID_MAX_SUBAUTHORITIES],
+        subauthority_count: u8,
+    ) -> Self {
+        Self {
+            revision: SID_REVISION,
+            identifier_authority,
+            subauthority_count,
+            subauthorities,
+        }
+    }
+
+    #[must_use]
+    pub const fn serialized_len(&self) -> usize {
+        8 + self.subauthority_count as usize * 4
+    }
+
+    pub fn encode_into(&self, output: &mut [u8]) -> Result<usize, SecurityError> {
+        if self.subauthority_count as usize > SID_MAX_SUBAUTHORITIES {
+            return Err(SecurityError::InvalidSubAuthorityCount);
+        }
+        let len = self.serialized_len();
+        if output.len() < len {
+            return Err(SecurityError::Truncated);
+        }
+        output[0] = self.revision;
+        output[1] = self.subauthority_count;
+        output[2..8].copy_from_slice(&self.identifier_authority);
+        for index in 0..usize::from(self.subauthority_count) {
+            output[8 + index * 4..12 + index * 4]
+                .copy_from_slice(&self.subauthorities[index].to_le_bytes());
+        }
+        Ok(len)
+    }
+}
+
+pub fn parse_sid(data: &[u8]) -> Result<(Sid, usize), SecurityError> {
+    if data.len() < 8 {
+        return Err(SecurityError::Truncated);
+    }
+    if data[0] != SID_REVISION {
+        return Err(SecurityError::InvalidRevision);
+    }
+    let count = data[1];
+    if usize::from(count) > SID_MAX_SUBAUTHORITIES {
+        return Err(SecurityError::InvalidSubAuthorityCount);
+    }
+    let len = 8 + usize::from(count) * 4;
+    if data.len() < len {
+        return Err(SecurityError::Truncated);
+    }
+    let mut authority = [0; 6];
+    authority.copy_from_slice(&data[2..8]);
+    let mut subauthorities = [0; SID_MAX_SUBAUTHORITIES];
+    for index in 0..usize::from(count) {
+        subauthorities[index] = u32::from_le_bytes(
+            data[8 + index * 4..12 + index * 4]
+                .try_into()
+                .expect("u32 bytes"),
+        );
+    }
+    Ok((
+        Sid {
+            revision: data[0],
+            identifier_authority: authority,
+            subauthority_count: count,
+            subauthorities,
+        },
+        len,
+    ))
+}
+
+pub fn sid_matches_bytes(sid: &Sid, data: &[u8]) -> Result<bool, SecurityError> {
+    let (candidate, len) = parse_sid(data)?;
+    Ok(len == sid.serialized_len() && candidate == *sid)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AclView<'a> {
+    data: &'a [u8],
+    ace_count: u16,
+}
+
+impl<'a> AclView<'a> {
+    pub fn parse(data: &'a [u8]) -> Result<Self, SecurityError> {
+        if data.len() < ACL_HEADER_BYTES {
+            return Err(SecurityError::Truncated);
+        }
+        if data[0] != ACL_REVISION {
+            return Err(SecurityError::InvalidRevision);
+        }
+        let acl_size = usize::from(u16::from_le_bytes([data[2], data[3]]));
+        if acl_size < ACL_HEADER_BYTES || acl_size > data.len() {
+            return Err(SecurityError::MalformedAcl);
+        }
+        let ace_count = u16::from_le_bytes([data[4], data[5]]);
+        let acl = Self {
+            data: &data[..acl_size],
+            ace_count,
+        };
+        let mut iterator = acl.aces();
+        for _ in 0..ace_count {
+            match iterator.next() {
+                Some(Ok(_)) => {}
+                _ => return Err(SecurityError::MalformedAcl),
+            }
+        }
+        Ok(acl)
+    }
+
+    #[must_use]
+    pub fn aces(&self) -> AceIterator<'a> {
+        AceIterator {
+            data: self.data,
+            offset: ACL_HEADER_BYTES,
+            remaining: self.ace_count,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AceView<'a> {
+    pub ace_type: u8,
+    pub flags: u8,
+    pub access_mask: u32,
+    pub sid: &'a [u8],
+}
+
+pub struct AceIterator<'a> {
+    data: &'a [u8],
+    offset: usize,
+    remaining: u16,
+}
+
+impl<'a> Iterator for AceIterator<'a> {
+    type Item = Result<AceView<'a>, SecurityError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.remaining == 0 {
+            return None;
+        }
+        self.remaining -= 1;
+        if self.data.len().saturating_sub(self.offset) < ACE_HEADER_BYTES {
+            return Some(Err(SecurityError::Truncated));
+        }
+        let start = self.offset;
+        let ace_type = self.data[start];
+        let flags = self.data[start + 1];
+        let size = usize::from(u16::from_le_bytes([
+            self.data[start + 2],
+            self.data[start + 3],
+        ]));
+        if size < ACE_HEADER_BYTES || self.data.len().saturating_sub(start) < size {
+            return Some(Err(SecurityError::InvalidLength));
+        }
+        let access_mask = u32::from_le_bytes([
+            self.data[start + 4],
+            self.data[start + 5],
+            self.data[start + 6],
+            self.data[start + 7],
+        ]);
+        self.offset = start + size;
+        Some(Ok(AceView {
+            ace_type,
+            flags,
+            access_mask,
+            sid: &self.data[start + 8..start + size],
+        }))
+    }
+}
+
+/// Evaluate a simplified allow/deny access mask against an ACL.
+///
+/// Deny ACEs have precedence independent of byte order. Allow masks are unioned
+/// across matching SIDs. Non-access ACE types and malformed ACE SIDs do not
+/// grant access. This intentionally does not claim exact NT access-check
+/// semantics.
+pub fn check_access_mask(
+    acl: &AclView<'_>,
+    subject_sids: &[Sid],
+    required_access: u32,
+) -> Result<bool, SecurityError> {
+    if required_access == 0 {
+        return Ok(true);
+    }
+    let mut allowed = 0u32;
+    for ace in acl.aces() {
+        let ace = ace?;
+        let matches = subject_sids
+            .iter()
+            .any(|sid| sid_matches_bytes(sid, ace.sid).unwrap_or(false));
+        if !matches {
+            continue;
+        }
+        match ace.ace_type {
+            ACCESS_DENIED_ACE_TYPE if ace.access_mask & required_access != 0 => return Ok(false),
+            ACCESS_ALLOWED_ACE_TYPE => allowed |= ace.access_mask,
+            _ => {}
+        }
+    }
+    Ok(allowed & required_access == required_access)
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+
+    fn subject() -> Sid {
+        let mut subauthorities = [0; SID_MAX_SUBAUTHORITIES];
+        subauthorities[0] = 5;
+        subauthorities[1] = 101;
+        Sid::new([0, 0, 0, 0, 0, 5], subauthorities, 2)
+    }
+
+    fn acl_with_aces(aces: &[(u8, u32, Sid)]) -> std::vec::Vec<u8> {
+        let mut body = std::vec::Vec::new();
+        for (ace_type, mask, sid) in aces {
+            let sid_len = sid.serialized_len();
+            let ace_size = (8 + sid_len) as u16;
+            body.push(*ace_type);
+            body.push(0);
+            body.extend_from_slice(&ace_size.to_le_bytes());
+            body.extend_from_slice(&mask.to_le_bytes());
+            let start = body.len();
+            body.resize(start + sid_len, 0);
+            sid.encode_into(&mut body[start..start + sid_len]).unwrap();
+        }
+        let acl_size = (8 + body.len()) as u16;
+        let mut acl = std::vec::Vec::new();
+        acl.push(ACL_REVISION);
+        acl.push(0);
+        acl.extend_from_slice(&acl_size.to_le_bytes());
+        acl.extend_from_slice(&(aces.len() as u16).to_le_bytes());
+        acl.extend_from_slice(&[0, 0]);
+        acl.extend_from_slice(&body);
+        acl
+    }
+
+    #[test]
+    fn sid_binary_roundtrip_preserves_endianness_and_layout() {
+        let sid = subject();
+        let mut bytes = [0; 64];
+        let len = sid.encode_into(&mut bytes).unwrap();
+        assert_eq!(len, 16);
+        assert_eq!(&bytes[..8], &[1, 2, 0, 0, 0, 0, 0, 5]);
+        assert_eq!(&bytes[8..16], &[5, 0, 0, 0, 101, 0, 0, 0]);
+        assert_eq!(parse_sid(&bytes[..len]), Ok((sid, len)));
+        assert_eq!(parse_sid(&bytes[..7]), Err(SecurityError::Truncated));
+        assert!(sid_matches_bytes(&sid, &bytes[..len]).unwrap());
+    }
+
+    #[test]
+    fn acl_parser_iterates_exact_aces_and_rejects_truncation() {
+        let sid = subject();
+        let bytes = acl_with_aces(&[(ACCESS_ALLOWED_ACE_TYPE, 0x3, sid)]);
+        let acl = AclView::parse(&bytes).unwrap();
+        let aces = acl.aces().collect::<Result<std::vec::Vec<_>, _>>().unwrap();
+        assert_eq!(aces.len(), 1);
+        assert_eq!(aces[0].access_mask, 0x3);
+        assert!(sid_matches_bytes(&sid, aces[0].sid).unwrap());
+        assert!(matches!(
+            AclView::parse(&bytes[..bytes.len() - 1]),
+            Err(SecurityError::MalformedAcl)
+        ));
+    }
+
+    #[test]
+    fn deny_precedence_and_allow_union_are_deterministic() {
+        let sid = subject();
+        let bytes = acl_with_aces(&[
+            (ACCESS_ALLOWED_ACE_TYPE, 0x1, sid),
+            (ACCESS_DENIED_ACE_TYPE, 0x2, sid),
+            (ACCESS_ALLOWED_ACE_TYPE, 0x2, sid),
+        ]);
+        let acl = AclView::parse(&bytes).unwrap();
+        assert_eq!(check_access_mask(&acl, &[sid], 0x1), Ok(true));
+        assert_eq!(check_access_mask(&acl, &[sid], 0x2), Ok(false));
+        assert_eq!(check_access_mask(&acl, &[sid], 0x3), Ok(false));
+        assert_eq!(check_access_mask(&acl, &[], 0x1), Ok(false));
+        assert_eq!(check_access_mask(&acl, &[], 0), Ok(true));
+    }
+}

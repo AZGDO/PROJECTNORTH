@@ -1,0 +1,27 @@
+id = "NT-SE-0001"
+title = "NT SID and ACL binary parsing foundation"
+state = "specified"
+owner = "security"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-core/src/security.rs"
+tests = ["cargo test --workspace: north-core security SID/ACL unit tests"]
+
+[behavior]
+summary = "The security foundation parses and serializes revision-1 NT security identifiers with up to 15 little-endian subauthorities and a six-byte identifier authority, validates revision-2 ACL headers and bounded ACE sequences, iterates access-control entries with exact sizes and masks, and provides a deliberately limited internal access-mask evaluator with deny precedence and allow union."
+preconditions = ["ACL input is a contiguous little-endian binary ACL blob", "the access evaluator is used only for internal foundation tests until exact SRM semantics are specified"]
+requirements = [
+  "SID parsing rejects truncation, unsupported revision, excessive subauthority count, and truncated subauthority arrays",
+  "SID serialization emits revision, count, six identifier-authority bytes, then little-endian subauthorities",
+  "ACL parsing rejects truncation, unsupported revision, invalid declared size, truncated ACEs, and missing declared ACEs",
+  "ACE iteration yields type, flags, access mask, and the remaining bytes as the ACE SID payload",
+  "the internal evaluator treats any matching deny bit as decisive independent of byte order, unions matching allow bits, and grants only when every required bit is allowed",
+]
+uncertainty = [
+  "This is not yet NT security-reference-monitor compatibility",
+  "the binary layout constants are public ABI facts, but the simplified evaluator intentionally omits exact token/group/owner handling, privileges, restricted SIDs, integrity levels, object type-specific access mapping, inheritance flags, compound ACEs, conditional ACEs, callbacks, auditing, exact validation order, and NTSTATUS behavior",
+]
+
+[provenance]
+notes = "SID/ACL binary layout follows public Microsoft documentation (https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-sid and https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-acl). The simplified evaluator is PROJECTNORTH infrastructure and is explicitly separated from unproven Windows access-check semantics."

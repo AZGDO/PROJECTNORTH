@@ -116,9 +116,9 @@ notes = "Processes, threads, jobs, notifications, lifecycle"
 id = "se"
 name = "Security reference monitor"
 owner = "security"
-state = "missing"
-specs = []
-notes = "Tokens, ACLs, privileges, auditing, impersonation"
+state = "partial"
+specs = ["NT-SE-0001"]
+notes = "NT SID/ACL binary parsing and a limited internal access-mask evaluator are implemented with host tests; tokens, exact access-check order, privileges, auditing, impersonation, integrity levels, and object security integration remain missing"
 
 [[component]]
 id = "io"
