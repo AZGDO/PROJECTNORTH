@@ -40,3 +40,11 @@ version = "0.1.0"
 dependencies = [
  "north-hal-x64",
 ]
+
+[[package]]
+name = "north-ps"
+version = "0.1.0"
+dependencies = [
+ "north-core",
+ "north-mm",
+]
