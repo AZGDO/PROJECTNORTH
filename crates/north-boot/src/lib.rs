@@ -32,9 +32,9 @@ use north_hal_x64::cpu_tables::{
     USER_CODE_SELECTOR, USER_DATA_SELECTOR,
 };
 use north_hal_x64::paging::{
-    initialize_identity_2m, large_page_entry_2m, read_cr3, small_page_entry, write_cr3, PageTable,
-    CR3_ADDRESS_MASK, IDENTITY_MAP_BYTES_1GIB, PAGE_PRESENT, PAGE_SIZE_2M, PAGE_TABLE_ENTRIES,
-    PAGE_USER, PAGE_WRITABLE,
+    initialize_identity_2m, large_page_entry_2m, page_table_index, read_cr3, small_page_entry,
+    write_cr3, PageTable, PageTableLevel, CR3_ADDRESS_MASK, IDENTITY_MAP_BYTES_1GIB, PAGE_PRESENT,
+    PAGE_SIZE_2M, PAGE_TABLE_ENTRIES, PAGE_USER, PAGE_WRITABLE,
 };
 use north_hal_x64::syscall::{
     read_msr, star_value, syscall_proof_sfmask, write_msr, EFER_SYSCALL_ENABLE, IA32_EFER,
@@ -105,6 +105,9 @@ static mut CPU_LOCAL_STATE: CpuLocalState = CpuLocalState {
 };
 
 const LAPIC_EOI_ADDRESS: u64 = LAPIC_BASE + LAPIC_EOI as u64;
+const USER_CODE_VIRTUAL: u64 = 0xc000_0000;
+const USER_STACK_VIRTUAL: u64 = 0xc000_1000;
+const USER_STACK_TOP: u64 = 0xc000_2000;
 
 macro_rules! exception_stub_no_error {
     ($name:ident, $vector:expr) => {
@@ -326,9 +329,9 @@ unsafe extern "C" fn enter_user_mode_proof() -> ! {
         "push rax",
         "iretq",
         const (USER_DATA_SELECTOR | 3) as u64,
-        const 0xc000_2000u64,
+        const USER_STACK_TOP,
         const (USER_CODE_SELECTOR | 3) as u64,
-        const 0xc000_0000u64
+        const USER_CODE_VIRTUAL
     )
 }
 
@@ -444,15 +447,15 @@ unsafe fn initialize_identity_paging() -> bool {
         return false;
     }
     tables.pd_high.fill(0);
-    tables.pdpt[3] = pd_high_physical | PAGE_PRESENT | PAGE_WRITABLE;
+    tables.pdpt[page_table_index(IOAPIC_BASE, PageTableLevel::Pdpt)] =
+        pd_high_physical | PAGE_PRESENT | PAGE_WRITABLE;
     for mmio_base in [IOAPIC_BASE, LAPIC_BASE] {
         let large_page_base = mmio_base & !(PAGE_SIZE_2M - 1);
-        let index = ((large_page_base / PAGE_SIZE_2M) % PAGE_TABLE_ENTRIES as u64) as usize;
         let Ok(entry) = large_page_entry_2m(large_page_base) else {
             serial::print_str("NORTH: mmio paging construction failed\n");
             return false;
         };
-        tables.pd_high[index] = entry;
+        tables.pd_high[page_table_index(mmio_base, PageTableLevel::Pd)] = entry;
     }
 
     unsafe { write_cr3(pml4_physical) };
@@ -804,10 +807,10 @@ unsafe fn enter_syscall_user_mode_proof(code_frame: u64, stack_frame: u64) -> bo
         return false;
     };
     tables.user_pt.fill(0);
-    tables.user_pt[0] = code_entry;
-    tables.user_pt[1] = stack_entry;
-    tables.pd_high[0] = pt_ref;
-    tables.pdpt[3] |= PAGE_USER;
+    tables.user_pt[page_table_index(USER_CODE_VIRTUAL, PageTableLevel::Pt)] = code_entry;
+    tables.user_pt[page_table_index(USER_STACK_VIRTUAL, PageTableLevel::Pt)] = stack_entry;
+    tables.pd_high[page_table_index(USER_CODE_VIRTUAL, PageTableLevel::Pd)] = pt_ref;
+    tables.pdpt[page_table_index(USER_CODE_VIRTUAL, PageTableLevel::Pdpt)] |= PAGE_USER;
     tables.pml4[0] |= PAGE_USER;
 
     let handler = syscall_proof_handler as *const () as usize as u64;

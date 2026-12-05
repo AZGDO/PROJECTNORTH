@@ -26,6 +26,40 @@ pub const CR3_ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
 pub type PageTable = [u64; PAGE_TABLE_ENTRIES];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PageTableLevel {
+    Pml4,
+    Pdpt,
+    Pd,
+    Pt,
+}
+
+/// Return the canonical form of the low 48 bits of an x86-64 virtual address.
+#[must_use]
+pub const fn canonical_address(address: u64) -> u64 {
+    if address & (1 << 47) == 0 {
+        address & 0x0000_ffff_ffff_ffff
+    } else {
+        address | 0xffff_0000_0000_0000
+    }
+}
+
+#[must_use]
+pub const fn is_canonical_address(address: u64) -> bool {
+    canonical_address(address) == address
+}
+
+#[must_use]
+pub const fn page_table_index(address: u64, level: PageTableLevel) -> usize {
+    let shift = match level {
+        PageTableLevel::Pml4 => 39,
+        PageTableLevel::Pdpt => 30,
+        PageTableLevel::Pd => 21,
+        PageTableLevel::Pt => 12,
+    };
+    ((address >> shift) as usize) & (PAGE_TABLE_ENTRIES - 1)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PagingError {
     MisalignedTableAddress,
     MisalignedRange,
@@ -172,6 +206,21 @@ mod tests {
         );
         assert_eq!(pd[2], 0);
         assert_eq!(pml4[1], 0);
+    }
+
+    #[test]
+    fn canonical_addresses_and_table_indexes_match_x64_layout() {
+        assert_eq!(
+            canonical_address(0x0000_8000_0000_0000),
+            0xffff_8000_0000_0000
+        );
+        assert!(is_canonical_address(0xffff_8000_0000_0000));
+        assert!(!is_canonical_address(0x0000_8000_0000_0000));
+        let address = 0x0000_0000_c000_1000;
+        assert_eq!(page_table_index(address, PageTableLevel::Pml4), 0);
+        assert_eq!(page_table_index(address, PageTableLevel::Pdpt), 3);
+        assert_eq!(page_table_index(address, PageTableLevel::Pd), 0);
+        assert_eq!(page_table_index(address, PageTableLevel::Pt), 1);
     }
 
     #[test]

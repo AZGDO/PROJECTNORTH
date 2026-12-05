@@ -1,0 +1,24 @@
+id = "NT-MM-0002"
+title = "x64 canonical virtual-address decomposition"
+state = "specified"
+owner = "memory"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-hal-x64/src/paging.rs"
+tests = ["cargo test --workspace: north-hal-x64 paging unit tests", "python3 scripts/run_boot_proof.py"]
+
+[behavior]
+summary = "The memory-management foundation canonicalizes x64 low-48-bit virtual addresses and derives exact PML4/PDPT/PD/PT indexes used by controlled user and MMIO mappings."
+preconditions = ["x64 four-level paging is active"]
+requirements = [
+  "bit 47 determines canonical sign extension into bits 63:48",
+  "PML4, PDPT, PD, and PT indexes extract the nine bits beginning at shifts 39, 30, 21, and 12 respectively",
+  "controlled mappings derive table indexes architecturally rather than duplicating hardcoded index arithmetic",
+]
+uncertainty = [
+  "This is architectural address decomposition only; it is not NT virtual-memory semantics, address-space layout policy, VAD behavior, page faults, working sets, or protection parity",
+]
+
+[provenance]
+notes = "Canonical-form and four-level paging bit positions are public Intel architecture facts."

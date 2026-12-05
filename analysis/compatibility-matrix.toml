@@ -100,9 +100,9 @@ notes = "Types, namespace, handles, lifetime, callbacks"
 id = "mm"
 name = "Memory manager"
 owner = "memory"
-state = "missing"
-specs = []
-notes = "Physical memory, virtual memory, sections, faults, working sets"
+state = "partial"
+specs = ["NT-MM-0002"]
+notes = "Canonical x64 virtual-address decomposition and controlled user/MMIO paging primitives are implemented; NT virtual-memory semantics, sections, faults, working sets, and production layout remain missing"
 
 [[component]]
 id = "ps"

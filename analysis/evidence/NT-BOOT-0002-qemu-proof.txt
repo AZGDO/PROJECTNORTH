@@ -13,8 +13,8 @@ NORTH: usable frames 19969 span 0x1000..0x7e77000
 NORTH: acpi rsdp rev2 xsdt 0x777d0e8
 NORTH: acpi xsdt entries 6 apic1 facp1 hpet1
 NORTH: madt lapic 0xfee00000 cpus1/1 x2apic0/0 ioapic1 iso5
-NORTH: apic timer lapic1 isa1 spins11173
-NORTH: hpet lapic_hz 1041590336 period_fs 10000000 ticks 100004
+NORTH: apic timer lapic1 isa1 spins10388
+NORTH: hpet lapic_hz 1021981823 period_fs 10000000 ticks 100019
 NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
 NORTH: paging memory probe ok1 frame 0x1000
 NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19968->19969
