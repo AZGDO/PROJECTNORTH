@@ -174,6 +174,7 @@ pub struct NamedEventCreateRequest<'a> {
     pub event_type: u32,
     pub initial_state: bool,
     pub open_if: bool,
+    pub security_descriptor: Option<&'a [u8]>,
 }
 
 fn namespace_status(error: NamespaceError) -> NtStatus {
@@ -245,8 +246,14 @@ pub fn nt_create_named_event<
     }
 
     let object = objects
-        .create(ObjectTypeTag::Event)
-        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+        .create_with_security(ObjectTypeTag::Event, request.security_descriptor)
+        .map_err(|error| match error {
+            ObjectError::TableFull => NtStatus::INSUFFICIENT_RESOURCES,
+            ObjectError::Security(_) | ObjectError::SecurityDescriptorTooLarge => {
+                NtStatus::INVALID_PARAMETER
+            }
+            _ => NtStatus::UNSUCCESSFUL,
+        })?;
     let metadata = u64::from(request.initial_state)
         | (u64::from(matches!(decoded, EventType::Synchronization)) << 1);
     if objects
@@ -987,6 +994,7 @@ mod tests {
             event_type,
             initial_state: false,
             open_if,
+            security_descriptor: None,
         }
     }
 
@@ -1302,6 +1310,38 @@ mod tests {
                 1,
             ),
             Err(NtStatus::ACCESS_DENIED)
+        );
+    }
+
+    #[test]
+    fn named_event_create_rejects_malformed_security_without_side_effects() {
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let mut events = EventObjectTable::<1, 1>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<1>::new(true);
+        let mut malformed = [0u8; 20];
+        malformed[0] = crate::security::SECURITY_DESCRIPTOR_REVISION;
+        malformed[2..4].copy_from_slice(
+            &(crate::security::SE_SELF_RELATIVE | crate::security::SE_DACL_PRESENT).to_le_bytes(),
+        );
+        malformed[16..20].copy_from_slice(&100u32.to_le_bytes());
+        let mut request = named_request("SecureEvent", 0, false);
+        request.security_descriptor = Some(&malformed);
+        assert_eq!(
+            nt_create_named_event(
+                &mut objects,
+                &mut handles,
+                &mut events,
+                &mut directory,
+                request,
+            ),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(objects.live_object_count(), 0);
+        assert!(events.is_empty());
+        assert_eq!(
+            directory.lookup("secureevent"),
+            Err(crate::object_namespace::NamespaceError::NotFound)
         );
     }
 }
