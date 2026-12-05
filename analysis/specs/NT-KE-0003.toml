@@ -1,0 +1,27 @@
+id = "NT-KE-0003"
+title = "Deterministic fixed-capacity priority scheduler foundation"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/scheduler.rs"
+tests = ["cargo test --workspace: north-core scheduler unit tests"]
+
+[behavior]
+summary = "The internal scheduler foundation stores fixed-capacity thread control blocks, supports 32 priority levels, ready/running/waiting/terminated states, deterministic round-robin selection within a priority, priority ordering across levels, quantum accounting, yielding, blocking, waking, and termination."
+preconditions = ["the scheduler instance has nonzero capacity", "thread indices are scheduler-local and externally synchronized before multiprocessor use"]
+requirements = [
+  "priorities must be in 0..32 and base quanta must be nonzero",
+  "the highest-priority ready thread is selected before lower-priority ready threads",
+  "same-priority ready threads rotate deterministically after yields or quantum expiration",
+  "waiting threads are not selected until wake validates the waiting state and restores the base quantum",
+  "termination is stable and invalid thread/state/capacity inputs return explicit errors",
+]
+uncertainty = [
+  "This is internal scheduling infrastructure only and is not NT scheduler compatibility",
+  "dispatcher-object waits, preemption policy, priority boosts/decay, affinity, ideal processors, multiprocessor balancing, IRQL discipline, APC/DPC interaction, context switching, thread creation, and exact Windows scheduling semantics remain unimplemented",
+]
+
+[provenance]
+notes = "The scheduler design is PROJECTNORTH infrastructure inferred from required kernel functionality; no Microsoft behavior or structure compatibility is claimed."
