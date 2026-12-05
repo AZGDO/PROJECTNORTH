@@ -6,6 +6,7 @@
 
 #![no_std]
 
+pub mod object_abi;
 pub mod pe;
 pub mod syscall_inventory;
 

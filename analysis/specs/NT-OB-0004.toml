@@ -1,0 +1,27 @@
+id = "NT-OB-0004"
+title = "x64 UNICODE_STRING and OBJECT_ATTRIBUTES ABI foundations"
+state = "specified"
+owner = "object-manager"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-abi/src/object_abi.rs"
+tests = ["cargo test --workspace: north-abi exact x64 layout and structural-validation tests"]
+
+[behavior]
+summary = "The ABI foundation encodes the documented x64 UNICODE_STRING and OBJECT_ATTRIBUTES layouts with exact size/alignment assertions, object attribute flag constants, and structural validation for even byte lengths, length bounds, NUL buffer misuse, and the fixed 48-byte object-attributes length."
+preconditions = ["structures are consumed as x64 ABI memory layouts", "raw pointers are not dereferenced by this structural layer"]
+requirements = [
+  "UNICODE_STRING is exactly 16 bytes with 8-byte alignment on x64",
+  "OBJECT_ATTRIBUTES is exactly 48 bytes with 8-byte alignment on x64",
+  "UNICODE_STRING byte lengths are even and length does not exceed maximum length",
+  "a nonzero-length string requires a non-null appropriately aligned buffer",
+  "OBJECT_ATTRIBUTES structural validity requires length equal to the exact x64 structure size",
+]
+uncertainty = [
+  "This is ABI layout infrastructure only and does not implement object creation/open semantics",
+  "user-memory probing, NUL termination policy, root-directory traversal, security descriptor validation, impersonation/device-map behavior, reparse behavior, exact attribute-mask validation by object type and Windows version, and syscall integration remain unimplemented",
+]
+
+[provenance]
+notes = "Based on documented public Windows object-manager ABI structures. Exact kernel validation order is not asserted."
