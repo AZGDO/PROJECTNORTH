@@ -1,0 +1,27 @@
+id = "NT-MM-0003"
+title = "Fixed-capacity virtual page-range allocator"
+state = "specified"
+owner = "memory"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-mm/src/virtual_space.rs"
+tests = ["cargo test --workspace: north-mm virtual_space unit tests"]
+
+[behavior]
+summary = "The memory-management foundation allocates contiguous aligned virtual page ranges from a bounded address span using fixed-capacity free/allocation tables, preserves fragmentation holes, rejects invalid alignments and unknown frees, and coalesces adjacent freed ranges."
+preconditions = ["the allocator is initialized with a nonzero non-overflowing page-number span"]
+requirements = [
+  "page counts must be nonzero and alignment must be a nonzero power of two",
+  "allocation returns an absolute page number satisfying the requested alignment or fails without mutating state",
+  "free requires the exact base and extent of a live allocation; partial, overlapping, repeated, or unknown frees fail",
+  "adjacent free ranges coalesce after successful insertion",
+  "fixed-capacity exhaustion returns an explicit error rather than corrupting allocator state",
+]
+uncertainty = [
+  "This is internal allocator infrastructure, not NT VAD semantics or public virtual-memory behavior",
+  "Reserve/commit/decommit/release state, protection, memory objects, VAD ordering, charging, quotas, and Windows validation order remain unspecified and unimplemented",
+]
+
+[provenance]
+notes = "The allocator design is PROJECTNORTH infrastructure inferred from required kernel functionality; no Microsoft compatibility claim is made."

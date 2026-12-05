@@ -8,6 +8,8 @@
 #![no_std]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub mod virtual_space;
+
 use north_hal_x64::{BootMemoryDescriptor, BootMemoryKind};
 
 pub const PAGE_SIZE: u64 = 4096;
