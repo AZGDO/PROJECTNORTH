@@ -78,7 +78,7 @@ name = "Kernel nucleus (Ke/Ki)"
 owner = "kernel"
 state = "partial"
 specs = ["NT-KE-0001", "NT-KE-0002", "NT-KE-0003", "NT-KE-0004", "NT-KE-0005", "NT-KE-0006", "NT-KE-0007", "NT-KE-0008", "NT-KE-0009"]
-notes = "Canonical system-service number/table dispatch inventory foundation and 489-entry target-version number inventory a register-preserving user/kernel syscall transition, and deterministic fixed-capacity priority scheduling and dispatcher-event wait, semaphore object lifetime/wait/release, and raw spinlock infrastructure, and controlled page-aware syscall user-memory copying are implemented with host and QEMU tests; concrete Microsoft service numbers, validation order, syscall semantics, IRQL, scheduler, traps, DPC/APC, and complete production synchronization semantics remain missing"
+notes = "Canonical system-service number/table dispatch inventory foundation and 489-entry target-version number inventory a register-preserving user/kernel syscall transition, and deterministic fixed-capacity priority scheduling and unified dispatcher-event object lifecycle/wait, semaphore object lifetime/wait/release, and raw spinlock infrastructure, and controlled page-aware syscall user-memory copying are implemented with host and QEMU tests; concrete Microsoft service numbers, validation order, syscall semantics, IRQL, scheduler, traps, DPC/APC, and complete production synchronization semantics remain missing"
 
 [[component]]
 id = "ex"

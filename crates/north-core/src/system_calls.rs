@@ -124,37 +124,6 @@ impl<const EVENTS: usize, const WAITERS: usize> Default for EventObjectTable<EVE
     }
 }
 
-/// Create an event and its dispatcher state atomically enough for the
-/// controlled fixed-capacity proof environment.
-pub fn nt_create_waitable_event<
-    const N: usize,
-    const H: usize,
-    const EVENTS: usize,
-    const WAITERS: usize,
->(
-    objects: &mut ObjectTable<N>,
-    handles: &mut HandleTable<H>,
-    event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
-    desired_access: u32,
-    event_type: u32,
-    initial_state: bool,
-) -> Result<(u32, usize), NtStatus> {
-    let decoded = EventType::from_raw(event_type).ok_or(NtStatus::INVALID_PARAMETER)?;
-    let kind = match decoded {
-        EventType::Notification => EventKind::Notification,
-        EventType::Synchronization => EventKind::Synchronization,
-    };
-    let (handle, object) =
-        nt_create_event(objects, handles, desired_access, event_type, initial_state)?;
-    match event_objects.create(object, kind, initial_state) {
-        Ok(_) => Ok((handle, object)),
-        Err(status) => {
-            let _ = handles.close(objects, handle);
-            Err(status)
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NamedCreateDisposition {
     Created,
@@ -425,59 +394,61 @@ pub fn nt_wait_event<
     }
 }
 
-/// Set an event and release queued waiters through the scheduler. The retained
-/// object metadata is synchronized with the dispatcher state after the wake.
-pub fn nt_set_event_release<
+/// Create an unnamed event object, bind its dispatcher state, and return its
+/// process-local handle and backing object index. The transient creator
+/// reference is released after handle creation; dispatcher-registration failure
+/// closes the surviving handle so no partial object remains in this fixed
+/// single-threaded foundation. Naming, object attributes, security, and exact
+/// NT validation order remain outside this path.
+pub fn nt_create_event<
     const N: usize,
     const H: usize,
     const EVENTS: usize,
     const WAITERS: usize,
-    const THREADS: usize,
 >(
     objects: &mut ObjectTable<N>,
-    handles: &HandleTable<H>,
-    event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
-    scheduler: &mut Scheduler<THREADS>,
-    handle: u32,
-) -> NtStatus {
-    nt_set_event(objects, handles, event_objects, scheduler, handle)
-}
-
-/// Create an unnamed event object and return its process-local handle and
-/// backing object index. Naming, object attributes, security, and exact NT
-/// validation order are outside this internal foundation.
-pub fn nt_create_event<const N: usize, const H: usize>(
-    objects: &mut ObjectTable<N>,
     handles: &mut HandleTable<H>,
+    event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
     desired_access: u32,
     event_type: u32,
     initial_state: bool,
 ) -> Result<(u32, usize), NtStatus> {
     let decoded_type = EventType::from_raw(event_type).ok_or(NtStatus::INVALID_PARAMETER)?;
+    let kind = match decoded_type {
+        EventType::Notification => EventKind::Notification,
+        EventType::Synchronization => EventKind::Synchronization,
+    };
     let object = objects
         .create(ObjectTypeTag::Event)
         .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
     let metadata = u64::from(initial_state)
         | (u64::from(matches!(decoded_type, EventType::Synchronization)) << 1);
-    objects
+    if objects
         .set_metadata(object, ObjectTypeTag::Event, metadata)
-        .map_err(|_| NtStatus::UNSUCCESSFUL)?;
-    match handles.open(objects, object, ObjectTypeTag::Event, desired_access) {
-        Ok(handle) => {
-            let _ = objects.dereference(object, ObjectTypeTag::Event);
-            Ok((handle, object))
-        }
+        .is_err()
+    {
+        let _ = objects.dereference(object, ObjectTypeTag::Event);
+        return Err(NtStatus::UNSUCCESSFUL);
+    }
+    let handle = match handles.open(objects, object, ObjectTypeTag::Event, desired_access) {
+        Ok(handle) => handle,
         Err(error) => {
             let _ = objects.dereference(object, ObjectTypeTag::Event);
-            Err(match error {
+            return Err(match error {
                 ObjectError::HandleTableFull | ObjectError::TableFull => {
                     NtStatus::INSUFFICIENT_RESOURCES
                 }
                 ObjectError::AccessDenied => NtStatus::ACCESS_DENIED,
                 _ => NtStatus::UNSUCCESSFUL,
-            })
+            });
         }
+    };
+    let _ = objects.dereference(object, ObjectTypeTag::Event);
+    if let Err(status) = event_objects.create(object, kind, initial_state) {
+        let _ = handles.close(objects, handle);
+        return Err(status);
     }
+    Ok((handle, object))
 }
 
 /// Close one process-local handle.
@@ -889,8 +860,16 @@ mod tests {
     fn create_event_returns_resolvable_generation_handle() {
         let mut objects = ObjectTable::<2>::new();
         let mut handles = HandleTable::<2>::new();
-        let (handle, object) =
-            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS, 0, false).unwrap();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let (handle, object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
         assert_eq!(
             handles.resolve(handle, ObjectTypeTag::Event, EVENT_MODIFY_STATE),
             Ok(object)
@@ -902,8 +881,16 @@ mod tests {
     fn nt_close_success_stale_and_invalid_paths_are_explicit() {
         let mut objects = ObjectTable::<2>::new();
         let mut handles = HandleTable::<2>::new();
-        let (handle, _) =
-            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS, 0, false).unwrap();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let (handle, _) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
         assert_eq!(
             nt_close(&mut objects, &mut handles, handle),
             NtStatus::SUCCESS
@@ -922,8 +909,16 @@ mod tests {
     fn invalid_event_type_is_invalid_parameter() {
         let mut objects = ObjectTable::<1>::new();
         let mut handles = HandleTable::<1>::new();
+        let mut events = EventObjectTable::<1, 2>::new();
         assert_eq!(
-            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS, 2, false),
+            nt_create_event(
+                &mut objects,
+                &mut handles,
+                &mut events,
+                EVENT_ALL_ACCESS,
+                2,
+                false,
+            ),
             Err(NtStatus::INVALID_PARAMETER)
         );
     }
@@ -932,8 +927,16 @@ mod tests {
     fn closed_event_releases_its_object_reference() {
         let mut objects = ObjectTable::<2>::new();
         let mut handles = HandleTable::<2>::new();
-        let (handle, object) =
-            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS, 0, false).unwrap();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let (handle, object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
         assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(1));
         assert_eq!(
             nt_close(&mut objects, &mut handles, handle),
@@ -950,7 +953,7 @@ mod tests {
         let mut handles = HandleTable::<3>::new();
         let mut events = EventObjectTable::<3, 2>::new();
         let mut scheduler = Scheduler::<2>::new();
-        let (handle, object) = nt_create_waitable_event(
+        let (handle, object) = nt_create_event(
             &mut objects,
             &mut handles,
             &mut events,
@@ -975,7 +978,7 @@ mod tests {
             objects.metadata(object, ObjectTypeTag::Event).unwrap() & 1,
             0
         );
-        let (query_only, _) = nt_create_waitable_event(
+        let (query_only, _) = nt_create_event(
             &mut objects,
             &mut handles,
             &mut events,
@@ -1011,7 +1014,7 @@ mod tests {
         let mut handles = HandleTable::<2>::new();
         let mut events = EventObjectTable::<2, 2>::new();
         let mut scheduler = Scheduler::<2>::new();
-        let (handle, _) = nt_create_waitable_event(
+        let (handle, _) = nt_create_event(
             &mut objects,
             &mut handles,
             &mut events,
@@ -1047,7 +1050,7 @@ mod tests {
         let first = scheduler.spawn(8, 2).unwrap();
         let second = scheduler.spawn(8, 2).unwrap();
         assert_eq!(scheduler.schedule_next(), Ok(first));
-        let (handle, object) = nt_create_waitable_event(
+        let (handle, object) = nt_create_event(
             &mut objects,
             &mut handles,
             &mut events,
@@ -1071,7 +1074,7 @@ mod tests {
             ThreadState::Waiting
         );
         assert_eq!(
-            nt_set_event_release(&mut objects, &handles, &mut events, &mut scheduler, handle),
+            nt_set_event(&mut objects, &handles, &mut events, &mut scheduler, handle),
             NtStatus::SUCCESS
         );
         assert_eq!(scheduler.thread(first).unwrap().state, ThreadState::Ready);
@@ -1091,7 +1094,7 @@ mod tests {
         let mut scheduler = Scheduler::<2>::new();
         let thread = scheduler.spawn(8, 2).unwrap();
         assert_eq!(scheduler.schedule_next(), Ok(thread));
-        let (handle, object) = nt_create_waitable_event(
+        let (handle, object) = nt_create_event(
             &mut objects,
             &mut handles,
             &mut events,
@@ -1259,7 +1262,7 @@ mod tests {
         let mut objects = ObjectTable::<2>::new();
         let mut handles = HandleTable::<2>::new();
         let mut events = EventObjectTable::<1, 2>::new();
-        nt_create_waitable_event(
+        nt_create_event(
             &mut objects,
             &mut handles,
             &mut events,
@@ -1270,7 +1273,7 @@ mod tests {
         .unwrap();
         assert_eq!(objects.live_object_count(), 1);
         assert_eq!(
-            nt_create_waitable_event(
+            nt_create_event(
                 &mut objects,
                 &mut handles,
                 &mut events,
@@ -1572,8 +1575,16 @@ mod tests {
     fn duplicate_handle_clones_access_and_close_source_keeps_duplicate_valid() {
         let mut objects = ObjectTable::<2>::new();
         let mut handles = HandleTable::<3>::new();
-        let (source, object) =
-            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS, 0, false).unwrap();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let (source, object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
         let duplicate = nt_duplicate_handle(
             &mut objects,
             &mut handles,
@@ -1601,8 +1612,16 @@ mod tests {
     fn duplicate_handle_rejects_expanded_access_and_unknown_options_without_mutation() {
         let mut objects = ObjectTable::<2>::new();
         let mut handles = HandleTable::<2>::new();
-        let (source, object) =
-            nt_create_event(&mut objects, &mut handles, EVENT_QUERY_STATE, 0, false).unwrap();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let (source, object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_QUERY_STATE,
+            0,
+            false,
+        )
+        .unwrap();
         let before = objects.references(object, ObjectTypeTag::Event).unwrap();
         assert_eq!(
             nt_duplicate_handle(&mut objects, &mut handles, source, EVENT_MODIFY_STATE, 0),

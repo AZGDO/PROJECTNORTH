@@ -13,7 +13,9 @@ pub mod serial;
 pub mod uefi;
 
 use north_core::object::{HandleTable, ObjectTable};
-use north_core::system_calls::{nt_close, nt_create_event, EVENT_ALL_ACCESS};
+use north_core::system_calls::{
+    nt_close_event, nt_create_event, EventObjectTable, EVENT_ALL_ACCESS,
+};
 use north_hal_x64::acpi::{
     parse_hpet, parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count,
     ACPI_ADDRESS_SPACE_SYSTEM_MEMORY, FADT_SIGNATURE, HPET_SIGNATURE, MADT_SIGNATURE,
@@ -103,6 +105,7 @@ static mut NORTH_LAPIC_TIMER_SEEN: u32 = 0;
 static mut NORTH_ISA_TIMER_SEEN: u32 = 0;
 static mut PROOF_OBJECTS: ObjectTable<4> = ObjectTable::new();
 static mut PROOF_HANDLES: HandleTable<4> = HandleTable::new();
+static mut PROOF_EVENTS: EventObjectTable<2, 2> = EventObjectTable::new();
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
 static mut DEMAND_PAGE_DATA_FRAME: u64 = 0;
 static mut DEMAND_PAGE_TABLE_FRAME: u64 = 0;
@@ -402,7 +405,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     if service == SYSCALL_EVENT_CREATE_SERVICE {
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
-        return nt_create_event(objects, handles, EVENT_ALL_ACCESS, 0, false)
+        let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
+        return nt_create_event(objects, handles, events, EVENT_ALL_ACCESS, 0, false)
             .map(|(handle, _)| u64::from(handle))
             .unwrap_or(u64::MAX);
     }
@@ -412,7 +416,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let count_pointer = core::ptr::addr_of_mut!(OBJECT_CLOSE_COUNT);
         let count = unsafe { core::ptr::read_volatile(count_pointer) } + 1;
         unsafe { core::ptr::write_volatile(count_pointer, count) };
-        let status = nt_close(objects, handles, argument0 as u32);
+        let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
+        let status = nt_close_event(objects, handles, events, argument0 as u32);
         if count == 2 && status == north_core::NtStatus::INVALID_HANDLE {
             serial::print_str(
                 "NORTH: object syscall close proof ok

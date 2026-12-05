@@ -9,12 +9,14 @@ implementation = "crates/north-core/src/dispatcher.rs"
 tests = ["cargo test --workspace: north-core dispatcher unit tests", "cargo test --workspace: north-core event set/clear/query dispatcher-state tests"]
 
 [behavior]
-summary = "The internal dispatcher foundation implements notification and synchronization events with fixed-capacity wait queues, immediate waits while signaled, synchronization-event signal consumption, notification wake-all behavior, synchronization wake-one behavior, reset, duplicate-wait rejection, integration with the deterministic scheduler, and narrow handle-based set/clear/query paths that use live dispatcher state rather than metadata-only state."
+summary = "The internal dispatcher foundation implements notification and synchronization events with fixed-capacity wait queues, immediate waits while signaled, synchronization-event signal consumption, notification wake-all behavior, synchronization wake-one behavior, reset, duplicate-wait rejection, integration with the deterministic scheduler, unified object creation that always binds dispatcher state transactionally, specialized close cleanup when object destruction occurs, and narrow handle-based set/clear/query paths that use live dispatcher state rather than metadata-only state."
 preconditions = ["waiter thread identifiers belong to the associated scheduler", "callers externally synchronize access before multiprocessor use"]
 requirements = [
   "a wait on a signaled notification event succeeds without consuming the signal",
   "a wait on a signaled synchronization event succeeds and consumes the signal",
   "an unsignaled wait queues a distinct thread or returns duplicate/capacity errors",
+  "event object creation validates type and registers dispatcher state, rolling back object/handle state on failure",
+  "specialized event close removes dispatcher state when that close destroys the backing object",
   "setting a notification event wakes every queued waiter and leaves the event signaled",
   "setting a synchronization event wakes at most one queued waiter and consumes the signal when doing so",
   "reset clears the signal without fabricating wait completion",
@@ -23,7 +25,7 @@ requirements = [
 ]
 uncertainty = [
   "This is internal synchronization infrastructure only and is not NT dispatcher-object compatibility",
-  "object headers, handles, security validation, IRQL rules, alertable waits, timeout ordering, wait multiples, APC interruption, mutexes, semaphores, timers, keyed events, and exact Windows wait semantics remain unimplemented",
+  "complete object deletion callbacks for non-close destruction paths, object headers, full security validation, IRQL rules, alertable waits, timeout ordering, wait multiples, APC interruption, mutexes, semaphores, timers, keyed events, and exact Windows wait semantics remain unimplemented",
 ]
 
 [provenance]
