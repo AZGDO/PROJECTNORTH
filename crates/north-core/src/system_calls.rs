@@ -816,6 +816,58 @@ pub fn nt_close_semaphore<
     }
 }
 
+pub const DUPLICATE_CLOSE_SOURCE: u32 = 0x0000_0001;
+pub const DUPLICATE_SAME_ATTRIBUTES: u32 = 0x0000_0002;
+pub const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0004;
+const DUPLICATE_KNOWN_OPTIONS: u32 =
+    DUPLICATE_CLOSE_SOURCE | DUPLICATE_SAME_ATTRIBUTES | DUPLICATE_SAME_ACCESS;
+
+/// Duplicate a handle inside one fixed process handle table. This internal
+/// foundation models same-process duplication only: requested access must be a
+/// subset of the source access unless DUPLICATE_SAME_ACCESS is selected, and a
+/// failed destination allocation leaves the source handle and object reference
+/// unchanged.
+pub fn nt_duplicate_handle<const N: usize, const H: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    source_handle: u32,
+    desired_access: u32,
+    options: u32,
+) -> Result<u32, NtStatus> {
+    if options & !DUPLICATE_KNOWN_OPTIONS != 0 {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    let (object, type_tag, source_access) = match handles.inspect(source_handle) {
+        Ok(inspected) => inspected,
+        Err(_) => return Err(NtStatus::INVALID_HANDLE),
+    };
+    let access = if options & DUPLICATE_SAME_ACCESS != 0 {
+        if desired_access != 0 {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        source_access
+    } else {
+        if desired_access & !source_access != 0 {
+            return Err(NtStatus::ACCESS_DENIED);
+        }
+        desired_access
+    };
+    let duplicate = match handles.open(objects, object, type_tag, access) {
+        Ok(handle) => handle,
+        Err(error) => return Err(object_open_status(error)),
+    };
+    if options & DUPLICATE_CLOSE_SOURCE != 0 {
+        match handles.close(objects, source_handle) {
+            Ok(_) => {}
+            Err(_) => {
+                let _ = handles.close(objects, duplicate);
+                return Err(NtStatus::INVALID_HANDLE);
+            }
+        }
+    }
+    Ok(duplicate)
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -1464,6 +1516,67 @@ mod tests {
         assert_eq!(
             handles.resolve(opened, ObjectTypeTag::Event, EVENT_QUERY_STATE),
             Ok(created.object)
+        );
+    }
+
+    #[test]
+    fn duplicate_handle_clones_access_and_close_source_keeps_duplicate_valid() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<3>::new();
+        let (source, object) =
+            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS, 0, false).unwrap();
+        let duplicate = nt_duplicate_handle(
+            &mut objects,
+            &mut handles,
+            source,
+            0,
+            DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.resolve(duplicate, ObjectTypeTag::Event, EVENT_MODIFY_STATE),
+            Ok(object)
+        );
+        assert_eq!(
+            nt_close(&mut objects, &mut handles, source),
+            NtStatus::INVALID_HANDLE
+        );
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(1));
+        assert_eq!(
+            handles.resolve(source, ObjectTypeTag::Event, EVENT_QUERY_STATE),
+            Err(ObjectError::InvalidHandle)
+        );
+    }
+
+    #[test]
+    fn duplicate_handle_rejects_expanded_access_and_unknown_options_without_mutation() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let (source, object) =
+            nt_create_event(&mut objects, &mut handles, EVENT_QUERY_STATE, 0, false).unwrap();
+        let before = objects.references(object, ObjectTypeTag::Event).unwrap();
+        assert_eq!(
+            nt_duplicate_handle(&mut objects, &mut handles, source, EVENT_MODIFY_STATE, 0),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            nt_duplicate_handle(&mut objects, &mut handles, source, 0, 0x8000_0000),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            nt_duplicate_handle(&mut objects, &mut handles, source, 1, DUPLICATE_SAME_ACCESS),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(before));
+        assert_eq!(
+            handles.resolve(source, ObjectTypeTag::Event, EVENT_QUERY_STATE),
+            Ok(object)
+        );
+        let subset = nt_duplicate_handle(&mut objects, &mut handles, source, 0, 0).unwrap();
+        assert_eq!(handles.resolve(subset, ObjectTypeTag::Event, 0), Ok(object));
+        assert_eq!(
+            handles.resolve(subset, ObjectTypeTag::Event, EVENT_QUERY_STATE),
+            Err(ObjectError::AccessDenied)
         );
     }
 }

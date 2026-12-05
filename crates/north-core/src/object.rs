@@ -344,6 +344,14 @@ impl<const H: usize> HandleTable<H> {
         Ok(entry.object)
     }
 
+    /// Inspect a generation-valid handle without imposing an access mask. This
+    /// is intended for operations such as duplication that perform their own
+    /// access-policy validation.
+    pub fn inspect(&self, handle: HandleValue) -> Result<(usize, ObjectTypeTag, u32), ObjectError> {
+        let entry = self.entry(handle)?;
+        Ok((entry.object, entry.type_tag, entry.access))
+    }
+
     fn entry(&self, handle: HandleValue) -> Result<HandleEntry, ObjectError> {
         let (index, generation) = Self::decode(handle);
         let entry = self
