@@ -1,0 +1,28 @@
+id = "NT-KE-0004"
+title = "Fixed-capacity dispatcher event wait primitives"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/dispatcher.rs"
+tests = ["cargo test --workspace: north-core dispatcher unit tests"]
+
+[behavior]
+summary = "The internal dispatcher foundation implements notification and synchronization events with fixed-capacity wait queues, immediate waits while signaled, synchronization-event signal consumption, notification wake-all behavior, synchronization wake-one behavior, reset, duplicate-wait rejection, and integration with the deterministic scheduler."
+preconditions = ["waiter thread identifiers belong to the associated scheduler", "callers externally synchronize access before multiprocessor use"]
+requirements = [
+  "a wait on a signaled notification event succeeds without consuming the signal",
+  "a wait on a signaled synchronization event succeeds and consumes the signal",
+  "an unsignaled wait queues a distinct thread or returns duplicate/capacity errors",
+  "setting a notification event wakes every queued waiter and leaves the event signaled",
+  "setting a synchronization event wakes at most one queued waiter and consumes the signal when doing so",
+  "reset clears the signal without fabricating wait completion",
+]
+uncertainty = [
+  "This is internal synchronization infrastructure only and is not NT dispatcher-object compatibility",
+  "object headers, handles, security validation, IRQL rules, alertable waits, timeout ordering, wait multiples, APC interruption, mutexes, semaphores, timers, keyed events, and exact Windows wait semantics remain unimplemented",
+]
+
+[provenance]
+notes = "The event model is PROJECTNORTH infrastructure informed by common kernel synchronization requirements; exact Microsoft semantics are not asserted."
