@@ -1624,11 +1624,22 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(status.0);
     }
     if service == SYSCALL_SEMAPHORE_QUERY_SERVICE {
-        if argument1 != 0 || argument3 < 8 {
-            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        if argument1 != 0 {
+            return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
+        }
+        if argument3 < 8 {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         if argument2 == 0 || !unsafe { probe_user_writable_memory(root, argument2, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if return_length_pointer != 0
+            && !unsafe { probe_user_writable_memory(root, return_length_pointer, 4) }
+        {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -1642,6 +1653,19 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 information[4..].copy_from_slice(&limit.to_le_bytes());
                 if !unsafe { write_user_memory(root, argument2, information.as_ptr(), 8) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                if return_length_pointer != 0 {
+                    let length = 8u32.to_le_bytes();
+                    if !unsafe {
+                        write_user_memory(
+                            root,
+                            return_length_pointer,
+                            length.as_ptr(),
+                            length.len(),
+                        )
+                    } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
                 }
                 serial::print_fmt(format_args!(
                     "NORTH: object syscall semaphore query count{count} limit{limit}\n"
@@ -3375,6 +3399,9 @@ unsafe fn enter_syscall_user_mode_proof(
         0x49, 0xb8, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r8, USER_STACK_TOP - 64 (query output)
         0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, // mov r9d, 8
+        0x48, 0xb8, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 80 (return-length output)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax
         0x48, 0xa1, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 32]
         0x49, 0x89, 0xc2, // mov r10, rax
@@ -3384,6 +3411,12 @@ unsafe fn enter_syscall_user_mode_proof(
         0x75, 0x02, // jne ud2
         0xeb, 0x02, // jmp past ud2
         0x0f, 0x0b, // ud2 if semaphore query failed
+        0xa1, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 80] (return length)
+        0x83, 0xf8, 0x08, // cmp eax, 8
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if semaphore query return length was not 8
         0xa1, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 64] (current count)
         0x85, 0xc0, // test eax, eax

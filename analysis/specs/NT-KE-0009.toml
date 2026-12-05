@@ -8,7 +8,7 @@ confidence = "low"
 implementation = "crates/north-core/src/system_calls.rs"
 tests = [
   "cargo test --workspace: north-core semaphore acquire/block/release/access-validation and named create/open collision/case tests",
-  "scripts/run_boot_proof.py: ring3 create output/count marshaling plus release count/previous-count and basic count/limit query plus OBJECT_ATTRIBUTES named-create/open marshaling evidence",
+  "scripts/run_boot_proof.py: ring3 create output/count marshaling plus release count/previous-count and basic count/limit query with optional return-length output plus OBJECT_ATTRIBUTES named-create/open marshaling evidence",
 ]
 
 [behavior]
@@ -21,10 +21,11 @@ requirements = [
   "a count-zero wait queues the current thread and blocks it through the scheduler",
   "release rejects zero count and count overflow, wakes FIFO waiters while count is available, returns the prior count, and writes it through a probed writable user output pointer when one is supplied",
   "release requires modify access and invalid or stale handles fail without mutation",
+  "basic query requires query access, validates information class zero and minimum eight-byte length, writes count/limit output, and writes return length eight when the optional fifth-stack-argument pointer is nonzero",
   "dispatcher state is removed by the specialized close only when that close destroys the object",
 ]
 uncertainty = [
-  "This is not exact NtCreateSemaphore, NtWaitForSingleObject, NtReleaseSemaphore, or NtClose semantics",
+  "This is not exact NtCreateSemaphore, NtWaitForSingleObject, NtReleaseSemaphore, NtQuerySemaphore, or NtClose semantics",
   "timeout, alertability, APC interaction, wait-order fairness across object types, object security assignment/checking, exact NTSTATUS validation order, rooted paths and complete object attributes for named semaphores, multiple-object waits, object deletion callbacks for non-close paths, concurrency and SMP behavior remain unimplemented",
 ]
 
