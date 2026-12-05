@@ -19,9 +19,9 @@ use north_core::system_calls::{
     decode_nt_wait_timeout, nt_clear_event, nt_close, nt_close_event, nt_close_mutant,
     nt_close_semaphore, nt_close_timer, nt_create_event, nt_create_mutant, nt_create_named_event,
     nt_create_semaphore, nt_create_timer, nt_duplicate_handle, nt_expire_due_timers,
-    nt_query_event_state, nt_query_semaphore_state, nt_release_mutant, nt_release_semaphore,
-    nt_reset_event, nt_set_event, nt_set_timer, nt_wait_core_dispatcher_object,
-    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
+    nt_open_named_event, nt_query_event_state, nt_query_semaphore_state, nt_release_mutant,
+    nt_release_semaphore, nt_reset_event, nt_set_event, nt_set_timer,
+    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
     nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer, CoreDispatcherTables,
     EventObjectTable, MutantObjectTable, NamedCreateDisposition, NamedEventCreateRequest,
     NtWaitTimeoutValue, SemaphoreObjectTable, TimerObjectTable, EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
@@ -450,6 +450,7 @@ unsafe extern "sysv64" fn north_syscall_second_report() {
 
 const SYSCALL_PROOF_SERVICE: u64 = 0x4e;
 const SYSCALL_EVENT_CREATE_SERVICE: u64 = 0x48;
+const SYSCALL_EVENT_OPEN_SERVICE: u64 = 0x40;
 const SYSCALL_EVENT_CLOSE_SERVICE: u64 = 0x0f;
 const SYSCALL_DUPLICATE_OBJECT_SERVICE: u64 = 0x3c;
 const SYSCALL_EVENT_CLEAR_SERVICE: u64 = 0x3e;
@@ -814,6 +815,42 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 }
                 status
             }
+        };
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_EVENT_OPEN_SERVICE {
+        if argument1 > u64::from(u32::MAX) || argument2 == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let parsed_name = match unsafe { copy_object_attributes_name(root, argument2) } {
+            Ok(Some(name)) => name,
+            Ok(None) => return u64::from(north_core::NtStatus::INVALID_PARAMETER.0),
+            Err(status) => return u64::from(status.0),
+        };
+        let Some(name) = core::str::from_utf8(&parsed_name.storage[..parsed_name.len]).ok() else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let directory = unsafe { &*core::ptr::addr_of!(PROOF_OBJECT_DIRECTORY) };
+        let opened = nt_open_named_event(objects, handles, directory, name, argument1 as u32, &[]);
+        let status = match opened {
+            Ok((handle, _)) => {
+                let bytes = handle.to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_fmt(format_args!(
+                    "NORTH: object syscall open event handle {handle:#x}\n"
+                ));
+                serial::print_str("NORTH: object syscall open event proof ok\n");
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
         };
         return u64::from(status.0);
     }
@@ -2884,6 +2921,32 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x48, 0xa1, 0x90, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 112]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x49, 0xba, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 120 (opened-handle output)
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS
+        0x49, 0xb8, 0x50, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 176 (same OBJECT_ATTRIBUTES)
+        0xb8, 0x40, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_OPEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if named event open failed
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout)
+        0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if opened event wait failed
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120]
         0x49, 0x89, 0xc2, // mov r10, rax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall

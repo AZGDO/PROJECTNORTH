@@ -58,6 +58,7 @@ PROOF_MARKERS = [
     "NORTH: object syscall clear proof ok",
     "NORTH: object syscall reset proof ok",
     "NORTH: object syscall named event proof ok",
+    "NORTH: object syscall open event proof ok",
     "NORTH: object syscall timer wait proof ok",
     "NORTH: object syscall wait timeout proof ok",
     "NORTH: object syscall invalid handle proof ok",
