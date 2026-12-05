@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod image_layout;
+pub mod image_memory;
 use north_core::object::HandleTable;
 use north_core::scheduler::{Scheduler, SchedulerError, ThreadState};
 use north_mm::virtual_space::VirtualSpaceAllocator;

@@ -55,6 +55,7 @@ pub struct OptionalHeader64 {
     pub section_alignment: u32,
     pub file_alignment: u32,
     pub size_of_image: u32,
+    pub size_of_headers: u32,
     pub subsystem: u16,
     pub dll_characteristics: u16,
     pub data_directory_count: u32,
@@ -138,6 +139,7 @@ impl<'a> PeImage64<'a> {
             section_alignment: u32_le(data, optional_offset + 32)?,
             file_alignment: u32_le(data, optional_offset + 36)?,
             size_of_image: u32_le(data, optional_offset + 56)?,
+            size_of_headers: u32_le(data, optional_offset + 60)?,
             subsystem: u16_le(data, optional_offset + 68)?,
             dll_characteristics: u16_le(data, optional_offset + 70)?,
             data_directory_count: u32_le(data, optional_offset + 108)?,
@@ -348,6 +350,7 @@ mod tests {
         data[0xb8..0xbc].copy_from_slice(&0x1000u32.to_le_bytes());
         data[0xbc..0xc0].copy_from_slice(&0x200u32.to_le_bytes());
         data[0xd0..0xd4].copy_from_slice(&0x2000u32.to_le_bytes());
+        data[0xd4..0xd8].copy_from_slice(&0x200u32.to_le_bytes());
         data[0x98 + 108..0x98 + 112].copy_from_slice(&16u32.to_le_bytes());
         data[0x108..0x10c].copy_from_slice(&0x1010u32.to_le_bytes());
         data[0x10c..0x110].copy_from_slice(&40u32.to_le_bytes());

@@ -1,0 +1,27 @@
+id = "NT-PS-0005"
+title = "PE32+ image header and section copying foundation"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-ps/src/image_memory.rs"
+tests = ["cargo test --workspace: north-ps image memory copy, zero-fill, and capacity-error tests"]
+
+[behavior]
+summary = "The image-memory foundation copies PE headers and section bytes into caller-supplied contiguous memory indexed by RVA, zero-fills each mapped virtual span before copying, truncates raw bytes to the virtual size when needed, uses raw size for zero-virtual-size sections, validates destination capacity and source bounds, and leaves bytes outside headers/sections untouched."
+preconditions = ["input image passed PE structural parsing and layout planning", "destination memory represents one contiguous image mapping for the proof model", "production paging/protection integration happens in a higher layer"]
+requirements = [
+  "destination memory must cover SizeOfImage before any copy",
+  "headers copy up to SizeOfHeaders bounded by image size",
+  "each section virtual span is zero-filled before raw bytes are copied",
+  "copied byte count is min(raw size, virtual size), or raw size when virtual size is zero",
+  "truncated sources and undersized destinations return explicit errors",
+]
+uncertainty = [
+  "This is section-copy infrastructure only and is not Windows process creation or loader compatibility",
+  "actual process address-space reservation, paging/protection, relocations, imports, TLS, exception data, signing, section objects, memory commit/decommit, exact loader validation order, and execution remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure from documented PE section layout; exact Microsoft loader copying/order behavior is not asserted."
