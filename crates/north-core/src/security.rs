@@ -382,6 +382,161 @@ pub fn check_access_mask(
     Ok(false)
 }
 
+/// NT-style token type distinction used by the internal access-token model.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TokenType {
+    Primary,
+    Impersonation,
+}
+
+/// Documented impersonation-level ordering categories, retained as structured
+/// metadata even though impersonation security policy is not yet implemented.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ImpersonationLevel {
+    Anonymous,
+    Identification,
+    Impersonation,
+    Delegation,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TokenError {
+    NoSubjectCapacity,
+    SubjectCapacity,
+    DuplicateGroup,
+    InvalidPrivilege,
+}
+
+/// Fixed-capacity access-token foundation. Subject SIDs are stored packed with
+/// the user first so existing access evaluators can consume one contiguous
+/// slice without allocation.
+#[derive(Clone, Copy, Debug)]
+pub struct AccessToken<const SUBJECTS: usize> {
+    subjects: [Sid; SUBJECTS],
+    subject_count: usize,
+    authentication_id: u64,
+    token_type: TokenType,
+    impersonation_level: Option<ImpersonationLevel>,
+    privileges_assigned: u64,
+    privileges_enabled: u64,
+}
+
+const EMPTY_SID: Sid = Sid {
+    revision: 0,
+    identifier_authority: [0; 6],
+    subauthority_count: 0,
+    subauthorities: [0; SID_MAX_SUBAUTHORITIES],
+};
+
+impl<const SUBJECTS: usize> AccessToken<SUBJECTS> {
+    pub fn new(
+        authentication_id: u64,
+        user: Sid,
+        token_type: TokenType,
+    ) -> Result<Self, TokenError> {
+        if SUBJECTS == 0 {
+            return Err(TokenError::NoSubjectCapacity);
+        }
+        let mut subjects = [EMPTY_SID; SUBJECTS];
+        subjects[0] = user;
+        Ok(Self {
+            subjects,
+            subject_count: 1,
+            authentication_id,
+            token_type,
+            impersonation_level: None,
+            privileges_assigned: 0,
+            privileges_enabled: 0,
+        })
+    }
+
+    pub fn add_group(&mut self, group: Sid) -> Result<(), TokenError> {
+        if self.subject_sids().contains(&group) {
+            return Err(TokenError::DuplicateGroup);
+        }
+        if self.subject_count == SUBJECTS {
+            return Err(TokenError::SubjectCapacity);
+        }
+        self.subjects[self.subject_count] = group;
+        self.subject_count += 1;
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn subject_sids(&self) -> &[Sid] {
+        &self.subjects[..self.subject_count]
+    }
+
+    #[must_use]
+    pub const fn user(&self) -> Sid {
+        self.subjects[0]
+    }
+
+    #[must_use]
+    pub const fn authentication_id(&self) -> u64 {
+        self.authentication_id
+    }
+
+    #[must_use]
+    pub const fn token_type(&self) -> TokenType {
+        self.token_type
+    }
+
+    pub fn set_impersonation_level(&mut self, level: ImpersonationLevel) {
+        self.impersonation_level = Some(level);
+    }
+
+    #[must_use]
+    pub const fn impersonation_level(&self) -> Option<ImpersonationLevel> {
+        self.impersonation_level
+    }
+
+    pub fn assign_privilege(
+        &mut self,
+        privilege_bit: u32,
+        enabled: bool,
+    ) -> Result<(), TokenError> {
+        if privilege_bit >= 64 {
+            return Err(TokenError::InvalidPrivilege);
+        }
+        let bit = 1u64 << privilege_bit;
+        self.privileges_assigned |= bit;
+        if enabled {
+            self.privileges_enabled |= bit;
+        } else {
+            self.privileges_enabled &= !bit;
+        }
+        Ok(())
+    }
+
+    pub fn enable_privilege(
+        &mut self,
+        privilege_bit: u32,
+        enabled: bool,
+    ) -> Result<(), TokenError> {
+        if privilege_bit >= 64 {
+            return Err(TokenError::InvalidPrivilege);
+        }
+        let bit = 1u64 << privilege_bit;
+        if enabled {
+            self.privileges_enabled |= bit;
+        } else {
+            self.privileges_enabled &= !bit;
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn privilege_assigned(&self, privilege_bit: u32) -> bool {
+        privilege_bit < 64 && self.privileges_assigned & (1u64 << privilege_bit) != 0
+    }
+
+    #[must_use]
+    pub const fn privilege_enabled(&self, privilege_bit: u32) -> bool {
+        privilege_bit < 64 && self.privileges_enabled & (1u64 << privilege_bit) != 0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -536,5 +691,48 @@ mod tests {
             DaclPresence::Null
         ));
         assert!(descriptor.dacl().unwrap().is_none());
+    }
+
+    fn token_subject(index: u32) -> Sid {
+        let mut subauthorities = [0; SID_MAX_SUBAUTHORITIES];
+        subauthorities[0] = 21;
+        subauthorities[1] = index;
+        Sid::new([0, 0, 0, 0, 0, 5], subauthorities, 2)
+    }
+
+    #[test]
+    fn access_token_packs_user_and_groups_without_duplicates() {
+        let user = token_subject(100);
+        let group = token_subject(200);
+        let mut token = AccessToken::<3>::new(0x1234, user, TokenType::Primary).unwrap();
+        assert_eq!(token.user(), user);
+        assert_eq!(token.subject_sids(), &[user]);
+        token.add_group(group).unwrap();
+        assert_eq!(token.subject_sids(), &[user, group]);
+        assert_eq!(token.add_group(group), Err(TokenError::DuplicateGroup));
+        assert_eq!(token.authentication_id(), 0x1234);
+        assert_eq!(token.token_type(), TokenType::Primary);
+    }
+
+    #[test]
+    fn access_token_enforces_capacity_and_tracks_privilege_state() {
+        let user = token_subject(100);
+        let mut token = AccessToken::<1>::new(1, user, TokenType::Impersonation).unwrap();
+        assert_eq!(
+            token.add_group(token_subject(200)),
+            Err(TokenError::SubjectCapacity)
+        );
+        token.set_impersonation_level(ImpersonationLevel::Identification);
+        assert_eq!(
+            token.impersonation_level(),
+            Some(ImpersonationLevel::Identification)
+        );
+        token.assign_privilege(5, false).unwrap();
+        assert!(token.privilege_assigned(5));
+        assert!(!token.privilege_enabled(5));
+        token.enable_privilege(5, true).unwrap();
+        assert!(token.privilege_enabled(5));
+        token.enable_privilege(5, false).unwrap();
+        assert!(!token.privilege_enabled(5));
     }
 }

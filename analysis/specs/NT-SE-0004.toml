@@ -1,0 +1,28 @@
+id = "NT-SE-0004"
+title = "Fixed-capacity access-token subject and privilege foundation"
+state = "specified"
+owner = "security"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/security.rs"
+tests = ["cargo test --workspace: north-core access-token subject packing, duplicate/capacity, impersonation metadata, and privilege-state tests"]
+
+[behavior]
+summary = "The internal security foundation represents an access token without allocation: the user SID is first in a packed subject list, group SIDs can be added with duplicate and capacity rejection, authentication ID and primary/impersonation token type are explicit, impersonation level is structured metadata, and up to 64 privilege bits have independent assigned and enabled state with out-of-range rejection. The contiguous subject slice can be consumed by the existing DACL evaluator."
+preconditions = ["fixed subject capacity is selected statically", "privileges are represented as bitmap positions and not yet tied to system privilege policy"]
+requirements = [
+  "token construction rejects zero subject capacity rather than panicking",
+  "the user subject remains first and subjects stay contiguous for evaluator use",
+  "duplicate groups and capacity exhaustion return explicit errors without mutation",
+  "privilege assignment and enablement are independent states",
+  "privilege bit indexes outside 0..63 are rejected and never shift-overflow",
+  "impersonation level can only exist as structured metadata and does not imply access policy behavior",
+]
+uncertainty = [
+  "This is not a complete NT token, logon session, or security-reference-monitor implementation",
+  "group attributes, restricted SIDs, default owner/group/DACL, token type validation rules, impersonation capture/effective-token behavior, integrity levels, claims, capabilities, privileges by LUID/name, auditing, token duplication/filtering, object integration, and exact NTSTATUS/error behavior remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from documented token concepts; exact Microsoft token layout and behavior are not asserted."
