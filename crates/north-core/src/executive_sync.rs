@@ -66,6 +66,11 @@ impl<const WAITERS: usize> Semaphore<WAITERS> {
         self.count
     }
 
+    #[must_use]
+    pub const fn limit(&self) -> u32 {
+        self.limit
+    }
+
     pub fn wait<const THREADS: usize>(
         &mut self,
         scheduler: &mut Scheduler<THREADS>,

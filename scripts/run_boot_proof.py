@@ -49,6 +49,7 @@ PROOF_MARKERS = [
     "NORTH: object syscall wait proof ok",
     "NORTH: object syscall semaphore wait proof ok",
     "NORTH: object syscall semaphore release proof ok",
+    "NORTH: object syscall semaphore query proof ok",
     "NORTH: object syscall mutant wait proof ok",
     "NORTH: object syscall multiwait proof ok",
     "NORTH: object syscall multiwait timeout proof ok",

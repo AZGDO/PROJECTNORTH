@@ -885,6 +885,32 @@ pub fn nt_wait_semaphore<
     }
 }
 
+/// Query narrow semaphore count/limit state. This is the state behind
+/// `NtQuerySemaphore` basic information, not full information-class
+/// serialization or validation order.
+pub fn nt_query_semaphore_state<
+    const N: usize,
+    const H: usize,
+    const SEMAPHORES: usize,
+    const WAITERS: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    semaphore_objects: &SemaphoreObjectTable<SEMAPHORES, WAITERS>,
+    handle: u32,
+) -> Result<(u32, u32), NtStatus> {
+    let object = handles
+        .resolve(handle, ObjectTypeTag::Semaphore, SEMAPHORE_QUERY_STATE)
+        .map_err(event_status_error)?;
+    if objects.metadata(object, ObjectTypeTag::Semaphore).is_err() {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    let Some(semaphore) = semaphore_objects.semaphore_for_object(object) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    Ok((semaphore.count(), semaphore.limit()))
+}
+
 /// Release semaphore count, wake FIFO waiters, and return the prior count.
 pub fn nt_release_semaphore<
     const N: usize,

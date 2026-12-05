@@ -18,8 +18,9 @@ use north_core::system_calls::{
     decode_nt_wait_timeout, nt_clear_event, nt_close, nt_close_event, nt_close_mutant,
     nt_close_semaphore, nt_close_timer, nt_create_event, nt_create_mutant, nt_create_semaphore,
     nt_create_timer, nt_duplicate_handle, nt_expire_due_timers, nt_query_event_state,
-    nt_release_mutant, nt_release_semaphore, nt_reset_event, nt_set_event, nt_set_timer,
-    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
+    nt_query_semaphore_state, nt_release_mutant, nt_release_semaphore, nt_reset_event,
+    nt_set_event, nt_set_timer, nt_wait_core_dispatcher_object,
+    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
     nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer, CoreDispatcherTables,
     EventObjectTable, MutantObjectTable, NtWaitTimeoutValue, SemaphoreObjectTable,
     TimerObjectTable, EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
@@ -453,6 +454,7 @@ const SYSCALL_EVENT_SET_SERVICE: u64 = 0x0e;
 const SYSCALL_WAIT_SINGLE_SERVICE: u64 = 0x04;
 const SYSCALL_SEMAPHORE_CREATE_SERVICE: u64 = 0xc7;
 const SYSCALL_SEMAPHORE_RELEASE_SERVICE: u64 = 0x0a;
+const SYSCALL_SEMAPHORE_QUERY_SERVICE: u64 = 0x16a;
 const SYSCALL_MUTANT_CREATE_SERVICE: u64 = 0xba;
 const SYSCALL_MUTANT_RELEASE_SERVICE: u64 = 0x20;
 const SYSCALL_EVENT_QUERY_SERVICE: u64 = 0x56;
@@ -968,6 +970,38 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 ));
                 status
             }
+        };
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_SEMAPHORE_QUERY_SERVICE {
+        if argument1 != 0 || argument3 < 8 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument2 == 0 || !unsafe { probe_user_writable_memory(root, argument2, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let semaphores = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SEMAPHORES) };
+        let status = match nt_query_semaphore_state(objects, handles, semaphores, argument0 as u32)
+        {
+            Ok((count, limit)) => {
+                let mut information = [0u8; 8];
+                information[..4].copy_from_slice(&count.to_le_bytes());
+                information[4..].copy_from_slice(&limit.to_le_bytes());
+                if !unsafe { write_user_memory(root, argument2, information.as_ptr(), 8) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_fmt(format_args!(
+                    "NORTH: object syscall semaphore query count{count} limit{limit}\n"
+                ));
+                if count == 0 && limit == 2 {
+                    serial::print_str("NORTH: object syscall semaphore query proof ok\n");
+                }
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
         };
         return u64::from(status.0);
     }
@@ -2492,6 +2526,31 @@ unsafe fn enter_syscall_user_mode_proof(
         0xeb, 0x02, // jmp past ud2
         0x0f, 0x0b, // ud2 if zero-timeout wait did not time out
         0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout for later waits)
+        0x31, 0xd2, // xor edx, edx (SemaphoreBasicInformation)
+        0x49, 0xb8, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 64 (query output)
+        0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, // mov r9d, 8
+        0x48, 0xa1, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 32]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x6a, 0x01, 0x00, 0x00, // mov eax, SYSCALL_SEMAPHORE_QUERY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if semaphore query failed
+        0xa1, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 64] (current count)
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if semaphore count is wrong
+        0xa1, 0xc4, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 60] (maximum count)
+        0x83, 0xf8, 0x02, // cmp eax, 2
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if semaphore limit is wrong
         0x48, 0xa1, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 32]
         0x49, 0x89, 0xc2, // mov r10, rax
