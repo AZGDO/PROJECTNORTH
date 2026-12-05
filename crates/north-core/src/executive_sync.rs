@@ -93,6 +93,20 @@ impl<const WAITERS: usize> Semaphore<WAITERS> {
         Ok(AcquireOutcome::Queued)
     }
 
+    /// Remove a queued waiter without changing count state. Returns whether
+    /// the thread was present.
+    pub fn remove_waiter(&mut self, thread: usize) -> bool {
+        let Some(index) = self
+            .waiters
+            .iter()
+            .position(|waiter| *waiter == Some(thread))
+        else {
+            return false;
+        };
+        self.waiters[index] = None;
+        true
+    }
+
     /// Release up to `limit` count units and wake waiters while released
     /// count remains available. Returns the prior count.
     pub fn release<const THREADS: usize>(
@@ -264,6 +278,20 @@ impl<const WAITERS: usize> Mutant<WAITERS> {
             self.waiters[slot_index] = None;
         }
         Ok(waiter.is_some())
+    }
+
+    /// Remove a queued waiter without changing ownership, recursion, or
+    /// abandonment state. Returns whether the thread was present.
+    pub fn remove_waiter(&mut self, thread: usize) -> bool {
+        let Some(index) = self
+            .waiters
+            .iter()
+            .position(|waiter| *waiter == Some(thread))
+        else {
+            return false;
+        };
+        self.waiters[index] = None;
+        true
     }
 
     #[must_use]
@@ -470,6 +498,20 @@ impl<const WAITERS: usize> Timer<WAITERS> {
             self.due_tick = Some(next);
         }
         Ok(true)
+    }
+
+    /// Remove a queued waiter without changing signal or due-time state.
+    /// Returns whether the thread was present.
+    pub fn remove_waiter(&mut self, thread: usize) -> bool {
+        let Some(index) = self
+            .waiters
+            .iter()
+            .position(|waiter| *waiter == Some(thread))
+        else {
+            return false;
+        };
+        self.waiters[index] = None;
+        true
     }
 
     #[must_use]

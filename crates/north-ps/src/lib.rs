@@ -17,7 +17,9 @@ pub mod section;
 use north_core::executive_sync::MutantError;
 use north_core::object::HandleTable;
 use north_core::scheduler::{Scheduler, SchedulerError, ThreadState};
-use north_core::system_calls::MutantObjectTable;
+use north_core::system_calls::{
+    EventObjectTable, MutantObjectTable, SemaphoreObjectTable, TimerObjectTable,
+};
 use north_mm::address_space::AddressSpace;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -216,6 +218,80 @@ impl From<SchedulerError> for ThreadError {
     }
 }
 
+/// Mutable bundle of dispatcher-object tables used to cancel every queued
+/// wait belonging to a terminating thread. This is an explicit narrow model:
+/// timeout, alertability, APC interaction, and multiple-object wait atomicity
+/// remain unimplemented.
+pub struct DispatcherWaiterCleanup<
+    'a,
+    const EVENTS: usize,
+    const EVENT_WAITERS: usize,
+    const SEMAPHORES: usize,
+    const SEMAPHORE_WAITERS: usize,
+    const MUTANTS: usize,
+    const MUTANT_WAITERS: usize,
+    const TIMERS: usize,
+    const TIMER_WAITERS: usize,
+> {
+    events: &'a mut EventObjectTable<EVENTS, EVENT_WAITERS>,
+    semaphores: &'a mut SemaphoreObjectTable<SEMAPHORES, SEMAPHORE_WAITERS>,
+    mutants: &'a mut MutantObjectTable<MUTANTS, MUTANT_WAITERS>,
+    timers: &'a mut TimerObjectTable<TIMERS, TIMER_WAITERS>,
+}
+
+impl<
+        'a,
+        const EVENTS: usize,
+        const EVENT_WAITERS: usize,
+        const SEMAPHORES: usize,
+        const SEMAPHORE_WAITERS: usize,
+        const MUTANTS: usize,
+        const MUTANT_WAITERS: usize,
+        const TIMERS: usize,
+        const TIMER_WAITERS: usize,
+    >
+    DispatcherWaiterCleanup<
+        'a,
+        EVENTS,
+        EVENT_WAITERS,
+        SEMAPHORES,
+        SEMAPHORE_WAITERS,
+        MUTANTS,
+        MUTANT_WAITERS,
+        TIMERS,
+        TIMER_WAITERS,
+    >
+{
+    #[must_use]
+    pub fn new(
+        events: &'a mut EventObjectTable<EVENTS, EVENT_WAITERS>,
+        semaphores: &'a mut SemaphoreObjectTable<SEMAPHORES, SEMAPHORE_WAITERS>,
+        mutants: &'a mut MutantObjectTable<MUTANTS, MUTANT_WAITERS>,
+        timers: &'a mut TimerObjectTable<TIMERS, TIMER_WAITERS>,
+    ) -> Self {
+        Self {
+            events,
+            semaphores,
+            mutants,
+            timers,
+        }
+    }
+
+    #[must_use]
+    pub fn mutants_mut(&mut self) -> &mut MutantObjectTable<MUTANTS, MUTANT_WAITERS> {
+        self.mutants
+    }
+
+    /// Remove the thread from every dispatcher queue and return the number of
+    /// queue entries removed.
+    pub fn remove_thread(&mut self, thread: usize) -> usize {
+        self.events.remove_queued_waiter(thread)
+            + self.semaphores.remove_queued_waiter(thread)
+            + self.mutants.remove_queued_waiter(thread)
+            + self.timers.remove_queued_waiter(thread)
+    }
+}
+
 /// Fixed-capacity association between process-local thread identities and the
 /// internal scheduler. Thread indexes are scheduler slots; no NT thread object
 /// or context layout is implied.
@@ -329,6 +405,59 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
                 .map_err(ThreadError::Mutant)?;
         }
         Ok((terminated, abandoned))
+    }
+
+    /// Terminate a process's threads after removing their queued dispatcher
+    /// waits, then abandon mutants they own. Returns `(terminated_threads,
+    /// canceled_queue_entries, abandoned_mutants)`. Cancellation precedes
+    /// scheduler termination so a terminated thread cannot later be woken
+    /// through a stale queue entry in this narrow single-processor model.
+    pub fn terminate_process_threads_and_cleanup_dispatcher<
+        const EVENTS: usize,
+        const EVENT_WAITERS: usize,
+        const SEMAPHORES: usize,
+        const SEMAPHORE_WAITERS: usize,
+        const MUTANTS: usize,
+        const MUTANT_WAITERS: usize,
+        const TIMERS: usize,
+        const TIMER_WAITERS: usize,
+    >(
+        &mut self,
+        process: usize,
+        cleanup: &mut DispatcherWaiterCleanup<
+            '_,
+            EVENTS,
+            EVENT_WAITERS,
+            SEMAPHORES,
+            SEMAPHORE_WAITERS,
+            MUTANTS,
+            MUTANT_WAITERS,
+            TIMERS,
+            TIMER_WAITERS,
+        >,
+    ) -> Result<(usize, usize, usize), ThreadError> {
+        let mut terminated = 0usize;
+        let mut canceled = 0usize;
+        let mut abandoned = 0usize;
+        for thread in 0..THREADS {
+            if self.processes[thread] != Some(process) {
+                continue;
+            }
+            let Ok(control) = self.scheduler.thread(thread) else {
+                continue;
+            };
+            if control.state == ThreadState::Terminated {
+                continue;
+            }
+            canceled += cleanup.remove_thread(thread);
+            self.scheduler.terminate(thread)?;
+            terminated += 1;
+            abandoned += cleanup
+                .mutants_mut()
+                .abandon_owned_mutants(thread, &mut self.scheduler)
+                .map_err(ThreadError::Mutant)?;
+        }
+        Ok((terminated, canceled, abandoned))
     }
 }
 
@@ -551,6 +680,108 @@ mod tests {
         assert_eq!(
             mutants.mutant_for_object(object).unwrap().owner(),
             Some(waiter)
+        );
+    }
+
+    #[test]
+    fn thread_termination_cancels_queued_waits_before_abandoning_mutants() {
+        use north_core::object::HandleTable;
+        use north_core::system_calls::{
+            nt_create_event, nt_create_mutant, nt_wait_event, EventObjectTable, MutantObjectTable,
+            SemaphoreObjectTable, TimerObjectTable, EVENT_ALL_ACCESS, MUTANT_ALL_ACCESS,
+        };
+        use north_core::NtStatus;
+
+        let mut processes = ProcessTable::<2, 8, 16, 2>::new();
+        let owner_process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        let waiter_process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        processes.activate(owner_process).unwrap();
+        processes.activate(waiter_process).unwrap();
+        let mut threads = ThreadManager::<2>::new();
+        let owner = threads
+            .create_thread(&processes, owner_process, 8, 10)
+            .unwrap();
+        let waiter = threads
+            .create_thread(&processes, waiter_process, 8, 10)
+            .unwrap();
+        assert_eq!(threads.scheduler_mut().schedule_next(), Ok(owner));
+
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut events = EventObjectTable::<1, 1>::new();
+        let mut semaphores = SemaphoreObjectTable::<1, 1>::new();
+        let mut mutants = MutantObjectTable::<1, 1>::new();
+        let mut timers = TimerObjectTable::<1, 1>::new();
+        let (event_handle, event_object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+        let (_mutant_handle, mutant_object) = nt_create_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            threads.scheduler(),
+            MUTANT_ALL_ACCESS,
+            true,
+        )
+        .unwrap();
+        assert_eq!(threads.scheduler_mut().yield_current(), Ok(waiter));
+        assert_eq!(
+            nt_wait_event(
+                &mut objects,
+                &handles,
+                &mut events,
+                threads.scheduler_mut(),
+                event_handle,
+            ),
+            NtStatus::PENDING
+        );
+        assert_eq!(
+            events
+                .event_for_object(event_object)
+                .unwrap()
+                .waiter_count(),
+            1
+        );
+
+        let mut cleanup =
+            DispatcherWaiterCleanup::new(&mut events, &mut semaphores, &mut mutants, &mut timers);
+        assert_eq!(
+            threads.terminate_process_threads_and_cleanup_dispatcher(waiter_process, &mut cleanup),
+            Ok((1, 1, 0))
+        );
+        assert_eq!(
+            threads.scheduler().thread(waiter).unwrap().state,
+            ThreadState::Terminated
+        );
+        assert_eq!(cleanup.remove_thread(waiter), 0);
+        assert_eq!(
+            threads.terminate_process_threads_and_cleanup_dispatcher(owner_process, &mut cleanup),
+            Ok((1, 0, 1))
+        );
+        assert_eq!(
+            events
+                .event_for_object(event_object)
+                .unwrap()
+                .waiter_count(),
+            0
+        );
+        assert_eq!(
+            mutants.mutant_for_object(mutant_object).unwrap().owner(),
+            None
+        );
+        assert_eq!(
+            threads.scheduler().thread(owner).unwrap().state,
+            ThreadState::Terminated
         );
     }
 }

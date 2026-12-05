@@ -107,6 +107,21 @@ impl<const WAITERS: usize> Event<WAITERS> {
         self.signaled
     }
 
+    /// Remove a queued waiter without changing signal state. Returns whether
+    /// the thread was present. This is cancellation infrastructure for thread
+    /// termination; it does not by itself model timeout or alertable wakes.
+    pub fn remove_waiter(&mut self, thread: usize) -> bool {
+        let Some(index) = self
+            .waiters
+            .iter()
+            .position(|waiter| *waiter == Some(thread))
+        else {
+            return false;
+        };
+        self.waiters[index] = None;
+        true
+    }
+
     #[must_use]
     pub fn waiter_count(&self) -> usize {
         self.waiters.iter().flatten().count()

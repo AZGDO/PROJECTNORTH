@@ -107,6 +107,19 @@ impl<const EVENTS: usize, const WAITERS: usize> EventObjectTable<EVENTS, WAITERS
         true
     }
 
+    /// Remove `thread` from every queued waiter list in this table and return
+    /// the number of queue entries removed. This is termination-cancellation
+    /// infrastructure, not timeout or alertable-wait semantics.
+    pub fn remove_queued_waiter(&mut self, thread: usize) -> usize {
+        let mut removed = 0usize;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.event.remove_waiter(thread) {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.iter().flatten().count()
@@ -647,6 +660,19 @@ impl<const SEMAPHORES: usize, const WAITERS: usize> SemaphoreObjectTable<SEMAPHO
         true
     }
 
+    /// Remove `thread` from every queued waiter list in this table and return
+    /// the number of queue entries removed. This is termination-cancellation
+    /// infrastructure, not timeout or alertable-wait semantics.
+    pub fn remove_queued_waiter(&mut self, thread: usize) -> usize {
+        let mut removed = 0usize;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.semaphore.remove_waiter(thread) {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.iter().flatten().count()
@@ -898,6 +924,19 @@ impl<const MUTANTS: usize, const WAITERS: usize> MutantObjectTable<MUTANTS, WAIT
         true
     }
 
+    /// Remove `thread` from every queued waiter list in this table and return
+    /// the number of queue entries removed. This is termination-cancellation
+    /// infrastructure, not timeout or alertable-wait semantics.
+    pub fn remove_queued_waiter(&mut self, thread: usize) -> usize {
+        let mut removed = 0usize;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.mutant.remove_waiter(thread) {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.iter().flatten().count()
@@ -1142,6 +1181,19 @@ impl<const TIMERS: usize, const WAITERS: usize> TimerObjectTable<TIMERS, WAITERS
         };
         self.entries[index] = None;
         true
+    }
+
+    /// Remove `thread` from every queued waiter list in this table and return
+    /// the number of queue entries removed. This is termination-cancellation
+    /// infrastructure, not timeout or alertable-wait semantics.
+    pub fn remove_queued_waiter(&mut self, thread: usize) -> usize {
+        let mut removed = 0usize;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.timer.remove_waiter(thread) {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     #[must_use]

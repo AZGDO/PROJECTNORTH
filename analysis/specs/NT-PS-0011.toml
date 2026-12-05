@@ -1,0 +1,30 @@
+id = "NT-PS-0011"
+title = "Dispatcher wait cancellation on thread termination"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-ps/src/lib.rs"
+tests = ["cargo test --workspace: north-ps dispatcher wait cancellation and mutant abandonment test"]
+
+[behavior]
+summary = "The fixed-capacity process/thread foundation can bundle event, semaphore, mutant, and timer object tables as explicit dispatcher cleanup state. Terminating a process's threads removes each thread from all queued waiter lists before scheduler termination, then abandons mutants owned by the terminated thread. This prevents later object signaling or expiration from waking a terminated thread through a stale queue entry in the narrow single-processor model."
+preconditions = ["single-threaded or externally synchronized proof use", "threads are bound to fixed-capacity process slots", "all dispatcher object tables participating in waits are supplied to the cleanup bundle", "waits are single-object internal waits"]
+requirements = [
+  "queued waiter cancellation must precede scheduler thread termination",
+  "events, semaphores, mutants, and timers each report/remove only queue entries belonging to the terminating thread",
+  "signal state, count state, recursion state, due times, and other threads' queue entries are unchanged by cancellation",
+  "mutant abandonment still occurs after cancellation for mutants owned by the terminated thread",
+  "the result distinguishes terminated threads, canceled queue entries, and abandoned mutants",
+  "repeating cancellation for the same terminated thread removes no additional queue entries",
+]
+uncertainty = [
+  "This is not complete NT wait cancellation, thread rundown, alertable wait, timeout, APC, or multiple-object wait semantics",
+  "cleanup requires callers to supply every object table; a central object-owned wait registry does not exist yet",
+  "exact ordering relative to mutant abandonment and other object rundown callbacks is an internal PROJECTNORTH choice, not a claim of Microsoft behavior",
+  "object waits do not yet hold object references, SMP synchronization, IRQL policy, and production object lifetime callbacks remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from dispatcher-object consistency requirements; exact Microsoft internal ordering is not asserted."
