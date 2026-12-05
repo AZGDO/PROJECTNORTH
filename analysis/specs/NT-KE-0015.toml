@@ -1,0 +1,30 @@
+id = "NT-KE-0015"
+title = "Scheduler-integrated cooperative kernel context table"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-kernel/src/kernel_thread.rs"
+tests = [
+  "cargo test --workspace: north-kernel scheduler-context table unit tests",
+  "scripts/run_boot_proof.py: QEMU two-thread cooperative round trip through scheduler-owned x64 contexts",
+]
+
+[behavior]
+summary = "A fixed-capacity kernel-thread table binds deterministic scheduler slots to x64 cooperative context words. Bootstrapping captures the first running thread's context on its first outbound switch, creation initializes ready-thread stacks transactionally with rollback on invalid stack input, yielding updates scheduler state before switching only when a distinct thread is selected, and blocking can switch to a ready successor or report the no-idle-thread case. The QEMU proof performs a two-thread round trip through this table rather than ad hoc context pointers."
+preconditions = ["single-processor or externally synchronized proof use", "thread entry points never return", "caller-owned kernel stacks outlive their threads", "contexts are not active on another processor", "production use must supply an idle thread before blocking can otherwise find no ready thread"]
+requirements = [
+  "bootstrap is valid only before a current scheduler thread exists and captures the live context lazily on first switch",
+  "kernel-thread creation rolls back the never-scheduled scheduler slot when context initialization fails",
+  "a yield that reselects the current thread performs no context switch",
+  "a yield or block selecting a distinct thread switches exactly from the prior current context to the selected context",
+  "missing or aliased context slots are explicit errors rather than silent context corruption",
+]
+uncertainty = [
+  "This is not NT thread creation, preemption, quantum-end interrupt dispatch, user-mode startup, kernel/user thread separation, or multiprocessor scheduling",
+  "Interrupt frames, RFLAGS policy, floating-point/vector/XSAVE state, TLS, kernel stack lifetime teardown, SMP affinity, DPC/APC interaction, and exact Windows scheduler semantics remain missing",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure by composing the existing deterministic scheduler and public x64 execution architecture; no Microsoft internal behavior is asserted."

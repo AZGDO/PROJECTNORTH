@@ -32,7 +32,6 @@ use north_hal_x64::apic::{
     LAPIC_TIMER_DIVIDE_BY_16, LAPIC_TIMER_INITIAL_COUNT, PIT_CHANNEL0_PORT,
     PIT_CHANNEL0_RATE_GENERATOR, PIT_COMMAND_PORT,
 };
-use north_hal_x64::context::{initialize_kernel_context, switch_context, KernelContext};
 use north_hal_x64::cpu_local::{CpuLocalState, IA32_KERNEL_GS_BASE};
 use north_hal_x64::cpu_tables::{
     initialize_kernel_gdt, install_idt_gate, load_idt, load_kernel_gdt, InterruptGateDescriptor,
@@ -50,6 +49,7 @@ use north_hal_x64::syscall::{
     IA32_LSTAR, IA32_SFMASK, IA32_STAR,
 };
 use north_hal_x64::{feature_supported, BootMemoryDescriptor, BootMemoryKind, X64Feature};
+use north_kernel::kernel_thread::KernelThreadTable;
 use north_kernel::{
     boot_memory_descriptors, validate_boot_handoff_static, BootHandoff, BOOT_HANDOFF_ABI_VERSION,
     BOOT_HANDOFF_MAGIC,
@@ -82,8 +82,7 @@ static mut CPU_TABLES: CpuTables = CpuTables {
 struct KernelStack([u8; 16 * 1024]);
 static mut SYSCALL_KERNEL_STACK: KernelStack = KernelStack([0; 16 * 1024]);
 static mut CONTEXT_THREAD_STACK: KernelStack = KernelStack([0; 16 * 1024]);
-static mut PRIMARY_CONTEXT: KernelContext = KernelContext { rsp: 0 };
-static mut THREAD_CONTEXT: KernelContext = KernelContext { rsp: 0 };
+static mut KERNEL_CONTEXT_THREADS: KernelThreadTable<2> = KernelThreadTable::new();
 static mut CONTEXT_THREAD_SEEN: u8 = 0;
 
 #[repr(C, align(4096))]
@@ -1096,12 +1095,8 @@ unsafe fn hpet_lapic_calibration_proof(hpet_physical: u64) -> bool {
 unsafe extern "C" fn kernel_context_thread_entry() -> ! {
     unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(CONTEXT_THREAD_SEEN), 1) };
     serial::print_str("NORTH: kernel context entered\n");
-    unsafe {
-        switch_context(
-            core::ptr::addr_of_mut!(THREAD_CONTEXT),
-            core::ptr::addr_of!(PRIMARY_CONTEXT),
-        );
-    }
+    let table = unsafe { &mut *core::ptr::addr_of_mut!(KERNEL_CONTEXT_THREADS) };
+    let _ = unsafe { table.yield_and_switch() };
     loop {
         unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)) };
     }
@@ -1115,27 +1110,34 @@ unsafe extern "C" fn kernel_context_thread_entry() -> ! {
 unsafe fn kernel_context_switch_proof() -> bool {
     let stack = unsafe { &mut *core::ptr::addr_of_mut!(CONTEXT_THREAD_STACK) };
     let stack_top = core::ptr::addr_of_mut!(stack.0).cast::<u8>() as u64 + stack.0.len() as u64;
-    let initialized = unsafe {
-        initialize_kernel_context(
-            stack_top,
-            stack.0.len(),
-            kernel_context_thread_entry as *const () as usize as u64,
-            core::ptr::addr_of_mut!(THREAD_CONTEXT),
-        )
-    };
-    if initialized.is_err() {
+    let table = unsafe { &mut *core::ptr::addr_of_mut!(KERNEL_CONTEXT_THREADS) };
+    if table.bootstrap(8, 2).is_err()
+        || unsafe {
+            table.spawn_kernel_thread(
+                8,
+                2,
+                stack_top,
+                stack.0.len(),
+                kernel_context_thread_entry as *const () as usize as u64,
+            )
+        }
+        .is_err()
+    {
         return false;
     }
-    serial::print_str("NORTH: kernel context before\n");
-    unsafe {
-        switch_context(
-            core::ptr::addr_of_mut!(PRIMARY_CONTEXT),
-            core::ptr::addr_of!(THREAD_CONTEXT),
-        );
-    }
+    serial::print_str(
+        "NORTH: kernel context before
+",
+    );
+    let Ok(selected) = (unsafe { table.yield_and_switch() }) else {
+        return false;
+    };
     let seen = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(CONTEXT_THREAD_SEEN)) };
-    serial::print_fmt(format_args!("NORTH: kernel context roundtrip seen{seen}\n"));
-    seen == 1
+    serial::print_fmt(format_args!(
+        "NORTH: kernel context roundtrip seen{seen} selected{selected}
+"
+    ));
+    seen == 1 && selected == 1
 }
 
 /// Resolve the single controlled demand-page proof fault.

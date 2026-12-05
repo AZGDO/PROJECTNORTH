@@ -8,6 +8,8 @@
 #![no_std]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub mod kernel_thread;
+
 use north_hal_x64::BootMemoryDescriptor;
 use north_mm::memory_map_stats;
 
