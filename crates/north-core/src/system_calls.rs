@@ -81,6 +81,57 @@ pub fn nt_close<const N: usize, const H: usize>(
     }
 }
 
+fn event_status_error(error: ObjectError) -> NtStatus {
+    match error {
+        ObjectError::InvalidHandle | ObjectError::InvalidObject | ObjectError::TypeMismatch => {
+            NtStatus::INVALID_HANDLE
+        }
+        ObjectError::AccessDenied => NtStatus::ACCESS_DENIED,
+        _ => NtStatus::UNSUCCESSFUL,
+    }
+}
+
+fn update_event_signaled<const N: usize, const H: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+    signaled: bool,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Event, EVENT_MODIFY_STATE) {
+        Ok(object) => object,
+        Err(error) => return event_status_error(error),
+    };
+    let metadata = match objects.metadata(object, ObjectTypeTag::Event) {
+        Ok(metadata) => metadata,
+        Err(error) => return event_status_error(error),
+    };
+    let updated = (metadata & !1) | u64::from(signaled);
+    match objects.set_metadata(object, ObjectTypeTag::Event, updated) {
+        Ok(()) => NtStatus::SUCCESS,
+        Err(error) => event_status_error(error),
+    }
+}
+
+/// Set an event's signaled state. This is a narrow internal semantic
+/// foundation; waiter release and exact NtSetEvent output behavior remain missing.
+pub fn nt_set_event<const N: usize, const H: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> NtStatus {
+    update_event_signaled(objects, handles, handle, true)
+}
+
+/// Clear an event's signaled state. This is a narrow internal semantic
+/// foundation; exact synchronization-event consumption semantics remain missing.
+pub fn nt_clear_event<const N: usize, const H: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> NtStatus {
+    update_event_signaled(objects, handles, handle, false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,5 +191,38 @@ mod tests {
             NtStatus::SUCCESS
         );
         assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(1));
+    }
+    #[test]
+    fn set_and_clear_event_update_signaled_metadata_and_validate_access() {
+        let mut objects = ObjectTable::<3>::new();
+        let mut handles = HandleTable::<3>::new();
+        let (handle, object) =
+            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS, 0, false).unwrap();
+        assert_eq!(
+            nt_set_event(&mut objects, &handles, handle),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            objects.metadata(object, ObjectTypeTag::Event).unwrap() & 1,
+            1
+        );
+        assert_eq!(
+            nt_clear_event(&mut objects, &handles, handle),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            objects.metadata(object, ObjectTypeTag::Event).unwrap() & 1,
+            0
+        );
+        let (query_only, _) =
+            nt_create_event(&mut objects, &mut handles, EVENT_QUERY_STATE, 0, false).unwrap();
+        assert_eq!(
+            nt_set_event(&mut objects, &handles, query_only),
+            NtStatus::ACCESS_DENIED
+        );
+        assert_eq!(
+            nt_set_event(&mut objects, &handles, 0xffff_ffff),
+            NtStatus::INVALID_HANDLE
+        );
     }
 }
