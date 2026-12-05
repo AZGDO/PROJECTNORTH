@@ -1,0 +1,31 @@
+id = "NT-PS-0007"
+title = "PE32+ base relocation parsing and sparse-image fixup foundation"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-abi/src/pe.rs"
+tests = ["cargo test --workspace: north-abi base-relocation decode tests", "cargo test --workspace: north-ps validated DIR64 fixup and malformed-table non-mutation tests"]
+
+[behavior]
+summary = "The PE parser locates documented base-relocation directory index 5, verifies that its byte span is contiguous in file-backed image data, iterates allocation-free relocation blocks, validates block sizes and 16-bit type/offset entries, and exposes x64 DIR64/ABSOLUTE entries. The loader foundation validates every DIR64 target before mutation, rejects unsupported types without changing image memory, computes the wrapping preferred-to-actual base delta, reads and rewrites affected u64 values through sparse virtual mappings, skips ABSOLUTE padding, and reports applied/skipped counts."
+preconditions = ["single-threaded or externally synchronized proof use", "image bytes and layout have already passed structural validation", "the target image is already mapped with writable backing pages during relocation", "relocation directory contents are contiguous in the source file mapping"]
+requirements = [
+  "relocation blocks have a size of at least eight bytes, even size, and complete containment in the directory byte span",
+  "directory spans must translate contiguously rather than trusting only their first byte",
+  "entry decoding splits the documented high nibble type and low twelve-bit page offset",
+  "DIR64 targets must remain fully inside size_of_image before any relocation mutation starts",
+  "relocation arithmetic uses wrapping u64 addition of actual_base minus preferred_base",
+  "ABSOLUTE entries are padding and are skipped",
+  "unsupported relocation types and missing relocation data for a moved image are explicit errors",
+]
+uncertainty = [
+  "This implements foundational documented PE relocation mechanics, not complete Windows loader semantics",
+  "HIGHLOW and other relocation types are rejected for PE32+ instead of being interpreted as loader quirks",
+  "exact behavior for malformed overlapping blocks, non-page-aligned target writes, WOW64, kernel/driver load policy, ASLR policy, relocation stripping, hardened loader validation, and import/relocation ordering remains unimplemented",
+]
+
+[provenance]
+notes = "PE32+ relocation directory format and relocation type encodings are documented public binary-format facts. Internal Windows loader ordering and validation are not asserted."
+references = ["Microsoft Learn: PE format, base relocation directory and base relocation block entries"]

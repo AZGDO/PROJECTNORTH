@@ -165,6 +165,42 @@ impl<const RANGES: usize, const PAGES: usize> AddressSpace<RANGES, PAGES> {
         Ok(())
     }
 
+    /// Read bytes through sparse page mappings using a caller-supplied
+    /// physical-memory reader. The reader receives physical byte addresses.
+    pub fn read_virtual<F>(
+        &self,
+        virtual_address: u64,
+        output: &mut [u8],
+        read_physical: &mut F,
+    ) -> Result<(), AddressSpaceError>
+    where
+        F: FnMut(u64, &mut [u8]),
+    {
+        let mut cursor = virtual_address;
+        let mut remaining = output;
+        while !remaining.is_empty() {
+            let virtual_page = cursor / PAGE_SIZE;
+            let page_offset = usize::try_from(cursor % PAGE_SIZE)
+                .map_err(|_| AddressSpaceError::RangeOverflow)?;
+            let mapping = self
+                .mapping_for_page(virtual_page)
+                .ok_or(AddressSpaceError::Unmapped)?;
+            let chunk_len = remaining.len().min(PAGE_SIZE as usize - page_offset);
+            let physical = mapping
+                .physical_frame
+                .checked_mul(PAGE_SIZE)
+                .and_then(|base| base.checked_add(page_offset as u64))
+                .ok_or(AddressSpaceError::RangeOverflow)?;
+            read_physical(physical, &mut remaining[..chunk_len]);
+            cursor = cursor
+                .checked_add(chunk_len as u64)
+                .ok_or(AddressSpaceError::RangeOverflow)?;
+            let (_, rest) = remaining.split_at_mut(chunk_len);
+            remaining = rest;
+        }
+        Ok(())
+    }
+
     /// Remove all mappings in an exactly reserved range, then release the
     /// virtual range. Returns the number of sparse page records removed.
     pub fn unmap_and_free(
@@ -246,6 +282,19 @@ mod tests {
             &physical[9 * PAGE_SIZE as usize..9 * PAGE_SIZE as usize + 3],
             &[3, 4, 5]
         );
+        let mut roundtrip = [0; 5];
+        space
+            .read_virtual(
+                base + PAGE_SIZE - 2,
+                &mut roundtrip,
+                &mut |address, bytes| {
+                    bytes.copy_from_slice(
+                        &physical[address as usize..address as usize + bytes.len()],
+                    );
+                },
+            )
+            .unwrap();
+        assert_eq!(roundtrip, data);
         assert_eq!(space.unmap_and_free(base, 2), Ok(2));
         assert_eq!(space.mapped_page_count(), 0);
     }

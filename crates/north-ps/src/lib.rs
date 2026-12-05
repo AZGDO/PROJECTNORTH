@@ -9,6 +9,7 @@
 
 pub mod image_layout;
 pub mod image_memory;
+pub mod image_reloc;
 pub mod process_image;
 use north_core::object::HandleTable;
 use north_core::scheduler::{Scheduler, SchedulerError, ThreadState};

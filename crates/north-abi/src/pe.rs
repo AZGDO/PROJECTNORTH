@@ -2,7 +2,7 @@
 //! PE32+ binary structural parser for kernel-image loading foundations.
 //!
 //! This parser validates documented file layout only. It does not yet validate
-//! Authenticode, imports, relocations, exception data, load configuration, or
+//! Authenticode, imports, exception data, load configuration, or
 //! driver-specific loading semantics.
 
 pub const DOS_MAGIC: u16 = 0x5a4d;
@@ -95,6 +95,74 @@ pub struct ExportDirectory {
     pub names_rva: u32,
     pub ordinals_rva: u32,
     pub name_rva: u32,
+}
+
+pub const IMAGE_REL_BASED_ABSOLUTE: u8 = 0;
+pub const IMAGE_REL_BASED_HIGHLOW: u8 = 3;
+pub const IMAGE_REL_BASED_DIR64: u8 = 10;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BaseRelocationEntry {
+    pub offset: u16,
+    pub relocation_type: u8,
+}
+
+/// One validated base-relocation block. Entry bytes remain borrowed from the
+/// image so large relocation tables do not require allocation.
+#[derive(Clone, Copy, Debug)]
+pub struct BaseRelocationBlock<'a> {
+    pub page_rva: u32,
+    entry_bytes: &'a [u8],
+}
+
+impl<'a> BaseRelocationBlock<'a> {
+    #[must_use]
+    pub fn entry_count(&self) -> usize {
+        self.entry_bytes.len() / 2
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = BaseRelocationEntry> + '_ {
+        self.entry_bytes
+            .chunks_exact(2)
+            .map(|entry| BaseRelocationEntry {
+                offset: u16::from_le_bytes([entry[0], entry[1]]) & 0x0fff,
+                relocation_type: entry[1] >> 4,
+            })
+    }
+}
+
+/// Allocation-free iterator over contiguous PE base-relocation blocks.
+#[derive(Clone, Copy, Debug)]
+pub struct BaseRelocationIter<'a> {
+    bytes: &'a [u8],
+    cursor: usize,
+}
+
+impl<'a> BaseRelocationIter<'a> {
+    pub fn next_block(&mut self) -> Result<Option<BaseRelocationBlock<'a>>, PeError> {
+        if self.cursor == self.bytes.len() {
+            return Ok(None);
+        }
+        let header = self
+            .bytes
+            .get(self.cursor..self.cursor + 8)
+            .ok_or(PeError::Truncated)?;
+        let page_rva = u32_le(header, 0)?;
+        let block_size = usize::try_from(u32_le(header, 4)?).map_err(|_| PeError::Truncated)?;
+        if block_size < 8 || block_size % 2 != 0 {
+            return Err(PeError::InvalidSectionBounds);
+        }
+        let end = self
+            .cursor
+            .checked_add(block_size)
+            .ok_or(PeError::InvalidSectionBounds)?;
+        let block = self.bytes.get(self.cursor..end).ok_or(PeError::Truncated)?;
+        self.cursor = end;
+        Ok(Some(BaseRelocationBlock {
+            page_rva,
+            entry_bytes: &block[8..],
+        }))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -227,6 +295,38 @@ impl<'a> PeImage64<'a> {
         }))
     }
 
+    fn rva_span_to_offset(&self, rva: u32, len: u32) -> Result<usize, PeError> {
+        if len == 0 {
+            return Err(PeError::InvalidSectionBounds);
+        }
+        let start = self.rva_to_offset(rva)?;
+        let last_rva = rva
+            .checked_add(len - 1)
+            .ok_or(PeError::InvalidSectionBounds)?;
+        let last = self.rva_to_offset(last_rva)?;
+        if last < start || last - start + 1 != len as usize {
+            return Err(PeError::InvalidSectionBounds);
+        }
+        Ok(start)
+    }
+
+    /// Iterate the documented base-relocation directory (directory index 5).
+    /// Blocks must fit inside one contiguous file-backed section span.
+    pub fn base_relocations(&self) -> Result<Option<BaseRelocationIter<'a>>, PeError> {
+        let Some(directory) = self.data_directory(5)? else {
+            return Ok(None);
+        };
+        if directory.virtual_address == 0 || directory.size == 0 {
+            return Ok(None);
+        }
+        let offset = self.rva_span_to_offset(directory.virtual_address, directory.size)?;
+        let end = offset
+            .checked_add(directory.size as usize)
+            .ok_or(PeError::InvalidSectionBounds)?;
+        let bytes = self.data.get(offset..end).ok_or(PeError::Truncated)?;
+        Ok(Some(BaseRelocationIter { bytes, cursor: 0 }))
+    }
+
     pub fn import_descriptor(&self, index: usize) -> Result<Option<ImportDescriptor>, PeError> {
         let Some(directory) = self.data_directory(1)? else {
             return Ok(None);
@@ -356,11 +456,17 @@ mod tests {
         data[0x10c..0x110].copy_from_slice(&40u32.to_le_bytes());
         data[0x110..0x114].copy_from_slice(&0x1070u32.to_le_bytes());
         data[0x114..0x118].copy_from_slice(&40u32.to_le_bytes());
+        data[0x130..0x134].copy_from_slice(&0x10d0u32.to_le_bytes());
+        data[0x134..0x138].copy_from_slice(&12u32.to_le_bytes());
         let import = 0x270;
         data[import..import + 4].copy_from_slice(&0x1090u32.to_le_bytes());
         data[import + 12..import + 16].copy_from_slice(&0x10a0u32.to_le_bytes());
         data[import + 16..import + 20].copy_from_slice(&0x1090u32.to_le_bytes());
         data[0x2a0..0x2a8].copy_from_slice(b"hal.dll ");
+        data[0x2d0..0x2d4].copy_from_slice(&0x1000u32.to_le_bytes());
+        data[0x2d4..0x2d8].copy_from_slice(&12u32.to_le_bytes());
+        data[0x2d8..0x2da].copy_from_slice(&0xa040u16.to_le_bytes());
+        data[0x2da..0x2dc].copy_from_slice(&0u16.to_le_bytes());
         let export = 0x210;
         data[export + 12..export + 16].copy_from_slice(&0x1050u32.to_le_bytes());
         data[export + 16..export + 20].copy_from_slice(&1u32.to_le_bytes());
@@ -418,6 +524,32 @@ mod tests {
             Ok(b"hal.dll".as_slice())
         );
         assert_eq!(image.import_descriptor(1), Ok(None));
+    }
+
+    #[test]
+    fn base_relocation_blocks_and_entries_decode_without_allocation() {
+        let data = fixture();
+        let image = PeImage64::parse(&data).unwrap();
+        let mut relocations = image.base_relocations().unwrap().unwrap();
+        let block = relocations.next_block().unwrap().unwrap();
+        assert_eq!(block.page_rva, 0x1000);
+        assert_eq!(block.entry_count(), 2);
+        let entries: Vec<_> = block.entries().collect();
+        assert_eq!(
+            entries[0],
+            BaseRelocationEntry {
+                offset: 0x40,
+                relocation_type: IMAGE_REL_BASED_DIR64
+            }
+        );
+        assert_eq!(
+            entries[1],
+            BaseRelocationEntry {
+                offset: 0,
+                relocation_type: IMAGE_REL_BASED_ABSOLUTE
+            }
+        );
+        assert!(matches!(relocations.next_block(), Ok(None)));
     }
 
     #[test]
