@@ -1,0 +1,29 @@
+id = "NT-PS-0010"
+title = "Mutant abandonment on process thread termination"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-ps/src/lib.rs"
+tests = ["cargo test --workspace: north-ps process thread termination mutant abandonment test"]
+
+[behavior]
+summary = "The fixed-capacity process/thread foundation can terminate every scheduler thread belonging to one process and, as part of that narrow termination path, abandon every recursive mutant object owned by each terminated thread. Abandonment clears ownership and recursion, wakes one queued waiter per mutant according to the dispatcher primitive, and allows the woken waiter to observe the one-shot abandoned-acquisition status when it reacquires."
+preconditions = ["single-threaded or externally synchronized proof use", "threads are bound to fixed-capacity process slots", "mutant objects use the internal object table", "no waiter cancellation or APC interaction exists in this model"]
+requirements = [
+  "only threads belonging to the selected process are terminated",
+  "already terminated threads are skipped",
+  "each newly terminated thread causes every mutant it owns to transition to abandoned unowned state",
+  "abandonment wakes at most one queued waiter per mutant without reserving ownership",
+  "the returned counts distinguish terminated threads from abandoned mutants",
+  "a woken waiter that reacquires observes the narrow abandoned-wait status exactly once",
+]
+uncertainty = [
+  "This is not complete NtTerminateProcess, thread rundown, mutant rundown, or process object lifetime semantics",
+  "termination is synchronous host-model infrastructure without kernel-mode/user-mode callbacks, object rundown ordering across object types, waiter cancellation on termination, exact NT status propagation for multiple waits, process final-thread rules, SMP locking, IRQL policy, and production object deletion callbacks",
+  "consistency errors can leave earlier thread/mutant transitions applied because complete transactional termination does not exist yet",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from documented recursive-mutex abandonment concepts; exact Microsoft internal ordering is not asserted."

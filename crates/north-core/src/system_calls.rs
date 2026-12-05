@@ -7,7 +7,7 @@
 //! full NT syscall contracts.
 
 use crate::dispatcher::{Event, EventKind, WaitOutcome};
-use crate::executive_sync::{AcquireOutcome, Mutant, Semaphore, Timer, TimerType};
+use crate::executive_sync::{AcquireOutcome, Mutant, MutantError, Semaphore, Timer, TimerType};
 use crate::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
 use crate::object_namespace::{NamespaceError, ObjectDirectory};
 use crate::scheduler::Scheduler;
@@ -864,6 +864,26 @@ impl<const MUTANTS: usize, const WAITERS: usize> MutantObjectTable<MUTANTS, WAIT
             .iter_mut()
             .flatten()
             .find_map(|entry| (entry.object_index == object_index).then_some(&mut entry.mutant))
+    }
+
+    /// Abandon every mutant currently owned by `thread`, waking one waiter
+    /// per mutant according to the primitive's narrow termination model.
+    /// Returns the number of mutants transitioned. A scheduler/object
+    /// consistency failure may be returned after earlier mutants were
+    /// transitioned; complete rollback requires higher-level object callbacks.
+    pub fn abandon_owned_mutants<const THREADS: usize>(
+        &mut self,
+        thread: usize,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> Result<usize, MutantError> {
+        let mut abandoned = 0usize;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.mutant.owner() == Some(thread) {
+                entry.mutant.abandon(thread, scheduler)?;
+                abandoned += 1;
+            }
+        }
+        Ok(abandoned)
     }
 
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {

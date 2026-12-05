@@ -14,8 +14,10 @@ pub mod image_memory;
 pub mod image_reloc;
 pub mod process_image;
 pub mod section;
+use north_core::executive_sync::MutantError;
 use north_core::object::HandleTable;
 use north_core::scheduler::{Scheduler, SchedulerError, ThreadState};
+use north_core::system_calls::MutantObjectTable;
 use north_mm::address_space::AddressSpace;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -205,6 +207,7 @@ impl<
 pub enum ThreadError {
     InvalidProcess,
     Scheduler(SchedulerError),
+    Mutant(MutantError),
 }
 
 impl From<SchedulerError> for ThreadError {
@@ -293,6 +296,39 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
             }
         }
         terminated
+    }
+
+    /// Terminate a process's threads and abandon every mutant they own.
+    /// Returns `(terminated_threads, abandoned_mutants)`. This narrow helper
+    /// applies termination first and abandonment second; a consistency error
+    /// can therefore leave earlier transitions applied.
+    pub fn terminate_process_threads_and_abandon_mutants<
+        const MUTANTS: usize,
+        const WAITERS: usize,
+    >(
+        &mut self,
+        process: usize,
+        mutant_objects: &mut MutantObjectTable<MUTANTS, WAITERS>,
+    ) -> Result<(usize, usize), ThreadError> {
+        let mut terminated = 0usize;
+        let mut abandoned = 0usize;
+        for thread in 0..THREADS {
+            if self.processes[thread] != Some(process) {
+                continue;
+            }
+            let Ok(control) = self.scheduler.thread(thread) else {
+                continue;
+            };
+            if control.state == ThreadState::Terminated {
+                continue;
+            }
+            self.scheduler.terminate(thread)?;
+            terminated += 1;
+            abandoned += mutant_objects
+                .abandon_owned_mutants(thread, &mut self.scheduler)
+                .map_err(ThreadError::Mutant)?;
+        }
+        Ok((terminated, abandoned))
     }
 }
 
@@ -434,6 +470,87 @@ mod tests {
         assert_eq!(
             threads.scheduler().thread(second).unwrap().state,
             ThreadState::Terminated
+        );
+    }
+
+    #[test]
+    fn process_thread_termination_abandons_owned_mutants_and_wakes_waiter() {
+        use north_core::object::HandleTable;
+        use north_core::system_calls::{
+            nt_create_mutant, nt_wait_mutant, MutantObjectTable, MUTANT_ALL_ACCESS,
+        };
+        use north_core::NtStatus;
+
+        let mut processes = ProcessTable::<2, 8, 16, 2>::new();
+        let owner_process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        let waiter_process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        processes.activate(owner_process).unwrap();
+        processes.activate(waiter_process).unwrap();
+        let mut threads = ThreadManager::<2>::new();
+        let owner = threads
+            .create_thread(&processes, owner_process, 8, 10)
+            .unwrap();
+        let waiter = threads
+            .create_thread(&processes, waiter_process, 8, 10)
+            .unwrap();
+        assert_eq!(threads.scheduler_mut().schedule_next(), Ok(owner));
+
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let mut mutants = MutantObjectTable::<1, 1>::new();
+        let (handle, object) = nt_create_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            threads.scheduler(),
+            MUTANT_ALL_ACCESS,
+            true,
+        )
+        .unwrap();
+        assert_eq!(threads.scheduler_mut().yield_current(), Ok(waiter));
+        assert_eq!(
+            nt_wait_mutant(
+                &objects,
+                &handles,
+                &mut mutants,
+                threads.scheduler_mut(),
+                handle,
+            ),
+            NtStatus::PENDING
+        );
+        assert_eq!(threads.scheduler().current_thread(), Some(owner));
+
+        assert_eq!(
+            threads.terminate_process_threads_and_abandon_mutants(owner_process, &mut mutants),
+            Ok((1, 1))
+        );
+        assert_eq!(
+            threads.scheduler().thread(owner).unwrap().state,
+            ThreadState::Terminated
+        );
+        assert_eq!(
+            threads.scheduler().thread(waiter).unwrap().state,
+            ThreadState::Ready
+        );
+        assert_eq!(mutants.mutant_for_object(object).unwrap().owner(), None);
+        assert_eq!(threads.scheduler_mut().schedule_next(), Ok(waiter));
+        assert_eq!(
+            nt_wait_mutant(
+                &objects,
+                &handles,
+                &mut mutants,
+                threads.scheduler_mut(),
+                handle,
+            ),
+            NtStatus::ABANDONED_WAIT_0
+        );
+        assert_eq!(
+            mutants.mutant_for_object(object).unwrap().owner(),
+            Some(waiter)
         );
     }
 }
