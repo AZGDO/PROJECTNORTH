@@ -19,6 +19,7 @@ const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProcessImageError {
     Layout(ImageLayoutError),
+    PreferredBaseUnavailable,
     AddressSpace(AddressSpaceError),
     InvalidImageSize,
     InsufficientFrames,
@@ -39,8 +40,18 @@ impl From<AddressSpaceError> for ProcessImageError {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImageBasePolicy {
+    /// Use the PE preferred base when it is page aligned and available;
+    /// otherwise select any suitable range in the process address space.
+    PreferredOrAny,
+    /// Fail unless the exact page-aligned preferred base can be reserved.
+    RequirePreferred,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LoadedImage {
     pub base_address: u64,
+    pub used_preferred_base: bool,
     pub entry_point: u64,
     pub page_count: u64,
 }
@@ -111,6 +122,30 @@ pub fn map_image_into_address_space<const RANGES: usize, const PAGES: usize, F>(
 where
     F: FnMut(u64, &[u8]),
 {
+    map_image_into_address_space_with_policy(
+        image,
+        source,
+        layout,
+        space,
+        frames,
+        write_physical,
+        ImageBasePolicy::PreferredOrAny,
+    )
+}
+
+/// Map with explicit preferred-base policy.
+pub fn map_image_into_address_space_with_policy<const RANGES: usize, const PAGES: usize, F>(
+    image: &PeImage64<'_>,
+    source: &[u8],
+    layout: &ImageLayout,
+    space: &mut AddressSpace<RANGES, PAGES>,
+    frames: &[u64],
+    write_physical: &mut F,
+    base_policy: ImageBasePolicy,
+) -> Result<LoadedImage, ProcessImageError>
+where
+    F: FnMut(u64, &[u8]),
+{
     validate_copy_inputs(image, source, layout)?;
     let page_count = bytes_to_frames(u64::from(layout.size_of_image))
         .ok_or(ProcessImageError::InvalidImageSize)?;
@@ -118,7 +153,25 @@ where
         return Err(ProcessImageError::InsufficientFrames);
     }
 
-    let base_address = space.reserve_pages(page_count, 1)?;
+    let preferred_base = (layout.image_base % PAGE_SIZE == 0).then_some(layout.image_base);
+    let (base_address, used_preferred_base) = match (base_policy, preferred_base) {
+        (ImageBasePolicy::RequirePreferred, Some(preferred)) => (
+            space
+                .reserve_at_pages(preferred, page_count)
+                .map_err(|_| ProcessImageError::PreferredBaseUnavailable)?,
+            true,
+        ),
+        (ImageBasePolicy::RequirePreferred, None) => {
+            return Err(ProcessImageError::PreferredBaseUnavailable);
+        }
+        (ImageBasePolicy::PreferredOrAny, Some(preferred)) => {
+            match space.reserve_at_pages(preferred, page_count) {
+                Ok(base) => (base, true),
+                Err(_) => (space.reserve_pages(page_count, 1)?, false),
+            }
+        }
+        (ImageBasePolicy::PreferredOrAny, None) => (space.reserve_pages(page_count, 1)?, false),
+    };
     let frame_pages =
         &frames[..usize::try_from(page_count).map_err(|_| ProcessImageError::InvalidImageSize)?];
     space
@@ -164,6 +217,7 @@ where
 
     Ok(LoadedImage {
         base_address,
+        used_preferred_base,
         entry_point: base_address + u64::from(layout.entry_point_rva),
         page_count,
     })
@@ -187,13 +241,43 @@ pub fn map_image_into_process<
 where
     F: FnMut(u64, &[u8]),
 {
-    map_image_into_address_space(
+    map_image_into_process_with_policy(
+        process,
+        image,
+        source,
+        layout,
+        frames,
+        write_physical,
+        ImageBasePolicy::PreferredOrAny,
+    )
+}
+
+/// Map into a process with explicit preferred-base policy.
+pub fn map_image_into_process_with_policy<
+    const VIRTUAL_RANGES: usize,
+    const MAPPED_PAGES: usize,
+    const HANDLES: usize,
+    F,
+>(
+    process: &mut crate::Process<VIRTUAL_RANGES, MAPPED_PAGES, HANDLES>,
+    image: &PeImage64<'_>,
+    source: &[u8],
+    layout: &ImageLayout,
+    frames: &[u64],
+    write_physical: &mut F,
+    base_policy: ImageBasePolicy,
+) -> Result<LoadedImage, ProcessImageError>
+where
+    F: FnMut(u64, &[u8]),
+{
+    map_image_into_address_space_with_policy(
         image,
         source,
         layout,
         process.address_space_mut(),
         frames,
         write_physical,
+        base_policy,
     )
 }
 

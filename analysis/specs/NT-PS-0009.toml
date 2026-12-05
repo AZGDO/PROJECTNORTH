@@ -1,0 +1,28 @@
+id = "NT-PS-0009"
+title = "Deterministic process image loading pipeline foundation"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-ps/src/image_loader.rs"
+tests = ["cargo test --workspace: north-mm exact virtual allocation tests", "cargo test --workspace: north-ps consolidated preferred-base pipeline tests"]
+
+[behavior]
+summary = "The loader foundation composes PE32+ parsing, layout planning, exact or fallback preferred-base reservation, sparse process-owned image mapping, validated DIR64 relocation, and bounded import resolution into one deterministic pipeline. Exact virtual-range allocation can split free ranges without overlap. RequirePreferred fails before mapping when the preferred base is unavailable; PreferredOrAny records whether the preferred base was actually used. The returned summary exposes image base, entry point, relocation counts, and import counts."
+preconditions = ["single-threaded or externally synchronized proof use", "caller supplies enough valid backing frames and correct physical-memory access", "provider modules required by imports are already present in the fixed module table", "frame release and secure cleanup are outside this foundation"]
+requirements = [
+  "exact virtual allocations must be fully contained in one free range, reject overlap, preserve before/after fragments, and expose capacity errors explicitly",
+  "RequirePreferred succeeds only at the page-aligned preferred base and otherwise fails before page mutation",
+  "PreferredOrAny uses the preferred base only when available and records the actual selection",
+  "pipeline stages execute in deterministic order: parse, plan, reserve/map/copy, relocate, resolve imports",
+  "the pipeline returns structured stage errors and counts rather than panicking or silently dropping failures",
+]
+uncertainty = [
+  "This is internal process-loading infrastructure and is not exact NT image loader or process creation semantics",
+  "if a late stage fails, backing frames are caller-discarded because production frame ownership, secure cleanup, section objects, and rollback are not yet implemented",
+  "hardware page-table mutation/enforcement, copy-on-write, shareable image sections, loader ordering, API sets, TLS, SEH, activation contexts, dependencies, and exact error statuses remain unimplemented",
+]
+
+[provenance]
+notes = "The pipeline composition is PROJECTNORTH infrastructure inferred from required loader behavior; individual PE binary structures use documented format facts. Exact Microsoft loader internals are not asserted."

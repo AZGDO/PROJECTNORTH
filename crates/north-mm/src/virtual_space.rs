@@ -118,6 +118,80 @@ impl<const N: usize> VirtualSpaceAllocator<N> {
         Ok(aligned)
     }
 
+    /// Allocate an exactly requested range. This is required for images whose
+    /// preferred base is available and for any caller placing fixed ABI ranges.
+    pub fn allocate_at(
+        &mut self,
+        base_page: u64,
+        page_count: u64,
+    ) -> Result<(), VirtualSpaceError> {
+        if page_count == 0 {
+            return Err(VirtualSpaceError::InvalidRange);
+        }
+        let end_page = base_page
+            .checked_add(page_count)
+            .ok_or(VirtualSpaceError::RangeOverflow)?;
+        let Some((index, range)) =
+            self.free_ranges
+                .iter()
+                .enumerate()
+                .find_map(|(index, candidate)| {
+                    candidate.and_then(|range| {
+                        range
+                            .end_page()
+                            .filter(|range_end| {
+                                base_page >= range.base_page && end_page <= *range_end
+                            })
+                            .map(|_| (index, range))
+                    })
+                })
+        else {
+            return Err(VirtualSpaceError::OutOfSpace);
+        };
+        let before_count = base_page - range.base_page;
+        let range_end = range.end_page().ok_or(VirtualSpaceError::RangeOverflow)?;
+        let after_count = range_end - end_page;
+        if self.allocated_ranges.iter().all(Option::is_some) {
+            return Err(VirtualSpaceError::TableFull);
+        }
+        let extra_free_slot = if before_count != 0 && after_count != 0 {
+            self.free_ranges
+                .iter()
+                .enumerate()
+                .position(|(slot_index, slot)| slot_index != index && slot.is_none())
+                .ok_or(VirtualSpaceError::TableFull)?
+        } else {
+            usize::MAX
+        };
+        self.free_ranges[index] = if before_count != 0 {
+            Some(VirtualRange {
+                base_page: range.base_page,
+                page_count: before_count,
+            })
+        } else if after_count != 0 {
+            Some(VirtualRange {
+                base_page: end_page,
+                page_count: after_count,
+            })
+        } else {
+            None
+        };
+        if before_count != 0 && after_count != 0 {
+            self.free_ranges[extra_free_slot] = Some(VirtualRange {
+                base_page: end_page,
+                page_count: after_count,
+            });
+        }
+        Self::insert(
+            &mut self.allocated_ranges,
+            VirtualRange {
+                base_page,
+                page_count,
+            },
+        )?;
+        Ok(())
+    }
+
     pub fn free(&mut self, base_page: u64, page_count: u64) -> Result<(), VirtualSpaceError> {
         let range = VirtualRange {
             base_page,
@@ -220,5 +294,22 @@ mod tests {
             allocator.free(0x1000, 2),
             Err(VirtualSpaceError::AllocationNotFound)
         );
+    }
+
+    #[test]
+    fn allocate_at_splits_exact_free_ranges_without_overlap() {
+        let mut allocator = VirtualSpaceAllocator::<8>::new(0x1000, 0x10).unwrap();
+        allocator.allocate_at(0x1004, 2).unwrap();
+        assert!(allocator.is_allocated(0x1004, 2));
+        assert_eq!(
+            allocator.allocate_at(0x1004, 1),
+            Err(VirtualSpaceError::OutOfSpace)
+        );
+        allocator.allocate_at(0x1000, 2).unwrap();
+        allocator.allocate_at(0x1008, 8).unwrap();
+        assert_eq!(allocator.free_pages(), 4);
+        allocator.free(0x1004, 2).unwrap();
+        assert!(allocator.is_allocated(0x1000, 2));
+        assert!(allocator.is_allocated(0x1008, 8));
     }
 }

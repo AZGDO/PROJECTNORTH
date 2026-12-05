@@ -68,6 +68,20 @@ impl<const RANGES: usize, const PAGES: usize> AddressSpace<RANGES, PAGES> {
             .ok_or(AddressSpaceError::RangeOverflow)
     }
 
+    /// Reserve an exact aligned virtual base and return its byte address.
+    pub fn reserve_at_pages(
+        &mut self,
+        virtual_address: u64,
+        page_count: u64,
+    ) -> Result<u64, AddressSpaceError> {
+        if virtual_address % PAGE_SIZE != 0 {
+            return Err(AddressSpaceError::Misaligned);
+        }
+        self.virtual_space
+            .allocate_at(virtual_address / PAGE_SIZE, page_count)?;
+        Ok(virtual_address)
+    }
+
     /// Record backing frames for an exactly reserved page range.
     ///
     /// This method validates virtual ownership and uniqueness but deliberately

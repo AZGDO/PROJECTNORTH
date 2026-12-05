@@ -109,8 +109,8 @@ id = "ps"
 name = "Process and thread manager"
 owner = "process"
 state = "partial"
-specs = ["NT-PS-0001", "NT-PS-0002", "NT-PS-0003", "NT-PS-0004", "NT-PS-0005", "NT-PS-0006", "NT-PS-0007", "NT-PS-0008"]
-notes = "Fixed-capacity process lifecycle, independent virtual-range state, process-local handle-table integration, process-bound scheduler-thread infrastructure, PE32+ structural/export/import parsing, virtual image-layout planning, image section-copy foundations, process-owned sparse virtual image mapping, validated DIR64 base-relocation fixups, and bounded name/ordinal import resolution into sparse IAT memory are implemented with host tests; threads, process objects, image sections as shareable objects, tokens, jobs, notifications, exact lifecycle semantics, and complete production synchronization semantics remain missing"
+specs = ["NT-PS-0001", "NT-PS-0002", "NT-PS-0003", "NT-PS-0004", "NT-PS-0005", "NT-PS-0006", "NT-PS-0007", "NT-PS-0008", "NT-PS-0009"]
+notes = "Fixed-capacity process lifecycle, independent virtual-range state, process-local handle-table integration, process-bound scheduler-thread infrastructure, PE32+ structural/export/import parsing, virtual image-layout planning, image section-copy foundations, process-owned sparse virtual image mapping, validated DIR64 base-relocation fixups, bounded name/ordinal import resolution into sparse IAT memory, and a deterministic preferred-base image-loading pipeline are implemented with host tests; threads, process objects, image sections as shareable objects, tokens, jobs, notifications, exact lifecycle semantics, and complete production synchronization semantics remain missing"
 
 [[component]]
 id = "se"
