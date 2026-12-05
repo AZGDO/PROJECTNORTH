@@ -6,7 +6,7 @@ target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "inference"
 confidence = "low"
 implementation = "crates/north-core/src/security.rs"
-tests = ["cargo test --workspace: north-core access-token subject packing, duplicate/capacity, impersonation metadata, and privilege-state tests"]
+tests = ["cargo test --workspace: north-core access-token subject packing, duplicate/capacity, impersonation metadata, and privilege-state tests", "cargo test --workspace: north-core token-mediated named-event access test"]
 
 [behavior]
 summary = "The internal security foundation represents an access token without allocation: the user SID is first in a packed subject list, group SIDs can be added with duplicate and capacity rejection, authentication ID and primary/impersonation token type are explicit, impersonation level is structured metadata, and up to 64 privilege bits have independent assigned and enabled state with out-of-range rejection. The contiguous subject slice can be consumed by the existing DACL evaluator."

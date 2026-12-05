@@ -3,14 +3,15 @@
 //!
 //! These functions model narrow success/error behavior over PROJECTNORTH's
 //! fixed-capacity object tables. They do not yet implement object attributes,
-//! security validation, user-pointer probing, exact validation order, or full
-//! NT syscall contracts.
+//! complete security policy, user-pointer probing, exact validation order, or
+//! full NT syscall contracts.
 
 use crate::dispatcher::{Event, EventKind, WaitOutcome};
 use crate::executive_sync::{AcquireOutcome, Semaphore};
 use crate::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
 use crate::object_namespace::{NamespaceError, ObjectDirectory};
 use crate::scheduler::Scheduler;
+use crate::security::AccessToken;
 use crate::NtStatus;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -349,6 +350,31 @@ pub fn nt_close_event<const N: usize, const H: usize, const EVENTS: usize, const
         Ok(false) => NtStatus::SUCCESS,
         Err(_) => NtStatus::INVALID_HANDLE,
     }
+}
+
+/// Open a named event using the packed subject list captured in a fixed-capacity
+/// access token.
+pub fn nt_open_named_event_with_token<
+    const N: usize,
+    const H: usize,
+    const ENTRIES: usize,
+    const SUBJECTS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    directory: &ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    token: &AccessToken<SUBJECTS>,
+) -> Result<(u32, usize), NtStatus> {
+    nt_open_named_event(
+        objects,
+        handles,
+        directory,
+        name,
+        desired_access,
+        token.subject_sids(),
+    )
 }
 
 /// Wait on an event using the scheduler's current thread. A nonsignaled wait
@@ -792,6 +818,7 @@ pub fn nt_close_semaphore<
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
 
     #[test]
@@ -1342,6 +1369,101 @@ mod tests {
         assert_eq!(
             directory.lookup("secureevent"),
             Err(crate::object_namespace::NamespaceError::NotFound)
+        );
+    }
+
+    fn security_subject() -> crate::security::Sid {
+        let mut subauthorities = [0; crate::security::SID_MAX_SUBAUTHORITIES];
+        subauthorities[0] = 5;
+        subauthorities[1] = 101;
+        crate::security::Sid::new([0, 0, 0, 0, 0, 5], subauthorities, 2)
+    }
+
+    fn security_descriptor_with_allow(sid: crate::security::Sid, mask: u32) -> std::vec::Vec<u8> {
+        use crate::security::{
+            ACCESS_ALLOWED_ACE_TYPE, ACL_REVISION, SECURITY_DESCRIPTOR_REVISION, SE_DACL_PRESENT,
+            SE_SELF_RELATIVE,
+        };
+        let mut sid_bytes = [0; 64];
+        let sid_len = sid.encode_into(&mut sid_bytes).unwrap();
+        let ace_size = (8 + sid_len) as u16;
+        let acl_size = 8 + ace_size;
+        let owner_offset = 20u32;
+        let group_offset = owner_offset + sid_len as u32;
+        let dacl_offset = group_offset + sid_len as u32;
+        let mut bytes = std::vec::Vec::new();
+        bytes.push(SECURITY_DESCRIPTOR_REVISION);
+        bytes.push(0);
+        bytes.extend_from_slice(&(SE_SELF_RELATIVE | SE_DACL_PRESENT).to_le_bytes());
+        bytes.extend_from_slice(&owner_offset.to_le_bytes());
+        bytes.extend_from_slice(&group_offset.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&dacl_offset.to_le_bytes());
+        bytes.extend_from_slice(&sid_bytes[..sid_len]);
+        bytes.extend_from_slice(&sid_bytes[..sid_len]);
+        bytes.push(ACL_REVISION);
+        bytes.push(0);
+        bytes.extend_from_slice(&acl_size.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&[0, 0]);
+        bytes.push(ACCESS_ALLOWED_ACE_TYPE);
+        bytes.push(0);
+        bytes.extend_from_slice(&ace_size.to_le_bytes());
+        bytes.extend_from_slice(&mask.to_le_bytes());
+        bytes.extend_from_slice(&sid_bytes[..sid_len]);
+        bytes
+    }
+
+    #[test]
+    fn token_open_enforces_named_event_security_without_deny_side_effects() {
+        let sid = security_subject();
+        let descriptor = security_descriptor_with_allow(sid, EVENT_QUERY_STATE);
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<3>::new();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<2>::new(true);
+        let mut request = named_request("TokenEvent", 0, false);
+        request.security_descriptor = Some(&descriptor);
+        let created = nt_create_named_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            &mut directory,
+            request,
+        )
+        .unwrap();
+        let token = AccessToken::<2>::new(7, sid, crate::security::TokenType::Primary).unwrap();
+        let before = objects
+            .references(created.object, ObjectTypeTag::Event)
+            .unwrap();
+        assert_eq!(
+            nt_open_named_event_with_token(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "tokenevent",
+                EVENT_MODIFY_STATE,
+                &token,
+            ),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            objects.references(created.object, ObjectTypeTag::Event),
+            Ok(before)
+        );
+        let (opened, object) = nt_open_named_event_with_token(
+            &mut objects,
+            &mut handles,
+            &directory,
+            "tokenevent",
+            EVENT_QUERY_STATE,
+            &token,
+        )
+        .unwrap();
+        assert_eq!(object, created.object);
+        assert_eq!(
+            handles.resolve(opened, ObjectTypeTag::Event, EVENT_QUERY_STATE),
+            Ok(created.object)
         );
     }
 }
