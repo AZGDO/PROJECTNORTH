@@ -8,7 +8,7 @@ confidence = "low"
 implementation = "crates/north-core/src/system_calls.rs"
 tests = [
   "cargo test --workspace: north-core mutant recursive/queued/release/access/lifetime tests",
-  "scripts/run_boot_proof.py: ring3 mutant create output/access/initial-owner marshaling evidence",
+  "scripts/run_boot_proof.py: ring3 mutant create output/access/initial-owner plus OBJECT_ATTRIBUTES named-create/open marshaling evidence",
 ]
 
 [behavior]

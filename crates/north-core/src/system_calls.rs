@@ -1402,6 +1402,160 @@ pub fn nt_create_mutant<
     Ok((handle, object))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NamedMutantCreateRequest<'a> {
+    pub name: &'a str,
+    pub desired_access: u32,
+    pub initial_owner: bool,
+    pub open_if: bool,
+    pub case_insensitive: bool,
+    pub security_descriptor: Option<&'a [u8]>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NamedMutantCreate {
+    pub handle: u32,
+    pub object: usize,
+    pub disposition: NamedCreateDisposition,
+}
+
+/// Create or open a fixed-capacity named mutant with explicit rollback.
+/// `initial_owner` is meaningful only when a new object is created.
+pub fn nt_create_named_mutant<
+    const N: usize,
+    const H: usize,
+    const MUTANTS: usize,
+    const WAITERS: usize,
+    const ENTRIES: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    mutant_objects: &mut MutantObjectTable<MUTANTS, WAITERS>,
+    directory: &mut ObjectDirectory<ENTRIES>,
+    scheduler: &Scheduler<THREADS>,
+    request: NamedMutantCreateRequest<'_>,
+) -> Result<NamedMutantCreate, NtStatus> {
+    match directory.lookup_with_mode(request.name, request.case_insensitive) {
+        Ok((existing, ObjectTypeTag::Mutant)) => {
+            if !request.open_if {
+                return Err(NtStatus::OBJECT_NAME_COLLISION);
+            }
+            let handle = handles
+                .open(
+                    objects,
+                    existing,
+                    ObjectTypeTag::Mutant,
+                    request.desired_access,
+                )
+                .map_err(object_open_status)?;
+            return Ok(NamedMutantCreate {
+                handle,
+                object: existing,
+                disposition: NamedCreateDisposition::OpenedExisting,
+            });
+        }
+        Ok(_) => return Err(NtStatus::OBJECT_TYPE_MISMATCH),
+        Err(NamespaceError::NotFound) => {}
+        Err(error) => return Err(namespace_status(error)),
+    }
+
+    let owner = if request.initial_owner {
+        let Some(thread) = scheduler.current_thread() else {
+            return Err(NtStatus::INVALID_PARAMETER);
+        };
+        Some(thread)
+    } else {
+        None
+    };
+    let object = objects
+        .create_with_security(ObjectTypeTag::Mutant, request.security_descriptor)
+        .map_err(|error| match error {
+            ObjectError::TableFull => NtStatus::INSUFFICIENT_RESOURCES,
+            ObjectError::Security(_) | ObjectError::SecurityDescriptorTooLarge => {
+                NtStatus::INVALID_PARAMETER
+            }
+            _ => NtStatus::UNSUCCESSFUL,
+        })?;
+    if objects
+        .set_metadata(
+            object,
+            ObjectTypeTag::Mutant,
+            u64::from(request.initial_owner),
+        )
+        .is_err()
+    {
+        let _ = objects.dereference(object, ObjectTypeTag::Mutant);
+        return Err(NtStatus::UNSUCCESSFUL);
+    }
+    if let Err(status) = mutant_objects.create(object, owner) {
+        let _ = objects.dereference(object, ObjectTypeTag::Mutant);
+        return Err(status);
+    }
+    if let Err(error) = directory.insert_with_mode(
+        objects,
+        request.name,
+        object,
+        ObjectTypeTag::Mutant,
+        request.case_insensitive,
+    ) {
+        mutant_objects.remove_for_object(object);
+        let _ = objects.dereference(object, ObjectTypeTag::Mutant);
+        return Err(namespace_status(error));
+    }
+    match handles.open(
+        objects,
+        object,
+        ObjectTypeTag::Mutant,
+        request.desired_access,
+    ) {
+        Ok(handle) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Mutant);
+            Ok(NamedMutantCreate {
+                handle,
+                object,
+                disposition: NamedCreateDisposition::Created,
+            })
+        }
+        Err(error) => {
+            let _ = directory.remove_with_mode(objects, request.name, request.case_insensitive);
+            mutant_objects.remove_for_object(object);
+            let _ = objects.dereference(object, ObjectTypeTag::Mutant);
+            Err(object_open_status(error))
+        }
+    }
+}
+
+/// Open an existing named mutant through the fixed object directory and
+/// enforce its stored security descriptor against the supplied subject SIDs.
+pub fn nt_open_named_mutant<const N: usize, const H: usize, const ENTRIES: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    directory: &ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    case_insensitive: bool,
+    subject_sids: &[crate::security::Sid],
+) -> Result<(u32, usize), NtStatus> {
+    let (object, type_tag) = match directory.lookup_with_mode(name, case_insensitive) {
+        Ok(found) => found,
+        Err(error) => return Err(namespace_status(error)),
+    };
+    if type_tag != ObjectTypeTag::Mutant {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    let handle = handles
+        .open_checked(
+            objects,
+            object,
+            ObjectTypeTag::Mutant,
+            desired_access,
+            subject_sids,
+        )
+        .map_err(object_open_status)?;
+    Ok((handle, object))
+}
+
 /// Wait on a mutant through a handle with SYNCHRONIZE access. Queued waits
 /// block the current scheduler thread; recursive acquisition succeeds without
 /// queueing. Abandoned acquisition reports the narrow abandoned-wait status.
@@ -3375,6 +3529,87 @@ mod tests {
         );
         assert!(mutants.is_empty());
         assert_eq!(objects.live_object_count(), 0);
+    }
+
+    #[test]
+    fn named_mutant_create_open_collision_and_case_modes_are_explicit() {
+        let mut objects = ObjectTable::<3>::new();
+        let mut handles = HandleTable::<3>::new();
+        let mut mutants = MutantObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<2>::new(true);
+        let mut scheduler = Scheduler::<1>::new();
+        let thread = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let request = NamedMutantCreateRequest {
+            name: "NorthMutant",
+            desired_access: MUTANT_ALL_ACCESS,
+            initial_owner: true,
+            open_if: false,
+            case_insensitive: true,
+            security_descriptor: None,
+        };
+        let created = nt_create_named_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            &mut directory,
+            &scheduler,
+            request,
+        )
+        .unwrap();
+        assert_eq!(created.disposition, NamedCreateDisposition::Created);
+        assert_eq!(
+            mutants.mutant_for_object(created.object).unwrap().owner(),
+            Some(thread)
+        );
+        let mut open_request = request;
+        open_request.name = "northmutant";
+        assert_eq!(
+            nt_create_named_mutant(
+                &mut objects,
+                &mut handles,
+                &mut mutants,
+                &mut directory,
+                &scheduler,
+                open_request,
+            ),
+            Err(NtStatus::OBJECT_NAME_COLLISION)
+        );
+        open_request.open_if = true;
+        let opened = nt_create_named_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            &mut directory,
+            &scheduler,
+            open_request,
+        )
+        .unwrap();
+        assert_eq!(opened.disposition, NamedCreateDisposition::OpenedExisting);
+        assert_eq!(opened.object, created.object);
+        assert_eq!(
+            nt_open_named_mutant(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "northmutant",
+                MUTANT_QUERY_STATE,
+                false,
+                &[],
+            ),
+            Err(NtStatus::OBJECT_NAME_NOT_FOUND)
+        );
+        let (_, object) = nt_open_named_mutant(
+            &mut objects,
+            &mut handles,
+            &directory,
+            "northmutant",
+            MUTANT_QUERY_STATE,
+            true,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(object, created.object);
     }
 
     #[test]
