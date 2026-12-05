@@ -1,0 +1,28 @@
+id = "NT-OB-0001"
+title = "Fixed-capacity object lifetime and handle-table foundation"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/object.rs"
+tests = ["cargo test --workspace: north-core object unit tests"]
+
+[behavior]
+summary = "The internal object-manager foundation provides fixed-capacity type-tagged object records, checked reference counts, explicit object destruction at zero references, fixed-capacity handle tables, generation-protected handle values, type validation, simple access-mask intersection checks, close-time reference release, and stale-handle rejection after slot reuse."
+preconditions = ["object and handle capacities are nonzero", "table access is externally synchronized before multiprocessor use", "handle-table capacity does not exceed the 16-bit index encoding used by this internal foundation"]
+requirements = [
+  "object creation selects a free slot, records a type tag, and starts with one reference",
+  "reference and dereference validate object existence and exact type before mutation",
+  "reference-count overflow returns an explicit error and zero references remove the object record",
+  "opening a handle validates the object and type, acquires an object reference, and rolls that reference back if no handle slot exists",
+  "closing a valid handle releases its object reference before invalidating the handle slot and advancing its generation",
+  "resolving a handle requires generation equality, exact object type, and every required access bit",
+]
+uncertainty = [
+  "This is internal lifetime/handle infrastructure only and is not NT object-manager compatibility",
+  "object namespaces and naming, object type objects, parse/open procedures, security descriptors and access mapping, callbacks, handle inheritance/auditing, kernel/user handle encoding, quotas, exact NTSTATUS validation order, and concurrency semantics remain unimplemented",
+]
+
+[provenance]
+notes = "The object model is PROJECTNORTH infrastructure inferred from required kernel functionality; exact Microsoft behavior, bit layout, and structure compatibility are not asserted."

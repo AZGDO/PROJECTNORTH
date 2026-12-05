@@ -92,9 +92,9 @@ notes = "Initialization, pools, work items, runtime support"
 id = "ob"
 name = "Object manager"
 owner = "object"
-state = "missing"
-specs = []
-notes = "Types, namespace, handles, lifetime, callbacks"
+state = "partial"
+specs = ["NT-OB-0001"]
+notes = "Fixed-capacity type-tagged object lifetime and generation-protected handle-table infrastructure are implemented with host tests; object types, namespaces, security validation, callbacks, exact handle semantics, quotas, and concurrency remain missing"
 
 [[component]]
 id = "mm"
