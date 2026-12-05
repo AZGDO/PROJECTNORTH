@@ -11,6 +11,7 @@ use crate::scheduler::Scheduler;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AcquireOutcome {
     Acquired,
+    AcquiredAbandoned,
     AlreadyOwned,
     Queued,
 }
@@ -32,6 +33,14 @@ impl From<DispatcherError> for SemaphoreError {
 pub enum MutantError {
     NotOwned,
     CountUnderflow,
+    RecursionOverflow,
+    Dispatcher(DispatcherError),
+}
+
+impl From<DispatcherError> for MutantError {
+    fn from(error: DispatcherError) -> Self {
+        Self::Dispatcher(error)
+    }
 }
 
 /// Fixed-capacity counting semaphore with deterministic FIFO wait wakeup.
@@ -115,64 +124,136 @@ impl<const WAITERS: usize> Semaphore<WAITERS> {
     }
 }
 
-/// Fixed-owner recursive mutant with explicit abandonment state.
+/// Fixed-owner recursive mutant with a deterministic FIFO wait queue and
+/// explicit abandonment state. A waiter woken by release/abandonment must
+/// re-evaluate acquisition when it runs; ownership is not reserved for it.
 #[derive(Clone, Copy, Debug)]
-pub struct Mutant {
+pub struct Mutant<const WAITERS: usize> {
     owner: Option<usize>,
     recursion: u32,
     abandoned: bool,
+    waiters: [Option<usize>; WAITERS],
 }
 
-impl Mutant {
+impl<const WAITERS: usize> Mutant<WAITERS> {
     #[must_use]
     pub const fn new() -> Self {
         Self {
             owner: None,
             recursion: 0,
             abandoned: false,
+            waiters: [None; WAITERS],
         }
     }
 
-    pub fn acquire(&mut self, thread: usize) -> AcquireOutcome {
+    /// Acquire immediately or queue the scheduler's current running thread.
+    /// A recursive acquisition never queues. Acquisition of an abandoned
+    /// unowned mutant consumes the one-shot abandoned observation.
+    pub fn wait<const THREADS: usize>(
+        &mut self,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> Result<AcquireOutcome, MutantError> {
+        let Some(thread) = scheduler.current_thread() else {
+            return Err(DispatcherError::NoCurrentThread.into());
+        };
         match self.owner {
             None => {
                 self.owner = Some(thread);
                 self.recursion = 1;
-                self.abandoned = false;
-                AcquireOutcome::Acquired
+                if self.abandoned {
+                    self.abandoned = false;
+                    Ok(AcquireOutcome::AcquiredAbandoned)
+                } else {
+                    Ok(AcquireOutcome::Acquired)
+                }
             }
             Some(owner) if owner == thread => {
-                self.recursion = self.recursion.saturating_add(1);
-                AcquireOutcome::AlreadyOwned
+                self.recursion = self
+                    .recursion
+                    .checked_add(1)
+                    .ok_or(MutantError::RecursionOverflow)?;
+                Ok(AcquireOutcome::AlreadyOwned)
             }
-            Some(_) => AcquireOutcome::Queued,
+            Some(_) => {
+                if self
+                    .waiters
+                    .iter()
+                    .flatten()
+                    .any(|waiter| *waiter == thread)
+                {
+                    return Err(DispatcherError::DuplicateWaiter.into());
+                }
+                let Some(slot_index) = self.waiters.iter().position(Option::is_none) else {
+                    return Err(DispatcherError::WaitQueueFull.into());
+                };
+                self.waiters[slot_index] = Some(thread);
+                if let Err(error) = scheduler.block_current() {
+                    self.waiters[slot_index] = None;
+                    return Err(MutantError::Dispatcher(error.into()));
+                }
+                Ok(AcquireOutcome::Queued)
+            }
         }
     }
 
-    pub fn release(&mut self, thread: usize) -> Result<(), MutantError> {
+    /// Release one recursion level. Final release wakes at most one FIFO
+    /// waiter and returns whether a waiter was woken. The woken thread must
+    /// re-evaluate acquisition because ownership is not reserved for it.
+    pub fn release<const THREADS: usize>(
+        &mut self,
+        thread: usize,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> Result<bool, MutantError> {
         if self.owner != Some(thread) {
             return Err(MutantError::NotOwned);
         }
         if self.recursion == 0 {
             return Err(MutantError::CountUnderflow);
         }
-        self.recursion -= 1;
-        if self.recursion == 0 {
-            self.owner = None;
+        let final_release = self.recursion == 1;
+        let waiter = final_release
+            .then(|| self.waiters.iter().position(Option::is_some))
+            .flatten();
+        if let Some(slot_index) = waiter {
+            let thread = self.waiters[slot_index].expect("occupied waiter slot");
+            scheduler
+                .wake(thread)
+                .map_err(|error| MutantError::Dispatcher(error.into()))?;
         }
-        Ok(())
+        self.recursion -= 1;
+        if final_release {
+            self.owner = None;
+            if let Some(slot_index) = waiter {
+                self.waiters[slot_index] = None;
+            }
+        }
+        Ok(waiter.is_some())
     }
 
-    /// Mark ownership abandoned by a terminating owner. This proof primitive
-    /// drops ownership but preserves the state for the next acquirer to observe.
-    pub fn abandon(&mut self, thread: usize) -> Result<(), MutantError> {
+    /// Mark ownership abandoned by a terminating owner, wake one waiter, and
+    /// preserve a one-shot abandoned observation for the next acquisition.
+    pub fn abandon<const THREADS: usize>(
+        &mut self,
+        thread: usize,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> Result<bool, MutantError> {
         if self.owner != Some(thread) {
             return Err(MutantError::NotOwned);
+        }
+        let waiter = self.waiters.iter().position(Option::is_some);
+        if let Some(slot_index) = waiter {
+            let thread = self.waiters[slot_index].expect("occupied waiter slot");
+            scheduler
+                .wake(thread)
+                .map_err(|error| MutantError::Dispatcher(error.into()))?;
         }
         self.owner = None;
         self.recursion = 0;
         self.abandoned = true;
-        Ok(())
+        if let Some(slot_index) = waiter {
+            self.waiters[slot_index] = None;
+        }
+        Ok(waiter.is_some())
     }
 
     #[must_use]
@@ -189,9 +270,14 @@ impl Mutant {
     pub const fn was_abandoned(&self) -> bool {
         self.abandoned
     }
+
+    #[must_use]
+    pub fn waiter_count(&self) -> usize {
+        self.waiters.iter().flatten().count()
+    }
 }
 
-impl Default for Mutant {
+impl<const WAITERS: usize> Default for Mutant<WAITERS> {
     fn default() -> Self {
         Self::new()
     }
@@ -243,25 +329,86 @@ mod tests {
 
     #[test]
     fn mutant_is_recursive_exclusive_and_releasable_only_by_owner() {
-        let mut mutant = Mutant::new();
-        assert_eq!(mutant.acquire(7), AcquireOutcome::Acquired);
-        assert_eq!(mutant.acquire(7), AcquireOutcome::AlreadyOwned);
-        assert_eq!(mutant.acquire(8), AcquireOutcome::Queued);
+        let mut scheduler = Scheduler::<3>::new();
+        let first = scheduler.spawn(8, 10).unwrap();
+        let second = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(first));
+        let mut mutant = Mutant::<2>::new();
+        assert_eq!(
+            mutant.wait(&mut scheduler).unwrap(),
+            AcquireOutcome::Acquired
+        );
+        assert_eq!(
+            mutant.wait(&mut scheduler).unwrap(),
+            AcquireOutcome::AlreadyOwned
+        );
         assert_eq!(mutant.recursion(), 2);
-        assert_eq!(mutant.release(8), Err(MutantError::NotOwned));
-        mutant.release(7).unwrap();
-        assert_eq!(mutant.owner(), Some(7));
-        mutant.release(7).unwrap();
+        assert_eq!(scheduler.yield_current(), Ok(second));
+        assert_eq!(mutant.wait(&mut scheduler).unwrap(), AcquireOutcome::Queued);
+        assert_eq!(
+            scheduler.thread(second).unwrap().state,
+            crate::scheduler::ThreadState::Waiting
+        );
+        assert_eq!(scheduler.current_thread(), Some(first));
+        assert_eq!(
+            mutant.release(second, &mut scheduler),
+            Err(MutantError::NotOwned)
+        );
+        assert!(!mutant.release(first, &mut scheduler).unwrap());
+        assert_eq!(mutant.owner(), Some(first));
+        assert!(mutant.release(first, &mut scheduler).unwrap());
         assert_eq!(mutant.owner(), None);
+        assert_eq!(mutant.waiter_count(), 0);
+        assert_eq!(
+            scheduler.thread(second).unwrap().state,
+            crate::scheduler::ThreadState::Ready
+        );
     }
 
     #[test]
-    fn mutant_abandonment_is_observable_and_resets_on_acquire() {
-        let mut mutant = Mutant::new();
-        mutant.acquire(7);
-        mutant.abandon(7).unwrap();
+    fn mutant_abandonment_wakes_waiter_and_is_consumed_once() {
+        let mut scheduler = Scheduler::<3>::new();
+        let first = scheduler.spawn(8, 10).unwrap();
+        let second = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(first));
+        let mut mutant = Mutant::<2>::new();
+        assert_eq!(
+            mutant.wait(&mut scheduler).unwrap(),
+            AcquireOutcome::Acquired
+        );
+        assert_eq!(scheduler.yield_current(), Ok(second));
+        assert_eq!(mutant.wait(&mut scheduler).unwrap(), AcquireOutcome::Queued);
+        assert_eq!(scheduler.current_thread(), Some(first));
+        assert!(mutant.abandon(first, &mut scheduler).unwrap());
         assert!(mutant.was_abandoned());
-        assert_eq!(mutant.acquire(8), AcquireOutcome::Acquired);
+        assert_eq!(mutant.owner(), None);
+        assert_eq!(scheduler.yield_current(), Ok(second));
+        assert_eq!(
+            mutant.wait(&mut scheduler).unwrap(),
+            AcquireOutcome::AcquiredAbandoned
+        );
         assert!(!mutant.was_abandoned());
+        assert_eq!(mutant.owner(), Some(second));
+    }
+
+    #[test]
+    fn mutant_requires_current_thread_and_reports_recursion_overflow() {
+        let mut scheduler = Scheduler::<1>::new();
+        let mut mutant = Mutant::<1>::new();
+        assert!(matches!(
+            mutant.wait(&mut scheduler),
+            Err(MutantError::Dispatcher(DispatcherError::NoCurrentThread))
+        ));
+        let thread = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        assert_eq!(
+            mutant.wait(&mut scheduler).unwrap(),
+            AcquireOutcome::Acquired
+        );
+        mutant.recursion = u32::MAX;
+        assert_eq!(
+            mutant.wait(&mut scheduler),
+            Err(MutantError::RecursionOverflow)
+        );
     }
 }

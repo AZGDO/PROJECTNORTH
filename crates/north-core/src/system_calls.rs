@@ -736,7 +736,7 @@ pub fn nt_wait_semaphore<
         return NtStatus::INVALID_HANDLE;
     };
     match semaphore.wait(scheduler) {
-        Ok(AcquireOutcome::Acquired) => NtStatus::SUCCESS,
+        Ok(AcquireOutcome::Acquired) | Ok(AcquireOutcome::AcquiredAbandoned) => NtStatus::SUCCESS,
         Ok(AcquireOutcome::Queued) => NtStatus::PENDING,
         Ok(AcquireOutcome::AlreadyOwned) | Err(_) => NtStatus::UNSUCCESSFUL,
     }
