@@ -112,6 +112,15 @@ impl<const PROCESS_OBJECTS: usize, const WAITERS: usize>
     }
 
     #[must_use]
+    pub fn object_for_process(&self, process: usize) -> Option<usize> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|entry| entry.process == process)
+            .map(|entry| entry.object_index)
+    }
+
+    #[must_use]
     pub fn process_for_object(&self, object_index: usize) -> Option<usize> {
         self.entry_for_object(object_index)
             .map(|entry| entry.process)
@@ -312,6 +321,28 @@ pub fn nt_create_process_object<
         object,
         process,
     })
+}
+
+/// Open another handle to the object representing a process-table index.
+/// This uses internal fixed-capacity identity, not an NT process ID.
+pub fn nt_open_process_object<
+    const N: usize,
+    const H: usize,
+    const PROCESS_OBJECTS: usize,
+    const WAITERS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    process_objects: &ProcessObjectTable<PROCESS_OBJECTS, WAITERS>,
+    process: usize,
+    desired_access: u32,
+) -> Result<u32, NtStatus> {
+    let Some(object) = process_objects.object_for_process(process) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    handles
+        .open(objects, object, ObjectTypeTag::Process, desired_access)
+        .map_err(open_status)
 }
 
 /// Activate an initializing process through a set-information-enabled object
@@ -515,7 +546,7 @@ mod tests {
     #[test]
     fn process_object_lifecycle_waits_signals_queries_and_closes() {
         let mut objects = ObjectTable::<1>::new();
-        let mut handles = HandleTable::<1>::new();
+        let mut handles = HandleTable::<2>::new();
         let mut process_objects = ProcessObjectTable::<1, 1>::new();
         let mut processes = ProcessTable::<1, 8, 16, 2>::new();
         let created = nt_create_process_object(
@@ -538,6 +569,24 @@ mod tests {
                 &process_objects,
                 &processes,
                 created.handle,
+            ),
+            Ok((ProcessState::Initializing, None))
+        );
+        let query_handle = nt_open_process_object(
+            &mut objects,
+            &mut handles,
+            &process_objects,
+            created.process,
+            PROCESS_QUERY_INFORMATION_ACCESS,
+        )
+        .unwrap();
+        assert_eq!(
+            nt_query_process_state(
+                &objects,
+                &handles,
+                &process_objects,
+                &processes,
+                query_handle,
             ),
             Ok((ProcessState::Initializing, None))
         );
@@ -597,6 +646,15 @@ mod tests {
                 &mut handles,
                 &mut process_objects,
                 created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_close_process_object(
+                &mut objects,
+                &mut handles,
+                &mut process_objects,
+                query_handle,
             ),
             NtStatus::SUCCESS
         );

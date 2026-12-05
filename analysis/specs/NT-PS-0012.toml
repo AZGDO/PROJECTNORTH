@@ -9,11 +9,13 @@ implementation = "crates/north-ps/src/thread_object.rs"
 tests = ["cargo test --workspace: north-ps waitable thread object lifecycle/rollback/access tests"]
 
 [behavior]
-summary = "The fixed-capacity process/thread foundation creates a scheduler thread and generation-protected thread object transactionally, records process/thread identity in object metadata, exposes a narrow notification completion-event state, blocks waiters through the scheduler, pins the backing object for each queued wait, releases that reference when the wait completes or is canceled, signals one waiter when the represented thread is terminated through a modify-enabled handle, removes completion state when specialized close destroys the object, and rolls back scheduler/object/handle state if any creation stage fails."
+summary = "The fixed-capacity process/thread foundation creates a scheduler thread and generation-protected thread object transactionally, records process/thread identity in object metadata, supports opening additional handles by internal thread identity, exposes narrow scheduler state through query-enabled handles, exposes a narrow notification completion-event state, blocks waiters through the scheduler, pins the backing object for each queued wait, releases that reference when the wait completes or is canceled, signals one waiter when the represented thread is terminated through a modify-enabled handle, removes completion state when specialized close destroys the object, and rolls back scheduler/object/handle state if any creation stage fails."
 preconditions = ["single-threaded or externally synchronized proof use", "the target process is represented by an internal fixed-capacity index rather than a process handle", "one object association is allowed per scheduler thread", "fixed object and waiter capacity is selected statically"]
 requirements = [
   "thread creation requires a live initializing/active process and valid scheduler priority/quantum",
   "object-table, handle-table, or thread-object-table failure removes the previously created scheduler slot and all partial object state",
+  "identity opens use the live object association and enforce handle-table capacity",
+  "querying requires query access and reports internal scheduler state rather than an NT thread information class",
   "waiting requires synchronization access and termination requires terminate access",
   "waiting on an unsignaled thread object queues and blocks the current scheduler thread",
   "termination transitions the represented scheduler thread and signals the completion event exactly once in this narrow model",

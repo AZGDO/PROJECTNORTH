@@ -9,11 +9,12 @@ implementation = "crates/north-ps/src/process_object.rs"
 tests = ["cargo test --workspace: north-ps waitable process object lifecycle/rollback/access tests"]
 
 [behavior]
-summary = "The fixed-capacity process foundation creates a process-table entry and generation-protected process object transactionally, records process/parent identity in object metadata, supports explicit activation and immediate active-process termination in the narrow host lifecycle, exposes notification completion-event state to blocked scheduler waiters, reports state and exit status through query-enabled handles, removes completion state when specialized close destroys the object, and rolls back process/object/handle state if creation fails."
+summary = "The fixed-capacity process foundation creates a process-table entry and generation-protected process object transactionally, records process/parent identity in object metadata, supports opening additional handles by internal process identity, supports explicit activation and immediate active-process termination in the narrow host lifecycle, exposes notification completion-event state to blocked scheduler waiters, reports state and exit status through query-enabled handles, removes completion state when specialized close destroys the object, and rolls back process/object/handle state if creation fails."
 preconditions = ["single-threaded or externally synchronized proof use", "parent identity is an internal fixed-capacity process index rather than a process handle", "thread rundown is explicitly outside process object termination", "fixed object and waiter capacity is selected statically"]
 requirements = [
   "process creation validates parent and address-space bounds before object mutation",
   "object-table, handle-table, or process-object-table failure removes the initializing process and all partial object state",
+  "identity opens use the live object association and enforce handle-table capacity",
   "activation requires set-information access, termination requires terminate access, waiting requires synchronization access, and querying requires query access",
   "only active processes can terminate through this narrow path; termination records the supplied exit status",
   "termination signals the completion event once and wakes a queued waiter according to notification-event rules",

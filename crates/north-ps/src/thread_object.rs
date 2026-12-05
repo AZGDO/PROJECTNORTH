@@ -201,6 +201,15 @@ impl<const THREAD_OBJECTS: usize, const WAITERS: usize> ThreadObjectTable<THREAD
     }
 
     #[must_use]
+    pub fn object_for_thread(&self, thread: usize) -> Option<usize> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|entry| entry.thread == thread)
+            .map(|entry| entry.object_index)
+    }
+
+    #[must_use]
     pub fn process_for_object(&self, object_index: usize) -> Option<usize> {
         self.entry_for_object(object_index)
             .map(|entry| entry.process)
@@ -303,6 +312,81 @@ pub fn nt_create_thread_object<
         handle,
         object,
         thread,
+    })
+}
+
+/// Open another handle to the object representing a scheduler-thread index.
+/// This uses internal fixed-capacity identity, not an NT client ID.
+pub fn nt_open_thread_object<
+    const N: usize,
+    const H: usize,
+    const THREAD_OBJECTS: usize,
+    const WAITERS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    thread_objects: &ThreadObjectTable<THREAD_OBJECTS, WAITERS>,
+    thread: usize,
+    desired_access: u32,
+) -> Result<u32, NtStatus> {
+    let Some(object) = thread_objects.object_for_thread(thread) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    handles
+        .open(objects, object, ObjectTypeTag::Thread, desired_access)
+        .map_err(open_status)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ThreadSnapshot {
+    pub process: usize,
+    pub thread: usize,
+    pub state: north_core::scheduler::ThreadState,
+    pub priority: u8,
+    pub suspend_count: u32,
+    pub total_ticks: u64,
+}
+
+/// Query narrow scheduler state through a query-enabled thread handle.
+pub fn nt_query_thread<
+    const N: usize,
+    const H: usize,
+    const THREAD_OBJECTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    thread_objects: &ThreadObjectTable<THREAD_OBJECTS, WAITERS>,
+    threads: &ThreadManager<THREADS>,
+    handle: u32,
+) -> Result<ThreadSnapshot, NtStatus> {
+    let object = match handles.resolve(
+        handle,
+        ObjectTypeTag::Thread,
+        THREAD_QUERY_INFORMATION_ACCESS,
+    ) {
+        Ok(object) => object,
+        Err(ObjectError::AccessDenied) => return Err(NtStatus::ACCESS_DENIED),
+        Err(_) => return Err(NtStatus::INVALID_HANDLE),
+    };
+    if objects.metadata(object, ObjectTypeTag::Thread).is_err() {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    let Some(entry) = thread_objects.entry_for_object(object) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    let control = threads
+        .scheduler()
+        .thread(entry.thread)
+        .map_err(|_| NtStatus::UNSUCCESSFUL)?;
+    Ok(ThreadSnapshot {
+        process: entry.process,
+        thread: entry.thread,
+        state: control.state,
+        priority: control.priority,
+        suspend_count: control.suspend_count,
+        total_ticks: control.total_ticks,
     })
 }
 
@@ -786,7 +870,7 @@ mod tests {
             .unwrap();
         processes.activate(process).unwrap();
         let mut objects = ObjectTable::<1>::new();
-        let mut handles = HandleTable::<1>::new();
+        let mut handles = HandleTable::<2>::new();
         let mut thread_objects = ThreadObjectTable::<1, 1>::new();
         let mut threads = ThreadManager::<1>::new();
         let created = nt_create_thread_object(
