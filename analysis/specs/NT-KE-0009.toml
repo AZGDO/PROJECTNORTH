@@ -7,16 +7,16 @@ evidence_class = "inference"
 confidence = "low"
 implementation = "crates/north-core/src/system_calls.rs"
 tests = [
-  "cargo test --workspace: north-core semaphore acquire/block/release and access-validation tests",
+  "cargo test --workspace: north-core semaphore acquire/block/release/access-validation and named create/open collision/case tests",
   "scripts/run_boot_proof.py: ring3 create output/count marshaling plus release count/previous-count and basic count/limit query marshaling evidence",
 ]
 
 [behavior]
-summary = "The internal dispatcher foundation creates unnamed semaphore objects with validated initial and maximum counts, binds dispatcher state to object identity transactionally, exposes generation-protected handles, consumes count or blocks the current scheduler thread on wait while pinning the backing object until wake/cancellation, releases count with deterministic FIFO waiter wake and previous-count reporting, enforces handle access bits, and removes dispatcher state when a specialized close operation destroys the backing object. The target-numbered ring3 proof marshals create output, initial/maximum counts including the fifth stack argument, a nonzero release count, and optional previous-count user output, probing writability before mutating the semaphore. The primitive rejects count-zero waits with no current scheduler thread instead of fabricating acquisition."
+summary = "The internal dispatcher foundation creates unnamed or narrow single-component named semaphore objects with validated initial and maximum counts, binds dispatcher state to object identity transactionally, exposes generation-protected handles, consumes count or blocks the current scheduler thread on wait while pinning the backing object until wake/cancellation, releases count with deterministic FIFO waiter wake and previous-count reporting, enforces handle access bits, and removes dispatcher state when a specialized close operation destroys the backing object. The target-numbered ring3 proof marshals create output, initial/maximum counts including the fifth stack argument, a nonzero release count, and optional previous-count user output, probing writability before mutating the semaphore. The primitive rejects count-zero waits with no current scheduler thread instead of fabricating acquisition."
 preconditions = ["single-threaded or externally synchronized proof use", "caller supplies scheduler and object tables explicitly", "wait/release are internal narrow operations, not full NtWaitForSingleObject or NtReleaseSemaphore contracts"]
 requirements = [
   "maximum count must be nonzero and initial count must not exceed it; the syscall proof reads maximum count as the fifth stack argument and writes the created handle through a probed writable user output",
-  "creation failure at any stage leaves object, handle, and semaphore tables unchanged",
+  "creation failure at any stage leaves object, handle, semaphore, and namespace tables unchanged; named open selects ASCII case comparison per open",
   "a count-consuming wait returns success without blocking",
   "a count-zero wait queues the current thread and blocks it through the scheduler",
   "release rejects zero count and count overflow, wakes FIFO waiters while count is available, returns the prior count, and writes it through a probed writable user output pointer when one is supplied",
@@ -25,7 +25,7 @@ requirements = [
 ]
 uncertainty = [
   "This is not exact NtCreateSemaphore, NtWaitForSingleObject, NtReleaseSemaphore, or NtClose semantics",
-  "timeout, alertability, APC interaction, wait-order fairness across object types, object security assignment/checking, exact NTSTATUS validation order, named semaphore creation/opening, multiple-object waits, object deletion callbacks for non-close paths, concurrency and SMP behavior remain unimplemented",
+  "timeout, alertability, APC interaction, wait-order fairness across object types, object security assignment/checking, exact NTSTATUS validation order, rooted paths and complete object attributes for named semaphores, multiple-object waits, object deletion callbacks for non-close paths, concurrency and SMP behavior remain unimplemented",
 ]
 
 [provenance]

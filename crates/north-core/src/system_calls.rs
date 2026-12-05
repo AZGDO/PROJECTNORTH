@@ -895,6 +895,154 @@ pub fn nt_create_semaphore<
     Ok((handle, object))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NamedSemaphoreCreateRequest<'a> {
+    pub name: &'a str,
+    pub desired_access: u32,
+    pub initial_count: u32,
+    pub maximum_count: u32,
+    pub open_if: bool,
+    pub case_insensitive: bool,
+    pub security_descriptor: Option<&'a [u8]>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NamedSemaphoreCreate {
+    pub handle: u32,
+    pub object: usize,
+    pub disposition: NamedCreateDisposition,
+}
+
+/// Create or open a fixed-capacity named semaphore with the same ownership
+/// rollback discipline as named events. This is narrow object-manager
+/// infrastructure, not complete NtCreateSemaphore object-attributes behavior.
+pub fn nt_create_named_semaphore<
+    const N: usize,
+    const H: usize,
+    const SEMAPHORES: usize,
+    const WAITERS: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    semaphore_objects: &mut SemaphoreObjectTable<SEMAPHORES, WAITERS>,
+    directory: &mut ObjectDirectory<ENTRIES>,
+    request: NamedSemaphoreCreateRequest<'_>,
+) -> Result<NamedSemaphoreCreate, NtStatus> {
+    if request.maximum_count == 0 || request.initial_count > request.maximum_count {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    match directory.lookup_with_mode(request.name, request.case_insensitive) {
+        Ok((existing, ObjectTypeTag::Semaphore)) => {
+            if !request.open_if {
+                return Err(NtStatus::OBJECT_NAME_COLLISION);
+            }
+            let handle = handles
+                .open(
+                    objects,
+                    existing,
+                    ObjectTypeTag::Semaphore,
+                    request.desired_access,
+                )
+                .map_err(object_open_status)?;
+            return Ok(NamedSemaphoreCreate {
+                handle,
+                object: existing,
+                disposition: NamedCreateDisposition::OpenedExisting,
+            });
+        }
+        Ok(_) => return Err(NtStatus::OBJECT_TYPE_MISMATCH),
+        Err(NamespaceError::NotFound) => {}
+        Err(error) => return Err(namespace_status(error)),
+    }
+
+    let object = objects
+        .create_with_security(ObjectTypeTag::Semaphore, request.security_descriptor)
+        .map_err(|error| match error {
+            ObjectError::TableFull => NtStatus::INSUFFICIENT_RESOURCES,
+            ObjectError::Security(_) | ObjectError::SecurityDescriptorTooLarge => {
+                NtStatus::INVALID_PARAMETER
+            }
+            _ => NtStatus::UNSUCCESSFUL,
+        })?;
+    let metadata = u64::from(request.initial_count) | (u64::from(request.maximum_count) << 32);
+    if objects
+        .set_metadata(object, ObjectTypeTag::Semaphore, metadata)
+        .is_err()
+    {
+        let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
+        return Err(NtStatus::UNSUCCESSFUL);
+    }
+    if let Err(status) =
+        semaphore_objects.create(object, request.initial_count, request.maximum_count)
+    {
+        let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
+        return Err(status);
+    }
+    if let Err(error) = directory.insert_with_mode(
+        objects,
+        request.name,
+        object,
+        ObjectTypeTag::Semaphore,
+        request.case_insensitive,
+    ) {
+        semaphore_objects.remove_for_object(object);
+        let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
+        return Err(namespace_status(error));
+    }
+    match handles.open(
+        objects,
+        object,
+        ObjectTypeTag::Semaphore,
+        request.desired_access,
+    ) {
+        Ok(handle) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
+            Ok(NamedSemaphoreCreate {
+                handle,
+                object,
+                disposition: NamedCreateDisposition::Created,
+            })
+        }
+        Err(error) => {
+            let _ = directory.remove_with_mode(objects, request.name, request.case_insensitive);
+            semaphore_objects.remove_for_object(object);
+            let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
+            Err(object_open_status(error))
+        }
+    }
+}
+
+/// Open an existing named semaphore through the fixed object directory and
+/// enforce its stored security descriptor against the supplied subject SIDs.
+pub fn nt_open_named_semaphore<const N: usize, const H: usize, const ENTRIES: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    directory: &ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    case_insensitive: bool,
+    subject_sids: &[crate::security::Sid],
+) -> Result<(u32, usize), NtStatus> {
+    let (object, type_tag) = match directory.lookup_with_mode(name, case_insensitive) {
+        Ok(found) => found,
+        Err(error) => return Err(namespace_status(error)),
+    };
+    if type_tag != ObjectTypeTag::Semaphore {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    let handle = handles
+        .open_checked(
+            objects,
+            object,
+            ObjectTypeTag::Semaphore,
+            desired_access,
+            subject_sids,
+        )
+        .map_err(object_open_status)?;
+    Ok((handle, object))
+}
+
 /// Wait on a semaphore through a handle with SYNCHRONIZE access.
 pub fn nt_wait_semaphore<
     const N: usize,
@@ -2901,6 +3049,78 @@ mod tests {
             ),
             Err(NtStatus::ACCESS_DENIED)
         );
+    }
+
+    #[test]
+    fn named_semaphore_create_open_collision_and_case_modes_are_explicit() {
+        let mut objects = ObjectTable::<3>::new();
+        let mut handles = HandleTable::<3>::new();
+        let mut semaphores = SemaphoreObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<2>::new(true);
+        let request = NamedSemaphoreCreateRequest {
+            name: "NorthSem",
+            desired_access: SEMAPHORE_ALL_ACCESS,
+            initial_count: 1,
+            maximum_count: 2,
+            open_if: false,
+            case_insensitive: true,
+            security_descriptor: None,
+        };
+        let created = nt_create_named_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            &mut directory,
+            request,
+        )
+        .unwrap();
+        assert_eq!(created.disposition, NamedCreateDisposition::Created);
+        let mut open_request = request;
+        open_request.name = "northsem";
+        assert_eq!(
+            nt_create_named_semaphore(
+                &mut objects,
+                &mut handles,
+                &mut semaphores,
+                &mut directory,
+                open_request,
+            ),
+            Err(NtStatus::OBJECT_NAME_COLLISION)
+        );
+        open_request.open_if = true;
+        let opened = nt_create_named_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            &mut directory,
+            open_request,
+        )
+        .unwrap();
+        assert_eq!(opened.disposition, NamedCreateDisposition::OpenedExisting);
+        assert_eq!(opened.object, created.object);
+        assert_eq!(
+            nt_open_named_semaphore(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "northsem",
+                SEMAPHORE_QUERY_STATE,
+                false,
+                &[],
+            ),
+            Err(NtStatus::OBJECT_NAME_NOT_FOUND)
+        );
+        let (_, object) = nt_open_named_semaphore(
+            &mut objects,
+            &mut handles,
+            &directory,
+            "northsem",
+            SEMAPHORE_QUERY_STATE,
+            true,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(object, created.object);
     }
 
     #[test]
