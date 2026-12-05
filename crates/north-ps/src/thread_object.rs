@@ -117,22 +117,33 @@ impl<const THREAD_OBJECTS: usize, const WAITERS: usize> ThreadObjectTable<THREAD
             .find(|entry| entry.object_index == object_index)
     }
 
-    pub fn signal_terminated<const THREADS: usize>(
+    /// Signal completion and return `(matched_objects, woken_waiters)`.
+    pub fn signal_terminated_detailed<const THREADS: usize>(
         &mut self,
         thread: usize,
         scheduler: &mut Scheduler<THREADS>,
-    ) -> Result<usize, NtStatus> {
+    ) -> Result<(usize, usize), NtStatus> {
         let mut signaled = 0usize;
+        let mut woken = 0usize;
         for entry in self.entries.iter_mut().flatten() {
             if entry.thread == thread {
-                entry
+                woken += entry
                     .completion
                     .set(scheduler)
                     .map_err(|_| NtStatus::UNSUCCESSFUL)?;
                 signaled += 1;
             }
         }
-        Ok(signaled)
+        Ok((signaled, woken))
+    }
+
+    pub fn signal_terminated<const THREADS: usize>(
+        &mut self,
+        thread: usize,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> Result<usize, NtStatus> {
+        self.signal_terminated_detailed(thread, scheduler)
+            .map(|(signaled, _)| signaled)
     }
 
     /// Remove a terminating waiter from every narrow completion-event queue.
@@ -142,6 +153,37 @@ impl<const THREAD_OBJECTS: usize, const WAITERS: usize> ThreadObjectTable<THREAD
             if entry.completion.remove_waiter(thread) {
                 removed += 1;
             }
+        }
+        removed
+    }
+
+    /// Remove a terminating waiter from completion queues and release the
+    /// object reference acquired by that wait. If the final wait reference
+    /// destroys an already handle-closed object, its completion state is
+    /// removed as well.
+    pub fn remove_queued_waiter_with_objects<const N: usize>(
+        &mut self,
+        objects: &mut ObjectTable<N>,
+        thread: usize,
+    ) -> usize {
+        let mut removed = 0usize;
+        let mut destroyed = [0usize; THREAD_OBJECTS];
+        let mut destroyed_count = 0usize;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.completion.remove_waiter(thread) {
+                removed += 1;
+                if objects
+                    .dereference(entry.object_index, ObjectTypeTag::Thread)
+                    .unwrap_or(false)
+                    && destroyed_count < THREAD_OBJECTS
+                {
+                    destroyed[destroyed_count] = entry.object_index;
+                    destroyed_count += 1;
+                }
+            }
+        }
+        for object_index in destroyed.iter().take(destroyed_count) {
+            let _ = self.remove_for_object(*object_index);
         }
         removed
     }
@@ -274,7 +316,7 @@ pub fn nt_wait_thread<
     const WAITERS: usize,
     const THREADS: usize,
 >(
-    objects: &ObjectTable<N>,
+    objects: &mut ObjectTable<N>,
     handles: &HandleTable<H>,
     thread_objects: &mut ThreadObjectTable<THREAD_OBJECTS, WAITERS>,
     scheduler: &mut Scheduler<THREADS>,
@@ -294,13 +336,26 @@ pub fn nt_wait_thread<
     let Some(entry) = thread_objects.entry_mut_for_object(object) else {
         return NtStatus::INVALID_HANDLE;
     };
+    if objects.reference(object, ObjectTypeTag::Thread).is_err() {
+        return NtStatus::UNSUCCESSFUL;
+    }
     match entry.completion.wait(thread) {
-        Ok(WaitOutcome::AlreadySignaled) => NtStatus::SUCCESS,
+        Ok(WaitOutcome::AlreadySignaled) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Thread);
+            NtStatus::SUCCESS
+        }
         Ok(WaitOutcome::Queued) => match scheduler.block_current() {
             Ok(_) => NtStatus::PENDING,
-            Err(_) => NtStatus::UNSUCCESSFUL,
+            Err(_) => {
+                let _ = entry.completion.remove_waiter(thread);
+                let _ = objects.dereference(object, ObjectTypeTag::Thread);
+                NtStatus::UNSUCCESSFUL
+            }
         },
-        Err(_) => NtStatus::UNSUCCESSFUL,
+        Err(_) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Thread);
+            NtStatus::UNSUCCESSFUL
+        }
     }
 }
 
@@ -398,7 +453,7 @@ pub fn nt_terminate_thread<
     const WAITERS: usize,
     const THREADS: usize,
 >(
-    objects: &ObjectTable<N>,
+    objects: &mut ObjectTable<N>,
     handles: &HandleTable<H>,
     thread_objects: &mut ThreadObjectTable<THREAD_OBJECTS, WAITERS>,
     threads: &mut ThreadManager<THREADS>,
@@ -421,8 +476,21 @@ pub fn nt_terminate_thread<
     if threads.terminate_thread(thread).is_err() {
         return NtStatus::UNSUCCESSFUL;
     }
-    if thread_objects.signal_terminated(thread, threads.scheduler_mut()) != Ok(1) {
+    let Ok((signaled, woken)) =
+        thread_objects.signal_terminated_detailed(thread, threads.scheduler_mut())
+    else {
         return NtStatus::UNSUCCESSFUL;
+    };
+    if signaled != 1 {
+        return NtStatus::UNSUCCESSFUL;
+    }
+    for _ in 0..woken {
+        let Ok(destroyed) = objects.dereference(object, ObjectTypeTag::Thread) else {
+            return NtStatus::UNSUCCESSFUL;
+        };
+        if destroyed {
+            let _ = thread_objects.remove_for_object(object);
+        }
     }
     NtStatus::SUCCESS
 }
@@ -501,7 +569,7 @@ mod tests {
         assert_eq!(threads.scheduler_mut().yield_current(), Ok(waiter));
         assert_eq!(
             nt_wait_thread(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut thread_objects,
                 threads.scheduler_mut(),
@@ -516,7 +584,7 @@ mod tests {
         assert_eq!(threads.scheduler().current_thread(), Some(created.thread));
         assert_eq!(
             nt_terminate_thread(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut thread_objects,
                 &mut threads,
@@ -576,7 +644,7 @@ mod tests {
         assert_eq!(threads.scheduler_mut().schedule_next(), Ok(first));
         assert_eq!(
             nt_wait_thread(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut thread_objects,
                 threads.scheduler_mut(),
@@ -587,7 +655,7 @@ mod tests {
         assert_eq!(threads.scheduler().current(), Some(second));
         assert_eq!(
             nt_wait_thread(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut thread_objects,
                 threads.scheduler_mut(),
@@ -597,7 +665,7 @@ mod tests {
         );
         assert_eq!(
             nt_terminate_thread(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut thread_objects,
                 &mut threads,
@@ -617,6 +685,97 @@ mod tests {
             .entry_for_object(created.object)
             .unwrap()
             .completion_signaled());
+    }
+
+    #[test]
+    fn queued_wait_pins_object_until_completion_and_final_close() {
+        let mut processes = ProcessTable::<1, 8, 16, 2>::new();
+        let process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        processes.activate(process).unwrap();
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut thread_objects = ThreadObjectTable::<1, 1>::new();
+        let mut threads = ThreadManager::<2>::new();
+        let created = nt_create_thread_object(
+            &mut objects,
+            &mut handles,
+            &mut thread_objects,
+            &processes,
+            &mut threads,
+            ThreadCreateRequest {
+                process,
+                priority: 1,
+                quantum_ticks: 10,
+                initially_suspended: true,
+                desired_access: THREAD_ALL_ACCESS,
+            },
+        )
+        .unwrap();
+        let terminate_handle = handles
+            .open(
+                &mut objects,
+                created.object,
+                ObjectTypeTag::Thread,
+                THREAD_ALL_ACCESS,
+            )
+            .unwrap();
+        let waiter = threads.scheduler_mut().spawn(8, 10).unwrap();
+        assert_eq!(threads.scheduler_mut().schedule_next(), Ok(waiter));
+        assert_eq!(
+            nt_wait_thread(
+                &mut objects,
+                &handles,
+                &mut thread_objects,
+                threads.scheduler_mut(),
+                created.handle,
+            ),
+            NtStatus::PENDING
+        );
+        assert_eq!(
+            objects.references(created.object, ObjectTypeTag::Thread),
+            Ok(3)
+        );
+        assert_eq!(
+            nt_close_thread_object(
+                &mut objects,
+                &mut handles,
+                &mut thread_objects,
+                created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(objects.live_object_count(), 1);
+        assert_eq!(
+            objects.references(created.object, ObjectTypeTag::Thread),
+            Ok(2)
+        );
+        assert_eq!(
+            nt_terminate_thread(
+                &mut objects,
+                &handles,
+                &mut thread_objects,
+                &mut threads,
+                terminate_handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            objects.references(created.object, ObjectTypeTag::Thread),
+            Ok(1)
+        );
+        assert_eq!(
+            nt_close_thread_object(
+                &mut objects,
+                &mut handles,
+                &mut thread_objects,
+                terminate_handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(objects.live_object_count(), 0);
+        assert!(thread_objects.is_empty());
     }
 
     #[test]
@@ -777,7 +936,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             nt_terminate_thread(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut thread_objects,
                 &mut threads,
@@ -787,7 +946,7 @@ mod tests {
         );
         assert_eq!(
             nt_wait_thread(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut thread_objects,
                 threads.scheduler_mut(),

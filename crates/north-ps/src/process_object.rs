@@ -117,22 +117,33 @@ impl<const PROCESS_OBJECTS: usize, const WAITERS: usize>
             .map(|entry| entry.process)
     }
 
-    pub fn signal_terminated<const THREADS: usize>(
+    /// Signal completion and return `(matched_objects, woken_waiters)`.
+    pub fn signal_terminated_detailed<const THREADS: usize>(
         &mut self,
         process: usize,
         scheduler: &mut Scheduler<THREADS>,
-    ) -> Result<usize, NtStatus> {
+    ) -> Result<(usize, usize), NtStatus> {
         let mut signaled = 0usize;
+        let mut woken = 0usize;
         for entry in self.entries.iter_mut().flatten() {
             if entry.process == process {
-                entry
+                woken += entry
                     .completion
                     .set(scheduler)
                     .map_err(|_| NtStatus::UNSUCCESSFUL)?;
                 signaled += 1;
             }
         }
-        Ok(signaled)
+        Ok((signaled, woken))
+    }
+
+    pub fn signal_terminated<const THREADS: usize>(
+        &mut self,
+        process: usize,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> Result<usize, NtStatus> {
+        self.signal_terminated_detailed(process, scheduler)
+            .map(|(signaled, _)| signaled)
     }
 
     /// Remove a terminating waiter from every narrow completion-event queue.
@@ -142,6 +153,37 @@ impl<const PROCESS_OBJECTS: usize, const WAITERS: usize>
             if entry.completion.remove_waiter(thread) {
                 removed += 1;
             }
+        }
+        removed
+    }
+
+    /// Remove a terminating waiter from completion queues and release the
+    /// object reference acquired by that wait. If the final wait reference
+    /// destroys an already handle-closed object, its completion state is
+    /// removed as well.
+    pub fn remove_queued_waiter_with_objects<const N: usize>(
+        &mut self,
+        objects: &mut ObjectTable<N>,
+        thread: usize,
+    ) -> usize {
+        let mut removed = 0usize;
+        let mut destroyed = [0usize; PROCESS_OBJECTS];
+        let mut destroyed_count = 0usize;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.completion.remove_waiter(thread) {
+                removed += 1;
+                if objects
+                    .dereference(entry.object_index, ObjectTypeTag::Process)
+                    .unwrap_or(false)
+                    && destroyed_count < PROCESS_OBJECTS
+                {
+                    destroyed[destroyed_count] = entry.object_index;
+                    destroyed_count += 1;
+                }
+            }
+        }
+        for object_index in destroyed.iter().take(destroyed_count) {
+            let _ = self.remove_for_object(*object_index);
         }
         removed
     }
@@ -318,7 +360,7 @@ pub fn nt_terminate_process<
     const PROCESS_HANDLES: usize,
     const THREADS: usize,
 >(
-    objects: &ObjectTable<N>,
+    objects: &mut ObjectTable<N>,
     handles: &HandleTable<H>,
     process_objects: &mut ProcessObjectTable<PROCESS_OBJECTS, WAITERS>,
     processes: &mut ProcessTable<PROCESSES, VIRTUAL_RANGES, MAPPED_PAGES, PROCESS_HANDLES>,
@@ -338,8 +380,20 @@ pub fn nt_terminate_process<
     {
         return NtStatus::UNSUCCESSFUL;
     }
-    if process_objects.signal_terminated(process, scheduler) != Ok(1) {
+    let Ok((signaled, woken)) = process_objects.signal_terminated_detailed(process, scheduler)
+    else {
         return NtStatus::UNSUCCESSFUL;
+    };
+    if signaled != 1 {
+        return NtStatus::UNSUCCESSFUL;
+    }
+    for _ in 0..woken {
+        let Ok(destroyed) = objects.dereference(object, ObjectTypeTag::Process) else {
+            return NtStatus::UNSUCCESSFUL;
+        };
+        if destroyed {
+            let _ = process_objects.remove_for_object(object);
+        }
     }
     NtStatus::SUCCESS
 }
@@ -354,7 +408,7 @@ pub fn nt_wait_process<
     const WAITERS: usize,
     const THREADS: usize,
 >(
-    objects: &ObjectTable<N>,
+    objects: &mut ObjectTable<N>,
     handles: &HandleTable<H>,
     process_objects: &mut ProcessObjectTable<PROCESS_OBJECTS, WAITERS>,
     scheduler: &mut Scheduler<THREADS>,
@@ -371,13 +425,26 @@ pub fn nt_wait_process<
     let Some(entry) = process_objects.entry_mut_for_object(object) else {
         return NtStatus::INVALID_HANDLE;
     };
+    if objects.reference(object, ObjectTypeTag::Process).is_err() {
+        return NtStatus::UNSUCCESSFUL;
+    }
     match entry.completion.wait(thread) {
-        Ok(WaitOutcome::AlreadySignaled) => NtStatus::SUCCESS,
+        Ok(WaitOutcome::AlreadySignaled) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Process);
+            NtStatus::SUCCESS
+        }
         Ok(WaitOutcome::Queued) => match scheduler.block_current() {
             Ok(_) => NtStatus::PENDING,
-            Err(_) => NtStatus::UNSUCCESSFUL,
+            Err(_) => {
+                let _ = entry.completion.remove_waiter(thread);
+                let _ = objects.dereference(object, ObjectTypeTag::Process);
+                NtStatus::UNSUCCESSFUL
+            }
         },
-        Err(_) => NtStatus::UNSUCCESSFUL,
+        Err(_) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Process);
+            NtStatus::UNSUCCESSFUL
+        }
     }
 }
 
@@ -489,7 +556,7 @@ mod tests {
         assert_eq!(scheduler.schedule_next(), Ok(thread));
         assert_eq!(
             nt_wait_process(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut process_objects,
                 &mut scheduler,
@@ -503,7 +570,7 @@ mod tests {
         );
         assert_eq!(
             nt_terminate_process(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut process_objects,
                 &mut processes,
@@ -584,7 +651,7 @@ mod tests {
         let mut scheduler = Scheduler::<1>::new();
         assert_eq!(
             nt_terminate_process(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut process_objects,
                 &mut processes,
@@ -606,7 +673,7 @@ mod tests {
         );
         assert_eq!(
             nt_wait_process(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut process_objects,
                 &mut scheduler,

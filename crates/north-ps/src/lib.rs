@@ -19,7 +19,7 @@ pub mod thread_object;
 use crate::process_object::ProcessObjectTable;
 use crate::thread_object::ThreadObjectTable;
 use north_core::executive_sync::MutantError;
-use north_core::object::HandleTable;
+use north_core::object::{HandleTable, ObjectTable};
 use north_core::scheduler::{Scheduler, SchedulerError, ThreadState};
 use north_core::system_calls::{
     EventObjectTable, MutantObjectTable, SemaphoreObjectTable, TimerObjectTable,
@@ -240,6 +240,7 @@ impl From<SchedulerError> for ThreadError {
 /// remain unimplemented.
 pub struct DispatcherWaiterCleanup<
     'a,
+    const OBJECTS: usize,
     const EVENTS: usize,
     const EVENT_WAITERS: usize,
     const SEMAPHORES: usize,
@@ -253,6 +254,7 @@ pub struct DispatcherWaiterCleanup<
     const PROCESS_OBJECTS: usize,
     const PROCESS_WAITERS: usize,
 > {
+    objects: &'a mut ObjectTable<OBJECTS>,
     events: &'a mut EventObjectTable<EVENTS, EVENT_WAITERS>,
     semaphores: &'a mut SemaphoreObjectTable<SEMAPHORES, SEMAPHORE_WAITERS>,
     mutants: &'a mut MutantObjectTable<MUTANTS, MUTANT_WAITERS>,
@@ -263,6 +265,7 @@ pub struct DispatcherWaiterCleanup<
 
 impl<
         'a,
+        const OBJECTS: usize,
         const EVENTS: usize,
         const EVENT_WAITERS: usize,
         const SEMAPHORES: usize,
@@ -278,6 +281,7 @@ impl<
     >
     DispatcherWaiterCleanup<
         'a,
+        OBJECTS,
         EVENTS,
         EVENT_WAITERS,
         SEMAPHORES,
@@ -294,6 +298,7 @@ impl<
 {
     #[must_use]
     pub fn new(
+        objects: &'a mut ObjectTable<OBJECTS>,
         events: &'a mut EventObjectTable<EVENTS, EVENT_WAITERS>,
         semaphores: &'a mut SemaphoreObjectTable<SEMAPHORES, SEMAPHORE_WAITERS>,
         mutants: &'a mut MutantObjectTable<MUTANTS, MUTANT_WAITERS>,
@@ -302,6 +307,7 @@ impl<
         process_objects: &'a mut ProcessObjectTable<PROCESS_OBJECTS, PROCESS_WAITERS>,
     ) -> Self {
         Self {
+            objects,
             events,
             semaphores,
             mutants,
@@ -335,8 +341,12 @@ impl<
             + self.semaphores.remove_queued_waiter(thread)
             + self.mutants.remove_queued_waiter(thread)
             + self.timers.remove_queued_waiter(thread)
-            + self.thread_objects.remove_queued_waiter(thread)
-            + self.process_objects.remove_queued_waiter(thread)
+            + self
+                .thread_objects
+                .remove_queued_waiter_with_objects(self.objects, thread)
+            + self
+                .process_objects
+                .remove_queued_waiter_with_objects(self.objects, thread)
     }
 }
 
@@ -505,6 +515,7 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
     /// scheduler termination so a terminated thread cannot later be woken
     /// through a stale queue entry in this narrow single-processor model.
     pub fn terminate_process_threads_and_cleanup_dispatcher<
+        const OBJECTS: usize,
         const EVENTS: usize,
         const EVENT_WAITERS: usize,
         const SEMAPHORES: usize,
@@ -522,6 +533,7 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
         process: usize,
         cleanup: &mut DispatcherWaiterCleanup<
             '_,
+            OBJECTS,
             EVENTS,
             EVENT_WAITERS,
             SEMAPHORES,
@@ -871,6 +883,9 @@ mod tests {
         thread_objects
             .create(owner_object, owner_process, owner)
             .unwrap();
+        objects
+            .reference(owner_object, ObjectTypeTag::Thread)
+            .unwrap();
         thread_objects
             .entry_mut_for_object(owner_object)
             .unwrap()
@@ -885,6 +900,7 @@ mod tests {
         );
 
         let mut cleanup = DispatcherWaiterCleanup::new(
+            &mut objects,
             &mut events,
             &mut semaphores,
             &mut mutants,

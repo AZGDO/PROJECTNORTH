@@ -17,6 +17,7 @@ requirements = [
   "activation requires set-information access, termination requires terminate access, waiting requires synchronization access, and querying requires query access",
   "only active processes can terminate through this narrow path; termination records the supplied exit status",
   "termination signals the completion event once and wakes a queued waiter according to notification-event rules",
+  "queued waits hold object references so handle close cannot destroy an object still needed by a waiter",
   "closing the final handle removes object completion state but does not terminate or erase the process-table entry",
 ]
 uncertainty = [
