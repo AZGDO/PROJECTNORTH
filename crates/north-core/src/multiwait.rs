@@ -1,0 +1,703 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Narrow blocking multi-object dispatcher-wait infrastructure.
+//!
+//! This module is internal PROJECTNORTH infrastructure. It implements a
+//! fixed-capacity wait-any registry and exact rollback/cancellation plumbing;
+//! it does not yet implement production NT wait blocks, wait-all blocking,
+//! timeout wakes, alertable waits, APC interaction, or SMP locking.
+
+use crate::object::{ObjectTable, ObjectTypeTag};
+use crate::scheduler::{Scheduler, ThreadState};
+use crate::system_calls::{
+    nt_wait_multiple_core_dispatcher_objects_zero_timeout, CoreDispatcherTables,
+    CORE_DISPATCHER_MULTI_WAIT_MAX_HANDLES, EVENT_SYNCHRONIZE,
+};
+use crate::NtStatus;
+
+/// Registered blocking wait-any multi-object wait. Every listed object holds
+/// one object reference and one bare waiter queue entry for `thread` until
+/// the wait is completed or canceled.
+#[derive(Clone, Copy, Debug)]
+pub struct MultiWaitRegistration {
+    pub thread: usize,
+    pub objects: [Option<(ObjectTypeTag, usize)>; CORE_DISPATCHER_MULTI_WAIT_MAX_HANDLES],
+}
+
+/// Fixed-capacity registry of blocked multi-object waits.
+#[derive(Clone, Copy, Debug)]
+pub struct MultiWaitTable<const WAITS: usize> {
+    entries: [Option<MultiWaitRegistration>; WAITS],
+}
+
+impl<const WAITS: usize> MultiWaitTable<WAITS> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: [None; WAITS],
+        }
+    }
+
+    #[must_use]
+    pub fn has_thread(&self, thread: usize) -> bool {
+        self.entries
+            .iter()
+            .flatten()
+            .any(|entry| entry.thread == thread)
+    }
+
+    pub fn insert(&mut self, registration: MultiWaitRegistration) -> Result<(), NtStatus> {
+        if self.has_thread(registration.thread) {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        let Some(slot) = self.entries.iter_mut().find(|slot| slot.is_none()) else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+        *slot = Some(registration);
+        Ok(())
+    }
+
+    pub fn remove_thread(&mut self, thread: usize) -> Option<MultiWaitRegistration> {
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.thread == thread))?;
+        self.entries[index].take()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.iter().flatten().count()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl<const WAITS: usize> Default for MultiWaitTable<WAITS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remove_queue_entries<
+    const N: usize,
+    const EVENTS: usize,
+    const EVENT_WAITERS: usize,
+    const SEMAPHORES: usize,
+    const SEMAPHORE_WAITERS: usize,
+    const MUTANTS: usize,
+    const MUTANT_WAITERS: usize,
+    const TIMERS: usize,
+    const TIMER_WAITERS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    tables: &mut CoreDispatcherTables<
+        '_,
+        EVENTS,
+        EVENT_WAITERS,
+        SEMAPHORES,
+        SEMAPHORE_WAITERS,
+        MUTANTS,
+        MUTANT_WAITERS,
+        TIMERS,
+        TIMER_WAITERS,
+    >,
+    thread: usize,
+    wait_objects: &[Option<(ObjectTypeTag, usize)>],
+    dereference_missing: bool,
+) -> usize {
+    let mut removed = 0usize;
+    for (type_tag, object) in wait_objects.iter().flatten().copied() {
+        let was_removed = match type_tag {
+            ObjectTypeTag::Event => tables
+                .events
+                .event_mut_for_object(object)
+                .is_some_and(|event| event.remove_waiter(thread)),
+            ObjectTypeTag::Semaphore => tables
+                .semaphores
+                .semaphore_mut_for_object(object)
+                .is_some_and(|semaphore| semaphore.remove_waiter(thread)),
+            ObjectTypeTag::Mutant => tables
+                .mutants
+                .mutant_mut_for_object(object)
+                .is_some_and(|mutant| mutant.remove_waiter(thread)),
+            ObjectTypeTag::Timer => tables
+                .timers
+                .timer_mut_for_object(object)
+                .is_some_and(|timer| timer.remove_waiter(thread)),
+            _ => false,
+        };
+        if was_removed {
+            removed += 1;
+        }
+        if !was_removed && !dereference_missing {
+            continue;
+        }
+        let destroyed = objects.dereference(object, type_tag).unwrap_or(false);
+        if destroyed {
+            match type_tag {
+                ObjectTypeTag::Event => {
+                    let _ = tables.events.remove_for_object(object);
+                }
+                ObjectTypeTag::Semaphore => {
+                    let _ = tables.semaphores.remove_for_object(object);
+                }
+                ObjectTypeTag::Mutant => {
+                    let _ = tables.mutants.remove_for_object(object);
+                }
+                ObjectTypeTag::Timer => {
+                    let _ = tables.timers.remove_for_object(object);
+                }
+                _ => {}
+            }
+        }
+    }
+    removed
+}
+
+type MultiWaitTables<
+    'a,
+    const EVENTS: usize,
+    const EVENT_WAITERS: usize,
+    const SEMAPHORES: usize,
+    const SEMAPHORE_WAITERS: usize,
+    const MUTANTS: usize,
+    const MUTANT_WAITERS: usize,
+    const TIMERS: usize,
+    const TIMER_WAITERS: usize,
+> = CoreDispatcherTables<
+    'a,
+    EVENTS,
+    EVENT_WAITERS,
+    SEMAPHORES,
+    SEMAPHORE_WAITERS,
+    MUTANTS,
+    MUTANT_WAITERS,
+    TIMERS,
+    TIMER_WAITERS,
+>;
+
+/// Queue the current thread in a blocking wait-any multi-object wait. The
+/// function first performs the transactional zero-timeout acquisition path;
+/// only when every object is unsatisfiable does it pin and queue every object,
+/// register the wait, and block the scheduler thread.
+///
+/// Object-signal callers must invoke [`nt_complete_multiobject_wait_wakeups`]
+/// in the same critical section after an object-aware signal/release or timer
+/// expiration operation so stale queue entries and wait-held references are
+/// removed exactly once.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_wait_multiple_core_dispatcher_objects_wait_any<
+    const N: usize,
+    const H: usize,
+    const EVENTS: usize,
+    const EVENT_WAITERS: usize,
+    const SEMAPHORES: usize,
+    const SEMAPHORE_WAITERS: usize,
+    const MUTANTS: usize,
+    const MUTANT_WAITERS: usize,
+    const TIMERS: usize,
+    const TIMER_WAITERS: usize,
+    const THREADS: usize,
+    const WAITS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &crate::object::HandleTable<H>,
+    tables: &mut MultiWaitTables<
+        '_,
+        EVENTS,
+        EVENT_WAITERS,
+        SEMAPHORES,
+        SEMAPHORE_WAITERS,
+        MUTANTS,
+        MUTANT_WAITERS,
+        TIMERS,
+        TIMER_WAITERS,
+    >,
+    scheduler: &mut Scheduler<THREADS>,
+    multiwaits: &mut MultiWaitTable<WAITS>,
+    wait_handles: &[u32],
+) -> NtStatus {
+    let immediate = nt_wait_multiple_core_dispatcher_objects_zero_timeout(
+        objects,
+        handles,
+        &mut *tables,
+        scheduler,
+        wait_handles,
+        true,
+    );
+    if immediate != NtStatus::TIMEOUT {
+        return immediate;
+    }
+    let Some(thread) = scheduler.current_thread() else {
+        return NtStatus::UNSUCCESSFUL;
+    };
+    if multiwaits.has_thread(thread) {
+        return NtStatus::INVALID_PARAMETER;
+    }
+
+    let mut wait_objects = [None::<(ObjectTypeTag, usize)>; CORE_DISPATCHER_MULTI_WAIT_MAX_HANDLES];
+    let mut pinned_count = 0usize;
+    for (index, handle) in wait_handles.iter().copied().enumerate() {
+        let Ok((_, type_tag, _)) = handles.inspect(handle) else {
+            return NtStatus::INVALID_HANDLE;
+        };
+        let Ok(object) = handles.resolve(handle, type_tag, EVENT_SYNCHRONIZE) else {
+            return NtStatus::INVALID_HANDLE;
+        };
+        if objects.reference(object, type_tag).is_err() {
+            let _ = remove_queue_entries(
+                objects,
+                &mut *tables,
+                thread,
+                &wait_objects[..pinned_count],
+                true,
+            );
+            return NtStatus::UNSUCCESSFUL;
+        }
+        wait_objects[index] = Some((type_tag, object));
+        pinned_count += 1;
+        let queued = match type_tag {
+            ObjectTypeTag::Event => tables
+                .events
+                .event_mut_for_object(object)
+                .is_some_and(|event| event.queue_waiter(thread).is_ok()),
+            ObjectTypeTag::Semaphore => tables
+                .semaphores
+                .semaphore_mut_for_object(object)
+                .is_some_and(|semaphore| semaphore.queue_waiter(thread).is_ok()),
+            ObjectTypeTag::Mutant => tables
+                .mutants
+                .mutant_mut_for_object(object)
+                .is_some_and(|mutant| mutant.queue_waiter(thread).is_ok()),
+            ObjectTypeTag::Timer => tables
+                .timers
+                .timer_mut_for_object(object)
+                .is_some_and(|timer| timer.queue_waiter(thread).is_ok()),
+            _ => false,
+        };
+        if !queued {
+            let _ = remove_queue_entries(
+                objects,
+                &mut *tables,
+                thread,
+                &wait_objects[..pinned_count],
+                true,
+            );
+            return NtStatus::INSUFFICIENT_RESOURCES;
+        }
+    }
+
+    let registration = MultiWaitRegistration {
+        thread,
+        objects: wait_objects,
+    };
+    if multiwaits.insert(registration).is_err() {
+        let _ = remove_queue_entries(
+            objects,
+            &mut *tables,
+            thread,
+            &wait_objects[..pinned_count],
+            true,
+        );
+        return NtStatus::INSUFFICIENT_RESOURCES;
+    }
+    if scheduler.block_current().is_err() {
+        let _ = multiwaits.remove_thread(thread);
+        let _ = remove_queue_entries(
+            objects,
+            &mut *tables,
+            thread,
+            &wait_objects[..pinned_count],
+            true,
+        );
+        return NtStatus::UNSUCCESSFUL;
+    }
+    NtStatus::PENDING
+}
+
+/// Complete every registered multi-object wait whose thread was woken by an
+/// object-aware signal operation. Remaining queue entries are removed and
+/// their object references released. The entry in the object that performed
+/// the wake has already been removed and dereferenced by that object-aware
+/// signal operation, so this helper releases only entries still present.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_complete_multiobject_wait_wakeups<
+    const N: usize,
+    const EVENTS: usize,
+    const EVENT_WAITERS: usize,
+    const SEMAPHORES: usize,
+    const SEMAPHORE_WAITERS: usize,
+    const MUTANTS: usize,
+    const MUTANT_WAITERS: usize,
+    const TIMERS: usize,
+    const TIMER_WAITERS: usize,
+    const THREADS: usize,
+    const WAITS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    tables: &mut MultiWaitTables<
+        '_,
+        EVENTS,
+        EVENT_WAITERS,
+        SEMAPHORES,
+        SEMAPHORE_WAITERS,
+        MUTANTS,
+        MUTANT_WAITERS,
+        TIMERS,
+        TIMER_WAITERS,
+    >,
+    scheduler: &Scheduler<THREADS>,
+    multiwaits: &mut MultiWaitTable<WAITS>,
+) -> usize {
+    let mut completed = 0usize;
+    for index in 0..WAITS {
+        let Some(thread) = multiwaits.entries[index].map(|entry| entry.thread) else {
+            continue;
+        };
+        let waiting = scheduler
+            .thread(thread)
+            .is_ok_and(|control| control.state == ThreadState::Waiting);
+        if waiting {
+            continue;
+        }
+        let Some(registration) = multiwaits.remove_thread(thread) else {
+            continue;
+        };
+        let _ = remove_queue_entries(objects, &mut *tables, thread, &registration.objects, false);
+        completed += 1;
+    }
+    completed
+}
+
+/// Cancel a thread's registered multi-object wait, removing every still
+/// queued object wait and releasing the associated wait-held references.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_cancel_multiobject_wait<
+    const N: usize,
+    const EVENTS: usize,
+    const EVENT_WAITERS: usize,
+    const SEMAPHORES: usize,
+    const SEMAPHORE_WAITERS: usize,
+    const MUTANTS: usize,
+    const MUTANT_WAITERS: usize,
+    const TIMERS: usize,
+    const TIMER_WAITERS: usize,
+    const WAITS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    tables: &mut MultiWaitTables<
+        '_,
+        EVENTS,
+        EVENT_WAITERS,
+        SEMAPHORES,
+        SEMAPHORE_WAITERS,
+        MUTANTS,
+        MUTANT_WAITERS,
+        TIMERS,
+        TIMER_WAITERS,
+    >,
+    multiwaits: &mut MultiWaitTable<WAITS>,
+    thread: usize,
+) -> bool {
+    let Some(registration) = multiwaits.remove_thread(thread) else {
+        return false;
+    };
+    let _ = remove_queue_entries(objects, &mut *tables, thread, &registration.objects, false);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::object::{HandleTable, ObjectTable};
+    use crate::system_calls::{
+        nt_create_event, nt_create_semaphore, nt_set_event, EventObjectTable, MutantObjectTable,
+        SemaphoreObjectTable, TimerObjectTable, EVENT_ALL_ACCESS, SEMAPHORE_ALL_ACCESS,
+    };
+
+    struct Fixture {
+        objects: ObjectTable<4>,
+        handles: HandleTable<4>,
+        events: EventObjectTable<1, 1>,
+        semaphores: SemaphoreObjectTable<1, 1>,
+        mutants: MutantObjectTable<1, 1>,
+        timers: TimerObjectTable<1, 1>,
+        scheduler: Scheduler<2>,
+    }
+
+    impl Fixture {
+        fn new() -> (Self, usize) {
+            let mut fixture = Self {
+                objects: ObjectTable::new(),
+                handles: HandleTable::new(),
+                events: EventObjectTable::new(),
+                semaphores: SemaphoreObjectTable::new(),
+                mutants: MutantObjectTable::new(),
+                timers: TimerObjectTable::new(),
+                scheduler: Scheduler::new(),
+            };
+            let thread = fixture.scheduler.spawn(8, 2).unwrap();
+            assert_eq!(fixture.scheduler.schedule_next(), Ok(thread));
+            (fixture, thread)
+        }
+    }
+
+    #[test]
+    fn blocked_wait_any_wakes_once_and_removes_other_object_queues() {
+        let (mut fixture, thread) = Fixture::new();
+        let (event_handle, event_object) = nt_create_event(
+            &mut fixture.objects,
+            &mut fixture.handles,
+            &mut fixture.events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+        let (semaphore_handle, semaphore_object) = nt_create_semaphore(
+            &mut fixture.objects,
+            &mut fixture.handles,
+            &mut fixture.semaphores,
+            SEMAPHORE_ALL_ACCESS,
+            0,
+            1,
+        )
+        .unwrap();
+        let mut multiwaits = MultiWaitTable::<1>::new();
+        let status = {
+            let mut tables = CoreDispatcherTables {
+                events: &mut fixture.events,
+                semaphores: &mut fixture.semaphores,
+                mutants: &mut fixture.mutants,
+                timers: &mut fixture.timers,
+            };
+            nt_wait_multiple_core_dispatcher_objects_wait_any(
+                &mut fixture.objects,
+                &fixture.handles,
+                &mut tables,
+                &mut fixture.scheduler,
+                &mut multiwaits,
+                &[event_handle, semaphore_handle],
+            )
+        };
+        assert_eq!(status, NtStatus::PENDING);
+        assert_eq!(multiwaits.len(), 1);
+        assert_eq!(
+            fixture
+                .events
+                .event_for_object(event_object)
+                .unwrap()
+                .waiter_count(),
+            1
+        );
+        assert_eq!(
+            fixture
+                .semaphores
+                .semaphore_for_object(semaphore_object)
+                .unwrap()
+                .waiter_count(),
+            1
+        );
+        assert_eq!(
+            fixture.scheduler.thread(thread).unwrap().state,
+            ThreadState::Waiting
+        );
+
+        assert_eq!(
+            nt_set_event(
+                &mut fixture.objects,
+                &fixture.handles,
+                &mut fixture.events,
+                &mut fixture.scheduler,
+                event_handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        let completed = {
+            let mut tables = CoreDispatcherTables {
+                events: &mut fixture.events,
+                semaphores: &mut fixture.semaphores,
+                mutants: &mut fixture.mutants,
+                timers: &mut fixture.timers,
+            };
+            nt_complete_multiobject_wait_wakeups(
+                &mut fixture.objects,
+                &mut tables,
+                &fixture.scheduler,
+                &mut multiwaits,
+            )
+        };
+        assert_eq!(completed, 1);
+        assert!(multiwaits.is_empty());
+        assert_eq!(
+            fixture
+                .events
+                .event_for_object(event_object)
+                .unwrap()
+                .waiter_count(),
+            0
+        );
+        assert_eq!(
+            fixture
+                .semaphores
+                .semaphore_for_object(semaphore_object)
+                .unwrap()
+                .waiter_count(),
+            0
+        );
+        assert_eq!(
+            fixture.scheduler.thread(thread).unwrap().state,
+            ThreadState::Ready
+        );
+    }
+
+    #[test]
+    fn cancellation_removes_all_wait_queue_entries_and_registration() {
+        let (mut fixture, thread) = Fixture::new();
+        let (event_handle, event_object) = nt_create_event(
+            &mut fixture.objects,
+            &mut fixture.handles,
+            &mut fixture.events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+        let (semaphore_handle, semaphore_object) = nt_create_semaphore(
+            &mut fixture.objects,
+            &mut fixture.handles,
+            &mut fixture.semaphores,
+            SEMAPHORE_ALL_ACCESS,
+            0,
+            1,
+        )
+        .unwrap();
+        let mut multiwaits = MultiWaitTable::<1>::new();
+        assert_eq!(
+            {
+                let mut tables = CoreDispatcherTables {
+                    events: &mut fixture.events,
+                    semaphores: &mut fixture.semaphores,
+                    mutants: &mut fixture.mutants,
+                    timers: &mut fixture.timers,
+                };
+                nt_wait_multiple_core_dispatcher_objects_wait_any(
+                    &mut fixture.objects,
+                    &fixture.handles,
+                    &mut tables,
+                    &mut fixture.scheduler,
+                    &mut multiwaits,
+                    &[event_handle, semaphore_handle],
+                )
+            },
+            NtStatus::PENDING
+        );
+        assert!(
+            {
+                let mut tables = CoreDispatcherTables {
+                    events: &mut fixture.events,
+                    semaphores: &mut fixture.semaphores,
+                    mutants: &mut fixture.mutants,
+                    timers: &mut fixture.timers,
+                };
+                nt_cancel_multiobject_wait(
+                    &mut fixture.objects,
+                    &mut tables,
+                    &mut multiwaits,
+                    thread,
+                )
+            },
+            "registration must be canceled"
+        );
+        assert!(multiwaits.is_empty());
+        assert_eq!(
+            fixture
+                .events
+                .event_for_object(event_object)
+                .unwrap()
+                .waiter_count(),
+            0
+        );
+        assert_eq!(
+            fixture
+                .semaphores
+                .semaphore_for_object(semaphore_object)
+                .unwrap()
+                .waiter_count(),
+            0
+        );
+    }
+
+    #[test]
+    fn queue_capacity_failure_rolls_back_without_blocking_or_registering() {
+        let (mut fixture, thread) = Fixture::new();
+        let other = fixture.scheduler.spawn(8, 2).unwrap();
+        let (event_handle, event_object) = nt_create_event(
+            &mut fixture.objects,
+            &mut fixture.handles,
+            &mut fixture.events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+        let (semaphore_handle, semaphore_object) = nt_create_semaphore(
+            &mut fixture.objects,
+            &mut fixture.handles,
+            &mut fixture.semaphores,
+            SEMAPHORE_ALL_ACCESS,
+            0,
+            1,
+        )
+        .unwrap();
+        fixture
+            .events
+            .event_mut_for_object(event_object)
+            .unwrap()
+            .queue_waiter(other)
+            .unwrap();
+        let mut multiwaits = MultiWaitTable::<1>::new();
+        let status = {
+            let mut tables = CoreDispatcherTables {
+                events: &mut fixture.events,
+                semaphores: &mut fixture.semaphores,
+                mutants: &mut fixture.mutants,
+                timers: &mut fixture.timers,
+            };
+            nt_wait_multiple_core_dispatcher_objects_wait_any(
+                &mut fixture.objects,
+                &fixture.handles,
+                &mut tables,
+                &mut fixture.scheduler,
+                &mut multiwaits,
+                &[event_handle, semaphore_handle],
+            )
+        };
+        assert_eq!(status, NtStatus::INSUFFICIENT_RESOURCES);
+        assert!(multiwaits.is_empty());
+        assert_eq!(
+            fixture
+                .events
+                .event_for_object(event_object)
+                .unwrap()
+                .waiter_count(),
+            1
+        );
+        assert_eq!(
+            fixture
+                .semaphores
+                .semaphore_for_object(semaphore_object)
+                .unwrap()
+                .waiter_count(),
+            0
+        );
+        assert_eq!(
+            fixture.scheduler.thread(thread).unwrap().state,
+            ThreadState::Running
+        );
+    }
+}

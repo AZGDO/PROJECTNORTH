@@ -71,6 +71,25 @@ impl<const WAITERS: usize> Event<WAITERS> {
         Ok(WaitOutcome::Queued)
     }
 
+    /// Queue a waiter without altering signal state or scheduler state.
+    /// Multi-object wait infrastructure uses this after deciding that no
+    /// object is immediately satisfiable.
+    pub fn queue_waiter(&mut self, thread: usize) -> Result<(), DispatcherError> {
+        if self
+            .waiters
+            .iter()
+            .flatten()
+            .any(|waiter| *waiter == thread)
+        {
+            return Err(DispatcherError::DuplicateWaiter);
+        }
+        let Some(slot) = self.waiters.iter_mut().find(|slot| slot.is_none()) else {
+            return Err(DispatcherError::WaitQueueFull);
+        };
+        *slot = Some(thread);
+        Ok(())
+    }
+
     pub fn set<const THREADS: usize>(
         &mut self,
         scheduler: &mut Scheduler<THREADS>,

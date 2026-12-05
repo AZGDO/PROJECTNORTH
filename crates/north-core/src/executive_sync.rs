@@ -93,6 +93,25 @@ impl<const WAITERS: usize> Semaphore<WAITERS> {
         Ok(AcquireOutcome::Queued)
     }
 
+    /// Queue a waiter without altering count state or scheduler state.
+    /// Multi-object wait infrastructure uses this after deciding that no
+    /// object is immediately satisfiable.
+    pub fn queue_waiter(&mut self, thread: usize) -> Result<(), DispatcherError> {
+        if self
+            .waiters
+            .iter()
+            .flatten()
+            .any(|waiter| *waiter == thread)
+        {
+            return Err(DispatcherError::DuplicateWaiter);
+        }
+        let Some(slot) = self.waiters.iter_mut().find(|slot| slot.is_none()) else {
+            return Err(DispatcherError::WaitQueueFull);
+        };
+        *slot = Some(thread);
+        Ok(())
+    }
+
     /// Remove a queued waiter without changing count state. Returns whether
     /// the thread was present.
     pub fn remove_waiter(&mut self, thread: usize) -> bool {
@@ -283,6 +302,25 @@ impl<const WAITERS: usize> Mutant<WAITERS> {
             self.waiters[slot_index] = None;
         }
         Ok(waiter.is_some())
+    }
+
+    /// Queue a waiter without changing ownership, recursion, abandonment,
+    /// or scheduler state. Multi-object wait infrastructure uses this after
+    /// deciding that the mutant is not immediately acquirable.
+    pub fn queue_waiter(&mut self, thread: usize) -> Result<(), DispatcherError> {
+        if self
+            .waiters
+            .iter()
+            .flatten()
+            .any(|waiter| *waiter == thread)
+        {
+            return Err(DispatcherError::DuplicateWaiter);
+        }
+        let Some(slot) = self.waiters.iter_mut().find(|slot| slot.is_none()) else {
+            return Err(DispatcherError::WaitQueueFull);
+        };
+        *slot = Some(thread);
+        Ok(())
     }
 
     /// Remove a queued waiter without changing ownership, recursion, or
@@ -503,6 +541,25 @@ impl<const WAITERS: usize> Timer<WAITERS> {
             self.due_tick = Some(next);
         }
         Ok(true)
+    }
+
+    /// Queue a waiter without changing signal, expiration, or scheduler
+    /// state. Multi-object wait infrastructure uses this after deciding that
+    /// the timer is not immediately signaled.
+    pub fn queue_waiter(&mut self, thread: usize) -> Result<(), DispatcherError> {
+        if self
+            .waiters
+            .iter()
+            .flatten()
+            .any(|waiter| *waiter == thread)
+        {
+            return Err(DispatcherError::DuplicateWaiter);
+        }
+        let Some(slot) = self.waiters.iter_mut().find(|slot| slot.is_none()) else {
+            return Err(DispatcherError::WaitQueueFull);
+        };
+        *slot = Some(thread);
+        Ok(())
     }
 
     /// Remove a queued waiter without changing signal or due-time state.

@@ -1,0 +1,28 @@
+id = "NT-KE-0018"
+title = "Blocking wait-any multi-object dispatcher foundation"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/multiwait.rs"
+tests = ["cargo test --workspace: north-core multiwait wake-once, cancellation, and queue-capacity rollback tests"]
+
+[behavior]
+summary = "The core dispatcher foundation can block the current scheduler thread in a fixed-capacity wait-any registration spanning event, semaphore, mutant, and timer objects. It first uses the transactional zero-timeout acquisition path. If no object is immediately satisfiable, it pins every object, inserts one bare waiter queue entry per object without consuming signal state, registers the wait, and only then blocks the scheduler thread. Registration, queue insertion, reference pinning, and scheduler blocking are rollback-aware. An explicit same-critical-section completion helper removes all still-queued entries and releases their wait-held references after an object-aware signal wakes a registered thread; cancellation removes all entries without completing the wait."
+preconditions = ["single-threaded or externally synchronized host-model use", "wait-any only", "at most eight distinct supported dispatcher objects", "object-aware signal operations release the reference for the queue entry they wake", "the completion helper is invoked in the same critical section as the waking signal operation"]
+requirements = [
+  "an immediately satisfiable object returns the zero-timeout wait-any result without registering or blocking",
+  "no signal state is consumed while queueing an unsatisfied wait",
+  "failure to pin, queue, register, or block rolls back every queue entry and object reference acquired by the operation",
+  "completion removes stale queue entries in all non-waking objects and leaves no registered wait for the woken thread",
+  "cancellation removes every still-present queue entry and releases exactly the references represented by those entries",
+]
+uncertainty = [
+  "This is not full NtWaitForMultipleObjects behavior",
+  "blocking wait-all, production wait blocks, timeout waits, alertable/APC wakes, automatic integration into every signal path, exact wake ordering, wait completion status/index propagation, thread termination integration, user syscall marshaling, SMP locking/IRQL, and concurrent race semantics remain unimplemented",
+  "completion currently infers a woke registration from scheduler state in the controlled single-processor model rather than consuming a wait-block-linked wake record",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from public NT multi-object wait concepts; exact Microsoft dispatcher internals are not asserted."

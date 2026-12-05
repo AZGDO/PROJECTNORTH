@@ -6,6 +6,7 @@
 
 pub mod dispatcher;
 pub mod executive_sync;
+pub mod multiwait;
 pub mod object;
 pub mod object_namespace;
 pub mod scheduler;
