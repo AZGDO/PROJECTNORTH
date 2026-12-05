@@ -402,7 +402,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     if service == SYSCALL_EVENT_CREATE_SERVICE {
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
-        return nt_create_event(objects, handles, EVENT_ALL_ACCESS)
+        return nt_create_event(objects, handles, EVENT_ALL_ACCESS, 0, false)
             .map(|(handle, _)| u64::from(handle))
             .unwrap_or(u64::MAX);
     }

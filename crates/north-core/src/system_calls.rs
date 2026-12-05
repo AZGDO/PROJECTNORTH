@@ -9,6 +9,22 @@
 use crate::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
 use crate::NtStatus;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EventType {
+    Notification,
+    Synchronization,
+}
+
+impl EventType {
+    pub fn from_raw(raw: u32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Notification),
+            1 => Some(Self::Synchronization),
+            _ => None,
+        }
+    }
+}
+
 pub const EVENT_QUERY_STATE: u32 = 0x0001;
 pub const EVENT_MODIFY_STATE: u32 = 0x0002;
 pub const EVENT_ALL_ACCESS: u32 = 0x001f_0003;
@@ -20,10 +36,18 @@ pub fn nt_create_event<const N: usize, const H: usize>(
     objects: &mut ObjectTable<N>,
     handles: &mut HandleTable<H>,
     desired_access: u32,
+    event_type: u32,
+    initial_state: bool,
 ) -> Result<(u32, usize), NtStatus> {
+    let decoded_type = EventType::from_raw(event_type).ok_or(NtStatus::INVALID_PARAMETER)?;
     let object = objects
         .create(ObjectTypeTag::Event)
         .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    let metadata = u64::from(initial_state)
+        | (u64::from(matches!(decoded_type, EventType::Synchronization)) << 1);
+    objects
+        .set_metadata(object, ObjectTypeTag::Event, metadata)
+        .map_err(|_| NtStatus::UNSUCCESSFUL)?;
     match handles.open(objects, object, ObjectTypeTag::Event, desired_access) {
         Ok(handle) => Ok((handle, object)),
         Err(error) => {
@@ -66,18 +90,20 @@ mod tests {
         let mut objects = ObjectTable::<2>::new();
         let mut handles = HandleTable::<2>::new();
         let (handle, object) =
-            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS).unwrap();
+            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS, 0, false).unwrap();
         assert_eq!(
             handles.resolve(handle, ObjectTypeTag::Event, EVENT_MODIFY_STATE),
             Ok(object)
         );
+        assert_eq!(objects.metadata(object, ObjectTypeTag::Event), Ok(0));
     }
 
     #[test]
     fn nt_close_success_stale_and_invalid_paths_are_explicit() {
         let mut objects = ObjectTable::<2>::new();
         let mut handles = HandleTable::<2>::new();
-        let (handle, _) = nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS).unwrap();
+        let (handle, _) =
+            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS, 0, false).unwrap();
         assert_eq!(
             nt_close(&mut objects, &mut handles, handle),
             NtStatus::SUCCESS
@@ -93,11 +119,21 @@ mod tests {
     }
 
     #[test]
+    fn invalid_event_type_is_invalid_parameter() {
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        assert_eq!(
+            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS, 2, false),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+    }
+
+    #[test]
     fn closed_event_releases_its_object_reference() {
         let mut objects = ObjectTable::<2>::new();
         let mut handles = HandleTable::<2>::new();
         let (handle, object) =
-            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS).unwrap();
+            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS, 0, false).unwrap();
         assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(2));
         assert_eq!(
             nt_close(&mut objects, &mut handles, handle),

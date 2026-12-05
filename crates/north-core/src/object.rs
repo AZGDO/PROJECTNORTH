@@ -32,6 +32,7 @@ pub enum ObjectError {
 struct ObjectRecord {
     type_tag: ObjectTypeTag,
     references: u32,
+    metadata: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +53,7 @@ impl<const N: usize> ObjectTable<N> {
         self.objects[index] = Some(ObjectRecord {
             type_tag,
             references: 1,
+            metadata: 0,
         });
         Ok(index)
     }
@@ -62,6 +64,28 @@ impl<const N: usize> ObjectTable<N> {
             .references
             .checked_add(1)
             .ok_or(ObjectError::ReferenceOverflow)?;
+        Ok(())
+    }
+
+    pub fn metadata(&self, object: usize, type_tag: ObjectTypeTag) -> Result<u64, ObjectError> {
+        let record = self.record(object, type_tag)?;
+        if record.type_tag != type_tag {
+            return Err(ObjectError::TypeMismatch);
+        }
+        Ok(record.metadata)
+    }
+
+    pub fn set_metadata(
+        &mut self,
+        object: usize,
+        type_tag: ObjectTypeTag,
+        metadata: u64,
+    ) -> Result<(), ObjectError> {
+        let record = self.record_mut(object, type_tag)?;
+        if record.type_tag != type_tag {
+            return Err(ObjectError::TypeMismatch);
+        }
+        record.metadata = metadata;
         Ok(())
     }
 

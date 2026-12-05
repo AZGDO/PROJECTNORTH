@@ -13,9 +13,10 @@ tests = [
 
 [behavior]
 summary = "The internal syscall foundation creates an unnamed event backing object, opens a generation-encoded process-local handle with the requested access mask, closes valid handles exactly once while releasing object references, invalidates reused slots generationally, and maps invalid or stale close handles to STATUS_INVALID_HANDLE."
-preconditions = ["single-threaded or externally synchronized proof use", "caller uses the fixed-capacity internal object/handle tables", "object attributes, names, security descriptors, and user-output probing are not part of this narrow foundation"]
+preconditions = ["single-threaded or externally synchronized proof use", "caller uses the fixed-capacity internal object/handle tables", "object attributes, names, security descriptors, user-output probing, and wait/set/reset behavior are not part of this narrow foundation"]
 requirements = [
   "successful event creation references the backing object through the returned handle",
+  "event type values are validated as notification=0 or synchronization=1 and type/initial-state bits are retained in backing-object metadata",
   "successful close invalidates the exact generation-encoded handle and releases its object reference",
   "reusing the same handle value after close returns STATUS_INVALID_HANDLE",
   "malformed or unopened handle values return STATUS_INVALID_HANDLE",
@@ -23,7 +24,7 @@ requirements = [
 ]
 uncertainty = [
   "This is only a narrow internal semantic foundation and is not complete NtCreateEvent/NtClose syscall compatibility",
-  "exact syscall numbers, object attributes, root-directory/name handling, event type and initial-state arguments, security validation, access-mask normalization, user-output probing, exact validation order, handle auditing, kernel/user handle distinctions, exception behavior, and return-through-real-system-service-table integration remain unimplemented",
+  "exact syscall numbers, object attributes, root-directory/name handling, event object signaling operations, security validation, access-mask normalization, user-output probing, exact validation order, handle auditing, kernel/user handle distinctions, exception behavior, and return-through-real-system-service-table integration remain unimplemented",
 ]
 
 [provenance]
