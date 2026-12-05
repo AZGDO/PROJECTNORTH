@@ -39,8 +39,8 @@ use north_hal_x64::apic::{
 use north_hal_x64::cpu_local::{CpuLocalState, IA32_KERNEL_GS_BASE};
 use north_hal_x64::cpu_tables::{
     initialize_kernel_gdt, install_idt_gate, load_idt, load_kernel_gdt, InterruptGateDescriptor,
-    TaskStateSegment, IDT_VECTORS, KERNEL_CODE_SELECTOR, KERNEL_GDT_ENTRIES, SYSRET_BASE_SELECTOR,
-    USER_CODE_SELECTOR, USER_DATA_SELECTOR,
+    TaskStateSegment, IDT_VECTORS, KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR, KERNEL_GDT_ENTRIES,
+    SYSRET_BASE_SELECTOR, USER_CODE_SELECTOR, USER_DATA_SELECTOR,
 };
 use north_hal_x64::paging::{
     initialize_identity_2m, invalidate_page, large_page_entry_2m, map_small_page_identity,
@@ -54,6 +54,7 @@ use north_hal_x64::syscall::{
 };
 use north_hal_x64::{feature_supported, BootMemoryDescriptor, BootMemoryKind, X64Feature};
 use north_kernel::kernel_thread::KernelThreadTable;
+use north_kernel::preemptive::{PreemptiveThreadSpawn, PreemptiveThreadTable};
 use north_kernel::{
     boot_memory_descriptors, validate_boot_handoff_static, BootHandoff, BOOT_HANDOFF_ABI_VERSION,
     BOOT_HANDOFF_MAGIC,
@@ -89,6 +90,13 @@ static mut SYSCALL_KERNEL_STACK: KernelStack = KernelStack([0; 16 * 1024]);
 static mut CONTEXT_THREAD_STACK: KernelStack = KernelStack([0; 16 * 1024]);
 static mut KERNEL_CONTEXT_THREADS: KernelThreadTable<2> = KernelThreadTable::new();
 static mut CONTEXT_THREAD_SEEN: u8 = 0;
+static mut PREEMPTIVE_THREAD_STACK_A: KernelStack = KernelStack([0; 16 * 1024]);
+static mut PREEMPTIVE_THREAD_STACK_B: KernelStack = KernelStack([0; 16 * 1024]);
+static mut PREEMPTIVE_THREADS: PreemptiveThreadTable<3> = PreemptiveThreadTable::new();
+static mut PREEMPTIVE_PROOF_ACTIVE: u8 = 0;
+static mut PREEMPTIVE_THREAD_A_SEEN: u32 = 0;
+static mut PREEMPTIVE_THREAD_B_SEEN: u32 = 0;
+static mut PREEMPTIVE_SWITCHES: u32 = 0;
 
 #[repr(C, align(4096))]
 struct IdentityPageTables {
@@ -333,17 +341,81 @@ unsafe extern "C" fn breakpoint_handler() {
     )
 }
 
+#[no_mangle]
+unsafe extern "sysv64" fn north_lapic_timer_interrupt(frame_rsp: u64) -> u64 {
+    let count = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_LAPIC_TIMER_SEEN)) };
+    unsafe {
+        core::ptr::write_volatile(
+            core::ptr::addr_of_mut!(NORTH_LAPIC_TIMER_SEEN),
+            count.wrapping_add(1),
+        );
+        mmio_write32(LAPIC_EOI_ADDRESS, 0);
+    }
+    if unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PREEMPTIVE_PROOF_ACTIVE)) } == 0 {
+        return frame_rsp;
+    }
+    let table = unsafe { &mut *core::ptr::addr_of_mut!(PREEMPTIVE_THREADS) };
+    let selected = unsafe { table.timer_interrupt_frame(frame_rsp) }.unwrap_or(frame_rsp);
+    if selected != frame_rsp {
+        let switches =
+            unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PREEMPTIVE_SWITCHES)) };
+        unsafe {
+            core::ptr::write_volatile(
+                core::ptr::addr_of_mut!(PREEMPTIVE_SWITCHES),
+                switches.wrapping_add(1),
+            )
+        };
+    }
+    selected
+}
+
+/// LAPIC timer interrupt entry. The long-mode CPU frame already contains
+/// SS/RSP/RFLAGS/CS/RIP; the fifteen pushes complete the exact low-to-high
+/// frame layout consumed by `PreemptiveThreadTable`. The Rust handler returns
+/// the frame stack pointer to restore, allowing either resumption of the
+/// interrupted thread or an `iretq` context switch to another initialized
+/// frame. Interrupt gates keep external interrupts masked across this
+/// single-processor critical section.
 #[unsafe(naked)]
 unsafe extern "C" fn lapic_timer_handler() {
     core::arch::naked_asm!(
         "push rax",
-        "inc dword ptr [rip + {}]",
-        "mov rax, {}",
-        "mov dword ptr [rax], 0",
+        "push rcx",
+        "push rdx",
+        "push rsi",
+        "push rdi",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "push rbp",
+        "push rbx",
+        "push r12",
+        "push r13",
+        "push r14",
+        "push r15",
+        "mov r12, rsp",
+        "and rsp, -16",
+        "mov rdi, r12",
+        "call {}",
+        "mov rsp, rax",
+        "pop r15",
+        "pop r14",
+        "pop r13",
+        "pop r12",
+        "pop rbx",
+        "pop rbp",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
         "pop rax",
         "iretq",
-        sym NORTH_LAPIC_TIMER_SEEN,
-        const LAPIC_EOI_ADDRESS
+        sym north_lapic_timer_interrupt
     )
 }
 
@@ -1552,6 +1624,107 @@ unsafe fn kernel_context_switch_proof() -> bool {
     ok
 }
 
+unsafe extern "C" fn preemptive_thread_a_entry() -> ! {
+    let seen = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PREEMPTIVE_THREAD_A_SEEN)) };
+    unsafe {
+        core::ptr::write_volatile(
+            core::ptr::addr_of_mut!(PREEMPTIVE_THREAD_A_SEEN),
+            seen.wrapping_add(1),
+        )
+    };
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+unsafe extern "C" fn preemptive_thread_b_entry() -> ! {
+    let seen = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PREEMPTIVE_THREAD_B_SEEN)) };
+    unsafe {
+        core::ptr::write_volatile(
+            core::ptr::addr_of_mut!(PREEMPTIVE_THREAD_B_SEEN),
+            seen.wrapping_add(1),
+        )
+    };
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// Prove that LAPIC timer interrupts capture complete ring-zero integer
+/// frames and drive deterministic quantum-expiry switches across independent
+/// kernel stacks. This is a bounded single-processor proof, not production NT
+/// preemption policy.
+///
+/// # Safety
+/// Requires the controlled APIC/IDT environment and identity-mapped static
+/// kernel stacks. Interrupts are enabled only for the bounded observation
+/// window and the proof is deactivated before normal execution continues.
+unsafe fn preemptive_context_switch_proof() -> bool {
+    let stack_a = unsafe { &mut *core::ptr::addr_of_mut!(PREEMPTIVE_THREAD_STACK_A) };
+    let stack_b = unsafe { &mut *core::ptr::addr_of_mut!(PREEMPTIVE_THREAD_STACK_B) };
+    let stack_a_top =
+        core::ptr::addr_of_mut!(stack_a.0).cast::<u8>() as u64 + stack_a.0.len() as u64;
+    let stack_b_top =
+        core::ptr::addr_of_mut!(stack_b.0).cast::<u8>() as u64 + stack_b.0.len() as u64;
+    let table = unsafe { &mut *core::ptr::addr_of_mut!(PREEMPTIVE_THREADS) };
+    if table.bootstrap(8, 1).is_err()
+        || unsafe {
+            table.spawn_kernel_thread(PreemptiveThreadSpawn {
+                priority: 8,
+                quantum_ticks: 1,
+                stack_top: stack_a_top,
+                stack_len: stack_a.0.len(),
+                entry: preemptive_thread_a_entry as *const () as usize as u64,
+                code_segment: KERNEL_CODE_SELECTOR,
+                data_segment: KERNEL_DATA_SELECTOR,
+            })
+        }
+        .is_err()
+        || unsafe {
+            table.spawn_kernel_thread(PreemptiveThreadSpawn {
+                priority: 8,
+                quantum_ticks: 1,
+                stack_top: stack_b_top,
+                stack_len: stack_b.0.len(),
+                entry: preemptive_thread_b_entry as *const () as usize as u64,
+                code_segment: KERNEL_CODE_SELECTOR,
+                data_segment: KERNEL_DATA_SELECTOR,
+            })
+        }
+        .is_err()
+    {
+        serial::print_str("NORTH: preemptive thread setup failed\n");
+        return false;
+    }
+
+    unsafe {
+        core::ptr::write_volatile(core::ptr::addr_of_mut!(PREEMPTIVE_PROOF_ACTIVE), 1);
+        core::arch::asm!("sti", options(nomem, nostack));
+    }
+    let mut spins = 0usize;
+    let mut seen_a = 0u32;
+    let mut seen_b = 0u32;
+    let mut switches = 0u32;
+    while spins < 100_000_000 {
+        seen_a = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PREEMPTIVE_THREAD_A_SEEN)) };
+        seen_b = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PREEMPTIVE_THREAD_B_SEEN)) };
+        switches = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PREEMPTIVE_SWITCHES)) };
+        if seen_a != 0 && seen_b != 0 && switches >= 4 {
+            break;
+        }
+        core::hint::spin_loop();
+        spins += 1;
+    }
+    unsafe {
+        core::arch::asm!("cli", options(nomem, nostack));
+        core::ptr::write_volatile(core::ptr::addr_of_mut!(PREEMPTIVE_PROOF_ACTIVE), 0);
+    }
+    serial::print_fmt(format_args!(
+        "NORTH: preemptive context switches a{seen_a} b{seen_b} switches{switches} spins{spins}\n"
+    ));
+    seen_a != 0 && seen_b != 0 && switches >= 4
+}
+
 /// Resolve the single controlled demand-page proof fault.
 ///
 /// # Safety
@@ -2320,6 +2493,10 @@ pub unsafe fn boot_proof(
     serial::print_str("NORTH: proof complete\n");
     if !unsafe { kernel_context_switch_proof() } {
         serial::print_str("NORTH: kernel context proof failed\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    }
+    if !unsafe { preemptive_context_switch_proof() } {
+        serial::print_str("NORTH: preemptive context proof failed\n");
         return Err(uefi::EFI_LOAD_ERROR);
     }
     if !unsafe { demand_paging_proof(demand_data_frame, demand_table_frame) } {

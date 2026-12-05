@@ -151,6 +151,37 @@ impl<const N: usize> Scheduler<N> {
         }
     }
 
+    /// Tick the running thread for a timer interrupt without corrupting
+    /// scheduler state when the current thread is the only runnable thread.
+    /// Quantum expiry performs deterministic reselection; if no other thread
+    /// is ready, the current thread remains running with a fresh quantum.
+    pub fn tick_preemptive(&mut self) -> Result<Option<usize>, SchedulerError> {
+        let Some(current) = self.current else {
+            return Ok(None);
+        };
+        if self.thread(current)?.state != ThreadState::Running {
+            return Err(SchedulerError::InvalidState);
+        }
+        let thread = self.thread_mut(current)?;
+        thread.total_ticks = thread.total_ticks.saturating_add(1);
+        thread.quantum_ticks = thread.quantum_ticks.saturating_sub(1);
+        if thread.quantum_ticks != 0 {
+            return Ok(Some(current));
+        }
+        self.reset_quantum(current)?;
+        self.set_thread_state(current, ThreadState::Ready)?;
+        self.current = None;
+        match self.schedule_next() {
+            Ok(next) => Ok(Some(next)),
+            Err(SchedulerError::NoReadyThread) => {
+                self.set_thread_state(current, ThreadState::Running)?;
+                self.current = Some(current);
+                Ok(Some(current))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn block_current(&mut self) -> Result<Option<usize>, SchedulerError> {
         let Some(current) = self.current else {
             return Err(SchedulerError::InvalidState);
@@ -326,6 +357,31 @@ mod tests {
             scheduler.thread(second).unwrap().state,
             ThreadState::Running
         );
+    }
+
+    #[test]
+    fn preemptive_tick_preserves_single_runnable_thread() {
+        let mut scheduler = Scheduler::<2>::new();
+        let thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        assert_eq!(scheduler.tick_preemptive(), Ok(Some(thread)));
+        assert_eq!(
+            scheduler.thread(thread).unwrap().state,
+            ThreadState::Running
+        );
+        assert_eq!(scheduler.thread(thread).unwrap().quantum_ticks, 1);
+    }
+
+    #[test]
+    fn preemptive_tick_reselects_round_robin_at_quantum_expiry() {
+        let mut scheduler = Scheduler::<3>::new();
+        let first = scheduler.spawn(8, 1).unwrap();
+        let second = scheduler.spawn(8, 2).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(first));
+        assert_eq!(scheduler.tick_preemptive(), Ok(Some(second)));
+        assert_eq!(scheduler.thread(first).unwrap().state, ThreadState::Ready);
+        assert_eq!(scheduler.tick_preemptive(), Ok(Some(second)));
+        assert_eq!(scheduler.tick_preemptive(), Ok(Some(first)));
     }
 
     #[test]

@@ -1,0 +1,36 @@
+id = "NT-KE-0019"
+title = "Timer-driven ring-zero preemption frame foundation"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-kernel/src/preemptive.rs"
+tests = [
+  "cargo test --workspace: scheduler preemptive-tick, frame-layout, and preemptive-thread-table unit tests",
+  "scripts/run_boot_proof.py: QEMU LAPIC timer interrupts capture and restore complete frames while switching across boot plus two kernel thread stacks",
+]
+
+[behavior]
+summary = "The kernel can initialize ring-zero threads as complete long-mode interrupt frames, capture all fifteen general-purpose integer registers plus the architectural SS/RSP/RFLAGS/CS/RIP frame on a LAPIC timer interrupt, tick deterministic scheduler quanta, and return either the interrupted frame or another thread's frame for restoration through iretq. The long-mode frame correctly includes RSP and SS even when the interrupt occurs in ring zero. If quantum expiry leaves no other ready thread, the current thread remains running with valid scheduler state. The QEMU proof observes repeated timer-driven transitions across the bootstrap control path and two independent kernel stacks."
+preconditions = [
+  "single boot processor",
+  "interrupt gates mask external interrupts for the duration of the timer critical section",
+  "all participating stacks are identity-mapped, exclusively owned, and remain valid",
+  "proof activation is controlled; this is not yet a production always-on scheduler path",
+]
+requirements = [
+  "initialized thread frames use ring-zero code/data selectors, valid interrupt-enabled RFLAGS, zeroed integer registers, and a System-V-style entry-aligned stack pointer",
+  "timer capture preserves all general-purpose integer registers and the complete long-mode architectural interrupt frame",
+  "the interrupt epilogue restores exactly the frame stack pointer selected by the scheduler-critical-section handler",
+  "single-runnable-thread quantum expiry must not corrupt current/running scheduler state",
+  "same-priority runnable threads rotate deterministically at quantum expiry in the controlled proof",
+]
+uncertainty = [
+  "This is internal preemption infrastructure only and is not NT scheduler compatibility",
+  "floating-point/vector/XSAVE state, user-mode process/address-space policy, IRQL dispatch-level discipline, SMP locking and per-CPU scheduling, priority boosts/decay, affinity, ideal processors, DPC/APC interaction, wait integration, termination cleanup, production idle threads, and exact Windows scheduling semantics remain unimplemented",
+  "the proof uses bounded activation and fixed kernel-only threads; it does not yet demonstrate preemptive return into arbitrary production kernel execution or user processes",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from required kernel functionality and x64 architectural interrupt behavior; no Microsoft scheduler structure or behavior compatibility is claimed."

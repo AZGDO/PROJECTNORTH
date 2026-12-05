@@ -10,6 +10,7 @@
 
 pub mod image_hardware;
 pub mod kernel_thread;
+pub mod preemptive;
 
 use north_hal_x64::BootMemoryDescriptor;
 use north_mm::memory_map_stats;

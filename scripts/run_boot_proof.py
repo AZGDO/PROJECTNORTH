@@ -38,6 +38,7 @@ PROOF_MARKERS = [
     "NORTH: syscall msr configured",
     "NORTH: kernel context roundtrip seen1",
     "NORTH: kernel wait wakeup ok1 waiting1 terminated1",
+    "NORTH: preemptive context switches a1 b1 switches",
     "NORTH: demand fault resolved cr2 0xc0200000 rip 0x",
     "NORTH: demand paging read ok1",
     "NORTH: write fault resolved cr2 0xc0201000 error 0x3",
