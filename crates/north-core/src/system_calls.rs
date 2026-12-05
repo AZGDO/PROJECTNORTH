@@ -594,6 +594,46 @@ pub fn nt_set_event<
     }
 }
 
+/// Pulse an event and return whether it was signaled before the pulse. Pulse
+/// releases eligible waiters but never leaves a latched signal behind.
+pub fn nt_pulse_event<
+    const N: usize,
+    const H: usize,
+    const EVENTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+) -> Result<bool, NtStatus> {
+    let object = handles
+        .resolve(handle, ObjectTypeTag::Event, EVENT_MODIFY_STATE)
+        .map_err(event_status_error)?;
+    let Some(event) = event_objects.event_mut_for_object(object) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    let was_signaled = event.is_signaled();
+    let woken = event.pulse(scheduler).map_err(|_| NtStatus::UNSUCCESSFUL)?;
+    for _ in 0..woken {
+        let destroyed = objects
+            .dereference(object, ObjectTypeTag::Event)
+            .map_err(event_status_error)?;
+        if destroyed {
+            let _ = event_objects.remove_for_object(object);
+        }
+    }
+    let metadata = objects
+        .metadata(object, ObjectTypeTag::Event)
+        .map_err(event_status_error)?;
+    objects
+        .set_metadata(object, ObjectTypeTag::Event, metadata & !1)
+        .map_err(event_status_error)?;
+    Ok(was_signaled)
+}
+
 /// Clear an event's dispatcher signal and mirror it into backing-object
 /// metadata. Clearing never releases waiters.
 pub fn nt_clear_event<const N: usize, const H: usize, const EVENTS: usize, const WAITERS: usize>(
@@ -2312,6 +2352,62 @@ mod tests {
             NtStatus::INVALID_HANDLE
         );
     }
+    #[test]
+    fn pulse_event_returns_previous_state_and_leaves_no_latched_signal() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let mut scheduler = Scheduler::<2>::new();
+        let (handle, object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            nt_pulse_event(&mut objects, &handles, &mut events, &mut scheduler, handle),
+            Ok(false)
+        );
+        assert_eq!(
+            nt_set_event(&mut objects, &handles, &mut events, &mut scheduler, handle),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_pulse_event(&mut objects, &handles, &mut events, &mut scheduler, handle),
+            Ok(true)
+        );
+        assert_eq!(
+            objects.metadata(object, ObjectTypeTag::Event).unwrap() & 1,
+            0
+        );
+        assert_eq!(
+            nt_query_event_state(&objects, &handles, &events, handle),
+            Ok((false, false))
+        );
+        let (query_only, _) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_QUERY_STATE,
+            0,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            nt_pulse_event(
+                &mut objects,
+                &handles,
+                &mut events,
+                &mut scheduler,
+                query_only
+            ),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+    }
+
     #[test]
     fn query_event_state_requires_query_access_and_reports_metadata() {
         let mut objects = ObjectTable::<2>::new();

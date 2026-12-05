@@ -19,8 +19,8 @@ use north_core::system_calls::{
     decode_nt_wait_timeout, nt_clear_event, nt_close, nt_close_event, nt_close_mutant,
     nt_close_semaphore, nt_close_timer, nt_create_event, nt_create_mutant, nt_create_named_event,
     nt_create_semaphore, nt_create_timer, nt_duplicate_handle, nt_expire_due_timers,
-    nt_open_named_event, nt_query_event_state, nt_query_semaphore_state, nt_release_mutant,
-    nt_release_semaphore, nt_reset_event, nt_set_event, nt_set_timer,
+    nt_open_named_event, nt_pulse_event, nt_query_event_state, nt_query_semaphore_state,
+    nt_release_mutant, nt_release_semaphore, nt_reset_event, nt_set_event, nt_set_timer,
     nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
     nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer, CoreDispatcherTables,
     EventObjectTable, MutantObjectTable, NamedCreateDisposition, NamedEventCreateRequest,
@@ -463,6 +463,7 @@ const SYSCALL_MUTANT_CREATE_SERVICE: u64 = 0xba;
 const SYSCALL_MUTANT_RELEASE_SERVICE: u64 = 0x20;
 const SYSCALL_EVENT_QUERY_SERVICE: u64 = 0x56;
 const SYSCALL_EVENT_RESET_SERVICE: u64 = 0x187;
+const SYSCALL_EVENT_PULSE_SERVICE: u64 = 0x148;
 const SYSCALL_WAIT_MULTIPLE_SERVICE: u64 = 0x5b;
 const SYSCALL_TIMER_CREATE_SERVICE: u64 = 0xcb;
 const SYSCALL_TIMER_SET_SERVICE: u64 = 0x62;
@@ -859,6 +860,36 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     "NORTH: object syscall open event handle {handle:#x}\n"
                 ));
                 serial::print_str("NORTH: object syscall open event proof ok\n");
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
+        };
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_EVENT_PULSE_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument1 != 0 && !unsafe { probe_user_writable_memory(root, argument1, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
+        let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
+        let status = match nt_pulse_event(objects, handles, events, scheduler, argument0 as u32) {
+            Ok(was_signaled) => {
+                if argument1 != 0 {
+                    let value = u32::from(was_signaled);
+                    let bytes = value.to_le_bytes();
+                    if !unsafe { write_user_memory(root, argument1, bytes.as_ptr(), bytes.len()) } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                    serial::print_fmt(format_args!(
+                        "NORTH: object syscall pulse previous{value}\n"
+                    ));
+                    if was_signaled {
+                        serial::print_str("NORTH: object syscall pulse proof ok\n");
+                    }
+                }
                 north_core::NtStatus::SUCCESS
             }
             Err(status) => status,
@@ -2963,6 +2994,42 @@ unsafe fn enter_syscall_user_mode_proof(
         0x75, 0x02, // jne ud2
         0xeb, 0x02, // jmp past ud2
         0x0f, 0x0b, // ud2 if opened event wait failed
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x48, 0xba, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 64 (previous-state output)
+        0xb8, 0x48, 0x01, 0x00, 0x00, // mov eax, SYSCALL_EVENT_PULSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if pulse failed
+        0xa1, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 64]
+        0x83, 0xf8, 0x01, // cmp eax, 1
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if pulse previous state was not signaled
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x31, 0xd2, // xor edx, edx (basic event information class)
+        0x49, 0xb8, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 64 (query output)
+        0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, // mov r9d, 8
+        0xb8, 0x56, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_QUERY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if post-pulse query failed
+        0xa1, 0xc4, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 60] (signaled field)
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if pulse left the event signaled
         0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 120]
         0x49, 0x89, 0xc2, // mov r10, rax

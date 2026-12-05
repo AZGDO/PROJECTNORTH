@@ -117,6 +117,36 @@ impl<const WAITERS: usize> Event<WAITERS> {
         Ok(woken)
     }
 
+    /// Pulse the event: release eligible waiters but leave no signal latched.
+    /// A synchronization event releases at most one waiter; a notification
+    /// event releases every queued waiter. In both cases the event is
+    /// unsignaled when the operation returns.
+    pub fn pulse<const THREADS: usize>(
+        &mut self,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> Result<usize, DispatcherError> {
+        let mut woken = 0usize;
+        match self.kind {
+            EventKind::Notification => {
+                for slot in &mut self.waiters {
+                    if let Some(thread) = slot.take() {
+                        scheduler.wake(thread)?;
+                        woken += 1;
+                    }
+                }
+            }
+            EventKind::Synchronization => {
+                if let Some(slot) = self.waiters.iter_mut().find(|slot| slot.is_some()) {
+                    let thread = slot.take().expect("slot was selected as occupied");
+                    scheduler.wake(thread)?;
+                    woken = 1;
+                }
+            }
+        }
+        self.signaled = false;
+        Ok(woken)
+    }
+
     pub fn reset(&mut self) {
         self.signaled = false;
     }

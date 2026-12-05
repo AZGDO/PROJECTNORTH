@@ -8,17 +8,17 @@ confidence = "low"
 implementation = "crates/north-core/src/system_calls.rs"
 tests = [
   "cargo test --workspace: north-core event creation/close status and lifetime tests",
-  "scripts/run_boot_proof.py: QEMU ring3 target-numbered event-create/set/clear/reset/query/close/stale-close plus OBJECT_ATTRIBUTES named-event serial evidence",
+  "scripts/run_boot_proof.py: QEMU ring3 target-numbered event-create/set/clear/reset/pulse/query/close/stale-close plus OBJECT_ATTRIBUTES named-event serial evidence",
 ]
 
 [behavior]
-summary = "The internal syscall foundation creates an unnamed or narrow single-component named event backing object, opens a generation-encoded process-local handle with the requested access mask, exposes narrow target-numbered create/set/clear/reset/query/close proof entry points, closes valid handles exactly once while releasing object references, invalidates reused slots generationally, and maps invalid or stale close handles to STATUS_INVALID_HANDLE."
+summary = "The internal syscall foundation creates an unnamed or narrow single-component named event backing object, opens a generation-encoded process-local handle with the requested access mask, exposes narrow target-numbered create/set/clear/reset/pulse/query/close proof entry points, closes valid handles exactly once while releasing object references, invalidates reused slots generationally, and maps invalid or stale close handles to STATUS_INVALID_HANDLE."
 preconditions = ["single-threaded or externally synchronized proof use", "caller uses the fixed-capacity internal object/handle tables", "object attributes are limited to the explicitly documented null-root/null-security OPENIF/CASE_INSENSITIVE subset", "rooted names, security descriptors, complete object attributes, and full wait/set/reset behavior are not part of this narrow foundation"]
 requirements = [
   "successful event creation references the backing object through a handle written to a probed writable user output pointer; when object attributes carry a name, the proof copies and validates the x64 OBJECT_ATTRIBUTES and UNICODE_STRING before creation and supports single-component UTF-16 names",
   "the proof path reads the initial-state fifth syscall argument from user stack memory using the leaf-stub stack layout",
   "event type values are validated as notification=0 or synchronization=1 and type/initial-state bits are retained in backing-object metadata",
-  "set/clear/reset operations require EVENT_MODIFY_STATE and update the retained signaled bit; the target-numbered reset proof writes an optional previous-state byte through probed writable user memory, narrow query requires EVENT_QUERY_STATE and returns retained type/signaled state, with explicit invalid-handle/access-denied statuses",
+  "set/clear/reset/pulse operations require EVENT_MODIFY_STATE and update the retained signaled bit; the target-numbered reset proof writes an optional previous-state byte through probed writable user memory, narrow query requires EVENT_QUERY_STATE and returns retained type/signaled state, with explicit invalid-handle/access-denied statuses",
   "waitable event creation associates dispatcher state with the backing object, nonsignaled waits queue/block the current scheduler thread, set-release wakes queued waiters according to notification/synchronization kind, and synchronization waits consume signal state in both dispatcher and metadata views",
   "successful close invalidates the exact generation-encoded handle and releases its object reference",
   "reusing the same handle value after close returns STATUS_INVALID_HANDLE",
