@@ -383,6 +383,8 @@ const SYSCALL_MUTANT_CREATE_SERVICE: u64 = 0xba;
 const SYSCALL_MUTANT_RELEASE_SERVICE: u64 = 0x20;
 const SYSCALL_EVENT_QUERY_SERVICE: u64 = 0x56;
 const SYSCALL_WAIT_MULTIPLE_SERVICE: u64 = 0x5b;
+const SYSCALL_TIMER_CREATE_SERVICE: u64 = 0xcb;
+const SYSCALL_TIMER_SET_SERVICE: u64 = 0x62;
 const SYSCALL_PROOF_RESULT: u64 = 0x4e4f_5254;
 const SYSCALL_PROOF_USER_SECRET: u64 = 0x1122_3344_5566_7788;
 
@@ -524,6 +526,35 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         }
         return u64::from(status.0);
     }
+    if service == SYSCALL_TIMER_CREATE_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
+        let created = nt_create_timer(objects, handles, timers, TIMER_ALL_ACCESS, 1)
+            .map(|(handle, _)| u64::from(handle))
+            .unwrap_or(u64::MAX);
+        serial::print_fmt(format_args!(
+            "NORTH: object syscall timer create handle {created:#x}
+"
+        ));
+        return created;
+    }
+    if service == SYSCALL_TIMER_SET_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
+        let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
+        let status = nt_set_timer(objects, handles, timers, argument0 as u32, 0, 0, 0);
+        if status == north_core::NtStatus::SUCCESS {
+            let _ = nt_expire_due_timers(objects, timers, scheduler, 0);
+        }
+        serial::print_fmt(format_args!(
+            "NORTH: object syscall timer set status {:#x}
+",
+            status.0
+        ));
+        return u64::from(status.0);
+    }
     if service == SYSCALL_WAIT_SINGLE_SERVICE {
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -576,6 +607,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             if count == 4 && argument0 as u32 == duplicate {
                 serial::print_str(
                     "NORTH: object syscall duplicate wait proof ok
+",
+                );
+            }
+            if count == 5 {
+                serial::print_str(
+                    "NORTH: object syscall timer wait proof ok
 ",
                 );
             }
@@ -1895,6 +1932,25 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x48, 0xa1, 0xc8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 56]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0xb8, 0xcb, 0x00, 0x00, 0x00, // mov eax, SYSCALL_TIMER_CREATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa3, 0xb8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 72], rax (timer handle)
+        0x48, 0xa1, 0xb8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 72]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x62, 0x00, 0x00, 0x00, // mov eax, SYSCALL_TIMER_SET_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa1, 0xb8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 72]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa1, 0xb8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 72]
         0x49, 0x89, 0xc2, // mov r10, rax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
