@@ -1,0 +1,27 @@
+id = "NT-MM-0005"
+title = "Fixed-capacity byte-range kernel pool allocator"
+state = "specified"
+owner = "memory"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-mm/src/pool.rs"
+tests = ["cargo test --workspace: north-mm pool unit tests"]
+
+[behavior]
+summary = "The internal kernel-pool foundation allocates aligned variable-size byte ranges from inline backing storage using fixed-capacity block metadata, splits free fragments, validates exact pointer/size pairs on free, coalesces adjacent free blocks, and exposes free-byte, largest-free-block, and allocation-count inventory."
+preconditions = ["the backing storage remains owned by the allocator", "allocation pointers are not used after deallocation", "access is externally synchronized before multiprocessor use"]
+requirements = [
+  "allocation sizes must be nonzero and no larger than the backing store; alignment must be a nonzero power of two",
+  "allocation honors absolute address alignment and fails explicitly on space or fixed-metadata exhaustion",
+  "deallocation requires the exact live allocation pointer and requested size, rejecting double frees and foreign or partial ranges",
+  "successful deallocation coalesces adjacent free blocks iteratively",
+  "failure before allocation must not corrupt existing allocation inventory",
+]
+uncertainty = [
+  "This is internal allocation infrastructure only and is not NT pool compatibility",
+  "paged/nonpaged distinctions, pool tags, quotas, lookaside lists, NX pool policy, backing by virtual memory, metadata hardening, redzones, exact NTSTATUS behavior, concurrency, and performance policy remain unimplemented",
+]
+
+[provenance]
+notes = "The allocator design is PROJECTNORTH infrastructure inferred from required kernel functionality; no Microsoft behavior or performance claim is made."
