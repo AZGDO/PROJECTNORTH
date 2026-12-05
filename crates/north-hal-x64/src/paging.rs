@@ -365,6 +365,91 @@ pub unsafe fn unmap_small_page_identity(
     Ok(Some(leaf & PAGE_ADDRESS_MASK))
 }
 
+/// Remove one present 4 KiB leaf mapping and reclaim newly empty intermediate
+/// tables bottom-up. For each emptied PT/PD/PDPT, the parent entry is cleared
+/// before `release_table` receives that table frame. The root PML4 is never
+/// released. Reclamation stops at the first non-empty ancestor, which permits
+/// callers to prune a process-private branch even when upper-level tables are
+/// shared with other mappings.
+///
+/// Empty intermediate tables are only safe to reclaim when the caller knows
+/// the affected hierarchy branch is private and no other processor can cache
+/// or depend on those table entries. The caller is responsible for TLB
+/// invalidation/shootdowns before reusing released frames.
+///
+/// # Safety
+/// The hierarchy requirements are the same as `unmap_small_page_identity`.
+/// Released frames must be exclusively owned by this hierarchy and must not
+/// include the root or any shared table. No live alias may rely on the removed
+/// translation or pruned tables.
+pub unsafe fn unmap_small_page_identity_reclaim<F>(
+    root_physical: u64,
+    virtual_address: u64,
+    release_table: &mut F,
+) -> Result<Option<u64>, PagingError>
+where
+    F: FnMut(u64),
+{
+    if !is_canonical_address(virtual_address) {
+        return Err(PagingError::NonCanonicalAddress);
+    }
+    if virtual_address % PAGE_SIZE_4K != 0 {
+        return Err(PagingError::MisalignedRange);
+    }
+    if !valid_table_address(root_physical) {
+        return Err(PagingError::MisalignedTableAddress);
+    }
+
+    let levels = [
+        PageTableLevel::Pml4,
+        PageTableLevel::Pdpt,
+        PageTableLevel::Pd,
+    ];
+    let mut path = [(0u64, 0usize); 3];
+    let mut table_physical = root_physical;
+    for (depth, level) in levels.into_iter().enumerate() {
+        let index = page_table_index(virtual_address, level);
+        let entry = unsafe { (table_physical as *const u64).add(index).read_volatile() };
+        if entry & PAGE_PRESENT == 0 {
+            return Ok(None);
+        }
+        if entry & PAGE_LARGE != 0 {
+            return Err(PagingError::MappingConflict);
+        }
+        path[depth] = (table_physical, index);
+        table_physical = entry & PAGE_ADDRESS_MASK;
+    }
+
+    let leaf_index = page_table_index(virtual_address, PageTableLevel::Pt);
+    let leaf_pointer = unsafe { (table_physical as *mut u64).add(leaf_index) };
+    let leaf = unsafe { leaf_pointer.read_volatile() };
+    if leaf & PAGE_PRESENT == 0 {
+        return Ok(None);
+    }
+    unsafe { leaf_pointer.write_volatile(0) };
+
+    let mut child_table = table_physical;
+    for depth in (0..3).rev() {
+        let empty = unsafe {
+            (0..PAGE_TABLE_ENTRIES).all(|index| {
+                (child_table as *const u64).add(index).read_volatile() & PAGE_PRESENT == 0
+            })
+        };
+        if !empty {
+            break;
+        }
+        let (parent_table, parent_index) = path[depth];
+        unsafe {
+            (parent_table as *mut u64)
+                .add(parent_index)
+                .write_volatile(0)
+        };
+        release_table(child_table);
+        child_table = parent_table;
+    }
+    Ok(Some(leaf & PAGE_ADDRESS_MASK))
+}
+
 /// Change user/write/execute permission bits on one present 4 KiB leaf while
 /// preserving its physical frame and other architectural bits. Parent user
 /// bits are broadened when needed but never narrowed because siblings may
@@ -606,6 +691,51 @@ mod tests {
         );
         assert_eq!(
             unsafe { unmap_small_page_identity(root_address, 0xc000_0000) },
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn unmap_reclaim_prunes_empty_private_intermediate_tables() {
+        let mut root = Frame([0; 4096]);
+        let allocated = [Frame([0; 4096]), Frame([0; 4096]), Frame([0; 4096])];
+        let target = Frame([0; 4096]);
+        let mut next_table = 0usize;
+        let mut allocate = || {
+            let frame = allocated.get(next_table)?;
+            next_table += 1;
+            Some(frame as *const Frame as u64)
+        };
+        let root_address = &mut root as *mut Frame as u64;
+        let target_address = &target as *const Frame as u64;
+        unsafe {
+            map_small_page_identity(
+                root_address,
+                0x0000_0100_0000_0000,
+                target_address,
+                true,
+                &mut allocate,
+            )
+            .unwrap()
+        };
+        let mut released = [0u64; 3];
+        let mut release_count = 0usize;
+        let removed = unsafe {
+            unmap_small_page_identity_reclaim(root_address, 0x0000_0100_0000_0000, &mut |frame| {
+                if release_count < released.len() {
+                    released[release_count] = frame;
+                }
+                release_count += 1;
+            })
+        };
+        assert_eq!(removed, Ok(Some(target_address)));
+        assert_eq!(release_count, 3);
+        assert_eq!(released[0], &allocated[2] as *const Frame as u64);
+        assert_eq!(released[1], &allocated[1] as *const Frame as u64);
+        assert_eq!(released[2], &allocated[0] as *const Frame as u64);
+        assert!(unsafe { table_entry(&root, 1) } == 0);
+        assert_eq!(
+            unsafe { translate_identity(root_address, 0x0000_0100_0000_0000) },
             Ok(None)
         );
     }
