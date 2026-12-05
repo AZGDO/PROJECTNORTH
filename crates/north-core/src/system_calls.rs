@@ -132,6 +132,24 @@ pub fn nt_clear_event<const N: usize, const H: usize>(
     update_event_signaled(objects, handles, handle, false)
 }
 
+/// Query narrow event state retained in backing-object metadata.
+///
+/// Returns `(event_type_is_synchronization, signaled)`. This models only the
+/// internal proof state, not NT information-class serialization.
+pub fn nt_query_event_state<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> Result<(bool, bool), NtStatus> {
+    let object = handles
+        .resolve(handle, ObjectTypeTag::Event, EVENT_QUERY_STATE)
+        .map_err(event_status_error)?;
+    let metadata = objects
+        .metadata(object, ObjectTypeTag::Event)
+        .map_err(event_status_error)?;
+    Ok(((metadata & 2) != 0, (metadata & 1) != 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +241,29 @@ mod tests {
         assert_eq!(
             nt_set_event(&mut objects, &handles, 0xffff_ffff),
             NtStatus::INVALID_HANDLE
+        );
+    }
+    #[test]
+    fn query_event_state_requires_query_access_and_reports_metadata() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let (handle, _) =
+            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS, 1, false).unwrap();
+        assert_eq!(
+            nt_query_event_state(&objects, &handles, handle),
+            Ok((true, false))
+        );
+        assert_eq!(
+            nt_set_event(&mut objects, &handles, handle),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_query_event_state(&objects, &handles, handle),
+            Ok((true, true))
+        );
+        assert_eq!(
+            nt_query_event_state(&objects, &handles, 0xffff_ffff),
+            Err(NtStatus::INVALID_HANDLE)
         );
     }
 }

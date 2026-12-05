@@ -17,7 +17,7 @@ preconditions = ["single-threaded or externally synchronized proof use", "caller
 requirements = [
   "successful event creation references the backing object through the returned handle",
   "event type values are validated as notification=0 or synchronization=1 and type/initial-state bits are retained in backing-object metadata",
-  "set/clear operations require EVENT_MODIFY_STATE and update the retained signaled bit with explicit invalid-handle/access-denied statuses",
+  "set/clear operations require EVENT_MODIFY_STATE and update the retained signaled bit; narrow query requires EVENT_QUERY_STATE and returns retained type/signaled state, with explicit invalid-handle/access-denied statuses",
   "successful close invalidates the exact generation-encoded handle and releases its object reference",
   "reusing the same handle value after close returns STATUS_INVALID_HANDLE",
   "malformed or unopened handle values return STATUS_INVALID_HANDLE",
