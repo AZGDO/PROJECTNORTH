@@ -6,7 +6,9 @@
 //! security validation, user-pointer probing, exact validation order, or full
 //! NT syscall contracts.
 
+use crate::dispatcher::{Event, EventKind, WaitOutcome};
 use crate::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
+use crate::scheduler::Scheduler;
 use crate::NtStatus;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,9 +27,189 @@ impl EventType {
     }
 }
 
+pub const EVENT_SYNCHRONIZE: u32 = 0x0010_0000;
 pub const EVENT_QUERY_STATE: u32 = 0x0001;
 pub const EVENT_MODIFY_STATE: u32 = 0x0002;
 pub const EVENT_ALL_ACCESS: u32 = 0x001f_0003;
+
+#[derive(Clone, Copy, Debug)]
+struct EventObjectEntry<const WAITERS: usize> {
+    object_index: usize,
+    event: Event<WAITERS>,
+}
+
+/// Fixed-capacity association between event object indexes and dispatcher
+/// event state. This is internal infrastructure rather than the NT object
+/// manager's production type-object layout.
+#[derive(Clone, Copy, Debug)]
+pub struct EventObjectTable<const EVENTS: usize, const WAITERS: usize> {
+    entries: [Option<EventObjectEntry<WAITERS>>; EVENTS],
+}
+
+impl<const EVENTS: usize, const WAITERS: usize> EventObjectTable<EVENTS, WAITERS> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: [None; EVENTS],
+        }
+    }
+
+    pub fn create(
+        &mut self,
+        object_index: usize,
+        kind: EventKind,
+        initially_signaled: bool,
+    ) -> Result<usize, NtStatus> {
+        if self
+            .entries
+            .iter()
+            .flatten()
+            .any(|entry| entry.object_index == object_index)
+        {
+            return Err(NtStatus::UNSUCCESSFUL);
+        }
+        let Some(index) = self.entries.iter().position(Option::is_none) else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+        self.entries[index] = Some(EventObjectEntry {
+            object_index,
+            event: Event::new(kind, initially_signaled),
+        });
+        Ok(index)
+    }
+
+    pub fn event_mut_for_object(&mut self, object_index: usize) -> Option<&mut Event<WAITERS>> {
+        self.entries
+            .iter_mut()
+            .flatten()
+            .find_map(|entry| (entry.object_index == object_index).then_some(&mut entry.event))
+    }
+
+    pub fn event_for_object(&self, object_index: usize) -> Option<&Event<WAITERS>> {
+        self.entries
+            .iter()
+            .flatten()
+            .find_map(|entry| (entry.object_index == object_index).then_some(&entry.event))
+    }
+}
+
+impl<const EVENTS: usize, const WAITERS: usize> Default for EventObjectTable<EVENTS, WAITERS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Create an event and its dispatcher state atomically enough for the
+/// controlled fixed-capacity proof environment.
+pub fn nt_create_waitable_event<
+    const N: usize,
+    const H: usize,
+    const EVENTS: usize,
+    const WAITERS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
+    desired_access: u32,
+    event_type: u32,
+    initial_state: bool,
+) -> Result<(u32, usize), NtStatus> {
+    let decoded = EventType::from_raw(event_type).ok_or(NtStatus::INVALID_PARAMETER)?;
+    let kind = match decoded {
+        EventType::Notification => EventKind::Notification,
+        EventType::Synchronization => EventKind::Synchronization,
+    };
+    let (handle, object) =
+        nt_create_event(objects, handles, desired_access, event_type, initial_state)?;
+    event_objects
+        .create(object, kind, initial_state)
+        .map(|_| (handle, object))
+}
+
+/// Wait on an event using the scheduler's current thread. A nonsignaled wait
+/// queues and blocks the thread, then reports STATUS_PENDING in this internal
+/// synchronous proof model; a signaled wait completes immediately.
+pub fn nt_wait_event<
+    const N: usize,
+    const H: usize,
+    const EVENTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Event, EVENT_SYNCHRONIZE) {
+        Ok(object) => object,
+        Err(error) => return event_status_error(error),
+    };
+    if objects.metadata(object, ObjectTypeTag::Event).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let Some(thread) = scheduler.current_thread() else {
+        return NtStatus::UNSUCCESSFUL;
+    };
+    let Some(event) = event_objects.event_mut_for_object(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    let outcome = event.wait(thread);
+    let signaled = event.is_signaled();
+    if let Ok(metadata) = objects.metadata(object, ObjectTypeTag::Event) {
+        let _ = objects.set_metadata(
+            object,
+            ObjectTypeTag::Event,
+            (metadata & !1) | u64::from(signaled),
+        );
+    }
+    match outcome {
+        Ok(WaitOutcome::AlreadySignaled) => NtStatus::SUCCESS,
+        Ok(WaitOutcome::Queued) => match scheduler.block_current() {
+            Ok(_) => NtStatus::PENDING,
+            Err(_) => NtStatus::UNSUCCESSFUL,
+        },
+        Err(_) => NtStatus::UNSUCCESSFUL,
+    }
+}
+
+/// Set an event and release queued waiters through the scheduler. The retained
+/// object metadata is synchronized with the dispatcher state after the wake.
+pub fn nt_set_event_release<
+    const N: usize,
+    const H: usize,
+    const EVENTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Event, EVENT_MODIFY_STATE) {
+        Ok(object) => object,
+        Err(error) => return event_status_error(error),
+    };
+    let Some(event) = event_objects.event_mut_for_object(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if event.set(scheduler).is_err() {
+        return NtStatus::UNSUCCESSFUL;
+    }
+    let signaled = event.is_signaled();
+    let metadata = match objects.metadata(object, ObjectTypeTag::Event) {
+        Ok(metadata) => metadata,
+        Err(error) => return event_status_error(error),
+    };
+    let updated = (metadata & !1) | u64::from(signaled);
+    match objects.set_metadata(object, ObjectTypeTag::Event, updated) {
+        Ok(()) => NtStatus::SUCCESS,
+        Err(error) => event_status_error(error),
+    }
+}
 
 /// Create an unnamed event object and return its process-local handle and
 /// backing object index. Naming, object attributes, security, and exact NT
@@ -264,6 +446,79 @@ mod tests {
         assert_eq!(
             nt_query_event_state(&objects, &handles, 0xffff_ffff),
             Err(NtStatus::INVALID_HANDLE)
+        );
+    }
+    #[test]
+    fn waitable_notification_event_blocks_and_set_releases_all_waiters() {
+        use crate::scheduler::{Scheduler, ThreadState};
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut events = EventObjectTable::<2, 4>::new();
+        let mut scheduler = Scheduler::<4>::new();
+        let first = scheduler.spawn(8, 2).unwrap();
+        let second = scheduler.spawn(8, 2).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(first));
+        let (handle, object) = nt_create_waitable_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            nt_wait_event(&mut objects, &handles, &mut events, &mut scheduler, handle),
+            NtStatus::PENDING
+        );
+        assert_eq!(scheduler.thread(first).unwrap().state, ThreadState::Waiting);
+        assert_eq!(scheduler.current_thread(), Some(second));
+        assert_eq!(
+            nt_wait_event(&mut objects, &handles, &mut events, &mut scheduler, handle),
+            NtStatus::PENDING
+        );
+        assert_eq!(
+            scheduler.thread(second).unwrap().state,
+            ThreadState::Waiting
+        );
+        assert_eq!(
+            nt_set_event_release(&mut objects, &handles, &mut events, &mut scheduler, handle),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(scheduler.thread(first).unwrap().state, ThreadState::Ready);
+        assert_eq!(scheduler.thread(second).unwrap().state, ThreadState::Ready);
+        assert_eq!(
+            objects.metadata(object, ObjectTypeTag::Event).unwrap() & 1,
+            1
+        );
+        assert_eq!(events.event_for_object(object).unwrap().waiter_count(), 0);
+    }
+
+    #[test]
+    fn synchronization_wait_consumes_signal_and_metadata_is_updated() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let mut scheduler = Scheduler::<2>::new();
+        let thread = scheduler.spawn(8, 2).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let (handle, object) = nt_create_waitable_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            1,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            nt_wait_event(&mut objects, &handles, &mut events, &mut scheduler, handle),
+            NtStatus::SUCCESS
+        );
+        assert!(!events.event_for_object(object).unwrap().is_signaled());
+        assert_eq!(
+            objects.metadata(object, ObjectTypeTag::Event).unwrap() & 1,
+            0
         );
     }
 }
