@@ -1773,6 +1773,130 @@ pub fn nt_wait_core_dispatcher_object<
     }
 }
 
+pub const CORE_DISPATCHER_MULTI_WAIT_MAX_HANDLES: usize = 8;
+
+/// Nonblocking type-dispatched wait over multiple core dispatcher handles.
+/// `wait_any` returns `STATUS_WAIT_0 + index` for the first satisfiable
+/// handle. `!wait_any` requires every handle to be immediately satisfiable.
+/// Unsatisfied attempts are rolled back transactionally, so partial signal
+/// consumption, waiter insertion, object-reference mutation, or scheduler
+/// blocking never survives a timeout.
+///
+/// This is narrow zero-timeout infrastructure only: it does not queue a
+/// multi-object wait block, implement alertable/APC completion, or model the
+/// full NT wait-completion machinery.
+pub fn nt_wait_multiple_core_dispatcher_objects_zero_timeout<
+    const N: usize,
+    const H: usize,
+    const EVENTS: usize,
+    const EVENT_WAITERS: usize,
+    const SEMAPHORES: usize,
+    const SEMAPHORE_WAITERS: usize,
+    const MUTANTS: usize,
+    const MUTANT_WAITERS: usize,
+    const TIMERS: usize,
+    const TIMER_WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    tables: &mut CoreDispatcherTables<
+        '_,
+        EVENTS,
+        EVENT_WAITERS,
+        SEMAPHORES,
+        SEMAPHORE_WAITERS,
+        MUTANTS,
+        MUTANT_WAITERS,
+        TIMERS,
+        TIMER_WAITERS,
+    >,
+    scheduler: &mut Scheduler<THREADS>,
+    wait_handles: &[u32],
+    wait_any: bool,
+) -> NtStatus {
+    if wait_handles.is_empty() || wait_handles.len() > CORE_DISPATCHER_MULTI_WAIT_MAX_HANDLES {
+        return NtStatus::INVALID_PARAMETER;
+    }
+    let mut seen = [None::<(ObjectTypeTag, usize)>; CORE_DISPATCHER_MULTI_WAIT_MAX_HANDLES];
+    for (index, handle) in wait_handles.iter().copied().enumerate() {
+        let Ok((object, type_tag, _)) = handles.inspect(handle) else {
+            return NtStatus::INVALID_HANDLE;
+        };
+        if !matches!(
+            type_tag,
+            ObjectTypeTag::Event
+                | ObjectTypeTag::Semaphore
+                | ObjectTypeTag::Mutant
+                | ObjectTypeTag::Timer
+        ) {
+            return NtStatus::INVALID_HANDLE;
+        }
+        if let Err(error) = handles.resolve(handle, type_tag, EVENT_SYNCHRONIZE) {
+            return event_status_error(error);
+        }
+        if seen[..index]
+            .iter()
+            .flatten()
+            .any(|seen_object| *seen_object == (type_tag, object))
+        {
+            return NtStatus::INVALID_PARAMETER;
+        }
+        seen[index] = Some((type_tag, object));
+    }
+
+    let object_snapshot = *objects;
+    let scheduler_snapshot = *scheduler;
+    let event_snapshot = *tables.events;
+    let semaphore_snapshot = *tables.semaphores;
+    let mutant_snapshot = *tables.mutants;
+    let timer_snapshot = *tables.timers;
+    let mut abandoned = false;
+
+    for (index, handle) in wait_handles.iter().copied().enumerate() {
+        let status =
+            nt_wait_core_dispatcher_object(objects, handles, &mut *tables, scheduler, handle);
+        let satisfied = status == NtStatus::SUCCESS || status == NtStatus::ABANDONED_WAIT_0;
+        if wait_any && satisfied {
+            let base = if status == NtStatus::ABANDONED_WAIT_0 {
+                NtStatus::ABANDONED_WAIT_0.0
+            } else {
+                NtStatus::WAIT_0.0
+            };
+            return NtStatus(base + index as u32);
+        }
+        if !wait_any && satisfied {
+            abandoned |= status == NtStatus::ABANDONED_WAIT_0;
+            continue;
+        }
+        if matches!(status, NtStatus::INVALID_HANDLE | NtStatus::ACCESS_DENIED) {
+            *objects = object_snapshot;
+            *scheduler = scheduler_snapshot;
+            *tables.events = event_snapshot;
+            *tables.semaphores = semaphore_snapshot;
+            *tables.mutants = mutant_snapshot;
+            *tables.timers = timer_snapshot;
+            return status;
+        }
+        *objects = object_snapshot;
+        *scheduler = scheduler_snapshot;
+        *tables.events = event_snapshot;
+        *tables.semaphores = semaphore_snapshot;
+        *tables.mutants = mutant_snapshot;
+        *tables.timers = timer_snapshot;
+        if !wait_any {
+            return NtStatus::TIMEOUT;
+        }
+    }
+    if wait_any {
+        NtStatus::TIMEOUT
+    } else if abandoned {
+        NtStatus::ABANDONED_WAIT_0
+    } else {
+        NtStatus::SUCCESS
+    }
+}
+
 pub const DUPLICATE_CLOSE_SOURCE: u32 = 0x0000_0001;
 pub const DUPLICATE_SAME_ATTRIBUTES: u32 = 0x0000_0002;
 pub const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0004;
@@ -1829,6 +1953,7 @@ pub fn nt_duplicate_handle<const N: usize, const H: usize>(
 mod tests {
     extern crate std;
     use super::*;
+    use crate::scheduler::ThreadState;
 
     #[test]
     fn core_dispatcher_wait_dispatches_by_handle_type() {
@@ -3026,6 +3151,184 @@ mod tests {
             nt_query_timer(&objects, &handles, &timers, second_handle)
                 .unwrap()
                 .signaled
+        );
+    }
+    #[test]
+    fn zero_timeout_wait_any_selects_first_satisfiable_object_without_side_effects() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut events = EventObjectTable::<1, 1>::new();
+        let mut semaphores = SemaphoreObjectTable::<1, 1>::new();
+        let mut mutants = MutantObjectTable::<1, 1>::new();
+        let mut timers = TimerObjectTable::<1, 1>::new();
+        let mut scheduler = Scheduler::<1>::new();
+        let thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let (event_handle, event_object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            1,
+            false,
+        )
+        .unwrap();
+        let (semaphore_handle, semaphore_object) = nt_create_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            SEMAPHORE_ALL_ACCESS,
+            1,
+            1,
+        )
+        .unwrap();
+        let status = nt_wait_multiple_core_dispatcher_objects_zero_timeout(
+            &mut objects,
+            &handles,
+            &mut CoreDispatcherTables {
+                events: &mut events,
+                semaphores: &mut semaphores,
+                mutants: &mut mutants,
+                timers: &mut timers,
+            },
+            &mut scheduler,
+            &[event_handle, semaphore_handle],
+            true,
+        );
+        assert_eq!(status, NtStatus(NtStatus::WAIT_0.0 + 1));
+        assert_eq!(
+            events
+                .event_for_object(event_object)
+                .unwrap()
+                .waiter_count(),
+            0
+        );
+        assert_eq!(
+            semaphores
+                .semaphore_for_object(semaphore_object)
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(
+            scheduler.thread(thread).unwrap().state,
+            ThreadState::Running
+        );
+    }
+
+    #[test]
+    fn zero_timeout_wait_all_rolls_back_partial_acquisition_on_timeout() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut events = EventObjectTable::<1, 1>::new();
+        let mut semaphores = SemaphoreObjectTable::<1, 1>::new();
+        let mut mutants = MutantObjectTable::<1, 1>::new();
+        let mut timers = TimerObjectTable::<1, 1>::new();
+        let mut scheduler = Scheduler::<1>::new();
+        let thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let (semaphore_handle, semaphore_object) = nt_create_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            SEMAPHORE_ALL_ACCESS,
+            1,
+            1,
+        )
+        .unwrap();
+        let (event_handle, event_object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            1,
+            false,
+        )
+        .unwrap();
+        let status = nt_wait_multiple_core_dispatcher_objects_zero_timeout(
+            &mut objects,
+            &handles,
+            &mut CoreDispatcherTables {
+                events: &mut events,
+                semaphores: &mut semaphores,
+                mutants: &mut mutants,
+                timers: &mut timers,
+            },
+            &mut scheduler,
+            &[semaphore_handle, event_handle],
+            false,
+        );
+        assert_eq!(status, NtStatus::TIMEOUT);
+        assert_eq!(
+            semaphores
+                .semaphore_for_object(semaphore_object)
+                .unwrap()
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .event_for_object(event_object)
+                .unwrap()
+                .waiter_count(),
+            0
+        );
+        assert_eq!(
+            scheduler.thread(thread).unwrap().state,
+            ThreadState::Running
+        );
+    }
+
+    #[test]
+    fn zero_timeout_wait_all_consumes_every_object_only_when_all_satisfiable() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut events = EventObjectTable::<1, 1>::new();
+        let mut semaphores = SemaphoreObjectTable::<1, 1>::new();
+        let mut mutants = MutantObjectTable::<1, 1>::new();
+        let mut timers = TimerObjectTable::<1, 1>::new();
+        let mut scheduler = Scheduler::<1>::new();
+        let thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let (event_handle, event_object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            1,
+            true,
+        )
+        .unwrap();
+        let (semaphore_handle, semaphore_object) = nt_create_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            SEMAPHORE_ALL_ACCESS,
+            1,
+            1,
+        )
+        .unwrap();
+        let status = nt_wait_multiple_core_dispatcher_objects_zero_timeout(
+            &mut objects,
+            &handles,
+            &mut CoreDispatcherTables {
+                events: &mut events,
+                semaphores: &mut semaphores,
+                mutants: &mut mutants,
+                timers: &mut timers,
+            },
+            &mut scheduler,
+            &[event_handle, semaphore_handle],
+            false,
+        );
+        assert_eq!(status, NtStatus::SUCCESS);
+        assert!(!events.event_for_object(event_object).unwrap().is_signaled());
+        assert_eq!(
+            semaphores
+                .semaphore_for_object(semaphore_object)
+                .unwrap()
+                .count(),
+            0
         );
     }
 }
