@@ -1,0 +1,26 @@
+id = "NT-PS-0015"
+title = "Thread priority mutation foundation"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-ps/src/thread_object.rs"
+tests = ["cargo test --workspace: scheduler priority update and thread object priority mutation tests"]
+
+[behavior]
+summary = "Thread object handles with set-information access can mutate the represented scheduler thread's deterministic priority, returning the prior priority and affecting future scheduler selection without forcing the current thread to yield. The narrow suspend/resume access constant is separated from the set-information access constant using the public low-bit layout as an interface fact."
+preconditions = ["single-threaded deterministic host model", "priority values are the fixed internal 0..32 scheduler range", "no NT priority class, ideal/processor affinity, dynamic boost, or real-time policy is modeled"]
+requirements = [
+  "priority mutation requires set-information access and a live thread-object association",
+  "invalid priority values and terminated threads fail without mutation",
+  "successful mutation returns the prior priority",
+  "the change affects future selection and is visible through the narrow query foundation",
+]
+uncertainty = [
+  "This is not exact NtSetInformationThread ThreadPriority semantics or thread priority class interaction",
+  "exact validation order, priority saturation/boosts, security policy, SMP locking, IRQL policy, and thread context state remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from documented thread priority mutation concepts; exact Microsoft internal behavior is not asserted."

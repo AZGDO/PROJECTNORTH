@@ -8,7 +8,8 @@ use north_core::scheduler::Scheduler;
 use north_core::NtStatus;
 
 pub const THREAD_TERMINATE_ACCESS: u32 = 0x0001;
-pub const THREAD_SUSPEND_RESUME_ACCESS: u32 = 0x0020;
+pub const THREAD_SUSPEND_RESUME_ACCESS: u32 = 0x0002;
+pub const THREAD_SET_INFORMATION_ACCESS: u32 = 0x0020;
 pub const THREAD_QUERY_INFORMATION_ACCESS: u32 = 0x0040;
 pub const THREAD_SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
 pub const THREAD_ALL_ACCESS: u32 = 0x001f_ffff;
@@ -388,6 +389,43 @@ pub fn nt_query_thread<
         suspend_count: control.suspend_count,
         total_ticks: control.total_ticks,
     })
+}
+
+/// Set a narrow deterministic scheduler priority through a set-information
+/// enabled thread object handle and return the prior priority.
+pub fn nt_set_thread_priority<
+    const N: usize,
+    const H: usize,
+    const THREAD_OBJECTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    thread_objects: &ThreadObjectTable<THREAD_OBJECTS, WAITERS>,
+    threads: &mut ThreadManager<THREADS>,
+    handle: u32,
+    priority: u8,
+) -> Result<u8, NtStatus> {
+    let object = match handles.resolve(handle, ObjectTypeTag::Thread, THREAD_SET_INFORMATION_ACCESS)
+    {
+        Ok(object) => object,
+        Err(ObjectError::AccessDenied) => return Err(NtStatus::ACCESS_DENIED),
+        Err(_) => return Err(NtStatus::INVALID_HANDLE),
+    };
+    if objects.metadata(object, ObjectTypeTag::Thread).is_err() {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    let Some(thread) = thread_objects
+        .entry_for_object(object)
+        .map(|entry| entry.thread)
+    else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    threads
+        .scheduler_mut()
+        .set_priority(thread, priority)
+        .map_err(|_| NtStatus::INVALID_PARAMETER)
 }
 
 /// Wait for narrow thread completion through a synchronization-access-enabled
@@ -895,6 +933,42 @@ mod tests {
                 .unwrap()
                 .suspend_count,
             1
+        );
+        let query_handle = nt_open_thread_object(
+            &mut objects,
+            &mut handles,
+            &thread_objects,
+            created.thread,
+            THREAD_QUERY_INFORMATION_ACCESS,
+        )
+        .unwrap();
+        assert_eq!(
+            nt_query_thread(&objects, &handles, &thread_objects, &threads, query_handle),
+            Ok(ThreadSnapshot {
+                process,
+                thread: created.thread,
+                state: ThreadState::Ready,
+                priority: 8,
+                suspend_count: 1,
+                total_ticks: 0,
+            })
+        );
+        assert_eq!(
+            nt_set_thread_priority(
+                &objects,
+                &handles,
+                &thread_objects,
+                &mut threads,
+                created.handle,
+                9,
+            ),
+            Ok(8)
+        );
+        assert_eq!(
+            nt_query_thread(&objects, &handles, &thread_objects, &threads, query_handle)
+                .unwrap()
+                .priority,
+            9
         );
         assert_eq!(
             threads.scheduler_mut().schedule_next(),

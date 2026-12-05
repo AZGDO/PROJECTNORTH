@@ -175,6 +175,21 @@ impl<const N: usize> Scheduler<N> {
         self.set_thread_state(index, ThreadState::Ready)
     }
 
+    /// Set deterministic priority for future scheduling decisions. The
+    /// currently running thread is not forced to yield by this primitive.
+    pub fn set_priority(&mut self, index: usize, priority: u8) -> Result<u8, SchedulerError> {
+        if priority >= PRIORITY_LEVELS {
+            return Err(SchedulerError::InvalidPriority);
+        }
+        let thread = self.thread_mut(index)?;
+        if thread.state == ThreadState::Terminated {
+            return Err(SchedulerError::InvalidState);
+        }
+        let old = thread.priority;
+        thread.priority = priority;
+        Ok(old)
+    }
+
     /// Increment a thread's suspension count. A running thread is moved back
     /// to ready in this deterministic host model; no processor context switch
     /// or kernel-mode suspension timing semantics are implied.
@@ -355,5 +370,18 @@ mod tests {
             Err(SchedulerError::InvalidState)
         );
         assert_eq!(scheduler.thread(99), Err(SchedulerError::InvalidThread));
+    }
+
+    #[test]
+    fn priority_updates_affect_future_selection() {
+        let mut scheduler = Scheduler::<2>::new();
+        let low = scheduler.spawn(1, 2).unwrap();
+        let high = scheduler.spawn(8, 2).unwrap();
+        assert_eq!(scheduler.set_priority(low, 20), Ok(1));
+        assert_eq!(
+            scheduler.set_priority(high, 40),
+            Err(SchedulerError::InvalidPriority)
+        );
+        assert_eq!(scheduler.schedule_next(), Ok(low));
     }
 }
