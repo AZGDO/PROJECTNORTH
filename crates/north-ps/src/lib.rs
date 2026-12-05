@@ -16,6 +16,7 @@ pub mod process_image;
 pub mod process_object;
 pub mod section;
 pub mod thread_object;
+use crate::thread_object::ThreadObjectTable;
 use north_core::executive_sync::MutantError;
 use north_core::object::HandleTable;
 use north_core::scheduler::{Scheduler, SchedulerError, ThreadState};
@@ -223,6 +224,7 @@ pub enum ThreadError {
     InvalidProcess,
     Scheduler(SchedulerError),
     Mutant(MutantError),
+    ObjectSignal,
 }
 
 impl From<SchedulerError> for ThreadError {
@@ -245,11 +247,14 @@ pub struct DispatcherWaiterCleanup<
     const MUTANT_WAITERS: usize,
     const TIMERS: usize,
     const TIMER_WAITERS: usize,
+    const THREAD_OBJECTS: usize,
+    const THREAD_WAITERS: usize,
 > {
     events: &'a mut EventObjectTable<EVENTS, EVENT_WAITERS>,
     semaphores: &'a mut SemaphoreObjectTable<SEMAPHORES, SEMAPHORE_WAITERS>,
     mutants: &'a mut MutantObjectTable<MUTANTS, MUTANT_WAITERS>,
     timers: &'a mut TimerObjectTable<TIMERS, TIMER_WAITERS>,
+    thread_objects: &'a mut ThreadObjectTable<THREAD_OBJECTS, THREAD_WAITERS>,
 }
 
 impl<
@@ -262,6 +267,8 @@ impl<
         const MUTANT_WAITERS: usize,
         const TIMERS: usize,
         const TIMER_WAITERS: usize,
+        const THREAD_OBJECTS: usize,
+        const THREAD_WAITERS: usize,
     >
     DispatcherWaiterCleanup<
         'a,
@@ -273,6 +280,8 @@ impl<
         MUTANT_WAITERS,
         TIMERS,
         TIMER_WAITERS,
+        THREAD_OBJECTS,
+        THREAD_WAITERS,
     >
 {
     #[must_use]
@@ -281,18 +290,32 @@ impl<
         semaphores: &'a mut SemaphoreObjectTable<SEMAPHORES, SEMAPHORE_WAITERS>,
         mutants: &'a mut MutantObjectTable<MUTANTS, MUTANT_WAITERS>,
         timers: &'a mut TimerObjectTable<TIMERS, TIMER_WAITERS>,
+        thread_objects: &'a mut ThreadObjectTable<THREAD_OBJECTS, THREAD_WAITERS>,
     ) -> Self {
         Self {
             events,
             semaphores,
             mutants,
             timers,
+            thread_objects,
         }
     }
 
     #[must_use]
     pub fn mutants_mut(&mut self) -> &mut MutantObjectTable<MUTANTS, MUTANT_WAITERS> {
         self.mutants
+    }
+
+    /// Signal a terminated thread object's completion event. Zero signals are
+    /// valid because bare scheduler threads need not have thread objects.
+    pub fn signal_thread_terminated<const THREADS: usize>(
+        &mut self,
+        thread: usize,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> Result<usize, ThreadError> {
+        self.thread_objects
+            .signal_terminated(thread, scheduler)
+            .map_err(|_| ThreadError::ObjectSignal)
     }
 
     /// Remove the thread from every dispatcher queue and return the number of
@@ -438,7 +461,7 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
 
     /// Terminate a process's threads after removing their queued dispatcher
     /// waits, then abandon mutants they own. Returns `(terminated_threads,
-    /// canceled_queue_entries, abandoned_mutants)`. Cancellation precedes
+    /// canceled_queue_entries, abandoned_mutants, signaled_thread_objects)`. Cancellation precedes
     /// scheduler termination so a terminated thread cannot later be woken
     /// through a stale queue entry in this narrow single-processor model.
     pub fn terminate_process_threads_and_cleanup_dispatcher<
@@ -450,6 +473,8 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
         const MUTANT_WAITERS: usize,
         const TIMERS: usize,
         const TIMER_WAITERS: usize,
+        const THREAD_OBJECTS: usize,
+        const THREAD_WAITERS: usize,
     >(
         &mut self,
         process: usize,
@@ -463,11 +488,14 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
             MUTANT_WAITERS,
             TIMERS,
             TIMER_WAITERS,
+            THREAD_OBJECTS,
+            THREAD_WAITERS,
         >,
-    ) -> Result<(usize, usize, usize), ThreadError> {
+    ) -> Result<(usize, usize, usize, usize), ThreadError> {
         let mut terminated = 0usize;
         let mut canceled = 0usize;
         let mut abandoned = 0usize;
+        let mut signaled = 0usize;
         for thread in 0..THREADS {
             if self.processes[thread] != Some(process) {
                 continue;
@@ -485,8 +513,9 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
                 .mutants_mut()
                 .abandon_owned_mutants(thread, &mut self.scheduler)
                 .map_err(ThreadError::Mutant)?;
+            signaled += cleanup.signal_thread_terminated(thread, &mut self.scheduler)?;
         }
-        Ok((terminated, canceled, abandoned))
+        Ok((terminated, canceled, abandoned, signaled))
     }
 }
 
@@ -739,7 +768,7 @@ mod tests {
             .unwrap();
         assert_eq!(threads.scheduler_mut().schedule_next(), Ok(owner));
 
-        let mut objects = ObjectTable::<2>::new();
+        let mut objects = ObjectTable::<4>::new();
         let mut handles = HandleTable::<2>::new();
         let mut events = EventObjectTable::<1, 1>::new();
         let mut semaphores = SemaphoreObjectTable::<1, 1>::new();
@@ -782,11 +811,32 @@ mod tests {
             1
         );
 
-        let mut cleanup =
-            DispatcherWaiterCleanup::new(&mut events, &mut semaphores, &mut mutants, &mut timers);
+        let mut thread_objects = ThreadObjectTable::<2, 1>::new();
+        let waiter_object = objects.create(ObjectTypeTag::Thread).unwrap();
+        objects
+            .set_metadata(waiter_object, ObjectTypeTag::Thread, waiter as u64)
+            .unwrap();
+        thread_objects
+            .create(waiter_object, waiter_process, waiter)
+            .unwrap();
+        let owner_object = objects.create(ObjectTypeTag::Thread).unwrap();
+        objects
+            .set_metadata(owner_object, ObjectTypeTag::Thread, owner as u64)
+            .unwrap();
+        thread_objects
+            .create(owner_object, owner_process, owner)
+            .unwrap();
+
+        let mut cleanup = DispatcherWaiterCleanup::new(
+            &mut events,
+            &mut semaphores,
+            &mut mutants,
+            &mut timers,
+            &mut thread_objects,
+        );
         assert_eq!(
             threads.terminate_process_threads_and_cleanup_dispatcher(waiter_process, &mut cleanup),
-            Ok((1, 1, 0))
+            Ok((1, 1, 0, 1))
         );
         assert_eq!(
             threads.scheduler().thread(waiter).unwrap().state,
@@ -795,7 +845,7 @@ mod tests {
         assert_eq!(cleanup.remove_thread(waiter), 0);
         assert_eq!(
             threads.terminate_process_threads_and_cleanup_dispatcher(owner_process, &mut cleanup),
-            Ok((1, 0, 1))
+            Ok((1, 0, 1, 1))
         );
         assert_eq!(
             events
@@ -808,6 +858,14 @@ mod tests {
             mutants.mutant_for_object(mutant_object).unwrap().owner(),
             None
         );
+        assert!(thread_objects
+            .entry_for_object(waiter_object)
+            .unwrap()
+            .completion_signaled());
+        assert!(thread_objects
+            .entry_for_object(owner_object)
+            .unwrap()
+            .completion_signaled());
         assert_eq!(
             threads.scheduler().thread(owner).unwrap().state,
             ThreadState::Terminated

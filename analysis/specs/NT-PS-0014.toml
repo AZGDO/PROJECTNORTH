@@ -1,0 +1,27 @@
+id = "NT-PS-0014"
+title = "Thread-object completion integration during process thread termination"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-ps/src/lib.rs"
+tests = ["cargo test --workspace: north-ps dispatcher cleanup signals waitable thread objects"]
+
+[behavior]
+summary = "Process-wide thread termination cleanup now removes queued dispatcher waits before terminating each scheduler thread, abandons owned mutants after termination, and signals the corresponding waitable thread-object completion event when one exists. Bare scheduler threads remain valid and contribute zero thread-object signals. The cleanup helper reports terminated threads, canceled queue entries, abandoned mutants, and signaled thread objects separately."
+preconditions = ["single-threaded or externally synchronized proof use", "the terminating process uses internal fixed-capacity indexes", "the caller supplies all narrow dispatcher-object tables plus the thread-object association table", "thread object associations are optional for bare scheduler threads"]
+requirements = [
+  "queued event, semaphore, mutant, and timer waits are removed before the scheduler termination transition",
+  "owned mutants are abandoned after that termination transition",
+  "a thread object's completion event is signaled after termination when an association exists",
+  "duplicate or absent thread-object associations do not create phantom scheduler threads",
+  "a consistency failure can leave earlier termination or abandonment transitions applied because this narrow helper is not transactional",
+]
+uncertainty = [
+  "This is not exact NT process rundown, thread rundown, final-thread process termination, object reference, APC, alertability, or multi-object wait semantics",
+  "waiters on the thread object are woken by synchronization-event rules only; process termination orchestration, exit statuses, object deletion callbacks, SMP locking, and IRQL policy remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from documented process/thread waitability and cleanup concepts; exact Microsoft internal behavior is not asserted."

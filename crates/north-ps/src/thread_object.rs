@@ -35,6 +35,13 @@ pub struct ThreadObjectEntry<const WAITERS: usize> {
     completion: Event<WAITERS>,
 }
 
+impl<const WAITERS: usize> ThreadObjectEntry<WAITERS> {
+    #[must_use]
+    pub fn completion_signaled(&self) -> bool {
+        self.completion.is_signaled()
+    }
+}
+
 /// Fixed-capacity association between thread object indexes, scheduler
 /// threads, and narrow waitable completion state.
 #[derive(Clone, Copy, Debug)]
