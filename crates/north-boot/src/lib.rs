@@ -558,6 +558,41 @@ unsafe fn write_user_memory(
     true
 }
 
+/// Validate that a user output range is present, user-accessible, and
+/// writable without mutating it. This is a narrow proof probe used before
+/// operations whose results cannot be rolled back after a failed output copy.
+///
+/// # Safety
+/// The hierarchy must describe memory directly accessible at translated
+/// physical addresses and must not be concurrently mutated.
+unsafe fn probe_user_writable_memory(root_physical: u64, destination: u64, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let Some(end) = destination.checked_add(len as u64 - 1) else {
+        return false;
+    };
+    if end < destination {
+        return false;
+    }
+    let mut probed = 0usize;
+    while probed < len {
+        let current = destination + probed as u64;
+        let Ok(Some(translation)) = (unsafe { translate_identity(root_physical, current) }) else {
+            return false;
+        };
+        if !translation.user_accessible || !translation.writable {
+            return false;
+        }
+        let page_offset = current & (translation.page_size - 1);
+        let chunk = usize::try_from(translation.page_size - page_offset)
+            .unwrap_or(usize::MAX)
+            .min(len - probed);
+        probed += chunk;
+    }
+    true
+}
+
 #[no_mangle]
 unsafe extern "sysv64" fn north_syscall_dispatch(
     service: u64,
@@ -718,7 +753,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
                 );
             }
-            if count == 3 {
+            if count == 4 {
                 serial::print_str(
                     "NORTH: object syscall mutant wait proof ok
 ",
@@ -726,13 +761,13 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
             let duplicate =
                 unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PROOF_DUPLICATE_HANDLE)) };
-            if count == 4 && argument0 as u32 == duplicate {
+            if count == 5 && argument0 as u32 == duplicate {
                 serial::print_str(
                     "NORTH: object syscall duplicate wait proof ok
 ",
                 );
             }
-            if count == 5 {
+            if count == 6 {
                 serial::print_str(
                     "NORTH: object syscall timer wait proof ok
 ",
@@ -757,7 +792,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let semaphores = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SEMAPHORES) };
-        let created = nt_create_semaphore(objects, handles, semaphores, SEMAPHORE_ALL_ACCESS, 0, 1)
+        let created = nt_create_semaphore(objects, handles, semaphores, SEMAPHORE_ALL_ACCESS, 1, 2)
             .map(|(handle, _)| u64::from(handle))
             .unwrap_or(u64::MAX);
         serial::print_fmt(format_args!(
@@ -767,18 +802,50 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return created;
     }
     if service == SYSCALL_SEMAPHORE_RELEASE_SERVICE {
+        if argument1 > u64::from(u32::MAX) {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument2 != 0 && !unsafe { probe_user_writable_memory(root, argument2, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let semaphores = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SEMAPHORES) };
         let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
-        let released =
-            nt_release_semaphore(objects, handles, semaphores, scheduler, argument0 as u32, 1);
-        serial::print_fmt(format_args!(
-            "NORTH: object syscall semaphore release ok{}
-",
-            released.is_ok() as u8
-        ));
-        return released.map_or(u64::MAX, |_| 0);
+        let released = nt_release_semaphore(
+            objects,
+            handles,
+            semaphores,
+            scheduler,
+            argument0 as u32,
+            argument1 as u32,
+        );
+        let status = match released {
+            Ok(previous_count) => {
+                if argument2 != 0 {
+                    let bytes = previous_count.to_le_bytes();
+                    if !unsafe { write_user_memory(root, argument2, bytes.as_ptr(), bytes.len()) } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                }
+                serial::print_fmt(format_args!(
+                    "NORTH: object syscall semaphore release ok1 previous {previous_count}\n"
+                ));
+                if previous_count != 0 {
+                    serial::print_str("NORTH: object syscall semaphore release proof ok\n");
+                }
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => {
+                serial::print_fmt(format_args!(
+                    "NORTH: object syscall semaphore release status {:#x}\n",
+                    status.0
+                ));
+                status
+            }
+        };
+        return u64::from(status.0);
     }
     if service == SYSCALL_MUTANT_CREATE_SERVICE {
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -2145,8 +2212,17 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xa1, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 32]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0xba, 0x01, 0x00, 0x00, 0x00, // mov edx, 1 (release count)
+        0x49, 0xb8, 0x90, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 112 (previous-count output)
         0xb8, 0x0a, 0x00, 0x00, 0x00, // mov eax, SYSCALL_SEMAPHORE_RELEASE_SERVICE
         0x0f, 0x05, // syscall
+        0xa1, 0x90, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 112]
+        0x83, 0xf8, 0x01, // cmp eax, 1 (previous count)
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if previous-count output is wrong
         0x48, 0xa1, 0xc8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 56]
         0x48, 0xa3, 0xa0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -2165,8 +2241,17 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xa1, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 32]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0xba, 0x01, 0x00, 0x00, 0x00, // mov edx, 1 (release count)
+        0x49, 0xb8, 0x90, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 112 (previous-count output)
         0xb8, 0x0a, 0x00, 0x00,
         0x00, // mov eax, SYSCALL_SEMAPHORE_RELEASE_SERVICE (restore count consumed by WaitAll)
+        0x0f, 0x05, // syscall
+        0x48, 0xa1, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 32]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout)
+        0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
         0x0f, 0x05, // syscall
         0x48, 0xa1, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 32]
@@ -2266,6 +2351,7 @@ unsafe fn enter_syscall_user_mode_proof(
             SYSCALL_PROOF_USER_SECRET,
         );
         core::ptr::write_unaligned((stack_frame + 4096 - 104) as *mut u64, 0);
+        core::ptr::write_unaligned((stack_frame + 4096 - 112) as *mut u32, 0);
     }
 
     let tables = unsafe { &mut *core::ptr::addr_of_mut!(IDENTITY_PAGE_TABLES) };

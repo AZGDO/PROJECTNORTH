@@ -48,6 +48,7 @@ PROOF_MARKERS = [
     "NORTH: object syscall query event type0 signaled1",
     "NORTH: object syscall wait proof ok",
     "NORTH: object syscall semaphore wait proof ok",
+    "NORTH: object syscall semaphore release proof ok",
     "NORTH: object syscall mutant wait proof ok",
     "NORTH: object syscall multiwait proof ok",
     "NORTH: object syscall duplicate wait proof ok",
