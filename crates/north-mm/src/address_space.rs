@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Fixed-capacity virtual address-space mapping foundation.
+//!
+//! This integrates virtual range ownership with sparse page backing metadata.
+//! It is still internal infrastructure: production page-table mutation,
+//! working sets, VADs, copy-on-write, faulting, protection transitions, and
+//! cross-process behavior remain outside this layer.
+
+use crate::virtual_space::{VirtualSpaceAllocator, VirtualSpaceError};
+use crate::PAGE_SIZE;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AddressSpaceError {
+    Virtual(VirtualSpaceError),
+    Misaligned,
+    RangeOverflow,
+    NotAllocated,
+    MappingTableFull,
+    FrameCountMismatch,
+    AlreadyMapped,
+    Unmapped,
+}
+
+impl From<VirtualSpaceError> for AddressSpaceError {
+    fn from(error: VirtualSpaceError) -> Self {
+        Self::Virtual(error)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PagePermissions {
+    pub user_accessible: bool,
+    pub writable: bool,
+    pub executable: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PageMapping {
+    pub virtual_page: u64,
+    pub physical_frame: u64,
+    pub permissions: PagePermissions,
+}
+
+/// Fixed-capacity sparse page-backed address-space model.
+#[derive(Clone, Copy, Debug)]
+pub struct AddressSpace<const RANGES: usize, const PAGES: usize> {
+    virtual_space: VirtualSpaceAllocator<RANGES>,
+    mappings: [Option<PageMapping>; PAGES],
+}
+
+impl<const RANGES: usize, const PAGES: usize> AddressSpace<RANGES, PAGES> {
+    pub fn new(base_page: u64, page_count: u64) -> Result<Self, AddressSpaceError> {
+        Ok(Self {
+            virtual_space: VirtualSpaceAllocator::new(base_page, page_count)?,
+            mappings: [None; PAGES],
+        })
+    }
+
+    /// Reserve aligned virtual pages and return their byte address.
+    pub fn reserve_pages(
+        &mut self,
+        page_count: u64,
+        align_pages: u64,
+    ) -> Result<u64, AddressSpaceError> {
+        let base_page = self.virtual_space.allocate(page_count, align_pages)?;
+        base_page
+            .checked_mul(PAGE_SIZE)
+            .ok_or(AddressSpaceError::RangeOverflow)
+    }
+
+    /// Record backing frames for an exactly reserved page range.
+    ///
+    /// This method validates virtual ownership and uniqueness but deliberately
+    /// does not mutate hardware page tables; that effect belongs to the HAL
+    /// integration layer that will wire these records into paging code.
+    pub fn map_reserved_pages(
+        &mut self,
+        virtual_address: u64,
+        frames: &[u64],
+        permissions: PagePermissions,
+    ) -> Result<(), AddressSpaceError> {
+        self.map_reserved_pages_with(virtual_address, frames, |_| permissions)
+    }
+
+    /// Record backing frames with a per-page permission policy selected by
+    /// page index. The callback is evaluated before mutation begins.
+    pub fn map_reserved_pages_with<F>(
+        &mut self,
+        virtual_address: u64,
+        frames: &[u64],
+        mut permissions_for: F,
+    ) -> Result<(), AddressSpaceError>
+    where
+        F: FnMut(usize) -> PagePermissions,
+    {
+        if virtual_address % PAGE_SIZE != 0 {
+            return Err(AddressSpaceError::Misaligned);
+        }
+        let base_page = virtual_address / PAGE_SIZE;
+        let page_count = frames.len() as u64;
+        if page_count == 0 || !self.virtual_space.is_allocated(base_page, page_count) {
+            return Err(AddressSpaceError::NotAllocated);
+        }
+        if frames.iter().enumerate().any(|(offset, frame)| {
+            self.mapping_for_page(base_page + offset as u64).is_some() || *frame == 0
+        }) {
+            return Err(AddressSpaceError::AlreadyMapped);
+        }
+        if frames.len() > self.mappings.iter().filter(|slot| slot.is_none()).count() {
+            return Err(AddressSpaceError::MappingTableFull);
+        }
+        for (offset, frame) in frames.iter().copied().enumerate() {
+            let Some(slot) = self.mappings.iter_mut().find(|slot| slot.is_none()) else {
+                return Err(AddressSpaceError::MappingTableFull);
+            };
+            *slot = Some(PageMapping {
+                virtual_page: base_page + offset as u64,
+                physical_frame: frame,
+                permissions: permissions_for(offset),
+            });
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn mapping_for_page(&self, virtual_page: u64) -> Option<PageMapping> {
+        self.mappings
+            .iter()
+            .flatten()
+            .copied()
+            .find(|mapping| mapping.virtual_page == virtual_page)
+    }
+
+    /// Write bytes through sparse page mappings using a caller-supplied
+    /// physical-memory writer. The writer receives physical byte addresses.
+    pub fn write_virtual<F>(
+        &self,
+        virtual_address: u64,
+        mut bytes: &[u8],
+        write_physical: &mut F,
+    ) -> Result<(), AddressSpaceError>
+    where
+        F: FnMut(u64, &[u8]),
+    {
+        let mut cursor = virtual_address;
+        while !bytes.is_empty() {
+            let virtual_page = cursor / PAGE_SIZE;
+            let page_offset = usize::try_from(cursor % PAGE_SIZE)
+                .map_err(|_| AddressSpaceError::RangeOverflow)?;
+            let mapping = self
+                .mapping_for_page(virtual_page)
+                .ok_or(AddressSpaceError::Unmapped)?;
+            let chunk_len = bytes.len().min(PAGE_SIZE as usize - page_offset);
+            let physical = mapping
+                .physical_frame
+                .checked_mul(PAGE_SIZE)
+                .and_then(|base| base.checked_add(page_offset as u64))
+                .ok_or(AddressSpaceError::RangeOverflow)?;
+            write_physical(physical, &bytes[..chunk_len]);
+            bytes = &bytes[chunk_len..];
+            cursor = cursor
+                .checked_add(chunk_len as u64)
+                .ok_or(AddressSpaceError::RangeOverflow)?;
+        }
+        Ok(())
+    }
+
+    /// Remove all mappings in an exactly reserved range, then release the
+    /// virtual range. Returns the number of sparse page records removed.
+    pub fn unmap_and_free(
+        &mut self,
+        virtual_address: u64,
+        page_count: u64,
+    ) -> Result<usize, AddressSpaceError> {
+        if virtual_address % PAGE_SIZE != 0 || page_count == 0 {
+            return Err(AddressSpaceError::Misaligned);
+        }
+        let base_page = virtual_address / PAGE_SIZE;
+        let end_page = base_page
+            .checked_add(page_count)
+            .ok_or(AddressSpaceError::RangeOverflow)?;
+        let mut removed = 0usize;
+        for slot in &mut self.mappings {
+            if slot.is_some_and(|mapping| {
+                mapping.virtual_page >= base_page && mapping.virtual_page < end_page
+            }) {
+                *slot = None;
+                removed += 1;
+            }
+        }
+        self.virtual_space.free(base_page, page_count)?;
+        Ok(removed)
+    }
+
+    #[must_use]
+    pub fn mapped_page_count(&self) -> usize {
+        self.mappings.iter().flatten().count()
+    }
+
+    #[must_use]
+    pub fn is_allocated(&self, base_page: u64, page_count: u64) -> bool {
+        self.virtual_space.is_allocated(base_page, page_count)
+    }
+
+    #[must_use]
+    pub fn free_pages(&self) -> u64 {
+        self.virtual_space.free_pages()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::vec;
+
+    #[test]
+    fn reserve_map_write_and_free_sparse_pages() {
+        let mut space = AddressSpace::<8, 4>::new(0x1000, 0x100).unwrap();
+        let base = space.reserve_pages(2, 1).unwrap();
+        space
+            .map_reserved_pages(
+                base,
+                &[7, 9],
+                PagePermissions {
+                    user_accessible: true,
+                    writable: true,
+                    executable: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(space.mapped_page_count(), 2);
+        let mut physical = vec![0u8; 0x30 * PAGE_SIZE as usize];
+        let data = [1, 2, 3, 4, 5];
+        space
+            .write_virtual(base + PAGE_SIZE - 2, &data, &mut |address, bytes| {
+                physical[address as usize..address as usize + bytes.len()].copy_from_slice(bytes);
+            })
+            .unwrap();
+        assert_eq!(
+            &physical[7 * PAGE_SIZE as usize + PAGE_SIZE as usize - 2
+                ..7 * PAGE_SIZE as usize + PAGE_SIZE as usize],
+            &[1, 2]
+        );
+        assert_eq!(
+            &physical[9 * PAGE_SIZE as usize..9 * PAGE_SIZE as usize + 3],
+            &[3, 4, 5]
+        );
+        assert_eq!(space.unmap_and_free(base, 2), Ok(2));
+        assert_eq!(space.mapped_page_count(), 0);
+    }
+
+    #[test]
+    fn unreserved_unmapped_and_conflicting_ranges_are_explicit_errors() {
+        let mut space = AddressSpace::<8, 2>::new(0x1000, 0x10).unwrap();
+        let base = space.reserve_pages(1, 1).unwrap();
+        assert_eq!(
+            space.map_reserved_pages(
+                base + PAGE_SIZE,
+                &[4],
+                PagePermissions {
+                    user_accessible: false,
+                    writable: true,
+                    executable: true
+                }
+            ),
+            Err(AddressSpaceError::NotAllocated)
+        );
+        space
+            .map_reserved_pages(
+                base,
+                &[4],
+                PagePermissions {
+                    user_accessible: false,
+                    writable: true,
+                    executable: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            space.map_reserved_pages(
+                base,
+                &[5],
+                PagePermissions {
+                    user_accessible: false,
+                    writable: true,
+                    executable: true,
+                },
+            ),
+            Err(AddressSpaceError::AlreadyMapped)
+        );
+        let mut writer = |_address: u64, _bytes: &[u8]| {};
+        assert_eq!(
+            space.write_virtual(base + PAGE_SIZE, &[1], &mut writer),
+            Err(AddressSpaceError::Unmapped)
+        );
+    }
+}

@@ -1,0 +1,29 @@
+id = "NT-PS-0006"
+title = "Process image virtual mapping integration foundation"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-ps/src/process_image.rs"
+tests = ["cargo test --workspace: north-mm address-space sparse mapping tests", "cargo test --workspace: north-ps process-owned image integration tests"]
+
+[behavior]
+summary = "A process owns fixed-capacity virtual address-space metadata combining range allocation and sparse backing-page records. The process-image foundation reserves pages for a planned PE32+ image, associates caller-supplied physical frames with each virtual page, records deterministic per-page user/write/execute metadata derived from PE section characteristics, zeroes every private image page, copies headers and raw section bytes through virtual mappings, computes the entry point, and preserves ownership in the process."
+preconditions = ["single-threaded or externally synchronized proof use", "PE layout has already been validated by the layout planner", "caller supplies valid backing frames and a correct physical-memory writer", "copy source extents are validated before mutation"]
+requirements = [
+  "virtual reservations are page aligned, capacity checked, and owned by exactly one process address space",
+  "every image page receives a unique nonzero backing-frame record before copying begins",
+  "page metadata distinguishes section executable and writable characteristics while headers default to non-writable non-executable user data",
+  "all private image allocation pages are zeroed before copying so uninitialized bytes and virtual-size padding are deterministic",
+  "copying crosses sparse backing-page boundaries correctly and preserves source bytes at the planned RVA",
+  "frame shortage, malformed copy extents, unreserved ranges, duplicate mappings, and capacity exhaustion are explicit errors rather than panics or silent truncation",
+]
+uncertainty = [
+  "This is internal process-loading infrastructure and is not exact NT process creation or loader semantics",
+  "hardware page-table mutation, copy-on-write, image sections as shareable objects, relocations, imports, TLS, SEH, activation contexts, exact loader ordering, fault-in behavior, working sets, and production protection transitions remain unimplemented",
+  "the writable/executable metadata records policy intent but does not yet enforce access in hardware",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from documented PE layout and process-address-space requirements; exact Microsoft loader internals are not asserted."

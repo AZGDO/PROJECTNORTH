@@ -8,6 +8,7 @@
 #![no_std]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub mod address_space;
 pub mod pool;
 pub mod virtual_space;
 

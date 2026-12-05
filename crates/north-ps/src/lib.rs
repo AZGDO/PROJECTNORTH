@@ -9,9 +9,10 @@
 
 pub mod image_layout;
 pub mod image_memory;
+pub mod process_image;
 use north_core::object::HandleTable;
 use north_core::scheduler::{Scheduler, SchedulerError, ThreadState};
-use north_mm::virtual_space::VirtualSpaceAllocator;
+use north_mm::address_space::AddressSpace;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProcessState {
@@ -31,21 +32,23 @@ pub enum ProcessError {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Process<const VIRTUAL_RANGES: usize, const HANDLES: usize> {
+pub struct Process<const VIRTUAL_RANGES: usize, const MAPPED_PAGES: usize, const HANDLES: usize> {
     pub state: ProcessState,
     pub parent: Option<usize>,
     pub exit_status: Option<u32>,
-    address_space: VirtualSpaceAllocator<VIRTUAL_RANGES>,
+    address_space: AddressSpace<VIRTUAL_RANGES, MAPPED_PAGES>,
     handles: HandleTable<HANDLES>,
 }
 
-impl<const VIRTUAL_RANGES: usize, const HANDLES: usize> Process<VIRTUAL_RANGES, HANDLES> {
+impl<const VIRTUAL_RANGES: usize, const MAPPED_PAGES: usize, const HANDLES: usize>
+    Process<VIRTUAL_RANGES, MAPPED_PAGES, HANDLES>
+{
     fn new(
         parent: Option<usize>,
         user_base_page: u64,
         user_page_count: u64,
     ) -> Result<Self, ProcessError> {
-        let address_space = VirtualSpaceAllocator::new(user_base_page, user_page_count)
+        let address_space = AddressSpace::new(user_base_page, user_page_count)
             .map_err(|_| ProcessError::InvalidAddressSpace)?;
         Ok(Self {
             state: ProcessState::Initializing,
@@ -57,12 +60,12 @@ impl<const VIRTUAL_RANGES: usize, const HANDLES: usize> Process<VIRTUAL_RANGES, 
     }
 
     #[must_use]
-    pub fn address_space(&self) -> &VirtualSpaceAllocator<VIRTUAL_RANGES> {
+    pub fn address_space(&self) -> &AddressSpace<VIRTUAL_RANGES, MAPPED_PAGES> {
         &self.address_space
     }
 
     #[must_use]
-    pub fn address_space_mut(&mut self) -> &mut VirtualSpaceAllocator<VIRTUAL_RANGES> {
+    pub fn address_space_mut(&mut self) -> &mut AddressSpace<VIRTUAL_RANGES, MAPPED_PAGES> {
         &mut self.address_space
     }
 
@@ -78,12 +81,21 @@ impl<const VIRTUAL_RANGES: usize, const HANDLES: usize> Process<VIRTUAL_RANGES, 
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct ProcessTable<const PROCESSES: usize, const VIRTUAL_RANGES: usize, const HANDLES: usize> {
-    processes: [Option<Process<VIRTUAL_RANGES, HANDLES>>; PROCESSES],
+pub struct ProcessTable<
+    const PROCESSES: usize,
+    const VIRTUAL_RANGES: usize,
+    const MAPPED_PAGES: usize,
+    const HANDLES: usize,
+> {
+    processes: [Option<Process<VIRTUAL_RANGES, MAPPED_PAGES, HANDLES>>; PROCESSES],
 }
 
-impl<const PROCESSES: usize, const VIRTUAL_RANGES: usize, const HANDLES: usize>
-    ProcessTable<PROCESSES, VIRTUAL_RANGES, HANDLES>
+impl<
+        const PROCESSES: usize,
+        const VIRTUAL_RANGES: usize,
+        const MAPPED_PAGES: usize,
+        const HANDLES: usize,
+    > ProcessTable<PROCESSES, VIRTUAL_RANGES, MAPPED_PAGES, HANDLES>
 {
     #[must_use]
     pub const fn new() -> Self {
@@ -142,7 +154,10 @@ impl<const PROCESSES: usize, const VIRTUAL_RANGES: usize, const HANDLES: usize>
         Ok(())
     }
 
-    pub fn process(&self, index: usize) -> Result<&Process<VIRTUAL_RANGES, HANDLES>, ProcessError> {
+    pub fn process(
+        &self,
+        index: usize,
+    ) -> Result<&Process<VIRTUAL_RANGES, MAPPED_PAGES, HANDLES>, ProcessError> {
         self.processes
             .get(index)
             .and_then(Option::as_ref)
@@ -152,7 +167,7 @@ impl<const PROCESSES: usize, const VIRTUAL_RANGES: usize, const HANDLES: usize>
     pub fn process_mut(
         &mut self,
         index: usize,
-    ) -> Result<&mut Process<VIRTUAL_RANGES, HANDLES>, ProcessError> {
+    ) -> Result<&mut Process<VIRTUAL_RANGES, MAPPED_PAGES, HANDLES>, ProcessError> {
         self.processes
             .get_mut(index)
             .and_then(Option::as_mut)
@@ -170,8 +185,12 @@ impl<const PROCESSES: usize, const VIRTUAL_RANGES: usize, const HANDLES: usize>
     }
 }
 
-impl<const PROCESSES: usize, const VIRTUAL_RANGES: usize, const HANDLES: usize> Default
-    for ProcessTable<PROCESSES, VIRTUAL_RANGES, HANDLES>
+impl<
+        const PROCESSES: usize,
+        const VIRTUAL_RANGES: usize,
+        const MAPPED_PAGES: usize,
+        const HANDLES: usize,
+    > Default for ProcessTable<PROCESSES, VIRTUAL_RANGES, MAPPED_PAGES, HANDLES>
 {
     fn default() -> Self {
         Self::new()
@@ -211,10 +230,11 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
     pub fn create_thread<
         const PROCESSES: usize,
         const VIRTUAL_RANGES: usize,
+        const MAPPED_PAGES: usize,
         const HANDLES: usize,
     >(
         &mut self,
-        processes: &ProcessTable<PROCESSES, VIRTUAL_RANGES, HANDLES>,
+        processes: &ProcessTable<PROCESSES, VIRTUAL_RANGES, MAPPED_PAGES, HANDLES>,
         process: usize,
         priority: u8,
         quantum_ticks: u32,
@@ -288,7 +308,7 @@ mod tests {
 
     #[test]
     fn lifecycle_transitions_are_ordered() {
-        let mut table = ProcessTable::<2, 8, 4>::new();
+        let mut table = ProcessTable::<2, 8, 16, 4>::new();
         let process = table
             .create_process(None, USER_BASE_PAGE, USER_PAGES)
             .unwrap();
@@ -310,7 +330,7 @@ mod tests {
 
     #[test]
     fn processes_have_independent_identical_virtual_namespaces() {
-        let mut table = ProcessTable::<2, 8, 4>::new();
+        let mut table = ProcessTable::<2, 8, 16, 4>::new();
         let first = table
             .create_process(None, USER_BASE_PAGE, USER_PAGES)
             .unwrap();
@@ -321,20 +341,20 @@ mod tests {
             .process_mut(first)
             .unwrap()
             .address_space_mut()
-            .allocate(4, 4)
+            .reserve_pages(4, 4)
             .unwrap();
         let second_base = table
             .process_mut(second)
             .unwrap()
             .address_space_mut()
-            .allocate(4, 4)
+            .reserve_pages(4, 4)
             .unwrap();
         assert_eq!(first_base, second_base);
     }
 
     #[test]
     fn process_local_handles_integrate_with_shared_object_lifetime() {
-        let mut table = ProcessTable::<1, 8, 2>::new();
+        let mut table = ProcessTable::<1, 8, 16, 2>::new();
         let process = table
             .create_process(None, USER_BASE_PAGE, USER_PAGES)
             .unwrap();
@@ -358,7 +378,7 @@ mod tests {
 
     #[test]
     fn invalid_parent_and_capacity_are_explicit() {
-        let mut table = ProcessTable::<1, 8, 2>::new();
+        let mut table = ProcessTable::<1, 8, 16, 2>::new();
         assert_eq!(
             table.create_process(Some(99), USER_BASE_PAGE, USER_PAGES),
             Err(ProcessError::InvalidParent)
@@ -374,7 +394,7 @@ mod tests {
 
     #[test]
     fn threads_bind_to_processes_and_participate_in_scheduler() {
-        let mut processes = ProcessTable::<1, 8, 2>::new();
+        let mut processes = ProcessTable::<1, 8, 16, 2>::new();
         let process = processes
             .create_process(None, USER_BASE_PAGE, USER_PAGES)
             .unwrap();
@@ -389,7 +409,7 @@ mod tests {
 
     #[test]
     fn process_termination_cleans_up_thread_slots_and_blocks_new_threads() {
-        let mut processes = ProcessTable::<1, 8, 2>::new();
+        let mut processes = ProcessTable::<1, 8, 16, 2>::new();
         let process = processes
             .create_process(None, USER_BASE_PAGE, USER_PAGES)
             .unwrap();
