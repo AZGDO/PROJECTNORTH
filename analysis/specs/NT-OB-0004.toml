@@ -9,7 +9,7 @@ implementation = "crates/north-abi/src/object_abi.rs"
 tests = [
   "cargo test --workspace: north-abi exact x64 layout and structural-validation tests",
   "cargo test --workspace: north-core UTF-16 object-name component decoding tests",
-  "scripts/run_boot_proof.py: ring3 OBJECT_ATTRIBUTES/UNICODE_STRING named-event evidence",
+  "scripts/run_boot_proof.py: ring3 OBJECT_ATTRIBUTES/UNICODE_STRING named-event and self-relative security-descriptor evidence",
 ]
 
 [behavior]
@@ -21,10 +21,11 @@ requirements = [
   "UNICODE_STRING byte lengths are even and length does not exceed maximum length",
   "a nonzero-length string requires a non-null appropriately aligned buffer",
   "OBJECT_ATTRIBUTES structural validity requires length equal to the exact x64 structure size",
+  "non-null self-relative security descriptors are copied by exact component-derived length into fixed-capacity validated storage",
 ]
 uncertainty = [
   "This is ABI layout infrastructure only and does not implement object creation/open semantics",
-  "complete user-memory probing edge cases, NUL termination policy, root-directory traversal, security descriptor validation, impersonation/device-map behavior, reparse behavior, exact attribute-mask validation by object type and Windows version, full Unicode case mapping, rooted paths, and complete syscall integration remain unimplemented",
+  "complete user-memory probing edge cases, NUL termination policy, root-directory traversal, complete security-descriptor validation/defaulting, impersonation/device-map behavior, reparse behavior, exact attribute-mask validation by object type and Windows version, full Unicode case mapping, rooted paths, and complete syscall integration remain unimplemented",
 ]
 
 [provenance]

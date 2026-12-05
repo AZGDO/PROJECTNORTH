@@ -636,18 +636,135 @@ unsafe fn syscall_user_stack_argument(root_physical: u64, argument_index: usize)
     .then_some(value)
 }
 
+struct CopiedSecurityDescriptor {
+    bytes: [u8; north_core::object::OBJECT_SECURITY_DESCRIPTOR_CAPACITY],
+    len: usize,
+}
+
 struct ParsedObjectAttributesName {
     storage: [u8; north_core::object_namespace::MAX_COMPONENT_BYTES],
     len: usize,
     open_if: bool,
     case_insensitive: bool,
+    security_descriptor: Option<CopiedSecurityDescriptor>,
+}
+
+/// Copy a self-relative security descriptor while preserving its component
+/// offsets. The exact serialized length is recovered from the owner/group SID
+/// forms and ACL length fields rather than probing a fixed maximum extent.
+///
+/// # Safety
+/// Requires an active proof paging hierarchy and readable user memory at the
+/// supplied pointer.
+unsafe fn copy_user_security_descriptor(
+    root_physical: u64,
+    source: u64,
+) -> Result<CopiedSecurityDescriptor, north_core::NtStatus> {
+    const CAPACITY: usize = north_core::object::OBJECT_SECURITY_DESCRIPTOR_CAPACITY;
+    let mut copied = CopiedSecurityDescriptor {
+        bytes: [0; CAPACITY],
+        len: 0,
+    };
+    if !unsafe { copy_user_memory(root_physical, source, copied.bytes.as_mut_ptr(), 20) } {
+        return Err(north_core::NtStatus::ACCESS_VIOLATION);
+    }
+    let control = u16::from_le_bytes([copied.bytes[2], copied.bytes[3]]);
+    if copied.bytes[0] != 1 || control & 0x8000 == 0 {
+        return Err(north_core::NtStatus::INVALID_PARAMETER);
+    }
+    let offsets = [
+        u32::from_le_bytes([
+            copied.bytes[4],
+            copied.bytes[5],
+            copied.bytes[6],
+            copied.bytes[7],
+        ]),
+        u32::from_le_bytes([
+            copied.bytes[8],
+            copied.bytes[9],
+            copied.bytes[10],
+            copied.bytes[11],
+        ]),
+        u32::from_le_bytes([
+            copied.bytes[12],
+            copied.bytes[13],
+            copied.bytes[14],
+            copied.bytes[15],
+        ]),
+        u32::from_le_bytes([
+            copied.bytes[16],
+            copied.bytes[17],
+            copied.bytes[18],
+            copied.bytes[19],
+        ]),
+    ];
+    let mut required_len = 20usize;
+    for (index, offset32) in offsets.into_iter().enumerate() {
+        if offset32 == 0 {
+            continue;
+        }
+        let Ok(offset) = usize::try_from(offset32) else {
+            return Err(north_core::NtStatus::INVALID_PARAMETER);
+        };
+        if offset >= CAPACITY {
+            return Err(north_core::NtStatus::INVALID_PARAMETER);
+        }
+        let is_sid = index < 2;
+        let probe_len = if is_sid { 2usize } else { 8usize };
+        if offset + probe_len > CAPACITY {
+            return Err(north_core::NtStatus::INVALID_PARAMETER);
+        }
+        let mut header = [0u8; 8];
+        if !unsafe {
+            copy_user_memory(
+                root_physical,
+                source + offset as u64,
+                header.as_mut_ptr(),
+                probe_len,
+            )
+        } {
+            return Err(north_core::NtStatus::ACCESS_VIOLATION);
+        }
+        let component_len = if is_sid {
+            let count = usize::from(header[1]);
+            if header[0] != 1 || count > 15 {
+                return Err(north_core::NtStatus::INVALID_PARAMETER);
+            }
+            8 + count * 4
+        } else {
+            let acl_len = usize::from(u16::from_le_bytes([header[2], header[3]]));
+            if header[0] != 2 || acl_len < 8 {
+                return Err(north_core::NtStatus::INVALID_PARAMETER);
+            }
+            acl_len
+        };
+        let Some(end) = offset.checked_add(component_len) else {
+            return Err(north_core::NtStatus::INVALID_PARAMETER);
+        };
+        if end > CAPACITY {
+            return Err(north_core::NtStatus::INVALID_PARAMETER);
+        }
+        if !unsafe {
+            copy_user_memory(
+                root_physical,
+                source + offset as u64,
+                copied.bytes[offset..end].as_mut_ptr(),
+                component_len,
+            )
+        } {
+            return Err(north_core::NtStatus::ACCESS_VIOLATION);
+        }
+        required_len = required_len.max(end);
+    }
+    copied.len = required_len;
+    Ok(copied)
 }
 
 /// Copy and validate the narrow single-component object name carried by x64
-/// `OBJECT_ATTRIBUTES`. Root directories, security descriptors, security
-/// quality-of-service, handle inheritance, and namespace path resolution are
-/// not implemented in this proof path and are rejected explicitly rather than
-/// ignored.
+/// `OBJECT_ATTRIBUTES`. Root directories, security quality-of-service, handle
+/// inheritance, and namespace path resolution are not implemented in this proof
+/// path and are rejected explicitly rather than ignored. Self-relative security
+/// descriptors are copied and validated structurally.
 ///
 /// # Safety
 /// Requires an active proof paging hierarchy and readable user memory at the
@@ -670,11 +787,26 @@ unsafe fn copy_object_attributes_name(
     attributes.validate()?;
     let supported = OBJ_CASE_INSENSITIVE | OBJ_OPENIF;
     if attributes.root_directory != 0
-        || attributes.security_descriptor != 0
         || attributes.security_quality_of_service != 0
         || attributes.attributes & !supported != 0
     {
         return Err(north_core::NtStatus::INVALID_PARAMETER);
+    }
+    let security_descriptor = if attributes.security_descriptor == 0 {
+        None
+    } else {
+        Some(unsafe {
+            copy_user_security_descriptor(root_physical, attributes.security_descriptor as u64)
+        }?)
+    };
+    if security_descriptor
+        .as_ref()
+        .is_some_and(|descriptor| descriptor.len == 20)
+    {
+        serial::print_str(
+            "NORTH: object security descriptor marshaling proof ok
+",
+        );
     }
     if attributes.object_name == 0 {
         return Ok(None);
@@ -720,6 +852,7 @@ unsafe fn copy_object_attributes_name(
         len,
         open_if: attributes.attributes & OBJ_OPENIF != 0,
         case_insensitive: attributes.attributes & OBJ_CASE_INSENSITIVE != 0,
+        security_descriptor,
     }))
 }
 
@@ -776,7 +909,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     initial_state: initial_state != 0,
                     open_if: parsed.open_if,
                     case_insensitive: parsed.case_insensitive,
-                    security_descriptor: None,
+                    security_descriptor: parsed
+                        .security_descriptor
+                        .as_ref()
+                        .map(|descriptor| &descriptor.bytes[..descriptor.len]),
                 },
             )
             .map(|created| {
@@ -1003,7 +1139,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     timer_type: argument3 as u32,
                     open_if: parsed.open_if,
                     case_insensitive: parsed.case_insensitive,
-                    security_descriptor: None,
+                    security_descriptor: parsed
+                        .security_descriptor
+                        .as_ref()
+                        .map(|descriptor| &descriptor.bytes[..descriptor.len]),
                 },
             )
             .map(|created| {
@@ -1280,7 +1419,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     maximum_count: maximum_count as u32,
                     open_if: parsed.open_if,
                     case_insensitive: parsed.case_insensitive,
-                    security_descriptor: None,
+                    security_descriptor: parsed
+                        .security_descriptor
+                        .as_ref()
+                        .map(|descriptor| &descriptor.bytes[..descriptor.len]),
                 },
             )
             .map(|created| {
@@ -1493,7 +1635,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     initial_owner: argument3 != 0,
                     open_if: parsed.open_if,
                     case_insensitive: parsed.case_insensitive,
-                    security_descriptor: None,
+                    security_descriptor: parsed
+                        .security_descriptor
+                        .as_ref()
+                        .map(|descriptor| &descriptor.bytes[..descriptor.len]),
                 },
             )
             .map(|created| {
@@ -3202,6 +3347,15 @@ unsafe fn enter_syscall_user_mode_proof(
         0x75, 0x02, // jne ud2
         0xeb, 0x02, // jmp past ud2
         0x0f, 0x0b, // ud2 if invalid handle was accepted
+        0x48, 0xb8, 0x01, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00,
+        0x00, // mov rax, security descriptor revision 1 + SE_SELF_RELATIVE
+        0x48, 0xa3, 0xc0, 0x1e, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 320], rax
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0xc8, 0x1e, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 312], rax (zero owner/group offsets)
+        0xa3, 0xd0, 0x1e, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 304], eax (zero SACL offset)
         0x48, 0xb8, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, // mov rax, 48 (OBJECT_ATTRIBUTES length plus zero padding)
         0x48, 0xa3, 0x50, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -3217,9 +3371,11 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov rax, OBJ_OPENIF | OBJ_CASE_INSENSITIVE
         0x48, 0xa3, 0x68, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 152], rax (attributes plus zero padding)
-        0x31, 0xc0, // xor eax, eax
+        0x48, 0xb8, 0xc0, 0x1e, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 320 (security descriptor)
         0x48, 0xa3, 0x70, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
-        0x00, // mov [USER_STACK_TOP - 144], rax (null security descriptor)
+        0x00, // mov [USER_STACK_TOP - 144], rax
+        0x31, 0xc0, // xor eax, eax
         0x48, 0xa3, 0x78, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 136], rax (null security QoS)
         0x48, 0xb8, 0x14, 0x00, 0x16, 0x00, 0x00, 0x00, 0x00,
