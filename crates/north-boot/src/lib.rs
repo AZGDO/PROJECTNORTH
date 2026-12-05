@@ -15,11 +15,11 @@ pub mod uefi;
 use north_core::object::{HandleTable, ObjectTable, ObjectTypeTag};
 use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
-    decode_nt_wait_timeout, nt_close, nt_close_event, nt_close_mutant, nt_close_semaphore,
-    nt_close_timer, nt_create_event, nt_create_mutant, nt_create_semaphore, nt_create_timer,
-    nt_duplicate_handle, nt_expire_due_timers, nt_query_event_state, nt_release_mutant,
-    nt_release_semaphore, nt_set_event, nt_set_timer, nt_wait_core_dispatcher_object,
-    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
+    decode_nt_wait_timeout, nt_clear_event, nt_close, nt_close_event, nt_close_mutant,
+    nt_close_semaphore, nt_close_timer, nt_create_event, nt_create_mutant, nt_create_semaphore,
+    nt_create_timer, nt_duplicate_handle, nt_expire_due_timers, nt_query_event_state,
+    nt_release_mutant, nt_release_semaphore, nt_set_event, nt_set_timer,
+    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
     nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer, CoreDispatcherTables,
     EventObjectTable, MutantObjectTable, NtWaitTimeoutValue, SemaphoreObjectTable,
     TimerObjectTable, EVENT_ALL_ACCESS, MUTANT_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, TIMER_ALL_ACCESS,
@@ -448,6 +448,7 @@ const SYSCALL_PROOF_SERVICE: u64 = 0x4e;
 const SYSCALL_EVENT_CREATE_SERVICE: u64 = 0x48;
 const SYSCALL_EVENT_CLOSE_SERVICE: u64 = 0x0f;
 const SYSCALL_DUPLICATE_OBJECT_SERVICE: u64 = 0x3c;
+const SYSCALL_EVENT_CLEAR_SERVICE: u64 = 0x3e;
 const SYSCALL_EVENT_SET_SERVICE: u64 = 0x0e;
 const SYSCALL_WAIT_SINGLE_SERVICE: u64 = 0x04;
 const SYSCALL_SEMAPHORE_CREATE_SERVICE: u64 = 0xc7;
@@ -577,6 +578,20 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 "
         ));
         return created;
+    }
+    if service == SYSCALL_EVENT_CLEAR_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
+        let status = nt_clear_event(objects, handles, events, argument0 as u32);
+        serial::print_fmt(format_args!(
+            "NORTH: object syscall clear status {:#x} handle {:#x}\n",
+            status.0, argument0
+        ));
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str("NORTH: object syscall clear proof ok\n");
+        }
+        return u64::from(status.0);
     }
     if service == SYSCALL_EVENT_SET_SERVICE {
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -2085,6 +2100,34 @@ unsafe fn enter_syscall_user_mode_proof(
         0x75, 0x02, // jne ud2
         0xeb, 0x02, // jmp past ud2
         0x0f, 0x0b, // ud2 if query output is wrong
+        0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 24]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x3e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLEAR_SERVICE
+        0x0f, 0x05, // syscall
+        0x31, 0xd2, // xor edx, edx (EventBasicInformation)
+        0x49, 0xb8, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 64 (query output)
+        0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, // mov r9d, 8
+        0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 24]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x56, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_QUERY_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa1, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 64] (query output)
+        0x85, 0xc0, // test eax, eax (notification event type)
+        0x75, 0x0b, // jne ud2
+        0x48, 0xc1, 0xe8, 0x20, // shr rax, 32
+        0x83, 0xf8, 0x00, // cmp eax, 0 (cleared)
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if clear output is wrong
+        0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 24]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x0e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_SET_SERVICE
+        0x0f, 0x05, // syscall
         0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 24]
         0x49, 0x89, 0xc2, // mov r10, rax

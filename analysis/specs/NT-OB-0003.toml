@@ -8,11 +8,11 @@ confidence = "low"
 implementation = "crates/north-core/src/system_calls.rs"
 tests = [
   "cargo test --workspace: north-core event creation/close status and lifetime tests",
-  "scripts/run_boot_proof.py: QEMU ring3 event-create/close/stale-close serial evidence",
+  "scripts/run_boot_proof.py: QEMU ring3 target-numbered event-create/set/clear/query/close/stale-close serial evidence",
 ]
 
 [behavior]
-summary = "The internal syscall foundation creates an unnamed event backing object, opens a generation-encoded process-local handle with the requested access mask, closes valid handles exactly once while releasing object references, invalidates reused slots generationally, and maps invalid or stale close handles to STATUS_INVALID_HANDLE."
+summary = "The internal syscall foundation creates an unnamed event backing object, opens a generation-encoded process-local handle with the requested access mask, exposes narrow target-numbered create/set/clear/query/close proof entry points, closes valid handles exactly once while releasing object references, invalidates reused slots generationally, and maps invalid or stale close handles to STATUS_INVALID_HANDLE."
 preconditions = ["single-threaded or externally synchronized proof use", "caller uses the fixed-capacity internal object/handle tables", "object attributes, names, security descriptors, user-output probing, and wait/set/reset behavior are not part of this narrow foundation"]
 requirements = [
   "successful event creation references the backing object through the returned handle",
@@ -26,7 +26,7 @@ requirements = [
 ]
 uncertainty = [
   "This is only a narrow internal semantic foundation and is not complete NtCreateEvent/NtClose syscall compatibility",
-  "exact syscall numbers, object attributes, root-directory/name handling, previous-state output, exact wait completion status/timeout/alertable behavior, production object deletion, security validation, access-mask normalization, user-output probing, exact validation order, handle auditing, kernel/user handle distinctions, exception behavior, and return-through-real-system-service-table integration remain unimplemented",
+  "complete syscall-number coverage, object attributes, root-directory/name handling, previous-state output, exact wait completion status/timeout/alertable behavior, production object deletion, security validation, access-mask normalization, user-output probing, exact validation order, handle auditing, kernel/user handle distinctions, exception behavior, and return-through-real-system-service-table integration remain unimplemented",
 ]
 
 [provenance]

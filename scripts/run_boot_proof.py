@@ -52,6 +52,7 @@ PROOF_MARKERS = [
     "NORTH: object syscall multiwait proof ok",
     "NORTH: object syscall duplicate wait proof ok",
     "NORTH: object syscall duplicate access proof ok",
+    "NORTH: object syscall clear proof ok",
     "NORTH: object syscall timer wait proof ok",
     "NORTH: object syscall wait timeout proof ok",
     "NORTH: object syscall invalid handle proof ok",
