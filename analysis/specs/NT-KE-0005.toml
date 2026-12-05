@@ -1,0 +1,25 @@
+id = "NT-KE-0005"
+title = "Raw acquire/release spinlock primitive"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/sync.rs"
+tests = ["cargo test --workspace: north-core spinlock unit and contended-thread tests"]
+
+[behavior]
+summary = "The internal synchronization foundation provides a raw atomic spinlock with acquire locking, release unlocking, nonblocking try-lock behavior, scoped mutable access, and memory-ordering protection of contained data."
+preconditions = ["callers separately establish interrupt/IRQL/deadlock policy appropriate to kernel context"]
+requirements = [
+  "only one scoped guard may exist at a time",
+  "successful lock acquisition uses acquire ordering and guard destruction uses release ordering",
+  "try-lock reports contention without blocking or mutating protected data",
+]
+uncertainty = [
+  "This is internal synchronization infrastructure only and is not NT spinlock compatibility",
+  "IRQL raising and lowering, interrupt masking, queued spinlocks, lock ordering, deadlock detection, preemptability, exact Windows acquire/release semantics, and exported Ke spinlock APIs remain unimplemented",
+]
+
+[provenance]
+notes = "The primitive is PROJECTNORTH infrastructure inferred from required kernel functionality; no Microsoft API or semantic compatibility is claimed."

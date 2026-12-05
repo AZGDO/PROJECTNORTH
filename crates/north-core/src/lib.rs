@@ -7,6 +7,7 @@
 pub mod dispatcher;
 pub mod object;
 pub mod scheduler;
+pub mod sync;
 pub mod system_service;
 
 /// Windows NTSTATUS value.
