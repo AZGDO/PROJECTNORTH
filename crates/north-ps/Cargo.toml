@@ -7,5 +7,6 @@ rust-version.workspace = true
 description = "PROJECTNORTH no_std process and thread manager foundations"
 
 [dependencies]
+north-abi = { path = "../north-abi" }
 north-core = { path = "../north-core" }
 north-mm = { path = "../north-mm" }

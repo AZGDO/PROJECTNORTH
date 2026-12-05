@@ -1,0 +1,27 @@
+id = "NT-PS-0004"
+title = "PE32+ virtual image-layout planning foundation"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-ps/src/image_layout.rs"
+tests = ["cargo test --workspace: north-ps PE image-layout success and entry rejection tests"]
+
+[behavior]
+summary = "The process foundation derives a deterministic virtual image layout from a parsed PE32+ image: fixed-capacity ordered section mappings, image base, entry-point virtual address, structural alignment validation, non-overlap checks, image-size containment, and verification that a nonzero entry RVA falls inside a mapped section span."
+preconditions = ["input has already passed PE structural parsing", "layout planning does not imply memory allocation or copying", "section capacity is fixed at the current proof maximum"]
+requirements = [
+  "section/file alignment values must be nonzero powers of two and section RVAs must be section-aligned",
+  "section virtual spans use the greater of virtual and raw size and must remain inside SizeOfImage",
+  "overlapping or overflowing sections and images outside fixed proof capacity are rejected",
+  "the planned entry virtual address is image base plus entry RVA",
+  "a nonzero entry RVA outside every section span is rejected",
+]
+uncertainty = [
+  "This is image-layout planning infrastructure only and is not Windows process creation or image loader compatibility",
+  "memory reservation/copying, relocations, imports, TLS, exception data, signing, architecture-specific loader validation, section objects, process address-space integration, exact PE validation order, and execution remain unimplemented",
+]
+
+[provenance]
+notes = "The layout logic is PROJECTNORTH infrastructure derived from documented PE structure; exact Microsoft loader behavior and internal algorithms are not asserted."
