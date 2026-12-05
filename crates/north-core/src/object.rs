@@ -211,6 +211,11 @@ impl<const N: usize> ObjectTable<N> {
         Ok(self.record(index, expected)?.references)
     }
 
+    #[must_use]
+    pub fn live_object_count(&self) -> usize {
+        self.objects.iter().flatten().count()
+    }
+
     fn record(&self, index: usize, expected: ObjectTypeTag) -> Result<ObjectRecord, ObjectError> {
         let record = self
             .objects
