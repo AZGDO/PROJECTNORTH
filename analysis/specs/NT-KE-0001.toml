@@ -1,0 +1,31 @@
+id = "NT-KE-0001"
+title = "Versioned system-service dispatch inventory foundation"
+state = "specified"
+owner = "kernel"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "independent-reference"
+confidence = "low"
+implementation = "crates/north-core/src/system_service.rs"
+tests = ["cargo test --workspace: north-core system_service unit tests"]
+
+[behavior]
+summary = "The kernel foundation represents canonical x64 NT/win32k system-service numbers as a twelve-bit service index plus table-selection bit and validates number, table, and slot existence before dispatching a typed Rust service handler."
+preconditions = [
+  "callers provide a canonical raw service number whose bits outside 0x1fff are zero",
+  "a table implementation exposes only the service slots supported by an explicit Windows target-build inventory",
+]
+requirements = [
+  "service index occupies bits 0 through 11",
+  "win32k table selection is represented by bit 12",
+  "noncanonical raw numbers, wrong-table numbers, missing slots, and empty slots fail before any handler runs",
+  "handler invocation preserves the first four machine-word arguments in order",
+  "every concrete service number and semantic contract requires separate target-build evidence before compatibility may be claimed",
+]
+uncertainty = [
+  "This is dispatch inventory infrastructure only; it implements no Microsoft syscall service and no NT semantic parity",
+  "The exact architectural meaning of noncanonical upper service-number bits on every Windows build remains unverified and therefore canonical inputs are rejected by this foundation",
+  "The user-to-kernel register marshaling contract, service validation order, and error status for invalid services still require controlled black-box Windows evidence",
+]
+
+[provenance]
+notes = "The service-index/table-bit encoding is widely published independent reverse-engineering inventory information. PROJECTNORTH treats it as low-confidence infrastructure until target-build black-box evidence is recorded."
