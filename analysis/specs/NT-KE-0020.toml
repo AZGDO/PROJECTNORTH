@@ -1,0 +1,36 @@
+id = "NT-KE-0020"
+title = "Syscall wait timeout marshaling foundation"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "cargo test --workspace: NT timeout decoding and deterministic multiwait timeout unit tests",
+  "scripts/run_boot_proof.py: ring3 zero-timeout pointer marshaling returns STATUS_TIMEOUT for a nonempty semaphore without acquiring it",
+]
+
+[behavior]
+summary = "The syscall wait boundary treats a null timeout pointer as an infinite wait and otherwise copies exactly one little-endian signed 64-bit LARGE_INTEGER from user-accessible memory before interpreting it. A zero value requests a zero-timeout wait, a negative value is a relative duration in 100-nanosecond units, and a positive value is an absolute system time in 100-nanosecond units. The implemented dispatcher path currently honors the infinite and zero forms. A ring3 zero-timeout wait on a semaphore whose count is zero returns STATUS_TIMEOUT without consuming count or blocking. Finite relative and absolute forms are decoded but explicitly return STATUS_NOT_IMPLEMENTED until tick-domain conversion, blocking continuation, and timer expiration integration are complete."
+preconditions = [
+  "single active proof address space",
+  "the timeout pointer is interpreted only after the user memory copy succeeds page by page",
+  "the proof uses the fixed demonstration sysv64 dispatcher ABI and target-numbered service slot 0x0004",
+]
+requirements = [
+  "null timeout pointer means infinite",
+  "copied integer value zero means zero timeout rather than infinite",
+  "negative values decode as magnitudes of relative 100-nanosecond durations, including i64::MIN without signed overflow",
+  "positive values decode as absolute 100-nanosecond system-time values",
+  "an unreadable timeout pointer returns STATUS_ACCESS_VIOLATION before object wait mutation",
+  "zero-timeout waits are transactional: success may acquire the object, while STATUS_TIMEOUT leaves dispatcher state unchanged",
+]
+uncertainty = [
+  "finite relative and absolute waits are not yet implemented because the kernel lacks a validated NT system-time/tick conversion domain, production blocking continuation, alertable wait semantics, wait-status return into a resumed user thread, and timer-interrupt integration",
+  "validation order against real Windows for malformed pointers, inaccessible objects, alertable interruption, and mixed invalid inputs has not been differentially tested",
+  "the zero-timeout QEMU proof is a narrow semaphore case and is not syscall semantic parity",
+]
+
+[provenance]
+notes = "Timeout sign and null-pointer interpretation follow the public Microsoft WDK ZwWaitForSingleObject contract (https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-zwwaitforsingleobject). Implementation and proof are PROJECTNORTH-authored; finite behavior remains explicitly incomplete rather than approximated."

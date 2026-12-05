@@ -21,6 +21,24 @@ use crate::NtStatus;
 pub struct MultiWaitRegistration {
     pub thread: usize,
     pub objects: [Option<(ObjectTypeTag, usize)>; CORE_DISPATCHER_MULTI_WAIT_MAX_HANDLES],
+    pub deadline_ticks: Option<u64>,
+}
+
+/// Deterministic timeout input for internal dispatcher waits. The caller
+/// supplies the current tick and a nonzero relative tick count in the same
+/// clock domain used by the expiration scan; conversion from NT 100 ns timeout
+/// units is a separate marshaling responsibility.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MultiWaitTimeout {
+    pub current_ticks: u64,
+    pub relative_ticks: u64,
+}
+
+impl MultiWaitTimeout {
+    #[must_use]
+    pub const fn deadline_ticks(self) -> u64 {
+        self.current_ticks.saturating_add(self.relative_ticks)
+    }
 }
 
 /// Fixed-capacity registry of blocked multi-object waits.
@@ -219,6 +237,7 @@ pub fn nt_wait_multiple_core_dispatcher_objects_wait_any<
     >,
     scheduler: &mut Scheduler<THREADS>,
     multiwaits: &mut MultiWaitTable<WAITS>,
+    timeout: Option<MultiWaitTimeout>,
     wait_handles: &[u32],
 ) -> NtStatus {
     let immediate = nt_wait_multiple_core_dispatcher_objects_zero_timeout(
@@ -231,6 +250,9 @@ pub fn nt_wait_multiple_core_dispatcher_objects_wait_any<
     );
     if immediate != NtStatus::TIMEOUT {
         return immediate;
+    }
+    if timeout.is_some_and(|timeout| timeout.relative_ticks == 0) {
+        return NtStatus::TIMEOUT;
     }
     let Some(thread) = scheduler.current_thread() else {
         return NtStatus::UNSUCCESSFUL;
@@ -294,6 +316,7 @@ pub fn nt_wait_multiple_core_dispatcher_objects_wait_any<
     let registration = MultiWaitRegistration {
         thread,
         objects: wait_objects,
+        deadline_ticks: timeout.map(MultiWaitTimeout::deadline_ticks),
     };
     if multiwaits.insert(registration).is_err() {
         let _ = remove_queue_entries(
@@ -371,6 +394,74 @@ pub fn nt_complete_multiobject_wait_wakeups<
         completed += 1;
     }
     completed
+}
+
+/// Expire registered waits whose deterministic deadline has been reached.
+/// Queue entries and wait-held references are removed before the waiting
+/// thread is woken. The caller determines ordering when an object signal and
+/// timeout occur in the same critical section; this helper only expires
+/// registrations whose threads are still in the scheduler waiting state.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_expire_multiobject_wait_timeouts<
+    const N: usize,
+    const EVENTS: usize,
+    const EVENT_WAITERS: usize,
+    const SEMAPHORES: usize,
+    const SEMAPHORE_WAITERS: usize,
+    const MUTANTS: usize,
+    const MUTANT_WAITERS: usize,
+    const TIMERS: usize,
+    const TIMER_WAITERS: usize,
+    const THREADS: usize,
+    const WAITS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    tables: &mut MultiWaitTables<
+        '_,
+        EVENTS,
+        EVENT_WAITERS,
+        SEMAPHORES,
+        SEMAPHORE_WAITERS,
+        MUTANTS,
+        MUTANT_WAITERS,
+        TIMERS,
+        TIMER_WAITERS,
+    >,
+    scheduler: &mut Scheduler<THREADS>,
+    multiwaits: &mut MultiWaitTable<WAITS>,
+    current_ticks: u64,
+) -> usize {
+    let mut expired = 0usize;
+    for index in 0..WAITS {
+        let Some(registration) = multiwaits.entries[index] else {
+            continue;
+        };
+        let Some(deadline) = registration.deadline_ticks else {
+            continue;
+        };
+        if deadline > current_ticks {
+            continue;
+        }
+        let waiting = scheduler
+            .thread(registration.thread)
+            .is_ok_and(|control| control.state == ThreadState::Waiting);
+        if !waiting {
+            continue;
+        }
+        let Some(registration) = multiwaits.remove_thread(registration.thread) else {
+            continue;
+        };
+        let _ = remove_queue_entries(
+            objects,
+            &mut *tables,
+            registration.thread,
+            &registration.objects,
+            false,
+        );
+        let _ = scheduler.wake(registration.thread);
+        expired += 1;
+    }
+    expired
 }
 
 /// Cancel a thread's registered multi-object wait, removing every still
@@ -481,6 +572,7 @@ mod tests {
                 &mut tables,
                 &mut fixture.scheduler,
                 &mut multiwaits,
+                None,
                 &[event_handle, semaphore_handle],
             )
         };
@@ -591,6 +683,7 @@ mod tests {
                     &mut tables,
                     &mut fixture.scheduler,
                     &mut multiwaits,
+                    None,
                     &[event_handle, semaphore_handle],
                 )
             },
@@ -629,6 +722,126 @@ mod tests {
                 .unwrap()
                 .waiter_count(),
             0
+        );
+    }
+
+    #[test]
+    fn finite_timeout_expires_registration_and_wakes_waiter_at_deadline() {
+        let (mut fixture, thread) = Fixture::new();
+        let (event_handle, event_object) = nt_create_event(
+            &mut fixture.objects,
+            &mut fixture.handles,
+            &mut fixture.events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+        let mut multiwaits = MultiWaitTable::<1>::new();
+        let status = {
+            let mut tables = CoreDispatcherTables {
+                events: &mut fixture.events,
+                semaphores: &mut fixture.semaphores,
+                mutants: &mut fixture.mutants,
+                timers: &mut fixture.timers,
+            };
+            nt_wait_multiple_core_dispatcher_objects_wait_any(
+                &mut fixture.objects,
+                &fixture.handles,
+                &mut tables,
+                &mut fixture.scheduler,
+                &mut multiwaits,
+                Some(MultiWaitTimeout {
+                    current_ticks: 10,
+                    relative_ticks: 5,
+                }),
+                &[event_handle],
+            )
+        };
+        assert_eq!(status, NtStatus::PENDING);
+        assert_eq!(multiwaits.entries[0].unwrap().deadline_ticks, Some(15));
+        let expire_at = |fixture: &mut Fixture, multiwaits: &mut MultiWaitTable<1>, ticks| {
+            let mut tables = CoreDispatcherTables {
+                events: &mut fixture.events,
+                semaphores: &mut fixture.semaphores,
+                mutants: &mut fixture.mutants,
+                timers: &mut fixture.timers,
+            };
+            nt_expire_multiobject_wait_timeouts(
+                &mut fixture.objects,
+                &mut tables,
+                &mut fixture.scheduler,
+                multiwaits,
+                ticks,
+            )
+        };
+        assert_eq!(expire_at(&mut fixture, &mut multiwaits, 14), 0);
+        assert_eq!(
+            fixture.scheduler.thread(thread).unwrap().state,
+            ThreadState::Waiting
+        );
+        assert_eq!(expire_at(&mut fixture, &mut multiwaits, 15), 1);
+        assert!(multiwaits.is_empty());
+        assert_eq!(
+            fixture
+                .events
+                .event_for_object(event_object)
+                .unwrap()
+                .waiter_count(),
+            0
+        );
+        assert_eq!(
+            fixture.scheduler.thread(thread).unwrap().state,
+            ThreadState::Ready
+        );
+    }
+
+    #[test]
+    fn zero_relative_timeout_does_not_register_or_block() {
+        let (mut fixture, thread) = Fixture::new();
+        let (event_handle, event_object) = nt_create_event(
+            &mut fixture.objects,
+            &mut fixture.handles,
+            &mut fixture.events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+        let mut multiwaits = MultiWaitTable::<1>::new();
+        let status = {
+            let mut tables = CoreDispatcherTables {
+                events: &mut fixture.events,
+                semaphores: &mut fixture.semaphores,
+                mutants: &mut fixture.mutants,
+                timers: &mut fixture.timers,
+            };
+            nt_wait_multiple_core_dispatcher_objects_wait_any(
+                &mut fixture.objects,
+                &fixture.handles,
+                &mut tables,
+                &mut fixture.scheduler,
+                &mut multiwaits,
+                Some(MultiWaitTimeout {
+                    current_ticks: 10,
+                    relative_ticks: 0,
+                }),
+                &[event_handle],
+            )
+        };
+        assert_eq!(status, NtStatus::TIMEOUT);
+        assert!(multiwaits.is_empty());
+        assert_eq!(
+            fixture
+                .events
+                .event_for_object(event_object)
+                .unwrap()
+                .waiter_count(),
+            0
+        );
+        assert_eq!(
+            fixture.scheduler.thread(thread).unwrap().state,
+            ThreadState::Running
         );
     }
 
@@ -674,6 +887,7 @@ mod tests {
                 &mut tables,
                 &mut fixture.scheduler,
                 &mut multiwaits,
+                None,
                 &[event_handle, semaphore_handle],
             )
         };

@@ -15,13 +15,14 @@ pub mod uefi;
 use north_core::object::{HandleTable, ObjectTable, ObjectTypeTag};
 use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
-    nt_close, nt_close_event, nt_close_mutant, nt_close_semaphore, nt_close_timer, nt_create_event,
-    nt_create_mutant, nt_create_semaphore, nt_create_timer, nt_duplicate_handle,
-    nt_expire_due_timers, nt_query_event_state, nt_release_mutant, nt_release_semaphore,
-    nt_set_event, nt_set_timer, nt_wait_core_dispatcher_object, nt_wait_event,
+    decode_nt_wait_timeout, nt_close, nt_close_event, nt_close_mutant, nt_close_semaphore,
+    nt_close_timer, nt_create_event, nt_create_mutant, nt_create_semaphore, nt_create_timer,
+    nt_duplicate_handle, nt_expire_due_timers, nt_query_event_state, nt_release_mutant,
+    nt_release_semaphore, nt_set_event, nt_set_timer, nt_wait_core_dispatcher_object,
+    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
     nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer, CoreDispatcherTables,
-    EventObjectTable, MutantObjectTable, SemaphoreObjectTable, TimerObjectTable, EVENT_ALL_ACCESS,
-    MUTANT_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, TIMER_ALL_ACCESS,
+    EventObjectTable, MutantObjectTable, NtWaitTimeoutValue, SemaphoreObjectTable,
+    TimerObjectTable, EVENT_ALL_ACCESS, MUTANT_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
 use north_hal_x64::acpi::{
     parse_hpet, parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count,
@@ -628,6 +629,23 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(status.0);
     }
     if service == SYSCALL_WAIT_SINGLE_SERVICE {
+        let timeout_value = if argument2 == 0 {
+            NtWaitTimeoutValue::Infinite
+        } else {
+            let mut raw_timeout = 0u64;
+            let copied = unsafe {
+                copy_user_memory(
+                    read_cr3() & CR3_ADDRESS_MASK,
+                    argument2,
+                    core::ptr::from_mut(&mut raw_timeout).cast::<u8>(),
+                    core::mem::size_of::<u64>(),
+                )
+            };
+            if !copied {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            decode_nt_wait_timeout(Some(raw_timeout as i64))
+        };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
@@ -635,18 +653,35 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let semaphores = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SEMAPHORES) };
         let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
         let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
-        let status = nt_wait_core_dispatcher_object(
-            objects,
-            handles,
-            &mut CoreDispatcherTables {
-                events,
-                semaphores,
-                mutants,
-                timers,
-            },
-            scheduler,
-            argument0 as u32,
-        );
+        let status = match timeout_value {
+            NtWaitTimeoutValue::Infinite => nt_wait_core_dispatcher_object(
+                objects,
+                handles,
+                &mut CoreDispatcherTables {
+                    events,
+                    semaphores,
+                    mutants,
+                    timers,
+                },
+                scheduler,
+                argument0 as u32,
+            ),
+            NtWaitTimeoutValue::Zero => nt_wait_core_dispatcher_object_zero_timeout(
+                objects,
+                handles,
+                &mut CoreDispatcherTables {
+                    events,
+                    semaphores,
+                    mutants,
+                    timers,
+                },
+                scheduler,
+                argument0 as u32,
+            ),
+            NtWaitTimeoutValue::Relative100ns(_) | NtWaitTimeoutValue::Absolute100ns(_) => {
+                north_core::NtStatus::NOT_IMPLEMENTED
+            }
+        };
         serial::print_fmt(format_args!(
             "NORTH: object syscall wait status {:#x} handle {:#x}
 ",
@@ -692,6 +727,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if status == north_core::NtStatus::INVALID_HANDLE && argument0 as u32 == u32::MAX {
             serial::print_str(
                 "NORTH: object syscall invalid handle proof ok
+",
+            );
+        }
+        if status == north_core::NtStatus::TIMEOUT && argument2 != 0 {
+            serial::print_str(
+                "NORTH: object syscall wait timeout proof ok
 ",
             );
         }
@@ -2010,6 +2051,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 24]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout)
         0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
         0x0f, 0x05, // syscall
         0x31, 0xd2, // xor edx, edx (EventBasicInformation)
@@ -2086,8 +2128,21 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xa1, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 32]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout)
         0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
         0x0f, 0x05, // syscall
+        0x49, 0xb8, 0x98, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 104 (zero timeout pointer)
+        0x48, 0xa1, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 32]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x02, 0x01, 0x00, 0x00, // cmp eax, STATUS_TIMEOUT
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if zero-timeout wait did not time out
+        0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout for later waits)
         0x48, 0xa1, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 32]
         0x49, 0x89, 0xc2, // mov r10, rax
@@ -2100,6 +2155,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xa1, 0xd0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 48]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout)
         0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
         0x0f, 0x05, // syscall
         0x48, 0xa1, 0xd0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -2115,6 +2171,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xa1, 0xc8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 56]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout)
         0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
         0x0f, 0x05, // syscall
         0x48, 0xa1, 0xc8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -2139,6 +2196,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xa1, 0xb8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 72]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout)
         0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
         0x0f, 0x05, // syscall
         0x48, 0xa1, 0xb8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -2147,6 +2205,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
         0x41, 0xba, 0xff, 0xff, 0xff, 0xff, // mov r10d, 0xffffffff (invalid handle)
+        0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout)
         0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
         0x0f, 0x05, // syscall
         0x3d, 0x08, 0x00, 0x00, 0xc0, // cmp eax, STATUS_INVALID_HANDLE
@@ -2163,6 +2222,7 @@ unsafe fn enter_syscall_user_mode_proof(
             (stack_frame + 4096 - 16) as *mut u64,
             SYSCALL_PROOF_USER_SECRET,
         );
+        core::ptr::write_unaligned((stack_frame + 4096 - 104) as *mut u64, 0);
     }
 
     let tables = unsafe { &mut *core::ptr::addr_of_mut!(IDENTITY_PAGE_TABLES) };

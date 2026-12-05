@@ -1773,6 +1773,70 @@ pub fn nt_wait_core_dispatcher_object<
     }
 }
 
+/// Marshaled form of an NT wait timeout pointer's large-integer value. Null
+/// timeout pointers are represented as `Infinite` by the caller before using
+/// this enum. Negative NT timeout values are relative 100 ns durations;
+/// positive values are absolute 100 ns system-time values.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NtWaitTimeoutValue {
+    Infinite,
+    Zero,
+    Relative100ns(u64),
+    Absolute100ns(u64),
+}
+
+#[must_use]
+pub fn decode_nt_wait_timeout(timeout: Option<i64>) -> NtWaitTimeoutValue {
+    match timeout {
+        None => NtWaitTimeoutValue::Infinite,
+        Some(0) => NtWaitTimeoutValue::Zero,
+        Some(value) if value < 0 => NtWaitTimeoutValue::Relative100ns(value.unsigned_abs()),
+        Some(value) => NtWaitTimeoutValue::Absolute100ns(value as u64),
+    }
+}
+
+/// Nonblocking type-dispatched wait over one core dispatcher handle. This is
+/// the exact single-object composition of the transactional multi-object
+/// zero-timeout wait and therefore consumes no signal state on timeout.
+pub fn nt_wait_core_dispatcher_object_zero_timeout<
+    const N: usize,
+    const H: usize,
+    const EVENTS: usize,
+    const EVENT_WAITERS: usize,
+    const SEMAPHORES: usize,
+    const SEMAPHORE_WAITERS: usize,
+    const MUTANTS: usize,
+    const MUTANT_WAITERS: usize,
+    const TIMERS: usize,
+    const TIMER_WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    tables: &mut CoreDispatcherTables<
+        '_,
+        EVENTS,
+        EVENT_WAITERS,
+        SEMAPHORES,
+        SEMAPHORE_WAITERS,
+        MUTANTS,
+        MUTANT_WAITERS,
+        TIMERS,
+        TIMER_WAITERS,
+    >,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+) -> NtStatus {
+    nt_wait_multiple_core_dispatcher_objects_zero_timeout(
+        objects,
+        handles,
+        tables,
+        scheduler,
+        &[handle],
+        true,
+    )
+}
+
 pub const CORE_DISPATCHER_MULTI_WAIT_MAX_HANDLES: usize = 8;
 
 /// Nonblocking type-dispatched wait over multiple core dispatcher handles.
@@ -3153,6 +3217,24 @@ mod tests {
                 .signaled
         );
     }
+    #[test]
+    fn nt_timeout_values_decode_null_zero_relative_and_absolute_forms() {
+        assert_eq!(decode_nt_wait_timeout(None), NtWaitTimeoutValue::Infinite);
+        assert_eq!(decode_nt_wait_timeout(Some(0)), NtWaitTimeoutValue::Zero);
+        assert_eq!(
+            decode_nt_wait_timeout(Some(-42)),
+            NtWaitTimeoutValue::Relative100ns(42)
+        );
+        assert_eq!(
+            decode_nt_wait_timeout(Some(i64::MIN)),
+            NtWaitTimeoutValue::Relative100ns(i64::MIN.unsigned_abs())
+        );
+        assert_eq!(
+            decode_nt_wait_timeout(Some(99)),
+            NtWaitTimeoutValue::Absolute100ns(99)
+        );
+    }
+
     #[test]
     fn zero_timeout_wait_any_selects_first_satisfiable_object_without_side_effects() {
         let mut objects = ObjectTable::<4>::new();
