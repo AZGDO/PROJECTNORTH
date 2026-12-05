@@ -22,6 +22,7 @@ pub type IoHandler = fn(&mut Irp, u32) -> IoDisposition;
 pub enum IoDisposition {
     Complete { status: NtStatus, information: u64 },
     PassDown,
+    Pending,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,6 +31,8 @@ pub enum IoError {
     StackFull,
     EmptyStack,
     InvalidDevice,
+    QueueFull,
+    InvalidPendingIrp,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -119,6 +122,10 @@ impl<const N: usize> DeviceStack<N> {
                     irp.information = information;
                     irp.completed = true;
                     return Ok(status);
+                }
+                IoDisposition::Pending => {
+                    irp.status = NtStatus::PENDING;
+                    return Ok(NtStatus::PENDING);
                 }
                 IoDisposition::PassDown => {
                     if irp.current_location == 0 {
@@ -215,6 +222,61 @@ impl Default for DriverDispatchTable {
     }
 }
 
+/// Fixed-capacity owner for IRPs whose dispatch returned pending.
+///
+/// This is synchronous proof infrastructure: queueing copies the IRP state,
+/// while explicit completion updates final status/information and removes the
+/// slot. It does not yet model NT completion routines, threading, priority
+/// boosting, cancellation race semantics, or IRQL rules.
+#[derive(Clone, Copy, Debug)]
+pub struct PendingIoQueue<const N: usize> {
+    pending: [Option<Irp>; N],
+}
+
+impl<const N: usize> PendingIoQueue<N> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { pending: [None; N] }
+    }
+
+    pub fn queue(&mut self, irp: Irp) -> Result<usize, IoError> {
+        if irp.completed || irp.status != NtStatus::PENDING {
+            return Err(IoError::InvalidPendingIrp);
+        }
+        let Some(index) = self.pending.iter().position(Option::is_none) else {
+            return Err(IoError::QueueFull);
+        };
+        self.pending[index] = Some(irp);
+        Ok(index)
+    }
+
+    pub fn complete(
+        &mut self,
+        index: usize,
+        status: NtStatus,
+        information: u64,
+    ) -> Result<Irp, IoError> {
+        let Some(mut irp) = self.pending.get_mut(index).and_then(Option::take) else {
+            return Err(IoError::InvalidPendingIrp);
+        };
+        irp.status = status;
+        irp.information = information;
+        irp.completed = true;
+        Ok(irp)
+    }
+
+    #[must_use]
+    pub fn pending_count(&self) -> usize {
+        self.pending.iter().flatten().count()
+    }
+}
+
+impl<const N: usize> Default for PendingIoQueue<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +298,10 @@ mod tests {
         assert_eq!(device, 2);
         UPPER_CALLS.fetch_add(1, Ordering::Relaxed);
         IoDisposition::PassDown
+    }
+
+    fn pending_handler(_irp: &mut Irp, _device: u32) -> IoDisposition {
+        IoDisposition::Pending
     }
 
     fn upper_complete_handler(_irp: &mut Irp, _device: u32) -> IoDisposition {
@@ -352,5 +418,31 @@ mod tests {
         );
         table.clear_major_function(IRP_MJ_READ).unwrap();
         assert!(table.handler(IRP_MJ_READ).is_none());
+    }
+    #[test]
+    fn pending_irps_queue_and_complete_explicitly() {
+        let mut stack = DeviceStack::<1>::new();
+        stack
+            .attach_top(DeviceNode {
+                device_id: 1,
+                handler: Some(pending_handler),
+            })
+            .unwrap();
+        let mut irp = Irp::new(IRP_MJ_DEVICE_CONTROL, 0, 0x2000, 16).unwrap();
+        assert_eq!(stack.dispatch(&mut irp), Ok(NtStatus::PENDING));
+        assert!(!irp.completed);
+        let mut queue = PendingIoQueue::<1>::new();
+        let index = queue.queue(irp).unwrap();
+        assert_eq!(queue.pending_count(), 1);
+        assert_eq!(queue.queue(irp), Err(IoError::QueueFull));
+        let completed = queue.complete(index, NtStatus::SUCCESS, 16).unwrap();
+        assert!(completed.completed);
+        assert_eq!(completed.status, NtStatus::SUCCESS);
+        assert_eq!(completed.information, 16);
+        assert_eq!(queue.pending_count(), 0);
+        assert_eq!(
+            queue.complete(index, NtStatus::SUCCESS, 0),
+            Err(IoError::InvalidPendingIrp)
+        );
     }
 }

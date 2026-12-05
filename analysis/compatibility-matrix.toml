@@ -125,8 +125,8 @@ id = "io"
 name = "I/O manager"
 owner = "io"
 state = "partial"
-specs = ["NT-IO-0001", "NT-IO-0002"]
-notes = "Fixed-capacity IRP state, top-down device-stack dispatch, and major-function driver dispatch tables are implemented with host tests; drivers, files, buffering/MDLs, completion routines, cancellation, queues, power/PNP, exact IRQL and asynchronous semantics remain missing"
+specs = ["NT-IO-0001", "NT-IO-0002", "NT-IO-0003"]
+notes = "Fixed-capacity IRP state, top-down device-stack dispatch, and major-function driver dispatch tables, and pending/completion queue infrastructure are implemented with host tests; drivers, files, buffering/MDLs, completion routines, cancellation, queues, power/PNP, exact IRQL and asynchronous semantics remain missing"
 
 [[component]]
 id = "pnp"

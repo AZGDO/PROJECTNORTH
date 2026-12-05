@@ -1,0 +1,26 @@
+id = "NT-IO-0003"
+title = "Pending IRP queue and explicit completion foundation"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-io/src/lib.rs"
+tests = ["cargo test --workspace: north-io pending dispatch queue/completion/capacity tests"]
+
+[behavior]
+summary = "The I/O foundation permits a device handler to return pending instead of completing or passing down, marks the active IRP pending without completing it, stores a copy in fixed-capacity pending ownership, rejects queueing non-pending or already completed IRPs, enforces capacity explicitly, and completes exactly once with final status and information."
+preconditions = ["single-threaded or externally synchronized proof use", "higher layers connect device completion events to queue completion", "IRP memory ownership remains internal and fixed capacity"]
+requirements = [
+  "a pending disposition stops downward dispatch and reports STATUS_PENDING without setting completed",
+  "only uncompleted pending IRPs may enter the pending queue",
+  "capacity exhaustion returns an explicit queue-full error",
+  "completion removes the pending slot, writes final status/information, marks completion, and cannot be repeated at that slot",
+]
+uncertainty = [
+  "This is internal asynchronous-state infrastructure and is not exact NT asynchronous I/O semantics",
+  "completion routines, completion ports, thread association, priority boosting, cancellation races, IRP refcounts/ownership rules, MDLs/buffering, APC delivery, IRQL constraints, and driver-visible asynchronous completion order remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from required asynchronous I/O behavior; exact Microsoft I/O manager internals are not asserted."
