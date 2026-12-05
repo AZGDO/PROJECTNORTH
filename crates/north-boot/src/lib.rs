@@ -41,9 +41,9 @@ use north_hal_x64::cpu_tables::{
 };
 use north_hal_x64::paging::{
     initialize_identity_2m, invalidate_page, large_page_entry_2m, map_small_page_identity,
-    page_table_index, protect_small_page_identity, read_cr3, translate_identity, write_cr3,
-    PageTable, PageTableLevel, CR3_ADDRESS_MASK, IDENTITY_MAP_BYTES_1GIB, PAGE_PRESENT,
-    PAGE_SIZE_2M, PAGE_TABLE_ENTRIES, PAGE_WRITABLE,
+    page_table_index, protect_small_page_identity, read_cr3, translate_identity,
+    unmap_small_page_identity_reclaim, write_cr3, PageTable, PageTableLevel, CR3_ADDRESS_MASK,
+    IDENTITY_MAP_BYTES_1GIB, PAGE_PRESENT, PAGE_SIZE_2M, PAGE_TABLE_ENTRIES, PAGE_WRITABLE,
 };
 use north_hal_x64::syscall::{
     read_msr, star_value, syscall_proof_sfmask, write_msr, EFER_SYSCALL_ENABLE, IA32_EFER,
@@ -1308,6 +1308,59 @@ unsafe fn write_protect_fault_proof(data_frame: u64) -> bool {
     value == WRITE_PROTECT_PAGE_MAGIC
 }
 
+/// Prove that a process-private high-address branch can be unmapped and its
+/// empty intermediate page-table frames reclaimed bottom-up.
+///
+/// # Safety
+/// Requires exclusively owned aligned frames in the controlled identity map.
+unsafe fn process_address_space_teardown_proof<F>(
+    root_frame: u64,
+    table_frames: [u64; 3],
+    data_frame: u64,
+    release_table: &mut F,
+) -> bool
+where
+    F: FnMut(u64),
+{
+    if [
+        root_frame,
+        table_frames[0],
+        table_frames[1],
+        table_frames[2],
+        data_frame,
+    ]
+    .into_iter()
+    .any(|frame| frame >= IDENTITY_MAP_BYTES_1GIB)
+    {
+        return false;
+    }
+    unsafe { core::ptr::write_bytes(root_frame as *mut u8, 0, 4096) };
+    let mut table_index = 0usize;
+    let mut allocate_table = || {
+        let frame = table_frames.get(table_index).copied();
+        table_index += usize::from(frame.is_some());
+        frame
+    };
+    let address = 0x0000_0100_0000_0000;
+    if unsafe {
+        map_small_page_identity(root_frame, address, data_frame, true, &mut allocate_table)
+    }
+    .is_err()
+    {
+        return false;
+    }
+    let removed = unsafe { unmap_small_page_identity_reclaim(root_frame, address, release_table) };
+    let ok = removed == Ok(Some(data_frame))
+        && unsafe { translate_identity(root_frame, address) } == Ok(None)
+        && unsafe { (root_frame as *const u64).add(1).read_volatile() } == 0;
+    serial::print_fmt(format_args!(
+        "NORTH: process address teardown ok{} root {root_frame:#x}
+",
+        ok as u8
+    ));
+    ok
+}
+
 /// Map and enter a two-instruction ring3 proof program whose second SYSCALL
 /// deliberately terminates in controlled kernel evidence.
 ///
@@ -1654,10 +1707,20 @@ pub unsafe fn boot_proof(
         Ok(table_frame0),
         Ok(table_frame1),
         Ok(table_frame2),
+        Ok(teardown_root_frame),
+        Ok(teardown_table0),
+        Ok(teardown_table1),
+        Ok(teardown_table2),
+        Ok(teardown_data_frame),
         Ok(demand_data_frame),
         Ok(demand_table_frame),
         Ok(protect_data_frame),
     ) = (
+        allocator.allocate(1, 1),
+        allocator.allocate(1, 1),
+        allocator.allocate(1, 1),
+        allocator.allocate(1, 1),
+        allocator.allocate(1, 1),
         allocator.allocate(1, 1),
         allocator.allocate(1, 1),
         allocator.allocate(1, 1),
@@ -1683,6 +1746,27 @@ pub unsafe fn boot_proof(
     }
     if !unsafe { write_protect_fault_proof(protect_data_frame) } {
         serial::print_str("NORTH: write protect proof failed\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    }
+    let mut reclaimed_tables = 0usize;
+    let teardown_ok = unsafe {
+        process_address_space_teardown_proof(
+            teardown_root_frame,
+            [teardown_table0, teardown_table1, teardown_table2],
+            teardown_data_frame,
+            &mut |frame| {
+                reclaimed_tables += 1;
+                let _ = allocator.free(frame, 1);
+            },
+        )
+    };
+    let _ = allocator.free(teardown_root_frame, 1);
+    let _ = allocator.free(teardown_data_frame, 1);
+    if !teardown_ok || reclaimed_tables != 3 {
+        serial::print_str(
+            "NORTH: process teardown proof failed
+",
+        );
         return Err(uefi::EFI_LOAD_ERROR);
     }
     if !unsafe {
