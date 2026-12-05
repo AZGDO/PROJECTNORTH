@@ -153,6 +153,68 @@ impl<const N: usize> Default for DeviceStack<N> {
     }
 }
 
+/// Fixed major-function dispatch table associated with one driver.
+///
+/// This models the architectural dispatch-table shape without claiming exact
+/// NT DRIVER_OBJECT layout, FastIo, PNP/power relation, or lifetime semantics.
+#[derive(Clone, Copy, Debug)]
+pub struct DriverDispatchTable {
+    handlers: [Option<IoHandler>; IRP_MJ_MAXIMUM as usize + 1],
+}
+
+impl DriverDispatchTable {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            handlers: [None; IRP_MJ_MAXIMUM as usize + 1],
+        }
+    }
+
+    pub fn set_major_function(
+        &mut self,
+        major_function: u8,
+        handler: IoHandler,
+    ) -> Result<(), IoError> {
+        if major_function > IRP_MJ_MAXIMUM {
+            return Err(IoError::InvalidMajorFunction);
+        }
+        self.handlers[usize::from(major_function)] = Some(handler);
+        Ok(())
+    }
+
+    pub fn clear_major_function(&mut self, major_function: u8) -> Result<(), IoError> {
+        if major_function > IRP_MJ_MAXIMUM {
+            return Err(IoError::InvalidMajorFunction);
+        }
+        self.handlers[usize::from(major_function)] = None;
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn handler(&self, major_function: u8) -> Option<IoHandler> {
+        self.handlers
+            .get(usize::from(major_function))
+            .copied()
+            .flatten()
+    }
+
+    pub fn dispatch(&self, irp: &mut Irp, device_id: u32) -> IoDisposition {
+        self.handler(irp.major_function).map_or(
+            IoDisposition::Complete {
+                status: NtStatus::NOT_IMPLEMENTED,
+                information: 0,
+            },
+            |handler| handler(irp, device_id),
+        )
+    }
+}
+
+impl Default for DriverDispatchTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,5 +320,37 @@ mod tests {
         let mut irp = Irp::new(IRP_MJ_CLOSE, 0, 0, 0).unwrap();
         assert_eq!(stack.dispatch(&mut irp), Ok(NtStatus::NOT_IMPLEMENTED));
         assert!(irp.completed);
+    }
+    #[test]
+    fn driver_dispatch_table_validates_slots_and_dispatches_by_major() {
+        LOWER_CALLS.store(0, Ordering::Relaxed);
+        let mut table = DriverDispatchTable::new();
+        assert!(table.handler(IRP_MJ_READ).is_none());
+        assert_eq!(
+            table.set_major_function(IRP_MJ_MAXIMUM + 1, lower_handler),
+            Err(IoError::InvalidMajorFunction)
+        );
+        table
+            .set_major_function(IRP_MJ_READ, lower_handler)
+            .unwrap();
+        let mut irp = Irp::new(IRP_MJ_READ, 0, 0x1000, 12).unwrap();
+        assert_eq!(
+            table.dispatch(&mut irp, 1),
+            IoDisposition::Complete {
+                status: NtStatus::SUCCESS,
+                information: 12
+            }
+        );
+        assert_eq!(LOWER_CALLS.load(Ordering::Relaxed), 1);
+        let mut close = Irp::new(IRP_MJ_CLOSE, 0, 0, 0).unwrap();
+        assert_eq!(
+            table.dispatch(&mut close, 1),
+            IoDisposition::Complete {
+                status: NtStatus::NOT_IMPLEMENTED,
+                information: 0
+            }
+        );
+        table.clear_major_function(IRP_MJ_READ).unwrap();
+        assert!(table.handler(IRP_MJ_READ).is_none());
     }
 }

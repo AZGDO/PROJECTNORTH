@@ -1,0 +1,26 @@
+id = "NT-IO-0002"
+title = "Fixed major-function driver dispatch table foundation"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-io/src/lib.rs"
+tests = ["cargo test --workspace: north-io driver major-function validation/dispatch tests"]
+
+[behavior]
+summary = "The I/O foundation provides one fixed dispatch table indexed by architectural major-function numbers 0x00 through 0x1b, permits registration and clearing of function pointers with explicit invalid-major errors, dispatches an IRP by major function with device identity, and completes missing handlers as not implemented."
+preconditions = ["driver/device lifetime and dispatch synchronization are handled externally", "handlers obey the internal synchronous proof contract"]
+requirements = [
+  "major function values above 0x1b are rejected for IRPs and table mutation",
+  "registered handlers receive the exact IRP and device id",
+  "missing handlers complete as STATUS_NOT_IMPLEMENTED with zero information",
+  "clearing a slot restores missing-handler behavior",
+]
+uncertainty = [
+  "This is internal driver dispatch infrastructure and is not exact DRIVER_OBJECT compatibility",
+  "driver object layout/lifetime, FastIo, PNP/power relations, device object flags, IRQL constraints, asynchronous pending/completion, cancellation, exact invalid-request statuses, and system driver loading remain unimplemented",
+]
+
+[provenance]
+notes = "The major-function range and dispatch concept are general NT driver-interface facts; exact Microsoft driver-object internals are not asserted."
