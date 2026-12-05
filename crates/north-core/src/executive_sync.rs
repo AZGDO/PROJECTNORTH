@@ -293,9 +293,190 @@ impl<const WAITERS: usize> Default for Mutant<WAITERS> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TimerType {
+    Notification,
+    Synchronization,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TimerError {
+    InvalidDueTime,
+    Dispatcher(DispatcherError),
+}
+
+impl From<DispatcherError> for TimerError {
+    fn from(error: DispatcherError) -> Self {
+        Self::Dispatcher(error)
+    }
+}
+
+/// Deterministic logical-time dispatcher timer with fixed-capacity waiters.
+/// Times are caller-owned logical ticks; hardware clock policy is supplied by
+/// higher layers. Cancellation stops future expiration without signaling.
+#[derive(Clone, Copy, Debug)]
+pub struct Timer<const WAITERS: usize> {
+    timer_type: TimerType,
+    due_tick: Option<u64>,
+    period_ticks: u64,
+    signaled: bool,
+    waiters: [Option<usize>; WAITERS],
+}
+
+impl<const WAITERS: usize> Timer<WAITERS> {
+    #[must_use]
+    pub const fn new(timer_type: TimerType) -> Self {
+        Self {
+            timer_type,
+            due_tick: None,
+            period_ticks: 0,
+            signaled: false,
+            waiters: [None; WAITERS],
+        }
+    }
+
+    #[must_use]
+    pub const fn timer_type(&self) -> TimerType {
+        self.timer_type
+    }
+
+    #[must_use]
+    pub const fn signaled(&self) -> bool {
+        self.signaled
+    }
+
+    #[must_use]
+    pub const fn due_tick(&self) -> Option<u64> {
+        self.due_tick
+    }
+
+    #[must_use]
+    pub fn remaining_ticks(&self, now: u64) -> Option<u64> {
+        self.due_tick.map(|due| due.saturating_sub(now))
+    }
+
+    /// Program a one-shot or periodic relative expiration. A zero period is
+    /// one-shot. Reprogramming replaces the previous due time and does not
+    /// alter current signal state or already queued waiters.
+    pub fn set_relative(
+        &mut self,
+        now: u64,
+        due_in_ticks: u64,
+        period_ticks: u64,
+    ) -> Result<(), TimerError> {
+        self.due_tick = Some(
+            now.checked_add(due_in_ticks)
+                .ok_or(TimerError::InvalidDueTime)?,
+        );
+        self.period_ticks = period_ticks;
+        Ok(())
+    }
+
+    /// Stop future expirations. Existing signal state and queued waiters are
+    /// deliberately unchanged in this narrow internal model.
+    pub fn cancel(&mut self) {
+        self.due_tick = None;
+        self.period_ticks = 0;
+    }
+
+    /// Wait on current signal state or queue/block the scheduler's current
+    /// running thread. Synchronization timers consume the signal on a
+    /// successful immediate acquisition; notification timers leave it set.
+    pub fn wait<const THREADS: usize>(
+        &mut self,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> Result<AcquireOutcome, TimerError> {
+        if self.signaled {
+            if self.timer_type == TimerType::Synchronization {
+                self.signaled = false;
+            }
+            return Ok(AcquireOutcome::Acquired);
+        }
+        let Some(thread) = scheduler.current_thread() else {
+            return Err(DispatcherError::NoCurrentThread.into());
+        };
+        if self
+            .waiters
+            .iter()
+            .flatten()
+            .any(|waiter| *waiter == thread)
+        {
+            return Err(DispatcherError::DuplicateWaiter.into());
+        }
+        let Some(slot_index) = self.waiters.iter().position(Option::is_none) else {
+            return Err(DispatcherError::WaitQueueFull.into());
+        };
+        self.waiters[slot_index] = Some(thread);
+        if let Err(error) = scheduler.block_current() {
+            self.waiters[slot_index] = None;
+            return Err(TimerError::Dispatcher(error.into()));
+        }
+        Ok(AcquireOutcome::Queued)
+    }
+
+    /// Expire the timer when due at `now`, set its signal, and wake queued
+    /// waiters deterministically. Notification timers wake all queued waiters;
+    /// synchronization timers wake the first FIFO waiter only. Periodic
+    /// timers are advanced beyond `now` so missed recurrences cannot replay.
+    pub fn expire_due<const THREADS: usize>(
+        &mut self,
+        now: u64,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> Result<bool, TimerError> {
+        let Some(due) = self.due_tick else {
+            return Ok(false);
+        };
+        if due > now {
+            return Ok(false);
+        }
+        self.signaled = true;
+        match self.timer_type {
+            TimerType::Notification => {
+                for slot in &mut self.waiters {
+                    let Some(thread) = slot.take() else {
+                        continue;
+                    };
+                    scheduler
+                        .wake(thread)
+                        .map_err(|error| TimerError::Dispatcher(error.into()))?;
+                }
+            }
+            TimerType::Synchronization => {
+                if let Some(slot_index) = self.waiters.iter().position(Option::is_some) {
+                    let thread = self.waiters[slot_index]
+                        .take()
+                        .expect("occupied waiter slot");
+                    scheduler
+                        .wake(thread)
+                        .map_err(|error| TimerError::Dispatcher(error.into()))?;
+                }
+            }
+        }
+        if self.period_ticks == 0 {
+            self.due_tick = None;
+        } else {
+            let mut next = due.saturating_add(self.period_ticks);
+            while next <= now {
+                next = next.saturating_add(self.period_ticks);
+                if next == u64::MAX {
+                    break;
+                }
+            }
+            self.due_tick = Some(next);
+        }
+        Ok(true)
+    }
+
+    #[must_use]
+    pub fn queued_waiter_count(&self) -> usize {
+        self.waiters.iter().flatten().count()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scheduler::ThreadState;
 
     #[test]
     fn semaphore_consumes_count_then_queues_and_fifo_wakes() {
@@ -419,6 +600,89 @@ mod tests {
         assert_eq!(
             mutant.wait(&mut scheduler),
             Err(MutantError::RecursionOverflow)
+        );
+    }
+
+    #[test]
+    fn synchronization_timer_expiration_wakes_waiter_and_consumes_signal() {
+        let mut scheduler = Scheduler::<1>::new();
+        let thread = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let mut timer = Timer::<1>::new(TimerType::Synchronization);
+        timer.set_relative(10, 2, 0).unwrap();
+        assert_eq!(timer.remaining_ticks(10), Some(2));
+        assert_eq!(timer.wait(&mut scheduler), Ok(AcquireOutcome::Queued));
+        assert_eq!(
+            scheduler.thread(thread).unwrap().state,
+            ThreadState::Waiting
+        );
+        assert_eq!(timer.expire_due(11, &mut scheduler), Ok(false));
+        assert_eq!(timer.expire_due(12, &mut scheduler), Ok(true));
+        assert!(timer.signaled());
+        assert_eq!(scheduler.thread(thread).unwrap().state, ThreadState::Ready);
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        assert_eq!(timer.wait(&mut scheduler), Ok(AcquireOutcome::Acquired));
+        assert!(!timer.signaled());
+        assert_eq!(timer.wait(&mut scheduler), Ok(AcquireOutcome::Queued));
+        timer.cancel();
+        assert_eq!(timer.expire_due(100, &mut scheduler), Ok(false));
+        assert_eq!(
+            scheduler.thread(thread).unwrap().state,
+            ThreadState::Waiting
+        );
+    }
+
+    #[test]
+    fn periodic_notification_timer_wakes_all_waiters_and_repeats() {
+        let mut scheduler = Scheduler::<2>::new();
+        let first = scheduler.spawn(8, 10).unwrap();
+        let second = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(first));
+        let mut timer = Timer::<2>::new(TimerType::Notification);
+        timer.set_relative(0, 3, 5).unwrap();
+        assert_eq!(timer.wait(&mut scheduler), Ok(AcquireOutcome::Queued));
+        assert_eq!(scheduler.current_thread(), Some(second));
+        assert_eq!(timer.wait(&mut scheduler), Ok(AcquireOutcome::Queued));
+        assert_eq!(scheduler.current_thread(), None);
+        assert_eq!(timer.queued_waiter_count(), 2);
+        assert_eq!(timer.expire_due(3, &mut scheduler), Ok(true));
+        assert_eq!(timer.due_tick(), Some(8));
+        assert_eq!(timer.queued_waiter_count(), 0);
+        assert_eq!(scheduler.thread(first).unwrap().state, ThreadState::Ready);
+        assert_eq!(scheduler.thread(second).unwrap().state, ThreadState::Ready);
+        assert_eq!(scheduler.schedule_next(), Ok(first));
+        assert_eq!(timer.wait(&mut scheduler), Ok(AcquireOutcome::Acquired));
+        assert!(timer.signaled());
+        assert_eq!(scheduler.yield_current(), Ok(second));
+        assert_eq!(timer.wait(&mut scheduler), Ok(AcquireOutcome::Acquired));
+        assert!(timer.signaled());
+        assert_eq!(timer.expire_due(7, &mut scheduler), Ok(false));
+        assert_eq!(timer.expire_due(8, &mut scheduler), Ok(true));
+        assert_eq!(timer.due_tick(), Some(13));
+    }
+
+    #[test]
+    fn timer_rejects_due_overflow_and_queue_capacity() {
+        let mut scheduler = Scheduler::<2>::new();
+        let first = scheduler.spawn(8, 10).unwrap();
+        let second = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(first));
+        let mut timer = Timer::<1>::new(TimerType::Synchronization);
+        assert_eq!(
+            timer.set_relative(u64::MAX, 1, 0),
+            Err(TimerError::InvalidDueTime)
+        );
+        assert_eq!(timer.due_tick(), None);
+        timer.set_relative(0, 10, 0).unwrap();
+        assert_eq!(timer.wait(&mut scheduler), Ok(AcquireOutcome::Queued));
+        assert_eq!(scheduler.current_thread(), Some(second));
+        assert_eq!(
+            timer.wait(&mut scheduler),
+            Err(DispatcherError::WaitQueueFull.into())
+        );
+        assert_eq!(
+            scheduler.thread(second).unwrap().state,
+            ThreadState::Running
         );
     }
 }

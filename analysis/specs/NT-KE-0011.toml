@@ -1,0 +1,29 @@
+id = "NT-KE-0011"
+title = "Deterministic dispatcher timer primitive"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/executive_sync.rs"
+tests = ["cargo test --workspace: north-core timer synchronization/notification expiration tests"]
+
+[behavior]
+summary = "The internal synchronization foundation implements caller-clocked fixed-capacity dispatcher timers with one-shot and periodic relative due times, explicit cancellation, notification and synchronization signal behavior, deterministic waiter queueing, notification all-waiter wakeup, synchronization single-waiter FIFO wakeup, signal consumption for synchronization acquisition, and recurrence advancement beyond the supplied current tick."
+preconditions = ["single-threaded or externally synchronized proof use", "caller supplies monotonically advancing logical ticks", "wait callers use the scheduler's current running thread", "fixed wait capacity is selected statically"]
+requirements = [
+  "relative timer programming rejects due-time overflow without mutation",
+  "a zero period is one-shot and a nonzero period recurs at fixed logical-tick intervals",
+  "cancellation stops future expiration without changing existing signal or waiter state",
+  "an unsignaled wait queues the current thread once and blocks it through the scheduler",
+  "notification expiration wakes all queued waiters; synchronization expiration wakes at most one FIFO waiter",
+  "successful synchronization acquisition consumes the signal while notification acquisition leaves it set",
+  "waiter insertion rolls back if scheduler blocking fails",
+]
+uncertainty = [
+  "This is internal infrastructure and not NtCreateTimer, NtSetTimer, NtCancelTimer, or exact dispatcher-timer semantics",
+  "absolute versus relative time interpretation, due-time wrapping policy, timer object lifetime, APC/timer-completion routines, wake timers, clock interrupt integration, exact reset/signaling semantics across periodic synchronization timers, multiprocessor ordering, IRQL constraints, and timeout interaction remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented from general documented timer and dispatcher-object concepts; exact Microsoft internal algorithms and validation order are not asserted."
