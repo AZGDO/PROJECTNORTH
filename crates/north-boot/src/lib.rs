@@ -33,8 +33,8 @@ use north_hal_x64::cpu_tables::{
 };
 use north_hal_x64::paging::{
     initialize_identity_2m, large_page_entry_2m, map_small_page_identity, page_table_index,
-    read_cr3, write_cr3, PageTable, PageTableLevel, CR3_ADDRESS_MASK, IDENTITY_MAP_BYTES_1GIB,
-    PAGE_PRESENT, PAGE_SIZE_2M, PAGE_TABLE_ENTRIES, PAGE_WRITABLE,
+    read_cr3, translate_identity, write_cr3, PageTable, PageTableLevel, CR3_ADDRESS_MASK,
+    IDENTITY_MAP_BYTES_1GIB, PAGE_PRESENT, PAGE_SIZE_2M, PAGE_TABLE_ENTRIES, PAGE_WRITABLE,
 };
 use north_hal_x64::syscall::{
     read_msr, star_value, syscall_proof_sfmask, write_msr, EFER_SYSCALL_ENABLE, IA32_EFER,
@@ -296,11 +296,60 @@ unsafe extern "efiapi" fn north_syscall_second_report() -> ! {
 
 const SYSCALL_PROOF_SERVICE: u64 = 0x4e;
 const SYSCALL_PROOF_RESULT: u64 = 0x4e4f_5254;
+const SYSCALL_PROOF_USER_SECRET: u64 = 0x1122_3344_5566_7788;
+
+/// Copy bytes from user-mapped memory through the active proof paging
+/// hierarchy. Every source page must be present and user-accessible; the
+/// translation is refreshed at page boundaries.
+///
+/// # Safety
+/// `destination` must be writable for `len` bytes. The hierarchy must describe
+/// memory directly accessible at translated physical addresses and must not be
+/// concurrently mutated.
+unsafe fn copy_user_memory(
+    root_physical: u64,
+    source: u64,
+    destination: *mut u8,
+    len: usize,
+) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let Some(end) = source.checked_add(len as u64 - 1) else {
+        return false;
+    };
+    if end < source {
+        return false;
+    }
+    let mut copied = 0usize;
+    while copied < len {
+        let current = source + copied as u64;
+        let Ok(Some(translation)) = (unsafe { translate_identity(root_physical, current) }) else {
+            return false;
+        };
+        if !translation.user_accessible {
+            return false;
+        }
+        let page_offset = current & (translation.page_size - 1);
+        let chunk = usize::try_from(translation.page_size - page_offset)
+            .unwrap_or(usize::MAX)
+            .min(len - copied);
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                translation.physical_address as *const u8,
+                destination.add(copied),
+                chunk,
+            );
+        }
+        copied += chunk;
+    }
+    true
+}
 
 #[no_mangle]
 unsafe extern "sysv64" fn north_syscall_dispatch(
     service: u64,
-    _argument0: u64,
+    argument0: u64,
     _argument1: u64,
     _argument2: u64,
     _argument3: u64,
@@ -308,9 +357,27 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     if service != SYSCALL_PROOF_SERVICE {
         return u64::MAX;
     }
+    let mut user_value = 0u64;
+    let copied = unsafe {
+        copy_user_memory(
+            read_cr3() & CR3_ADDRESS_MASK,
+            argument0,
+            core::ptr::from_mut(&mut user_value).cast::<u8>(),
+            core::mem::size_of::<u64>(),
+        )
+    };
+    if !copied || user_value != SYSCALL_PROOF_USER_SECRET {
+        return u64::MAX;
+    }
     let count_pointer = unsafe { core::ptr::addr_of_mut!(CPU_LOCAL_STATE.nested_entries) };
     let count = unsafe { core::ptr::read_volatile(count_pointer) } + 1;
     unsafe { core::ptr::write_volatile(count_pointer, count) };
+    if count == 1 {
+        serial::print_str(
+            "NORTH: syscall user_copy ok
+",
+        );
+    }
     if count == 2 {
         unsafe { north_syscall_second_report() };
     }
@@ -846,6 +913,9 @@ unsafe fn enter_syscall_user_mode_proof(
         return false;
     }
     let code = [
+        0x48, 0xb9, 0xf0, 0x1f, 0x00, 0xc0, 0x00, 0x00, 0x00,
+        0x00, // mov rcx, USER_STACK_TOP - 16
+        0x51, 0x41, 0x5a, // push rcx; pop r10 (first syscall argument)
         0xb8, 0x4e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_PROOF_SERVICE
         0x0f, 0x05, // syscall
         0x48, 0x3d, 0x54, 0x52, 0x4f, 0x4e, // cmp rax, SYSCALL_PROOF_RESULT
@@ -855,6 +925,10 @@ unsafe fn enter_syscall_user_mode_proof(
     ];
     unsafe {
         core::ptr::copy_nonoverlapping(code.as_ptr(), code_frame as *mut u8, code.len());
+        core::ptr::write_unaligned(
+            (stack_frame + 4096 - 16) as *mut u64,
+            SYSCALL_PROOF_USER_SECRET,
+        );
     }
 
     let tables = unsafe { &mut *core::ptr::addr_of_mut!(IDENTITY_PAGE_TABLES) };

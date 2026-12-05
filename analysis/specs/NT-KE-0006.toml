@@ -1,0 +1,27 @@
+id = "NT-KE-0006"
+title = "Page-aware syscall user-memory copy proof"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["scripts/run_boot_proof.py: QEMU prints `NORTH: syscall user_copy ok` and reaches dispatcher count 2 only when ring3 passes a valid user pointer containing the proof secret"]
+
+[behavior]
+summary = "The controlled syscall proof accepts a user pointer through the x64 syscall argument path, translates it through the active four-level page hierarchy, requires every source page to be present and user-accessible, copies bytes across page boundaries using refreshed translations, validates the copied proof secret, and returns failure without dereferencing invalid user memory."
+preconditions = ["single controlled boot processor", "proof page tables directly expose translated physical memory", "user and kernel stacks are initialized"]
+requirements = [
+  "the first syscall argument arrives through the user rcx to kernel r10 convention used by the proof transition",
+  "noncanonical, overflowing, unmapped, or supervisor-only source addresses fail without a kernel dereference",
+  "copying refreshes translation at architectural page boundaries so noncontiguous physical backing is not assumed",
+  "the service returns success only when the copied bytes match the proof secret",
+  "ring3 validates the returned success value before issuing the second syscall",
+]
+uncertainty = [
+  "This is controlled proof plumbing only, not Windows user-memory probe/copy semantics",
+  "access-mode validation, exact NTSTATUS/error behavior, exception recovery, SMAP interaction, atomic user access, alignment rules, probe ordering, multi-threaded teardown, and production syscall marshaling remain unimplemented",
+]
+
+[provenance]
+notes = "The copy path uses public x64 paging architecture and PROJECTNORTH internal ABI decisions; exact Microsoft probe semantics are not asserted."
