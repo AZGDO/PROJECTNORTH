@@ -1,0 +1,27 @@
+id = "NT-MM-0007"
+title = "Small-page permission change and unmapping primitives"
+state = "specified"
+owner = "mm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "medium"
+implementation = "crates/north-hal-x64/src/paging.rs"
+tests = ["cargo test --workspace: north-hal-x64 protection/unmap hierarchy unit tests"]
+
+[behavior]
+summary = "The x64 paging foundation walks an existing four-level small-page mapping, preserves its physical frame while changing leaf user/write/execute permission bits, broadens parent user bits only when required, removes present leaf mappings while retaining intermediate tables, reports absent mappings deterministically, and exposes the architectural INVLPG primitive for callers that must invalidate stale TLB state."
+preconditions = ["tables are directly accessible proof frames", "hierarchy mutation is externally synchronized", "callers perform required local or cross-processor TLB invalidation"]
+requirements = [
+  "permission changes apply only to present small-page translations and preserve frame/other leaf bits",
+  "parent user permissions may be broadened but are never destructively narrowed because siblings can share tables",
+  "unmapping clears exactly one present aligned small-page leaf and returns its physical frame",
+  "unmapping an already absent mapping succeeds with no frame result",
+  "large-page conflicts, noncanonical addresses, and misaligned inputs return explicit errors",
+]
+uncertainty = [
+  "These are architectural primitives, not NT virtual-memory protection or deletion semantics",
+  "TLB shootdowns, intermediate-table reclamation, copy-on-write, guard pages, demand-zero transitions, exact Windows protection-mask mapping, working-set integration, locking, and SMP coordination remain unimplemented",
+]
+
+[provenance]
+notes = "Derived from x64 architectural paging behavior and PROJECTNORTH memory-manager needs; exact Microsoft memory-manager algorithms are not asserted."

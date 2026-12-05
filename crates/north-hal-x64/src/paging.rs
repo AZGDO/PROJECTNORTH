@@ -313,6 +313,125 @@ pub unsafe fn translate_identity(
     }))
 }
 
+/// Remove one present 4 KiB leaf mapping and return its mapped physical page.
+///
+/// Empty intermediate tables are intentionally retained; reclaiming them
+/// requires production reference/lifetime policy. The caller is responsible
+/// for invalidating stale TLB translations before relying on the unmapping.
+///
+/// # Safety
+/// The hierarchy requirements are the same as `translate_identity`; no live
+/// alias may rely on the removed translation.
+pub unsafe fn unmap_small_page_identity(
+    root_physical: u64,
+    virtual_address: u64,
+) -> Result<Option<u64>, PagingError> {
+    if !is_canonical_address(virtual_address) {
+        return Err(PagingError::NonCanonicalAddress);
+    }
+    if virtual_address % PAGE_SIZE_4K != 0 {
+        return Err(PagingError::MisalignedRange);
+    }
+    if !valid_table_address(root_physical) {
+        return Err(PagingError::MisalignedTableAddress);
+    }
+    let mut table_physical = root_physical;
+    for level in [
+        PageTableLevel::Pml4,
+        PageTableLevel::Pdpt,
+        PageTableLevel::Pd,
+    ] {
+        let entry = unsafe {
+            (table_physical as *const u64)
+                .add(page_table_index(virtual_address, level))
+                .read_volatile()
+        };
+        if entry & PAGE_PRESENT == 0 {
+            return Ok(None);
+        }
+        if entry & PAGE_LARGE != 0 {
+            return Err(PagingError::MappingConflict);
+        }
+        table_physical = entry & PAGE_ADDRESS_MASK;
+    }
+    let leaf_pointer = unsafe {
+        (table_physical as *mut u64).add(page_table_index(virtual_address, PageTableLevel::Pt))
+    };
+    let leaf = unsafe { leaf_pointer.read_volatile() };
+    if leaf & PAGE_PRESENT == 0 {
+        return Ok(None);
+    }
+    unsafe { leaf_pointer.write_volatile(0) };
+    Ok(Some(leaf & PAGE_ADDRESS_MASK))
+}
+
+/// Change user/write/execute permission bits on one present 4 KiB leaf while
+/// preserving its physical frame and other architectural bits. Parent user
+/// bits are broadened when needed but never narrowed because siblings may
+/// share those tables. The caller must invalidate stale TLB translations.
+///
+/// # Safety
+/// The hierarchy requirements are the same as `translate_identity`; mappings
+/// must not be concurrently accessed while permissions change.
+pub unsafe fn protect_small_page_identity(
+    root_physical: u64,
+    virtual_address: u64,
+    user: bool,
+    writable: bool,
+    executable: bool,
+) -> Result<Option<Translation>, PagingError> {
+    let old = unsafe { translate_identity(root_physical, virtual_address) }?;
+    let Some(old_translation) = old else {
+        return Ok(None);
+    };
+    if old_translation.page_size != PAGE_SIZE_4K {
+        return Err(PagingError::MappingConflict);
+    }
+    let mut table_physical = root_physical;
+    for level in [
+        PageTableLevel::Pml4,
+        PageTableLevel::Pdpt,
+        PageTableLevel::Pd,
+    ] {
+        let entry_pointer =
+            unsafe { (table_physical as *mut u64).add(page_table_index(virtual_address, level)) };
+        let entry = unsafe { entry_pointer.read_volatile() };
+        if entry & PAGE_PRESENT == 0 || entry & PAGE_LARGE != 0 {
+            return Err(PagingError::MappingConflict);
+        }
+        if user && entry & PAGE_USER == 0 {
+            unsafe { entry_pointer.write_volatile(entry | PAGE_USER) };
+        }
+        table_physical = entry & PAGE_ADDRESS_MASK;
+    }
+    let leaf_pointer = unsafe {
+        (table_physical as *mut u64).add(page_table_index(virtual_address, PageTableLevel::Pt))
+    };
+    let mut leaf = unsafe { leaf_pointer.read_volatile() };
+    leaf &= !(PAGE_USER | PAGE_WRITABLE | PAGE_NO_EXECUTE);
+    if user {
+        leaf |= PAGE_USER;
+    }
+    if writable {
+        leaf |= PAGE_WRITABLE;
+    }
+    if !executable {
+        leaf |= PAGE_NO_EXECUTE;
+    }
+    unsafe { leaf_pointer.write_volatile(leaf) };
+    Ok(Some(old_translation))
+}
+
+/// Invalidate one TLB translation.
+///
+/// # Safety
+/// Requires ring zero and a canonical address. The caller must coordinate
+/// with page-table mutation and other processors.
+#[cfg(target_arch = "x86_64")]
+pub unsafe fn invalidate_page(virtual_address: u64) {
+    unsafe { core::arch::asm!("invlpg [{}]", in(reg) virtual_address, options(nostack)) };
+}
+
 /// Read CR3.
 ///
 /// # Safety
@@ -455,6 +574,38 @@ mod tests {
         );
         assert_eq!(
             unsafe { translate_identity(root_address, 0x4000_0000) },
+            Ok(None)
+        );
+
+        let old =
+            unsafe { protect_small_page_identity(root_address, 0xc000_0000, false, false, false) }
+                .unwrap()
+                .unwrap();
+        assert_eq!(old.physical_address, target_address);
+        let restricted = unsafe { translate_identity(root_address, 0xc000_0000) }
+            .unwrap()
+            .unwrap();
+        assert!(!restricted.user_accessible);
+        assert!(!restricted.writable);
+        assert!(!restricted.executable);
+        unsafe { protect_small_page_identity(root_address, 0xc000_0000, true, true, true) }
+            .unwrap();
+        let restored = unsafe { translate_identity(root_address, 0xc000_0000) }
+            .unwrap()
+            .unwrap();
+        assert!(restored.user_accessible);
+        assert!(restored.writable);
+        assert!(restored.executable);
+        assert_eq!(
+            unsafe { unmap_small_page_identity(root_address, 0xc000_0000) },
+            Ok(Some(target_address))
+        );
+        assert_eq!(
+            unsafe { translate_identity(root_address, 0xc000_0000) },
+            Ok(None)
+        );
+        assert_eq!(
+            unsafe { unmap_small_page_identity(root_address, 0xc000_0000) },
             Ok(None)
         );
     }
