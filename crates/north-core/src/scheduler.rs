@@ -166,6 +166,11 @@ impl<const N: usize> Scheduler<N> {
         self.current
     }
 
+    #[must_use]
+    pub const fn current_thread(&self) -> Option<usize> {
+        self.current
+    }
+
     pub fn thread(&self, index: usize) -> Result<ThreadControlBlock, SchedulerError> {
         self.threads
             .get(index)

@@ -1,0 +1,28 @@
+id = "NT-KE-0007"
+title = "Counting semaphore and recursive mutant dispatcher foundations"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/executive_sync.rs"
+tests = ["cargo test --workspace: north-core semaphore/mutant deterministic unit tests"]
+
+[behavior]
+summary = "The internal synchronization foundation implements a fixed-capacity counting semaphore whose zero-count wait blocks the current scheduler thread, deterministic FIFO wakeup consumes released count units, invalid zero/overflow releases are explicit errors, plus an owner-exclusive recursive mutant with recursion accounting, owner-only release, and observable abandonment state."
+preconditions = ["single-threaded or externally synchronized proof use", "wait callers use the scheduler's current running thread", "fixed wait capacity is selected statically"]
+requirements = [
+  "a nonzero semaphore wait consumes exactly one count unit without blocking",
+  "a zero-count wait queues the current thread once and blocks it through the scheduler",
+  "release wakes queued threads FIFO only while released count remains available",
+  "release count zero and releases exceeding the configured limit return explicit errors",
+  "a mutant can be recursively acquired only by its owner and released only by that owner",
+  "abandonment clears ownership/recursion and remains observable until the next acquisition",
+]
+uncertainty = [
+  "These are internal synchronization primitives and are not complete NT semaphore/mutant object semantics",
+  "object-manager integration, handle access checks, exact wait ordering across multiple objects, alertable/user-mode waits, APC interaction, priority boosting, IRQL rules, kernel object signaling state ownership, exact abandoned-status propagation, and multiprocessor synchronization remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented from general documented dispatcher-object concepts; exact Microsoft internal algorithms and validation order are not asserted."

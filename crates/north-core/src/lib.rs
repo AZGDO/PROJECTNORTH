@@ -5,6 +5,7 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod dispatcher;
+pub mod executive_sync;
 pub mod object;
 pub mod object_namespace;
 pub mod scheduler;
