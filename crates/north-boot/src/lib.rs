@@ -22,12 +22,13 @@ use north_core::system_calls::{
     nt_create_named_timer, nt_create_semaphore, nt_create_timer, nt_duplicate_handle,
     nt_expire_due_timers, nt_open_named_event, nt_open_named_mutant, nt_open_named_semaphore,
     nt_open_named_timer, nt_pulse_event, nt_query_event_state, nt_query_semaphore_state,
-    nt_release_mutant, nt_release_semaphore, nt_reset_event, nt_set_event, nt_set_timer,
-    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
-    nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer, CoreDispatcherTables,
-    EventObjectTable, MutantObjectTable, NamedCreateDisposition, NamedEventCreateRequest,
-    NamedMutantCreateRequest, NamedSemaphoreCreateRequest, NamedTimerCreateRequest,
-    NtWaitTimeoutValue, SemaphoreObjectTable, TimerObjectTable, EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
+    nt_query_timer, nt_release_mutant, nt_release_semaphore, nt_reset_event, nt_set_event,
+    nt_set_timer, nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout,
+    nt_wait_event, nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer,
+    CoreDispatcherTables, EventObjectTable, MutantObjectTable, NamedCreateDisposition,
+    NamedEventCreateRequest, NamedMutantCreateRequest, NamedSemaphoreCreateRequest,
+    NamedTimerCreateRequest, NtWaitTimeoutValue, SemaphoreObjectTable, TimerObjectTable,
+    EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
 use north_core::{ObjectAttributes, UnicodeString, OBJ_CASE_INSENSITIVE, OBJ_OPENIF};
 use north_hal_x64::acpi::{
@@ -473,6 +474,7 @@ const SYSCALL_WAIT_MULTIPLE_SERVICE: u64 = 0x5b;
 const SYSCALL_TIMER_CREATE_SERVICE: u64 = 0xcb;
 const SYSCALL_TIMER_OPEN_SERVICE: u64 = 0x13a;
 const SYSCALL_TIMER_SET_SERVICE: u64 = 0x62;
+const SYSCALL_TIMER_QUERY_SERVICE: u64 = 0x38;
 const SYSCALL_TIMER_CANCEL_SERVICE: u64 = 0x61;
 const SYSCALL_PROOF_RESULT: u64 = 0x4e4f_5254;
 const SYSCALL_PROOF_USER_SECRET: u64 = 0x1122_3344_5566_7788;
@@ -1247,6 +1249,60 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
             status.0
         ));
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_TIMER_QUERY_SERVICE {
+        if argument1 != 0 {
+            return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
+        }
+        if argument3 < 16 {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument2 == 0 || !unsafe { probe_user_writable_memory(root, argument2, 16) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if return_length_pointer != 0
+            && !unsafe { probe_user_writable_memory(root, return_length_pointer, 4) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
+        let queried = nt_query_timer(objects, handles, timers, argument0 as u32);
+        let status = match queried {
+            Ok(state) => {
+                let mut information = [0u8; 16];
+                information[..8].copy_from_slice(&state.due_tick.unwrap_or(0).to_le_bytes());
+                information[8] = u8::from(state.signaled);
+                if !unsafe { write_user_memory(root, argument2, information.as_ptr(), 9) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                if return_length_pointer != 0 {
+                    let length = 16u32.to_le_bytes();
+                    if !unsafe {
+                        write_user_memory(
+                            root,
+                            return_length_pointer,
+                            length.as_ptr(),
+                            length.len(),
+                        )
+                    } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                }
+                serial::print_str(
+                    "NORTH: object syscall timer query proof ok
+",
+                );
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
+        };
         return u64::from(status.0);
     }
     if service == SYSCALL_TIMER_CANCEL_SERVICE {
@@ -3782,6 +3838,50 @@ unsafe fn enter_syscall_user_mode_proof(
         0x75, 0x02, // jne ud2
         0xeb, 0x02, // jmp past ud2
         0x0f, 0x0b, // ud2 if opened timer set failed
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x31, 0xd2, // xor edx, edx (TimerBasicInformation)
+        0x49, 0xb8, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 64 (query output)
+        0x41, 0xb9, 0x10, 0x00, 0x00, 0x00, // mov r9d, 16
+        0x48, 0xb8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, // mov rax, -1 (padding canary)
+        0x48, 0xa3, 0xc8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 56], rax (query bytes 8..15)
+        0x48, 0xb8, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 80 (return-length output)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax
+        0xb8, 0x38, 0x00, 0x00, 0x00, // mov eax, SYSCALL_TIMER_QUERY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if timer query failed
+        0x48, 0xa1, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 64] (time remaining)
+        0x48, 0x85, 0xc0, // test rax, rax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if timer query time was nonzero
+        0xa0, 0xc8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov al, [USER_STACK_TOP - 56] (signal state)
+        0x3c, 0x01, // cmp al, 1
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if timer query signal state was false
+        0xa0, 0xcf, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov al, [USER_STACK_TOP - 49] (final padding byte)
+        0x3c, 0xff, // cmp al, 0xff
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if timer query overwrote padding
+        0xa1, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 80] (return length)
+        0x83, 0xf8, 0x10, // cmp eax, 16
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if timer query return length was not 16
         0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 120]
         0x49, 0x89, 0xc2, // mov r10, rax
