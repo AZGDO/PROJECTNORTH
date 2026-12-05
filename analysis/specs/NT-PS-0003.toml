@@ -9,7 +9,7 @@ implementation = "crates/north-abi/src/pe.rs"
 tests = ["cargo test --workspace: north-abi PE64 fixture layout and RVA translation tests"]
 
 [behavior]
-summary = "The parser validates documented DOS/PE signature placement, x64 COFF machine type, PE32+ optional-header magic and minimum size, header fields needed for image loading, section-table bounds, raw-section file bounds, deterministic RVA-to-file-offset translation through section virtual/raw extents, and structural export-directory/name lookup to exported function RVAs."
+summary = "The parser validates documented DOS/PE signature placement, x64 COFF machine type, PE32+ optional-header magic and minimum size, header fields needed for image loading, section-table bounds, raw-section file bounds, deterministic RVA-to-file-offset translation through section virtual/raw extents, and structural export-directory/name lookup and import-descriptor/DLL-name parsing to exported function RVAs."
 preconditions = ["input is a byte slice containing one complete image file", "higher layers perform signature validation, relocation, import resolution, and memory mapping before execution"]
 requirements = [
   "MZ and PE signatures and AMD64 machine type are required",
@@ -21,7 +21,7 @@ requirements = [
 ]
 uncertainty = [
   "This is file-format parsing infrastructure only and is not process creation or driver loader compatibility",
-  "Authenticode/signing, imports, export forwarding semantics/validation completeness, relocations, TLS, exception directories, load configuration, CFG, section memory permissions, image activation, dependencies, exact loader validation order, and execution remain unimplemented",
+  "Authenticode/signing, import thunk resolution/binding, export forwarding semantics/validation completeness, relocations, TLS, exception directories, load configuration, CFG, section memory permissions, image activation, dependencies, exact loader validation order, and execution remain unimplemented",
 ]
 
 [provenance]

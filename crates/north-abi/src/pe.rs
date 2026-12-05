@@ -77,6 +77,15 @@ pub struct DataDirectory {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImportDescriptor {
+    pub original_first_thunk: u32,
+    pub timestamp: u32,
+    pub forwarder_chain: u32,
+    pub name_rva: u32,
+    pub first_thunk: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExportDirectory {
     pub ordinal_base: u32,
     pub function_count: u32,
@@ -216,6 +225,54 @@ impl<'a> PeImage64<'a> {
         }))
     }
 
+    pub fn import_descriptor(&self, index: usize) -> Result<Option<ImportDescriptor>, PeError> {
+        let Some(directory) = self.data_directory(1)? else {
+            return Ok(None);
+        };
+        if directory.virtual_address == 0 {
+            return Ok(None);
+        }
+        let descriptor_rva = directory
+            .virtual_address
+            .checked_add(
+                u32::try_from(index)
+                    .map_err(|_| PeError::InvalidSectionBounds)?
+                    .checked_mul(20)
+                    .ok_or(PeError::InvalidSectionBounds)?,
+            )
+            .ok_or(PeError::InvalidSectionBounds)?;
+        if descriptor_rva >= directory.virtual_address.saturating_add(directory.size) {
+            return Err(PeError::InvalidSectionBounds);
+        }
+        let offset = self.rva_to_offset(descriptor_rva)?;
+        let bytes = self.bytes_at_offset(offset, 20).ok_or(PeError::Truncated)?;
+        let descriptor = ImportDescriptor {
+            original_first_thunk: u32_le(bytes, 0)?,
+            timestamp: u32_le(bytes, 4)?,
+            forwarder_chain: u32_le(bytes, 8)?,
+            name_rva: u32_le(bytes, 12)?,
+            first_thunk: u32_le(bytes, 16)?,
+        };
+        if descriptor.original_first_thunk == 0
+            && descriptor.name_rva == 0
+            && descriptor.first_thunk == 0
+        {
+            return Ok(None);
+        }
+        Ok(Some(descriptor))
+    }
+
+    pub fn c_string_at_rva(&self, rva: u32, max_len: usize) -> Result<&'a [u8], PeError> {
+        let offset = self.rva_to_offset(rva)?;
+        let bytes = self.data.get(offset..).ok_or(PeError::Truncated)?;
+        let end = bytes
+            .iter()
+            .take(max_len)
+            .position(|byte| *byte == 0)
+            .ok_or(PeError::Truncated)?;
+        Ok(&bytes[..end])
+    }
+
     pub fn export_directory(&self) -> Result<Option<ExportDirectory>, PeError> {
         let Some(directory) = self.data_directory(0)? else {
             return Ok(None);
@@ -294,6 +351,13 @@ mod tests {
         data[0x98 + 108..0x98 + 112].copy_from_slice(&16u32.to_le_bytes());
         data[0x108..0x10c].copy_from_slice(&0x1010u32.to_le_bytes());
         data[0x10c..0x110].copy_from_slice(&40u32.to_le_bytes());
+        data[0x110..0x114].copy_from_slice(&0x1070u32.to_le_bytes());
+        data[0x114..0x118].copy_from_slice(&40u32.to_le_bytes());
+        let import = 0x270;
+        data[import..import + 4].copy_from_slice(&0x1090u32.to_le_bytes());
+        data[import + 12..import + 16].copy_from_slice(&0x10a0u32.to_le_bytes());
+        data[import + 16..import + 20].copy_from_slice(&0x1090u32.to_le_bytes());
+        data[0x2a0..0x2a8].copy_from_slice(b"hal.dll ");
         let export = 0x210;
         data[export + 12..export + 16].copy_from_slice(&0x1050u32.to_le_bytes());
         data[export + 16..export + 20].copy_from_slice(&1u32.to_le_bytes());
@@ -338,6 +402,19 @@ mod tests {
         assert_eq!(exports.name_count, 1);
         assert_eq!(image.find_export(b"DriverEntry"), Ok(Some(0x1100)));
         assert_eq!(image.find_export(b"Missing"), Ok(None));
+    }
+
+    #[test]
+    fn import_descriptors_and_names_are_structurally_resolved() {
+        let data = fixture();
+        let image = PeImage64::parse(&data).unwrap();
+        let import = image.import_descriptor(0).unwrap().unwrap();
+        assert_eq!(import.original_first_thunk, 0x1090);
+        assert_eq!(
+            image.c_string_at_rva(import.name_rva, 64),
+            Ok(b"hal.dll".as_slice())
+        );
+        assert_eq!(image.import_descriptor(1), Ok(None));
     }
 
     #[test]
