@@ -21,6 +21,7 @@ pub enum SecurityError {
     InvalidLength,
     InvalidSubAuthorityCount,
     MalformedAcl,
+    MalformedSecurityDescriptor,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -104,6 +105,130 @@ pub fn parse_sid(data: &[u8]) -> Result<(Sid, usize), SecurityError> {
         },
         len,
     ))
+}
+
+pub const SECURITY_DESCRIPTOR_REVISION: u8 = 1;
+pub const SECURITY_DESCRIPTOR_HEADER_BYTES: usize = 20;
+pub const SE_OWNER_DEFAULTED: u16 = 0x0001;
+pub const SE_GROUP_DEFAULTED: u16 = 0x0002;
+pub const SE_DACL_PRESENT: u16 = 0x0004;
+pub const SE_DACL_DEFAULTED: u16 = 0x0008;
+pub const SE_SACL_PRESENT: u16 = 0x0010;
+pub const SE_SACL_DEFAULTED: u16 = 0x0020;
+pub const SE_DACL_AUTO_INHERITED: u16 = 0x0400;
+pub const SE_SACL_AUTO_INHERITED: u16 = 0x0800;
+pub const SE_DACL_PROTECTED: u16 = 0x1000;
+pub const SE_SACL_PROTECTED: u16 = 0x2000;
+pub const SE_SELF_RELATIVE: u16 = 0x8000;
+
+fn u16_le(data: &[u8], offset: usize) -> Result<u16, SecurityError> {
+    let bytes = data
+        .get(offset..offset + 2)
+        .ok_or(SecurityError::Truncated)?;
+    Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+}
+
+fn u32_le(data: &[u8], offset: usize) -> Result<u32, SecurityError> {
+    let bytes = data
+        .get(offset..offset + 4)
+        .ok_or(SecurityError::Truncated)?;
+    Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+/// Parsed self-relative security-descriptor header and component offsets.
+///
+/// This is a read-only view over caller-owned bytes. It validates structural
+/// bounds and any present ACLs but deliberately does not enforce complete NT
+/// control-bit combinations or object-specific access semantics.
+#[derive(Clone, Copy, Debug)]
+pub struct SecurityDescriptorView<'a> {
+    data: &'a [u8],
+    control: u16,
+    owner_offset: u32,
+    group_offset: u32,
+    sacl_offset: u32,
+    dacl_offset: u32,
+}
+
+impl<'a> SecurityDescriptorView<'a> {
+    pub fn parse(data: &'a [u8]) -> Result<Self, SecurityError> {
+        if data.len() < SECURITY_DESCRIPTOR_HEADER_BYTES {
+            return Err(SecurityError::Truncated);
+        }
+        if data[0] != SECURITY_DESCRIPTOR_REVISION {
+            return Err(SecurityError::InvalidRevision);
+        }
+        let control = u16_le(data, 2)?;
+        if control & SE_SELF_RELATIVE == 0 {
+            return Err(SecurityError::MalformedSecurityDescriptor);
+        }
+        let descriptor = Self {
+            data,
+            control,
+            owner_offset: u32_le(data, 4)?,
+            group_offset: u32_le(data, 8)?,
+            sacl_offset: u32_le(data, 12)?,
+            dacl_offset: u32_le(data, 16)?,
+        };
+        descriptor.component_bytes(descriptor.owner_offset)?;
+        descriptor.component_bytes(descriptor.group_offset)?;
+        if control & SE_DACL_PRESENT != 0 {
+            if descriptor.dacl_offset == 0 {
+                return Err(SecurityError::MalformedSecurityDescriptor);
+            }
+            AclView::parse(descriptor.component_bytes(descriptor.dacl_offset)?)?;
+        }
+        if control & SE_SACL_PRESENT != 0 {
+            if descriptor.sacl_offset == 0 {
+                return Err(SecurityError::MalformedSecurityDescriptor);
+            }
+            AclView::parse(descriptor.component_bytes(descriptor.sacl_offset)?)?;
+        }
+        Ok(descriptor)
+    }
+
+    fn component_bytes(&self, offset: u32) -> Result<&'a [u8], SecurityError> {
+        if offset == 0 {
+            return Ok(&self.data[..0]);
+        }
+        let start = usize::try_from(offset).map_err(|_| SecurityError::InvalidLength)?;
+        self.data
+            .get(start..)
+            .ok_or(SecurityError::MalformedSecurityDescriptor)
+    }
+
+    #[must_use]
+    pub const fn control(&self) -> u16 {
+        self.control
+    }
+
+    pub fn owner(&self) -> Result<Option<(Sid, usize)>, SecurityError> {
+        if self.owner_offset == 0 {
+            return Ok(None);
+        }
+        parse_sid(self.component_bytes(self.owner_offset)?).map(Some)
+    }
+
+    pub fn group(&self) -> Result<Option<(Sid, usize)>, SecurityError> {
+        if self.group_offset == 0 {
+            return Ok(None);
+        }
+        parse_sid(self.component_bytes(self.group_offset)?).map(Some)
+    }
+
+    pub fn dacl(&self) -> Result<Option<AclView<'a>>, SecurityError> {
+        if self.control & SE_DACL_PRESENT == 0 {
+            return Ok(None);
+        }
+        AclView::parse(self.component_bytes(self.dacl_offset)?).map(Some)
+    }
+
+    pub fn sacl(&self) -> Result<Option<AclView<'a>>, SecurityError> {
+        if self.control & SE_SACL_PRESENT == 0 {
+            return Ok(None);
+        }
+        AclView::parse(self.component_bytes(self.sacl_offset)?).map(Some)
+    }
 }
 
 pub fn sid_matches_bytes(sid: &Sid, data: &[u8]) -> Result<bool, SecurityError> {
@@ -316,5 +441,50 @@ mod tests {
         assert_eq!(check_access_mask(&acl, &[sid], 0x3), Ok(false));
         assert_eq!(check_access_mask(&acl, &[], 0x1), Ok(false));
         assert_eq!(check_access_mask(&acl, &[], 0), Ok(true));
+    }
+    #[test]
+    fn self_relative_security_descriptor_parses_owner_and_dacl() {
+        let sid = subject();
+        let acl = acl_with_aces(&[(ACCESS_ALLOWED_ACE_TYPE, 0x3, sid)]);
+        let mut sid_bytes = [0; 64];
+        let sid_len = sid.encode_into(&mut sid_bytes).unwrap();
+        let owner_offset = 20u32;
+        let group_offset = owner_offset + sid_len as u32;
+        let dacl_offset = group_offset + sid_len as u32;
+        let mut bytes = std::vec::Vec::new();
+        bytes.push(SECURITY_DESCRIPTOR_REVISION);
+        bytes.push(0);
+        bytes.extend_from_slice(&(SE_SELF_RELATIVE | SE_DACL_PRESENT).to_le_bytes());
+        bytes.extend_from_slice(&owner_offset.to_le_bytes());
+        bytes.extend_from_slice(&group_offset.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&dacl_offset.to_le_bytes());
+        bytes.extend_from_slice(&sid_bytes[..sid_len]);
+        bytes.extend_from_slice(&sid_bytes[..sid_len]);
+        bytes.extend_from_slice(&acl);
+
+        let descriptor = SecurityDescriptorView::parse(&bytes).unwrap();
+        assert_eq!(descriptor.control() & SE_SELF_RELATIVE, SE_SELF_RELATIVE);
+        assert_eq!(descriptor.owner().unwrap().unwrap().0, sid);
+        assert_eq!(descriptor.group().unwrap().unwrap().0, sid);
+        let dacl = descriptor.dacl().unwrap().unwrap();
+        assert_eq!(check_access_mask(&dacl, &[sid], 0x3), Ok(true));
+    }
+
+    #[test]
+    fn security_descriptor_rejects_non_self_relative_and_malformed_bounds() {
+        let mut bytes = [0u8; SECURITY_DESCRIPTOR_HEADER_BYTES];
+        bytes[0] = SECURITY_DESCRIPTOR_REVISION;
+        bytes[2..4].copy_from_slice(&SE_DACL_PRESENT.to_le_bytes());
+        assert!(matches!(
+            SecurityDescriptorView::parse(&bytes),
+            Err(SecurityError::MalformedSecurityDescriptor)
+        ));
+        bytes[2..4].copy_from_slice(&(SE_SELF_RELATIVE | SE_DACL_PRESENT).to_le_bytes());
+        bytes[16..20].copy_from_slice(&100u32.to_le_bytes());
+        assert!(matches!(
+            SecurityDescriptorView::parse(&bytes),
+            Err(SecurityError::MalformedSecurityDescriptor)
+        ));
     }
 }

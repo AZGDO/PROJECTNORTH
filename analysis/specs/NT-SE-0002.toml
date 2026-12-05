@@ -1,0 +1,27 @@
+id = "NT-SE-0002"
+title = "Self-relative security descriptor structural parser"
+state = "specified"
+owner = "security"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-core/src/security.rs"
+tests = ["cargo test --workspace: north-core security-descriptor fixture decode tests"]
+
+[behavior]
+summary = "The parser validates the public 20-byte self-relative security-descriptor header, revision, little-endian control bits and owner/group/SACL/DACL offsets, bounds component offsets against the caller-owned byte slice, parses present ACLs structurally, and exposes owner/group SIDs plus DACL/SACL views without copying."
+preconditions = ["input bytes represent a self-relative descriptor", "higher layers enforce object-type-specific control combinations and access policy"]
+requirements = [
+  "revision and self-relative control requirements are validated before component parsing",
+  "a present DACL or SACL must have a nonzero in-bounds offset and structurally valid ACL",
+  "zero owner/group offsets are represented as absent rather than malformed",
+  "owner and group binary SIDs round-trip exactly through the parser",
+  "non-self-relative descriptors, truncated headers, and out-of-bounds component offsets are rejected explicitly",
+]
+uncertainty = [
+  "Only documented self-relative structural layout is implemented; complete NT security-descriptor semantics are not implemented",
+  "absolute descriptors, mandatory labels, resource attributes, central policy, conditional ACEs, compound ACEs, object ACEs, inheritance validation, canonical ordering, control-bit combination rules, object-specific access evaluation, and exact validation order remain unimplemented",
+]
+
+[provenance]
+notes = "Based on the documented public Windows security-descriptor layout and existing PROJECTNORTH SID/ACL binary parsers; exact internal Security Reference Monitor behavior is not asserted."
