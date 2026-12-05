@@ -99,6 +99,9 @@ static mut NORTH_INT3_SEEN: u8 = 0;
 static mut NORTH_LAPIC_TIMER_SEEN: u32 = 0;
 #[no_mangle]
 static mut NORTH_ISA_TIMER_SEEN: u32 = 0;
+static mut DEMAND_PAGE_DATA_FRAME: u64 = 0;
+static mut DEMAND_PAGE_TABLE_FRAME: u64 = 0;
+static mut DEMAND_PAGE_RESOLVED: u8 = 0;
 static mut CPU_LOCAL_STATE: CpuLocalState = CpuLocalState {
     self_address: 0,
     kernel_rsp0: 0,
@@ -108,6 +111,8 @@ static mut CPU_LOCAL_STATE: CpuLocalState = CpuLocalState {
 };
 
 const LAPIC_EOI_ADDRESS: u64 = LAPIC_BASE + LAPIC_EOI as u64;
+const DEMAND_PAGE_VIRTUAL: u64 = 0xc020_0000;
+const DEMAND_PAGE_MAGIC: u64 = 0x4e4f_5254_4844_454d;
 const USER_CODE_VIRTUAL: u64 = 0xc000_0000;
 const USER_STACK_VIRTUAL: u64 = 0xc000_1000;
 const USER_STACK_TOP: u64 = 0xc000_2000;
@@ -144,24 +149,63 @@ macro_rules! exception_stub_error {
 #[unsafe(naked)]
 unsafe extern "C" fn exception_common() {
     core::arch::naked_asm!(
-        "mov rcx, [rsp]",
-        "mov rdx, [rsp + 8]",
-        "mov r8, [rsp + 16]",
-        "xor r9d, r9d",
+        "push rax",
+        "push rcx",
+        "push rdx",
+        "push rbx",
+        "push rbp",
+        "push rsi",
+        "push rdi",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "push r12",
+        "push r13",
+        "push r14",
+        "push r15",
+        "mov rbp, rsp",
+        "mov rdi, [rbp + 120]",
+        "mov rsi, [rbp + 128]",
+        "mov rdx, [rbp + 136]",
+        "mov rcx, cr2",
         "and rsp, -16",
-        "sub rsp, 32",
         "call {}",
+        "mov rsp, rbp",
+        "pop r15",
+        "pop r14",
+        "pop r13",
+        "pop r12",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdi",
+        "pop rsi",
+        "pop rbp",
+        "pop rbx",
+        "pop rdx",
+        "pop rcx",
+        "pop rax",
+        "add rsp, 16",
+        "iretq",
         sym north_exception_report
     )
 }
 
 #[no_mangle]
-unsafe extern "efiapi" fn north_exception_report(
+unsafe extern "sysv64" fn north_exception_report(
     vector: u64,
     error_code: u64,
     rip: u64,
-    _unused: u64,
-) -> ! {
+    cr2: u64,
+) -> u64 {
+    if vector == 14 && unsafe { resolve_demand_page_fault(cr2) } {
+        serial::print_fmt(format_args!(
+            "NORTH: demand fault resolved cr2 {cr2:#x} rip {rip:#x}\n"
+        ));
+        return 1;
+    }
     serial::print_fmt(format_args!(
         "NORTH: exception vector {vector} error {error_code:#x} rip {rip:#x}\n"
     ));
@@ -943,6 +987,81 @@ unsafe fn kernel_context_switch_proof() -> bool {
     seen == 1
 }
 
+/// Resolve the single controlled demand-page proof fault.
+///
+/// # Safety
+/// Runs in the controlled exception path with interrupts masked. The static
+/// frames must be valid, page-aligned, exclusively owned physical frames.
+unsafe fn resolve_demand_page_fault(cr2: u64) -> bool {
+    if cr2 & !0xfff != DEMAND_PAGE_VIRTUAL {
+        return false;
+    }
+    let resolved = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(DEMAND_PAGE_RESOLVED)) };
+    if resolved != 0 {
+        return false;
+    }
+    let data_frame =
+        unsafe { core::ptr::read_volatile(core::ptr::addr_of!(DEMAND_PAGE_DATA_FRAME)) };
+    let table_frame =
+        unsafe { core::ptr::read_volatile(core::ptr::addr_of!(DEMAND_PAGE_TABLE_FRAME)) };
+    if data_frame == 0 || table_frame == 0 {
+        return false;
+    }
+    unsafe {
+        core::ptr::write_volatile(data_frame as *mut u64, DEMAND_PAGE_MAGIC);
+    }
+    let tables = unsafe { &mut *core::ptr::addr_of_mut!(IDENTITY_PAGE_TABLES) };
+    let pml4_physical = core::ptr::from_mut(&mut tables.pml4) as u64;
+    let mut table_frame = Some(table_frame);
+    let mut allocate_table = || table_frame.take();
+    let mapped = unsafe {
+        map_small_page_identity(
+            pml4_physical,
+            DEMAND_PAGE_VIRTUAL,
+            data_frame,
+            false,
+            &mut allocate_table,
+        )
+    };
+    if mapped.is_ok() {
+        unsafe {
+            core::ptr::write_volatile(core::ptr::addr_of_mut!(DEMAND_PAGE_RESOLVED), 1);
+        }
+    }
+    mapped.is_ok()
+}
+
+/// Prove that a page fault can allocate its already-reserved backing frame,
+/// resume the faulting instruction, and observe the populated memory.
+///
+/// # Safety
+/// Requires the controlled single-processor identity-mapped proof environment
+/// and exclusively owned aligned frames.
+unsafe fn demand_paging_proof(data_frame: u64, table_frame: u64) -> bool {
+    if data_frame >= IDENTITY_MAP_BYTES_1GIB || table_frame >= IDENTITY_MAP_BYTES_1GIB {
+        serial::print_str(
+            "NORTH: demand frames outside identity range
+",
+        );
+        return false;
+    }
+    unsafe {
+        core::ptr::write_volatile(core::ptr::addr_of_mut!(DEMAND_PAGE_DATA_FRAME), data_frame);
+        core::ptr::write_volatile(
+            core::ptr::addr_of_mut!(DEMAND_PAGE_TABLE_FRAME),
+            table_frame,
+        );
+        core::ptr::write_volatile(core::ptr::addr_of_mut!(DEMAND_PAGE_RESOLVED), 0);
+    }
+    let value = unsafe { core::ptr::read_volatile(DEMAND_PAGE_VIRTUAL as *const u64) };
+    serial::print_fmt(format_args!(
+        "NORTH: demand paging read ok{}
+",
+        (value == DEMAND_PAGE_MAGIC) as u8
+    ));
+    value == DEMAND_PAGE_MAGIC
+}
+
 /// Map and enter a two-instruction ring3 proof program whose second SYSCALL
 /// deliberately terminates in controlled kernel evidence.
 ///
@@ -1197,17 +1316,30 @@ pub unsafe fn boot_proof(
         return Err(uefi::EFI_LOAD_ERROR);
     }
 
-    let (Ok(code_frame), Ok(stack_frame), Ok(page_table_frame)) = (
+    let (
+        Ok(code_frame),
+        Ok(stack_frame),
+        Ok(page_table_frame),
+        Ok(demand_data_frame),
+        Ok(demand_table_frame),
+    ) = (
         allocator.allocate(1, 1),
         allocator.allocate(1, 1),
         allocator.allocate(1, 1),
-    ) else {
-        serial::print_str("NORTH: syscall frame allocation failed\n");
+        allocator.allocate(1, 1),
+        allocator.allocate(1, 1),
+    )
+    else {
+        serial::print_str("NORTH: proof frame allocation failed\n");
         return Err(uefi::EFI_LOAD_ERROR);
     };
     serial::print_str("NORTH: proof complete\n");
     if !unsafe { kernel_context_switch_proof() } {
         serial::print_str("NORTH: kernel context proof failed\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    }
+    if !unsafe { demand_paging_proof(demand_data_frame, demand_table_frame) } {
+        serial::print_str("NORTH: demand paging proof failed\n");
         return Err(uefi::EFI_LOAD_ERROR);
     }
     if !unsafe { enter_syscall_user_mode_proof(code_frame, stack_frame, page_table_frame) } {

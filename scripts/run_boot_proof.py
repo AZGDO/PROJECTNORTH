@@ -34,6 +34,8 @@ PROOF_MARKERS = [
     "NORTH: proof complete",
     "NORTH: syscall msr configured",
     "NORTH: kernel context roundtrip seen1",
+    "NORTH: demand fault resolved cr2 0xc0200000 rip 0x",
+    "NORTH: demand paging read ok1",
     "NORTH: syscall user_copy ok",
     "NORTH: syscall ring3 roundtrip count 2",
     "NORTH: exception vector 0 error 0x0 rip 0x",
