@@ -1,0 +1,27 @@
+id = "NT-PS-0003"
+title = "PE32+ kernel-image structural parser foundation"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-abi/src/pe.rs"
+tests = ["cargo test --workspace: north-abi PE64 fixture layout and RVA translation tests"]
+
+[behavior]
+summary = "The parser validates documented DOS/PE signature placement, x64 COFF machine type, PE32+ optional-header magic and minimum size, header fields needed for image loading, section-table bounds, raw-section file bounds, and deterministic RVA-to-file-offset translation through section virtual/raw extents."
+preconditions = ["input is a byte slice containing one complete image file", "higher layers perform signature validation, relocation, import resolution, and memory mapping before execution"]
+requirements = [
+  "MZ and PE signatures and AMD64 machine type are required",
+  "PE32+ optional headers expose exact little-endian entry point, image base, alignment, image size, subsystem, characteristics, and data-directory-count fields",
+  "the section table and every raw section extent must be in bounds",
+  "RVA translation uses the larger of virtual and raw section span but rejects bytes backed only by zero-filled virtual memory",
+  "truncated, wrong-machine, malformed, or unmapped inputs return explicit errors",
+]
+uncertainty = [
+  "This is file-format parsing infrastructure only and is not process creation or driver loader compatibility",
+  "Authenticode/signing, imports, exports, relocations, TLS, exception directories, load configuration, CFG, section memory permissions, image activation, dependencies, exact loader validation order, and execution remain unimplemented",
+]
+
+[provenance]
+notes = "Based on the documented public PE/COFF format. It establishes structural parsing only and does not assert internal Microsoft loader behavior."

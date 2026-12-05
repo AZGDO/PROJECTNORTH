@@ -6,6 +6,8 @@
 
 #![no_std]
 
+pub mod pe;
+
 /// Compatibility state mirrored by machine-readable matrices.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum CompatibilityState {
