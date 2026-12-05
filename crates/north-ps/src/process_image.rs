@@ -189,13 +189,13 @@ where
     let zeroes = [0u8; PAGE_SIZE as usize];
     for page in 0..page_count {
         space
-            .write_virtual(base_address + page * PAGE_SIZE, &zeroes, write_physical)
+            .write_virtual_initialization(base_address + page * PAGE_SIZE, &zeroes, write_physical)
             .map_err(ProcessImageError::AddressSpace)?;
     }
 
     let header_len = (image.optional.size_of_headers).min(layout.size_of_image) as usize;
     space
-        .write_virtual(base_address, &source[..header_len], write_physical)
+        .write_virtual_initialization(base_address, &source[..header_len], write_physical)
         .map_err(ProcessImageError::AddressSpace)?;
     for section in layout.sections() {
         let len = copy_len(section.virtual_size, section.raw_size) as usize;
@@ -207,7 +207,7 @@ where
             .checked_add(u64::from(section.virtual_address))
             .ok_or(ProcessImageError::RvaOverflow)?;
         space
-            .write_virtual(
+            .write_virtual_initialization(
                 destination,
                 &source[raw_start..raw_start + len],
                 write_physical,

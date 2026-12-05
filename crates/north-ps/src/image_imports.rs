@@ -192,9 +192,13 @@ fn scan_imports<const RANGES: usize, const PAGES: usize, const MODULES: usize>(
             }
             if let (Some(space), Some(physical_memory)) = (space, physical.as_deref_mut()) {
                 let target = checked_address(loaded_base, iat_rva)?;
-                space.write_virtual(target, &resolved.to_le_bytes(), &mut |address, bytes| {
-                    physical_memory.write(address, bytes);
-                })?;
+                space.write_virtual_initialization(
+                    target,
+                    &resolved.to_le_bytes(),
+                    &mut |address, bytes| {
+                        physical_memory.write(address, bytes);
+                    },
+                )?;
             }
             summary.resolved_thunks += 1;
         }

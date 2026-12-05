@@ -114,7 +114,7 @@ pub fn apply_base_relocations<const RANGES: usize, const PAGES: usize>(
                         physical.read(address, output);
                     })?;
                     let relocated = u64::from_le_bytes(bytes).wrapping_add(delta);
-                    space.write_virtual(
+                    space.write_virtual_initialization(
                         target,
                         &relocated.to_le_bytes(),
                         &mut |address, input| {

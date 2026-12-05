@@ -19,6 +19,7 @@ pub enum AddressSpaceError {
     FrameCountMismatch,
     AlreadyMapped,
     Unmapped,
+    AccessDenied,
 }
 
 impl From<VirtualSpaceError> for AddressSpaceError {
@@ -150,8 +151,37 @@ impl<const RANGES: usize, const PAGES: usize> AddressSpace<RANGES, PAGES> {
     pub fn write_virtual<F>(
         &self,
         virtual_address: u64,
+        bytes: &[u8],
+        write_physical: &mut F,
+    ) -> Result<(), AddressSpaceError>
+    where
+        F: FnMut(u64, &[u8]),
+    {
+        self.write_virtual_impl(virtual_address, bytes, write_physical, true)
+    }
+
+    /// Write through sparse mappings while ignoring writable permissions. This
+    /// models the loader/initialization window before backing pages are exposed
+    /// for execution; callers performing runtime copies must use
+    /// `write_virtual` instead.
+    pub fn write_virtual_initialization<F>(
+        &self,
+        virtual_address: u64,
+        bytes: &[u8],
+        write_physical: &mut F,
+    ) -> Result<(), AddressSpaceError>
+    where
+        F: FnMut(u64, &[u8]),
+    {
+        self.write_virtual_impl(virtual_address, bytes, write_physical, false)
+    }
+
+    fn write_virtual_impl<F>(
+        &self,
+        virtual_address: u64,
         mut bytes: &[u8],
         write_physical: &mut F,
+        enforce_writable: bool,
     ) -> Result<(), AddressSpaceError>
     where
         F: FnMut(u64, &[u8]),
@@ -164,6 +194,9 @@ impl<const RANGES: usize, const PAGES: usize> AddressSpace<RANGES, PAGES> {
             let mapping = self
                 .mapping_for_page(virtual_page)
                 .ok_or(AddressSpaceError::Unmapped)?;
+            if enforce_writable && !mapping.permissions.writable {
+                return Err(AddressSpaceError::AccessDenied);
+            }
             let chunk_len = bytes.len().min(PAGE_SIZE as usize - page_offset);
             let physical = mapping
                 .physical_frame
@@ -357,5 +390,31 @@ mod tests {
             space.write_virtual(base + PAGE_SIZE, &[1], &mut writer),
             Err(AddressSpaceError::Unmapped)
         );
+    }
+
+    #[test]
+    fn write_virtual_enforces_page_writability() {
+        let mut space = AddressSpace::<4, 2>::new(0x100, 0x20).unwrap();
+        let base = space.reserve_pages(1, 1).unwrap();
+        space
+            .map_reserved_pages(
+                base,
+                &[3],
+                PagePermissions {
+                    user_accessible: true,
+                    writable: false,
+                    executable: false,
+                },
+            )
+            .unwrap();
+        let mut memory = [0u8; 0x4000];
+        let mut write_physical = |address: u64, bytes: &[u8]| {
+            memory[address as usize..address as usize + bytes.len()].copy_from_slice(bytes);
+        };
+        assert_eq!(
+            space.write_virtual(base, &[0xaa], &mut write_physical),
+            Err(AddressSpaceError::AccessDenied)
+        );
+        assert_eq!(memory[3 * 4096], 0);
     }
 }

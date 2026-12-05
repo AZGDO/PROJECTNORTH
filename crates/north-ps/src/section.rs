@@ -517,6 +517,16 @@ mod tests {
         assert_eq!(view.base_address, 0x20_000);
         assert!(!view.permissions.writable);
         assert!(!view.permissions.executable);
+        let mut memory = [0u8; 0x4000];
+        let mut write_physical = |address: u64, bytes: &[u8]| {
+            memory[address as usize..address as usize + bytes.len()].copy_from_slice(bytes);
+        };
+        assert_eq!(
+            process
+                .address_space()
+                .write_virtual(view.base_address, &[0xaa], &mut write_physical,),
+            Err(north_mm::address_space::AddressSpaceError::AccessDenied)
+        );
         assert_eq!(
             nt_close_section(&mut objects, &mut handles, &mut sections, handle),
             NtStatus::SUCCESS

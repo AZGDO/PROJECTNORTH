@@ -1,0 +1,27 @@
+id = "NT-MM-0009"
+title = "Sparse process-memory write protection foundation"
+state = "specified"
+owner = "memory"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-mm/src/address_space.rs"
+tests = ["cargo test --workspace: north-mm write-protection tests", "cargo test --workspace: north-ps read-only section-view write denial and loader initialization tests"]
+
+[behavior]
+summary = "The sparse process address-space model rejects runtime byte writes to pages whose mapping is not writable before invoking the physical-memory writer. A separately named initialization write path may ignore writable bits only to model loader/backing initialization before pages are exposed for execution; normal runtime copies must use the enforcing path. Reads remain kernel-side sparse backing reads because this model does not yet distinguish read permissions or hardware ring enforcement."
+preconditions = ["single-threaded or externally synchronized proof use", "permissions are sparse metadata only and are not yet enforced by hardware page tables", "loader initialization writes occur before the image or backing pages are exposed to user execution"]
+requirements = [
+  "runtime writes check each target page's writable permission before writing that page chunk",
+  "unmapped pages still fail as unmapped before any physical write for that page",
+  "read-only section views reject runtime write attempts without invoking the physical writer",
+  "image copying, relocation fixups, and import thunk initialization use the explicit initialization path rather than weakening runtime write checks",
+  "a cross-page write may complete earlier writable pages before failing at a later protected or unmapped page, matching the byte-copy nature of this internal model",
+]
+uncertainty = [
+  "This is not complete NT memory protection semantics",
+  "hardware page-table enforcement, read/execute-only access distinctions, guard pages, copy-on-write, write-watch, NX policy, user/supervisor enforcement, fault behavior, exact partial-copy contracts, loader activation ordering, and concurrency remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from required memory-protection behavior; exact Microsoft memory-manager behavior is not asserted."
