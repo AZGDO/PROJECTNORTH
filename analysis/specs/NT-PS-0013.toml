@@ -1,0 +1,29 @@
+id = "NT-PS-0013"
+title = "Waitable process object foundation"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-ps/src/process_object.rs"
+tests = ["cargo test --workspace: north-ps waitable process object lifecycle/rollback/access tests"]
+
+[behavior]
+summary = "The fixed-capacity process foundation creates a process-table entry and generation-protected process object transactionally, records process/parent identity in object metadata, supports explicit activation and immediate active-process termination in the narrow host lifecycle, exposes synchronization-event completion to blocked scheduler waiters, reports state and exit status through query-enabled handles, removes completion state when specialized close destroys the object, and rolls back process/object/handle state if creation fails."
+preconditions = ["single-threaded or externally synchronized proof use", "parent identity is an internal fixed-capacity process index rather than a process handle", "thread rundown is explicitly outside process object termination", "fixed object and waiter capacity is selected statically"]
+requirements = [
+  "process creation validates parent and address-space bounds before object mutation",
+  "object-table, handle-table, or process-object-table failure removes the initializing process and all partial object state",
+  "activation requires set-information access, termination requires terminate access, waiting requires synchronization access, and querying requires query access",
+  "only active processes can terminate through this narrow path; termination records the supplied exit status",
+  "termination signals the completion event once and wakes a queued waiter according to synchronization-event rules",
+  "closing the final handle removes object completion state but does not terminate or erase the process-table entry",
+]
+uncertainty = [
+  "This is not exact NtCreateProcess, NtCreateProcessEx, NtTerminateProcess, NtWaitForSingleObject, NtQueryInformationProcess, or process object semantics",
+  "thread creation/r rundown, final-thread termination rules, process handles as parents, object security, exact access masks, process IDs, image/address-space activation, job membership, debug/exception ports, object references, SMP locking, IRQL policy, and production object deletion callbacks remain unimplemented",
+  "synchronization-event wakeup is treated as wait completion; no reacquisition protocol is implied",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from documented waitable process-object concepts; exact Microsoft internal behavior is not asserted."

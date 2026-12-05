@@ -13,6 +13,7 @@ pub mod image_loader;
 pub mod image_memory;
 pub mod image_reloc;
 pub mod process_image;
+pub mod process_object;
 pub mod section;
 pub mod thread_object;
 use north_core::executive_sync::MutantError;
@@ -129,6 +130,17 @@ impl<
         };
         self.processes[index] = Some(Process::new(parent, user_base_page, user_page_count)?);
         Ok(index)
+    }
+
+    /// Remove an initializing process for transactional creation rollback.
+    /// Active or terminating processes cannot be erased because threads or
+    /// object state may already observe them.
+    pub fn remove_initializing(&mut self, index: usize) -> Result<(), ProcessError> {
+        if self.process(index)?.state != ProcessState::Initializing {
+            return Err(ProcessError::InvalidState);
+        }
+        self.processes[index] = None;
+        Ok(())
     }
 
     pub fn activate(&mut self, index: usize) -> Result<(), ProcessError> {
