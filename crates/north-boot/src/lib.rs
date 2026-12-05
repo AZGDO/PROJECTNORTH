@@ -617,6 +617,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 );
             }
         }
+        if status == north_core::NtStatus::INVALID_HANDLE && argument0 as u32 == u32::MAX {
+            serial::print_str(
+                "NORTH: object syscall invalid handle proof ok
+",
+            );
+        }
         return u64::from(status.0);
     }
     if service == SYSCALL_SEMAPHORE_CREATE_SERVICE {
@@ -1967,6 +1973,13 @@ unsafe fn enter_syscall_user_mode_proof(
         0x49, 0x89, 0xc2, // mov r10, rax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
+        0x41, 0xba, 0xff, 0xff, 0xff, 0xff, // mov r10d, 0xffffffff (invalid handle)
+        0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, // cmp eax, STATUS_INVALID_HANDLE
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if invalid handle was accepted
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof
