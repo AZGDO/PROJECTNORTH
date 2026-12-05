@@ -1910,6 +1910,155 @@ pub fn nt_create_timer<
     Ok((handle, object))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NamedTimerCreateRequest<'a> {
+    pub name: &'a str,
+    pub desired_access: u32,
+    pub timer_type: u32,
+    pub open_if: bool,
+    pub case_insensitive: bool,
+    pub security_descriptor: Option<&'a [u8]>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NamedTimerCreate {
+    pub handle: u32,
+    pub object: usize,
+    pub disposition: NamedCreateDisposition,
+}
+
+/// Create or open a fixed-capacity named timer with explicit rollback. Existing
+/// objects must have compatible synchronization/notification type metadata.
+pub fn nt_create_named_timer<
+    const N: usize,
+    const H: usize,
+    const TIMERS: usize,
+    const WAITERS: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    timer_objects: &mut TimerObjectTable<TIMERS, WAITERS>,
+    directory: &mut ObjectDirectory<ENTRIES>,
+    request: NamedTimerCreateRequest<'_>,
+) -> Result<NamedTimerCreate, NtStatus> {
+    let Some(decoded_type) = timer_type_from_raw(request.timer_type) else {
+        return Err(NtStatus::INVALID_PARAMETER);
+    };
+    match directory.lookup_with_mode(request.name, request.case_insensitive) {
+        Ok((existing, ObjectTypeTag::Timer)) => {
+            if !request.open_if {
+                return Err(NtStatus::OBJECT_NAME_COLLISION);
+            }
+            let metadata = objects
+                .metadata(existing, ObjectTypeTag::Timer)
+                .map_err(object_open_status)?;
+            if metadata != u64::from(decoded_type as u8) {
+                return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+            }
+            let handle = handles
+                .open(
+                    objects,
+                    existing,
+                    ObjectTypeTag::Timer,
+                    request.desired_access,
+                )
+                .map_err(object_open_status)?;
+            return Ok(NamedTimerCreate {
+                handle,
+                object: existing,
+                disposition: NamedCreateDisposition::OpenedExisting,
+            });
+        }
+        Ok(_) => return Err(NtStatus::OBJECT_TYPE_MISMATCH),
+        Err(NamespaceError::NotFound) => {}
+        Err(error) => return Err(namespace_status(error)),
+    }
+
+    let object = objects
+        .create_with_security(ObjectTypeTag::Timer, request.security_descriptor)
+        .map_err(|error| match error {
+            ObjectError::TableFull => NtStatus::INSUFFICIENT_RESOURCES,
+            ObjectError::Security(_) | ObjectError::SecurityDescriptorTooLarge => {
+                NtStatus::INVALID_PARAMETER
+            }
+            _ => NtStatus::UNSUCCESSFUL,
+        })?;
+    if objects
+        .set_metadata(object, ObjectTypeTag::Timer, u64::from(decoded_type as u8))
+        .is_err()
+    {
+        let _ = objects.dereference(object, ObjectTypeTag::Timer);
+        return Err(NtStatus::UNSUCCESSFUL);
+    }
+    if let Err(status) = timer_objects.create(object, decoded_type) {
+        let _ = objects.dereference(object, ObjectTypeTag::Timer);
+        return Err(status);
+    }
+    if let Err(error) = directory.insert_with_mode(
+        objects,
+        request.name,
+        object,
+        ObjectTypeTag::Timer,
+        request.case_insensitive,
+    ) {
+        timer_objects.remove_for_object(object);
+        let _ = objects.dereference(object, ObjectTypeTag::Timer);
+        return Err(namespace_status(error));
+    }
+    match handles.open(
+        objects,
+        object,
+        ObjectTypeTag::Timer,
+        request.desired_access,
+    ) {
+        Ok(handle) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Timer);
+            Ok(NamedTimerCreate {
+                handle,
+                object,
+                disposition: NamedCreateDisposition::Created,
+            })
+        }
+        Err(error) => {
+            let _ = directory.remove_with_mode(objects, request.name, request.case_insensitive);
+            timer_objects.remove_for_object(object);
+            let _ = objects.dereference(object, ObjectTypeTag::Timer);
+            Err(object_open_status(error))
+        }
+    }
+}
+
+/// Open an existing named timer through the fixed object directory and enforce
+/// its stored security descriptor against the supplied subject SIDs.
+pub fn nt_open_named_timer<const N: usize, const H: usize, const ENTRIES: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    directory: &ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    case_insensitive: bool,
+    subject_sids: &[crate::security::Sid],
+) -> Result<(u32, usize), NtStatus> {
+    let (object, type_tag) = match directory.lookup_with_mode(name, case_insensitive) {
+        Ok(found) => found,
+        Err(error) => return Err(namespace_status(error)),
+    };
+    if type_tag != ObjectTypeTag::Timer {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    let handle = handles
+        .open_checked(
+            objects,
+            object,
+            ObjectTypeTag::Timer,
+            desired_access,
+            subject_sids,
+        )
+        .map_err(object_open_status)?;
+    Ok((handle, object))
+}
+
 /// Program a timer relative to a caller-supplied logical current tick.
 pub fn nt_set_timer<const N: usize, const H: usize, const TIMERS: usize, const WAITERS: usize>(
     objects: &ObjectTable<N>,
@@ -3785,6 +3934,78 @@ mod tests {
         );
         assert!(timers.is_empty());
         assert_eq!(objects.live_object_count(), 0);
+    }
+
+    #[test]
+    fn named_timer_create_open_type_and_case_modes_are_explicit() {
+        let mut objects = ObjectTable::<3>::new();
+        let mut handles = HandleTable::<3>::new();
+        let mut timers = TimerObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<2>::new(true);
+        let request = NamedTimerCreateRequest {
+            name: "NorthTimer",
+            desired_access: TIMER_ALL_ACCESS,
+            timer_type: 1,
+            open_if: false,
+            case_insensitive: true,
+            security_descriptor: None,
+        };
+        let created = nt_create_named_timer(
+            &mut objects,
+            &mut handles,
+            &mut timers,
+            &mut directory,
+            request,
+        )
+        .unwrap();
+        assert_eq!(created.disposition, NamedCreateDisposition::Created);
+        let mut open_request = request;
+        open_request.name = "northtimer";
+        assert_eq!(
+            nt_create_named_timer(
+                &mut objects,
+                &mut handles,
+                &mut timers,
+                &mut directory,
+                open_request,
+            ),
+            Err(NtStatus::OBJECT_NAME_COLLISION)
+        );
+        open_request.open_if = true;
+        open_request.timer_type = 0;
+        assert_eq!(
+            nt_create_named_timer(
+                &mut objects,
+                &mut handles,
+                &mut timers,
+                &mut directory,
+                open_request,
+            ),
+            Err(NtStatus::OBJECT_TYPE_MISMATCH)
+        );
+        open_request.timer_type = 1;
+        let opened = nt_create_named_timer(
+            &mut objects,
+            &mut handles,
+            &mut timers,
+            &mut directory,
+            open_request,
+        )
+        .unwrap();
+        assert_eq!(opened.disposition, NamedCreateDisposition::OpenedExisting);
+        assert_eq!(opened.object, created.object);
+        assert_eq!(
+            nt_open_named_timer(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "northtimer",
+                TIMER_QUERY_STATE,
+                false,
+                &[],
+            ),
+            Err(NtStatus::OBJECT_NAME_NOT_FOUND)
+        );
     }
 
     #[test]
