@@ -13,8 +13,8 @@ summary = "The parser validates the public 20-byte self-relative security-descri
 preconditions = ["input bytes represent a self-relative descriptor", "higher layers enforce object-type-specific control combinations and access policy"]
 requirements = [
   "revision and self-relative control requirements are validated before component parsing",
-  "a present DACL or SACL must have a nonzero in-bounds offset and structurally valid ACL",
-  "zero owner/group offsets are represented as absent rather than malformed",
+  "a nonzero present DACL or SACL offset must be in bounds and structurally valid; zero represents the documented NULL ACL form",
+  "zero owner/group offsets are represented as absent rather than malformed; NULL DACL is distinguished from absent and present DACLs",
   "owner and group binary SIDs round-trip exactly through the parser",
   "non-self-relative descriptors, truncated headers, and out-of-bounds component offsets are rejected explicitly",
 ]

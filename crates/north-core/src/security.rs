@@ -150,6 +150,13 @@ pub struct SecurityDescriptorView<'a> {
     dacl_offset: u32,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum DaclPresence<'a> {
+    NotPresent,
+    Null,
+    Present(AclView<'a>),
+}
+
 impl<'a> SecurityDescriptorView<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Self, SecurityError> {
         if data.len() < SECURITY_DESCRIPTOR_HEADER_BYTES {
@@ -172,16 +179,10 @@ impl<'a> SecurityDescriptorView<'a> {
         };
         descriptor.component_bytes(descriptor.owner_offset)?;
         descriptor.component_bytes(descriptor.group_offset)?;
-        if control & SE_DACL_PRESENT != 0 {
-            if descriptor.dacl_offset == 0 {
-                return Err(SecurityError::MalformedSecurityDescriptor);
-            }
+        if control & SE_DACL_PRESENT != 0 && descriptor.dacl_offset != 0 {
             AclView::parse(descriptor.component_bytes(descriptor.dacl_offset)?)?;
         }
-        if control & SE_SACL_PRESENT != 0 {
-            if descriptor.sacl_offset == 0 {
-                return Err(SecurityError::MalformedSecurityDescriptor);
-            }
+        if control & SE_SACL_PRESENT != 0 && descriptor.sacl_offset != 0 {
             AclView::parse(descriptor.component_bytes(descriptor.sacl_offset)?)?;
         }
         Ok(descriptor)
@@ -216,15 +217,27 @@ impl<'a> SecurityDescriptorView<'a> {
         parse_sid(self.component_bytes(self.group_offset)?).map(Some)
     }
 
-    pub fn dacl(&self) -> Result<Option<AclView<'a>>, SecurityError> {
+    /// Distinguish an absent DACL, a NULL DACL, and a present ACL. Access
+    /// policy remains the caller's responsibility.
+    pub fn dacl_presence(&self) -> Result<DaclPresence<'a>, SecurityError> {
         if self.control & SE_DACL_PRESENT == 0 {
+            return Ok(DaclPresence::NotPresent);
+        }
+        if self.dacl_offset == 0 {
+            return Ok(DaclPresence::Null);
+        }
+        AclView::parse(self.component_bytes(self.dacl_offset)?).map(DaclPresence::Present)
+    }
+
+    pub fn dacl(&self) -> Result<Option<AclView<'a>>, SecurityError> {
+        if self.control & SE_DACL_PRESENT == 0 || self.dacl_offset == 0 {
             return Ok(None);
         }
         AclView::parse(self.component_bytes(self.dacl_offset)?).map(Some)
     }
 
     pub fn sacl(&self) -> Result<Option<AclView<'a>>, SecurityError> {
-        if self.control & SE_SACL_PRESENT == 0 {
+        if self.control & SE_SACL_PRESENT == 0 || self.sacl_offset == 0 {
             return Ok(None);
         }
         AclView::parse(self.component_bytes(self.sacl_offset)?).map(Some)
@@ -330,12 +343,14 @@ impl<'a> Iterator for AceIterator<'a> {
     }
 }
 
-/// Evaluate a simplified allow/deny access mask against an ACL.
+/// Evaluate the ordered allow/deny DACL access-mask algorithm.
 ///
-/// Deny ACEs have precedence independent of byte order. Allow masks are unioned
-/// across matching SIDs. Non-access ACE types and malformed ACE SIDs do not
-/// grant access. This intentionally does not claim exact NT access-check
-/// semantics.
+/// Matching ACEs are examined in DACL order. A deny ACE rejects pending
+/// requested bits; an allow ACE satisfies bits and evaluation stops once all
+/// requested bits are granted. Non-access ACE types and malformed ACE SIDs do
+/// not grant access. This covers the documented core DACL algorithm but still
+/// omits owner rights, token groups/attributes, privileges, mandatory policy,
+/// object ACEs, generics, and MAXIMUM_ALLOWED.
 pub fn check_access_mask(
     acl: &AclView<'_>,
     subject_sids: &[Sid],
@@ -344,7 +359,7 @@ pub fn check_access_mask(
     if required_access == 0 {
         return Ok(true);
     }
-    let mut allowed = 0u32;
+    let mut remaining = required_access;
     for ace in acl.aces() {
         let ace = ace?;
         let matches = subject_sids
@@ -354,12 +369,17 @@ pub fn check_access_mask(
             continue;
         }
         match ace.ace_type {
-            ACCESS_DENIED_ACE_TYPE if ace.access_mask & required_access != 0 => return Ok(false),
-            ACCESS_ALLOWED_ACE_TYPE => allowed |= ace.access_mask,
+            ACCESS_DENIED_ACE_TYPE if ace.access_mask & remaining != 0 => return Ok(false),
+            ACCESS_ALLOWED_ACE_TYPE => {
+                remaining &= !ace.access_mask;
+                if remaining == 0 {
+                    return Ok(true);
+                }
+            }
             _ => {}
         }
     }
-    Ok(allowed & required_access == required_access)
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -428,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn deny_precedence_and_allow_union_are_deterministic() {
+    fn ordered_deny_and_partial_allow_are_deterministic() {
         let sid = subject();
         let bytes = acl_with_aces(&[
             (ACCESS_ALLOWED_ACE_TYPE, 0x1, sid),
@@ -442,6 +462,18 @@ mod tests {
         assert_eq!(check_access_mask(&acl, &[], 0x1), Ok(false));
         assert_eq!(check_access_mask(&acl, &[], 0), Ok(true));
     }
+
+    #[test]
+    fn ordered_allow_completion_stops_before_later_deny_aces() {
+        let sid = subject();
+        let bytes = acl_with_aces(&[
+            (ACCESS_ALLOWED_ACE_TYPE, 0x2, sid),
+            (ACCESS_DENIED_ACE_TYPE, 0x2, sid),
+        ]);
+        let acl = AclView::parse(&bytes).unwrap();
+        assert_eq!(check_access_mask(&acl, &[sid], 0x2), Ok(true));
+    }
+
     #[test]
     fn self_relative_security_descriptor_parses_owner_and_dacl() {
         let sid = subject();
@@ -486,5 +518,23 @@ mod tests {
             SecurityDescriptorView::parse(&bytes),
             Err(SecurityError::MalformedSecurityDescriptor)
         ));
+    }
+
+    #[test]
+    fn null_dacl_is_structurally_distinct_and_has_no_acl_bytes() {
+        let mut bytes = std::vec::Vec::new();
+        bytes.push(SECURITY_DESCRIPTOR_REVISION);
+        bytes.push(0);
+        bytes.extend_from_slice(&(SE_SELF_RELATIVE | SE_DACL_PRESENT).to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        let descriptor = SecurityDescriptorView::parse(&bytes).unwrap();
+        assert!(matches!(
+            descriptor.dacl_presence().unwrap(),
+            DaclPresence::Null
+        ));
+        assert!(descriptor.dacl().unwrap().is_none());
     }
 }

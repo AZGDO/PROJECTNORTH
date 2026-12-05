@@ -1,0 +1,34 @@
+id = "NT-SE-0003"
+title = "Object security descriptor storage and checked handle-open foundation"
+state = "specified"
+owner = "security"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-core/src/object.rs"
+tests = ["cargo test --workspace: north-core ordered DACL algorithm tests", "cargo test --workspace: north-core checked-open denial rollback and null-DACL tests"]
+
+[behavior]
+summary = "Object records can store a fixed-capacity validated self-relative security descriptor. Security descriptor parsing distinguishes absent, NULL, and present DACLs. The foundational object access check follows the documented outcome for absent/NULL DACLs by granting access, uses ordered DACL evaluation for present DACLs, stops when all requested bits are granted, denies when a matching deny ACE intersects pending bits, and implicitly denies ungranted bits. Checked handle opening evaluates access before object references or handle slots are consumed, so denial leaves lifetime state unchanged. Malformed or oversized descriptors are rejected before object creation or assignment."
+preconditions = ["single-threaded or externally synchronized proof use", "subject identity is supplied as a fixed SID set by the caller", "security descriptors fit the fixed 128-byte object-foundation capacity", "only simple ACCESS_ALLOWED and ACCESS_DENIED ACE types influence access"]
+requirements = [
+  "security descriptors are structurally validated before storage or object creation",
+  "NULL DACL and absent DACL are structurally distinguished from a present empty DACL",
+  "NULL or absent DACL grants in this foundation; a present empty DACL grants nothing",
+  "matching ACEs are evaluated in DACL order rather than by global deny precedence",
+  "access denial occurs before reference increment or handle-slot allocation and is side-effect free",
+  "security assignment and object creation reject malformed inputs without partial object mutation",
+]
+uncertainty = [
+  "This is not the complete Security Reference Monitor contract",
+  "owner-implied rights, generic mapping, MAXIMUM_ALLOWED, token groups and attributes, deny-only SIDs, privileges, impersonation, integrity levels, mandatory policy, object-type-specific access validation, object ACEs, inheritance, auditing, alarm/audit ACE behavior, and exact NTSTATUS/IRQL behavior remain unimplemented",
+  "fixed descriptor capacity is implementation infrastructure rather than an NT limit",
+]
+
+[provenance]
+notes = "Core DACL outcomes and ordered access-check behavior are documented by Microsoft. The object-storage integration shape is PROJECTNORTH infrastructure."
+references = [
+  "https://learn.microsoft.com/en-us/windows/win32/secauthz/how-dacls-control-access-to-an-object",
+  "https://learn.microsoft.com/en-us/windows/win32/secauthz/null-dacls-and-empty-dacls",
+  "https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-dtyp/4f1bbcbb-814a-4c70-a11e-2a5b8779a6f9",
+]

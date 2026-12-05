@@ -1,8 +1,14 @@
 //! Fixed-capacity object lifetime and handle-table foundation.
 //!
 //! This is internal object-manager infrastructure. It does not yet implement
-//! NT namespaces, object types, security, callbacks, name lookup, or exact
+//! NT namespaces, object types, complete security-reference-monitor policy, callbacks, name lookup, or exact
 //! handle validation semantics.
+
+use crate::security::{
+    check_access_mask, DaclPresence, SecurityDescriptorView, SecurityError, Sid,
+};
+
+pub const OBJECT_SECURITY_DESCRIPTOR_CAPACITY: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ObjectTypeTag {
@@ -26,6 +32,33 @@ pub enum ObjectError {
     InvalidHandle,
     HandleTableFull,
     AccessDenied,
+    SecurityDescriptorTooLarge,
+    Security(SecurityError),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SecurityDescriptorStorage {
+    bytes: [u8; OBJECT_SECURITY_DESCRIPTOR_CAPACITY],
+    len: u16,
+}
+
+impl SecurityDescriptorStorage {
+    fn new(descriptor: &[u8]) -> Result<Self, ObjectError> {
+        if descriptor.len() > OBJECT_SECURITY_DESCRIPTOR_CAPACITY {
+            return Err(ObjectError::SecurityDescriptorTooLarge);
+        }
+        SecurityDescriptorView::parse(descriptor).map_err(ObjectError::Security)?;
+        let mut storage = Self {
+            bytes: [0; OBJECT_SECURITY_DESCRIPTOR_CAPACITY],
+            len: descriptor.len() as u16,
+        };
+        storage.bytes[..descriptor.len()].copy_from_slice(descriptor);
+        Ok(storage)
+    }
+
+    fn bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,6 +66,7 @@ struct ObjectRecord {
     type_tag: ObjectTypeTag,
     references: u32,
     metadata: u64,
+    security: Option<SecurityDescriptorStorage>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -47,6 +81,17 @@ impl<const N: usize> ObjectTable<N> {
     }
 
     pub fn create(&mut self, type_tag: ObjectTypeTag) -> Result<usize, ObjectError> {
+        self.create_with_security(type_tag, None)
+    }
+
+    pub fn create_with_security(
+        &mut self,
+        type_tag: ObjectTypeTag,
+        security_descriptor: Option<&[u8]>,
+    ) -> Result<usize, ObjectError> {
+        let security = security_descriptor
+            .map(SecurityDescriptorStorage::new)
+            .transpose()?;
         let Some(index) = self.objects.iter().position(Option::is_none) else {
             return Err(ObjectError::TableFull);
         };
@@ -54,8 +99,64 @@ impl<const N: usize> ObjectTable<N> {
             type_tag,
             references: 1,
             metadata: 0,
+            security,
         });
         Ok(index)
+    }
+
+    pub fn assign_security(
+        &mut self,
+        object: usize,
+        type_tag: ObjectTypeTag,
+        security_descriptor: Option<&[u8]>,
+    ) -> Result<(), ObjectError> {
+        let security = security_descriptor
+            .map(SecurityDescriptorStorage::new)
+            .transpose()?;
+        self.record_mut(object, type_tag)?.security = security;
+        Ok(())
+    }
+
+    pub fn security_descriptor(
+        &self,
+        object: usize,
+        type_tag: ObjectTypeTag,
+    ) -> Result<Option<&[u8]>, ObjectError> {
+        let record = self
+            .objects
+            .get(object)
+            .and_then(Option::as_ref)
+            .ok_or(ObjectError::InvalidObject)?;
+        if record.type_tag != type_tag {
+            return Err(ObjectError::TypeMismatch);
+        }
+        Ok(record
+            .security
+            .as_ref()
+            .map(SecurityDescriptorStorage::bytes))
+    }
+
+    /// Simplified foundational access check. Missing object security, an
+    /// absent DACL, or a NULL DACL grants in this layer; a present DACL uses
+    /// the deterministic deny-precedence evaluator. This is deliberately not
+    /// complete Security Reference Monitor semantics.
+    pub fn check_access(
+        &self,
+        object: usize,
+        type_tag: ObjectTypeTag,
+        subject_sids: &[Sid],
+        required_access: u32,
+    ) -> Result<bool, ObjectError> {
+        let Some(descriptor_bytes) = self.security_descriptor(object, type_tag)? else {
+            return Ok(true);
+        };
+        let descriptor =
+            SecurityDescriptorView::parse(descriptor_bytes).map_err(ObjectError::Security)?;
+        match descriptor.dacl_presence().map_err(ObjectError::Security)? {
+            DaclPresence::NotPresent | DaclPresence::Null => Ok(true),
+            DaclPresence::Present(acl) => check_access_mask(&acl, subject_sids, required_access)
+                .map_err(ObjectError::Security),
+        }
     }
 
     pub fn reference(&mut self, index: usize, expected: ObjectTypeTag) -> Result<(), ObjectError> {
@@ -193,6 +294,23 @@ impl<const H: usize> HandleTable<H> {
         Ok(Self::encode(index, generation))
     }
 
+    /// Open after evaluating the object's fixed security descriptor against
+    /// subject SIDs. The check happens before object references or handle
+    /// slots are consumed, so denial has no object-table side effects.
+    pub fn open_checked<const N: usize>(
+        &mut self,
+        objects: &mut ObjectTable<N>,
+        object: usize,
+        type_tag: ObjectTypeTag,
+        access: u32,
+        subject_sids: &[Sid],
+    ) -> Result<HandleValue, ObjectError> {
+        if !objects.check_access(object, type_tag, subject_sids, access)? {
+            return Err(ObjectError::AccessDenied);
+        }
+        self.open(objects, object, type_tag, access)
+    }
+
     pub fn close<const N: usize>(
         &mut self,
         objects: &mut ObjectTable<N>,
@@ -266,6 +384,7 @@ impl<const H: usize> Default for HandleTable<H> {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
 
     #[test]
@@ -346,6 +465,117 @@ mod tests {
         assert_eq!(
             objects.reference(99, ObjectTypeTag::Event),
             Err(ObjectError::InvalidObject)
+        );
+    }
+
+    fn security_subject() -> crate::security::Sid {
+        let mut subauthorities = [0; crate::security::SID_MAX_SUBAUTHORITIES];
+        subauthorities[0] = 5;
+        subauthorities[1] = 101;
+        crate::security::Sid::new([0, 0, 0, 0, 0, 5], subauthorities, 2)
+    }
+
+    fn security_descriptor_with_allow(mask: u32) -> std::vec::Vec<u8> {
+        use crate::security::{
+            ACCESS_ALLOWED_ACE_TYPE, ACL_REVISION, SECURITY_DESCRIPTOR_REVISION, SE_DACL_PRESENT,
+            SE_SELF_RELATIVE,
+        };
+        let sid = security_subject();
+        let mut sid_bytes = [0; 64];
+        let sid_len = sid.encode_into(&mut sid_bytes).unwrap();
+        let ace_size = (8 + sid_len) as u16;
+        let acl_size = 8 + ace_size;
+        let owner_offset = 20u32;
+        let group_offset = owner_offset + sid_len as u32;
+        let dacl_offset = group_offset + sid_len as u32;
+        let mut bytes = std::vec::Vec::new();
+        bytes.push(SECURITY_DESCRIPTOR_REVISION);
+        bytes.push(0);
+        bytes.extend_from_slice(&(SE_SELF_RELATIVE | SE_DACL_PRESENT).to_le_bytes());
+        bytes.extend_from_slice(&owner_offset.to_le_bytes());
+        bytes.extend_from_slice(&group_offset.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&dacl_offset.to_le_bytes());
+        bytes.extend_from_slice(&sid_bytes[..sid_len]);
+        bytes.extend_from_slice(&sid_bytes[..sid_len]);
+        bytes.push(ACL_REVISION);
+        bytes.push(0);
+        bytes.extend_from_slice(&acl_size.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&[0, 0]);
+        bytes.push(ACCESS_ALLOWED_ACE_TYPE);
+        bytes.push(0);
+        bytes.extend_from_slice(&ace_size.to_le_bytes());
+        bytes.extend_from_slice(&mask.to_le_bytes());
+        bytes.extend_from_slice(&sid_bytes[..sid_len]);
+        bytes
+    }
+
+    #[test]
+    fn checked_open_enforces_descriptor_without_consuming_references_on_deny() {
+        let sid = security_subject();
+        let descriptor = security_descriptor_with_allow(0x1);
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let object = objects
+            .create_with_security(ObjectTypeTag::Event, Some(&descriptor))
+            .unwrap();
+        assert_eq!(
+            handles.open_checked(&mut objects, object, ObjectTypeTag::Event, 0x2, &[sid]),
+            Err(ObjectError::AccessDenied)
+        );
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(1));
+        let handle = handles
+            .open_checked(&mut objects, object, ObjectTypeTag::Event, 0x1, &[sid])
+            .unwrap();
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(2));
+        handles.close(&mut objects, handle).unwrap();
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(1));
+    }
+
+    #[test]
+    fn missing_and_null_dacls_grant_in_the_simplified_foundation() {
+        use crate::security::{SECURITY_DESCRIPTOR_REVISION, SE_DACL_PRESENT, SE_SELF_RELATIVE};
+        let sid = security_subject();
+        let mut null_dacl = std::vec::Vec::new();
+        null_dacl.push(SECURITY_DESCRIPTOR_REVISION);
+        null_dacl.push(0);
+        null_dacl.extend_from_slice(&(SE_SELF_RELATIVE | SE_DACL_PRESENT).to_le_bytes());
+        null_dacl.extend_from_slice(&0u32.to_le_bytes());
+        null_dacl.extend_from_slice(&0u32.to_le_bytes());
+        null_dacl.extend_from_slice(&0u32.to_le_bytes());
+        null_dacl.extend_from_slice(&0u32.to_le_bytes());
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let unprotected = objects.create(ObjectTypeTag::Event).unwrap();
+        let null_protected = objects
+            .create_with_security(ObjectTypeTag::Event, Some(&null_dacl))
+            .unwrap();
+        assert!(handles
+            .open_checked(&mut objects, unprotected, ObjectTypeTag::Event, 0x1, &[sid])
+            .is_ok());
+        assert!(handles
+            .open_checked(
+                &mut objects,
+                null_protected,
+                ObjectTypeTag::Event,
+                0x1,
+                &[sid]
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn malformed_and_oversized_security_descriptors_are_rejected_before_creation() {
+        let mut objects = ObjectTable::<1>::new();
+        assert!(matches!(
+            objects.create_with_security(ObjectTypeTag::Event, Some(&[1, 0, 0])),
+            Err(ObjectError::Security(_))
+        ));
+        let oversized = [0u8; OBJECT_SECURITY_DESCRIPTOR_CAPACITY + 1];
+        assert_eq!(
+            objects.create_with_security(ObjectTypeTag::Event, Some(&oversized)),
+            Err(ObjectError::SecurityDescriptorTooLarge)
         );
     }
 }

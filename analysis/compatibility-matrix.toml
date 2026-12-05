@@ -94,7 +94,7 @@ name = "Object manager"
 owner = "object"
 state = "partial"
 specs = ["NT-OB-0001", "NT-OB-0002", "NT-OB-0003", "NT-OB-0004"]
-notes = "Fixed-capacity type-tagged object lifetime and generation-protected handle-table and fixed-capacity namespace-directory infrastructure and narrow target-numbered event syscall semantics and exact object ABI structures are implemented with host and QEMU tests; object types, namespaces, security validation, callbacks, exact handle semantics, quotas, and concurrency remain missing"
+notes = "Fixed-capacity type-tagged object lifetime and generation-protected handle-table and fixed-capacity namespace-directory infrastructure and narrow target-numbered event syscall semantics and exact object ABI structures are implemented with host and QEMU tests; object types, namespaces, security validation integration, callbacks, exact handle semantics, quotas, and concurrency remain missing"
 
 [[component]]
 id = "mm"
@@ -117,8 +117,8 @@ id = "se"
 name = "Security reference monitor"
 owner = "security"
 state = "partial"
-specs = ["NT-SE-0001", "NT-SE-0002"]
-notes = "NT SID/ACL binary parsing, self-relative security-descriptor structural parsing, and a limited internal access-mask evaluator are implemented with host tests; tokens, exact access-check order, privileges, auditing, impersonation, integrity levels, and object security integration remain missing"
+specs = ["NT-SE-0001", "NT-SE-0002", "NT-SE-0003"]
+notes = "NT SID/ACL binary parsing, self-relative security-descriptor structural parsing including NULL DACL distinctions, ordered core DACL evaluation, and fixed-capacity object security checked-handle integration are implemented with host tests; tokens, owner/generic/MAXIMUM_ALLOWED policy, privileges, auditing, impersonation, integrity levels, and complete object security semantics remain missing"
 
 [[component]]
 id = "io"
