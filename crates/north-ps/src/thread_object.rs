@@ -40,6 +40,20 @@ impl<const WAITERS: usize> ThreadObjectEntry<WAITERS> {
     pub fn completion_signaled(&self) -> bool {
         self.completion.is_signaled()
     }
+
+    /// Queue a thread in this narrow completion event without validating a
+    /// handle. Object syscall wrappers perform access validation first.
+    pub fn wait_completion(&mut self, thread: usize) -> Result<(), NtStatus> {
+        match self.completion.wait(thread) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(NtStatus::UNSUCCESSFUL),
+        }
+    }
+
+    #[must_use]
+    pub fn completion_waiter_count(&self) -> usize {
+        self.completion.waiter_count()
+    }
 }
 
 /// Fixed-capacity association between thread object indexes, scheduler
@@ -117,6 +131,17 @@ impl<const THREAD_OBJECTS: usize, const WAITERS: usize> ThreadObjectTable<THREAD
             }
         }
         Ok(signaled)
+    }
+
+    /// Remove a terminating waiter from every narrow completion-event queue.
+    pub fn remove_queued_waiter(&mut self, thread: usize) -> usize {
+        let mut removed = 0usize;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.completion.remove_waiter(thread) {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {

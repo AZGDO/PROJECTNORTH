@@ -9,10 +9,10 @@ implementation = "crates/north-ps/src/lib.rs"
 tests = ["cargo test --workspace: north-ps dispatcher cleanup signals waitable thread objects"]
 
 [behavior]
-summary = "Process-wide thread termination cleanup now removes queued dispatcher waits before terminating each scheduler thread, abandons owned mutants after termination, and signals the corresponding waitable thread-object completion event when one exists. Bare scheduler threads remain valid and contribute zero thread-object signals. The cleanup helper reports terminated threads, canceled queue entries, abandoned mutants, and signaled thread objects separately."
-preconditions = ["single-threaded or externally synchronized proof use", "the terminating process uses internal fixed-capacity indexes", "the caller supplies all narrow dispatcher-object tables plus the thread-object association table", "thread object associations are optional for bare scheduler threads"]
+summary = "Process-wide thread termination cleanup now removes queued dispatcher waits, including narrow thread/process object completion waits, before terminating each scheduler thread, abandons owned mutants after termination, and signals the corresponding waitable thread-object completion event when one exists. Bare scheduler threads remain valid and contribute zero thread-object signals. The cleanup helper reports terminated threads, canceled queue entries, abandoned mutants, and signaled thread objects separately."
+preconditions = ["single-threaded or externally synchronized proof use", "the terminating process uses internal fixed-capacity indexes", "the caller supplies all narrow dispatcher-object tables plus the thread/process object association tables", "thread object associations are optional for bare scheduler threads"]
 requirements = [
-  "queued event, semaphore, mutant, and timer waits are removed before the scheduler termination transition",
+  "queued event, semaphore, mutant, timer, thread-completion, and process-completion waits are removed before the scheduler termination transition",
   "owned mutants are abandoned after that termination transition",
   "a thread object's completion event is signaled after termination when an association exists",
   "duplicate or absent thread-object associations do not create phantom scheduler threads",

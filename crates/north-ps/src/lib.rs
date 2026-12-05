@@ -16,6 +16,7 @@ pub mod process_image;
 pub mod process_object;
 pub mod section;
 pub mod thread_object;
+use crate::process_object::ProcessObjectTable;
 use crate::thread_object::ThreadObjectTable;
 use north_core::executive_sync::MutantError;
 use north_core::object::HandleTable;
@@ -249,12 +250,15 @@ pub struct DispatcherWaiterCleanup<
     const TIMER_WAITERS: usize,
     const THREAD_OBJECTS: usize,
     const THREAD_WAITERS: usize,
+    const PROCESS_OBJECTS: usize,
+    const PROCESS_WAITERS: usize,
 > {
     events: &'a mut EventObjectTable<EVENTS, EVENT_WAITERS>,
     semaphores: &'a mut SemaphoreObjectTable<SEMAPHORES, SEMAPHORE_WAITERS>,
     mutants: &'a mut MutantObjectTable<MUTANTS, MUTANT_WAITERS>,
     timers: &'a mut TimerObjectTable<TIMERS, TIMER_WAITERS>,
     thread_objects: &'a mut ThreadObjectTable<THREAD_OBJECTS, THREAD_WAITERS>,
+    process_objects: &'a mut ProcessObjectTable<PROCESS_OBJECTS, PROCESS_WAITERS>,
 }
 
 impl<
@@ -269,6 +273,8 @@ impl<
         const TIMER_WAITERS: usize,
         const THREAD_OBJECTS: usize,
         const THREAD_WAITERS: usize,
+        const PROCESS_OBJECTS: usize,
+        const PROCESS_WAITERS: usize,
     >
     DispatcherWaiterCleanup<
         'a,
@@ -282,6 +288,8 @@ impl<
         TIMER_WAITERS,
         THREAD_OBJECTS,
         THREAD_WAITERS,
+        PROCESS_OBJECTS,
+        PROCESS_WAITERS,
     >
 {
     #[must_use]
@@ -291,6 +299,7 @@ impl<
         mutants: &'a mut MutantObjectTable<MUTANTS, MUTANT_WAITERS>,
         timers: &'a mut TimerObjectTable<TIMERS, TIMER_WAITERS>,
         thread_objects: &'a mut ThreadObjectTable<THREAD_OBJECTS, THREAD_WAITERS>,
+        process_objects: &'a mut ProcessObjectTable<PROCESS_OBJECTS, PROCESS_WAITERS>,
     ) -> Self {
         Self {
             events,
@@ -298,6 +307,7 @@ impl<
             mutants,
             timers,
             thread_objects,
+            process_objects,
         }
     }
 
@@ -325,6 +335,8 @@ impl<
             + self.semaphores.remove_queued_waiter(thread)
             + self.mutants.remove_queued_waiter(thread)
             + self.timers.remove_queued_waiter(thread)
+            + self.thread_objects.remove_queued_waiter(thread)
+            + self.process_objects.remove_queued_waiter(thread)
     }
 }
 
@@ -475,6 +487,8 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
         const TIMER_WAITERS: usize,
         const THREAD_OBJECTS: usize,
         const THREAD_WAITERS: usize,
+        const PROCESS_OBJECTS: usize,
+        const PROCESS_WAITERS: usize,
     >(
         &mut self,
         process: usize,
@@ -490,6 +504,8 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
             TIMER_WAITERS,
             THREAD_OBJECTS,
             THREAD_WAITERS,
+            PROCESS_OBJECTS,
+            PROCESS_WAITERS,
         >,
     ) -> Result<(usize, usize, usize, usize), ThreadError> {
         let mut terminated = 0usize;
@@ -812,6 +828,7 @@ mod tests {
         );
 
         let mut thread_objects = ThreadObjectTable::<2, 1>::new();
+        let mut process_objects = ProcessObjectTable::<1, 1>::new();
         let waiter_object = objects.create(ObjectTypeTag::Thread).unwrap();
         objects
             .set_metadata(waiter_object, ObjectTypeTag::Thread, waiter as u64)
@@ -826,6 +843,18 @@ mod tests {
         thread_objects
             .create(owner_object, owner_process, owner)
             .unwrap();
+        thread_objects
+            .entry_mut_for_object(owner_object)
+            .unwrap()
+            .wait_completion(owner)
+            .unwrap();
+        assert_eq!(
+            thread_objects
+                .entry_for_object(owner_object)
+                .unwrap()
+                .completion_waiter_count(),
+            1
+        );
 
         let mut cleanup = DispatcherWaiterCleanup::new(
             &mut events,
@@ -833,6 +862,7 @@ mod tests {
             &mut mutants,
             &mut timers,
             &mut thread_objects,
+            &mut process_objects,
         );
         assert_eq!(
             threads.terminate_process_threads_and_cleanup_dispatcher(waiter_process, &mut cleanup),
@@ -845,7 +875,7 @@ mod tests {
         assert_eq!(cleanup.remove_thread(waiter), 0);
         assert_eq!(
             threads.terminate_process_threads_and_cleanup_dispatcher(owner_process, &mut cleanup),
-            Ok((1, 0, 1, 1))
+            Ok((1, 1, 1, 1))
         );
         assert_eq!(
             events
@@ -862,6 +892,13 @@ mod tests {
             .entry_for_object(waiter_object)
             .unwrap()
             .completion_signaled());
+        assert_eq!(
+            thread_objects
+                .entry_for_object(owner_object)
+                .unwrap()
+                .completion_waiter_count(),
+            0
+        );
         assert!(thread_objects
             .entry_for_object(owner_object)
             .unwrap()
