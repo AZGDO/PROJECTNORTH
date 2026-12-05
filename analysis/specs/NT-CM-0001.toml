@@ -1,0 +1,28 @@
+id = "NT-CM-0001"
+title = "Fixed-capacity registry key and value tree foundation"
+state = "specified"
+owner = "registry"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-cm/src/lib.rs"
+tests = ["cargo test --workspace: north-cm registry key/value unit tests"]
+
+[behavior]
+summary = "The internal configuration foundation stores fixed-capacity registry keys beneath a root key, supports ASCII case-insensitive or case-sensitive normalized names, creates or opens nested path components idempotently, enumerates direct children deterministically, stores typed fixed-size values with replacement semantics, and rejects deletion of roots or non-leaf keys."
+preconditions = ["tree topology and value writes are externally synchronized before multiprocessor use", "names are ASCII-compatible and within fixed proof capacities"]
+requirements = [
+  "empty, overlong, or NUL-containing key/value names are rejected",
+  "duplicate case-normalized child creation returns the existing child rather than a duplicate",
+  "absolute normalized paths resolve component by component from the root",
+  "value replacement preserves exactly one value per normalized name and key",
+  "overlarge values and exhausted key/value capacity return explicit errors",
+  "non-root keys are deletable only when they have no children or values, with parent child counts maintained",
+]
+uncertainty = [
+  "This is internal tree infrastructure only and is not NT configuration-manager compatibility",
+  "hive file formats, cell allocation, volatile keys, symlink keys, security descriptors, access checks, callbacks, transactions, lazy flushing, notifications, object-manager integration, exact validation order, and exact NTSTATUS mapping remain unimplemented",
+]
+
+[provenance]
+notes = "The model is PROJECTNORTH infrastructure inferred from required registry functionality; no Windows hive layout or exact internal algorithm is asserted."

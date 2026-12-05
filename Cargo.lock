@@ -17,6 +17,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "north-cm"
+version = "0.1.0"
+
+[[package]]
 name = "north-core"
 version = "0.1.0"
 
