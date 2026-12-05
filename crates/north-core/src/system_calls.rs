@@ -440,26 +440,7 @@ pub fn nt_set_event_release<
     scheduler: &mut Scheduler<THREADS>,
     handle: u32,
 ) -> NtStatus {
-    let object = match handles.resolve(handle, ObjectTypeTag::Event, EVENT_MODIFY_STATE) {
-        Ok(object) => object,
-        Err(error) => return event_status_error(error),
-    };
-    let Some(event) = event_objects.event_mut_for_object(object) else {
-        return NtStatus::INVALID_HANDLE;
-    };
-    if event.set(scheduler).is_err() {
-        return NtStatus::UNSUCCESSFUL;
-    }
-    let signaled = event.is_signaled();
-    let metadata = match objects.metadata(object, ObjectTypeTag::Event) {
-        Ok(metadata) => metadata,
-        Err(error) => return event_status_error(error),
-    };
-    let updated = (metadata & !1) | u64::from(signaled);
-    match objects.set_metadata(object, ObjectTypeTag::Event, updated) {
-        Ok(()) => NtStatus::SUCCESS,
-        Err(error) => event_status_error(error),
-    }
+    nt_set_event(objects, handles, event_objects, scheduler, handle)
 }
 
 /// Create an unnamed event object and return its process-local handle and
@@ -527,16 +508,33 @@ fn event_status_error(error: ObjectError) -> NtStatus {
     }
 }
 
-fn update_event_signaled<const N: usize, const H: usize>(
+/// Set an event through its dispatcher state, releasing waiters according to
+/// notification/synchronization rules and mirroring the resulting signal bit
+/// into backing-object metadata for narrow query compatibility.
+pub fn nt_set_event<
+    const N: usize,
+    const H: usize,
+    const EVENTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
     objects: &mut ObjectTable<N>,
     handles: &HandleTable<H>,
+    event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
     handle: u32,
-    signaled: bool,
 ) -> NtStatus {
     let object = match handles.resolve(handle, ObjectTypeTag::Event, EVENT_MODIFY_STATE) {
         Ok(object) => object,
         Err(error) => return event_status_error(error),
     };
+    let Some(event) = event_objects.event_mut_for_object(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if event.set(scheduler).is_err() {
+        return NtStatus::UNSUCCESSFUL;
+    }
+    let signaled = event.is_signaled();
     let metadata = match objects.metadata(object, ObjectTypeTag::Event) {
         Ok(metadata) => metadata,
         Err(error) => return event_status_error(error),
@@ -548,33 +546,44 @@ fn update_event_signaled<const N: usize, const H: usize>(
     }
 }
 
-/// Set an event's signaled state. This is a narrow internal semantic
-/// foundation; waiter release and exact NtSetEvent output behavior remain missing.
-pub fn nt_set_event<const N: usize, const H: usize>(
+/// Clear an event's dispatcher signal and mirror it into backing-object
+/// metadata. Clearing never releases waiters.
+pub fn nt_clear_event<const N: usize, const H: usize, const EVENTS: usize, const WAITERS: usize>(
     objects: &mut ObjectTable<N>,
     handles: &HandleTable<H>,
+    event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
     handle: u32,
 ) -> NtStatus {
-    update_event_signaled(objects, handles, handle, true)
+    let object = match handles.resolve(handle, ObjectTypeTag::Event, EVENT_MODIFY_STATE) {
+        Ok(object) => object,
+        Err(error) => return event_status_error(error),
+    };
+    let Some(event) = event_objects.event_mut_for_object(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    event.reset();
+    let metadata = match objects.metadata(object, ObjectTypeTag::Event) {
+        Ok(metadata) => metadata,
+        Err(error) => return event_status_error(error),
+    };
+    match objects.set_metadata(object, ObjectTypeTag::Event, metadata & !1) {
+        Ok(()) => NtStatus::SUCCESS,
+        Err(error) => event_status_error(error),
+    }
 }
 
-/// Clear an event's signaled state. This is a narrow internal semantic
-/// foundation; exact synchronization-event consumption semantics remain missing.
-pub fn nt_clear_event<const N: usize, const H: usize>(
-    objects: &mut ObjectTable<N>,
-    handles: &HandleTable<H>,
-    handle: u32,
-) -> NtStatus {
-    update_event_signaled(objects, handles, handle, false)
-}
-
-/// Query narrow event state retained in backing-object metadata.
-///
-/// Returns `(event_type_is_synchronization, signaled)`. This models only the
-/// internal proof state, not NT information-class serialization.
-pub fn nt_query_event_state<const N: usize, const H: usize>(
+/// Query narrow event state from dispatcher state. Returns
+/// `(event_type_is_synchronization, signaled)`; this is not NT
+/// information-class serialization.
+pub fn nt_query_event_state<
+    const N: usize,
+    const H: usize,
+    const EVENTS: usize,
+    const WAITERS: usize,
+>(
     objects: &ObjectTable<N>,
     handles: &HandleTable<H>,
+    event_objects: &EventObjectTable<EVENTS, WAITERS>,
     handle: u32,
 ) -> Result<(bool, bool), NtStatus> {
     let object = handles
@@ -583,7 +592,10 @@ pub fn nt_query_event_state<const N: usize, const H: usize>(
     let metadata = objects
         .metadata(object, ObjectTypeTag::Event)
         .map_err(event_status_error)?;
-    Ok(((metadata & 2) != 0, (metadata & 1) != 0))
+    let Some(event) = event_objects.event_for_object(object) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    Ok(((metadata & 2) != 0, event.is_signaled()))
 }
 
 pub const SEMAPHORE_QUERY_STATE: u32 = 0x0001;
@@ -936,10 +948,19 @@ mod tests {
     fn set_and_clear_event_update_signaled_metadata_and_validate_access() {
         let mut objects = ObjectTable::<3>::new();
         let mut handles = HandleTable::<3>::new();
-        let (handle, object) =
-            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS, 0, false).unwrap();
+        let mut events = EventObjectTable::<3, 2>::new();
+        let mut scheduler = Scheduler::<2>::new();
+        let (handle, object) = nt_create_waitable_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
         assert_eq!(
-            nt_set_event(&mut objects, &handles, handle),
+            nt_set_event(&mut objects, &handles, &mut events, &mut scheduler, handle),
             NtStatus::SUCCESS
         );
         assert_eq!(
@@ -947,21 +968,40 @@ mod tests {
             1
         );
         assert_eq!(
-            nt_clear_event(&mut objects, &handles, handle),
+            nt_clear_event(&mut objects, &handles, &mut events, handle),
             NtStatus::SUCCESS
         );
         assert_eq!(
             objects.metadata(object, ObjectTypeTag::Event).unwrap() & 1,
             0
         );
-        let (query_only, _) =
-            nt_create_event(&mut objects, &mut handles, EVENT_QUERY_STATE, 0, false).unwrap();
+        let (query_only, _) = nt_create_waitable_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_QUERY_STATE,
+            0,
+            false,
+        )
+        .unwrap();
         assert_eq!(
-            nt_set_event(&mut objects, &handles, query_only),
+            nt_set_event(
+                &mut objects,
+                &handles,
+                &mut events,
+                &mut scheduler,
+                query_only
+            ),
             NtStatus::ACCESS_DENIED
         );
         assert_eq!(
-            nt_set_event(&mut objects, &handles, 0xffff_ffff),
+            nt_set_event(
+                &mut objects,
+                &handles,
+                &mut events,
+                &mut scheduler,
+                0xffff_ffff
+            ),
             NtStatus::INVALID_HANDLE
         );
     }
@@ -969,22 +1009,31 @@ mod tests {
     fn query_event_state_requires_query_access_and_reports_metadata() {
         let mut objects = ObjectTable::<2>::new();
         let mut handles = HandleTable::<2>::new();
-        let (handle, _) =
-            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS, 1, false).unwrap();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let mut scheduler = Scheduler::<2>::new();
+        let (handle, _) = nt_create_waitable_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            1,
+            false,
+        )
+        .unwrap();
         assert_eq!(
-            nt_query_event_state(&objects, &handles, handle),
+            nt_query_event_state(&objects, &handles, &events, handle),
             Ok((true, false))
         );
         assert_eq!(
-            nt_set_event(&mut objects, &handles, handle),
+            nt_set_event(&mut objects, &handles, &mut events, &mut scheduler, handle),
             NtStatus::SUCCESS
         );
         assert_eq!(
-            nt_query_event_state(&objects, &handles, handle),
+            nt_query_event_state(&objects, &handles, &events, handle),
             Ok((true, true))
         );
         assert_eq!(
-            nt_query_event_state(&objects, &handles, 0xffff_ffff),
+            nt_query_event_state(&objects, &handles, &events, 0xffff_ffff),
             Err(NtStatus::INVALID_HANDLE)
         );
     }

@@ -6,10 +6,10 @@ target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "inference"
 confidence = "low"
 implementation = "crates/north-core/src/dispatcher.rs"
-tests = ["cargo test --workspace: north-core dispatcher unit tests"]
+tests = ["cargo test --workspace: north-core dispatcher unit tests", "cargo test --workspace: north-core event set/clear/query dispatcher-state tests"]
 
 [behavior]
-summary = "The internal dispatcher foundation implements notification and synchronization events with fixed-capacity wait queues, immediate waits while signaled, synchronization-event signal consumption, notification wake-all behavior, synchronization wake-one behavior, reset, duplicate-wait rejection, and integration with the deterministic scheduler."
+summary = "The internal dispatcher foundation implements notification and synchronization events with fixed-capacity wait queues, immediate waits while signaled, synchronization-event signal consumption, notification wake-all behavior, synchronization wake-one behavior, reset, duplicate-wait rejection, integration with the deterministic scheduler, and narrow handle-based set/clear/query paths that use live dispatcher state rather than metadata-only state."
 preconditions = ["waiter thread identifiers belong to the associated scheduler", "callers externally synchronize access before multiprocessor use"]
 requirements = [
   "a wait on a signaled notification event succeeds without consuming the signal",
@@ -18,6 +18,8 @@ requirements = [
   "setting a notification event wakes every queued waiter and leaves the event signaled",
   "setting a synchronization event wakes at most one queued waiter and consumes the signal when doing so",
   "reset clears the signal without fabricating wait completion",
+  "handle-based set mirrors the post-wake dispatcher signal into narrow metadata",
+  "handle-based clear and query use the same live dispatcher state",
 ]
 uncertainty = [
   "This is internal synchronization infrastructure only and is not NT dispatcher-object compatibility",
