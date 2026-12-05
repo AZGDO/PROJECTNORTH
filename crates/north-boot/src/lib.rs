@@ -22,7 +22,7 @@ use north_core::system_calls::{
     nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
     nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer, CoreDispatcherTables,
     EventObjectTable, MutantObjectTable, NtWaitTimeoutValue, SemaphoreObjectTable,
-    TimerObjectTable, EVENT_ALL_ACCESS, MUTANT_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, TIMER_ALL_ACCESS,
+    TimerObjectTable, EVENT_ALL_ACCESS, MUTANT_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
 use north_hal_x64::acpi::{
     parse_hpet, parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count,
@@ -841,17 +841,44 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(status.0);
     }
     if service == SYSCALL_SEMAPHORE_CREATE_SERVICE {
+        if argument1 > u64::from(u32::MAX) || argument3 > u64::from(u32::MAX) || argument2 != 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(maximum_count) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if maximum_count > u64::from(u32::MAX) {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let semaphores = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SEMAPHORES) };
-        let created = nt_create_semaphore(objects, handles, semaphores, SEMAPHORE_ALL_ACCESS, 1, 2)
-            .map(|(handle, _)| u64::from(handle))
-            .unwrap_or(u64::MAX);
-        serial::print_fmt(format_args!(
-            "NORTH: object syscall semaphore create handle {created:#x}
-"
-        ));
-        return created;
+        let created = nt_create_semaphore(
+            objects,
+            handles,
+            semaphores,
+            argument1 as u32,
+            argument3 as u32,
+            maximum_count as u32,
+        );
+        let status = match created {
+            Ok((handle, _)) => {
+                let bytes = handle.to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_fmt(format_args!(
+                    "NORTH: object syscall semaphore create handle {handle:#x}\n"
+                ));
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
+        };
+        return u64::from(status.0);
     }
     if service == SYSCALL_SEMAPHORE_RELEASE_SERVICE {
         if argument1 > u64::from(u32::MAX) {
@@ -2301,8 +2328,21 @@ unsafe fn enter_syscall_user_mode_proof(
         0x49, 0x89, 0xc2, // mov r10, rax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x02, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 2 (fifth argument: maximum count)
+        0x49, 0xba, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 120 (handle output)
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, SEMAPHORE_ALL_ACCESS
+        0x45, 0x31, 0xc0, // xor r8d, r8d (null object attributes)
+        0x41, 0xb9, 0x01, 0x00, 0x00, 0x00, // mov r9d, 1 (initial count)
         0xb8, 0xc7, 0x00, 0x00, 0x00, // mov eax, SYSCALL_SEMAPHORE_CREATE_SERVICE
         0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if semaphore creation failed
+        0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 120] (created handle)
         0x48, 0xa3, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 32], rax (semaphore handle)
         0x48, 0xa1, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
