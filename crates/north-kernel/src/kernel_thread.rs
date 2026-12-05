@@ -143,6 +143,27 @@ impl<const N: usize> KernelThreadTable<N> {
         Ok(Some(next))
     }
 
+    /// Terminate the current scheduler thread, select the next ready thread,
+    /// and switch away without retaining a runnable reference to the terminated
+    /// context. This method returns only if the terminated thread is
+    /// incorrectly made runnable and switched back to; correct callers treat it
+    /// as non-returning. Production use requires an idle thread so termination
+    /// cannot leave the processor without a successor.
+    ///
+    /// # Safety
+    /// The same context and preemption invariants as `yield_and_switch` apply.
+    /// The caller must have completed any object/dispatcher rundown required
+    /// for the thread before invoking this low-level execution transition.
+    pub unsafe fn terminate_current_and_switch(&mut self) -> Result<usize, KernelThreadError> {
+        let Some(current) = self.scheduler.current_thread() else {
+            return Err(KernelThreadError::InvalidState);
+        };
+        self.scheduler.terminate(current)?;
+        let next = self.scheduler.schedule_next()?;
+        unsafe { self.switch_contexts(current, next)? };
+        Ok(next)
+    }
+
     /// Switch after a caller-driven scheduler transition has already selected
     /// `next` as the running current thread, such as a dispatcher wait that
     /// blocked `current`. This performs no scheduler-state mutation.

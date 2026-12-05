@@ -37,7 +37,7 @@ PROOF_MARKERS = [
     "NORTH: process address teardown ok1 root 0x",
     "NORTH: syscall msr configured",
     "NORTH: kernel context roundtrip seen1",
-    "NORTH: kernel wait wakeup ok1 waiting1",
+    "NORTH: kernel wait wakeup ok1 waiting1 terminated1",
     "NORTH: demand fault resolved cr2 0xc0200000 rip 0x",
     "NORTH: demand paging read ok1",
     "NORTH: write fault resolved cr2 0xc0201000 error 0x3",

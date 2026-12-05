@@ -1195,7 +1195,7 @@ unsafe extern "C" fn kernel_context_thread_entry() -> ! {
             "NORTH: kernel wait thread resumed
 ",
         );
-        let _ = unsafe { table.yield_and_switch() };
+        let _ = unsafe { table.terminate_current_and_switch() };
     }
     loop {
         unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)) };
@@ -1262,15 +1262,20 @@ unsafe fn kernel_context_switch_proof() -> bool {
         return false;
     }
     let resumed = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(WAIT_THREAD_RESUMED)) };
+    let waiter_terminated = table
+        .scheduler()
+        .thread(1)
+        .is_ok_and(|thread| thread.state == ThreadState::Terminated);
     let closed = nt_close_event(objects, handles, events, wait_handle);
     let ok = waiter_waiting
         && set_status == north_core::NtStatus::SUCCESS
         && resumed == 1
+        && waiter_terminated
         && closed == north_core::NtStatus::SUCCESS;
     serial::print_fmt(format_args!(
-        "NORTH: kernel wait wakeup ok{} waiting{}
+        "NORTH: kernel wait wakeup ok{} waiting{} terminated{}
 ",
-        ok as u8, waiter_waiting as u8
+        ok as u8, waiter_waiting as u8, waiter_terminated as u8
     ));
     ok
 }
