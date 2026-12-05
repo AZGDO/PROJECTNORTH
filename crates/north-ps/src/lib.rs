@@ -377,7 +377,35 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
         if !matches!(state, ProcessState::Initializing | ProcessState::Active) {
             return Err(ThreadError::InvalidProcess);
         }
-        let thread = self.scheduler.spawn(priority, quantum_ticks)?;
+        self.create_thread_with_suspension(processes, process, priority, quantum_ticks, false)
+    }
+
+    /// Create a thread and optionally apply an initial suspension count.
+    pub fn create_thread_with_suspension<
+        const PROCESSES: usize,
+        const VIRTUAL_RANGES: usize,
+        const MAPPED_PAGES: usize,
+        const HANDLES: usize,
+    >(
+        &mut self,
+        processes: &ProcessTable<PROCESSES, VIRTUAL_RANGES, MAPPED_PAGES, HANDLES>,
+        process: usize,
+        priority: u8,
+        quantum_ticks: u32,
+        initially_suspended: bool,
+    ) -> Result<usize, ThreadError> {
+        let state = processes
+            .process(process)
+            .map_err(|_| ThreadError::InvalidProcess)?
+            .state;
+        if !matches!(state, ProcessState::Initializing | ProcessState::Active) {
+            return Err(ThreadError::InvalidProcess);
+        }
+        let thread = if initially_suspended {
+            self.scheduler.spawn_suspended(priority, quantum_ticks)?
+        } else {
+            self.scheduler.spawn(priority, quantum_ticks)?
+        };
         self.processes[thread] = Some(process);
         Ok(thread)
     }

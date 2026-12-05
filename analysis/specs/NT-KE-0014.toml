@@ -1,0 +1,27 @@
+id = "NT-KE-0014"
+title = "Deterministic initial thread suspension foundation"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/scheduler.rs"
+tests = ["cargo test --workspace: scheduler suspension exclusion/resume and thread object initial suspension tests"]
+
+[behavior]
+summary = "Scheduler thread control blocks carry a deterministic suspension count. Initially suspended ready threads are skipped by scheduling; resume decrements the count and permits selection at zero. Suspending a running thread in this narrow host model moves it back to ready and clears current ownership. The waitable thread object foundation can create an initially suspended thread and suspend/resume it through a suspend/resume-enabled handle, returning the prior count."
+preconditions = ["single-threaded deterministic host model", "no processor context switch or asynchronous suspension timing is modeled", "suspend counts are narrow fixed integers rather than exact NT thread state"]
+requirements = [
+  "ready threads with a nonzero suspension count are never selected by the scheduler",
+  "initially suspended thread creation uses the same transactional object creation and rollback path as ordinary threads",
+  "suspend and resume require suspend/resume access; resume fails for zero-count threads and both fail for terminated threads",
+  "suspend and resume return the count before their transition",
+  "terminating or removing a never-run thread remains independent of its suspension count",
+]
+uncertainty = [
+  "This is not exact NtCreateThread create-suspended, NtSuspendThread/NtResumeThread, or dispatcher semantics",
+  "thread contexts, entry points, kernel/user suspension ordering, APC interaction, freeze semantics, SMP locking, IRQL policy, and exact access validation remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from documented thread suspension concepts; exact Microsoft internal behavior is not asserted."

@@ -21,6 +21,8 @@ pub struct ThreadControlBlock {
     pub quantum_ticks: u32,
     pub base_quantum_ticks: u32,
     pub total_ticks: u64,
+    /// Narrow deterministic suspension count. Zero permits scheduling.
+    pub suspend_count: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51,6 +53,25 @@ impl<const N: usize> Scheduler<N> {
     }
 
     pub fn spawn(&mut self, priority: u8, quantum_ticks: u32) -> Result<usize, SchedulerError> {
+        self.spawn_with_suspend_count(priority, quantum_ticks, 0)
+    }
+
+    /// Spawn a thread with an initial suspension count. This is narrow
+    /// create-suspended infrastructure; no NT initial context is implied.
+    pub fn spawn_suspended(
+        &mut self,
+        priority: u8,
+        quantum_ticks: u32,
+    ) -> Result<usize, SchedulerError> {
+        self.spawn_with_suspend_count(priority, quantum_ticks, 1)
+    }
+
+    pub fn spawn_with_suspend_count(
+        &mut self,
+        priority: u8,
+        quantum_ticks: u32,
+        suspend_count: u32,
+    ) -> Result<usize, SchedulerError> {
         if priority >= PRIORITY_LEVELS {
             return Err(SchedulerError::InvalidPriority);
         }
@@ -66,6 +87,7 @@ impl<const N: usize> Scheduler<N> {
             quantum_ticks,
             base_quantum_ticks: quantum_ticks,
             total_ticks: 0,
+            suspend_count,
         });
         Ok(index)
     }
@@ -85,7 +107,10 @@ impl<const N: usize> Scheduler<N> {
                 let Some(thread) = self.threads[index] else {
                     continue;
                 };
-                if thread.state == ThreadState::Ready && thread.priority == priority {
+                if thread.state == ThreadState::Ready
+                    && thread.priority == priority
+                    && thread.suspend_count == 0
+                {
                     self.set_thread_state(index, ThreadState::Running)?;
                     self.current = Some(index);
                     self.scan_cursor = (index + 1) % N;
@@ -148,6 +173,38 @@ impl<const N: usize> Scheduler<N> {
         }
         self.reset_quantum(index)?;
         self.set_thread_state(index, ThreadState::Ready)
+    }
+
+    /// Increment a thread's suspension count. A running thread is moved back
+    /// to ready in this deterministic host model; no processor context switch
+    /// or kernel-mode suspension timing semantics are implied.
+    pub fn suspend(&mut self, index: usize) -> Result<u32, SchedulerError> {
+        let thread = self.thread_mut(index)?;
+        if thread.state == ThreadState::Terminated {
+            return Err(SchedulerError::InvalidState);
+        }
+        thread.suspend_count = thread
+            .suspend_count
+            .checked_add(1)
+            .ok_or(SchedulerError::InvalidState)?;
+        let count = thread.suspend_count;
+        if thread.state == ThreadState::Running {
+            thread.state = ThreadState::Ready;
+            if self.current == Some(index) {
+                self.current = None;
+            }
+        }
+        Ok(count)
+    }
+
+    /// Decrement a nonzero suspension count and return the new count.
+    pub fn resume(&mut self, index: usize) -> Result<u32, SchedulerError> {
+        let thread = self.thread_mut(index)?;
+        if thread.state == ThreadState::Terminated || thread.suspend_count == 0 {
+            return Err(SchedulerError::InvalidState);
+        }
+        thread.suspend_count -= 1;
+        Ok(thread.suspend_count)
     }
 
     /// Remove a never-scheduled ready thread slot. This is creation-rollback
@@ -265,6 +322,24 @@ mod tests {
         assert_eq!(scheduler.current(), None);
         scheduler.wake(first).unwrap();
         assert_eq!(scheduler.schedule_next(), Ok(first));
+    }
+
+    #[test]
+    fn suspended_threads_are_not_scheduled_until_resumed() {
+        let mut scheduler = Scheduler::<2>::new();
+        let suspended = scheduler.spawn_suspended(20, 2).unwrap();
+        let ordinary = scheduler.spawn(1, 2).unwrap();
+        assert_eq!(scheduler.thread(suspended).unwrap().suspend_count, 1);
+        assert_eq!(scheduler.schedule_next(), Ok(ordinary));
+        assert_eq!(scheduler.suspend(ordinary), Ok(1));
+        assert_eq!(scheduler.current(), None);
+        assert_eq!(
+            scheduler.schedule_next(),
+            Err(SchedulerError::NoReadyThread)
+        );
+        assert_eq!(scheduler.resume(ordinary), Ok(0));
+        assert_eq!(scheduler.resume(suspended), Ok(0));
+        assert_eq!(scheduler.schedule_next(), Ok(suspended));
     }
 
     #[test]

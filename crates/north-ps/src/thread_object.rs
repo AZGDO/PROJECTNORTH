@@ -8,6 +8,7 @@ use north_core::scheduler::Scheduler;
 use north_core::NtStatus;
 
 pub const THREAD_TERMINATE_ACCESS: u32 = 0x0001;
+pub const THREAD_SUSPEND_RESUME_ACCESS: u32 = 0x0020;
 pub const THREAD_QUERY_INFORMATION_ACCESS: u32 = 0x0040;
 pub const THREAD_SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
 pub const THREAD_ALL_ACCESS: u32 = 0x001f_ffff;
@@ -17,6 +18,7 @@ pub struct ThreadCreateRequest {
     pub process: usize,
     pub priority: u8,
     pub quantum_ticks: u32,
+    pub initially_suspended: bool,
     pub desired_access: u32,
 }
 
@@ -212,11 +214,12 @@ pub fn nt_create_thread_object<
     request: ThreadCreateRequest,
 ) -> Result<CreatedThreadObject, NtStatus> {
     let thread = threads
-        .create_thread(
+        .create_thread_with_suspension(
             processes,
             request.process,
             request.priority,
             request.quantum_ticks,
+            request.initially_suspended,
         )
         .map_err(|_| NtStatus::INVALID_PARAMETER)?;
     let object = match objects.create(ObjectTypeTag::Thread) {
@@ -299,6 +302,90 @@ pub fn nt_wait_thread<
         },
         Err(_) => NtStatus::UNSUCCESSFUL,
     }
+}
+
+/// Suspend one narrow scheduler thread through a suspend/resume-enabled
+/// thread object handle and return the previous suspension count.
+pub fn nt_suspend_thread<
+    const N: usize,
+    const H: usize,
+    const THREAD_OBJECTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    thread_objects: &ThreadObjectTable<THREAD_OBJECTS, WAITERS>,
+    threads: &mut ThreadManager<THREADS>,
+    handle: u32,
+) -> Result<u32, NtStatus> {
+    let object = match handles.resolve(handle, ObjectTypeTag::Thread, THREAD_SUSPEND_RESUME_ACCESS)
+    {
+        Ok(object) => object,
+        Err(ObjectError::AccessDenied) => return Err(NtStatus::ACCESS_DENIED),
+        Err(_) => return Err(NtStatus::INVALID_HANDLE),
+    };
+    if objects.metadata(object, ObjectTypeTag::Thread).is_err() {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    let Some(thread) = thread_objects
+        .entry_for_object(object)
+        .map(|entry| entry.thread)
+    else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    let before = threads
+        .scheduler()
+        .thread(thread)
+        .map_err(|_| NtStatus::UNSUCCESSFUL)?
+        .suspend_count;
+    threads
+        .scheduler_mut()
+        .suspend(thread)
+        .map_err(|_| NtStatus::UNSUCCESSFUL)?;
+    Ok(before)
+}
+
+/// Resume one narrow scheduler thread through a suspend/resume-enabled
+/// thread object handle and return the previous suspension count.
+pub fn nt_resume_thread<
+    const N: usize,
+    const H: usize,
+    const THREAD_OBJECTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    thread_objects: &ThreadObjectTable<THREAD_OBJECTS, WAITERS>,
+    threads: &mut ThreadManager<THREADS>,
+    handle: u32,
+) -> Result<u32, NtStatus> {
+    let object = match handles.resolve(handle, ObjectTypeTag::Thread, THREAD_SUSPEND_RESUME_ACCESS)
+    {
+        Ok(object) => object,
+        Err(ObjectError::AccessDenied) => return Err(NtStatus::ACCESS_DENIED),
+        Err(_) => return Err(NtStatus::INVALID_HANDLE),
+    };
+    if objects.metadata(object, ObjectTypeTag::Thread).is_err() {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    let Some(thread) = thread_objects
+        .entry_for_object(object)
+        .map(|entry| entry.thread)
+    else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    let before = threads
+        .scheduler()
+        .thread(thread)
+        .map_err(|_| NtStatus::UNSUCCESSFUL)?
+        .suspend_count;
+    threads
+        .scheduler_mut()
+        .resume(thread)
+        .map_err(|_| NtStatus::UNSUCCESSFUL)?;
+    Ok(before)
 }
 
 /// Terminate the scheduler thread represented by a thread object and signal
@@ -402,6 +489,7 @@ mod tests {
                 process,
                 priority: 8,
                 quantum_ticks: 10,
+                initially_suspended: false,
                 desired_access: THREAD_ALL_ACCESS,
             },
         )
@@ -458,6 +546,88 @@ mod tests {
     }
 
     #[test]
+    fn initially_suspended_thread_resumes_through_object_handle() {
+        let mut processes = ProcessTable::<1, 8, 16, 2>::new();
+        let process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        processes.activate(process).unwrap();
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let mut thread_objects = ThreadObjectTable::<1, 1>::new();
+        let mut threads = ThreadManager::<1>::new();
+        let created = nt_create_thread_object(
+            &mut objects,
+            &mut handles,
+            &mut thread_objects,
+            &processes,
+            &mut threads,
+            ThreadCreateRequest {
+                process,
+                priority: 8,
+                quantum_ticks: 10,
+                initially_suspended: true,
+                desired_access: THREAD_ALL_ACCESS,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            threads
+                .scheduler()
+                .thread(created.thread)
+                .unwrap()
+                .suspend_count,
+            1
+        );
+        assert_eq!(
+            threads.scheduler_mut().schedule_next(),
+            Err(north_core::scheduler::SchedulerError::NoReadyThread)
+        );
+        assert_eq!(
+            nt_resume_thread(
+                &objects,
+                &handles,
+                &thread_objects,
+                &mut threads,
+                created.handle,
+            ),
+            Ok(1)
+        );
+        assert_eq!(
+            threads
+                .scheduler()
+                .thread(created.thread)
+                .unwrap()
+                .suspend_count,
+            0
+        );
+        assert_eq!(threads.scheduler_mut().schedule_next(), Ok(created.thread));
+        assert_eq!(
+            nt_suspend_thread(
+                &objects,
+                &handles,
+                &thread_objects,
+                &mut threads,
+                created.handle,
+            ),
+            Ok(0)
+        );
+        assert_eq!(
+            threads
+                .scheduler()
+                .thread(created.thread)
+                .unwrap()
+                .suspend_count,
+            1
+        );
+        assert_eq!(threads.scheduler().current(), None);
+        assert_eq!(
+            threads.scheduler_mut().schedule_next(),
+            Err(north_core::scheduler::SchedulerError::NoReadyThread)
+        );
+    }
+
+    #[test]
     fn thread_object_creation_rolls_back_table_capacity_failure() {
         let mut processes = ProcessTable::<1, 8, 16, 2>::new();
         let process = processes
@@ -479,6 +649,7 @@ mod tests {
                     process,
                     priority: 8,
                     quantum_ticks: 10,
+                    initially_suspended: false,
                     desired_access: THREAD_ALL_ACCESS,
                 },
             ),
@@ -497,6 +668,7 @@ mod tests {
                 process,
                 priority: 8,
                 quantum_ticks: 10,
+                initially_suspended: false,
                 desired_access: THREAD_ALL_ACCESS,
             },
         )
@@ -524,6 +696,7 @@ mod tests {
                 process,
                 priority: 8,
                 quantum_ticks: 10,
+                initially_suspended: false,
                 desired_access: THREAD_QUERY_INFORMATION_ACCESS,
             },
         )
