@@ -1,0 +1,29 @@
+id = "NT-IO-0004"
+title = "Pending IRP completion event signaling"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-io/src/lib.rs"
+tests = ["cargo test --workspace: north-io pending IRP event completion tests"]
+
+[behavior]
+summary = "The fixed-capacity pending-IRP owner provides an explicit completion helper that validates both the queued IRP slot and an internal dispatcher event object before mutation, signals the event through the scheduler, then completes and removes the pending IRP with final status and information. In the narrow single-processor model a queued waiter becomes ready only when validation and signaling succeed; invalid pending slots or invalid event objects leave all state unchanged."
+preconditions = ["single-threaded or externally synchronized proof use", "the caller supplies the internal object index for a live event", "completion is explicit rather than interrupt/DPC driven"]
+requirements = [
+  "invalid pending slots fail before event signal state or scheduler state changes",
+  "invalid event objects fail before pending IRP removal or completion",
+  "event signaling uses the underlying notification/synchronization dispatcher wakeup rules",
+  "the IRP is removed and marked complete only after event signaling succeeds",
+  "final status and information are copied exactly into the returned completed IRP",
+  "scheduler wakeup inconsistency fails completion before pending IRP removal",
+]
+uncertainty = [
+  "This is not exact IoCompleteRequest, file-object event signaling, completion-port, APC, or cancellation semantics",
+  "the event association is caller-supplied rather than tracked through file objects or IRP overlapped state",
+  "completion routines, priority boosting, IRQL rules, threaded/DPC completion, completion ordering, cancellation races, object references, and SMP behavior remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from documented asynchronous I/O completion concepts; exact Microsoft internal ordering is not asserted."

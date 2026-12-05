@@ -7,6 +7,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use north_core::scheduler::Scheduler;
+use north_core::system_calls::EventObjectTable;
 use north_core::NtStatus;
 
 pub const IRP_MJ_CREATE: u8 = 0x00;
@@ -33,6 +35,8 @@ pub enum IoError {
     InvalidDevice,
     QueueFull,
     InvalidPendingIrp,
+    InvalidEventObject,
+    EventSignalFailed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -265,6 +269,36 @@ impl<const N: usize> PendingIoQueue<N> {
         Ok(irp)
     }
 
+    /// Complete a queued IRP after signaling an internal dispatcher event
+    /// object. The pending slot and event object are validated before either
+    /// mutation; scheduler wakeup failures stop completion before the IRP is
+    /// removed. This is narrow proof infrastructure rather than NT file-object
+    /// or completion-routine semantics.
+    pub fn complete_and_signal_event<
+        const EVENTS: usize,
+        const WAITERS: usize,
+        const THREADS: usize,
+    >(
+        &mut self,
+        index: usize,
+        status: NtStatus,
+        information: u64,
+        event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
+        scheduler: &mut Scheduler<THREADS>,
+        event_object: usize,
+    ) -> Result<Irp, IoError> {
+        if self.pending.get(index).and_then(Option::as_ref).is_none() {
+            return Err(IoError::InvalidPendingIrp);
+        }
+        let Some(event) = event_objects.event_mut_for_object(event_object) else {
+            return Err(IoError::InvalidEventObject);
+        };
+        event
+            .set(scheduler)
+            .map_err(|_| IoError::EventSignalFailed)?;
+        self.complete(index, status, information)
+    }
+
     #[must_use]
     pub fn pending_count(&self) -> usize {
         self.pending.iter().flatten().count()
@@ -444,5 +478,97 @@ mod tests {
             queue.complete(index, NtStatus::SUCCESS, 0),
             Err(IoError::InvalidPendingIrp)
         );
+    }
+
+    #[test]
+    fn pending_irp_completion_signals_event_and_wakes_waiter() {
+        use north_core::object::{HandleTable, ObjectTable};
+        use north_core::scheduler::{Scheduler, ThreadState};
+        use north_core::system_calls::{
+            nt_create_event, nt_wait_event, EventObjectTable, EVENT_ALL_ACCESS,
+        };
+
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let mut events = EventObjectTable::<1, 1>::new();
+        let (_handle, event_object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            1,
+            false,
+        )
+        .unwrap();
+        let mut scheduler = Scheduler::<1>::new();
+        let thread = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        assert_eq!(
+            nt_wait_event(&mut objects, &handles, &mut events, &mut scheduler, _handle,),
+            NtStatus::PENDING
+        );
+        assert_eq!(
+            scheduler.thread(thread).unwrap().state,
+            ThreadState::Waiting
+        );
+
+        let irp = Irp::new(IRP_MJ_READ, 0, 0x3000, 24).unwrap();
+        let mut queue = PendingIoQueue::<1>::new();
+        let index = queue.queue(irp).unwrap();
+        assert_eq!(
+            queue.complete_and_signal_event(
+                99,
+                NtStatus::SUCCESS,
+                24,
+                &mut events,
+                &mut scheduler,
+                event_object,
+            ),
+            Err(IoError::InvalidPendingIrp)
+        );
+        assert_eq!(queue.pending_count(), 1);
+        assert_eq!(
+            scheduler.thread(thread).unwrap().state,
+            ThreadState::Waiting
+        );
+        let completed = queue
+            .complete_and_signal_event(
+                index,
+                NtStatus::SUCCESS,
+                24,
+                &mut events,
+                &mut scheduler,
+                event_object,
+            )
+            .unwrap();
+        assert!(completed.completed);
+        assert_eq!(completed.status, NtStatus::SUCCESS);
+        assert_eq!(completed.information, 24);
+        assert_eq!(queue.pending_count(), 0);
+        assert_eq!(scheduler.thread(thread).unwrap().state, ThreadState::Ready);
+    }
+
+    #[test]
+    fn invalid_completion_event_does_not_remove_pending_irp() {
+        use north_core::scheduler::Scheduler;
+        use north_core::system_calls::EventObjectTable;
+
+        let irp = Irp::new(IRP_MJ_READ, 0, 0x3000, 24).unwrap();
+        let mut queue = PendingIoQueue::<1>::new();
+        let index = queue.queue(irp).unwrap();
+        let mut events = EventObjectTable::<1, 1>::new();
+        let mut scheduler = Scheduler::<1>::new();
+        assert_eq!(
+            queue.complete_and_signal_event(
+                index,
+                NtStatus::SUCCESS,
+                24,
+                &mut events,
+                &mut scheduler,
+                99,
+            ),
+            Err(IoError::InvalidEventObject)
+        );
+        assert_eq!(queue.pending_count(), 1);
     }
 }
