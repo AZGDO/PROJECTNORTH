@@ -24,6 +24,7 @@ impl NtStatus {
     pub const WAIT_0: Self = Self(0x0000_0000);
     pub const TIMEOUT: Self = Self(0x0000_0102);
     pub const PENDING: Self = Self(0x0000_0103);
+    pub const ABANDONED_WAIT_0: Self = Self(0x0000_0080);
     pub const MORE_PROCESSING_REQUIRED: Self = Self(0x0000_0016);
     pub const BUFFER_TOO_SMALL: Self = Self(0xC000_0023);
     pub const OBJECT_TYPE_MISMATCH: Self = Self(0xC000_0024);

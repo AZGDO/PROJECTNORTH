@@ -146,6 +146,16 @@ impl<const WAITERS: usize> Mutant<WAITERS> {
         }
     }
 
+    #[must_use]
+    pub const fn with_initial_owner(thread: usize) -> Self {
+        Self {
+            owner: Some(thread),
+            recursion: 1,
+            abandoned: false,
+            waiters: [None; WAITERS],
+        }
+    }
+
     /// Acquire immediately or queue the scheduler's current running thread.
     /// A recursive acquisition never queues. Acquisition of an abandoned
     /// unowned mutant consumes the one-shot abandoned observation.

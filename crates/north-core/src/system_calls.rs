@@ -7,7 +7,7 @@
 //! full NT syscall contracts.
 
 use crate::dispatcher::{Event, EventKind, WaitOutcome};
-use crate::executive_sync::{AcquireOutcome, Semaphore};
+use crate::executive_sync::{AcquireOutcome, Mutant, Semaphore};
 use crate::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
 use crate::object_namespace::{NamespaceError, ObjectDirectory};
 use crate::scheduler::Scheduler;
@@ -792,6 +792,248 @@ pub fn nt_close_semaphore<
     match handles.close(objects, handle) {
         Ok(true) => {
             let _ = semaphore_objects.remove_for_object(object);
+            NtStatus::SUCCESS
+        }
+        Ok(false) => NtStatus::SUCCESS,
+        Err(_) => NtStatus::INVALID_HANDLE,
+    }
+}
+
+pub const MUTANT_QUERY_STATE: u32 = 0x0001;
+pub const MUTANT_MODIFY_STATE: u32 = 0x0002;
+pub const MUTANT_ALL_ACCESS: u32 = 0x001f_0003;
+
+#[derive(Clone, Copy, Debug)]
+struct MutantObjectEntry<const WAITERS: usize> {
+    object_index: usize,
+    mutant: Mutant<WAITERS>,
+}
+
+/// Fixed-capacity association between mutant object indexes and dispatcher
+/// mutant state.
+#[derive(Clone, Copy, Debug)]
+pub struct MutantObjectTable<const MUTANTS: usize, const WAITERS: usize> {
+    entries: [Option<MutantObjectEntry<WAITERS>>; MUTANTS],
+}
+
+impl<const MUTANTS: usize, const WAITERS: usize> MutantObjectTable<MUTANTS, WAITERS> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: [None; MUTANTS],
+        }
+    }
+
+    pub fn create(
+        &mut self,
+        object_index: usize,
+        initial_owner: Option<usize>,
+    ) -> Result<usize, NtStatus> {
+        if self
+            .entries
+            .iter()
+            .flatten()
+            .any(|entry| entry.object_index == object_index)
+        {
+            return Err(NtStatus::UNSUCCESSFUL);
+        }
+        let Some(index) = self.entries.iter().position(Option::is_none) else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+        let mutant = match initial_owner {
+            Some(thread) => Mutant::with_initial_owner(thread),
+            None => Mutant::new(),
+        };
+        self.entries[index] = Some(MutantObjectEntry {
+            object_index,
+            mutant,
+        });
+        Ok(index)
+    }
+
+    #[must_use]
+    pub fn mutant_for_object(&self, object_index: usize) -> Option<&Mutant<WAITERS>> {
+        self.entries
+            .iter()
+            .flatten()
+            .find_map(|entry| (entry.object_index == object_index).then_some(&entry.mutant))
+    }
+
+    pub fn mutant_mut_for_object(&mut self, object_index: usize) -> Option<&mut Mutant<WAITERS>> {
+        self.entries
+            .iter_mut()
+            .flatten()
+            .find_map(|entry| (entry.object_index == object_index).then_some(&mut entry.mutant))
+    }
+
+    pub fn remove_for_object(&mut self, object_index: usize) -> bool {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
+        else {
+            return false;
+        };
+        self.entries[index] = None;
+        true
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.iter().flatten().count()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl<const MUTANTS: usize, const WAITERS: usize> Default for MutantObjectTable<MUTANTS, WAITERS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Create an unnamed recursive mutant. When `initial_owner` is true, the
+/// scheduler's current thread becomes the first owner; without a current
+/// thread creation is rejected before any object mutation.
+pub fn nt_create_mutant<
+    const N: usize,
+    const H: usize,
+    const MUTANTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    mutant_objects: &mut MutantObjectTable<MUTANTS, WAITERS>,
+    scheduler: &Scheduler<THREADS>,
+    desired_access: u32,
+    initial_owner: bool,
+) -> Result<(u32, usize), NtStatus> {
+    let owner = if initial_owner {
+        let Some(thread) = scheduler.current_thread() else {
+            return Err(NtStatus::INVALID_PARAMETER);
+        };
+        Some(thread)
+    } else {
+        None
+    };
+    let object = objects
+        .create(ObjectTypeTag::Mutant)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    if objects
+        .set_metadata(object, ObjectTypeTag::Mutant, u64::from(initial_owner))
+        .is_err()
+    {
+        let _ = objects.dereference(object, ObjectTypeTag::Mutant);
+        return Err(NtStatus::UNSUCCESSFUL);
+    }
+    let handle = match handles.open(objects, object, ObjectTypeTag::Mutant, desired_access) {
+        Ok(handle) => handle,
+        Err(error) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Mutant);
+            return Err(object_open_status(error));
+        }
+    };
+    let _ = objects.dereference(object, ObjectTypeTag::Mutant);
+    if let Err(status) = mutant_objects.create(object, owner) {
+        let _ = handles.close(objects, handle);
+        return Err(status);
+    }
+    Ok((handle, object))
+}
+
+/// Wait on a mutant through a handle with SYNCHRONIZE access. Queued waits
+/// block the current scheduler thread; recursive acquisition succeeds without
+/// queueing. Abandoned acquisition reports the narrow abandoned-wait status.
+pub fn nt_wait_mutant<
+    const N: usize,
+    const H: usize,
+    const MUTANTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    mutant_objects: &mut MutantObjectTable<MUTANTS, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Mutant, EVENT_SYNCHRONIZE) {
+        Ok(object) => object,
+        Err(error) => return event_status_error(error),
+    };
+    if objects.metadata(object, ObjectTypeTag::Mutant).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let Some(mutant) = mutant_objects.mutant_mut_for_object(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    match mutant.wait(scheduler) {
+        Ok(AcquireOutcome::Acquired) | Ok(AcquireOutcome::AlreadyOwned) => NtStatus::SUCCESS,
+        Ok(AcquireOutcome::AcquiredAbandoned) => NtStatus::ABANDONED_WAIT_0,
+        Ok(AcquireOutcome::Queued) => NtStatus::PENDING,
+        Err(_) => NtStatus::UNSUCCESSFUL,
+    }
+}
+
+/// Release one mutant recursion level as the scheduler's current thread and
+/// wake at most one queued waiter on final release.
+pub fn nt_release_mutant<
+    const N: usize,
+    const H: usize,
+    const MUTANTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    mutant_objects: &mut MutantObjectTable<MUTANTS, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Mutant, MUTANT_MODIFY_STATE) {
+        Ok(object) => object,
+        Err(error) => return event_status_error(error),
+    };
+    if objects.metadata(object, ObjectTypeTag::Mutant).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let Some(thread) = scheduler.current_thread() else {
+        return NtStatus::UNSUCCESSFUL;
+    };
+    let Some(mutant) = mutant_objects.mutant_mut_for_object(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    match mutant.release(thread, scheduler) {
+        Ok(_) => NtStatus::SUCCESS,
+        Err(crate::executive_sync::MutantError::NotOwned) => NtStatus::ACCESS_DENIED,
+        Err(_) => NtStatus::UNSUCCESSFUL,
+    }
+}
+
+/// Close a mutant handle and remove dispatcher state when this close destroys
+/// the backing object; non-handle destruction paths still need callbacks.
+pub fn nt_close_mutant<
+    const N: usize,
+    const H: usize,
+    const MUTANTS: usize,
+    const WAITERS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    mutant_objects: &mut MutantObjectTable<MUTANTS, WAITERS>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Mutant, 0) {
+        Ok(object) => object,
+        Err(_) => return NtStatus::INVALID_HANDLE,
+    };
+    match handles.close(objects, handle) {
+        Ok(true) => {
+            let _ = mutant_objects.remove_for_object(object);
             NtStatus::SUCCESS
         }
         Ok(false) => NtStatus::SUCCESS,
@@ -1645,6 +1887,162 @@ mod tests {
         assert_eq!(
             handles.resolve(subset, ObjectTypeTag::Event, EVENT_QUERY_STATE),
             Err(ObjectError::AccessDenied)
+        );
+    }
+
+    #[test]
+    fn mutant_create_recursive_release_and_close_lifecycle() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut mutants = MutantObjectTable::<2, 2>::new();
+        let mut scheduler = Scheduler::<2>::new();
+        let thread = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let (handle, object) = nt_create_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            &scheduler,
+            MUTANT_ALL_ACCESS,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            mutants.mutant_for_object(object).unwrap().owner(),
+            Some(thread)
+        );
+        assert_eq!(objects.metadata(object, ObjectTypeTag::Mutant), Ok(1));
+        assert_eq!(
+            nt_wait_mutant(&objects, &handles, &mut mutants, &mut scheduler, handle,),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(mutants.mutant_for_object(object).unwrap().recursion(), 2);
+        assert_eq!(
+            nt_release_mutant(&objects, &handles, &mut mutants, &mut scheduler, handle,),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            mutants.mutant_for_object(object).unwrap().owner(),
+            Some(thread)
+        );
+        assert_eq!(
+            nt_release_mutant(&objects, &handles, &mut mutants, &mut scheduler, handle,),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(mutants.mutant_for_object(object).unwrap().owner(), None);
+        assert_eq!(
+            nt_close_mutant(&mut objects, &mut handles, &mut mutants, handle),
+            NtStatus::SUCCESS
+        );
+        assert!(mutants.is_empty());
+        assert_eq!(objects.live_object_count(), 0);
+    }
+
+    #[test]
+    fn mutant_wait_queues_then_reacquires_after_release_wake() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut mutants = MutantObjectTable::<2, 2>::new();
+        let mut scheduler = Scheduler::<3>::new();
+        let first = scheduler.spawn(8, 10).unwrap();
+        let second = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(first));
+        let (handle, object) = nt_create_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            &scheduler,
+            MUTANT_ALL_ACCESS,
+            true,
+        )
+        .unwrap();
+        assert_eq!(scheduler.yield_current(), Ok(second));
+        assert_eq!(
+            nt_wait_mutant(&objects, &handles, &mut mutants, &mut scheduler, handle,),
+            NtStatus::PENDING
+        );
+        assert_eq!(
+            scheduler.thread(second).unwrap().state,
+            crate::scheduler::ThreadState::Waiting
+        );
+        assert_eq!(scheduler.current_thread(), Some(first));
+        assert_eq!(
+            nt_release_mutant(&objects, &handles, &mut mutants, &mut scheduler, handle,),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(mutants.mutant_for_object(object).unwrap().owner(), None);
+        assert_eq!(scheduler.yield_current(), Ok(second));
+        assert_eq!(
+            nt_wait_mutant(&objects, &handles, &mut mutants, &mut scheduler, handle,),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            mutants.mutant_for_object(object).unwrap().owner(),
+            Some(second)
+        );
+    }
+
+    #[test]
+    fn mutant_creation_capacity_and_access_validation_are_transactional() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<3>::new();
+        let mut mutants = MutantObjectTable::<1, 2>::new();
+        let mut scheduler = Scheduler::<1>::new();
+        assert_eq!(
+            nt_create_mutant(
+                &mut objects,
+                &mut handles,
+                &mut mutants,
+                &scheduler,
+                MUTANT_ALL_ACCESS,
+                true,
+            ),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(objects.live_object_count(), 0);
+        let thread = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let (_handle, _) = nt_create_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            &scheduler,
+            MUTANT_ALL_ACCESS,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            nt_create_mutant(
+                &mut objects,
+                &mut handles,
+                &mut mutants,
+                &scheduler,
+                MUTANT_ALL_ACCESS,
+                false,
+            ),
+            Err(NtStatus::INSUFFICIENT_RESOURCES)
+        );
+        assert_eq!(objects.live_object_count(), 1);
+        assert_eq!(mutants.len(), 1);
+        let mut query_mutants = MutantObjectTable::<1, 2>::new();
+        let (query_only, _) = nt_create_mutant(
+            &mut objects,
+            &mut handles,
+            &mut query_mutants,
+            &scheduler,
+            MUTANT_QUERY_STATE,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            nt_release_mutant(
+                &objects,
+                &handles,
+                &mut query_mutants,
+                &mut scheduler,
+                query_only,
+            ),
+            NtStatus::ACCESS_DENIED
         );
     }
 }

@@ -1,0 +1,29 @@
+id = "NT-KE-0010"
+title = "Mutant object syscall and lifetime foundation"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["cargo test --workspace: north-core mutant recursive/queued/release/access/lifetime tests"]
+
+[behavior]
+summary = "The internal dispatcher foundation creates unnamed recursive mutant objects optionally owned by the current scheduler thread, binds fixed-capacity dispatcher state transactionally, exposes generation-protected handles, recursively acquires without queueing for the owner, queues and blocks non-owner waiters, wakes at most one FIFO waiter on final release, reports narrow abandoned-wait acquisition state, enforces synchronization/modify access bits, and removes dispatcher state when specialized close destroys the backing object."
+preconditions = ["single-threaded or externally synchronized proof use", "wait/release callers use the scheduler's current running thread", "fixed waiter capacity is selected statically"]
+requirements = [
+  "initial-owner creation requires a current scheduler thread and otherwise fails before object mutation",
+  "creation failure at any stage leaves object, handle, and mutant tables unchanged",
+  "unowned mutant acquisition succeeds immediately; recursive owner acquisition increments recursion",
+  "contended mutant wait queues the current thread once and blocks it through the scheduler",
+  "release requires the current owner and wakes at most one queued waiter only on final release",
+  "released ownership is not reserved for a woken waiter; reacquisition is deterministic in this narrow model",
+  "specialized close removes mutant state only when the close destroys the object",
+]
+uncertainty = [
+  "This is not exact NtCreateMutant, NtWaitForSingleObject, NtReleaseMutant, or NtClose semantics",
+  "exact NTSTATUS validation order and abandoned/mutant-not-owned statuses, named mutants, timeout/alertability, APC interaction, object security assignment, deletion callbacks for non-close paths, cross-object wait ordering, priority boosting, IRQL constraints, and concurrency/SMP behavior remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from documented recursive mutex/mutant behavior; exact Microsoft internal behavior is not asserted."
