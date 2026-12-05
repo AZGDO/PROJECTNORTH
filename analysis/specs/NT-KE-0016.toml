@@ -1,0 +1,30 @@
+id = "NT-KE-0016"
+title = "Core dispatcher type-dispatched single-object wait"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "cargo test --workspace: north-core type-dispatched event/semaphore wait unit test",
+  "scripts/run_boot_proof.py: ring3 target-numbered NtCreateSemaphore/NtReleaseSemaphore/NtWaitForSingleObject narrow success proof",
+]
+
+[behavior]
+summary = "A core-layer single-object wait inspects the generation-valid handle's object type and dispatches to the existing narrow event, semaphore, mutant, or timer wait implementation. The QEMU proof creates a semaphore through target service number 0xc7, releases it through target service number 0x0a, waits through target service number 0x04 by type dispatch rather than an event-specific path, and closes it through type-aware cleanup. Unsupported object types and invalid handles return invalid-handle errors in this internal model."
+preconditions = ["single-threaded or externally synchronized proof use", "the same object and handle tables back all supplied dispatcher object tables", "process/thread completion objects are outside this core-layer composition"]
+requirements = [
+  "handle type selection happens before dispatcher-table selection",
+  "type-specific access validation and wait semantics remain inside the existing event/semaphore/mutant/timer operations",
+  "queued waits retain their existing object-reference pins and cancellation behavior",
+  "the ring3 proof must observe release followed by immediate semaphore wait success",
+  "type-aware close must remove dispatcher state when object destruction occurs",
+]
+uncertainty = [
+  "This is not exact NtWaitForSingleObject: alertability, timeout, user pointer probing, wait IRQL rules, process/thread objects, mutant abandoned statuses, and complete validation order are missing",
+  "The QEMU service handlers use fixed proof arguments for semaphore initial/maximum/release counts and therefore prove dispatch/integration rather than complete syscall parameter semantics",
+]
+
+[provenance]
+notes = "Service numbers are target-binary inventory facts; behavior is PROJECTNORTH infrastructure and does not claim exact Microsoft semantics."

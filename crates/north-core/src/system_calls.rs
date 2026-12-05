@@ -1706,6 +1706,73 @@ pub fn nt_close_timer<const N: usize, const H: usize, const TIMERS: usize, const
     }
 }
 
+/// Mutable core dispatcher tables used by type-dispatched waits.
+pub struct CoreDispatcherTables<
+    'a,
+    const EVENTS: usize,
+    const EVENT_WAITERS: usize,
+    const SEMAPHORES: usize,
+    const SEMAPHORE_WAITERS: usize,
+    const MUTANTS: usize,
+    const MUTANT_WAITERS: usize,
+    const TIMERS: usize,
+    const TIMER_WAITERS: usize,
+> {
+    pub events: &'a mut EventObjectTable<EVENTS, EVENT_WAITERS>,
+    pub semaphores: &'a mut SemaphoreObjectTable<SEMAPHORES, SEMAPHORE_WAITERS>,
+    pub mutants: &'a mut MutantObjectTable<MUTANTS, MUTANT_WAITERS>,
+    pub timers: &'a mut TimerObjectTable<TIMERS, TIMER_WAITERS>,
+}
+
+/// Wait on one core dispatcher object selected by its handle type. This is
+/// the narrow internal foundation for NtWaitForSingleObject type dispatch over
+/// events, semaphores, mutants, and timers; process/thread completion objects
+/// live in the process manager and remain outside this core-layer composition.
+pub fn nt_wait_core_dispatcher_object<
+    const N: usize,
+    const H: usize,
+    const EVENTS: usize,
+    const EVENT_WAITERS: usize,
+    const SEMAPHORES: usize,
+    const SEMAPHORE_WAITERS: usize,
+    const MUTANTS: usize,
+    const MUTANT_WAITERS: usize,
+    const TIMERS: usize,
+    const TIMER_WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    tables: &mut CoreDispatcherTables<
+        '_,
+        EVENTS,
+        EVENT_WAITERS,
+        SEMAPHORES,
+        SEMAPHORE_WAITERS,
+        MUTANTS,
+        MUTANT_WAITERS,
+        TIMERS,
+        TIMER_WAITERS,
+    >,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+) -> NtStatus {
+    let Ok((_, type_tag, _)) = handles.inspect(handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    match type_tag {
+        ObjectTypeTag::Event => nt_wait_event(objects, handles, tables.events, scheduler, handle),
+        ObjectTypeTag::Semaphore => {
+            nt_wait_semaphore(objects, handles, tables.semaphores, scheduler, handle)
+        }
+        ObjectTypeTag::Mutant => {
+            nt_wait_mutant(objects, handles, tables.mutants, scheduler, handle)
+        }
+        ObjectTypeTag::Timer => nt_wait_timer(objects, handles, tables.timers, scheduler, handle),
+        _ => NtStatus::INVALID_HANDLE,
+    }
+}
+
 pub const DUPLICATE_CLOSE_SOURCE: u32 = 0x0000_0001;
 pub const DUPLICATE_SAME_ATTRIBUTES: u32 = 0x0000_0002;
 pub const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0004;
@@ -1762,6 +1829,69 @@ pub fn nt_duplicate_handle<const N: usize, const H: usize>(
 mod tests {
     extern crate std;
     use super::*;
+
+    #[test]
+    fn core_dispatcher_wait_dispatches_by_handle_type() {
+        let mut objects = ObjectTable::<3>::new();
+        let mut handles = HandleTable::<3>::new();
+        let mut events = EventObjectTable::<1, 1>::new();
+        let mut semaphores = SemaphoreObjectTable::<1, 1>::new();
+        let mut mutants = MutantObjectTable::<1, 1>::new();
+        let mut timers = TimerObjectTable::<1, 1>::new();
+        let mut scheduler = Scheduler::<1>::new();
+        let thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let (event_handle, _) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            0,
+            true,
+        )
+        .unwrap();
+        let (semaphore_handle, _) = nt_create_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            SEMAPHORE_ALL_ACCESS,
+            1,
+            1,
+        )
+        .unwrap();
+        for handle in [event_handle, semaphore_handle] {
+            assert_eq!(
+                nt_wait_core_dispatcher_object(
+                    &mut objects,
+                    &handles,
+                    &mut CoreDispatcherTables {
+                        events: &mut events,
+                        semaphores: &mut semaphores,
+                        mutants: &mut mutants,
+                        timers: &mut timers,
+                    },
+                    &mut scheduler,
+                    handle,
+                ),
+                NtStatus::SUCCESS
+            );
+        }
+        assert_eq!(
+            nt_wait_core_dispatcher_object(
+                &mut objects,
+                &handles,
+                &mut CoreDispatcherTables {
+                    events: &mut events,
+                    semaphores: &mut semaphores,
+                    mutants: &mut mutants,
+                    timers: &mut timers,
+                },
+                &mut scheduler,
+                u32::MAX,
+            ),
+            NtStatus::INVALID_HANDLE
+        );
+    }
 
     #[test]
     fn create_event_returns_resolvable_generation_handle() {
