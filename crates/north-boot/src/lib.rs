@@ -15,7 +15,7 @@ pub mod uefi;
 use north_core::object::{HandleTable, ObjectTable};
 use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
-    nt_close_event, nt_close_timer, nt_create_event, nt_create_timer, nt_expire_timer_object,
+    nt_close_event, nt_close_timer, nt_create_event, nt_create_timer, nt_expire_due_timers,
     nt_set_timer, nt_wait_timer, EventObjectTable, TimerObjectTable, EVENT_ALL_ACCESS,
     TIMER_ALL_ACCESS,
 };
@@ -913,7 +913,7 @@ unsafe fn dispatcher_timer_interrupt_proof() -> bool {
     let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
     let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMER_SCHEDULER) };
     let baseline = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_LAPIC_TIMER_SEEN)) };
-    let Ok((handle, object)) = nt_create_timer(objects, handles, timers, TIMER_ALL_ACCESS, 1)
+    let Ok((handle, _object)) = nt_create_timer(objects, handles, timers, TIMER_ALL_ACCESS, 1)
     else {
         serial::print_str("NORTH: irq timer create failed\n");
         return false;
@@ -948,7 +948,7 @@ unsafe fn dispatcher_timer_interrupt_proof() -> bool {
         spins += 1;
     }
     unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
-    let expired = nt_expire_timer_object(timers, scheduler, object, u64::from(observed));
+    let expired = nt_expire_due_timers(timers, scheduler, u64::from(observed));
     let state = scheduler
         .thread(thread)
         .map(|control| control.state)
@@ -956,10 +956,10 @@ unsafe fn dispatcher_timer_interrupt_proof() -> bool {
     let closed = nt_close_timer(objects, handles, timers, handle);
     serial::print_fmt(format_args!(
         "NORTH: irq dispatcher timer base {baseline} observed {observed} expired{} wake{} spins{spins}\n",
-        matches!(expired, Ok(true)) as u8,
+        matches!(expired, Ok(1..)) as u8,
         (state == ThreadState::Ready) as u8,
     ));
-    matches!(expired, Ok(true))
+    matches!(expired, Ok(1..))
         && state == ThreadState::Ready
         && closed == north_core::NtStatus::SUCCESS
 }

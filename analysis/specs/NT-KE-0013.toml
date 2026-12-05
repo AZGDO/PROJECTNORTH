@@ -1,0 +1,28 @@
+id = "NT-KE-0013"
+title = "Timer table expiration scan"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["cargo test --workspace: north-core timer-table scan expiration test", "python3 scripts/run_boot_proof.py: QEMU IRQ timer scan proof"]
+
+[behavior]
+summary = "The internal timer object table provides a deterministic scan that evaluates every live timer at a caller-supplied logical tick in table order, expires those whose due time has arrived, wakes waiters according to each timer's type, advances periodic recurrences, and returns the number of timers transitioned. The QEMU proof uses this scan as the narrow clock-integration hook after observing APIC timer interrupts."
+preconditions = ["single-threaded or externally synchronized proof use", "caller supplies monotonically advancing logical ticks", "timer objects are already created and programmed", "fixed timer and waiter capacity is selected statically"]
+requirements = [
+  "every live timer entry is evaluated in deterministic table order until the scan completes or a consistency error occurs",
+  "only timers with due tick less than or equal to the supplied tick expire",
+  "one scan may expire multiple independent timers and returns their exact count",
+  "periodic recurrence and waiter wakeup behavior remain those of the underlying timer primitive",
+  "a scheduler consistency failure stops the scan and may leave earlier timers expired",
+]
+uncertainty = [
+  "This is not NT timer-expiry indexing, clock interrupt dispatch, DPC queueing, timer coalescing, dynamic tick, SMP ordering, or exact kernel timer-table behavior",
+  "table order is an internal deterministic proof policy rather than Microsoft-compatible expiry ordering",
+  "timers remain caller-clocked logical-tick objects and do not yet use NT absolute/relative time units or interrupt-time conversion policy",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from the need for central clock-driven timer expiry; exact Microsoft internal behavior is not asserted."

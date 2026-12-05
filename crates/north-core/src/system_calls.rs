@@ -1171,6 +1171,27 @@ impl<const TIMERS: usize, const WAITERS: usize> TimerObjectTable<TIMERS, WAITERS
             .find_map(|entry| (entry.object_index == object_index).then_some(&mut entry.timer))
     }
 
+    /// Expire every timer due at `now` in deterministic table order and
+    /// return the number that transitioned. Scheduler consistency failures
+    /// stop the scan and may leave earlier timers expired.
+    pub fn expire_due_timers<const THREADS: usize>(
+        &mut self,
+        scheduler: &mut Scheduler<THREADS>,
+        now: u64,
+    ) -> Result<usize, NtStatus> {
+        let mut expired = 0usize;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry
+                .timer
+                .expire_due(now, scheduler)
+                .map_err(|_| NtStatus::UNSUCCESSFUL)?
+            {
+                expired += 1;
+            }
+        }
+        Ok(expired)
+    }
+
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {
         let Some(index) = self
             .entries
@@ -1363,6 +1384,16 @@ pub fn nt_expire_timer_object<const TIMERS: usize, const WAITERS: usize, const T
     timer
         .expire_due(now, scheduler)
         .map_err(|_| NtStatus::UNSUCCESSFUL)
+}
+
+/// Internal clock-integration hook: scan every live timer object and expire
+/// those due at the supplied logical tick in deterministic table order.
+pub fn nt_expire_due_timers<const TIMERS: usize, const WAITERS: usize, const THREADS: usize>(
+    timer_objects: &mut TimerObjectTable<TIMERS, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    now: u64,
+) -> Result<usize, NtStatus> {
+    timer_objects.expire_due_timers(scheduler, now)
 }
 
 /// Query the narrow observable timer state through a query-enabled handle.
@@ -2539,6 +2570,44 @@ mod tests {
         assert_eq!(
             nt_cancel_timer(&objects, &handles, &mut timers, first_handle),
             NtStatus::SUCCESS
+        );
+    }
+
+    #[test]
+    fn timer_table_scan_expires_all_due_timers_in_order() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut timers = TimerObjectTable::<2, 1>::new();
+        let (first_handle, _) =
+            nt_create_timer(&mut objects, &mut handles, &mut timers, TIMER_ALL_ACCESS, 0).unwrap();
+        let (second_handle, _) =
+            nt_create_timer(&mut objects, &mut handles, &mut timers, TIMER_ALL_ACCESS, 0).unwrap();
+        assert_eq!(
+            nt_set_timer(&objects, &handles, &mut timers, first_handle, 0, 2, 0),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_set_timer(&objects, &handles, &mut timers, second_handle, 0, 5, 0),
+            NtStatus::SUCCESS
+        );
+        let mut scheduler = Scheduler::<1>::new();
+        assert_eq!(nt_expire_due_timers(&mut timers, &mut scheduler, 1), Ok(0));
+        assert_eq!(nt_expire_due_timers(&mut timers, &mut scheduler, 2), Ok(1));
+        assert!(
+            nt_query_timer(&objects, &handles, &timers, first_handle)
+                .unwrap()
+                .signaled
+        );
+        assert!(
+            !nt_query_timer(&objects, &handles, &timers, second_handle)
+                .unwrap()
+                .signaled
+        );
+        assert_eq!(nt_expire_due_timers(&mut timers, &mut scheduler, 5), Ok(1));
+        assert!(
+            nt_query_timer(&objects, &handles, &timers, second_handle)
+                .unwrap()
+                .signaled
         );
     }
 }
