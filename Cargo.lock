@@ -25,6 +25,13 @@ name = "north-hal-x64"
 version = "0.1.0"
 
 [[package]]
+name = "north-io"
+version = "0.1.0"
+dependencies = [
+ "north-core",
+]
+
+[[package]]
 name = "north-kernel"
 version = "0.1.0"
 dependencies = [

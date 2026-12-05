@@ -1,0 +1,27 @@
+id = "NT-IO-0001"
+title = "Fixed-capacity IRP and device-stack dispatch foundation"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-io/src/lib.rs"
+tests = ["cargo test --workspace: north-io IRP/device-stack unit tests"]
+
+[behavior]
+summary = "The internal I/O foundation validates major function numbers, carries IRP status/information/user-buffer fields, attaches fixed-capacity device nodes into a bottom-to-top stack, dispatches new IRPs from the top downward, honors pass-down decisions, completes at a handling device, and completes unhandled bottom-of-stack IRPs as not implemented."
+preconditions = ["device stack topology is externally synchronized before driver/multiprocessor use", "handlers obey the internal synchronous proof dispatch contract"]
+requirements = [
+  "major function values above the architectural maximum are rejected",
+  "new IRPs start pending, incomplete, and at the top occupied device slot",
+  "a pass-down decision moves exactly one device lower until completion or the bottom",
+  "completion records status and information exactly once and prevents lower devices from observing that IRP",
+  "an empty stack, invalid device slot, and stack capacity exhaustion return explicit errors",
+]
+uncertainty = [
+  "This is internal dispatch infrastructure only and is not NT I/O manager compatibility",
+  "driver/device object lifetimes, file objects, IRP stack locations, buffering methods, MDLs, completion routines, cancellation, priority, queues, power/PNP relations, exact NTSTATUS validation order, IRQL rules, and asynchronous completion remain unimplemented",
+]
+
+[provenance]
+notes = "The dispatch model is PROJECTNORTH infrastructure inferred from required I/O-manager functionality; exact Microsoft behavior and structure layout are not asserted."

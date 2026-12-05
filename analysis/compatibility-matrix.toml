@@ -124,9 +124,9 @@ notes = "NT SID/ACL binary parsing and a limited internal access-mask evaluator 
 id = "io"
 name = "I/O manager"
 owner = "io"
-state = "missing"
-specs = []
-notes = "Drivers, devices, files, IRPs, completion, buffering"
+state = "partial"
+specs = ["NT-IO-0001"]
+notes = "Fixed-capacity IRP state and top-down device-stack dispatch are implemented with host tests; drivers, files, buffering/MDLs, completion routines, cancellation, queues, power/PNP, exact IRQL and asynchronous semantics remain missing"
 
 [[component]]
 id = "pnp"

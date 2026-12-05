@@ -5,6 +5,7 @@ members = [
     "crates/north-abi",
     "crates/north-hal-x64",
     "crates/north-mm",
+    "crates/north-io",
     "crates/north-ps",
     "crates/north-kernel",
     "crates/north-boot",

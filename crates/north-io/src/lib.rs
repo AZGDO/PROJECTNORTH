@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Fixed-capacity IRP and device-stack foundation.
+//!
+//! This is internal PROJECTNORTH I/O infrastructure. It does not yet implement
+//! NT driver objects, file objects, buffering methods, completion ports,
+//! cancellation, IRQL rules, or exact I/O manager semantics.
+#![no_std]
+#![forbid(unsafe_code)]
+
+use north_core::NtStatus;
+
+pub const IRP_MJ_CREATE: u8 = 0x00;
+pub const IRP_MJ_CLOSE: u8 = 0x02;
+pub const IRP_MJ_READ: u8 = 0x03;
+pub const IRP_MJ_WRITE: u8 = 0x04;
+pub const IRP_MJ_DEVICE_CONTROL: u8 = 0x0e;
+pub const IRP_MJ_MAXIMUM: u8 = 0x1b;
+
+pub type IoHandler = fn(&mut Irp, u32) -> IoDisposition;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IoDisposition {
+    Complete { status: NtStatus, information: u64 },
+    PassDown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IoError {
+    InvalidMajorFunction,
+    StackFull,
+    EmptyStack,
+    InvalidDevice,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Irp {
+    pub major_function: u8,
+    pub minor_function: u8,
+    pub status: NtStatus,
+    pub information: u64,
+    pub user_buffer: u64,
+    pub user_length: u64,
+    pub completed: bool,
+    current_location: usize,
+}
+
+impl Irp {
+    pub fn new(
+        major_function: u8,
+        minor_function: u8,
+        user_buffer: u64,
+        user_length: u64,
+    ) -> Result<Self, IoError> {
+        if major_function > IRP_MJ_MAXIMUM {
+            return Err(IoError::InvalidMajorFunction);
+        }
+        Ok(Self {
+            major_function,
+            minor_function,
+            status: NtStatus::PENDING,
+            information: 0,
+            user_buffer,
+            user_length,
+            completed: false,
+            current_location: 0,
+        })
+    }
+
+    #[must_use]
+    pub fn current_location(&self) -> usize {
+        self.current_location
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DeviceNode {
+    pub device_id: u32,
+    pub handler: Option<IoHandler>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DeviceStack<const N: usize> {
+    devices: [Option<DeviceNode>; N],
+}
+
+impl<const N: usize> DeviceStack<N> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { devices: [None; N] }
+    }
+
+    /// Attach a device above every existing device. Index zero is the bottom
+    /// of the fixed proof stack; the highest occupied index receives new IRPs.
+    pub fn attach_top(&mut self, device: DeviceNode) -> Result<usize, IoError> {
+        let Some(index) = self.devices.iter().position(Option::is_none) else {
+            return Err(IoError::StackFull);
+        };
+        self.devices[index] = Some(device);
+        Ok(index)
+    }
+
+    pub fn dispatch(&self, irp: &mut Irp) -> Result<NtStatus, IoError> {
+        let Some(top) = self.devices.iter().rposition(Option::is_some) else {
+            return Err(IoError::EmptyStack);
+        };
+        irp.current_location = top;
+        irp.completed = false;
+        loop {
+            let device = self.devices[irp.current_location].expect("occupied dispatch slot");
+            let disposition = device.handler.map_or(IoDisposition::PassDown, |handler| {
+                handler(irp, device.device_id)
+            });
+            match disposition {
+                IoDisposition::Complete {
+                    status,
+                    information,
+                } => {
+                    irp.status = status;
+                    irp.information = information;
+                    irp.completed = true;
+                    return Ok(status);
+                }
+                IoDisposition::PassDown => {
+                    if irp.current_location == 0 {
+                        irp.status = NtStatus::NOT_IMPLEMENTED;
+                        irp.information = 0;
+                        irp.completed = true;
+                        return Ok(NtStatus::NOT_IMPLEMENTED);
+                    }
+                    irp.current_location -= 1;
+                }
+            }
+        }
+    }
+
+    pub fn device(&self, index: usize) -> Result<DeviceNode, IoError> {
+        self.devices
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or(IoError::InvalidDevice)
+    }
+
+    #[must_use]
+    pub fn device_count(&self) -> usize {
+        self.devices.iter().flatten().count()
+    }
+}
+
+impl<const N: usize> Default for DeviceStack<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    static LOWER_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static UPPER_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    fn lower_handler(irp: &mut Irp, device: u32) -> IoDisposition {
+        assert_eq!(device, 1);
+        LOWER_CALLS.fetch_add(1, Ordering::Relaxed);
+        IoDisposition::Complete {
+            status: NtStatus::SUCCESS,
+            information: irp.user_length,
+        }
+    }
+
+    fn upper_pass_handler(_irp: &mut Irp, device: u32) -> IoDisposition {
+        assert_eq!(device, 2);
+        UPPER_CALLS.fetch_add(1, Ordering::Relaxed);
+        IoDisposition::PassDown
+    }
+
+    fn upper_complete_handler(_irp: &mut Irp, _device: u32) -> IoDisposition {
+        UPPER_CALLS.fetch_add(1, Ordering::Relaxed);
+        IoDisposition::Complete {
+            status: NtStatus::ACCESS_DENIED,
+            information: 0,
+        }
+    }
+
+    #[test]
+    fn irp_validation_and_major_constants_are_stable() {
+        assert_eq!(IRP_MJ_DEVICE_CONTROL, 0x0e);
+        assert!(Irp::new(IRP_MJ_READ, 0, 0x1000, 4).is_ok());
+        assert_eq!(
+            Irp::new(IRP_MJ_MAXIMUM + 1, 0, 0, 0),
+            Err(IoError::InvalidMajorFunction)
+        );
+    }
+
+    #[test]
+    fn dispatch_flows_top_down_until_lower_completes() {
+        LOWER_CALLS.store(0, Ordering::Relaxed);
+        UPPER_CALLS.store(0, Ordering::Relaxed);
+        let mut stack = DeviceStack::<4>::new();
+        stack
+            .attach_top(DeviceNode {
+                device_id: 1,
+                handler: Some(lower_handler),
+            })
+            .unwrap();
+        stack
+            .attach_top(DeviceNode {
+                device_id: 2,
+                handler: Some(upper_pass_handler),
+            })
+            .unwrap();
+        let mut irp = Irp::new(IRP_MJ_READ, 0, 0x1000, 32).unwrap();
+        assert_eq!(stack.dispatch(&mut irp), Ok(NtStatus::SUCCESS));
+        assert!(irp.completed);
+        assert_eq!(irp.information, 32);
+        assert_eq!(irp.current_location(), 0);
+        assert_eq!(UPPER_CALLS.load(Ordering::Relaxed), 1);
+        assert_eq!(LOWER_CALLS.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn upper_completion_prevents_lower_dispatch_and_empty_stacks_are_explicit() {
+        LOWER_CALLS.store(0, Ordering::Relaxed);
+        UPPER_CALLS.store(0, Ordering::Relaxed);
+        let mut stack = DeviceStack::<2>::new();
+        stack
+            .attach_top(DeviceNode {
+                device_id: 1,
+                handler: Some(lower_handler),
+            })
+            .unwrap();
+        stack
+            .attach_top(DeviceNode {
+                device_id: 2,
+                handler: Some(upper_complete_handler),
+            })
+            .unwrap();
+        let mut irp = Irp::new(IRP_MJ_WRITE, 0, 0x1000, 8).unwrap();
+        assert_eq!(stack.dispatch(&mut irp), Ok(NtStatus::ACCESS_DENIED));
+        assert_eq!(LOWER_CALLS.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            DeviceStack::<1>::new().dispatch(&mut irp),
+            Err(IoError::EmptyStack)
+        );
+    }
+
+    #[test]
+    fn missing_handlers_fall_through_to_not_implemented_at_bottom() {
+        let mut stack = DeviceStack::<2>::new();
+        stack
+            .attach_top(DeviceNode {
+                device_id: 1,
+                handler: None,
+            })
+            .unwrap();
+        let mut irp = Irp::new(IRP_MJ_CLOSE, 0, 0, 0).unwrap();
+        assert_eq!(stack.dispatch(&mut irp), Ok(NtStatus::NOT_IMPLEMENTED));
+        assert!(irp.completed);
+    }
+}
