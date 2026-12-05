@@ -28,6 +28,7 @@ PROOF_MARKERS = [
     "NORTH: acpi xsdt entries ",
     "NORTH: madt lapic ",
     "NORTH: apic timer lapic",
+    "NORTH: hpet lapic_hz ",
     "NORTH: paging memory probe ok1 ",
     "NORTH: frame lifecycle alloc ",
     "NORTH: proof complete",

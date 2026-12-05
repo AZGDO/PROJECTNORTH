@@ -219,6 +219,41 @@ pub fn parse_madt(data: &[u8]) -> Result<MadtInfo, AcpiError> {
     Ok(info)
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct HpetInfo {
+    pub event_timer_block_id: u32,
+    pub address_space_id: u8,
+    pub register_bit_width: u8,
+    pub register_bit_offset: u8,
+    pub access_size: u8,
+    pub base_address: u64,
+    pub hpet_number: u8,
+    pub minimum_tick: u16,
+    pub page_protection: u8,
+}
+
+pub const HPET_MINIMUM_BYTES: usize = 56;
+pub const ACPI_ADDRESS_SPACE_SYSTEM_MEMORY: u8 = 0;
+
+/// Parse a checksum-validated HPET ACPI table.
+pub fn parse_hpet(data: &[u8]) -> Result<HpetInfo, AcpiError> {
+    let header = parse_sdt_header(data, Some(HPET_SIGNATURE))?;
+    if (header.length as usize) < HPET_MINIMUM_BYTES {
+        return Err(AcpiError::BadLength);
+    }
+    Ok(HpetInfo {
+        event_timer_block_id: u32_at(data, 36),
+        address_space_id: data[40],
+        register_bit_width: data[41],
+        register_bit_offset: data[42],
+        access_size: data[43],
+        base_address: u64_at(data, 44),
+        hpet_number: data[52],
+        minimum_tick: u16::from_le_bytes(data[53..55].try_into().unwrap()),
+        page_protection: data[55],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +384,33 @@ mod tests {
         assert_eq!(parsed.first_ioapic_address, 0xfec0_0000);
         assert_eq!(parsed.first_ioapic_gsi_base, 0);
         assert_eq!(parsed.interrupt_source_overrides, 1);
+    }
+
+    #[test]
+    fn hpet_parses_generic_address_and_timing_fields() {
+        let mut data = [0u8; 64];
+        data[..4].copy_from_slice(HPET_SIGNATURE);
+        data[4..8].copy_from_slice(&56u32.to_le_bytes());
+        data[8] = 1;
+        data[36..40].copy_from_slice(&0x102a_abbau32.to_le_bytes());
+        data[40] = ACPI_ADDRESS_SPACE_SYSTEM_MEMORY;
+        data[41] = 64;
+        data[43] = 0;
+        data[44..52].copy_from_slice(&0xfed0_0000u64.to_le_bytes());
+        data[52] = 0;
+        data[53..55].copy_from_slice(&0x0fa0u16.to_le_bytes());
+        fix_checksum(&mut data[..56], 9);
+
+        let parsed = parse_hpet(&data[..56]).unwrap();
+        assert_eq!(parsed.base_address, 0xfed0_0000);
+        assert_eq!(parsed.address_space_id, ACPI_ADDRESS_SPACE_SYSTEM_MEMORY);
+        assert_eq!(parsed.register_bit_width, 64);
+        assert_eq!(parsed.minimum_tick, 0x0fa0);
+
+        data[40] = 1;
+        fix_checksum(&mut data[..56], 9);
+        let parsed = parse_hpet(&data[..56]).unwrap();
+        assert_eq!(parsed.address_space_id, 1);
     }
 
     #[test]

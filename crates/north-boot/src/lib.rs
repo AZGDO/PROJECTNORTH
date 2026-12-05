@@ -13,15 +13,17 @@ pub mod serial;
 pub mod uefi;
 
 use north_hal_x64::acpi::{
-    parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count, FADT_SIGNATURE,
-    HPET_SIGNATURE, MADT_SIGNATURE, XSDT_SIGNATURE,
+    parse_hpet, parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count,
+    ACPI_ADDRESS_SPACE_SYSTEM_MEMORY, FADT_SIGNATURE, HPET_SIGNATURE, MADT_SIGNATURE,
+    XSDT_SIGNATURE,
 };
 use north_hal_x64::apic::{
     ioapic_redirection_high, ioapic_redirection_low, ioapic_redirection_register,
     lvt_timer_periodic_vector, pit_divisor, spurious_vector_value, IOAPIC_BASE,
     IOAPIC_REGISTER_SELECT, IOAPIC_REGISTER_WINDOW, LAPIC_BASE, LAPIC_EOI, LAPIC_ID,
-    LAPIC_LVT_TIMER, LAPIC_SPURIOUS_VECTOR, LAPIC_TIMER_DIVIDE, LAPIC_TIMER_DIVIDE_BY_16,
-    LAPIC_TIMER_INITIAL_COUNT, PIT_CHANNEL0_PORT, PIT_CHANNEL0_RATE_GENERATOR, PIT_COMMAND_PORT,
+    LAPIC_LVT_TIMER, LAPIC_SPURIOUS_VECTOR, LAPIC_TIMER_CURRENT_COUNT, LAPIC_TIMER_DIVIDE,
+    LAPIC_TIMER_DIVIDE_BY_16, LAPIC_TIMER_INITIAL_COUNT, PIT_CHANNEL0_PORT,
+    PIT_CHANNEL0_RATE_GENERATOR, PIT_COMMAND_PORT,
 };
 use north_hal_x64::cpu_local::{CpuLocalState, IA32_KERNEL_GS_BASE};
 use north_hal_x64::cpu_tables::{
@@ -493,6 +495,14 @@ unsafe fn mmio_write32(address: u64, value: u32) {
     unsafe { (address as *mut u32).write_volatile(value) };
 }
 
+unsafe fn mmio_read64(address: u64) -> u64 {
+    unsafe { (address as *const u64).read_volatile() }
+}
+
+unsafe fn mmio_write64(address: u64, value: u64) {
+    unsafe { (address as *mut u64).write_volatile(value) };
+}
+
 unsafe fn ioapic_write32(register: u32, value: u32) {
     unsafe {
         mmio_write32(IOAPIC_BASE + IOAPIC_REGISTER_SELECT as u64, register);
@@ -506,7 +516,11 @@ unsafe fn ioapic_write32(register: u32, value: u32) {
 /// Uses identity-mapped physical memory after the controlled paging proof. The
 /// firmware-provided RSDP/XSDT pointers must describe memory owned by ACPI/firmware
 /// and must not be mutated during the proof.
-unsafe fn acpi_inventory_proof(rsdp_physical: u64, madt_physical: &mut u64) -> bool {
+unsafe fn acpi_inventory_proof(
+    rsdp_physical: u64,
+    madt_physical: &mut u64,
+    hpet_physical: &mut u64,
+) -> bool {
     if rsdp_physical == 0 {
         serial::print_str("NORTH: acpi rsdp missing\n");
         return false;
@@ -578,6 +592,9 @@ unsafe fn acpi_inventory_proof(rsdp_physical: u64, madt_physical: &mut u64) -> b
             facp += 1;
         } else if &signature == HPET_SIGNATURE {
             hpet += 1;
+            if *hpet_physical == 0 {
+                *hpet_physical = table_physical;
+            }
         }
     }
     serial::print_fmt(format_args!(
@@ -685,6 +702,78 @@ unsafe fn apic_timer_proof() -> bool {
         "NORTH: apic timer lapic{lapic_count} isa{isa_count} spins{spins}\n"
     ));
     lapic_count != 0 && isa_count != 0
+}
+
+/// Validate HPET and use its main counter to measure the LAPIC timer frequency.
+///
+/// # Safety
+/// Requires identity-mapped APIC/HPET MMIO pages and checksum-validated ACPI
+/// table memory in the controlled single-processor proof.
+unsafe fn hpet_lapic_calibration_proof(hpet_physical: u64) -> bool {
+    if hpet_physical == 0 {
+        serial::print_str("NORTH: hpet missing\n");
+        return false;
+    }
+    let mut prefix = [0u8; 36];
+    if !unsafe { read_identity_bytes(hpet_physical, &mut prefix) } {
+        return false;
+    }
+    let length = u32::from_le_bytes(prefix[4..8].try_into().unwrap()) as usize;
+    if length > 4096 {
+        return false;
+    }
+    let mut bytes = [0u8; 4096];
+    if !unsafe { read_identity_bytes(hpet_physical, &mut bytes[..length]) } {
+        return false;
+    }
+    let hpet = match parse_hpet(&bytes[..length]) {
+        Ok(hpet) => hpet,
+        Err(error) => {
+            serial::print_fmt(format_args!("NORTH: hpet error {error:?}\n"));
+            return false;
+        }
+    };
+    if hpet.address_space_id != ACPI_ADDRESS_SPACE_SYSTEM_MEMORY || hpet.base_address == 0 {
+        serial::print_str("NORTH: hpet base unsupported\n");
+        return false;
+    }
+
+    let capabilities = unsafe { mmio_read64(hpet.base_address) };
+    let period_fs = capabilities >> 32;
+    if period_fs == 0 {
+        serial::print_str("NORTH: hpet period invalid\n");
+        return false;
+    }
+    unsafe {
+        let config = mmio_read64(hpet.base_address + 0x10);
+        mmio_write64(hpet.base_address + 0x10, config | 1);
+        mmio_write32(LAPIC_BASE + LAPIC_TIMER_INITIAL_COUNT as u64, u32::MAX);
+    }
+    let lapic_start = unsafe { mmio_read32(LAPIC_BASE + LAPIC_TIMER_CURRENT_COUNT as u64) };
+    let hpet_start = unsafe { mmio_read64(hpet.base_address + 0xf0) };
+    let target_ticks = 1_000_000_000_000u64 / period_fs;
+    let mut elapsed = 0u64;
+    let mut spins = 0usize;
+    while elapsed < target_ticks && spins < 100_000_000 {
+        elapsed = unsafe { mmio_read64(hpet.base_address + 0xf0) }.wrapping_sub(hpet_start);
+        core::hint::spin_loop();
+        spins += 1;
+    }
+    let lapic_end = unsafe { mmio_read32(LAPIC_BASE + LAPIC_TIMER_CURRENT_COUNT as u64) };
+    let lapic_delta = lapic_start.wrapping_sub(lapic_end);
+    let frequency_hz = if elapsed == 0 {
+        0
+    } else {
+        ((u128::from(lapic_delta) * 16 * 1_000_000_000_000_000u128)
+            / (u128::from(elapsed) * u128::from(period_fs))) as u64
+    };
+    unsafe {
+        mmio_write32(LAPIC_BASE + LAPIC_TIMER_INITIAL_COUNT as u64, 100_000);
+    }
+    serial::print_fmt(format_args!(
+        "NORTH: hpet lapic_hz {frequency_hz} period_fs {period_fs} ticks {elapsed}\n"
+    ));
+    elapsed >= target_ticks && frequency_hz != 0
 }
 
 /// Map and enter a two-instruction ring3 proof program whose second SYSCALL
@@ -827,7 +916,14 @@ pub unsafe fn boot_proof(
     ));
 
     let mut madt_physical = 0u64;
-    if !unsafe { acpi_inventory_proof(handoff.acpi_rsdp_physical, &mut madt_physical) } {
+    let mut hpet_physical = 0u64;
+    if !unsafe {
+        acpi_inventory_proof(
+            handoff.acpi_rsdp_physical,
+            &mut madt_physical,
+            &mut hpet_physical,
+        )
+    } {
         serial::print_str("NORTH: acpi inventory validation failed\n");
         return Err(uefi::EFI_LOAD_ERROR);
     }
@@ -837,6 +933,10 @@ pub unsafe fn boot_proof(
     }
     if !unsafe { apic_timer_proof() } {
         serial::print_str("NORTH: apic timer validation failed\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    }
+    if !unsafe { hpet_lapic_calibration_proof(hpet_physical) } {
+        serial::print_str("NORTH: hpet calibration validation failed\n");
         return Err(uefi::EFI_LOAD_ERROR);
     }
 

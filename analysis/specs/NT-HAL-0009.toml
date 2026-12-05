@@ -1,0 +1,32 @@
+id = "NT-HAL-0009"
+title = "HPET-calibrated local APIC timer frequency"
+state = "specified"
+owner = "hal"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-hal-x64/src/acpi.rs"
+tests = ["cargo test --workspace: north-hal-x64 hpet unit tests", "python3 scripts/run_boot_proof.py"]
+
+[behavior]
+summary = "The controlled x64 proof parses a checksum-validated HPET ACPI table, uses the memory-mapped HPET main counter as a time reference, measures local-APIC timer countdown over a one-millisecond interval, and records a nonzero calculated timer frequency."
+preconditions = [
+  "XSDT inventory has located an HPET table",
+  "the HPET generic address structure names system-memory MMIO covered by the controlled proof mappings",
+  "the local APIC timer divide configuration is fixed at divide-by-16 for this proof",
+]
+requirements = [
+  "HPET table length, checksum, generic-address layout, base address, minimum tick, and page-protection fields are decoded architecturally",
+  "non-system-memory or zero HPET base addresses are rejected by the controlled proof",
+  "HPET general-capabilities period must be nonzero before use",
+  "the HPET main counter is enabled and sampled before/after a target one-millisecond interval",
+  "local-APIC countdown delta is measured over the same interval and frequency is computed with 128-bit arithmetic",
+  "serial evidence records frequency, HPET period, and elapsed ticks; zero frequency or failure to reach the target interval fails the proof",
+]
+uncertainty = [
+  "This is calibration evidence, not the Windows clock interrupt policy, dynamic tick mode, timer resolution API, power management behavior, or performance counter parity",
+  "The controlled proof assumes xAPIC divide-by-16 and does not yet implement x2APIC, TSC deadline mode, frequency variance analysis, or per-CPU timer calibration",
+]
+
+[provenance]
+notes = "HPET table/register layout and xAPIC timer countdown behavior are public architecture/ACPI facts. QEMU frequency output is black-box PROJECTNORTH evidence only."

@@ -9,7 +9,7 @@ implementation = "crates/north-boot/src/lib.rs"
 tests = ["python3 scripts/run_boot_proof.py", "cargo test --workspace: north-boot unit tests"]
 
 [behavior]
-summary = "A UEFI x86-64 QEMU machine transfers control to the PROJECTNORTH boot-proof image, which exits boot services, activates ring-zero CPU control tables and proves breakpoint return, replaces firmware paging with a controlled low-memory identity map, validates the memory map and checksum-verified ACPI/MADT table inventory through the internal handoff, proves LAPIC/routed ISA timer interrupt delivery and a ring3 syscall/sysret round trip, inventories CPU features, probes and allocates/frees a physical frame, then captures a deliberate divide exception as controlled-bugcheck evidence without firmware boot services."
+summary = "A UEFI x86-64 QEMU machine transfers control to the PROJECTNORTH boot-proof image, which exits boot services, activates ring-zero CPU control tables and proves breakpoint return, replaces firmware paging with a controlled low-memory identity map, validates the memory map and checksum-verified ACPI/MADT table inventory through the internal handoff, proves LAPIC/routed ISA timer interrupt delivery and HPET-based frequency calibration and a ring3 syscall/sysret round trip, inventories CPU features, probes and allocates/frees a physical frame, then captures a deliberate divide exception as controlled-bugcheck evidence without firmware boot services."
 preconditions = [
   "QEMU q35 x86-64 machine with OVMF UEFI firmware",
   "BOOTX64.EFI is present on a FAT EFI system partition",
