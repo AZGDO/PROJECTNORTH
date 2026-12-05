@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Initial object-system syscall semantic foundation.
+//!
+//! These functions model narrow success/error behavior over PROJECTNORTH's
+//! fixed-capacity object tables. They do not yet implement object attributes,
+//! security validation, user-pointer probing, exact validation order, or full
+//! NT syscall contracts.
+
+use crate::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
+use crate::NtStatus;
+
+pub const EVENT_QUERY_STATE: u32 = 0x0001;
+pub const EVENT_MODIFY_STATE: u32 = 0x0002;
+pub const EVENT_ALL_ACCESS: u32 = 0x001f_0003;
+
+/// Create an unnamed event object and return its process-local handle and
+/// backing object index. Naming, object attributes, security, and exact NT
+/// validation order are outside this internal foundation.
+pub fn nt_create_event<const N: usize, const H: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    desired_access: u32,
+) -> Result<(u32, usize), NtStatus> {
+    let object = objects
+        .create(ObjectTypeTag::Event)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    match handles.open(objects, object, ObjectTypeTag::Event, desired_access) {
+        Ok(handle) => Ok((handle, object)),
+        Err(error) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Event);
+            Err(match error {
+                ObjectError::HandleTableFull | ObjectError::TableFull => {
+                    NtStatus::INSUFFICIENT_RESOURCES
+                }
+                ObjectError::AccessDenied => NtStatus::ACCESS_DENIED,
+                _ => NtStatus::UNSUCCESSFUL,
+            })
+        }
+    }
+}
+
+/// Close one process-local handle.
+///
+/// Invalid or stale handles map to `STATUS_INVALID_HANDLE`; successful close
+/// invalidates the generation-encoded handle before returning success.
+pub fn nt_close<const N: usize, const H: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    handle: u32,
+) -> NtStatus {
+    match handles.close(objects, handle) {
+        Ok(()) => NtStatus::SUCCESS,
+        Err(
+            ObjectError::InvalidHandle | ObjectError::TypeMismatch | ObjectError::InvalidObject,
+        ) => NtStatus::INVALID_HANDLE,
+        Err(_) => NtStatus::UNSUCCESSFUL,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_event_returns_resolvable_generation_handle() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let (handle, object) =
+            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS).unwrap();
+        assert_eq!(
+            handles.resolve(handle, ObjectTypeTag::Event, EVENT_MODIFY_STATE),
+            Ok(object)
+        );
+    }
+
+    #[test]
+    fn nt_close_success_stale_and_invalid_paths_are_explicit() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let (handle, _) = nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS).unwrap();
+        assert_eq!(
+            nt_close(&mut objects, &mut handles, handle),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_close(&mut objects, &mut handles, handle),
+            NtStatus::INVALID_HANDLE
+        );
+        assert_eq!(
+            nt_close(&mut objects, &mut handles, 0xffff_ffff),
+            NtStatus::INVALID_HANDLE
+        );
+    }
+
+    #[test]
+    fn closed_event_releases_its_object_reference() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let (handle, object) =
+            nt_create_event(&mut objects, &mut handles, EVENT_ALL_ACCESS).unwrap();
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(2));
+        assert_eq!(
+            nt_close(&mut objects, &mut handles, handle),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(1));
+    }
+}

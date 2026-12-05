@@ -11,6 +11,7 @@ pub mod object_namespace;
 pub mod scheduler;
 pub mod security;
 pub mod sync;
+pub mod system_calls;
 pub mod system_service;
 
 /// Windows NTSTATUS value.
