@@ -187,6 +187,7 @@ pub struct NamedEventCreateRequest<'a> {
     pub event_type: u32,
     pub initial_state: bool,
     pub open_if: bool,
+    pub case_insensitive: bool,
     pub security_descriptor: Option<&'a [u8]>,
 }
 
@@ -227,7 +228,7 @@ pub fn nt_create_named_event<
     request: NamedEventCreateRequest<'_>,
 ) -> Result<NamedEventCreate, NtStatus> {
     let decoded = EventType::from_raw(request.event_type).ok_or(NtStatus::INVALID_PARAMETER)?;
-    match directory.lookup(request.name) {
+    match directory.lookup_with_mode(request.name, request.case_insensitive) {
         Ok((existing, ObjectTypeTag::Event)) => {
             if !request.open_if {
                 return Err(NtStatus::OBJECT_NAME_COLLISION);
@@ -284,7 +285,13 @@ pub fn nt_create_named_event<
         let _ = objects.dereference(object, ObjectTypeTag::Event);
         return Err(status);
     }
-    if let Err(error) = directory.insert(objects, request.name, object, ObjectTypeTag::Event) {
+    if let Err(error) = directory.insert_with_mode(
+        objects,
+        request.name,
+        object,
+        ObjectTypeTag::Event,
+        request.case_insensitive,
+    ) {
         event_objects.remove_for_object(object);
         let _ = objects.dereference(object, ObjectTypeTag::Event);
         return Err(namespace_status(error));
@@ -304,7 +311,7 @@ pub fn nt_create_named_event<
             })
         }
         Err(error) => {
-            let _ = directory.remove(objects, request.name);
+            let _ = directory.remove_with_mode(objects, request.name, request.case_insensitive);
             event_objects.remove_for_object(object);
             let _ = objects.dereference(object, ObjectTypeTag::Event);
             Err(object_open_status(error))
@@ -320,9 +327,10 @@ pub fn nt_open_named_event<const N: usize, const H: usize, const ENTRIES: usize>
     directory: &ObjectDirectory<ENTRIES>,
     name: &str,
     desired_access: u32,
+    case_insensitive: bool,
     subject_sids: &[crate::security::Sid],
 ) -> Result<(u32, usize), NtStatus> {
-    let (object, type_tag) = match directory.lookup(name) {
+    let (object, type_tag) = match directory.lookup_with_mode(name, case_insensitive) {
         Ok(found) => found,
         Err(error) => return Err(namespace_status(error)),
     };
@@ -377,6 +385,7 @@ pub fn nt_open_named_event_with_token<
     directory: &ObjectDirectory<ENTRIES>,
     name: &str,
     desired_access: u32,
+    case_insensitive: bool,
     token: &AccessToken<SUBJECTS>,
 ) -> Result<(u32, usize), NtStatus> {
     nt_open_named_event(
@@ -385,6 +394,7 @@ pub fn nt_open_named_event_with_token<
         directory,
         name,
         desired_access,
+        case_insensitive,
         token.subject_sids(),
     )
 }
@@ -2422,6 +2432,7 @@ mod tests {
             event_type,
             initial_state: false,
             open_if,
+            case_insensitive: true,
             security_descriptor: None,
         }
     }
@@ -2607,6 +2618,7 @@ mod tests {
             &directory,
             "openme",
             EVENT_MODIFY_STATE,
+            true,
             &[],
         )
         .unwrap();
@@ -2626,10 +2638,52 @@ mod tests {
                 &directory,
                 "missing",
                 EVENT_MODIFY_STATE,
+                true,
                 &[],
             ),
             Err(NtStatus::OBJECT_NAME_NOT_FOUND)
         );
+    }
+
+    #[test]
+    fn named_event_case_sensitivity_is_controlled_by_each_open() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<2>::new(false);
+        let mut request = named_request("CaseEvent", 0, false);
+        request.case_insensitive = false;
+        let created = nt_create_named_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            &mut directory,
+            request,
+        )
+        .unwrap();
+        assert_eq!(
+            nt_open_named_event(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "caseevent",
+                EVENT_QUERY_STATE,
+                false,
+                &[],
+            ),
+            Err(NtStatus::OBJECT_NAME_NOT_FOUND)
+        );
+        let (_, object) = nt_open_named_event(
+            &mut objects,
+            &mut handles,
+            &directory,
+            "caseevent",
+            EVENT_QUERY_STATE,
+            true,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(object, created.object);
     }
 
     #[test]
@@ -2856,6 +2910,7 @@ mod tests {
                 &directory,
                 "tokenevent",
                 EVENT_MODIFY_STATE,
+                true,
                 &token,
             ),
             Err(NtStatus::ACCESS_DENIED)
@@ -2870,6 +2925,7 @@ mod tests {
             &directory,
             "tokenevent",
             EVENT_QUERY_STATE,
+            true,
             &token,
         )
         .unwrap();

@@ -24,7 +24,7 @@ requirements = [
 ]
 uncertainty = [
   "This is ABI layout infrastructure only and does not implement object creation/open semantics",
-  "complete user-memory probing edge cases, NUL termination policy, root-directory traversal, security descriptor validation, impersonation/device-map behavior, reparse behavior, exact attribute-mask validation by object type and Windows version, rooted paths, and complete syscall integration remain unimplemented",
+  "complete user-memory probing edge cases, NUL termination policy, root-directory traversal, security descriptor validation, impersonation/device-map behavior, reparse behavior, exact attribute-mask validation by object type and Windows version, full Unicode case mapping, rooted paths, and complete syscall integration remain unimplemented",
 ]
 
 [provenance]

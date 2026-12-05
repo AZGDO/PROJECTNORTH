@@ -6,13 +6,13 @@ target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "inference"
 confidence = "low"
 implementation = "crates/north-core/src/system_calls.rs"
-tests = ["cargo test --workspace: north-core named-event create/open/rollback tests", "cargo test --workspace: north-core waitable-event dispatcher-capacity rollback test", "cargo test --workspace: north-core malformed-security rollback test", "scripts/run_boot_proof.py: ring3 OBJECT_ATTRIBUTES open-if named-event create/open/shared-wait plus target-numbered NtOpenEvent evidence"]
+tests = ["cargo test --workspace: north-core named-event create/open/rollback tests", "cargo test --workspace: north-core waitable-event dispatcher-capacity rollback test", "cargo test --workspace: north-core malformed-security rollback test", "cargo test --workspace: north-core per-open case-sensitivity test", "scripts/run_boot_proof.py: ring3 OBJECT_ATTRIBUTES open-if named-event create/open/shared-wait plus target-numbered NtOpenEvent evidence"]
 
 [behavior]
-summary = "The internal event object foundation supports fixed-capacity named creation through an object directory. A new object validates and stores an optional self-relative security descriptor, then receives dispatcher state, metadata, a namespace reference, and a handle reference in deterministic order; the transient creator reference is released after successful handle creation. Existing compatible events can be opened through case-normalized lookup when open_if is requested, while collision, type mismatch, and malformed names are explicit errors. Failures during dispatcher-state creation, namespace insertion, or handle opening roll back references and registrations so object counts, namespace contents, and dispatcher entries remain unchanged. Unnamed event handles now own the surviving object reference, so closing the final unnamed handle destroys the object in this fixed-capacity model."
+summary = "The internal event object foundation supports fixed-capacity named creation through an object directory. A new object validates and stores an optional self-relative security descriptor, then receives dispatcher state, metadata, a namespace reference, and a handle reference in deterministic order; the transient creator reference is released after successful handle creation. Existing compatible events can be opened through per-open ASCII case-sensitive or case-insensitive lookup when open_if is requested, while collision, type mismatch, and malformed names are explicit errors. Failures during dispatcher-state creation, namespace insertion, or handle opening roll back references and registrations so object counts, namespace contents, and dispatcher entries remain unchanged. Unnamed event handles now own the surviving object reference, so closing the final unnamed handle destroys the object in this fixed-capacity model."
 preconditions = ["single-threaded or externally synchronized proof use", "names are single ASCII components in the fixed directory rather than full NT paths", "only null security, null root, and OPENIF/CASE_INSENSITIVE attribute subsets are accepted by the ring3 syscall proof path"]
 requirements = [
-  "existing objects are found through the directory's normalized name comparison",
+  "existing objects are found through case comparison selected by each create/open operation while stored names preserve spelling",
   "open_if false reports a collision; open_if true opens only the same object type with compatible event type metadata",
   "new object creation validates event type and security descriptor structure before allocating object, namespace, dispatcher, or handle state",
   "namespace insertion, dispatcher registration, and handle creation failures release every ownership record acquired by the operation",
@@ -21,7 +21,7 @@ requirements = [
 ]
 uncertainty = [
   "This is internal object-manager infrastructure and is not exact NtCreateEvent behavior",
-  "complete object attributes, rooted paths, case-preserving lookup rules, object type mismatch NTSTATUS details, complete NT security-descriptor validation/defaulting, exact invalid-security NTSTATUS mapping, object callbacks, deletion worker behavior, symbolic links, permanent/exclusive objects, exact reference-count rules, concurrency races, and return-handle/output behavior remain unimplemented",
+  "complete object attributes, rooted paths, full Unicode case mapping and exact case collision rules, object type mismatch NTSTATUS details, complete NT security-descriptor validation/defaulting, exact invalid-security NTSTATUS mapping, object callbacks, deletion worker behavior, symbolic links, permanent/exclusive objects, exact reference-count rules, concurrency races, and return-handle/output behavior remain unimplemented",
   "compatibility of existing-event event-type comparison is an internal invariant rather than asserted Windows behavior",
 ]
 

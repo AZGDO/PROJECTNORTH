@@ -632,6 +632,7 @@ struct ParsedObjectAttributesName {
     storage: [u8; north_core::object_namespace::MAX_COMPONENT_BYTES],
     len: usize,
     open_if: bool,
+    case_insensitive: bool,
 }
 
 /// Copy and validate the narrow single-component object name carried by x64
@@ -710,6 +711,7 @@ unsafe fn copy_object_attributes_name(
         storage,
         len,
         open_if: attributes.attributes & OBJ_OPENIF != 0,
+        case_insensitive: attributes.attributes & OBJ_CASE_INSENSITIVE != 0,
     }))
 }
 
@@ -765,6 +767,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     event_type: argument3 as u32,
                     initial_state: initial_state != 0,
                     open_if: parsed.open_if,
+                    case_insensitive: parsed.case_insensitive,
                     security_descriptor: None,
                 },
             )
@@ -837,7 +840,15 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let directory = unsafe { &*core::ptr::addr_of!(PROOF_OBJECT_DIRECTORY) };
-        let opened = nt_open_named_event(objects, handles, directory, name, argument1 as u32, &[]);
+        let opened = nt_open_named_event(
+            objects,
+            handles,
+            directory,
+            name,
+            argument1 as u32,
+            parsed_name.case_insensitive,
+            &[],
+        );
         let status = match opened {
             Ok((handle, _)) => {
                 let bytes = handle.to_le_bytes();
@@ -2838,7 +2849,8 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov rax, USER_STACK_TOP - 192 (UNICODE_STRING header)
         0x48, 0xa3, 0x60, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 160], rax (ObjectName pointer)
-        0x48, 0xb8, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rax, OBJ_OPENIF
+        0x48, 0xb8, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, OBJ_OPENIF | OBJ_CASE_INSENSITIVE
         0x48, 0xa3, 0x68, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 152], rax (attributes plus zero padding)
         0x31, 0xc0, // xor eax, eax
@@ -2881,6 +2893,12 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov eax, [USER_STACK_TOP - 120]
         0x48, 0xa3, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 120], rax (first named-event handle)
+        0x48, 0xb8, 0x6e, 0x00, 0x6f, 0x00, 0x72, 0x00, 0x74, 0x00, // mov rax, UTF16 "nort"
+        0x48, 0xa3, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 256], rax
+        0x48, 0xb8, 0x68, 0x00, 0x65, 0x00, 0x76, 0x00, 0x65, 0x00, // mov rax, UTF16 "heve"
+        0x48, 0xa3, 0x08, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 248], rax
         0x48, 0xc7, 0x44, 0x24, 0x28, 0x01, 0x00, 0x00,
         0x00, // mov qword [rsp + 0x28], 1 (ignored when opening existing)
         0x49, 0xba, 0x90, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,

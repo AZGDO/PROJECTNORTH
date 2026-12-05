@@ -1,6 +1,6 @@
 //! Fixed-capacity object namespace foundation.
 //! Internal infrastructure only; exact NT path parsing, ACLs, object type
-//! callbacks, symbolic links, and case-preserving behavior are not implemented.
+//! callbacks, symbolic links, rooted paths, and full Unicode case mapping are not implemented.
 
 use crate::object::{ObjectTable, ObjectTypeTag};
 
@@ -46,12 +46,23 @@ impl<const ENTRIES: usize> ObjectDirectory<ENTRIES> {
         object: usize,
         type_tag: ObjectTypeTag,
     ) -> Result<(), NamespaceError> {
-        let (storage, len) = normalize_name(name, self.case_insensitive)?;
+        self.insert_with_mode(objects, name, object, type_tag, self.case_insensitive)
+    }
+
+    pub fn insert_with_mode<const OBJECTS: usize>(
+        &mut self,
+        objects: &mut ObjectTable<OBJECTS>,
+        name: &str,
+        object: usize,
+        type_tag: ObjectTypeTag,
+        case_insensitive: bool,
+    ) -> Result<(), NamespaceError> {
+        let (storage, len) = normalize_name(name)?;
         let name = &storage[..len];
         objects
             .reference(object, type_tag)
             .map_err(|_| NamespaceError::InvalidObject)?;
-        if self.find_entry(name).is_some() {
+        if self.find_entry(name, case_insensitive).is_some() {
             let _ = objects.dereference(object, type_tag);
             return Err(NamespaceError::DuplicateName);
         }
@@ -71,9 +82,19 @@ impl<const ENTRIES: usize> ObjectDirectory<ENTRIES> {
     }
 
     pub fn lookup(&self, name: &str) -> Result<(usize, ObjectTypeTag), NamespaceError> {
-        let (storage, len) = normalize_name(name, self.case_insensitive)?;
+        self.lookup_with_mode(name, self.case_insensitive)
+    }
+
+    pub fn lookup_with_mode(
+        &self,
+        name: &str,
+        case_insensitive: bool,
+    ) -> Result<(usize, ObjectTypeTag), NamespaceError> {
+        let (storage, len) = normalize_name(name)?;
         let name = &storage[..len];
-        let entry = self.find_entry(name).ok_or(NamespaceError::NotFound)?;
+        let entry = self
+            .find_entry(name, case_insensitive)
+            .ok_or(NamespaceError::NotFound)?;
         Ok((entry.object, entry.type_tag))
     }
 
@@ -82,13 +103,20 @@ impl<const ENTRIES: usize> ObjectDirectory<ENTRIES> {
         objects: &mut ObjectTable<OBJECTS>,
         name: &str,
     ) -> Result<(), NamespaceError> {
-        let (storage, len) = normalize_name(name, self.case_insensitive)?;
+        self.remove_with_mode(objects, name, self.case_insensitive)
+    }
+
+    pub fn remove_with_mode<const OBJECTS: usize>(
+        &mut self,
+        objects: &mut ObjectTable<OBJECTS>,
+        name: &str,
+        case_insensitive: bool,
+    ) -> Result<(), NamespaceError> {
+        let (storage, len) = normalize_name(name)?;
         let name = &storage[..len];
-        let Some(index) = self
-            .entries
-            .iter()
-            .position(|slot| slot.is_some_and(|entry| entry_name(&entry) == name))
-        else {
+        let Some(index) = self.entries.iter().position(|slot| {
+            slot.is_some_and(|entry| names_equal(entry_name(&entry), name, case_insensitive))
+        }) else {
             return Err(NamespaceError::NotFound);
         };
         let entry = self.entries[index]
@@ -110,12 +138,12 @@ impl<const ENTRIES: usize> ObjectDirectory<ENTRIES> {
         self.len() == 0
     }
 
-    fn find_entry(&self, name: &[u8]) -> Option<NamespaceEntry> {
+    fn find_entry(&self, name: &[u8], case_insensitive: bool) -> Option<NamespaceEntry> {
         self.entries
             .iter()
             .flatten()
             .copied()
-            .find(|entry| entry_name(entry) == name)
+            .find(|entry| names_equal(entry_name(entry), name, case_insensitive))
     }
 }
 
@@ -162,10 +190,7 @@ pub fn decode_utf16_component(
     Ok((storage, len))
 }
 
-fn normalize_name(
-    name: &str,
-    case_insensitive: bool,
-) -> Result<([u8; MAX_COMPONENT_BYTES], usize), NamespaceError> {
+fn normalize_name(name: &str) -> Result<([u8; MAX_COMPONENT_BYTES], usize), NamespaceError> {
     let bytes = name.as_bytes();
     if bytes.is_empty() || bytes.contains(&0) || bytes.contains(&92) {
         return Err(NamespaceError::InvalidName);
@@ -175,12 +200,15 @@ fn normalize_name(
     }
     let mut normalized = [0; MAX_COMPONENT_BYTES];
     normalized[..bytes.len()].copy_from_slice(bytes);
-    if case_insensitive {
-        for byte in &mut normalized[..bytes.len()] {
-            byte.make_ascii_lowercase();
-        }
-    }
     Ok((normalized, bytes.len()))
+}
+
+fn names_equal(left: &[u8], right: &[u8], case_insensitive: bool) -> bool {
+    if case_insensitive {
+        left.eq_ignore_ascii_case(right)
+    } else {
+        left == right
+    }
 }
 
 fn entry_name(entry: &NamespaceEntry) -> &[u8] {
