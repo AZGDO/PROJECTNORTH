@@ -1,0 +1,28 @@
+id = "NT-PS-0016"
+title = "Process termination thread-rundown integration"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-ps/src/lib.rs"
+tests = ["cargo test --workspace: north-ps integrated process/thread rundown test"]
+
+[behavior]
+summary = "A narrow process-object termination composition validates terminate access, begins process termination, terminates all associated scheduler threads after canceling their queued dispatcher/completion waits, abandons owned mutants and signals thread-object completion, finishes the process with the caller-supplied exit status, signals the process object's notification completion event, and releases wait-held process object references for woken waiters. The result separately reports thread terminations, canceled queue entries, abandoned mutants, signaled thread objects, and woken process waiters."
+preconditions = ["single-threaded or externally synchronized proof use", "the caller supplies the complete dispatcher cleanup bundle sharing one object table", "thread/process identity uses internal fixed-capacity indexes", "process objects are associated before termination"]
+requirements = [
+  "access and association validation happens before process state mutation",
+  "wait cancellation precedes each thread termination transition",
+  "thread-object completion signaling follows thread termination",
+  "the process exit status is stored before process completion is signaled",
+  "process completion wakes all queued waiters under notification-event rules and releases their wait-held references",
+  "a consistency failure can leave earlier rundown transitions applied because this composition is not transactional",
+]
+uncertainty = [
+  "This is not exact NtTerminateProcess, process deletion, final-thread termination, object callback, job, debug, exception-port, or rundown ordering semantics",
+  "thread contexts, image activation, process IDs/handles, object references beyond the narrow wait pins, SMP locking, IRQL policy, and production cleanup ordering remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from documented process/thread rundown concepts; exact Microsoft internal behavior is not asserted."

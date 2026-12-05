@@ -16,7 +16,7 @@ pub mod process_image;
 pub mod process_object;
 pub mod section;
 pub mod thread_object;
-use crate::process_object::ProcessObjectTable;
+use crate::process_object::{resolve_process_object, ProcessObjectTable, PROCESS_TERMINATE_ACCESS};
 use crate::thread_object::ThreadObjectTable;
 use north_core::executive_sync::MutantError;
 use north_core::object::{HandleTable, ObjectTable};
@@ -355,6 +355,106 @@ impl<
                 .process_objects
                 .remove_queued_waiter_with_objects(self.objects, thread)
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessTerminationSummary {
+    pub terminated_threads: usize,
+    pub canceled_queue_entries: usize,
+    pub abandoned_mutants: usize,
+    pub signaled_thread_objects: usize,
+    pub woken_process_waiters: usize,
+}
+
+/// Terminate a process object together with its scheduler threads in the
+/// narrow fixed-capacity model. Thread cleanup precedes final process state
+/// transition and process completion signaling. A consistency failure can
+/// leave earlier rundown steps applied; this is not yet transactional NT
+/// process deletion semantics.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_terminate_process_with_threads<
+    const OBJECTS: usize,
+    const HANDLES: usize,
+    const PROCESSES: usize,
+    const VIRTUAL_RANGES: usize,
+    const MAPPED_PAGES: usize,
+    const PROCESS_HANDLES: usize,
+    const THREADS: usize,
+    const EVENTS: usize,
+    const EVENT_WAITERS: usize,
+    const SEMAPHORES: usize,
+    const SEMAPHORE_WAITERS: usize,
+    const MUTANTS: usize,
+    const MUTANT_WAITERS: usize,
+    const TIMERS: usize,
+    const TIMER_WAITERS: usize,
+    const THREAD_OBJECTS: usize,
+    const THREAD_WAITERS: usize,
+    const PROCESS_OBJECTS: usize,
+    const PROCESS_WAITERS: usize,
+>(
+    handles: &HandleTable<HANDLES>,
+    processes: &mut ProcessTable<PROCESSES, VIRTUAL_RANGES, MAPPED_PAGES, PROCESS_HANDLES>,
+    threads: &mut ThreadManager<THREADS>,
+    cleanup: &mut DispatcherWaiterCleanup<
+        '_,
+        OBJECTS,
+        EVENTS,
+        EVENT_WAITERS,
+        SEMAPHORES,
+        SEMAPHORE_WAITERS,
+        MUTANTS,
+        MUTANT_WAITERS,
+        TIMERS,
+        TIMER_WAITERS,
+        THREAD_OBJECTS,
+        THREAD_WAITERS,
+        PROCESS_OBJECTS,
+        PROCESS_WAITERS,
+    >,
+    handle: u32,
+    exit_status: u32,
+) -> Result<ProcessTerminationSummary, north_core::NtStatus> {
+    use north_core::NtStatus;
+
+    let object =
+        resolve_process_object(cleanup.objects, handles, handle, PROCESS_TERMINATE_ACCESS)?;
+    let Some(process) = cleanup.process_objects.process_for_object(object) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    if processes.begin_termination(process).is_err() {
+        return Err(NtStatus::UNSUCCESSFUL);
+    }
+    let (terminated_threads, canceled_queue_entries, abandoned_mutants, signaled_thread_objects) =
+        threads
+            .terminate_process_threads_and_cleanup_dispatcher(process, cleanup)
+            .map_err(|_| NtStatus::UNSUCCESSFUL)?;
+    if processes.finish_termination(process, exit_status).is_err() {
+        return Err(NtStatus::UNSUCCESSFUL);
+    }
+    let (signaled, woken_process_waiters) = cleanup
+        .process_objects
+        .signal_terminated_detailed(process, threads.scheduler_mut())
+        .map_err(|_| NtStatus::UNSUCCESSFUL)?;
+    if signaled != 1 {
+        return Err(NtStatus::UNSUCCESSFUL);
+    }
+    for _ in 0..woken_process_waiters {
+        let destroyed = cleanup
+            .objects
+            .dereference(object, north_core::object::ObjectTypeTag::Process)
+            .map_err(|_| NtStatus::UNSUCCESSFUL)?;
+        if destroyed {
+            let _ = cleanup.process_objects.remove_for_object(object);
+        }
+    }
+    Ok(ProcessTerminationSummary {
+        terminated_threads,
+        canceled_queue_entries,
+        abandoned_mutants,
+        signaled_thread_objects,
+        woken_process_waiters,
+    })
 }
 
 /// Fixed-capacity association between process-local thread identities and the
@@ -837,8 +937,8 @@ mod tests {
             .unwrap();
         assert_eq!(threads.scheduler_mut().schedule_next(), Ok(owner));
 
-        let mut objects = ObjectTable::<4>::new();
-        let mut handles = HandleTable::<2>::new();
+        let mut objects = ObjectTable::<5>::new();
+        let mut handles = HandleTable::<3>::new();
         let mut events = EventObjectTable::<1, 1>::new();
         let mut semaphores = SemaphoreObjectTable::<1, 1>::new();
         let mut mutants = MutantObjectTable::<1, 1>::new();
@@ -912,6 +1012,26 @@ mod tests {
             1
         );
 
+        let owner_process_object = objects.create(ObjectTypeTag::Process).unwrap();
+        objects
+            .set_metadata(
+                owner_process_object,
+                ObjectTypeTag::Process,
+                owner_process as u64,
+            )
+            .unwrap();
+        process_objects
+            .create(owner_process_object, owner_process)
+            .unwrap();
+        let owner_process_handle = handles
+            .open(
+                &mut objects,
+                owner_process_object,
+                ObjectTypeTag::Process,
+                PROCESS_TERMINATE_ACCESS,
+            )
+            .unwrap();
+
         let mut cleanup = DispatcherWaiterCleanup::new(
             &mut objects,
             &mut events,
@@ -931,9 +1051,34 @@ mod tests {
         );
         assert_eq!(cleanup.remove_thread(waiter), 0);
         assert_eq!(
-            threads.terminate_process_threads_and_cleanup_dispatcher(owner_process, &mut cleanup),
-            Ok((1, 1, 1, 1))
+            nt_terminate_process_with_threads(
+                &handles,
+                &mut processes,
+                &mut threads,
+                &mut cleanup,
+                owner_process_handle,
+                0x55,
+            ),
+            Ok(ProcessTerminationSummary {
+                terminated_threads: 1,
+                canceled_queue_entries: 1,
+                abandoned_mutants: 1,
+                signaled_thread_objects: 1,
+                woken_process_waiters: 0,
+            })
         );
+        assert_eq!(
+            processes.process(owner_process).unwrap().state,
+            ProcessState::Terminated
+        );
+        assert_eq!(
+            processes.process(owner_process).unwrap().exit_status,
+            Some(0x55)
+        );
+        assert!(process_objects
+            .entry_for_object(owner_process_object)
+            .unwrap()
+            .completion_signaled());
         assert_eq!(
             events
                 .event_for_object(event_object)

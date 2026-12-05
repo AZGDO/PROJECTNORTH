@@ -236,7 +236,7 @@ fn open_status(error: ObjectError) -> NtStatus {
     }
 }
 
-fn resolve_process_object<const N: usize, const H: usize>(
+pub(crate) fn resolve_process_object<const N: usize, const H: usize>(
     objects: &ObjectTable<N>,
     handles: &HandleTable<H>,
     handle: u32,
