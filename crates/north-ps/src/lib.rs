@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Fixed-capacity process manager foundation.
+//!
+//! This is internal PROJECTNORTH infrastructure. It does not yet implement NT
+//! process objects, thread context, address-space page tables, security,
+//! job objects, process creation ABI, or exact lifecycle semantics.
+#![no_std]
+#![forbid(unsafe_code)]
+
+use north_core::object::HandleTable;
+use north_mm::virtual_space::VirtualSpaceAllocator;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProcessState {
+    Initializing,
+    Active,
+    Terminating,
+    Terminated,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProcessError {
+    TableFull,
+    InvalidProcess,
+    InvalidParent,
+    InvalidState,
+    InvalidAddressSpace,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Process<const VIRTUAL_RANGES: usize, const HANDLES: usize> {
+    pub state: ProcessState,
+    pub parent: Option<usize>,
+    pub exit_status: Option<u32>,
+    address_space: VirtualSpaceAllocator<VIRTUAL_RANGES>,
+    handles: HandleTable<HANDLES>,
+}
+
+impl<const VIRTUAL_RANGES: usize, const HANDLES: usize> Process<VIRTUAL_RANGES, HANDLES> {
+    fn new(
+        parent: Option<usize>,
+        user_base_page: u64,
+        user_page_count: u64,
+    ) -> Result<Self, ProcessError> {
+        let address_space = VirtualSpaceAllocator::new(user_base_page, user_page_count)
+            .map_err(|_| ProcessError::InvalidAddressSpace)?;
+        Ok(Self {
+            state: ProcessState::Initializing,
+            parent,
+            exit_status: None,
+            address_space,
+            handles: HandleTable::new(),
+        })
+    }
+
+    #[must_use]
+    pub fn address_space(&self) -> &VirtualSpaceAllocator<VIRTUAL_RANGES> {
+        &self.address_space
+    }
+
+    #[must_use]
+    pub fn address_space_mut(&mut self) -> &mut VirtualSpaceAllocator<VIRTUAL_RANGES> {
+        &mut self.address_space
+    }
+
+    #[must_use]
+    pub fn handles(&self) -> &HandleTable<HANDLES> {
+        &self.handles
+    }
+
+    #[must_use]
+    pub fn handles_mut(&mut self) -> &mut HandleTable<HANDLES> {
+        &mut self.handles
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ProcessTable<const PROCESSES: usize, const VIRTUAL_RANGES: usize, const HANDLES: usize> {
+    processes: [Option<Process<VIRTUAL_RANGES, HANDLES>>; PROCESSES],
+}
+
+impl<const PROCESSES: usize, const VIRTUAL_RANGES: usize, const HANDLES: usize>
+    ProcessTable<PROCESSES, VIRTUAL_RANGES, HANDLES>
+{
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            processes: [None; PROCESSES],
+        }
+    }
+
+    pub fn create_process(
+        &mut self,
+        parent: Option<usize>,
+        user_base_page: u64,
+        user_page_count: u64,
+    ) -> Result<usize, ProcessError> {
+        if let Some(parent_index) = parent {
+            if !self.is_live_process(parent_index) {
+                return Err(ProcessError::InvalidParent);
+            }
+        }
+        let Some(index) = self.processes.iter().position(Option::is_none) else {
+            return Err(ProcessError::TableFull);
+        };
+        self.processes[index] = Some(Process::new(parent, user_base_page, user_page_count)?);
+        Ok(index)
+    }
+
+    pub fn activate(&mut self, index: usize) -> Result<(), ProcessError> {
+        let process = self.process_mut(index)?;
+        if process.state != ProcessState::Initializing {
+            return Err(ProcessError::InvalidState);
+        }
+        process.state = ProcessState::Active;
+        Ok(())
+    }
+
+    pub fn begin_termination(&mut self, index: usize) -> Result<(), ProcessError> {
+        let process = self.process_mut(index)?;
+        if process.state != ProcessState::Active {
+            return Err(ProcessError::InvalidState);
+        }
+        process.state = ProcessState::Terminating;
+        Ok(())
+    }
+
+    pub fn finish_termination(
+        &mut self,
+        index: usize,
+        exit_status: u32,
+    ) -> Result<(), ProcessError> {
+        let process = self.process_mut(index)?;
+        if process.state != ProcessState::Terminating {
+            return Err(ProcessError::InvalidState);
+        }
+        process.state = ProcessState::Terminated;
+        process.exit_status = Some(exit_status);
+        Ok(())
+    }
+
+    pub fn process(&self, index: usize) -> Result<&Process<VIRTUAL_RANGES, HANDLES>, ProcessError> {
+        self.processes
+            .get(index)
+            .and_then(Option::as_ref)
+            .ok_or(ProcessError::InvalidProcess)
+    }
+
+    pub fn process_mut(
+        &mut self,
+        index: usize,
+    ) -> Result<&mut Process<VIRTUAL_RANGES, HANDLES>, ProcessError> {
+        self.processes
+            .get_mut(index)
+            .and_then(Option::as_mut)
+            .ok_or(ProcessError::InvalidProcess)
+    }
+
+    #[must_use]
+    pub fn is_live_process(&self, index: usize) -> bool {
+        self.process(index).is_ok_and(|process| {
+            matches!(
+                process.state,
+                ProcessState::Initializing | ProcessState::Active | ProcessState::Terminating
+            )
+        })
+    }
+}
+
+impl<const PROCESSES: usize, const VIRTUAL_RANGES: usize, const HANDLES: usize> Default
+    for ProcessTable<PROCESSES, VIRTUAL_RANGES, HANDLES>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use north_core::object::{ObjectTable, ObjectTypeTag};
+
+    const USER_BASE_PAGE: u64 = 0x1000;
+    const USER_PAGES: u64 = 0x1000;
+
+    #[test]
+    fn lifecycle_transitions_are_ordered() {
+        let mut table = ProcessTable::<2, 8, 4>::new();
+        let process = table
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        assert_eq!(
+            table.process(process).unwrap().state,
+            ProcessState::Initializing
+        );
+        assert_eq!(
+            table.finish_termination(process, 0),
+            Err(ProcessError::InvalidState)
+        );
+        table.activate(process).unwrap();
+        assert_eq!(table.activate(process), Err(ProcessError::InvalidState));
+        table.begin_termination(process).unwrap();
+        table.finish_termination(process, 0x42).unwrap();
+        assert_eq!(table.process(process).unwrap().exit_status, Some(0x42));
+        assert!(!table.is_live_process(process));
+    }
+
+    #[test]
+    fn processes_have_independent_identical_virtual_namespaces() {
+        let mut table = ProcessTable::<2, 8, 4>::new();
+        let first = table
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        let second = table
+            .create_process(Some(first), USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        let first_base = table
+            .process_mut(first)
+            .unwrap()
+            .address_space_mut()
+            .allocate(4, 4)
+            .unwrap();
+        let second_base = table
+            .process_mut(second)
+            .unwrap()
+            .address_space_mut()
+            .allocate(4, 4)
+            .unwrap();
+        assert_eq!(first_base, second_base);
+    }
+
+    #[test]
+    fn process_local_handles_integrate_with_shared_object_lifetime() {
+        let mut table = ProcessTable::<1, 8, 2>::new();
+        let process = table
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        let mut objects = ObjectTable::<2>::new();
+        let event = objects.create(ObjectTypeTag::Event).unwrap();
+        let handle = table
+            .process_mut(process)
+            .unwrap()
+            .handles_mut()
+            .open(&mut objects, event, ObjectTypeTag::Event, 0x1)
+            .unwrap();
+        assert_eq!(
+            table
+                .process(process)
+                .unwrap()
+                .handles()
+                .resolve(handle, ObjectTypeTag::Event, 0x1),
+            Ok(event)
+        );
+    }
+
+    #[test]
+    fn invalid_parent_and_capacity_are_explicit() {
+        let mut table = ProcessTable::<1, 8, 2>::new();
+        assert_eq!(
+            table.create_process(Some(99), USER_BASE_PAGE, USER_PAGES),
+            Err(ProcessError::InvalidParent)
+        );
+        table
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        assert_eq!(
+            table.create_process(None, USER_BASE_PAGE, USER_PAGES),
+            Err(ProcessError::TableFull)
+        );
+    }
+}

@@ -108,9 +108,9 @@ notes = "Canonical x64 virtual-address decomposition, controlled paging primitiv
 id = "ps"
 name = "Process and thread manager"
 owner = "process"
-state = "missing"
-specs = []
-notes = "Processes, threads, jobs, notifications, lifecycle"
+state = "partial"
+specs = ["NT-PS-0001"]
+notes = "Fixed-capacity process lifecycle, independent virtual-range state, and process-local handle-table integration are implemented with host tests; threads, process objects, images/sections, tokens, jobs, notifications, exact lifecycle semantics, and synchronization remain missing"
 
 [[component]]
 id = "se"

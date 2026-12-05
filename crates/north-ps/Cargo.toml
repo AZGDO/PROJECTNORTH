@@ -1,0 +1,11 @@
+[package]
+name = "north-ps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "PROJECTNORTH no_std process and thread manager foundations"
+
+[dependencies]
+north-core = { path = "../north-core" }
+north-mm = { path = "../north-mm" }
