@@ -1,0 +1,30 @@
+id = "NT-MM-0004"
+title = "Dynamic four-level x64 small-page mapper"
+state = "specified"
+owner = "memory"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-hal-x64/src/paging.rs"
+tests = [
+  "cargo test --workspace: paging dynamic mapper unit tests",
+  "scripts/run_boot_proof.py: QEMU ring3 proof pages are mapped through dynamically allocated intermediate page-table frames",
+]
+
+[behavior]
+summary = "The paging foundation maps aligned canonical 4 KiB virtual pages through the x64 four-level hierarchy, allocates and zeroes missing intermediate page-table frames, propagates the user-permission bit architecturally through parent entries, and rejects conflicts, noncanonical addresses, misalignment, and large-page collisions."
+preconditions = ["the root and all returned table frames are valid memory accessible through the caller's physical-memory mapping", "no concurrent access mutates the affected hierarchy"]
+requirements = [
+  "virtual and leaf physical addresses must be 4 KiB aligned and virtual addresses must be x64 canonical",
+  "missing PML4/PDPT/PD entries are populated with newly allocated zeroed table frames",
+  "an existing large-page entry or present leaf mapping is a conflict and is not overwritten",
+  "user-accessible mappings require user bits at every paging level, while sibling supervisor leaves remain supervisor-only because x64 permissions intersect across levels",
+  "allocation failure and invalid input leave already written entries observable rather than pretending a transaction occurred; production callers must quiesce concurrent translation before use",
+]
+uncertainty = [
+  "This is architectural x64 paging infrastructure, not Windows NT virtual-memory semantics",
+  "TLB invalidation/shootdown policy, protection keys, execute-disable policy, cache attributes, large-page promotion, copy-on-write, sections, faults, working sets, and NT validation order remain unspecified and unimplemented",
+]
+
+[provenance]
+notes = "The mapper implements public x64 architecture facts and PROJECTNORTH infrastructure requirements; no Microsoft compatibility claim is made."

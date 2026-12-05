@@ -32,9 +32,9 @@ use north_hal_x64::cpu_tables::{
     USER_CODE_SELECTOR, USER_DATA_SELECTOR,
 };
 use north_hal_x64::paging::{
-    initialize_identity_2m, large_page_entry_2m, page_table_index, read_cr3, small_page_entry,
-    write_cr3, PageTable, PageTableLevel, CR3_ADDRESS_MASK, IDENTITY_MAP_BYTES_1GIB, PAGE_PRESENT,
-    PAGE_SIZE_2M, PAGE_TABLE_ENTRIES, PAGE_USER, PAGE_WRITABLE,
+    initialize_identity_2m, large_page_entry_2m, map_small_page_identity, page_table_index,
+    read_cr3, write_cr3, PageTable, PageTableLevel, CR3_ADDRESS_MASK, IDENTITY_MAP_BYTES_1GIB,
+    PAGE_PRESENT, PAGE_SIZE_2M, PAGE_TABLE_ENTRIES, PAGE_WRITABLE,
 };
 use north_hal_x64::syscall::{
     read_msr, star_value, syscall_proof_sfmask, write_msr, EFER_SYSCALL_ENABLE, IA32_EFER,
@@ -79,7 +79,6 @@ struct IdentityPageTables {
     pdpt: PageTable,
     pd: PageTable,
     pd_high: PageTable,
-    user_pt: PageTable,
 }
 
 static mut IDENTITY_PAGE_TABLES: IdentityPageTables = IdentityPageTables {
@@ -87,7 +86,6 @@ static mut IDENTITY_PAGE_TABLES: IdentityPageTables = IdentityPageTables {
     pdpt: [0; PAGE_TABLE_ENTRIES],
     pd: [0; PAGE_TABLE_ENTRIES],
     pd_high: [0; PAGE_TABLE_ENTRIES],
-    user_pt: [0; PAGE_TABLE_ENTRIES],
 };
 
 #[no_mangle]
@@ -786,8 +784,15 @@ unsafe fn hpet_lapic_calibration_proof(hpet_physical: u64) -> bool {
 /// Requires active proof page tables/GDT, allocated writable physical frames,
 /// and a quiescent controlled boot environment. On success this never returns
 /// to the caller because execution continues in ring3.
-unsafe fn enter_syscall_user_mode_proof(code_frame: u64, stack_frame: u64) -> bool {
-    if code_frame >= IDENTITY_MAP_BYTES_1GIB || stack_frame >= IDENTITY_MAP_BYTES_1GIB {
+unsafe fn enter_syscall_user_mode_proof(
+    code_frame: u64,
+    stack_frame: u64,
+    page_table_frame: u64,
+) -> bool {
+    if code_frame >= IDENTITY_MAP_BYTES_1GIB
+        || stack_frame >= IDENTITY_MAP_BYTES_1GIB
+        || page_table_frame >= IDENTITY_MAP_BYTES_1GIB
+    {
         serial::print_str("NORTH: syscall frames outside identity range\n");
         return false;
     }
@@ -797,21 +802,31 @@ unsafe fn enter_syscall_user_mode_proof(code_frame: u64, stack_frame: u64) -> bo
     }
 
     let tables = unsafe { &mut *core::ptr::addr_of_mut!(IDENTITY_PAGE_TABLES) };
-    let user_pt_physical = core::ptr::from_ref(&tables.user_pt) as u64;
-    let (Ok(pt_ref), Ok(code_entry), Ok(stack_entry)) = (
-        small_page_entry(user_pt_physical, true),
-        small_page_entry(code_frame, true),
-        small_page_entry(stack_frame, true),
-    ) else {
+    let pml4_physical = core::ptr::from_mut(&mut tables.pml4) as u64;
+    let mut table_frame = Some(page_table_frame);
+    let mut allocate_table = || table_frame.take();
+    let mapped = unsafe {
+        map_small_page_identity(
+            pml4_physical,
+            USER_CODE_VIRTUAL,
+            code_frame,
+            true,
+            &mut allocate_table,
+        )
+        .and_then(|()| {
+            map_small_page_identity(
+                pml4_physical,
+                USER_STACK_VIRTUAL,
+                stack_frame,
+                true,
+                &mut allocate_table,
+            )
+        })
+    };
+    if mapped.is_err() {
         serial::print_str("NORTH: syscall user paging failed\n");
         return false;
-    };
-    tables.user_pt.fill(0);
-    tables.user_pt[page_table_index(USER_CODE_VIRTUAL, PageTableLevel::Pt)] = code_entry;
-    tables.user_pt[page_table_index(USER_STACK_VIRTUAL, PageTableLevel::Pt)] = stack_entry;
-    tables.pd_high[page_table_index(USER_CODE_VIRTUAL, PageTableLevel::Pd)] = pt_ref;
-    tables.pdpt[page_table_index(USER_CODE_VIRTUAL, PageTableLevel::Pdpt)] |= PAGE_USER;
-    tables.pml4[0] |= PAGE_USER;
+    }
 
     let handler = syscall_proof_handler as *const () as usize as u64;
     let cpu_local = unsafe { &mut *core::ptr::addr_of_mut!(CPU_LOCAL_STATE) };
@@ -1000,13 +1015,16 @@ pub unsafe fn boot_proof(
         return Err(uefi::EFI_LOAD_ERROR);
     }
 
-    let (Ok(code_frame), Ok(stack_frame)) = (allocator.allocate(1, 1), allocator.allocate(1, 1))
-    else {
+    let (Ok(code_frame), Ok(stack_frame), Ok(page_table_frame)) = (
+        allocator.allocate(1, 1),
+        allocator.allocate(1, 1),
+        allocator.allocate(1, 1),
+    ) else {
         serial::print_str("NORTH: syscall frame allocation failed\n");
         return Err(uefi::EFI_LOAD_ERROR);
     };
     serial::print_str("NORTH: proof complete\n");
-    if !unsafe { enter_syscall_user_mode_proof(code_frame, stack_frame) } {
+    if !unsafe { enter_syscall_user_mode_proof(code_frame, stack_frame, page_table_frame) } {
         serial::print_str("NORTH: syscall user-mode proof failed\n");
         return Err(uefi::EFI_LOAD_ERROR);
     }

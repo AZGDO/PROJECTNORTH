@@ -65,6 +65,9 @@ pub enum PagingError {
     MisalignedRange,
     RangeOverflow,
     RangeTooLarge,
+    NonCanonicalAddress,
+    MappingConflict,
+    TableAllocationFailed,
 }
 
 const fn valid_table_address(address: u64) -> bool {
@@ -149,6 +152,80 @@ pub fn small_page_entry(physical_start: u64, user_accessible: bool) -> Result<u6
     Ok(entry)
 }
 
+/// Map one 4 KiB page through a four-level hierarchy whose table frames are
+/// directly accessible at their physical addresses.
+///
+/// Missing intermediate tables are allocated as zeroed frames. When `user` is
+/// true, the user bit is propagated through parent entries; this does not make
+/// sibling leaf mappings user-accessible because x64 permissions are the
+/// intersection of all levels.
+///
+/// # Safety
+/// `root_physical`, every returned table frame, and `physical_address` must be
+/// valid directly accessible memory for the current execution environment. In
+/// production this means an appropriate physical-memory map, not identity-only
+/// assumptions. Existing mappings must not be concurrently accessed.
+pub unsafe fn map_small_page_identity<F>(
+    root_physical: u64,
+    virtual_address: u64,
+    physical_address: u64,
+    user: bool,
+    allocate_table: &mut F,
+) -> Result<(), PagingError>
+where
+    F: FnMut() -> Option<u64>,
+{
+    if !is_canonical_address(virtual_address) {
+        return Err(PagingError::NonCanonicalAddress);
+    }
+    if virtual_address % PAGE_SIZE_4K != 0 || physical_address % PAGE_SIZE_4K != 0 {
+        return Err(PagingError::MisalignedRange);
+    }
+    if !valid_table_address(root_physical) || !valid_table_address(physical_address) {
+        return Err(PagingError::MisalignedTableAddress);
+    }
+
+    let mut table_physical = root_physical;
+    for level in [
+        PageTableLevel::Pml4,
+        PageTableLevel::Pdpt,
+        PageTableLevel::Pd,
+    ] {
+        let index = page_table_index(virtual_address, level);
+        let entry_pointer = unsafe { (table_physical as *mut u64).add(index) };
+        let entry = unsafe { entry_pointer.read_volatile() };
+        let next_table = if entry & PAGE_PRESENT == 0 {
+            let Some(frame) = allocate_table() else {
+                return Err(PagingError::TableAllocationFailed);
+            };
+            if !valid_table_address(frame) {
+                return Err(PagingError::MisalignedTableAddress);
+            }
+            unsafe { core::ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE_4K as usize) };
+            let reference = small_page_entry(frame, user)?;
+            unsafe { entry_pointer.write_volatile(reference) };
+            frame
+        } else {
+            if entry & PAGE_LARGE != 0 {
+                return Err(PagingError::MappingConflict);
+            }
+            if user && entry & PAGE_USER == 0 {
+                unsafe { entry_pointer.write_volatile(entry | PAGE_USER) };
+            }
+            entry & PAGE_ADDRESS_MASK
+        };
+        table_physical = next_table;
+    }
+
+    let leaf_index = page_table_index(virtual_address, PageTableLevel::Pt);
+    let leaf_pointer = unsafe { (table_physical as *mut u64).add(leaf_index) };
+    if unsafe { leaf_pointer.read_volatile() } & PAGE_PRESENT != 0 {
+        return Err(PagingError::MappingConflict);
+    }
+    unsafe { leaf_pointer.write_volatile(small_page_entry(physical_address, user)?) };
+    Ok(())
+}
+
 /// Read CR3.
 ///
 /// # Safety
@@ -206,6 +283,77 @@ mod tests {
         );
         assert_eq!(pd[2], 0);
         assert_eq!(pml4[1], 0);
+    }
+
+    #[repr(align(4096))]
+    struct Frame([u8; 4096]);
+
+    unsafe fn table_entry(frame: &Frame, index: usize) -> u64 {
+        unsafe { (frame as *const Frame as *const u64).add(index).read() }
+    }
+
+    #[test]
+    fn dynamic_mapper_allocates_intermediate_tables_and_detects_conflicts() {
+        let mut root = Frame([0; 4096]);
+        let allocated = [Frame([0; 4096]), Frame([0; 4096]), Frame([0; 4096])];
+        let target = Frame([0; 4096]);
+        let mut next_table = 0usize;
+        let mut allocate = || {
+            let frame = allocated.get(next_table)?;
+            next_table += 1;
+            Some(frame as *const Frame as u64)
+        };
+        let root_address = &mut root as *mut Frame as u64;
+        let target_address = &target as *const Frame as u64;
+        unsafe {
+            map_small_page_identity(
+                root_address,
+                0xc000_0000,
+                target_address,
+                true,
+                &mut allocate,
+            )
+            .unwrap()
+        };
+        assert_eq!(root.0.len(), 4096);
+        assert_eq!(next_table, 3);
+        let pml4_entry = unsafe { table_entry(&root, 0) };
+        assert_ne!(pml4_entry & PAGE_PRESENT, 0);
+        assert_ne!(pml4_entry & PAGE_USER, 0);
+        let pdpt = (pml4_entry & PAGE_ADDRESS_MASK) as *const u64;
+        let pdpt_entry = unsafe { pdpt.add(3).read() };
+        let pd = (pdpt_entry & PAGE_ADDRESS_MASK) as *const u64;
+        let pd_entry = unsafe { pd.add(0).read() };
+        let pt = (pd_entry & PAGE_ADDRESS_MASK) as *const u64;
+        assert_eq!(
+            unsafe { pt.add(0).read() },
+            target_address | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER
+        );
+        let mut allocate_none = || None;
+        assert_eq!(
+            unsafe {
+                map_small_page_identity(
+                    root_address,
+                    0xc000_0000,
+                    target_address,
+                    true,
+                    &mut allocate_none,
+                )
+            },
+            Err(PagingError::MappingConflict)
+        );
+        assert_eq!(
+            unsafe {
+                map_small_page_identity(
+                    root_address,
+                    0x0000_8000_0000_0000,
+                    target_address,
+                    false,
+                    &mut allocate_none,
+                )
+            },
+            Err(PagingError::NonCanonicalAddress)
+        );
     }
 
     #[test]
