@@ -17,7 +17,7 @@ use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
     nt_close, nt_close_event, nt_close_mutant, nt_close_semaphore, nt_close_timer, nt_create_event,
     nt_create_mutant, nt_create_semaphore, nt_create_timer, nt_expire_due_timers,
-    nt_release_mutant, nt_release_semaphore, nt_set_event, nt_set_timer,
+    nt_query_event_state, nt_release_mutant, nt_release_semaphore, nt_set_event, nt_set_timer,
     nt_wait_core_dispatcher_object, nt_wait_event, nt_wait_timer, CoreDispatcherTables,
     EventObjectTable, MutantObjectTable, SemaphoreObjectTable, TimerObjectTable, EVENT_ALL_ACCESS,
     MUTANT_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, TIMER_ALL_ACCESS,
@@ -378,6 +378,7 @@ const SYSCALL_SEMAPHORE_CREATE_SERVICE: u64 = 0xc7;
 const SYSCALL_SEMAPHORE_RELEASE_SERVICE: u64 = 0x0a;
 const SYSCALL_MUTANT_CREATE_SERVICE: u64 = 0xba;
 const SYSCALL_MUTANT_RELEASE_SERVICE: u64 = 0x20;
+const SYSCALL_EVENT_QUERY_SERVICE: u64 = 0x56;
 const SYSCALL_PROOF_RESULT: u64 = 0x4e4f_5254;
 const SYSCALL_PROOF_USER_SECRET: u64 = 0x1122_3344_5566_7788;
 
@@ -429,13 +430,61 @@ unsafe fn copy_user_memory(
     true
 }
 
+/// Copy bytes into user-mapped writable memory through the active proof paging
+/// hierarchy. Every destination page must be present, user-accessible, and
+/// writable; translation is refreshed at page boundaries.
+///
+/// # Safety
+/// `source` must be readable for `len` bytes. The hierarchy must describe
+/// memory directly accessible at translated physical addresses and must not be
+/// concurrently mutated.
+unsafe fn write_user_memory(
+    root_physical: u64,
+    destination: u64,
+    source: *const u8,
+    len: usize,
+) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let Some(end) = destination.checked_add(len as u64 - 1) else {
+        return false;
+    };
+    if end < destination {
+        return false;
+    }
+    let mut copied = 0usize;
+    while copied < len {
+        let current = destination + copied as u64;
+        let Ok(Some(translation)) = (unsafe { translate_identity(root_physical, current) }) else {
+            return false;
+        };
+        if !translation.user_accessible || !translation.writable {
+            return false;
+        }
+        let page_offset = current & (translation.page_size - 1);
+        let chunk = usize::try_from(translation.page_size - page_offset)
+            .unwrap_or(usize::MAX)
+            .min(len - copied);
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                source.add(copied),
+                translation.physical_address as *mut u8,
+                chunk,
+            );
+        }
+        copied += chunk;
+    }
+    true
+}
+
 #[no_mangle]
 unsafe extern "sysv64" fn north_syscall_dispatch(
     service: u64,
     argument0: u64,
-    _argument1: u64,
-    _argument2: u64,
-    _argument3: u64,
+    argument1: u64,
+    argument2: u64,
+    argument3: u64,
 ) -> u64 {
     if service == SYSCALL_EVENT_CREATE_SERVICE {
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -573,6 +622,35 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             status.0
         ));
         return u64::from(status.0);
+    }
+    if service == SYSCALL_EVENT_QUERY_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
+        if argument1 != 0 || argument3 < 8 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let Ok((synchronization, signaled)) =
+            nt_query_event_state(objects, handles, events, argument0 as u32)
+        else {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        };
+        let mut information = [0u8; 8];
+        information[..4].copy_from_slice(&u32::from(synchronization).to_le_bytes());
+        information[4..].copy_from_slice(&u32::from(signaled).to_le_bytes());
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let written =
+            unsafe { write_user_memory(root, argument2, information.as_ptr(), information.len()) };
+        if !written {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        serial::print_fmt(format_args!(
+            "NORTH: object syscall query event type{} signaled{}
+",
+            u32::from(synchronization),
+            u32::from(signaled)
+        ));
+        return u64::from(north_core::NtStatus::SUCCESS.0);
     }
     if service == SYSCALL_EVENT_CLOSE_SERVICE {
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -1605,6 +1683,15 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov rax, [USER_STACK_TOP - 24]
         0x49, 0x89, 0xc2, // mov r10, rax
         0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x31, 0xd2, // xor edx, edx (EventBasicInformation)
+        0x49, 0xb8, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 64 (query output)
+        0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, // mov r9d, 8
+        0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 24]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x56, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_QUERY_SERVICE
         0x0f, 0x05, // syscall
         0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 24]

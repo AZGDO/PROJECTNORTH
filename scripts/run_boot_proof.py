@@ -44,6 +44,7 @@ PROOF_MARKERS = [
     "NORTH: write protect fault ok1",
     "NORTH: syscall user_copy ok",
     "NORTH: syscall ring3 roundtrip count 2",
+    "NORTH: object syscall query event type0 signaled1",
     "NORTH: object syscall wait proof ok",
     "NORTH: object syscall semaphore wait proof ok",
     "NORTH: object syscall mutant wait proof ok",

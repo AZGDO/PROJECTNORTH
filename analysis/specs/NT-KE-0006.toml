@@ -6,14 +6,16 @@ target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "inference"
 confidence = "low"
 implementation = "crates/north-boot/src/lib.rs"
-tests = ["scripts/run_boot_proof.py: QEMU prints `NORTH: syscall user_copy ok` and reaches dispatcher count 2 only when ring3 passes a valid user pointer containing the proof secret"]
+tests = ["scripts/run_boot_proof.py: QEMU prints `NORTH: syscall user_copy ok`, reaches dispatcher count 2 only when ring3 passes a valid user pointer containing the proof secret, and prints `NORTH: object syscall query event type0 signaled1` after copying query output into writable user memory"]
 
 [behavior]
-summary = "The controlled syscall proof accepts a user pointer through the x64 syscall argument path, translates it through the active four-level page hierarchy, requires every source page to be present and user-accessible, copies bytes across page boundaries using refreshed translations, validates the copied proof secret, and returns failure without dereferencing invalid user memory."
+summary = "The controlled syscall proof accepts a user pointer through the x64 syscall argument path, translates it through the active four-level page hierarchy, requires every source page to be present and user-accessible, copies bytes across page boundaries using refreshed translations, validates the copied proof secret, and returns failure without dereferencing invalid user memory. A corresponding write path requires user-accessible writable destination pages and is exercised by a narrow target-numbered NtQueryEvent proof that returns two little-endian u32 fields (type then signaled) into the user stack."
 preconditions = ["single controlled boot processor", "proof page tables directly expose translated physical memory", "user and kernel stacks are initialized"]
 requirements = [
   "the first syscall argument arrives through the user rcx to kernel r10 convention used by the proof transition",
   "noncanonical, overflowing, unmapped, or supervisor-only source addresses fail without a kernel dereference",
+  "noncanonical, overflowing, unmapped, supervisor-only, or non-writable destination addresses fail the write without a kernel dereference",
+  "the query proof validates information class zero and a minimum eight-byte length before writing output",
   "copying refreshes translation at architectural page boundaries so noncontiguous physical backing is not assumed",
   "the service returns success only when the copied bytes match the proof secret",
   "ring3 validates the returned success value and reloads the caller-saved argument register before issuing the second syscall",

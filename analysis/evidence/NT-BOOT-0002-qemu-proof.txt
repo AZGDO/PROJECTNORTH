@@ -13,9 +13,9 @@ NORTH: usable frames 19959 span 0x1000..0x7e77000
 NORTH: acpi rsdp rev2 xsdt 0x777d0e8
 NORTH: acpi xsdt entries 6 apic1 facp1 hpet1
 NORTH: madt lapic 0xfee00000 cpus1/1 x2apic0/0 ioapic1 iso5
-NORTH: apic timer lapic1 isa1 spins11328
-NORTH: hpet lapic_hz 1073372781 period_fs 10000000 ticks 100048
-NORTH: irq dispatcher timer base 1 observed 5 expired1 wake1 spins43938
+NORTH: apic timer lapic1 isa1 spins11222
+NORTH: hpet lapic_hz 1026314894 period_fs 10000000 ticks 100027
+NORTH: irq dispatcher timer base 1 observed 5 expired1 wake1 spins40006
 NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
 NORTH: paging memory probe ok1 frame 0x1000
 NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19958->19959
@@ -25,9 +25,9 @@ NORTH: kernel context entered
 NORTH: kernel context roundtrip seen1 selected1
 NORTH: kernel wait thread resumed
 NORTH: kernel wait wakeup ok1 waiting1 terminated1
-NORTH: demand fault resolved cr2 0xc0200000 rip 0x5d6fa8d
+NORTH: demand fault resolved cr2 0xc0200000 rip 0x5d6fccd
 NORTH: demand paging read ok1
-NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5d6fe62
+NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5d700a2
 NORTH: write protect fault ok1
 NORTH: process address teardown ok1 root 0x7000
 NORTH: process address space isolated1 root 0x3000
@@ -38,6 +38,7 @@ NORTH: object syscall create handle 0x20000
 NORTH: object syscall set status 0x0 handle 0x20000
 NORTH: object syscall wait status 0x0 handle 0x20000
 NORTH: object syscall wait proof ok
+NORTH: object syscall query event type0 signaled1
 NORTH: object syscall close proof ok
 NORTH: object syscall semaphore create handle 0x30000
 NORTH: object syscall semaphore release ok1
@@ -47,5 +48,5 @@ NORTH: object syscall mutant create handle 0x40000
 NORTH: object syscall wait status 0x0 handle 0x40000
 NORTH: object syscall mutant wait proof ok
 NORTH: object syscall mutant release status 0x0
-NORTH: exception vector 0 error 0x0 rip 0x1000000012c
+NORTH: exception vector 0 error 0x0 rip 0x10000000152
 NORTH: controlled bugcheck exception
