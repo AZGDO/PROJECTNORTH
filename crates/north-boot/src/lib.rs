@@ -15,11 +15,12 @@ pub mod uefi;
 use north_core::object::{HandleTable, ObjectTable, ObjectTypeTag};
 use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
-    nt_close, nt_close_event, nt_close_semaphore, nt_close_timer, nt_create_event,
-    nt_create_semaphore, nt_create_timer, nt_expire_due_timers, nt_release_semaphore, nt_set_event,
-    nt_set_timer, nt_wait_core_dispatcher_object, nt_wait_event, nt_wait_timer,
-    CoreDispatcherTables, EventObjectTable, MutantObjectTable, SemaphoreObjectTable,
-    TimerObjectTable, EVENT_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, TIMER_ALL_ACCESS,
+    nt_close, nt_close_event, nt_close_mutant, nt_close_semaphore, nt_close_timer, nt_create_event,
+    nt_create_mutant, nt_create_semaphore, nt_create_timer, nt_expire_due_timers,
+    nt_release_mutant, nt_release_semaphore, nt_set_event, nt_set_timer,
+    nt_wait_core_dispatcher_object, nt_wait_event, nt_wait_timer, CoreDispatcherTables,
+    EventObjectTable, MutantObjectTable, SemaphoreObjectTable, TimerObjectTable, EVENT_ALL_ACCESS,
+    MUTANT_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
 use north_hal_x64::acpi::{
     parse_hpet, parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count,
@@ -374,6 +375,8 @@ const SYSCALL_EVENT_SET_SERVICE: u64 = 0x0e;
 const SYSCALL_WAIT_SINGLE_SERVICE: u64 = 0x04;
 const SYSCALL_SEMAPHORE_CREATE_SERVICE: u64 = 0xc7;
 const SYSCALL_SEMAPHORE_RELEASE_SERVICE: u64 = 0x0a;
+const SYSCALL_MUTANT_CREATE_SERVICE: u64 = 0xba;
+const SYSCALL_MUTANT_RELEASE_SERVICE: u64 = 0x20;
 const SYSCALL_PROOF_RESULT: u64 = 0x4e4f_5254;
 const SYSCALL_PROOF_USER_SECRET: u64 = 0x1122_3344_5566_7788;
 
@@ -500,6 +503,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
                 );
             }
+            if count == 3 {
+                serial::print_str(
+                    "NORTH: object syscall mutant wait proof ok
+",
+                );
+            }
         }
         return u64::from(status.0);
     }
@@ -530,6 +539,40 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         ));
         return released.map_or(u64::MAX, |_| 0);
     }
+    if service == SYSCALL_MUTANT_CREATE_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
+        let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
+        let created = nt_create_mutant(
+            objects,
+            handles,
+            mutants,
+            scheduler,
+            MUTANT_ALL_ACCESS,
+            false,
+        )
+        .map(|(handle, _)| u64::from(handle))
+        .unwrap_or(u64::MAX);
+        serial::print_fmt(format_args!(
+            "NORTH: object syscall mutant create handle {created:#x}
+"
+        ));
+        return created;
+    }
+    if service == SYSCALL_MUTANT_RELEASE_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
+        let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
+        let status = nt_release_mutant(objects, handles, mutants, scheduler, argument0 as u32);
+        serial::print_fmt(format_args!(
+            "NORTH: object syscall mutant release status {:#x}
+",
+            status.0
+        ));
+        return u64::from(status.0);
+    }
     if service == SYSCALL_EVENT_CLOSE_SERVICE {
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -538,6 +581,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         unsafe { core::ptr::write_volatile(count_pointer, count) };
         let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
         let semaphores = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SEMAPHORES) };
+        let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
         let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
         let status = match handles.inspect(argument0 as u32) {
             Ok((_, ObjectTypeTag::Event, _)) => {
@@ -545,6 +589,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
             Ok((_, ObjectTypeTag::Semaphore, _)) => {
                 nt_close_semaphore(objects, handles, semaphores, argument0 as u32)
+            }
+            Ok((_, ObjectTypeTag::Mutant, _)) => {
+                nt_close_mutant(objects, handles, mutants, argument0 as u32)
             }
             Ok((_, ObjectTypeTag::Timer, _)) => {
                 nt_close_timer(objects, handles, timers, argument0 as u32)
@@ -1584,6 +1631,25 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x48, 0xa1, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 32]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0xb8, 0xba, 0x00, 0x00, 0x00, // mov eax, SYSCALL_MUTANT_CREATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa3, 0xd0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 48], rax (mutant handle)
+        0x48, 0xa1, 0xd0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 48]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa1, 0xd0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 48]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x20, 0x00, 0x00, 0x00, // mov eax, SYSCALL_MUTANT_RELEASE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa1, 0xd0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 48]
         0x49, 0x89, 0xc2, // mov r10, rax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
