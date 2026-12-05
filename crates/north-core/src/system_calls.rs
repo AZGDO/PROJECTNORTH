@@ -610,6 +610,32 @@ pub fn nt_clear_event<const N: usize, const H: usize, const EVENTS: usize, const
     }
 }
 
+/// Reset an event and return whether it was signaled before the reset. This is
+/// the narrow state transition behind `NtResetEvent`; user-memory serialization
+/// and full NT validation order are handled separately.
+pub fn nt_reset_event<const N: usize, const H: usize, const EVENTS: usize, const WAITERS: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
+    handle: u32,
+) -> Result<bool, NtStatus> {
+    let object = handles
+        .resolve(handle, ObjectTypeTag::Event, EVENT_MODIFY_STATE)
+        .map_err(event_status_error)?;
+    let Some(event) = event_objects.event_mut_for_object(object) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    let was_signaled = event.is_signaled();
+    event.reset();
+    let metadata = objects
+        .metadata(object, ObjectTypeTag::Event)
+        .map_err(event_status_error)?;
+    objects
+        .set_metadata(object, ObjectTypeTag::Event, metadata & !1)
+        .map_err(event_status_error)?;
+    Ok(was_signaled)
+}
+
 /// Query narrow event state from dispatcher state. Returns
 /// `(event_type_is_synchronization, signaled)`; this is not NT
 /// information-class serialization.
@@ -2199,6 +2225,22 @@ mod tests {
         assert_eq!(
             nt_clear_event(&mut objects, &handles, &mut events, handle),
             NtStatus::SUCCESS
+        );
+        assert_eq!(
+            objects.metadata(object, ObjectTypeTag::Event).unwrap() & 1,
+            0
+        );
+        assert_eq!(
+            nt_reset_event(&mut objects, &handles, &mut events, handle),
+            Ok(false)
+        );
+        assert_eq!(
+            nt_set_event(&mut objects, &handles, &mut events, &mut scheduler, handle),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_reset_event(&mut objects, &handles, &mut events, handle),
+            Ok(true)
         );
         assert_eq!(
             objects.metadata(object, ObjectTypeTag::Event).unwrap() & 1,
