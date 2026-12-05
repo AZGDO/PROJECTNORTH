@@ -6,11 +6,15 @@ target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "official"
 confidence = "medium"
 implementation = "crates/north-abi/src/object_abi.rs"
-tests = ["cargo test --workspace: north-abi exact x64 layout and structural-validation tests"]
+tests = [
+  "cargo test --workspace: north-abi exact x64 layout and structural-validation tests",
+  "cargo test --workspace: north-core UTF-16 object-name component decoding tests",
+  "scripts/run_boot_proof.py: ring3 OBJECT_ATTRIBUTES/UNICODE_STRING named-event evidence",
+]
 
 [behavior]
 summary = "The ABI foundation encodes the documented x64 UNICODE_STRING and OBJECT_ATTRIBUTES layouts with exact size/alignment assertions, object attribute flag constants, and structural validation for even byte lengths, length bounds, NUL buffer misuse, and the fixed 48-byte object-attributes length."
-preconditions = ["structures are consumed as x64 ABI memory layouts", "raw pointers are not dereferenced by this structural layer"]
+preconditions = ["structures are consumed as x64 ABI memory layouts", "raw pointers are dereferenced only by the narrow syscall proof copier after user-memory translation checks"]
 requirements = [
   "UNICODE_STRING is exactly 16 bytes with 8-byte alignment on x64",
   "OBJECT_ATTRIBUTES is exactly 48 bytes with 8-byte alignment on x64",
@@ -20,7 +24,7 @@ requirements = [
 ]
 uncertainty = [
   "This is ABI layout infrastructure only and does not implement object creation/open semantics",
-  "user-memory probing, NUL termination policy, root-directory traversal, security descriptor validation, impersonation/device-map behavior, reparse behavior, exact attribute-mask validation by object type and Windows version, and syscall integration remain unimplemented",
+  "complete user-memory probing edge cases, NUL termination policy, root-directory traversal, security descriptor validation, impersonation/device-map behavior, reparse behavior, exact attribute-mask validation by object type and Windows version, rooted paths, and complete syscall integration remain unimplemented",
 ]
 
 [provenance]

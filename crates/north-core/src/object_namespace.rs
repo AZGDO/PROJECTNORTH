@@ -125,6 +125,43 @@ impl<const ENTRIES: usize> Default for ObjectDirectory<ENTRIES> {
     }
 }
 
+/// Decode a UTF-16LE object-name component into fixed UTF-8 storage used by
+/// this namespace. NT object names are not required to be ASCII; multi-byte
+/// UTF-8 output is charged against the same fixed component capacity. Path
+/// separators and embedded NULs are rejected here because this namespace only
+/// implements single components, not full rooted path resolution.
+pub fn decode_utf16_component(
+    bytes: &[u8],
+) -> Result<([u8; MAX_COMPONENT_BYTES], usize), NamespaceError> {
+    if bytes.is_empty() || bytes.len() % 2 != 0 || bytes.len() > 128 {
+        return Err(NamespaceError::InvalidName);
+    }
+    let units = bytes
+        .chunks_exact(2)
+        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]));
+    let mut storage = [0u8; MAX_COMPONENT_BYTES];
+    let mut len = 0usize;
+    for decoded in core::char::decode_utf16(units) {
+        let Ok(character) = decoded else {
+            return Err(NamespaceError::InvalidName);
+        };
+        if character == '\0' || character == '\\' {
+            return Err(NamespaceError::InvalidName);
+        }
+        let mut encoded = [0u8; 4];
+        let encoded = character.encode_utf8(&mut encoded).as_bytes();
+        if len + encoded.len() > MAX_COMPONENT_BYTES {
+            return Err(NamespaceError::NameTooLong);
+        }
+        storage[len..len + encoded.len()].copy_from_slice(encoded);
+        len += encoded.len();
+    }
+    if len == 0 {
+        return Err(NamespaceError::InvalidName);
+    }
+    Ok((storage, len))
+}
+
 fn normalize_name(
     name: &str,
     case_insensitive: bool,
@@ -153,6 +190,28 @@ fn entry_name(entry: &NamespaceEntry) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utf16_component_decodes_ascii_nonascii_and_rejects_invalid_input() {
+        let ascii = [0x4e, 0x00, 0x6f, 0x00, 0x72, 0x00, 0x74, 0x00, 0x68, 0x00];
+        let (storage, len) = decode_utf16_component(&ascii).unwrap();
+        assert_eq!(&storage[..len], b"North");
+        let nonascii = [0x3d, 0xd8, 0x00, 0xde];
+        let (storage, len) = decode_utf16_component(&nonascii).unwrap();
+        assert_eq!(&storage[..len], "😀".as_bytes());
+        assert_eq!(
+            decode_utf16_component(&[0x41]),
+            Err(NamespaceError::InvalidName)
+        );
+        assert_eq!(
+            decode_utf16_component(&[0x00, 0xd8]),
+            Err(NamespaceError::InvalidName)
+        );
+        assert_eq!(
+            decode_utf16_component(&[0x5c, 0x00]),
+            Err(NamespaceError::InvalidName)
+        );
+    }
 
     #[test]
     fn insert_lookup_remove_manage_references() {

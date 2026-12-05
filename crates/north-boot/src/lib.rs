@@ -13,18 +13,20 @@ pub mod serial;
 pub mod uefi;
 
 use north_core::object::{HandleTable, ObjectTable, ObjectTypeTag};
+use north_core::object_namespace::{decode_utf16_component, ObjectDirectory};
 use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
     decode_nt_wait_timeout, nt_clear_event, nt_close, nt_close_event, nt_close_mutant,
-    nt_close_semaphore, nt_close_timer, nt_create_event, nt_create_mutant, nt_create_semaphore,
-    nt_create_timer, nt_duplicate_handle, nt_expire_due_timers, nt_query_event_state,
-    nt_query_semaphore_state, nt_release_mutant, nt_release_semaphore, nt_reset_event,
-    nt_set_event, nt_set_timer, nt_wait_core_dispatcher_object,
+    nt_close_semaphore, nt_close_timer, nt_create_event, nt_create_mutant, nt_create_named_event,
+    nt_create_semaphore, nt_create_timer, nt_duplicate_handle, nt_expire_due_timers,
+    nt_query_event_state, nt_query_semaphore_state, nt_release_mutant, nt_release_semaphore,
+    nt_reset_event, nt_set_event, nt_set_timer, nt_wait_core_dispatcher_object,
     nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
     nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer, CoreDispatcherTables,
-    EventObjectTable, MutantObjectTable, NtWaitTimeoutValue, SemaphoreObjectTable,
-    TimerObjectTable, EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
+    EventObjectTable, MutantObjectTable, NamedCreateDisposition, NamedEventCreateRequest,
+    NtWaitTimeoutValue, SemaphoreObjectTable, TimerObjectTable, EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
+use north_core::{ObjectAttributes, UnicodeString, OBJ_CASE_INSENSITIVE, OBJ_OPENIF};
 use north_hal_x64::acpi::{
     parse_hpet, parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count,
     ACPI_ADDRESS_SPACE_SYSTEM_MEMORY, FADT_SIGNATURE, HPET_SIGNATURE, MADT_SIGNATURE,
@@ -127,6 +129,7 @@ static mut PROOF_EVENTS: EventObjectTable<2, 2> = EventObjectTable::new();
 static mut PROOF_SEMAPHORES: SemaphoreObjectTable<1, 1> = SemaphoreObjectTable::new();
 static mut PROOF_MUTANTS: MutantObjectTable<1, 1> = MutantObjectTable::new();
 static mut PROOF_TIMERS: TimerObjectTable<1, 1> = TimerObjectTable::new();
+static mut PROOF_OBJECT_DIRECTORY: ObjectDirectory<2> = ObjectDirectory::new(true);
 static mut PROOF_TIMER_SCHEDULER: Scheduler<1> = Scheduler::new();
 static mut PROOF_EVENT_SCHEDULER: Scheduler<1> = Scheduler::new();
 static mut WAIT_OBJECTS: ObjectTable<1> = ObjectTable::new();
@@ -624,6 +627,91 @@ unsafe fn syscall_user_stack_argument(root_physical: u64, argument_index: usize)
     .then_some(value)
 }
 
+struct ParsedObjectAttributesName {
+    storage: [u8; north_core::object_namespace::MAX_COMPONENT_BYTES],
+    len: usize,
+    open_if: bool,
+}
+
+/// Copy and validate the narrow single-component object name carried by x64
+/// `OBJECT_ATTRIBUTES`. Root directories, security descriptors, security
+/// quality-of-service, handle inheritance, and namespace path resolution are
+/// not implemented in this proof path and are rejected explicitly rather than
+/// ignored.
+///
+/// # Safety
+/// Requires an active proof paging hierarchy and readable user memory at the
+/// supplied pointers.
+unsafe fn copy_object_attributes_name(
+    root_physical: u64,
+    source: u64,
+) -> Result<Option<ParsedObjectAttributesName>, north_core::NtStatus> {
+    let mut attributes = ObjectAttributes::default();
+    if !unsafe {
+        copy_user_memory(
+            root_physical,
+            source,
+            core::ptr::from_mut(&mut attributes).cast::<u8>(),
+            core::mem::size_of::<ObjectAttributes>(),
+        )
+    } {
+        return Err(north_core::NtStatus::ACCESS_VIOLATION);
+    }
+    attributes.validate()?;
+    let supported = OBJ_CASE_INSENSITIVE | OBJ_OPENIF;
+    if attributes.root_directory != 0
+        || attributes.security_descriptor != 0
+        || attributes.security_quality_of_service != 0
+        || attributes.attributes & !supported != 0
+    {
+        return Err(north_core::NtStatus::INVALID_PARAMETER);
+    }
+    if attributes.object_name == 0 {
+        return Ok(None);
+    }
+    let mut unicode = UnicodeString::EMPTY;
+    if !unsafe {
+        copy_user_memory(
+            root_physical,
+            attributes.object_name as u64,
+            core::ptr::from_mut(&mut unicode).cast::<u8>(),
+            core::mem::size_of::<UnicodeString>(),
+        )
+    } {
+        return Err(north_core::NtStatus::ACCESS_VIOLATION);
+    }
+    let byte_len = usize::from(unicode.length);
+    if byte_len == 0 {
+        return Ok(None);
+    }
+    if byte_len % 2 != 0
+        || unicode.maximum_length % 2 != 0
+        || byte_len > usize::from(unicode.maximum_length)
+        || byte_len > 128
+        || unicode.buffer.is_null()
+    {
+        return Err(north_core::NtStatus::OBJECT_NAME_INVALID);
+    }
+    let mut utf16 = [0u8; 128];
+    if !unsafe {
+        copy_user_memory(
+            root_physical,
+            unicode.buffer as u64,
+            utf16.as_mut_ptr(),
+            byte_len,
+        )
+    } {
+        return Err(north_core::NtStatus::ACCESS_VIOLATION);
+    }
+    let (storage, len) = decode_utf16_component(&utf16[..byte_len])
+        .map_err(|_| north_core::NtStatus::OBJECT_NAME_INVALID)?;
+    Ok(Some(ParsedObjectAttributesName {
+        storage,
+        len,
+        open_if: attributes.attributes & OBJ_OPENIF != 0,
+    }))
+}
+
 #[no_mangle]
 unsafe extern "sysv64" fn north_syscall_dispatch(
     service: u64,
@@ -633,7 +721,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     argument3: u64,
 ) -> u64 {
     if service == SYSCALL_EVENT_CREATE_SERVICE {
-        if argument1 > u64::from(u32::MAX) || argument3 > u64::from(u32::MAX) || argument2 != 0 {
+        if argument1 > u64::from(u32::MAX) || argument3 > u64::from(u32::MAX) {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -643,29 +731,89 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let Some(initial_state) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         };
+        let parsed_name = if argument2 == 0 {
+            None
+        } else {
+            match unsafe { copy_object_attributes_name(root, argument2) } {
+                Ok(name) => name,
+                Err(status) => {
+                    serial::print_fmt(format_args!(
+                        "NORTH: object syscall object attributes status {:#x}\n",
+                        status.0
+                    ));
+                    return u64::from(status.0);
+                }
+            }
+        };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
-        let created = nt_create_event(
-            objects,
-            handles,
-            events,
-            argument1 as u32,
-            argument3 as u32,
-            initial_state != 0,
-        );
+        let created = if let Some(parsed) = parsed_name {
+            let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) };
+            let Some(name) = core::str::from_utf8(&parsed.storage[..parsed.len]).ok() else {
+                return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+            };
+            nt_create_named_event(
+                objects,
+                handles,
+                events,
+                directory,
+                NamedEventCreateRequest {
+                    name,
+                    desired_access: argument1 as u32,
+                    event_type: argument3 as u32,
+                    initial_state: initial_state != 0,
+                    open_if: parsed.open_if,
+                    security_descriptor: None,
+                },
+            )
+            .map(|created| {
+                (
+                    created.handle,
+                    Some(created.disposition == NamedCreateDisposition::OpenedExisting),
+                )
+            })
+        } else {
+            nt_create_event(
+                objects,
+                handles,
+                events,
+                argument1 as u32,
+                argument3 as u32,
+                initial_state != 0,
+            )
+            .map(|(handle, _)| (handle, None))
+        };
         let status = match created {
-            Ok((handle, _)) => {
+            Ok((handle, opened_existing)) => {
                 let bytes = handle.to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
-                serial::print_fmt(format_args!(
-                    "NORTH: object syscall create handle {handle:#x}\n"
-                ));
+                if let Some(opened_existing) = opened_existing {
+                    serial::print_fmt(format_args!(
+                        "NORTH: object syscall named event handle {handle:#x} opened{}\n",
+                        u8::from(opened_existing)
+                    ));
+                    if opened_existing {
+                        serial::print_str("NORTH: object syscall named event proof ok\n");
+                    }
+                } else {
+                    serial::print_fmt(format_args!(
+                        "NORTH: object syscall create handle {handle:#x}\n"
+                    ));
+                }
                 north_core::NtStatus::SUCCESS
             }
-            Err(status) => status,
+            Err(status) => {
+                if argument2 != 0 {
+                    serial::print_fmt(format_args!(
+                        "NORTH: object syscall named event status {:#x}\n",
+                        status.0
+                    ));
+                }
+                status
+            }
         };
         return u64::from(status.0);
     }
@@ -2642,6 +2790,103 @@ unsafe fn enter_syscall_user_mode_proof(
         0x75, 0x02, // jne ud2
         0xeb, 0x02, // jmp past ud2
         0x0f, 0x0b, // ud2 if invalid handle was accepted
+        0x48, 0xb8, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, 48 (OBJECT_ATTRIBUTES length plus zero padding)
+        0x48, 0xa3, 0x50, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 176], rax
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0x58, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 168], rax (null root directory)
+        0x48, 0xb8, 0x40, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 192 (UNICODE_STRING header)
+        0x48, 0xa3, 0x60, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 160], rax (ObjectName pointer)
+        0x48, 0xb8, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rax, OBJ_OPENIF
+        0x48, 0xa3, 0x68, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 152], rax (attributes plus zero padding)
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0x70, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 144], rax (null security descriptor)
+        0x48, 0xa3, 0x78, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 136], rax (null security QoS)
+        0x48, 0xb8, 0x14, 0x00, 0x16, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 22 << 16) | length 20
+        0x48, 0xa3, 0x40, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 192], rax
+        0x48, 0xb8, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 256 (UTF-16 name buffer)
+        0x48, 0xa3, 0x48, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 184], rax (UNICODE_STRING buffer)
+        0x48, 0xb8, 0x4e, 0x00, 0x6f, 0x00, 0x72, 0x00, 0x74, 0x00, // mov rax, UTF16 "Nort"
+        0x48, 0xa3, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 256], rax
+        0x48, 0xb8, 0x68, 0x00, 0x45, 0x00, 0x76, 0x00, 0x65, 0x00, // mov rax, UTF16 "hEve"
+        0x48, 0xa3, 0x08, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 248], rax
+        0x48, 0xb8, 0x6e, 0x00, 0x74, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rax, UTF16 "nt"
+        0x48, 0xa3, 0x10, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 240], rax
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 0 (initially unsignaled)
+        0x49, 0xba, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 120 (handle output)
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS
+        0x49, 0xb8, 0x50, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 176 (OBJECT_ATTRIBUTES)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (notification event)
+        0xb8, 0x48, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if named event creation failed
+        0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 120]
+        0x48, 0xa3, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 120], rax (first named-event handle)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x01, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 1 (ignored when opening existing)
+        0x49, 0xba, 0x90, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 112 (second handle output)
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS
+        0x49, 0xb8, 0x50, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 176 (same OBJECT_ATTRIBUTES)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (notification event)
+        0xb8, 0x48, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if named event open-if failed
+        0xa1, 0x90, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 112]
+        0x48, 0xa3, 0x90, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 112], rax (second named-event handle)
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x0e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_SET_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa1, 0x90, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 112]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout)
+        0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if handles did not share the named event
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa1, 0x90, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 112]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof
