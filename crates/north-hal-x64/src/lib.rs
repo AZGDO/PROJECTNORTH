@@ -4,6 +4,8 @@
 #![no_std]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub mod context;
+
 pub mod acpi;
 pub mod apic;
 pub mod cpu_local;

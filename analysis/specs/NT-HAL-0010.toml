@@ -1,0 +1,29 @@
+id = "NT-HAL-0010"
+title = "Cooperative x64 kernel context switching"
+state = "specified"
+owner = "hal"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-hal-x64/src/context.rs"
+tests = [
+  "cargo test --workspace: north-hal-x64 context initialization unit tests",
+  "scripts/run_boot_proof.py: QEMU prints kernel-context entry and roundtrip markers before continuing to the syscall proof",
+]
+
+[behavior]
+summary = "The x64 context primitive saves callee-saved integer registers on the outgoing kernel stack, stores only the frozen stack pointer in a small context record, restores another kernel context, and supports construction of a first-entry stack for a never-returning ring-zero thread entry. QEMU evidence proves entry into a second kernel context and return to the original context."
+preconditions = ["contexts are not active on another processor", "the caller establishes interrupt and preemption policy", "first entries never return"]
+requirements = [
+  "initial kernel stacks must be 16-byte aligned and large enough for the entry frame",
+  "first-entry initialization creates a System-V-aligned entry stack with zeroed callee-saved slots and the requested entry instruction pointer",
+  "switching preserves callee-saved integer state by storing it on the outgoing stack and resumes the target at its frozen instruction pointer",
+  "the controlled round trip must return to the original continuation and observe writes performed by the second context",
+]
+uncertainty = [
+  "This is internal x64 architecture plumbing only, not NT thread context or scheduler compatibility",
+  "interrupt frames, RFLAGS policy, floating-point/vector/XSAVE state, debug registers, user/kernel thread separation, preemption, SMP migration, exact Windows thread layout, and scheduler integration remain unimplemented",
+]
+
+[provenance]
+notes = "The primitive implements public x64 calling-convention and stack architecture facts for PROJECTNORTH infrastructure; exact Microsoft context structure layout is not asserted."

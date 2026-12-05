@@ -25,6 +25,7 @@ use north_hal_x64::apic::{
     LAPIC_TIMER_DIVIDE_BY_16, LAPIC_TIMER_INITIAL_COUNT, PIT_CHANNEL0_PORT,
     PIT_CHANNEL0_RATE_GENERATOR, PIT_COMMAND_PORT,
 };
+use north_hal_x64::context::{initialize_kernel_context, switch_context, KernelContext};
 use north_hal_x64::cpu_local::{CpuLocalState, IA32_KERNEL_GS_BASE};
 use north_hal_x64::cpu_tables::{
     initialize_kernel_gdt, install_idt_gate, load_idt, load_kernel_gdt, InterruptGateDescriptor,
@@ -72,6 +73,10 @@ static mut CPU_TABLES: CpuTables = CpuTables {
 #[repr(align(16))]
 struct KernelStack([u8; 16 * 1024]);
 static mut SYSCALL_KERNEL_STACK: KernelStack = KernelStack([0; 16 * 1024]);
+static mut CONTEXT_THREAD_STACK: KernelStack = KernelStack([0; 16 * 1024]);
+static mut PRIMARY_CONTEXT: KernelContext = KernelContext { rsp: 0 };
+static mut THREAD_CONTEXT: KernelContext = KernelContext { rsp: 0 };
+static mut CONTEXT_THREAD_SEEN: u8 = 0;
 
 #[repr(C, align(4096))]
 struct IdentityPageTables {
@@ -893,6 +898,51 @@ unsafe fn hpet_lapic_calibration_proof(hpet_physical: u64) -> bool {
     elapsed >= target_ticks && frequency_hz != 0
 }
 
+unsafe extern "C" fn kernel_context_thread_entry() -> ! {
+    unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(CONTEXT_THREAD_SEEN), 1) };
+    serial::print_str("NORTH: kernel context entered\n");
+    unsafe {
+        switch_context(
+            core::ptr::addr_of_mut!(THREAD_CONTEXT),
+            core::ptr::addr_of!(PRIMARY_CONTEXT),
+        );
+    }
+    loop {
+        unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)) };
+    }
+}
+
+/// Prove a cooperative kernel-thread context round trip on a second stack.
+///
+/// # Safety
+/// Requires the controlled single-processor proof environment and identity-
+/// mapped static kernel stacks.
+unsafe fn kernel_context_switch_proof() -> bool {
+    let stack = unsafe { &mut *core::ptr::addr_of_mut!(CONTEXT_THREAD_STACK) };
+    let stack_top = core::ptr::addr_of_mut!(stack.0).cast::<u8>() as u64 + stack.0.len() as u64;
+    let initialized = unsafe {
+        initialize_kernel_context(
+            stack_top,
+            stack.0.len(),
+            kernel_context_thread_entry as *const () as usize as u64,
+            core::ptr::addr_of_mut!(THREAD_CONTEXT),
+        )
+    };
+    if initialized.is_err() {
+        return false;
+    }
+    serial::print_str("NORTH: kernel context before\n");
+    unsafe {
+        switch_context(
+            core::ptr::addr_of_mut!(PRIMARY_CONTEXT),
+            core::ptr::addr_of!(THREAD_CONTEXT),
+        );
+    }
+    let seen = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(CONTEXT_THREAD_SEEN)) };
+    serial::print_fmt(format_args!("NORTH: kernel context roundtrip seen{seen}\n"));
+    seen == 1
+}
+
 /// Map and enter a two-instruction ring3 proof program whose second SYSCALL
 /// deliberately terminates in controlled kernel evidence.
 ///
@@ -1156,6 +1206,10 @@ pub unsafe fn boot_proof(
         return Err(uefi::EFI_LOAD_ERROR);
     };
     serial::print_str("NORTH: proof complete\n");
+    if !unsafe { kernel_context_switch_proof() } {
+        serial::print_str("NORTH: kernel context proof failed\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    }
     if !unsafe { enter_syscall_user_mode_proof(code_frame, stack_frame, page_table_frame) } {
         serial::print_str("NORTH: syscall user-mode proof failed\n");
         return Err(uefi::EFI_LOAD_ERROR);
