@@ -338,8 +338,8 @@ unsafe extern "sysv64" fn north_syscall_second_report() {
 }
 
 const SYSCALL_PROOF_SERVICE: u64 = 0x4e;
-const SYSCALL_EVENT_CREATE_SERVICE: u64 = 0x4f;
-const SYSCALL_EVENT_CLOSE_SERVICE: u64 = 0x50;
+const SYSCALL_EVENT_CREATE_SERVICE: u64 = 0x48;
+const SYSCALL_EVENT_CLOSE_SERVICE: u64 = 0x0f;
 const SYSCALL_PROOF_RESULT: u64 = 0x4e4f_5254;
 const SYSCALL_PROOF_USER_SECRET: u64 = 0x1122_3344_5566_7788;
 
@@ -1109,14 +1109,14 @@ unsafe fn enter_syscall_user_mode_proof(
         0x75, 0x07, // skip the second syscall sequence if the kernel returned the wrong value
         0xb8, 0x4e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_PROOF_SERVICE
         0x0f, 0x05, // syscall
-        0xb8, 0x4f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
+        0xb8, 0x48, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
         0x0f, 0x05, // syscall
         0x48, 0x89, 0xc3, // mov rbx, rax (event handle)
         0x4c, 0x89, 0xda, // mov r10, rbx
-        0xb8, 0x50, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
         0x4c, 0x89, 0xda, // mov r10, rbx
-        0xb8, 0x50, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
