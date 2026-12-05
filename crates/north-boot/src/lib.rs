@@ -975,6 +975,32 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if !copied {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
+        let Some(timeout_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let timeout_value = if timeout_pointer == 0 {
+            NtWaitTimeoutValue::Infinite
+        } else {
+            let mut raw_timeout = 0u64;
+            let timeout_copied = unsafe {
+                copy_user_memory(
+                    root,
+                    timeout_pointer,
+                    core::ptr::from_mut(&mut raw_timeout).cast::<u8>(),
+                    core::mem::size_of::<u64>(),
+                )
+            };
+            if !timeout_copied {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            decode_nt_wait_timeout(Some(raw_timeout as i64))
+        };
+        if matches!(
+            timeout_value,
+            NtWaitTimeoutValue::Relative100ns(_) | NtWaitTimeoutValue::Absolute100ns(_)
+        ) {
+            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+        }
         let mut wait_handles = [0u32; 8];
         for (index, bytes) in raw_handles
             .chunks_exact(8)
@@ -1013,6 +1039,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         ));
         if argument0 == 2 && argument2 == 0 && status == north_core::NtStatus::SUCCESS {
             serial::print_str("NORTH: object syscall multiwait proof ok\n");
+        }
+        if timeout_pointer != 0 && status == north_core::NtStatus::SUCCESS {
+            serial::print_str("NORTH: object syscall multiwait timeout proof ok\n");
         }
         return u64::from(status.0);
     }
@@ -2298,6 +2327,9 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov rax, [USER_STACK_TOP - 32]
         0x48, 0xa3, 0xa8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 88], rax (multiwait handle 1)
+        0x48, 0xb8, 0x98, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 104 (zero timeout pointer)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (fifth argument)
         0x41, 0xba, 0x02, 0x00, 0x00, 0x00, // mov r10d, 2 handles
         0x48, 0xba, 0xa0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, USER_STACK_TOP - 96 (handle array)
