@@ -17,9 +17,9 @@ use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
     nt_close, nt_close_event, nt_close_semaphore, nt_close_timer, nt_create_event,
     nt_create_semaphore, nt_create_timer, nt_expire_due_timers, nt_release_semaphore, nt_set_event,
-    nt_set_timer, nt_wait_core_dispatcher_object, nt_wait_timer, CoreDispatcherTables,
-    EventObjectTable, MutantObjectTable, SemaphoreObjectTable, TimerObjectTable, EVENT_ALL_ACCESS,
-    SEMAPHORE_ALL_ACCESS, TIMER_ALL_ACCESS,
+    nt_set_timer, nt_wait_core_dispatcher_object, nt_wait_event, nt_wait_timer,
+    CoreDispatcherTables, EventObjectTable, MutantObjectTable, SemaphoreObjectTable,
+    TimerObjectTable, EVENT_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
 use north_hal_x64::acpi::{
     parse_hpet, parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count,
@@ -116,6 +116,11 @@ static mut PROOF_MUTANTS: MutantObjectTable<1, 1> = MutantObjectTable::new();
 static mut PROOF_TIMERS: TimerObjectTable<1, 1> = TimerObjectTable::new();
 static mut PROOF_TIMER_SCHEDULER: Scheduler<1> = Scheduler::new();
 static mut PROOF_EVENT_SCHEDULER: Scheduler<1> = Scheduler::new();
+static mut WAIT_OBJECTS: ObjectTable<1> = ObjectTable::new();
+static mut WAIT_HANDLES: HandleTable<1> = HandleTable::new();
+static mut WAIT_EVENTS: EventObjectTable<1, 1> = EventObjectTable::new();
+static mut WAIT_EVENT_HANDLE: u32 = u32::MAX;
+static mut WAIT_THREAD_RESUMED: u8 = 0;
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
 static mut OBJECT_CLOSE_FIRST_OK: u8 = 0;
 static mut OBJECT_WAIT_SUCCESS_COUNT: u32 = 0;
@@ -1170,6 +1175,28 @@ unsafe extern "C" fn kernel_context_thread_entry() -> ! {
     serial::print_str("NORTH: kernel context entered\n");
     let table = unsafe { &mut *core::ptr::addr_of_mut!(KERNEL_CONTEXT_THREADS) };
     let _ = unsafe { table.yield_and_switch() };
+
+    let handle = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(WAIT_EVENT_HANDLE)) };
+    let Some(current) = table.scheduler().current_thread() else {
+        loop {
+            unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)) };
+        }
+    };
+    let objects = unsafe { &mut *core::ptr::addr_of_mut!(WAIT_OBJECTS) };
+    let handles = unsafe { &mut *core::ptr::addr_of_mut!(WAIT_HANDLES) };
+    let events = unsafe { &mut *core::ptr::addr_of_mut!(WAIT_EVENTS) };
+    let status = nt_wait_event(objects, handles, events, table.scheduler_mut(), handle);
+    if status == north_core::NtStatus::PENDING {
+        if let Some(next) = table.scheduler().current_thread() {
+            let _ = unsafe { table.switch_after_scheduler_transition(current, next) };
+        }
+        unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(WAIT_THREAD_RESUMED), 1) };
+        serial::print_str(
+            "NORTH: kernel wait thread resumed
+",
+        );
+        let _ = unsafe { table.yield_and_switch() };
+    }
     loop {
         unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)) };
     }
@@ -1210,7 +1237,42 @@ unsafe fn kernel_context_switch_proof() -> bool {
         "NORTH: kernel context roundtrip seen{seen} selected{selected}
 "
     ));
-    seen == 1 && selected == 1
+    if seen != 1 || selected != 1 {
+        return false;
+    }
+
+    let objects = unsafe { &mut *core::ptr::addr_of_mut!(WAIT_OBJECTS) };
+    let handles = unsafe { &mut *core::ptr::addr_of_mut!(WAIT_HANDLES) };
+    let events = unsafe { &mut *core::ptr::addr_of_mut!(WAIT_EVENTS) };
+    let Ok((wait_handle, _)) =
+        nt_create_event(objects, handles, events, EVENT_ALL_ACCESS, 0, false)
+    else {
+        return false;
+    };
+    unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(WAIT_EVENT_HANDLE), wait_handle) };
+    if unsafe { table.yield_and_switch() } != Ok(1) {
+        return false;
+    }
+    let waiter_waiting = table
+        .scheduler()
+        .thread(1)
+        .is_ok_and(|thread| thread.state == ThreadState::Waiting);
+    let set_status = nt_set_event(objects, handles, events, table.scheduler_mut(), wait_handle);
+    if unsafe { table.yield_and_switch() } != Ok(1) {
+        return false;
+    }
+    let resumed = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(WAIT_THREAD_RESUMED)) };
+    let closed = nt_close_event(objects, handles, events, wait_handle);
+    let ok = waiter_waiting
+        && set_status == north_core::NtStatus::SUCCESS
+        && resumed == 1
+        && closed == north_core::NtStatus::SUCCESS;
+    serial::print_fmt(format_args!(
+        "NORTH: kernel wait wakeup ok{} waiting{}
+",
+        ok as u8, waiter_waiting as u8
+    ));
+    ok
 }
 
 /// Resolve the single controlled demand-page proof fault.

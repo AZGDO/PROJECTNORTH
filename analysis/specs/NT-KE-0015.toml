@@ -8,17 +8,19 @@ confidence = "low"
 implementation = "crates/north-kernel/src/kernel_thread.rs"
 tests = [
   "cargo test --workspace: north-kernel scheduler-context table unit tests",
-  "scripts/run_boot_proof.py: QEMU two-thread cooperative round trip through scheduler-owned x64 contexts",
+  "scripts/run_boot_proof.py: QEMU two-thread cooperative round trip and blocking event wait/wakeup through scheduler-owned x64 contexts",
 ]
 
 [behavior]
-summary = "A fixed-capacity kernel-thread table binds deterministic scheduler slots to x64 cooperative context words. Bootstrapping captures the first running thread's context on its first outbound switch, creation initializes ready-thread stacks transactionally with rollback on invalid stack input, yielding updates scheduler state before switching only when a distinct thread is selected, and blocking can switch to a ready successor or report the no-idle-thread case. The QEMU proof performs a two-thread round trip through this table rather than ad hoc context pointers."
+summary = "A fixed-capacity kernel-thread table binds deterministic scheduler slots to x64 cooperative context words. Bootstrapping captures the first running thread's context on its first outbound switch, creation initializes ready-thread stacks transactionally with rollback on invalid stack input, yielding updates scheduler state before switching only when a distinct thread is selected, blocking can switch to a ready successor or report the no-idle-thread case, and a caller that already performed a scheduler transition (such as dispatcher wait insertion) can switch to the selected successor without mutating scheduler state again. The QEMU proof performs a two-thread round trip, queues the second thread on an unsignaled event, switches back to the first thread, sets the event, wakes the waiter, and resumes it at the exact blocked continuation through this table rather than ad hoc context pointers."
 preconditions = ["single-processor or externally synchronized proof use", "thread entry points never return", "caller-owned kernel stacks outlive their threads", "contexts are not active on another processor", "production use must supply an idle thread before blocking can otherwise find no ready thread"]
 requirements = [
   "bootstrap is valid only before a current scheduler thread exists and captures the live context lazily on first switch",
   "kernel-thread creation rolls back the never-scheduled scheduler slot when context initialization fails",
   "a yield that reselects the current thread performs no context switch",
   "a yield or block selecting a distinct thread switches exactly from the prior current context to the selected context",
+  "a post-transition switch validates that the scheduler current/running thread is the selected successor before replacing execution context",
+  "the QEMU blocking proof must observe the waiter in Waiting state before the event is set and must resume it only after wakeup",
   "missing or aliased context slots are explicit errors rather than silent context corruption",
 ]
 uncertainty = [

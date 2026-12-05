@@ -143,6 +143,27 @@ impl<const N: usize> KernelThreadTable<N> {
         Ok(Some(next))
     }
 
+    /// Switch after a caller-driven scheduler transition has already selected
+    /// `next` as the running current thread, such as a dispatcher wait that
+    /// blocked `current`. This performs no scheduler-state mutation.
+    ///
+    /// # Safety
+    /// The same context and preemption invariants as `yield_and_switch` apply.
+    /// The caller must have already performed the matching scheduler transition
+    /// and must ensure `current` is no longer running on any processor.
+    pub unsafe fn switch_after_scheduler_transition(
+        &mut self,
+        current: usize,
+        next: usize,
+    ) -> Result<(), KernelThreadError> {
+        if self.scheduler.current_thread() != Some(next)
+            || self.scheduler.thread(next)?.state != ThreadState::Running
+        {
+            return Err(KernelThreadError::InvalidState);
+        }
+        unsafe { self.switch_contexts(current, next) }
+    }
+
     unsafe fn switch_contexts(
         &mut self,
         current: usize,
