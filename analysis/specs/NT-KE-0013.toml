@@ -9,7 +9,7 @@ implementation = "crates/north-core/src/system_calls.rs"
 tests = ["cargo test --workspace: north-core timer-table scan expiration test", "python3 scripts/run_boot_proof.py: QEMU IRQ timer scan proof"]
 
 [behavior]
-summary = "The internal timer object table provides a deterministic scan that evaluates every live timer at a caller-supplied logical tick in table order, expires those whose due time has arrived, wakes waiters according to each timer's type, advances periodic recurrences, and returns the number of timers transitioned. The QEMU proof uses this scan as the narrow clock-integration hook after observing APIC timer interrupts."
+summary = "The internal timer object table provides a deterministic scan that evaluates every live timer at a caller-supplied logical tick in table order, expires those whose due time has arrived, wakes waiters according to each timer's type and releases their wait-held object references, advances periodic recurrences, and returns the number of timers transitioned. The QEMU proof uses this scan as the narrow clock-integration hook after observing APIC timer interrupts."
 preconditions = ["single-threaded or externally synchronized proof use", "caller supplies monotonically advancing logical ticks", "timer objects are already created and programmed", "fixed timer and waiter capacity is selected statically"]
 requirements = [
   "every live timer entry is evaluated in deterministic table order until the scan completes or a consistency error occurs",

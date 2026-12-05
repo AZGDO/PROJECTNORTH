@@ -958,7 +958,7 @@ unsafe fn dispatcher_timer_interrupt_proof() -> bool {
         spins += 1;
     }
     unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
-    let expired = nt_expire_due_timers(timers, scheduler, u64::from(observed));
+    let expired = nt_expire_due_timers(objects, timers, scheduler, u64::from(observed));
     let state = scheduler
         .thread(thread)
         .map(|control| control.state)

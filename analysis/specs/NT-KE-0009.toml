@@ -9,7 +9,7 @@ implementation = "crates/north-core/src/system_calls.rs"
 tests = ["cargo test --workspace: north-core semaphore acquire/block/release and access-validation tests"]
 
 [behavior]
-summary = "The internal dispatcher foundation creates unnamed semaphore objects with validated initial and maximum counts, binds dispatcher state to object identity transactionally, exposes generation-protected handles, consumes count or blocks the current scheduler thread on wait, releases count with deterministic FIFO waiter wake and previous-count reporting, enforces handle access bits, and removes dispatcher state when a specialized close operation destroys the backing object. The primitive rejects count-zero waits with no current scheduler thread instead of fabricating acquisition."
+summary = "The internal dispatcher foundation creates unnamed semaphore objects with validated initial and maximum counts, binds dispatcher state to object identity transactionally, exposes generation-protected handles, consumes count or blocks the current scheduler thread on wait while pinning the backing object until wake/cancellation, releases count with deterministic FIFO waiter wake and previous-count reporting, enforces handle access bits, and removes dispatcher state when a specialized close operation destroys the backing object. The primitive rejects count-zero waits with no current scheduler thread instead of fabricating acquisition."
 preconditions = ["single-threaded or externally synchronized proof use", "caller supplies scheduler and object tables explicitly", "wait/release are internal narrow operations, not full NtWaitForSingleObject or NtReleaseSemaphore contracts"]
 requirements = [
   "maximum count must be nonzero and initial count must not exceed it",

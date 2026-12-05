@@ -339,9 +339,15 @@ impl<
     pub fn remove_thread(&mut self, thread: usize) -> usize {
         self.events
             .remove_queued_waiter_with_objects(self.objects, thread)
-            + self.semaphores.remove_queued_waiter(thread)
-            + self.mutants.remove_queued_waiter(thread)
-            + self.timers.remove_queued_waiter(thread)
+            + self
+                .semaphores
+                .remove_queued_waiter_with_objects(self.objects, thread)
+            + self
+                .mutants
+                .remove_queued_waiter_with_objects(self.objects, thread)
+            + self
+                .timers
+                .remove_queued_waiter_with_objects(self.objects, thread)
             + self
                 .thread_objects
                 .remove_queued_waiter_with_objects(self.objects, thread)
@@ -482,10 +488,12 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
     /// applies termination first and abandonment second; a consistency error
     /// can therefore leave earlier transitions applied.
     pub fn terminate_process_threads_and_abandon_mutants<
+        const OBJECTS: usize,
         const MUTANTS: usize,
         const WAITERS: usize,
     >(
         &mut self,
+        objects: &mut ObjectTable<OBJECTS>,
         process: usize,
         mutant_objects: &mut MutantObjectTable<MUTANTS, WAITERS>,
     ) -> Result<(usize, usize), ThreadError> {
@@ -504,7 +512,7 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
             self.scheduler.terminate(thread)?;
             terminated += 1;
             abandoned += mutant_objects
-                .abandon_owned_mutants(thread, &mut self.scheduler)
+                .abandon_owned_mutants(objects, thread, &mut self.scheduler)
                 .map_err(ThreadError::Mutant)?;
         }
         Ok((terminated, abandoned))
@@ -567,8 +575,8 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
             self.scheduler.terminate(thread)?;
             terminated += 1;
             abandoned += cleanup
-                .mutants_mut()
-                .abandon_owned_mutants(thread, &mut self.scheduler)
+                .mutants
+                .abandon_owned_mutants(cleanup.objects, thread, &mut self.scheduler)
                 .map_err(ThreadError::Mutant)?;
             signaled += cleanup.signal_thread_terminated(thread, &mut self.scheduler)?;
         }
@@ -758,7 +766,7 @@ mod tests {
         assert_eq!(threads.scheduler_mut().yield_current(), Ok(waiter));
         assert_eq!(
             nt_wait_mutant(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut mutants,
                 threads.scheduler_mut(),
@@ -769,7 +777,11 @@ mod tests {
         assert_eq!(threads.scheduler().current_thread(), Some(owner));
 
         assert_eq!(
-            threads.terminate_process_threads_and_abandon_mutants(owner_process, &mut mutants),
+            threads.terminate_process_threads_and_abandon_mutants(
+                &mut objects,
+                owner_process,
+                &mut mutants
+            ),
             Ok((1, 1))
         );
         assert_eq!(
@@ -784,7 +796,7 @@ mod tests {
         assert_eq!(threads.scheduler_mut().schedule_next(), Ok(waiter));
         assert_eq!(
             nt_wait_mutant(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut mutants,
                 threads.scheduler_mut(),

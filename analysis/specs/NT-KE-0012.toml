@@ -9,7 +9,7 @@ implementation = "crates/north-core/src/system_calls.rs"
 tests = ["cargo test --workspace: north-core timer object wait/expiration/query/access/lifetime tests"]
 
 [behavior]
-summary = "The internal dispatcher foundation creates unnamed notification or synchronization timer objects transactionally, binds timer state to object identity, exposes generation-protected handles, programs and cancels caller-clocked relative expirations through modify-enabled handles, blocks waiters through the scheduler, wakes them through an explicit logical expiration hook, reports narrow signal/due/period/queue state through query-enabled handles, and removes timer state when specialized close destroys the backing object."
+summary = "The internal dispatcher foundation creates unnamed notification or synchronization timer objects transactionally, binds timer state to object identity, exposes generation-protected handles, programs and cancels caller-clocked relative expirations through modify-enabled handles, blocks waiters through the scheduler while pinning the backing object until expiration/cancellation, wakes them through an explicit logical expiration hook, reports narrow signal/due/period/queue state through query-enabled handles, and removes timer state when specialized close destroys the backing object."
 preconditions = ["single-threaded or externally synchronized proof use", "caller supplies monotonically advancing logical ticks", "wait callers use the scheduler's current running thread", "fixed timer and waiter capacity is selected statically"]
 requirements = [
   "timer type must be notification or synchronization before object mutation",

@@ -316,16 +316,30 @@ mod tests {
     use super::*;
     use core::sync::atomic::{AtomicUsize, Ordering};
 
-    static LOWER_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static STACK_LOWER_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static CLEAR_LOWER_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static TABLE_LOWER_CALLS: AtomicUsize = AtomicUsize::new(0);
     static UPPER_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-    fn lower_handler(irp: &mut Irp, device: u32) -> IoDisposition {
+    fn lower_handler_body(irp: &mut Irp, device: u32, counter: &AtomicUsize) -> IoDisposition {
         assert_eq!(device, 1);
-        LOWER_CALLS.fetch_add(1, Ordering::Relaxed);
+        counter.fetch_add(1, Ordering::Relaxed);
         IoDisposition::Complete {
             status: NtStatus::SUCCESS,
             information: irp.user_length,
         }
+    }
+
+    fn stack_lower_handler(irp: &mut Irp, device: u32) -> IoDisposition {
+        lower_handler_body(irp, device, &STACK_LOWER_CALLS)
+    }
+
+    fn clear_lower_handler(irp: &mut Irp, device: u32) -> IoDisposition {
+        lower_handler_body(irp, device, &CLEAR_LOWER_CALLS)
+    }
+
+    fn table_lower_handler(irp: &mut Irp, device: u32) -> IoDisposition {
+        lower_handler_body(irp, device, &TABLE_LOWER_CALLS)
     }
 
     fn upper_pass_handler(_irp: &mut Irp, device: u32) -> IoDisposition {
@@ -358,13 +372,13 @@ mod tests {
 
     #[test]
     fn dispatch_flows_top_down_until_lower_completes() {
-        LOWER_CALLS.store(0, Ordering::Relaxed);
+        STACK_LOWER_CALLS.store(0, Ordering::Relaxed);
         UPPER_CALLS.store(0, Ordering::Relaxed);
         let mut stack = DeviceStack::<4>::new();
         stack
             .attach_top(DeviceNode {
                 device_id: 1,
-                handler: Some(lower_handler),
+                handler: Some(stack_lower_handler),
             })
             .unwrap();
         stack
@@ -379,18 +393,18 @@ mod tests {
         assert_eq!(irp.information, 32);
         assert_eq!(irp.current_location(), 0);
         assert_eq!(UPPER_CALLS.load(Ordering::Relaxed), 1);
-        assert_eq!(LOWER_CALLS.load(Ordering::Relaxed), 1);
+        assert_eq!(STACK_LOWER_CALLS.load(Ordering::Relaxed), 1);
     }
 
     #[test]
     fn upper_completion_prevents_lower_dispatch_and_empty_stacks_are_explicit() {
-        LOWER_CALLS.store(0, Ordering::Relaxed);
+        CLEAR_LOWER_CALLS.store(0, Ordering::Relaxed);
         UPPER_CALLS.store(0, Ordering::Relaxed);
         let mut stack = DeviceStack::<2>::new();
         stack
             .attach_top(DeviceNode {
                 device_id: 1,
-                handler: Some(lower_handler),
+                handler: Some(clear_lower_handler),
             })
             .unwrap();
         stack
@@ -401,7 +415,7 @@ mod tests {
             .unwrap();
         let mut irp = Irp::new(IRP_MJ_WRITE, 0, 0x1000, 8).unwrap();
         assert_eq!(stack.dispatch(&mut irp), Ok(NtStatus::ACCESS_DENIED));
-        assert_eq!(LOWER_CALLS.load(Ordering::Relaxed), 0);
+        assert_eq!(CLEAR_LOWER_CALLS.load(Ordering::Relaxed), 0);
         assert_eq!(
             DeviceStack::<1>::new().dispatch(&mut irp),
             Err(IoError::EmptyStack)
@@ -423,15 +437,15 @@ mod tests {
     }
     #[test]
     fn driver_dispatch_table_validates_slots_and_dispatches_by_major() {
-        LOWER_CALLS.store(0, Ordering::Relaxed);
+        TABLE_LOWER_CALLS.store(0, Ordering::Relaxed);
         let mut table = DriverDispatchTable::new();
         assert!(table.handler(IRP_MJ_READ).is_none());
         assert_eq!(
-            table.set_major_function(IRP_MJ_MAXIMUM + 1, lower_handler),
+            table.set_major_function(IRP_MJ_MAXIMUM + 1, table_lower_handler),
             Err(IoError::InvalidMajorFunction)
         );
         table
-            .set_major_function(IRP_MJ_READ, lower_handler)
+            .set_major_function(IRP_MJ_READ, table_lower_handler)
             .unwrap();
         let mut irp = Irp::new(IRP_MJ_READ, 0, 0x1000, 12).unwrap();
         assert_eq!(
@@ -441,7 +455,7 @@ mod tests {
                 information: 12
             }
         );
-        assert_eq!(LOWER_CALLS.load(Ordering::Relaxed), 1);
+        assert_eq!(TABLE_LOWER_CALLS.load(Ordering::Relaxed), 1);
         let mut close = Irp::new(IRP_MJ_CLOSE, 0, 0, 0).unwrap();
         assert_eq!(
             table.dispatch(&mut close, 1),

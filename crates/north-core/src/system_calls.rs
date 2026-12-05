@@ -727,6 +727,34 @@ impl<const SEMAPHORES: usize, const WAITERS: usize> SemaphoreObjectTable<SEMAPHO
         removed
     }
 
+    /// Remove a terminating waiter and release its wait-held object reference.
+    pub fn remove_queued_waiter_with_objects<const N: usize>(
+        &mut self,
+        objects: &mut ObjectTable<N>,
+        thread: usize,
+    ) -> usize {
+        let mut removed = 0usize;
+        let mut destroyed = [0usize; SEMAPHORES];
+        let mut destroyed_count = 0usize;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.semaphore.remove_waiter(thread) {
+                removed += 1;
+                if objects
+                    .dereference(entry.object_index, ObjectTypeTag::Semaphore)
+                    .unwrap_or(false)
+                    && destroyed_count < SEMAPHORES
+                {
+                    destroyed[destroyed_count] = entry.object_index;
+                    destroyed_count += 1;
+                }
+            }
+        }
+        for object_index in destroyed.iter().take(destroyed_count) {
+            let _ = self.remove_for_object(*object_index);
+        }
+        removed
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.iter().flatten().count()
@@ -799,7 +827,7 @@ pub fn nt_wait_semaphore<
     const WAITERS: usize,
     const THREADS: usize,
 >(
-    objects: &ObjectTable<N>,
+    objects: &mut ObjectTable<N>,
     handles: &HandleTable<H>,
     semaphore_objects: &mut SemaphoreObjectTable<SEMAPHORES, WAITERS>,
     scheduler: &mut Scheduler<THREADS>,
@@ -815,10 +843,19 @@ pub fn nt_wait_semaphore<
     let Some(semaphore) = semaphore_objects.semaphore_mut_for_object(object) else {
         return NtStatus::INVALID_HANDLE;
     };
+    if objects.reference(object, ObjectTypeTag::Semaphore).is_err() {
+        return NtStatus::UNSUCCESSFUL;
+    }
     match semaphore.wait(scheduler) {
-        Ok(AcquireOutcome::Acquired) | Ok(AcquireOutcome::AcquiredAbandoned) => NtStatus::SUCCESS,
+        Ok(AcquireOutcome::Acquired) | Ok(AcquireOutcome::AcquiredAbandoned) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
+            NtStatus::SUCCESS
+        }
         Ok(AcquireOutcome::Queued) => NtStatus::PENDING,
-        Ok(AcquireOutcome::AlreadyOwned) | Err(_) => NtStatus::UNSUCCESSFUL,
+        Ok(AcquireOutcome::AlreadyOwned) | Err(_) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
+            NtStatus::UNSUCCESSFUL
+        }
     }
 }
 
@@ -830,7 +867,7 @@ pub fn nt_release_semaphore<
     const WAITERS: usize,
     const THREADS: usize,
 >(
-    objects: &ObjectTable<N>,
+    objects: &mut ObjectTable<N>,
     handles: &HandleTable<H>,
     semaphore_objects: &mut SemaphoreObjectTable<SEMAPHORES, WAITERS>,
     scheduler: &mut Scheduler<THREADS>,
@@ -844,12 +881,26 @@ pub fn nt_release_semaphore<
     if objects.metadata(object, ObjectTypeTag::Semaphore).is_err() {
         return Err(NtStatus::INVALID_HANDLE);
     }
-    let Some(semaphore) = semaphore_objects.semaphore_mut_for_object(object) else {
-        return Err(NtStatus::INVALID_HANDLE);
+    let (result, woken) = {
+        let Some(semaphore) = semaphore_objects.semaphore_mut_for_object(object) else {
+            return Err(NtStatus::INVALID_HANDLE);
+        };
+        let before = semaphore.waiter_count();
+        let result = semaphore.release(scheduler, release_count);
+        let after = semaphore.waiter_count();
+        (result, before.saturating_sub(after))
     };
-    semaphore
-        .release(scheduler, release_count)
-        .map_err(|_| NtStatus::INVALID_PARAMETER)
+    if result.is_ok() {
+        for _ in 0..woken {
+            let Ok(destroyed) = objects.dereference(object, ObjectTypeTag::Semaphore) else {
+                return Err(NtStatus::UNSUCCESSFUL);
+            };
+            if destroyed {
+                let _ = semaphore_objects.remove_for_object(object);
+            }
+        }
+    }
+    result.map_err(|_| NtStatus::INVALID_PARAMETER)
 }
 
 /// Close a semaphore handle and remove dispatcher state when this close
@@ -951,17 +1002,32 @@ impl<const MUTANTS: usize, const WAITERS: usize> MutantObjectTable<MUTANTS, WAIT
     /// Returns the number of mutants transitioned. A scheduler/object
     /// consistency failure may be returned after earlier mutants were
     /// transitioned; complete rollback requires higher-level object callbacks.
-    pub fn abandon_owned_mutants<const THREADS: usize>(
+    pub fn abandon_owned_mutants<const N: usize, const THREADS: usize>(
         &mut self,
+        objects: &mut ObjectTable<N>,
         thread: usize,
         scheduler: &mut Scheduler<THREADS>,
     ) -> Result<usize, MutantError> {
         let mut abandoned = 0usize;
+        let mut destroyed = [0usize; MUTANTS];
+        let mut destroyed_count = 0usize;
         for entry in self.entries.iter_mut().flatten() {
             if entry.mutant.owner() == Some(thread) {
-                entry.mutant.abandon(thread, scheduler)?;
+                let woken = entry.mutant.abandon(thread, scheduler)?;
                 abandoned += 1;
+                if woken
+                    && objects
+                        .dereference(entry.object_index, ObjectTypeTag::Mutant)
+                        .unwrap_or(false)
+                    && destroyed_count < MUTANTS
+                {
+                    destroyed[destroyed_count] = entry.object_index;
+                    destroyed_count += 1;
+                }
             }
+        }
+        for object_index in destroyed.iter().take(destroyed_count) {
+            let _ = self.remove_for_object(*object_index);
         }
         Ok(abandoned)
     }
@@ -987,6 +1053,34 @@ impl<const MUTANTS: usize, const WAITERS: usize> MutantObjectTable<MUTANTS, WAIT
             if entry.mutant.remove_waiter(thread) {
                 removed += 1;
             }
+        }
+        removed
+    }
+
+    /// Remove a terminating waiter and release its wait-held object reference.
+    pub fn remove_queued_waiter_with_objects<const N: usize>(
+        &mut self,
+        objects: &mut ObjectTable<N>,
+        thread: usize,
+    ) -> usize {
+        let mut removed = 0usize;
+        let mut destroyed = [0usize; MUTANTS];
+        let mut destroyed_count = 0usize;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.mutant.remove_waiter(thread) {
+                removed += 1;
+                if objects
+                    .dereference(entry.object_index, ObjectTypeTag::Mutant)
+                    .unwrap_or(false)
+                    && destroyed_count < MUTANTS
+                {
+                    destroyed[destroyed_count] = entry.object_index;
+                    destroyed_count += 1;
+                }
+            }
+        }
+        for object_index in destroyed.iter().take(destroyed_count) {
+            let _ = self.remove_for_object(*object_index);
         }
         removed
     }
@@ -1068,7 +1162,7 @@ pub fn nt_wait_mutant<
     const WAITERS: usize,
     const THREADS: usize,
 >(
-    objects: &ObjectTable<N>,
+    objects: &mut ObjectTable<N>,
     handles: &HandleTable<H>,
     mutant_objects: &mut MutantObjectTable<MUTANTS, WAITERS>,
     scheduler: &mut Scheduler<THREADS>,
@@ -1084,11 +1178,23 @@ pub fn nt_wait_mutant<
     let Some(mutant) = mutant_objects.mutant_mut_for_object(object) else {
         return NtStatus::INVALID_HANDLE;
     };
+    if objects.reference(object, ObjectTypeTag::Mutant).is_err() {
+        return NtStatus::UNSUCCESSFUL;
+    }
     match mutant.wait(scheduler) {
-        Ok(AcquireOutcome::Acquired) | Ok(AcquireOutcome::AlreadyOwned) => NtStatus::SUCCESS,
-        Ok(AcquireOutcome::AcquiredAbandoned) => NtStatus::ABANDONED_WAIT_0,
+        Ok(AcquireOutcome::Acquired) | Ok(AcquireOutcome::AlreadyOwned) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Mutant);
+            NtStatus::SUCCESS
+        }
+        Ok(AcquireOutcome::AcquiredAbandoned) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Mutant);
+            NtStatus::ABANDONED_WAIT_0
+        }
         Ok(AcquireOutcome::Queued) => NtStatus::PENDING,
-        Err(_) => NtStatus::UNSUCCESSFUL,
+        Err(_) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Mutant);
+            NtStatus::UNSUCCESSFUL
+        }
     }
 }
 
@@ -1101,7 +1207,7 @@ pub fn nt_release_mutant<
     const WAITERS: usize,
     const THREADS: usize,
 >(
-    objects: &ObjectTable<N>,
+    objects: &mut ObjectTable<N>,
     handles: &HandleTable<H>,
     mutant_objects: &mut MutantObjectTable<MUTANTS, WAITERS>,
     scheduler: &mut Scheduler<THREADS>,
@@ -1121,7 +1227,17 @@ pub fn nt_release_mutant<
         return NtStatus::INVALID_HANDLE;
     };
     match mutant.release(thread, scheduler) {
-        Ok(_) => NtStatus::SUCCESS,
+        Ok(woken) => {
+            if woken {
+                let Ok(destroyed) = objects.dereference(object, ObjectTypeTag::Mutant) else {
+                    return NtStatus::UNSUCCESSFUL;
+                };
+                if destroyed {
+                    let _ = mutant_objects.remove_for_object(object);
+                }
+            }
+            NtStatus::SUCCESS
+        }
         Err(crate::executive_sync::MutantError::NotOwned) => NtStatus::ACCESS_DENIED,
         Err(_) => NtStatus::UNSUCCESSFUL,
     }
@@ -1228,22 +1344,47 @@ impl<const TIMERS: usize, const WAITERS: usize> TimerObjectTable<TIMERS, WAITERS
     /// Expire every timer due at `now` in deterministic table order and
     /// return the number that transitioned. Scheduler consistency failures
     /// stop the scan and may leave earlier timers expired.
-    pub fn expire_due_timers<const THREADS: usize>(
+    pub fn expire_due_timers<const N: usize, const THREADS: usize>(
         &mut self,
+        objects: &mut ObjectTable<N>,
         scheduler: &mut Scheduler<THREADS>,
         now: u64,
     ) -> Result<usize, NtStatus> {
         let mut expired = 0usize;
+        let mut first_error = false;
+        let mut destroyed = [0usize; TIMERS];
+        let mut destroyed_count = 0usize;
         for entry in self.entries.iter_mut().flatten() {
-            if entry
-                .timer
-                .expire_due(now, scheduler)
-                .map_err(|_| NtStatus::UNSUCCESSFUL)?
-            {
-                expired += 1;
+            let before = entry.timer.queued_waiter_count();
+            let result = entry.timer.expire_due(now, scheduler);
+            let woken = before.saturating_sub(entry.timer.queued_waiter_count());
+            for _ in 0..woken {
+                if objects
+                    .dereference(entry.object_index, ObjectTypeTag::Timer)
+                    .unwrap_or(false)
+                    && destroyed_count < TIMERS
+                {
+                    destroyed[destroyed_count] = entry.object_index;
+                    destroyed_count += 1;
+                }
+            }
+            match result {
+                Ok(true) => expired += 1,
+                Ok(false) => {}
+                Err(_) => {
+                    first_error = true;
+                    break;
+                }
             }
         }
-        Ok(expired)
+        for object_index in destroyed.iter().take(destroyed_count) {
+            let _ = self.remove_for_object(*object_index);
+        }
+        if first_error {
+            Err(NtStatus::UNSUCCESSFUL)
+        } else {
+            Ok(expired)
+        }
     }
 
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {
@@ -1267,6 +1408,34 @@ impl<const TIMERS: usize, const WAITERS: usize> TimerObjectTable<TIMERS, WAITERS
             if entry.timer.remove_waiter(thread) {
                 removed += 1;
             }
+        }
+        removed
+    }
+
+    /// Remove a terminating waiter and release its wait-held object reference.
+    pub fn remove_queued_waiter_with_objects<const N: usize>(
+        &mut self,
+        objects: &mut ObjectTable<N>,
+        thread: usize,
+    ) -> usize {
+        let mut removed = 0usize;
+        let mut destroyed = [0usize; TIMERS];
+        let mut destroyed_count = 0usize;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.timer.remove_waiter(thread) {
+                removed += 1;
+                if objects
+                    .dereference(entry.object_index, ObjectTypeTag::Timer)
+                    .unwrap_or(false)
+                    && destroyed_count < TIMERS
+                {
+                    destroyed[destroyed_count] = entry.object_index;
+                    destroyed_count += 1;
+                }
+            }
+        }
+        for object_index in destroyed.iter().take(destroyed_count) {
+            let _ = self.remove_for_object(*object_index);
         }
         removed
     }
@@ -1399,7 +1568,7 @@ pub fn nt_wait_timer<
     const WAITERS: usize,
     const THREADS: usize,
 >(
-    objects: &ObjectTable<N>,
+    objects: &mut ObjectTable<N>,
     handles: &HandleTable<H>,
     timer_objects: &mut TimerObjectTable<TIMERS, WAITERS>,
     scheduler: &mut Scheduler<THREADS>,
@@ -1415,39 +1584,80 @@ pub fn nt_wait_timer<
     let Some(timer) = timer_objects.timer_mut_for_object(object) else {
         return NtStatus::INVALID_HANDLE;
     };
+    if objects.reference(object, ObjectTypeTag::Timer).is_err() {
+        return NtStatus::UNSUCCESSFUL;
+    }
     match timer.wait(scheduler) {
-        Ok(AcquireOutcome::Acquired) | Ok(AcquireOutcome::AlreadyOwned) => NtStatus::SUCCESS,
-        Ok(AcquireOutcome::AcquiredAbandoned) => NtStatus::UNSUCCESSFUL,
+        Ok(AcquireOutcome::Acquired) | Ok(AcquireOutcome::AlreadyOwned) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Timer);
+            NtStatus::SUCCESS
+        }
+        Ok(AcquireOutcome::AcquiredAbandoned) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Timer);
+            NtStatus::UNSUCCESSFUL
+        }
         Ok(AcquireOutcome::Queued) => NtStatus::PENDING,
-        Err(_) => NtStatus::UNSUCCESSFUL,
+        Err(_) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Timer);
+            NtStatus::UNSUCCESSFUL
+        }
     }
 }
 
 /// Internal clock-integration hook: expire one timer object if it is due at
 /// the supplied logical tick. This is deliberately not modeled as a user
 /// syscall because expiration is clock-driven rather than caller-driven.
-pub fn nt_expire_timer_object<const TIMERS: usize, const WAITERS: usize, const THREADS: usize>(
+pub fn nt_expire_timer_object<
+    const N: usize,
+    const TIMERS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
     timer_objects: &mut TimerObjectTable<TIMERS, WAITERS>,
     scheduler: &mut Scheduler<THREADS>,
     object: usize,
     now: u64,
 ) -> Result<bool, NtStatus> {
-    let Some(timer) = timer_objects.timer_mut_for_object(object) else {
-        return Err(NtStatus::INVALID_HANDLE);
+    let before = timer_objects
+        .timer_for_object(object)
+        .map(crate::executive_sync::Timer::queued_waiter_count)
+        .ok_or(NtStatus::INVALID_HANDLE)?;
+    let result = {
+        let Some(timer) = timer_objects.timer_mut_for_object(object) else {
+            return Err(NtStatus::INVALID_HANDLE);
+        };
+        timer.expire_due(now, scheduler)
     };
-    timer
-        .expire_due(now, scheduler)
-        .map_err(|_| NtStatus::UNSUCCESSFUL)
+    let after = timer_objects
+        .timer_for_object(object)
+        .map(crate::executive_sync::Timer::queued_waiter_count)
+        .unwrap_or(before);
+    for _ in 0..before.saturating_sub(after) {
+        let destroyed = objects
+            .dereference(object, ObjectTypeTag::Timer)
+            .map_err(|_| NtStatus::UNSUCCESSFUL)?;
+        if destroyed {
+            let _ = timer_objects.remove_for_object(object);
+        }
+    }
+    result.map_err(|_| NtStatus::UNSUCCESSFUL)
 }
 
 /// Internal clock-integration hook: scan every live timer object and expire
 /// those due at the supplied logical tick in deterministic table order.
-pub fn nt_expire_due_timers<const TIMERS: usize, const WAITERS: usize, const THREADS: usize>(
+pub fn nt_expire_due_timers<
+    const N: usize,
+    const TIMERS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
     timer_objects: &mut TimerObjectTable<TIMERS, WAITERS>,
     scheduler: &mut Scheduler<THREADS>,
     now: u64,
 ) -> Result<usize, NtStatus> {
-    timer_objects.expire_due_timers(scheduler, now)
+    timer_objects.expire_due_timers(objects, scheduler, now)
 }
 
 /// Query the narrow observable timer state through a query-enabled handle.
@@ -2057,12 +2267,24 @@ mod tests {
         let thread = scheduler.spawn(5, 10).unwrap();
         assert_eq!(scheduler.schedule_next(), Ok(thread));
         assert_eq!(
-            nt_wait_semaphore(&objects, &handles, &mut semaphores, &mut scheduler, handle,),
+            nt_wait_semaphore(
+                &mut objects,
+                &handles,
+                &mut semaphores,
+                &mut scheduler,
+                handle,
+            ),
             NtStatus::SUCCESS
         );
         assert_eq!(semaphores.semaphore_for_object(object).unwrap().count(), 0);
         assert_eq!(
-            nt_wait_semaphore(&objects, &handles, &mut semaphores, &mut scheduler, handle,),
+            nt_wait_semaphore(
+                &mut objects,
+                &handles,
+                &mut semaphores,
+                &mut scheduler,
+                handle,
+            ),
             NtStatus::PENDING
         );
         assert!(matches!(
@@ -2071,7 +2293,7 @@ mod tests {
         ));
         assert_eq!(
             nt_release_semaphore(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut semaphores,
                 &mut scheduler,
@@ -2133,7 +2355,7 @@ mod tests {
         let mut scheduler = Scheduler::<1>::new();
         assert_eq!(
             nt_release_semaphore(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut semaphores,
                 &mut scheduler,
@@ -2371,12 +2593,12 @@ mod tests {
         );
         assert_eq!(objects.metadata(object, ObjectTypeTag::Mutant), Ok(1));
         assert_eq!(
-            nt_wait_mutant(&objects, &handles, &mut mutants, &mut scheduler, handle,),
+            nt_wait_mutant(&mut objects, &handles, &mut mutants, &mut scheduler, handle,),
             NtStatus::SUCCESS
         );
         assert_eq!(mutants.mutant_for_object(object).unwrap().recursion(), 2);
         assert_eq!(
-            nt_release_mutant(&objects, &handles, &mut mutants, &mut scheduler, handle,),
+            nt_release_mutant(&mut objects, &handles, &mut mutants, &mut scheduler, handle,),
             NtStatus::SUCCESS
         );
         assert_eq!(
@@ -2384,7 +2606,7 @@ mod tests {
             Some(thread)
         );
         assert_eq!(
-            nt_release_mutant(&objects, &handles, &mut mutants, &mut scheduler, handle,),
+            nt_release_mutant(&mut objects, &handles, &mut mutants, &mut scheduler, handle,),
             NtStatus::SUCCESS
         );
         assert_eq!(mutants.mutant_for_object(object).unwrap().owner(), None);
@@ -2416,7 +2638,7 @@ mod tests {
         .unwrap();
         assert_eq!(scheduler.yield_current(), Ok(second));
         assert_eq!(
-            nt_wait_mutant(&objects, &handles, &mut mutants, &mut scheduler, handle,),
+            nt_wait_mutant(&mut objects, &handles, &mut mutants, &mut scheduler, handle,),
             NtStatus::PENDING
         );
         assert_eq!(
@@ -2425,13 +2647,13 @@ mod tests {
         );
         assert_eq!(scheduler.current_thread(), Some(first));
         assert_eq!(
-            nt_release_mutant(&objects, &handles, &mut mutants, &mut scheduler, handle,),
+            nt_release_mutant(&mut objects, &handles, &mut mutants, &mut scheduler, handle,),
             NtStatus::SUCCESS
         );
         assert_eq!(mutants.mutant_for_object(object).unwrap().owner(), None);
         assert_eq!(scheduler.yield_current(), Ok(second));
         assert_eq!(
-            nt_wait_mutant(&objects, &handles, &mut mutants, &mut scheduler, handle,),
+            nt_wait_mutant(&mut objects, &handles, &mut mutants, &mut scheduler, handle,),
             NtStatus::SUCCESS
         );
         assert_eq!(
@@ -2494,7 +2716,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             nt_release_mutant(
-                &objects,
+                &mut objects,
                 &handles,
                 &mut query_mutants,
                 &mut scheduler,
@@ -2529,7 +2751,7 @@ mod tests {
         let thread = scheduler.spawn(8, 10).unwrap();
         assert_eq!(scheduler.schedule_next(), Ok(thread));
         assert_eq!(
-            nt_wait_timer(&objects, &handles, &mut timers, &mut scheduler, handle),
+            nt_wait_timer(&mut objects, &handles, &mut timers, &mut scheduler, handle),
             NtStatus::PENDING
         );
         assert_eq!(
@@ -2537,11 +2759,11 @@ mod tests {
             crate::scheduler::ThreadState::Waiting
         );
         assert_eq!(
-            nt_expire_timer_object(&mut timers, &mut scheduler, object, 11),
+            nt_expire_timer_object(&mut objects, &mut timers, &mut scheduler, object, 11),
             Ok(false)
         );
         assert_eq!(
-            nt_expire_timer_object(&mut timers, &mut scheduler, object, 12),
+            nt_expire_timer_object(&mut objects, &mut timers, &mut scheduler, object, 12),
             Ok(true)
         );
         assert_eq!(
@@ -2555,7 +2777,7 @@ mod tests {
         );
         assert_eq!(scheduler.schedule_next(), Ok(thread));
         assert_eq!(
-            nt_wait_timer(&objects, &handles, &mut timers, &mut scheduler, handle),
+            nt_wait_timer(&mut objects, &handles, &mut timers, &mut scheduler, handle),
             NtStatus::SUCCESS
         );
         assert!(
@@ -2648,8 +2870,14 @@ mod tests {
             NtStatus::SUCCESS
         );
         let mut scheduler = Scheduler::<1>::new();
-        assert_eq!(nt_expire_due_timers(&mut timers, &mut scheduler, 1), Ok(0));
-        assert_eq!(nt_expire_due_timers(&mut timers, &mut scheduler, 2), Ok(1));
+        assert_eq!(
+            nt_expire_due_timers(&mut objects, &mut timers, &mut scheduler, 1),
+            Ok(0)
+        );
+        assert_eq!(
+            nt_expire_due_timers(&mut objects, &mut timers, &mut scheduler, 2),
+            Ok(1)
+        );
         assert!(
             nt_query_timer(&objects, &handles, &timers, first_handle)
                 .unwrap()
@@ -2660,7 +2888,10 @@ mod tests {
                 .unwrap()
                 .signaled
         );
-        assert_eq!(nt_expire_due_timers(&mut timers, &mut scheduler, 5), Ok(1));
+        assert_eq!(
+            nt_expire_due_timers(&mut objects, &mut timers, &mut scheduler, 5),
+            Ok(1)
+        );
         assert!(
             nt_query_timer(&objects, &handles, &timers, second_handle)
                 .unwrap()

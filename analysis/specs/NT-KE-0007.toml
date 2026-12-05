@@ -9,7 +9,7 @@ implementation = "crates/north-core/src/executive_sync.rs"
 tests = ["cargo test --workspace: north-core semaphore/mutant deterministic unit tests"]
 
 [behavior]
-summary = "The internal synchronization foundation implements a fixed-capacity counting semaphore whose zero-count wait blocks the current scheduler thread, deterministic FIFO wakeup consumes released count units, invalid zero/overflow releases are explicit errors, plus an owner-exclusive recursive mutant with fixed-capacity FIFO wait queuing, checked recursion accounting, owner-only release, deterministic wake on final release, and one-shot observable abandonment."
+summary = "The internal synchronization foundation implements a fixed-capacity counting semaphore whose zero-count wait blocks the current scheduler thread, deterministic FIFO wakeup consumes released count units and releases wait-held object references, invalid zero/overflow releases are explicit errors, plus an owner-exclusive recursive mutant with fixed-capacity FIFO wait queuing, checked recursion accounting, owner-only release, deterministic wake on final release, and one-shot observable abandonment."
 preconditions = ["single-threaded or externally synchronized proof use", "wait callers use the scheduler's current running thread", "fixed wait capacity is selected statically"]
 requirements = [
   "a nonzero semaphore wait consumes exactly one count unit without blocking",

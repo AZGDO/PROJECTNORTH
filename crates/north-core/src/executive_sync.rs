@@ -107,6 +107,11 @@ impl<const WAITERS: usize> Semaphore<WAITERS> {
         true
     }
 
+    #[must_use]
+    pub fn waiter_count(&self) -> usize {
+        self.waiters.iter().flatten().count()
+    }
+
     /// Release up to `limit` count units and wake waiters while released
     /// count remains available. Returns the prior count.
     pub fn release<const THREADS: usize>(
