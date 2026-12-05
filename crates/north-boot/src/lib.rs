@@ -130,9 +130,10 @@ const DEMAND_PAGE_VIRTUAL: u64 = 0xc020_0000;
 const DEMAND_PAGE_MAGIC: u64 = 0x4e4f_5254_4844_454d;
 const WRITE_PROTECT_PAGE_VIRTUAL: u64 = 0xc020_1000;
 const WRITE_PROTECT_PAGE_MAGIC: u64 = 0x4e4f_5254_4857_5254;
-const USER_CODE_VIRTUAL: u64 = 0xc000_0000;
-const USER_STACK_VIRTUAL: u64 = 0xc000_1000;
-const USER_STACK_TOP: u64 = 0xc000_2000;
+const USER_ADDRESS_SPACE_BASE: u64 = 0x0000_0100_0000_0000;
+const USER_CODE_VIRTUAL: u64 = USER_ADDRESS_SPACE_BASE;
+const USER_STACK_VIRTUAL: u64 = USER_ADDRESS_SPACE_BASE + 0x1000;
+const USER_STACK_TOP: u64 = USER_ADDRESS_SPACE_BASE + 0x2000;
 
 macro_rules! exception_stub_no_error {
     ($name:ident, $vector:expr) => {
@@ -1271,24 +1272,34 @@ unsafe fn write_protect_fault_proof(data_frame: u64) -> bool {
 unsafe fn enter_syscall_user_mode_proof(
     code_frame: u64,
     stack_frame: u64,
-    page_table_frame: u64,
+    process_root_frame: u64,
+    table_frame0: u64,
+    table_frame1: u64,
+    table_frame2: u64,
 ) -> bool {
-    if code_frame >= IDENTITY_MAP_BYTES_1GIB
-        || stack_frame >= IDENTITY_MAP_BYTES_1GIB
-        || page_table_frame >= IDENTITY_MAP_BYTES_1GIB
+    if [
+        code_frame,
+        stack_frame,
+        process_root_frame,
+        table_frame0,
+        table_frame1,
+        table_frame2,
+    ]
+    .into_iter()
+    .any(|frame| frame >= IDENTITY_MAP_BYTES_1GIB)
     {
         serial::print_str("NORTH: syscall frames outside identity range\n");
         return false;
     }
     let code = [
-        0x48, 0xb9, 0xf0, 0x1f, 0x00, 0xc0, 0x00, 0x00, 0x00,
+        0x48, 0xb9, 0xf0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rcx, USER_STACK_TOP - 16
         0x51, 0x41, 0x5a, // push rcx; pop r10 (first syscall argument)
         0xb8, 0x4e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_PROOF_SERVICE
         0x0f, 0x05, // syscall
         0x48, 0x3d, 0x54, 0x52, 0x4f, 0x4e, // cmp rax, SYSCALL_PROOF_RESULT
         0x75, 0x11, // skip the second syscall sequence if the kernel returned the wrong value
-        0x49, 0xba, 0xf0, 0x1f, 0x00, 0xc0, 0x00, 0x00, 0x00,
+        0x49, 0xba, 0xf0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, USER_STACK_TOP - 16 (caller-saved state does not survive the first service)
         0xb8, 0x4e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_PROOF_SERVICE
         0x0f, 0x05, // syscall
@@ -1315,11 +1326,23 @@ unsafe fn enter_syscall_user_mode_proof(
 
     let tables = unsafe { &mut *core::ptr::addr_of_mut!(IDENTITY_PAGE_TABLES) };
     let pml4_physical = core::ptr::from_mut(&mut tables.pml4) as u64;
-    let mut table_frame = Some(page_table_frame);
-    let mut allocate_table = || table_frame.take();
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            tables.pml4.as_ptr(),
+            process_root_frame as *mut u64,
+            PAGE_TABLE_ENTRIES,
+        );
+    }
+    let table_frames = [table_frame0, table_frame1, table_frame2];
+    let mut table_index = 0usize;
+    let mut allocate_table = || {
+        let frame = table_frames.get(table_index).copied();
+        table_index += usize::from(frame.is_some());
+        frame
+    };
     let mapped = unsafe {
         map_small_page_identity(
-            pml4_physical,
+            process_root_frame,
             USER_CODE_VIRTUAL,
             code_frame,
             true,
@@ -1327,7 +1350,7 @@ unsafe fn enter_syscall_user_mode_proof(
         )
         .and_then(|()| {
             map_small_page_identity(
-                pml4_physical,
+                process_root_frame,
                 USER_STACK_VIRTUAL,
                 stack_frame,
                 true,
@@ -1337,6 +1360,23 @@ unsafe fn enter_syscall_user_mode_proof(
     };
     if mapped.is_err() {
         serial::print_str("NORTH: syscall user paging failed\n");
+        return false;
+    }
+
+    let original_translation = unsafe { translate_identity(pml4_physical, USER_CODE_VIRTUAL) };
+    let process_translation = unsafe { translate_identity(process_root_frame, USER_CODE_VIRTUAL) };
+    let isolation_ok = matches!(original_translation, Ok(None))
+        && matches!(
+            process_translation,
+            Ok(Some(translation)) if translation.physical_address == code_frame
+                && translation.user_accessible
+        );
+    serial::print_fmt(format_args!(
+        "NORTH: process address space isolated{} root {process_root_frame:#x}
+",
+        isolation_ok as u8
+    ));
+    if !isolation_ok {
         return false;
     }
 
@@ -1358,6 +1398,7 @@ unsafe fn enter_syscall_user_mode_proof(
         write_msr(IA32_LSTAR, handler);
         write_msr(IA32_SFMASK, syscall_proof_sfmask());
         serial::print_str("NORTH: syscall msr configured\n");
+        write_cr3(process_root_frame);
         enter_user_mode_proof();
     }
 }
@@ -1540,11 +1581,17 @@ pub unsafe fn boot_proof(
     let (
         Ok(code_frame),
         Ok(stack_frame),
-        Ok(page_table_frame),
+        Ok(process_root_frame),
+        Ok(table_frame0),
+        Ok(table_frame1),
+        Ok(table_frame2),
         Ok(demand_data_frame),
         Ok(demand_table_frame),
         Ok(protect_data_frame),
     ) = (
+        allocator.allocate(1, 1),
+        allocator.allocate(1, 1),
+        allocator.allocate(1, 1),
         allocator.allocate(1, 1),
         allocator.allocate(1, 1),
         allocator.allocate(1, 1),
@@ -1569,7 +1616,16 @@ pub unsafe fn boot_proof(
         serial::print_str("NORTH: write protect proof failed\n");
         return Err(uefi::EFI_LOAD_ERROR);
     }
-    if !unsafe { enter_syscall_user_mode_proof(code_frame, stack_frame, page_table_frame) } {
+    if !unsafe {
+        enter_syscall_user_mode_proof(
+            code_frame,
+            stack_frame,
+            process_root_frame,
+            table_frame0,
+            table_frame1,
+            table_frame2,
+        )
+    } {
         serial::print_str("NORTH: syscall user-mode proof failed\n");
         return Err(uefi::EFI_LOAD_ERROR);
     }

@@ -101,8 +101,8 @@ id = "mm"
 name = "Memory manager"
 owner = "memory"
 state = "partial"
-specs = ["NT-MM-0002", "NT-MM-0003", "NT-MM-0004", "NT-MM-0005", "NT-MM-0006", "NT-MM-0007", "NT-MM-0008", "NT-MM-0009", "NT-MM-0010"]
-notes = "Canonical x64 virtual-address decomposition, controlled paging primitives, dynamic four-level small-page mapping/translation, fixed-capacity virtual range allocation, byte-range kernel-pool infrastructure, controlled demand-fault resolution, controlled write-protection fault/resume proof, and small-page permission/unmap primitives, and frame-backed section view lifetime/mapping and sparse write-protection infrastructure are implemented; production NT virtual-memory semantics, production sections, VADs, working sets, and exact fault policy remain missing"
+specs = ["NT-MM-0002", "NT-MM-0003", "NT-MM-0004", "NT-MM-0005", "NT-MM-0006", "NT-MM-0007", "NT-MM-0008", "NT-MM-0009", "NT-MM-0010", "NT-MM-0011"]
+notes = "Canonical x64 virtual-address decomposition, controlled paging primitives, dynamic four-level small-page mapping/translation, fixed-capacity virtual range allocation, byte-range kernel-pool infrastructure, controlled demand-fault resolution, controlled write-protection fault/resume proof, and small-page permission/unmap primitives, and frame-backed section view lifetime/mapping and sparse write-protection infrastructure, plus QEMU-proven process-root isolation for high user mappings under a process-specific CR3, are implemented; production NT virtual-memory semantics, production sections, VADs, working sets, and exact fault policy remain missing"
 
 [[component]]
 id = "ps"

@@ -33,6 +33,7 @@ PROOF_MARKERS = [
     "NORTH: paging memory probe ok1 ",
     "NORTH: frame lifecycle alloc ",
     "NORTH: proof complete",
+    "NORTH: process address space isolated1 root 0x",
     "NORTH: syscall msr configured",
     "NORTH: kernel context roundtrip seen1",
     "NORTH: demand fault resolved cr2 0xc0200000 rip 0x",

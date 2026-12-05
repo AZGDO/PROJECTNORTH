@@ -1,0 +1,30 @@
+id = "NT-MM-0011"
+title = "Process-root hardware address-space proof"
+state = "specified"
+owner = "memory"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = [
+  "cargo test --workspace: x64 paging unit tests",
+  "scripts/run_boot_proof.py: process address-space isolation and ring3 execution under a process-specific CR3",
+]
+
+[behavior]
+summary = "The QEMU proof constructs a process-specific PML4 root frame, copies the existing kernel identity/MMIO mappings into it, allocates three process-private intermediate page-table frames, maps high canonical user code and stack pages through that private hierarchy, verifies that the user mapping is absent from the original kernel root but present and user-accessible in the process root, activates the process root with CR3 before entering ring3, and completes the established syscall/user-memory/object proof under that address space."
+preconditions = ["single-processor controlled proof environment", "kernel code/data/device mappings remain identity mapped in the copied low half", "all allocated frames are below the proof identity-map limit", "no concurrent page-table mutation occurs"]
+requirements = [
+  "user mappings are placed outside the kernel root's low shared PML4 slot so process-private intermediate tables provide observable isolation",
+  "the original root must not translate the high user code mapping before process-root construction",
+  "the process root must translate the high user code mapping to its backing frame with user permission",
+  "CR3 is switched to the process root before ring3 entry and the syscall proof must execute there",
+  "copying kernel mappings shares supervisor translation state rather than establishing production per-process kernel-map policy",
+]
+uncertainty = [
+  "This is architectural process address-space evidence, not Windows NT process address-space management",
+  "No VADs, working sets, user/kernel split policy, process teardown, TLB shootdowns, SMP, copy-on-write, section integration, or production root lifetime exists yet",
+]
+
+[provenance]
+notes = "Implemented from public x64 paging architecture and PROJECTNORTH requirements; no exact Microsoft internal behavior is asserted."

@@ -13,9 +13,9 @@ NORTH: usable frames 19962 span 0x1000..0x7e77000
 NORTH: acpi rsdp rev2 xsdt 0x777d0e8
 NORTH: acpi xsdt entries 6 apic1 facp1 hpet1
 NORTH: madt lapic 0xfee00000 cpus1/1 x2apic0/0 ioapic1 iso5
-NORTH: apic timer lapic1 isa1 spins10472
-NORTH: hpet lapic_hz 1019498050 period_fs 10000000 ticks 100010
-NORTH: irq dispatcher timer base 1 observed 5 expired1 wake1 spins44200
+NORTH: apic timer lapic1 isa1 spins9955
+NORTH: hpet lapic_hz 1021301443 period_fs 10000000 ticks 100012
+NORTH: irq dispatcher timer base 1 observed 5 expired1 wake1 spins44292
 NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
 NORTH: paging memory probe ok1 frame 0x1000
 NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19961->19962
@@ -23,13 +23,14 @@ NORTH: proof complete
 NORTH: kernel context before
 NORTH: kernel context entered
 NORTH: kernel context roundtrip seen1
-NORTH: demand fault resolved cr2 0xc0200000 rip 0x5d74b8d
+NORTH: demand fault resolved cr2 0xc0200000 rip 0x5d74c0d
 NORTH: demand paging read ok1
-NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5d74f62
+NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5d74fe2
 NORTH: write protect fault ok1
+NORTH: process address space isolated1 root 0x3000
 NORTH: syscall msr configured
 NORTH: syscall user_copy ok
 NORTH: syscall ring3 roundtrip count 2
 NORTH: object syscall close proof ok
-NORTH: exception vector 0 error 0x0 rip 0xc000004f
+NORTH: exception vector 0 error 0x0 rip 0x1000000004f
 NORTH: controlled bugcheck exception
