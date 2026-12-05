@@ -1,0 +1,26 @@
+id = "NT-PS-0002"
+title = "Process-bound thread manager foundation"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-ps/src/lib.rs"
+tests = ["cargo test --workspace: north-ps thread-manager unit tests"]
+
+[behavior]
+summary = "The internal thread foundation binds fixed-capacity scheduler slots to process indexes, validates that new threads belong to initializing or active processes, exposes deterministic scheduler operations, resolves thread-to-process ownership, and transitions every nonterminated thread owned by a terminating process to the terminated state."
+preconditions = ["thread and process tables are externally synchronized before multiprocessor use", "scheduler slot indexes are internal identities rather than NT thread handles"]
+requirements = [
+  "thread creation validates process existence and rejects terminating or terminated processes before consuming scheduler capacity",
+  "created threads enter the existing priority/quantum scheduler as ready threads",
+  "thread-to-process resolution validates both scheduler slot existence and ownership mapping",
+  "process cleanup terminates every nonterminated thread slot owned by that process and reports the number transitioned",
+]
+uncertainty = [
+  "This is internal thread infrastructure only and is not NT thread object or scheduler compatibility",
+  "thread objects/handles, context storage and switching, kernel/user stacks, start routines, creation syscalls, suspension, APCs, thread termination statuses, teardown ordering, slot reuse/generation, exact scheduler semantics, and multiprocessor synchronization remain unimplemented",
+]
+
+[provenance]
+notes = "The thread model is PROJECTNORTH infrastructure inferred from required process/scheduler functionality; exact Microsoft behavior and structure layout are not asserted."

@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 use north_core::object::HandleTable;
+use north_core::scheduler::{Scheduler, SchedulerError, ThreadState};
 use north_mm::virtual_space::VirtualSpaceAllocator;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -175,6 +176,106 @@ impl<const PROCESSES: usize, const VIRTUAL_RANGES: usize, const HANDLES: usize> 
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ThreadError {
+    InvalidProcess,
+    Scheduler(SchedulerError),
+}
+
+impl From<SchedulerError> for ThreadError {
+    fn from(error: SchedulerError) -> Self {
+        Self::Scheduler(error)
+    }
+}
+
+/// Fixed-capacity association between process-local thread identities and the
+/// internal scheduler. Thread indexes are scheduler slots; no NT thread object
+/// or context layout is implied.
+#[derive(Clone, Copy, Debug)]
+pub struct ThreadManager<const THREADS: usize> {
+    scheduler: Scheduler<THREADS>,
+    processes: [Option<usize>; THREADS],
+}
+
+impl<const THREADS: usize> ThreadManager<THREADS> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            scheduler: Scheduler::new(),
+            processes: [None; THREADS],
+        }
+    }
+
+    pub fn create_thread<
+        const PROCESSES: usize,
+        const VIRTUAL_RANGES: usize,
+        const HANDLES: usize,
+    >(
+        &mut self,
+        processes: &ProcessTable<PROCESSES, VIRTUAL_RANGES, HANDLES>,
+        process: usize,
+        priority: u8,
+        quantum_ticks: u32,
+    ) -> Result<usize, ThreadError> {
+        let state = processes
+            .process(process)
+            .map_err(|_| ThreadError::InvalidProcess)?
+            .state;
+        if !matches!(state, ProcessState::Initializing | ProcessState::Active) {
+            return Err(ThreadError::InvalidProcess);
+        }
+        let thread = self.scheduler.spawn(priority, quantum_ticks)?;
+        self.processes[thread] = Some(process);
+        Ok(thread)
+    }
+
+    #[must_use]
+    pub fn scheduler(&self) -> &Scheduler<THREADS> {
+        &self.scheduler
+    }
+
+    #[must_use]
+    pub fn scheduler_mut(&mut self) -> &mut Scheduler<THREADS> {
+        &mut self.scheduler
+    }
+
+    pub fn thread_process(&self, thread: usize) -> Result<usize, ThreadError> {
+        self.scheduler.thread(thread)?;
+        self.processes
+            .get(thread)
+            .copied()
+            .flatten()
+            .ok_or(ThreadError::InvalidProcess)
+    }
+
+    /// Terminate every non-terminated scheduler slot belonging to `process`.
+    /// Returns the number of slots transitioned by this call.
+    pub fn terminate_process_threads(&mut self, process: usize) -> usize {
+        let mut terminated = 0usize;
+        for thread in 0..THREADS {
+            if self.processes[thread] != Some(process) {
+                continue;
+            }
+            let Ok(control) = self.scheduler.thread(thread) else {
+                continue;
+            };
+            if control.state == ThreadState::Terminated {
+                continue;
+            }
+            if self.scheduler.terminate(thread).is_ok() {
+                terminated += 1;
+            }
+        }
+        terminated
+    }
+}
+
+impl<const THREADS: usize> Default for ThreadManager<THREADS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,6 +367,47 @@ mod tests {
         assert_eq!(
             table.create_process(None, USER_BASE_PAGE, USER_PAGES),
             Err(ProcessError::TableFull)
+        );
+    }
+
+    #[test]
+    fn threads_bind_to_processes_and_participate_in_scheduler() {
+        let mut processes = ProcessTable::<1, 8, 2>::new();
+        let process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        processes.activate(process).unwrap();
+        let mut threads = ThreadManager::<2>::new();
+        let first = threads.create_thread(&processes, process, 8, 2).unwrap();
+        let second = threads.create_thread(&processes, process, 8, 2).unwrap();
+        assert_eq!(threads.thread_process(first), Ok(process));
+        assert_eq!(threads.scheduler_mut().schedule_next(), Ok(first));
+        assert_eq!(threads.scheduler_mut().yield_current(), Ok(second));
+    }
+
+    #[test]
+    fn process_termination_cleans_up_thread_slots_and_blocks_new_threads() {
+        let mut processes = ProcessTable::<1, 8, 2>::new();
+        let process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        processes.activate(process).unwrap();
+        let mut threads = ThreadManager::<2>::new();
+        let first = threads.create_thread(&processes, process, 8, 2).unwrap();
+        let second = threads.create_thread(&processes, process, 8, 2).unwrap();
+        processes.begin_termination(process).unwrap();
+        assert_eq!(
+            threads.create_thread(&processes, process, 8, 2),
+            Err(ThreadError::InvalidProcess)
+        );
+        assert_eq!(threads.terminate_process_threads(process), 2);
+        assert_eq!(
+            threads.scheduler().thread(first).unwrap().state,
+            ThreadState::Terminated
+        );
+        assert_eq!(
+            threads.scheduler().thread(second).unwrap().state,
+            ThreadState::Terminated
         );
     }
 }
