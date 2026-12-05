@@ -94,7 +94,7 @@ impl<const THREAD_OBJECTS: usize, const WAITERS: usize> ThreadObjectTable<THREAD
             object_index,
             process,
             thread,
-            completion: Event::new(EventKind::Synchronization, false),
+            completion: Event::new(EventKind::Notification, false),
         });
         Ok(index)
     }
@@ -264,7 +264,7 @@ pub fn nt_create_thread_object<
     })
 }
 
-/// Wait for narrow thread completion through a synchronization-enabled
+/// Wait for narrow thread completion through a synchronization-access-enabled
 /// handle. `PENDING` models the blocked wait; termination signaling itself is
 /// the wait completion in this host model.
 pub fn nt_wait_thread<
@@ -543,6 +543,80 @@ mod tests {
         );
         assert!(thread_objects.is_empty());
         assert_eq!(objects.live_object_count(), 0);
+    }
+
+    #[test]
+    fn thread_completion_wakes_all_waiters_and_remains_signaled() {
+        let mut processes = ProcessTable::<1, 8, 16, 2>::new();
+        let process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        processes.activate(process).unwrap();
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let mut thread_objects = ThreadObjectTable::<1, 2>::new();
+        let mut threads = ThreadManager::<3>::new();
+        let created = nt_create_thread_object(
+            &mut objects,
+            &mut handles,
+            &mut thread_objects,
+            &processes,
+            &mut threads,
+            ThreadCreateRequest {
+                process,
+                priority: 1,
+                quantum_ticks: 10,
+                initially_suspended: true,
+                desired_access: THREAD_ALL_ACCESS,
+            },
+        )
+        .unwrap();
+        let first = threads.scheduler_mut().spawn(8, 10).unwrap();
+        let second = threads.scheduler_mut().spawn(8, 10).unwrap();
+        assert_eq!(threads.scheduler_mut().schedule_next(), Ok(first));
+        assert_eq!(
+            nt_wait_thread(
+                &objects,
+                &handles,
+                &mut thread_objects,
+                threads.scheduler_mut(),
+                created.handle,
+            ),
+            NtStatus::PENDING
+        );
+        assert_eq!(threads.scheduler().current(), Some(second));
+        assert_eq!(
+            nt_wait_thread(
+                &objects,
+                &handles,
+                &mut thread_objects,
+                threads.scheduler_mut(),
+                created.handle,
+            ),
+            NtStatus::PENDING
+        );
+        assert_eq!(
+            nt_terminate_thread(
+                &objects,
+                &handles,
+                &mut thread_objects,
+                &mut threads,
+                created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            threads.scheduler().thread(first).unwrap().state,
+            ThreadState::Ready
+        );
+        assert_eq!(
+            threads.scheduler().thread(second).unwrap().state,
+            ThreadState::Ready
+        );
+        assert!(thread_objects
+            .entry_for_object(created.object)
+            .unwrap()
+            .completion_signaled());
     }
 
     #[test]

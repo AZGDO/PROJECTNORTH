@@ -88,7 +88,7 @@ impl<const PROCESS_OBJECTS: usize, const WAITERS: usize>
         self.entries[index] = Some(ProcessObjectEntry {
             object_index,
             process,
-            completion: Event::new(EventKind::Synchronization, false),
+            completion: Event::new(EventKind::Notification, false),
         });
         Ok(index)
     }
@@ -344,7 +344,7 @@ pub fn nt_terminate_process<
     NtStatus::SUCCESS
 }
 
-/// Wait for narrow process completion through a synchronization-enabled
+/// Wait for narrow process completion through a synchronization-access-enabled
 /// handle. `PENDING` models the blocked wait; termination signaling itself is
 /// the wait completion in this host model.
 pub fn nt_wait_process<

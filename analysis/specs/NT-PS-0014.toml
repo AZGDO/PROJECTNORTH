@@ -20,7 +20,7 @@ requirements = [
 ]
 uncertainty = [
   "This is not exact NT process rundown, thread rundown, final-thread process termination, object reference, APC, alertability, or multi-object wait semantics",
-  "waiters on the thread object are woken by synchronization-event rules only; process termination orchestration, exit statuses, object deletion callbacks, SMP locking, and IRQL policy remain unimplemented",
+  "waiters on the thread object are woken by notification-event rules only; process termination orchestration, exit statuses, object deletion callbacks, SMP locking, and IRQL policy remain unimplemented",
 ]
 
 [provenance]
