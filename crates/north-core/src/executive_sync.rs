@@ -351,6 +351,11 @@ impl<const WAITERS: usize> Timer<WAITERS> {
     }
 
     #[must_use]
+    pub const fn period_ticks(&self) -> u64 {
+        self.period_ticks
+    }
+
+    #[must_use]
     pub fn remaining_ticks(&self, now: u64) -> Option<u64> {
         self.due_tick.map(|due| due.saturating_sub(now))
     }

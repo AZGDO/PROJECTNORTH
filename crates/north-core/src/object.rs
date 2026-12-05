@@ -18,6 +18,7 @@ pub enum ObjectTypeTag {
     Event,
     Mutant,
     Semaphore,
+    Timer,
     Section,
     File,
     SymbolicLink,

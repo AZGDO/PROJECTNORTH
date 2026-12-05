@@ -7,7 +7,7 @@
 //! full NT syscall contracts.
 
 use crate::dispatcher::{Event, EventKind, WaitOutcome};
-use crate::executive_sync::{AcquireOutcome, Mutant, Semaphore};
+use crate::executive_sync::{AcquireOutcome, Mutant, Semaphore, Timer, TimerType};
 use crate::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
 use crate::object_namespace::{NamespaceError, ObjectDirectory};
 use crate::scheduler::Scheduler;
@@ -1041,6 +1041,304 @@ pub fn nt_close_mutant<
     }
 }
 
+pub const TIMER_QUERY_STATE: u32 = 0x0001;
+pub const TIMER_MODIFY_STATE: u32 = 0x0002;
+pub const TIMER_ALL_ACCESS: u32 = 0x001f_0003;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TimerState {
+    pub signaled: bool,
+    pub due_tick: Option<u64>,
+    pub period_ticks: u64,
+    pub queued_waiters: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TimerObjectEntry<const WAITERS: usize> {
+    object_index: usize,
+    timer: Timer<WAITERS>,
+}
+
+/// Fixed-capacity association between timer object indexes and dispatcher
+/// timer state.
+#[derive(Clone, Copy, Debug)]
+pub struct TimerObjectTable<const TIMERS: usize, const WAITERS: usize> {
+    entries: [Option<TimerObjectEntry<WAITERS>>; TIMERS],
+}
+
+impl<const TIMERS: usize, const WAITERS: usize> TimerObjectTable<TIMERS, WAITERS> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: [None; TIMERS],
+        }
+    }
+
+    pub fn create(
+        &mut self,
+        object_index: usize,
+        timer_type: TimerType,
+    ) -> Result<usize, NtStatus> {
+        if self
+            .entries
+            .iter()
+            .flatten()
+            .any(|entry| entry.object_index == object_index)
+        {
+            return Err(NtStatus::UNSUCCESSFUL);
+        }
+        let Some(index) = self.entries.iter().position(Option::is_none) else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+        self.entries[index] = Some(TimerObjectEntry {
+            object_index,
+            timer: Timer::new(timer_type),
+        });
+        Ok(index)
+    }
+
+    #[must_use]
+    pub fn timer_for_object(&self, object_index: usize) -> Option<&Timer<WAITERS>> {
+        self.entries
+            .iter()
+            .flatten()
+            .find_map(|entry| (entry.object_index == object_index).then_some(&entry.timer))
+    }
+
+    pub fn timer_mut_for_object(&mut self, object_index: usize) -> Option<&mut Timer<WAITERS>> {
+        self.entries
+            .iter_mut()
+            .flatten()
+            .find_map(|entry| (entry.object_index == object_index).then_some(&mut entry.timer))
+    }
+
+    pub fn remove_for_object(&mut self, object_index: usize) -> bool {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
+        else {
+            return false;
+        };
+        self.entries[index] = None;
+        true
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.iter().flatten().count()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl<const TIMERS: usize, const WAITERS: usize> Default for TimerObjectTable<TIMERS, WAITERS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn timer_type_from_raw(raw: u32) -> Option<TimerType> {
+    match raw {
+        0 => Some(TimerType::Notification),
+        1 => Some(TimerType::Synchronization),
+        _ => None,
+    }
+}
+
+/// Create an unnamed unprogrammed dispatcher timer object transactionally.
+pub fn nt_create_timer<
+    const N: usize,
+    const H: usize,
+    const TIMERS: usize,
+    const WAITERS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    timer_objects: &mut TimerObjectTable<TIMERS, WAITERS>,
+    desired_access: u32,
+    timer_type: u32,
+) -> Result<(u32, usize), NtStatus> {
+    let Some(timer_type) = timer_type_from_raw(timer_type) else {
+        return Err(NtStatus::INVALID_PARAMETER);
+    };
+    let object = objects
+        .create(ObjectTypeTag::Timer)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    if objects
+        .set_metadata(object, ObjectTypeTag::Timer, u64::from(timer_type as u8))
+        .is_err()
+    {
+        let _ = objects.dereference(object, ObjectTypeTag::Timer);
+        return Err(NtStatus::UNSUCCESSFUL);
+    }
+    let handle = match handles.open(objects, object, ObjectTypeTag::Timer, desired_access) {
+        Ok(handle) => handle,
+        Err(error) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Timer);
+            return Err(object_open_status(error));
+        }
+    };
+    let _ = objects.dereference(object, ObjectTypeTag::Timer);
+    if let Err(status) = timer_objects.create(object, timer_type) {
+        let _ = handles.close(objects, handle);
+        return Err(status);
+    }
+    Ok((handle, object))
+}
+
+/// Program a timer relative to a caller-supplied logical current tick.
+pub fn nt_set_timer<const N: usize, const H: usize, const TIMERS: usize, const WAITERS: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    timer_objects: &mut TimerObjectTable<TIMERS, WAITERS>,
+    handle: u32,
+    now: u64,
+    due_in_ticks: u64,
+    period_ticks: u64,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Timer, TIMER_MODIFY_STATE) {
+        Ok(object) => object,
+        Err(error) => return event_status_error(error),
+    };
+    if objects.metadata(object, ObjectTypeTag::Timer).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let Some(timer) = timer_objects.timer_mut_for_object(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    match timer.set_relative(now, due_in_ticks, period_ticks) {
+        Ok(()) => NtStatus::SUCCESS,
+        Err(_) => NtStatus::INVALID_PARAMETER,
+    }
+}
+
+/// Cancel future timer expiration without altering existing signal or
+/// queued-waiter state.
+pub fn nt_cancel_timer<
+    const N: usize,
+    const H: usize,
+    const TIMERS: usize,
+    const WAITERS: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    timer_objects: &mut TimerObjectTable<TIMERS, WAITERS>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Timer, TIMER_MODIFY_STATE) {
+        Ok(object) => object,
+        Err(error) => return event_status_error(error),
+    };
+    if objects.metadata(object, ObjectTypeTag::Timer).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let Some(timer) = timer_objects.timer_mut_for_object(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    timer.cancel();
+    NtStatus::SUCCESS
+}
+
+/// Wait on a timer through a handle with SYNCHRONIZE access. Queued waits
+/// block the scheduler's current thread until explicit logical expiration.
+pub fn nt_wait_timer<
+    const N: usize,
+    const H: usize,
+    const TIMERS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    timer_objects: &mut TimerObjectTable<TIMERS, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Timer, EVENT_SYNCHRONIZE) {
+        Ok(object) => object,
+        Err(error) => return event_status_error(error),
+    };
+    if objects.metadata(object, ObjectTypeTag::Timer).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let Some(timer) = timer_objects.timer_mut_for_object(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    match timer.wait(scheduler) {
+        Ok(AcquireOutcome::Acquired) | Ok(AcquireOutcome::AlreadyOwned) => NtStatus::SUCCESS,
+        Ok(AcquireOutcome::AcquiredAbandoned) => NtStatus::UNSUCCESSFUL,
+        Ok(AcquireOutcome::Queued) => NtStatus::PENDING,
+        Err(_) => NtStatus::UNSUCCESSFUL,
+    }
+}
+
+/// Internal clock-integration hook: expire one timer object if it is due at
+/// the supplied logical tick. This is deliberately not modeled as a user
+/// syscall because expiration is clock-driven rather than caller-driven.
+pub fn nt_expire_timer_object<const TIMERS: usize, const WAITERS: usize, const THREADS: usize>(
+    timer_objects: &mut TimerObjectTable<TIMERS, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    object: usize,
+    now: u64,
+) -> Result<bool, NtStatus> {
+    let Some(timer) = timer_objects.timer_mut_for_object(object) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    timer
+        .expire_due(now, scheduler)
+        .map_err(|_| NtStatus::UNSUCCESSFUL)
+}
+
+/// Query the narrow observable timer state through a query-enabled handle.
+pub fn nt_query_timer<const N: usize, const H: usize, const TIMERS: usize, const WAITERS: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    timer_objects: &TimerObjectTable<TIMERS, WAITERS>,
+    handle: u32,
+) -> Result<TimerState, NtStatus> {
+    let object = handles
+        .resolve(handle, ObjectTypeTag::Timer, TIMER_QUERY_STATE)
+        .map_err(event_status_error)?;
+    if objects.metadata(object, ObjectTypeTag::Timer).is_err() {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    let Some(timer) = timer_objects.timer_for_object(object) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    Ok(TimerState {
+        signaled: timer.signaled(),
+        due_tick: timer.due_tick(),
+        period_ticks: timer.period_ticks(),
+        queued_waiters: timer.queued_waiter_count(),
+    })
+}
+
+/// Close a timer handle and remove dispatcher state when this close destroys
+/// the backing object; non-handle destruction paths still need callbacks.
+pub fn nt_close_timer<const N: usize, const H: usize, const TIMERS: usize, const WAITERS: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    timer_objects: &mut TimerObjectTable<TIMERS, WAITERS>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Timer, 0) {
+        Ok(object) => object,
+        Err(_) => return NtStatus::INVALID_HANDLE,
+    };
+    match handles.close(objects, handle) {
+        Ok(true) => {
+            let _ = timer_objects.remove_for_object(object);
+            NtStatus::SUCCESS
+        }
+        Ok(false) => NtStatus::SUCCESS,
+        Err(_) => NtStatus::INVALID_HANDLE,
+    }
+}
+
 pub const DUPLICATE_CLOSE_SOURCE: u32 = 0x0000_0001;
 pub const DUPLICATE_SAME_ATTRIBUTES: u32 = 0x0000_0002;
 pub const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0004;
@@ -2043,6 +2341,132 @@ mod tests {
                 query_only,
             ),
             NtStatus::ACCESS_DENIED
+        );
+    }
+
+    #[test]
+    fn timer_object_waits_expires_queries_and_closes() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut timers = TimerObjectTable::<2, 2>::new();
+        let mut scheduler = Scheduler::<1>::new();
+        let (handle, object) =
+            nt_create_timer(&mut objects, &mut handles, &mut timers, TIMER_ALL_ACCESS, 1).unwrap();
+        assert_eq!(objects.metadata(object, ObjectTypeTag::Timer), Ok(1));
+        assert_eq!(
+            nt_set_timer(&objects, &handles, &mut timers, handle, 10, 2, 0),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_query_timer(&objects, &handles, &timers, handle),
+            Ok(TimerState {
+                signaled: false,
+                due_tick: Some(12),
+                period_ticks: 0,
+                queued_waiters: 0,
+            })
+        );
+        let thread = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        assert_eq!(
+            nt_wait_timer(&objects, &handles, &mut timers, &mut scheduler, handle),
+            NtStatus::PENDING
+        );
+        assert_eq!(
+            scheduler.thread(thread).unwrap().state,
+            crate::scheduler::ThreadState::Waiting
+        );
+        assert_eq!(
+            nt_expire_timer_object(&mut timers, &mut scheduler, object, 11),
+            Ok(false)
+        );
+        assert_eq!(
+            nt_expire_timer_object(&mut timers, &mut scheduler, object, 12),
+            Ok(true)
+        );
+        assert_eq!(
+            scheduler.thread(thread).unwrap().state,
+            crate::scheduler::ThreadState::Ready
+        );
+        assert!(
+            nt_query_timer(&objects, &handles, &timers, handle)
+                .unwrap()
+                .signaled
+        );
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        assert_eq!(
+            nt_wait_timer(&objects, &handles, &mut timers, &mut scheduler, handle),
+            NtStatus::SUCCESS
+        );
+        assert!(
+            !nt_query_timer(&objects, &handles, &timers, handle)
+                .unwrap()
+                .signaled
+        );
+        assert_eq!(
+            nt_close_timer(&mut objects, &mut handles, &mut timers, handle),
+            NtStatus::SUCCESS
+        );
+        assert!(timers.is_empty());
+        assert_eq!(objects.live_object_count(), 0);
+    }
+
+    #[test]
+    fn timer_object_validates_type_access_due_and_capacity_transactionally() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<3>::new();
+        let mut timers = TimerObjectTable::<1, 2>::new();
+        assert_eq!(
+            nt_create_timer(&mut objects, &mut handles, &mut timers, TIMER_ALL_ACCESS, 2,),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(objects.live_object_count(), 0);
+        let (first_handle, _) =
+            nt_create_timer(&mut objects, &mut handles, &mut timers, TIMER_ALL_ACCESS, 0).unwrap();
+        assert_eq!(
+            nt_create_timer(&mut objects, &mut handles, &mut timers, TIMER_ALL_ACCESS, 0,),
+            Err(NtStatus::INSUFFICIENT_RESOURCES)
+        );
+        assert_eq!(objects.live_object_count(), 1);
+        assert_eq!(timers.len(), 1);
+        assert_eq!(
+            nt_set_timer(
+                &objects,
+                &handles,
+                &mut timers,
+                first_handle,
+                u64::MAX,
+                1,
+                0
+            ),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(
+            nt_query_timer(&objects, &handles, &timers, first_handle)
+                .unwrap()
+                .due_tick,
+            None
+        );
+        let mut query_timers = TimerObjectTable::<1, 1>::new();
+        let (query_only, _) = nt_create_timer(
+            &mut objects,
+            &mut handles,
+            &mut query_timers,
+            TIMER_QUERY_STATE,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            nt_set_timer(&objects, &handles, &mut query_timers, query_only, 0, 1, 0),
+            NtStatus::ACCESS_DENIED
+        );
+        assert_eq!(
+            nt_cancel_timer(&objects, &handles, &mut query_timers, query_only),
+            NtStatus::ACCESS_DENIED
+        );
+        assert_eq!(
+            nt_cancel_timer(&objects, &handles, &mut timers, first_handle),
+            NtStatus::SUCCESS
         );
     }
 }
