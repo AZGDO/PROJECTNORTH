@@ -86,6 +86,27 @@ pub struct ImportDescriptor {
     pub first_thunk: u32,
 }
 
+pub const IMPORT_ORDINAL_FLAG64: u64 = 1 << 63;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImportThunk {
+    Name { hint: u16, name_rva: u32 },
+    Ordinal(u16),
+}
+
+impl ImportDescriptor {
+    /// Import lookup table RVA, falling back to the import address table when
+    /// OriginalFirstThunk is zero as documented for PE imports.
+    #[must_use]
+    pub const fn lookup_thunk_rva(self) -> u32 {
+        if self.original_first_thunk != 0 {
+            self.original_first_thunk
+        } else {
+            self.first_thunk
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExportDirectory {
     pub ordinal_base: u32,
@@ -364,6 +385,39 @@ impl<'a> PeImage64<'a> {
         Ok(Some(descriptor))
     }
 
+    /// Decode one x64 import lookup/address thunk entry by zero-based index.
+    /// A zero entry is the terminator. Name entries point at the documented
+    /// hint followed by a NUL-terminated ASCII name.
+    pub fn import_thunk(
+        &self,
+        thunk_table_rva: u32,
+        index: u32,
+    ) -> Result<Option<ImportThunk>, PeError> {
+        let entry_rva = thunk_table_rva
+            .checked_add(index.checked_mul(8).ok_or(PeError::InvalidSectionBounds)?)
+            .ok_or(PeError::InvalidSectionBounds)?;
+        let offset = self.rva_to_offset(entry_rva)?;
+        let bytes = self.bytes_at_offset(offset, 8).ok_or(PeError::Truncated)?;
+        let value = u64_le(bytes, 0)?;
+        if value == 0 {
+            return Ok(None);
+        }
+        if value & IMPORT_ORDINAL_FLAG64 != 0 {
+            return Ok(Some(ImportThunk::Ordinal(value as u16)));
+        }
+        let hint_name_rva = u32::try_from(value).map_err(|_| PeError::InvalidSectionBounds)?;
+        let hint_offset = self.rva_to_offset(hint_name_rva)?;
+        let hint_bytes = self
+            .bytes_at_offset(hint_offset, 2)
+            .ok_or(PeError::Truncated)?;
+        Ok(Some(ImportThunk::Name {
+            hint: u16_le(hint_bytes, 0)?,
+            name_rva: hint_name_rva
+                .checked_add(2)
+                .ok_or(PeError::InvalidSectionBounds)?,
+        }))
+    }
+
     pub fn c_string_at_rva(&self, rva: u32, max_len: usize) -> Result<&'a [u8], PeError> {
         let offset = self.rva_to_offset(rva)?;
         let bytes = self.data.get(offset..).ok_or(PeError::Truncated)?;
@@ -424,6 +478,23 @@ impl<'a> PeImage64<'a> {
         Ok(None)
     }
 
+    /// Resolve an export by its absolute ordinal value. The result is the raw
+    /// function RVA; forwarder-string interpretation is a higher loader layer.
+    pub fn export_by_ordinal(&self, ordinal: u32) -> Result<Option<u32>, PeError> {
+        let Some(exports) = self.export_directory()? else {
+            return Ok(None);
+        };
+        if ordinal < exports.ordinal_base {
+            return Ok(None);
+        }
+        let index = ordinal - exports.ordinal_base;
+        if index >= exports.function_count {
+            return Ok(None);
+        }
+        let functions_offset = self.rva_to_offset(exports.functions_rva + index * 4)?;
+        u32_le(self.data, functions_offset).map(Some)
+    }
+
     #[must_use]
     pub fn bytes_at_offset(&self, offset: usize, len: usize) -> Option<&'a [u8]> {
         self.data.get(offset..offset.checked_add(len)?)
@@ -454,15 +525,19 @@ mod tests {
         data[0x98 + 108..0x98 + 112].copy_from_slice(&16u32.to_le_bytes());
         data[0x108..0x10c].copy_from_slice(&0x1010u32.to_le_bytes());
         data[0x10c..0x110].copy_from_slice(&40u32.to_le_bytes());
-        data[0x110..0x114].copy_from_slice(&0x1070u32.to_le_bytes());
+        data[0x110..0x114].copy_from_slice(&0x10e0u32.to_le_bytes());
         data[0x114..0x118].copy_from_slice(&40u32.to_le_bytes());
         data[0x130..0x134].copy_from_slice(&0x10d0u32.to_le_bytes());
         data[0x134..0x138].copy_from_slice(&12u32.to_le_bytes());
-        let import = 0x270;
-        data[import..import + 4].copy_from_slice(&0x1090u32.to_le_bytes());
-        data[import + 12..import + 16].copy_from_slice(&0x10a0u32.to_le_bytes());
-        data[import + 16..import + 20].copy_from_slice(&0x1090u32.to_le_bytes());
-        data[0x2a0..0x2a8].copy_from_slice(b"hal.dll ");
+        let import = 0x2e0;
+        data[import..import + 4].copy_from_slice(&0x1110u32.to_le_bytes());
+        data[import + 12..import + 16].copy_from_slice(&0x1140u32.to_le_bytes());
+        data[import + 16..import + 20].copy_from_slice(&0x1110u32.to_le_bytes());
+        data[0x310..0x318].copy_from_slice(&0x1130u64.to_le_bytes());
+        data[0x318..0x320].copy_from_slice(&(IMPORT_ORDINAL_FLAG64 | 5).to_le_bytes());
+        data[0x330..0x332].copy_from_slice(&0u16.to_le_bytes());
+        data[0x332..0x33e].copy_from_slice(b"DriverEntry ");
+        data[0x340..0x348].copy_from_slice(b"hal.dll ");
         data[0x2d0..0x2d4].copy_from_slice(&0x1000u32.to_le_bytes());
         data[0x2d4..0x2d8].copy_from_slice(&12u32.to_le_bytes());
         data[0x2d8..0x2da].copy_from_slice(&0xa040u16.to_le_bytes());
@@ -518,12 +593,46 @@ mod tests {
         let data = fixture();
         let image = PeImage64::parse(&data).unwrap();
         let import = image.import_descriptor(0).unwrap().unwrap();
-        assert_eq!(import.original_first_thunk, 0x1090);
+        assert_eq!(import.original_first_thunk, 0x1110);
         assert_eq!(
             image.c_string_at_rva(import.name_rva, 64),
             Ok(b"hal.dll".as_slice())
         );
         assert_eq!(image.import_descriptor(1), Ok(None));
+    }
+
+    #[test]
+    fn import_thunks_decode_names_ordinals_and_terminator() {
+        let data = fixture();
+        let image = PeImage64::parse(&data).unwrap();
+        let import = image.import_descriptor(0).unwrap().unwrap();
+        let lookup = import.lookup_thunk_rva();
+        assert_eq!(lookup, 0x1110);
+        assert_eq!(
+            image.import_thunk(lookup, 0),
+            Ok(Some(ImportThunk::Name {
+                hint: 0,
+                name_rva: 0x1132
+            }))
+        );
+        assert_eq!(
+            image.c_string_at_rva(0x1132, 64),
+            Ok(b"DriverEntry".as_slice())
+        );
+        assert_eq!(
+            image.import_thunk(lookup, 1),
+            Ok(Some(ImportThunk::Ordinal(5)))
+        );
+        assert_eq!(image.import_thunk(lookup, 2), Ok(None));
+    }
+
+    #[test]
+    fn export_ordinals_resolve_absolute_ordinal_numbers() {
+        let data = fixture();
+        let image = PeImage64::parse(&data).unwrap();
+        assert_eq!(image.export_by_ordinal(1), Ok(Some(0x1100)));
+        assert_eq!(image.export_by_ordinal(0), Ok(None));
+        assert_eq!(image.export_by_ordinal(2), Ok(None));
     }
 
     #[test]

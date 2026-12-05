@@ -7,6 +7,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod image_imports;
 pub mod image_layout;
 pub mod image_memory;
 pub mod image_reloc;

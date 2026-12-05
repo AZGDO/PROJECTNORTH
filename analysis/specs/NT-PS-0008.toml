@@ -1,0 +1,32 @@
+id = "NT-PS-0008"
+title = "PE32+ import thunk parsing and fixed-module resolution foundation"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-ps/src/image_imports.rs"
+tests = ["cargo test --workspace: north-abi import thunk ordinal/name decode tests", "cargo test --workspace: north-ps sparse IAT resolution and missing-module non-mutation tests"]
+
+[behavior]
+summary = "The PE parser decodes x64 import lookup/address thunk entries, including ordinal-flag entries, hint/name entries, and zero terminators, and resolves absolute export ordinals. The process loader foundation maintains a fixed-capacity ASCII-case-insensitive loaded-module table, scans bounded import descriptor and thunk arrays, resolves name and ordinal imports to module base plus export RVA, rejects forwarded exports explicitly, validates every module/export/IAT target before mutation, then writes resolved u64 addresses into the dependent image's sparse IAT pages."
+preconditions = ["single-threaded or externally synchronized proof use", "dependent and provider images have passed structural parsing", "provider modules are already assigned base addresses", "the dependent image is sparse-mapped with writable IAT backing pages", "import arrays are bounded by explicit fixed proof limits"]
+requirements = [
+  "OriginalFirstThunk selects the lookup table and FirstThunk is the fallback when it is zero",
+  "x64 ordinal imports use the documented high bit and low sixteen-bit ordinal number",
+  "name imports expose the documented hint and NUL-terminated ASCII name RVA",
+  "module names compare ASCII case-insensitively in fixed-capacity storage",
+  "IAT entries are eight bytes and must remain inside size_of_image",
+  "all imports are resolved and validated before the first IAT mutation",
+  "missing modules, missing exports, forwarded exports, malformed tables, table-capacity exhaustion, and import-limit exhaustion are explicit errors",
+]
+uncertainty = [
+  "This is foundational import resolution, not complete Windows loader semantics",
+  "forwarded exports are rejected rather than recursively resolved",
+  "delay-load imports, bound imports, API-set schema redirection, dependency ordering, circular dependencies, loader locking, DLL notifications, TLS callbacks, import snapping behavior, forwarding, and exact malformed-image error policy remain unimplemented",
+  "fixed scan limits are implementation hardening boundaries rather than asserted NT limits",
+]
+
+[provenance]
+notes = "PE32+ import descriptor, thunk, ordinal flag, hint/name, and export directory mechanics are documented public binary-format facts. Internal Microsoft loader behavior is not asserted."
+references = ["Microsoft Learn: PE format, import directory, import lookup table, import address table, export directory"]
