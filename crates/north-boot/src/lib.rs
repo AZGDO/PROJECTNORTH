@@ -12,6 +12,8 @@
 pub mod serial;
 pub mod uefi;
 
+use north_core::object::{HandleTable, ObjectTable};
+use north_core::system_calls::{nt_close, nt_create_event, EVENT_ALL_ACCESS};
 use north_hal_x64::acpi::{
     parse_hpet, parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count,
     ACPI_ADDRESS_SPACE_SYSTEM_MEMORY, FADT_SIGNATURE, HPET_SIGNATURE, MADT_SIGNATURE,
@@ -99,6 +101,9 @@ static mut NORTH_INT3_SEEN: u8 = 0;
 static mut NORTH_LAPIC_TIMER_SEEN: u32 = 0;
 #[no_mangle]
 static mut NORTH_ISA_TIMER_SEEN: u32 = 0;
+static mut PROOF_OBJECTS: ObjectTable<4> = ObjectTable::new();
+static mut PROOF_HANDLES: HandleTable<4> = HandleTable::new();
+static mut OBJECT_CLOSE_COUNT: u32 = 0;
 static mut DEMAND_PAGE_DATA_FRAME: u64 = 0;
 static mut DEMAND_PAGE_TABLE_FRAME: u64 = 0;
 static mut DEMAND_PAGE_RESOLVED: u8 = 0;
@@ -323,27 +328,18 @@ unsafe extern "C" fn isa_timer_handler() {
 }
 
 #[no_mangle]
-unsafe extern "efiapi" fn north_syscall_second_report() -> ! {
+unsafe extern "sysv64" fn north_syscall_second_report() {
     let count =
         unsafe { core::ptr::read_volatile(core::ptr::addr_of!(CPU_LOCAL_STATE.nested_entries)) };
     serial::print_fmt(format_args!(
-        "NORTH: syscall ring3 roundtrip count {count}\n"
+        "NORTH: syscall ring3 roundtrip count {count}
+"
     ));
-    unsafe {
-        core::arch::asm!(
-            "xor eax, eax",
-            "xor edx, edx",
-            "div eax",
-            out("eax") _,
-            out("edx") _,
-        );
-    }
-    loop {
-        unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)) };
-    }
 }
 
 const SYSCALL_PROOF_SERVICE: u64 = 0x4e;
+const SYSCALL_EVENT_CREATE_SERVICE: u64 = 0x4f;
+const SYSCALL_EVENT_CLOSE_SERVICE: u64 = 0x50;
 const SYSCALL_PROOF_RESULT: u64 = 0x4e4f_5254;
 const SYSCALL_PROOF_USER_SECRET: u64 = 0x1122_3344_5566_7788;
 
@@ -403,6 +399,28 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     _argument2: u64,
     _argument3: u64,
 ) -> u64 {
+    if service == SYSCALL_EVENT_CREATE_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        return nt_create_event(objects, handles, EVENT_ALL_ACCESS)
+            .map(|(handle, _)| u64::from(handle))
+            .unwrap_or(u64::MAX);
+    }
+    if service == SYSCALL_EVENT_CLOSE_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let count_pointer = core::ptr::addr_of_mut!(OBJECT_CLOSE_COUNT);
+        let count = unsafe { core::ptr::read_volatile(count_pointer) } + 1;
+        unsafe { core::ptr::write_volatile(count_pointer, count) };
+        let status = nt_close(objects, handles, argument0 as u32);
+        if count == 2 && status == north_core::NtStatus::INVALID_HANDLE {
+            serial::print_str(
+                "NORTH: object syscall close proof ok
+",
+            );
+        }
+        return u64::from(status.0);
+    }
     if service != SYSCALL_PROOF_SERVICE {
         return u64::MAX;
     }
@@ -1091,6 +1109,18 @@ unsafe fn enter_syscall_user_mode_proof(
         0x75, 0x07, // skip the second syscall sequence if the kernel returned the wrong value
         0xb8, 0x4e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_PROOF_SERVICE
         0x0f, 0x05, // syscall
+        0xb8, 0x4f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0x89, 0xc3, // mov rbx, rax (event handle)
+        0x4c, 0x89, 0xda, // mov r10, rbx
+        0xb8, 0x50, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x4c, 0x89, 0xda, // mov r10, rbx
+        0xb8, 0x50, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x31, 0xc0, // xor eax, eax
+        0x31, 0xd2, // xor edx, edx
+        0xf7, 0xf0, // div eax: controlled terminal exception after object proof
     ];
     unsafe {
         core::ptr::copy_nonoverlapping(code.as_ptr(), code_frame as *mut u8, code.len());

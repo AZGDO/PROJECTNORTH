@@ -6,7 +6,10 @@ target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "official"
 confidence = "low"
 implementation = "crates/north-core/src/system_calls.rs"
-tests = ["cargo test --workspace: north-core event creation/close status and lifetime tests"]
+tests = [
+  "cargo test --workspace: north-core event creation/close status and lifetime tests",
+  "scripts/run_boot_proof.py: QEMU ring3 event-create/close/stale-close serial evidence",
+]
 
 [behavior]
 summary = "The internal syscall foundation creates an unnamed event backing object, opens a generation-encoded process-local handle with the requested access mask, closes valid handles exactly once while releasing object references, invalidates reused slots generationally, and maps invalid or stale close handles to STATUS_INVALID_HANDLE."

@@ -38,6 +38,7 @@ PROOF_MARKERS = [
     "NORTH: demand paging read ok1",
     "NORTH: syscall user_copy ok",
     "NORTH: syscall ring3 roundtrip count 2",
+    "NORTH: object syscall close proof ok",
     "NORTH: exception vector 0 error 0x0 rip 0x",
     "NORTH: controlled bugcheck exception",
 ]
