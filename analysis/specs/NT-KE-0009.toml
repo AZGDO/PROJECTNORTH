@@ -1,0 +1,29 @@
+id = "NT-KE-0009"
+title = "Semaphore object syscall and lifetime foundation"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["cargo test --workspace: north-core semaphore acquire/block/release and access-validation tests"]
+
+[behavior]
+summary = "The internal dispatcher foundation creates unnamed semaphore objects with validated initial and maximum counts, binds dispatcher state to object identity transactionally, exposes generation-protected handles, consumes count or blocks the current scheduler thread on wait, releases count with deterministic FIFO waiter wake and previous-count reporting, enforces handle access bits, and removes dispatcher state when a specialized close operation destroys the backing object. The primitive rejects count-zero waits with no current scheduler thread instead of fabricating acquisition."
+preconditions = ["single-threaded or externally synchronized proof use", "caller supplies scheduler and object tables explicitly", "wait/release are internal narrow operations, not full NtWaitForSingleObject or NtReleaseSemaphore contracts"]
+requirements = [
+  "maximum count must be nonzero and initial count must not exceed it",
+  "creation failure at any stage leaves object, handle, and semaphore tables unchanged",
+  "a count-consuming wait returns success without blocking",
+  "a count-zero wait queues the current thread and blocks it through the scheduler",
+  "release rejects zero count and count overflow, wakes FIFO waiters while count is available, and returns the prior count",
+  "release requires modify access and invalid or stale handles fail without mutation",
+  "dispatcher state is removed by the specialized close only when that close destroys the object",
+]
+uncertainty = [
+  "This is not exact NtCreateSemaphore, NtWaitForSingleObject, NtReleaseSemaphore, or NtClose semantics",
+  "timeout, alertability, APC interaction, wait-order fairness across object types, object security assignment/checking, exact NTSTATUS validation order, named semaphore creation/opening, multiple-object waits, object deletion callbacks for non-close paths, concurrency and SMP behavior remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from documented counting-semaphore behavior; exact Microsoft internal behavior is not asserted."

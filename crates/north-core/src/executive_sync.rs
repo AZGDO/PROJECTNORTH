@@ -66,7 +66,7 @@ impl<const WAITERS: usize> Semaphore<WAITERS> {
             return Ok(AcquireOutcome::Acquired);
         }
         let Some(thread) = scheduler.current_thread() else {
-            return Ok(AcquireOutcome::Acquired);
+            return Err(DispatcherError::NoCurrentThread);
         };
         if self
             .waiters

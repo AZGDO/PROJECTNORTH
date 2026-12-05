@@ -22,6 +22,7 @@ pub enum WaitOutcome {
 pub enum DispatcherError {
     WaitQueueFull,
     DuplicateWaiter,
+    NoCurrentThread,
     Scheduler(crate::scheduler::SchedulerError),
 }
 

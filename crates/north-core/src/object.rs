@@ -320,12 +320,12 @@ impl<const H: usize> HandleTable<H> {
         &mut self,
         objects: &mut ObjectTable<N>,
         handle: HandleValue,
-    ) -> Result<(), ObjectError> {
+    ) -> Result<bool, ObjectError> {
         let (index, entry) = self.take_entry(handle)?;
-        let _ = objects.dereference(entry.object, entry.type_tag)?;
+        let destroyed = objects.dereference(entry.object, entry.type_tag)?;
         self.entries[index] = None;
         self.generations[index] = self.generations[index].wrapping_add(1).max(1);
-        Ok(())
+        Ok(destroyed)
     }
 
     pub fn resolve(

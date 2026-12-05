@@ -7,6 +7,7 @@
 //! NT syscall contracts.
 
 use crate::dispatcher::{Event, EventKind, WaitOutcome};
+use crate::executive_sync::{AcquireOutcome, Semaphore};
 use crate::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
 use crate::object_namespace::{NamespaceError, ObjectDirectory};
 use crate::scheduler::Scheduler;
@@ -320,6 +321,29 @@ pub fn nt_open_named_event<const N: usize, const H: usize, const ENTRIES: usize>
     Ok((handle, object))
 }
 
+/// Close an event handle and remove dispatcher state when this close destroys
+/// the object. Namespace-held references correctly keep the dispatcher state
+/// alive; non-handle destruction paths still need a deletion-callback layer.
+pub fn nt_close_event<const N: usize, const H: usize, const EVENTS: usize, const WAITERS: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Event, 0) {
+        Ok(object) => object,
+        Err(_) => return NtStatus::INVALID_HANDLE,
+    };
+    match handles.close(objects, handle) {
+        Ok(true) => {
+            let _ = event_objects.remove_for_object(object);
+            NtStatus::SUCCESS
+        }
+        Ok(false) => NtStatus::SUCCESS,
+        Err(_) => NtStatus::INVALID_HANDLE,
+    }
+}
+
 /// Wait on an event using the scheduler's current thread. A nonsignaled wait
 /// queues and blocks the thread, then reports STATUS_PENDING in this internal
 /// synchronous proof model; a signaled wait completes immediately.
@@ -452,7 +476,7 @@ pub fn nt_close<const N: usize, const H: usize>(
     handle: u32,
 ) -> NtStatus {
     match handles.close(objects, handle) {
-        Ok(()) => NtStatus::SUCCESS,
+        Ok(_) => NtStatus::SUCCESS,
         Err(
             ObjectError::InvalidHandle | ObjectError::TypeMismatch | ObjectError::InvalidObject,
         ) => NtStatus::INVALID_HANDLE,
@@ -527,6 +551,236 @@ pub fn nt_query_event_state<const N: usize, const H: usize>(
         .metadata(object, ObjectTypeTag::Event)
         .map_err(event_status_error)?;
     Ok(((metadata & 2) != 0, (metadata & 1) != 0))
+}
+
+pub const SEMAPHORE_QUERY_STATE: u32 = 0x0001;
+pub const SEMAPHORE_MODIFY_STATE: u32 = 0x0002;
+pub const SEMAPHORE_ALL_ACCESS: u32 = 0x001f_0003;
+
+#[derive(Clone, Copy, Debug)]
+struct SemaphoreObjectEntry<const WAITERS: usize> {
+    object_index: usize,
+    semaphore: Semaphore<WAITERS>,
+}
+
+/// Fixed-capacity association between semaphore object indexes and dispatcher
+/// semaphore state.
+#[derive(Clone, Copy, Debug)]
+pub struct SemaphoreObjectTable<const SEMAPHORES: usize, const WAITERS: usize> {
+    entries: [Option<SemaphoreObjectEntry<WAITERS>>; SEMAPHORES],
+}
+
+impl<const SEMAPHORES: usize, const WAITERS: usize> SemaphoreObjectTable<SEMAPHORES, WAITERS> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: [None; SEMAPHORES],
+        }
+    }
+
+    pub fn create(
+        &mut self,
+        object_index: usize,
+        count: u32,
+        limit: u32,
+    ) -> Result<usize, NtStatus> {
+        if self
+            .entries
+            .iter()
+            .flatten()
+            .any(|entry| entry.object_index == object_index)
+        {
+            return Err(NtStatus::UNSUCCESSFUL);
+        }
+        let Some(index) = self.entries.iter().position(Option::is_none) else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+        self.entries[index] = Some(SemaphoreObjectEntry {
+            object_index,
+            semaphore: Semaphore::new(count, limit),
+        });
+        Ok(index)
+    }
+
+    pub fn semaphore_for_object(&self, object_index: usize) -> Option<&Semaphore<WAITERS>> {
+        self.entries
+            .iter()
+            .flatten()
+            .find_map(|entry| (entry.object_index == object_index).then_some(&entry.semaphore))
+    }
+
+    pub fn semaphore_mut_for_object(
+        &mut self,
+        object_index: usize,
+    ) -> Option<&mut Semaphore<WAITERS>> {
+        self.entries
+            .iter_mut()
+            .flatten()
+            .find_map(|entry| (entry.object_index == object_index).then_some(&mut entry.semaphore))
+    }
+
+    pub fn remove_for_object(&mut self, object_index: usize) -> bool {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
+        else {
+            return false;
+        };
+        self.entries[index] = None;
+        true
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.iter().flatten().count()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl<const SEMAPHORES: usize, const WAITERS: usize> Default
+    for SemaphoreObjectTable<SEMAPHORES, WAITERS>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Create an unnamed semaphore object with validated count/limit and one
+/// owning handle. The transient creator reference is released after the handle
+/// is opened, matching the event foundation's ownership model.
+pub fn nt_create_semaphore<
+    const N: usize,
+    const H: usize,
+    const SEMAPHORES: usize,
+    const WAITERS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    semaphore_objects: &mut SemaphoreObjectTable<SEMAPHORES, WAITERS>,
+    desired_access: u32,
+    initial_count: u32,
+    maximum_count: u32,
+) -> Result<(u32, usize), NtStatus> {
+    if maximum_count == 0 || initial_count > maximum_count {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    let object = objects
+        .create(ObjectTypeTag::Semaphore)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    let metadata = u64::from(initial_count) | (u64::from(maximum_count) << 32);
+    if objects
+        .set_metadata(object, ObjectTypeTag::Semaphore, metadata)
+        .is_err()
+    {
+        let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
+        return Err(NtStatus::UNSUCCESSFUL);
+    }
+    let handle = match handles.open(objects, object, ObjectTypeTag::Semaphore, desired_access) {
+        Ok(handle) => handle,
+        Err(error) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
+            return Err(object_open_status(error));
+        }
+    };
+    if let Err(status) = semaphore_objects.create(object, initial_count, maximum_count) {
+        let _ = handles.close(objects, handle);
+        return Err(status);
+    }
+    let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
+    Ok((handle, object))
+}
+
+/// Wait on a semaphore through a handle with SYNCHRONIZE access.
+pub fn nt_wait_semaphore<
+    const N: usize,
+    const H: usize,
+    const SEMAPHORES: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    semaphore_objects: &mut SemaphoreObjectTable<SEMAPHORES, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Semaphore, EVENT_SYNCHRONIZE) {
+        Ok(object) => object,
+        Err(error) => return event_status_error(error),
+    };
+    if objects.metadata(object, ObjectTypeTag::Semaphore).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let Some(semaphore) = semaphore_objects.semaphore_mut_for_object(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    match semaphore.wait(scheduler) {
+        Ok(AcquireOutcome::Acquired) => NtStatus::SUCCESS,
+        Ok(AcquireOutcome::Queued) => NtStatus::PENDING,
+        Ok(AcquireOutcome::AlreadyOwned) | Err(_) => NtStatus::UNSUCCESSFUL,
+    }
+}
+
+/// Release semaphore count, wake FIFO waiters, and return the prior count.
+pub fn nt_release_semaphore<
+    const N: usize,
+    const H: usize,
+    const SEMAPHORES: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    semaphore_objects: &mut SemaphoreObjectTable<SEMAPHORES, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+    release_count: u32,
+) -> Result<u32, NtStatus> {
+    let object = match handles.resolve(handle, ObjectTypeTag::Semaphore, SEMAPHORE_MODIFY_STATE) {
+        Ok(object) => object,
+        Err(error) => return Err(event_status_error(error)),
+    };
+    if objects.metadata(object, ObjectTypeTag::Semaphore).is_err() {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    let Some(semaphore) = semaphore_objects.semaphore_mut_for_object(object) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    semaphore
+        .release(scheduler, release_count)
+        .map_err(|_| NtStatus::INVALID_PARAMETER)
+}
+
+/// Close a semaphore handle and remove dispatcher state when this close
+/// destroys the object; non-handle destruction paths still need callbacks.
+pub fn nt_close_semaphore<
+    const N: usize,
+    const H: usize,
+    const SEMAPHORES: usize,
+    const WAITERS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    semaphore_objects: &mut SemaphoreObjectTable<SEMAPHORES, WAITERS>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Semaphore, 0) {
+        Ok(object) => object,
+        Err(_) => return NtStatus::INVALID_HANDLE,
+    };
+    match handles.close(objects, handle) {
+        Ok(true) => {
+            let _ = semaphore_objects.remove_for_object(object);
+            NtStatus::SUCCESS
+        }
+        Ok(false) => NtStatus::SUCCESS,
+        Err(_) => NtStatus::INVALID_HANDLE,
+    }
 }
 
 #[cfg(test)]
@@ -939,6 +1193,115 @@ mod tests {
                 &[],
             ),
             Err(NtStatus::OBJECT_NAME_NOT_FOUND)
+        );
+    }
+
+    #[test]
+    fn semaphore_acquires_blocks_releases_and_owns_handle_lifetime() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut semaphores = SemaphoreObjectTable::<2, 2>::new();
+        let mut scheduler = Scheduler::<2>::new();
+        let (handle, object) = nt_create_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            SEMAPHORE_ALL_ACCESS,
+            1,
+            2,
+        )
+        .unwrap();
+        assert_eq!(
+            objects.metadata(object, ObjectTypeTag::Semaphore),
+            Ok(1 | (2u64 << 32))
+        );
+        let thread = scheduler.spawn(5, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        assert_eq!(
+            nt_wait_semaphore(&objects, &handles, &mut semaphores, &mut scheduler, handle,),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(semaphores.semaphore_for_object(object).unwrap().count(), 0);
+        assert_eq!(
+            nt_wait_semaphore(&objects, &handles, &mut semaphores, &mut scheduler, handle,),
+            NtStatus::PENDING
+        );
+        assert!(matches!(
+            scheduler.thread(thread).unwrap().state,
+            crate::scheduler::ThreadState::Waiting
+        ));
+        assert_eq!(
+            nt_release_semaphore(
+                &objects,
+                &handles,
+                &mut semaphores,
+                &mut scheduler,
+                handle,
+                1,
+            ),
+            Ok(0)
+        );
+        assert_eq!(
+            scheduler.thread(thread).unwrap().state,
+            crate::scheduler::ThreadState::Ready
+        );
+        assert_eq!(semaphores.semaphore_for_object(object).unwrap().count(), 0);
+        assert_eq!(
+            nt_close_semaphore(&mut objects, &mut handles, &mut semaphores, handle),
+            NtStatus::SUCCESS
+        );
+        assert!(semaphores.is_empty());
+        assert_eq!(objects.live_object_count(), 0);
+    }
+
+    #[test]
+    fn semaphore_create_validates_counts_and_access_for_release() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut semaphores = SemaphoreObjectTable::<2, 2>::new();
+        assert_eq!(
+            nt_create_semaphore(
+                &mut objects,
+                &mut handles,
+                &mut semaphores,
+                SEMAPHORE_ALL_ACCESS,
+                1,
+                0,
+            ),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            nt_create_semaphore(
+                &mut objects,
+                &mut handles,
+                &mut semaphores,
+                SEMAPHORE_ALL_ACCESS,
+                2,
+                1,
+            ),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(objects.live_object_count(), 0);
+        let (query_only, _) = nt_create_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            SEMAPHORE_QUERY_STATE,
+            0,
+            1,
+        )
+        .unwrap();
+        let mut scheduler = Scheduler::<1>::new();
+        assert_eq!(
+            nt_release_semaphore(
+                &objects,
+                &handles,
+                &mut semaphores,
+                &mut scheduler,
+                query_only,
+                1,
+            ),
+            Err(NtStatus::ACCESS_DENIED)
         );
     }
 }
