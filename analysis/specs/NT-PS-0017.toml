@@ -1,0 +1,28 @@
+id = "NT-PS-0017"
+title = "Hardware-committed process image loading foundation"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-kernel/src/image_hardware.rs"
+tests = ["cargo test --workspace: north-kernel loader pipeline hardware permission commitment test", "cargo test --workspace: north-mm existing sparse metadata hardware commitment test"]
+
+[behavior]
+summary = "The kernel composition layer can run the implemented PE32+ sparse-loader pipeline and then install x64 hardware page-table leaves for every loaded image page using the sparse metadata's per-page permissions. Backing-frame zero/copy, relocation, and bounded import stages complete before hardware commitment. Commitment validates contiguity and metadata presence, translates stored page-frame numbers to physical byte addresses, rolls back leaves installed by the failed attempt on error, and leaves sparse metadata owned by the process so retry or explicit teardown remains possible. The host test proves preferred-base loading, distinct header and text permissions, architectural translation results, and copied section bytes."
+preconditions = ["single-threaded or externally synchronized proof use", "backing and table frames are exclusively owned directly accessible memory", "target hardware leaves are initially absent", "the PE fixture has no relocation/import work beyond the implemented empty pipeline"]
+requirements = [
+  "hardware commitment occurs only after sparse metadata and image contents are initialized",
+  "each hardware leaf uses the exact sparse metadata permissions for its page",
+  "unmapped metadata, misalignment, frame overflow, conflicts, or table allocation failure are explicit errors",
+  "a failed commitment leaves no leaf installed by that attempt behind",
+  "sparse reservation and backing ownership are not silently discarded after commitment failure",
+]
+uncertainty = [
+  "This is not production process creation or the NT loader",
+  "copy-on-write/shareable image sections, loader ordering, TLS, SEH, API sets, activation contexts, security policy, process initial thread/context creation, fault-in, working sets, TLB shootdowns, SMP locking, hardware teardown integration, and execution of the mapped image remain unimplemented",
+  "the host test uses aligned host memory as directly accessible proof frames; QEMU execution evidence is a later milestone",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure from public PE layout and x64 paging architecture; exact Microsoft loader internals are not asserted."

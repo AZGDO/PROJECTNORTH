@@ -12,7 +12,7 @@ tests = [
 ]
 
 [behavior]
-summary = "The sparse fixed-capacity address-space model can now commit exactly reserved page ranges into an x64 four-level hardware page hierarchy while recording matching virtual-page/physical-frame metadata. Metadata validation is transactional across a multi-page request: it is published only after every hardware leaf is installed. The HAL supports explicit leaf user/write/execute permissions. Hardware failure unmaps leaves installed by the failed request before returning an error; unused intermediate table frames may remain for the caller's table-frame owner to reclaim. The QEMU process proof uses this integrated path for ring3 code and stack mappings, with user code non-writable/executable and the user stack writable/non-executable."
+summary = "The sparse fixed-capacity address-space model can now commit exactly reserved page ranges into an x64 four-level hardware page hierarchy while recording matching virtual-page/physical-frame metadata. Metadata validation is transactional across a multi-page request: it is published only after every hardware leaf is installed. The HAL supports explicit leaf user/write/execute permissions. An existing sparse metadata range can also be committed later while preserving per-page permissions, with rollback of leaves installed by a failed attempt. Hardware failure unmaps leaves installed by the failed request before returning an error; unused intermediate table frames may remain for the caller's table-frame owner to reclaim. The QEMU process proof uses this integrated path for ring3 code and stack mappings, with user code non-writable/executable and the user stack writable/non-executable."
 preconditions = ["single-threaded or externally synchronized proof use", "the root, backing frames, and allocated table frames are valid directly accessible memory", "frames are expressed as page-frame numbers in metadata and physical byte addresses in the hardware hierarchy", "mappings are newly absent rather than replacements"]
 requirements = [
   "virtual ranges must be exactly reserved before metadata/hardware commitment",
@@ -21,6 +21,7 @@ requirements = [
   "rollback removes leaves installed by the failed request without pretending to reclaim intermediate tables it does not own",
   "leaf user/write/execute permissions are reflected in architectural translation results subject to permission intersection across paging levels",
   "the process proof must validate distinct code and stack leaf permissions before entering ring3",
+  "existing sparse metadata ranges preserve per-page permissions when committed to hardware after physical initialization",
 ]
 uncertainty = [
   "This is not the NT memory manager: no VADs, working sets, copy-on-write, sections, faulting policy, commit accounting, page-frame database, cache attributes, large-page policy, TLB shootdowns, SMP locking, or production teardown exists",

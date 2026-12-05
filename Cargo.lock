@@ -43,6 +43,7 @@ dependencies = [
  "north-core",
  "north-hal-x64",
  "north-mm",
+ "north-ps",
 ]
 
 [[package]]

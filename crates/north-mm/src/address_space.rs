@@ -203,6 +203,78 @@ impl<const RANGES: usize, const PAGES: usize> AddressSpace<RANGES, PAGES> {
         Ok(())
     }
 
+    /// Install hardware leaves for an already metadata-mapped contiguous page
+    /// range, preserving each page's sparse permissions. This is used when
+    /// backing metadata and physical initialization were completed before the
+    /// hardware hierarchy was committed. On failure every leaf installed by
+    /// this call is unmapped; sparse metadata remains unchanged so the caller
+    /// can retry or explicitly tear down the reservation.
+    ///
+    /// Frames are stored as page-frame numbers in metadata, while the HAL
+    /// receives physical byte addresses. Empty intermediate table frames
+    /// allocated before a failure may remain allocated because their ownership
+    /// belongs to the caller's table-frame allocator.
+    ///
+    /// # Safety
+    /// The hardware hierarchy requirements of
+    /// `map_small_page_identity_with_permissions` apply to every page. Every
+    /// metadata backing frame must be exclusively owned, directly accessible
+    /// memory and the target hardware leaves must already be absent.
+    pub unsafe fn map_existing_pages_hardware_identity<F>(
+        &self,
+        root_physical: u64,
+        virtual_address: u64,
+        page_count: u64,
+        allocate_table: &mut F,
+    ) -> Result<usize, AddressSpaceError>
+    where
+        F: FnMut() -> Option<u64>,
+    {
+        if virtual_address % PAGE_SIZE != 0 || page_count == 0 {
+            return Err(AddressSpaceError::Misaligned);
+        }
+        let base_page = virtual_address / PAGE_SIZE;
+        for offset in 0..page_count {
+            let virtual_page = base_page
+                .checked_add(offset)
+                .ok_or(AddressSpaceError::RangeOverflow)?;
+            let mapping = self
+                .mapping_for_page(virtual_page)
+                .ok_or(AddressSpaceError::Unmapped)?;
+            let page_virtual = virtual_page
+                .checked_mul(PAGE_SIZE)
+                .ok_or(AddressSpaceError::RangeOverflow)?;
+            let physical = mapping
+                .physical_frame
+                .checked_mul(PAGE_SIZE)
+                .ok_or(AddressSpaceError::RangeOverflow)?;
+            let result = unsafe {
+                map_small_page_identity_with_permissions(
+                    root_physical,
+                    page_virtual,
+                    physical,
+                    mapping.permissions.user_accessible,
+                    mapping.permissions.writable,
+                    mapping.permissions.executable,
+                    allocate_table,
+                )
+            };
+            if let Err(error) = result {
+                for rollback_offset in 0..offset {
+                    let rollback_page = base_page
+                        .checked_add(rollback_offset)
+                        .ok_or(AddressSpaceError::RangeOverflow)?;
+                    let rollback_virtual = rollback_page
+                        .checked_mul(PAGE_SIZE)
+                        .ok_or(AddressSpaceError::RangeOverflow)?;
+                    let _ = unsafe { unmap_small_page_identity(root_physical, rollback_virtual) };
+                }
+                return Err(AddressSpaceError::Paging(error));
+            }
+        }
+        usize::try_from(page_count).map_err(|_| AddressSpaceError::RangeOverflow)
+    }
+
     #[must_use]
     pub fn mapping_for_page(&self, virtual_page: u64) -> Option<PageMapping> {
         self.mappings
@@ -512,6 +584,57 @@ mod tests {
         assert!(translation.user_accessible);
         assert!(!translation.writable);
         assert!(!translation.executable);
+    }
+
+    #[test]
+    fn existing_sparse_metadata_can_be_committed_to_hardware_with_per_page_permissions() {
+        #[repr(align(4096))]
+        struct Frame([u8; 4096]);
+
+        let root = Frame([0; 4096]);
+        let tables = [Frame([0; 4096]), Frame([0; 4096]), Frame([0; 4096])];
+        assert_eq!(root.0.len(), 4096);
+        let backing = [Frame([0; 4096]), Frame([0; 4096])];
+        let root_address = &root as *const Frame as u64;
+        let frames = [
+            &backing[0] as *const Frame as u64 / PAGE_SIZE,
+            &backing[1] as *const Frame as u64 / PAGE_SIZE,
+        ];
+        let virtual_address = 0x2000_0000;
+        let mut space = AddressSpace::<2, 2>::new(virtual_address / PAGE_SIZE, 2).unwrap();
+        space.reserve_at_pages(virtual_address, 2).unwrap();
+        space
+            .map_reserved_pages_with(virtual_address, &frames, |offset| PagePermissions {
+                user_accessible: true,
+                writable: offset == 1,
+                executable: offset == 0,
+            })
+            .unwrap();
+        let mut next_table = 0usize;
+        let mut allocate = || {
+            let frame = tables.get(next_table)?;
+            next_table += 1;
+            Some(frame as *const Frame as u64)
+        };
+        let mapped = unsafe {
+            space.map_existing_pages_hardware_identity(
+                root_address,
+                virtual_address,
+                2,
+                &mut allocate,
+            )
+        };
+        assert_eq!(mapped, Ok(2));
+        let first = unsafe { translate_identity(root_address, virtual_address) }
+            .unwrap()
+            .unwrap();
+        let second = unsafe { translate_identity(root_address, virtual_address + PAGE_SIZE) }
+            .unwrap()
+            .unwrap();
+        assert!(!first.writable);
+        assert!(first.executable);
+        assert!(second.writable);
+        assert!(!second.executable);
     }
 
     #[test]
