@@ -1,0 +1,27 @@
+id = "NT-OB-0006"
+title = "Named event open foundation with object access enforcement"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["cargo test --workspace: north-core named-event open and missing-name tests", "cargo test --workspace: north-core checked-open security denial tests"]
+
+[behavior]
+summary = "The internal object foundation opens an existing event by normalized fixed-directory name, requires the named object to be an event, evaluates the object's stored security descriptor through checked handle opening, acquires exactly one object reference for the returned handle, and reports missing names as OBJECT_NAME_NOT_FOUND. Access denial occurs before reference or handle-slot mutation through the underlying checked-open primitive."
+preconditions = ["single-threaded or externally synchronized proof use", "names are single fixed-capacity directory components rather than full NT paths", "subject SIDs are supplied explicitly by the caller"]
+requirements = [
+  "lookup normalization is identical to named creation",
+  "non-event objects report object type mismatch",
+  "security is evaluated before handle and object-reference mutation",
+  "successful opens return a generation-protected resolvable handle and backing object identity",
+  "missing names map to OBJECT_NAME_NOT_FOUND rather than a generic failure",
+]
+uncertainty = [
+  "This is internal object-manager infrastructure and is not exact NtOpenEvent behavior",
+  "rooted paths, full object attributes, case-preserving lookup details, symbolic links, impersonation/token capture, exact NTSTATUS validation order, auditing, kernel/user handle distinctions, and concurrency semantics remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented as PROJECTNORTH infrastructure inferred from object open behavior; exact Microsoft object-manager internals are not asserted."

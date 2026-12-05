@@ -180,7 +180,8 @@ fn namespace_status(error: NamespaceError) -> NtStatus {
         NamespaceError::InvalidName | NamespaceError::NameTooLong => NtStatus::OBJECT_NAME_INVALID,
         NamespaceError::DuplicateName => NtStatus::OBJECT_NAME_COLLISION,
         NamespaceError::DirectoryFull => NtStatus::INSUFFICIENT_RESOURCES,
-        NamespaceError::InvalidObject | NamespaceError::NotFound => NtStatus::UNSUCCESSFUL,
+        NamespaceError::NotFound => NtStatus::OBJECT_NAME_NOT_FOUND,
+        NamespaceError::InvalidObject => NtStatus::UNSUCCESSFUL,
     }
 }
 
@@ -288,6 +289,35 @@ pub fn nt_create_named_event<
             Err(object_open_status(error))
         }
     }
+}
+
+/// Open an existing named event through the fixed object directory and enforce
+/// its stored security descriptor against the supplied subject SIDs.
+pub fn nt_open_named_event<const N: usize, const H: usize, const ENTRIES: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    directory: &ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    subject_sids: &[crate::security::Sid],
+) -> Result<(u32, usize), NtStatus> {
+    let (object, type_tag) = match directory.lookup(name) {
+        Ok(found) => found,
+        Err(error) => return Err(namespace_status(error)),
+    };
+    if type_tag != ObjectTypeTag::Event {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    let handle = handles
+        .open_checked(
+            objects,
+            object,
+            ObjectTypeTag::Event,
+            desired_access,
+            subject_sids,
+        )
+        .map_err(object_open_status)?;
+    Ok((handle, object))
 }
 
 /// Wait on an event using the scheduler's current thread. A nonsignaled wait
@@ -862,5 +892,53 @@ mod tests {
         );
         assert_eq!(objects.live_object_count(), 1);
         assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn open_named_event_resolves_existing_object_and_reports_missing_names() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<3>::new();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<2>::new(true);
+        let created = nt_create_named_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            &mut directory,
+            named_request("OpenMe", 0, false),
+        )
+        .unwrap();
+        let before = objects
+            .references(created.object, ObjectTypeTag::Event)
+            .unwrap();
+        let (opened, object) = nt_open_named_event(
+            &mut objects,
+            &mut handles,
+            &directory,
+            "openme",
+            EVENT_MODIFY_STATE,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(object, created.object);
+        assert_eq!(
+            handles.resolve(opened, ObjectTypeTag::Event, EVENT_MODIFY_STATE),
+            Ok(created.object)
+        );
+        assert_eq!(
+            objects.references(created.object, ObjectTypeTag::Event),
+            Ok(before + 1)
+        );
+        assert_eq!(
+            nt_open_named_event(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "missing",
+                EVENT_MODIFY_STATE,
+                &[],
+            ),
+            Err(NtStatus::OBJECT_NAME_NOT_FOUND)
+        );
     }
 }
