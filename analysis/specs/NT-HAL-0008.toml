@@ -1,0 +1,34 @@
+id = "NT-HAL-0008"
+title = "SYSCALL/SYSRET ring-transition proof"
+state = "specified"
+owner = "hal"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-hal-x64/src/syscall.rs"
+tests = ["cargo test --workspace: north-hal-x64 syscall unit tests", "python3 scripts/run_boot_proof.py"]
+
+[behavior]
+summary = "The controlled x64 proof builds ring3 GDT descriptors in SYSRET-compatible order, configures EFER/STAR/LSTAR/SFMASK, maps separate user code and stack frames, enters ring3 with IRET, executes SYSCALL, returns to ring3 with SYSRET, re-enters the kernel, and emits controlled evidence."
+preconditions = [
+  "the proof GDT/IDT/TSS and controlled paging environment are active",
+  "the TSS supplies a ring0 exception stack before ring3 execution",
+  "allocated user code and stack frames are identity-accessible to the boot proof before being aliased as user pages",
+]
+requirements = [
+  "SYSRET base, user data, and user code selectors satisfy SS=base+8 and CS=base+16",
+  "STAR stores the kernel SYSCALL selector in bits 47:32 and SYSRET base in bits 63:48",
+  "EFER.SCE is enabled and LSTAR names the controlled proof handler",
+  "the controlled proof masks interrupts across syscall entry through SFMASK",
+  "user code and stack mappings are user-accessible at every paging level while low kernel identity pages remain supervisor-only",
+  "ring3 entry uses architecturally ordered IRET frame fields",
+  "the first syscall returns through SYSRET to the next user instruction; the second produces serial evidence and controlled bugcheck evidence",
+]
+uncertainty = [
+  "This is an architectural transition proof, not the NT syscall dispatcher, service table, argument validation, thread/kernel-stack model, security mitigations, user-mode loader, or syscall compatibility matrix",
+  "The proof deliberately uses a tiny controlled two-instruction user program rather than a PE process",
+  "Production kernel entry must use per-thread kernel stacks, GS/swapgs policy, Spectre mitigations, and full syscall semantics not yet implemented",
+]
+
+[provenance]
+notes = "Selector arithmetic, MSR addresses, paging permission behavior, and syscall/sysret semantics are public Intel architecture facts. QEMU serial output is black-box evidence for PROJECTNORTH only."

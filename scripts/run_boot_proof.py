@@ -31,6 +31,8 @@ PROOF_MARKERS = [
     "NORTH: paging memory probe ok1 ",
     "NORTH: frame lifecycle alloc ",
     "NORTH: proof complete",
+    "NORTH: syscall msr configured",
+    "NORTH: syscall ring3 roundtrip count 2",
     "NORTH: exception vector 0 error 0x0 rip 0x",
     "NORTH: controlled bugcheck exception",
 ]

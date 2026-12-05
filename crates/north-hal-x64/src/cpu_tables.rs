@@ -9,7 +9,10 @@ use core::mem::size_of;
 pub const KERNEL_CODE_SELECTOR: u16 = 0x08;
 pub const KERNEL_DATA_SELECTOR: u16 = 0x10;
 pub const TSS_SELECTOR: u16 = 0x18;
-pub const KERNEL_GDT_ENTRIES: usize = 5;
+pub const SYSRET_BASE_SELECTOR: u16 = 0x28;
+pub const USER_DATA_SELECTOR: u16 = 0x30;
+pub const USER_CODE_SELECTOR: u16 = 0x38;
+pub const KERNEL_GDT_ENTRIES: usize = 8;
 pub const IDT_VECTORS: usize = 256;
 
 const SEGMENT_TYPE_CODE: u8 = 0x10 | 0x2 | 0x8;
@@ -122,8 +125,10 @@ pub const fn tss64_descriptor(base: u64, limit: u32) -> (u64, u64) {
     )
 }
 
-/// Initialize the minimal ring-zero PROJECTNORTH GDT:
-/// null, 64-bit kernel code, kernel data, and a two-word TSS descriptor.
+/// Initialize the PROJECTNORTH GDT: null, 64-bit kernel code/data, a two-word
+/// TSS descriptor, an unused SYSRET arithmetic base slot, and user data/code.
+/// The user ordering is architectural: SYSRET derives SS from `SYSRET_BASE + 8`
+/// and CS from `SYSRET_BASE + 16`.
 pub fn initialize_kernel_gdt(gdt: &mut [u64; KERNEL_GDT_ENTRIES], tss: &TaskStateSegment) {
     gdt[0] = 0;
     gdt[usize::from(KERNEL_CODE_SELECTOR / 8)] =
@@ -136,6 +141,11 @@ pub fn initialize_kernel_gdt(gdt: &mut [u64; KERNEL_GDT_ENTRIES], tss: &TaskStat
     let tss_index = usize::from(TSS_SELECTOR / 8);
     gdt[tss_index] = low;
     gdt[tss_index + 1] = high;
+    gdt[usize::from(SYSRET_BASE_SELECTOR / 8)] = 0;
+    gdt[usize::from(USER_DATA_SELECTOR / 8)] =
+        segment_descriptor(0, 0, SEGMENT_TYPE_DATA, 3, false, 0, false);
+    gdt[usize::from(USER_CODE_SELECTOR / 8)] =
+        segment_descriptor(0, 0, SEGMENT_TYPE_CODE, 3, false, 0, true);
 }
 
 /// x86-64 interrupt/trap gate descriptor.
@@ -289,7 +299,9 @@ mod tests {
         assert_eq!(KERNEL_CODE_SELECTOR, 0x08);
         assert_eq!(KERNEL_DATA_SELECTOR, 0x10);
         assert_eq!(TSS_SELECTOR, 0x18);
-        assert_eq!(KERNEL_GDT_ENTRIES, 5);
+        assert_eq!(KERNEL_GDT_ENTRIES, 8);
+        assert_eq!(SYSRET_BASE_SELECTOR + 8, USER_DATA_SELECTOR);
+        assert_eq!(SYSRET_BASE_SELECTOR + 16, USER_CODE_SELECTOR);
 
         let tss = TaskStateSegment::new();
         let mut gdt = [0u64; KERNEL_GDT_ENTRIES];
@@ -308,6 +320,12 @@ mod tests {
             u64::from(size_of::<TaskStateSegment>() as u32 - 1)
         );
         assert_eq!(gdt[4], core::ptr::from_ref(&tss) as u64 >> 32);
+        assert_eq!(gdt[5], 0);
+        assert_eq!((gdt[6] >> 45) & 3, 3);
+        assert_eq!((gdt[6] >> 40) & 0x1f, u64::from(SEGMENT_TYPE_DATA));
+        assert_eq!((gdt[7] >> 45) & 3, 3);
+        assert_eq!((gdt[7] >> 40) & 0x1f, u64::from(SEGMENT_TYPE_CODE));
+        assert_eq!((gdt[7] >> 53) & 1, 1);
     }
 
     #[test]

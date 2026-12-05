@@ -8,6 +8,7 @@ pub mod acpi;
 pub mod apic;
 pub mod cpu_tables;
 pub mod paging;
+pub mod syscall;
 
 /// x86-64 architectural feature relevant to kernel policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

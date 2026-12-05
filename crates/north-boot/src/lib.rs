@@ -25,11 +25,17 @@ use north_hal_x64::apic::{
 };
 use north_hal_x64::cpu_tables::{
     initialize_kernel_gdt, install_idt_gate, load_idt, load_kernel_gdt, InterruptGateDescriptor,
-    TaskStateSegment, IDT_VECTORS, KERNEL_CODE_SELECTOR, KERNEL_GDT_ENTRIES,
+    TaskStateSegment, IDT_VECTORS, KERNEL_CODE_SELECTOR, KERNEL_GDT_ENTRIES, SYSRET_BASE_SELECTOR,
+    USER_CODE_SELECTOR, USER_DATA_SELECTOR,
 };
 use north_hal_x64::paging::{
-    initialize_identity_2m, large_page_entry_2m, read_cr3, write_cr3, PageTable, CR3_ADDRESS_MASK,
-    IDENTITY_MAP_BYTES_1GIB, PAGE_PRESENT, PAGE_SIZE_2M, PAGE_TABLE_ENTRIES, PAGE_WRITABLE,
+    initialize_identity_2m, large_page_entry_2m, read_cr3, small_page_entry, write_cr3, PageTable,
+    CR3_ADDRESS_MASK, IDENTITY_MAP_BYTES_1GIB, PAGE_PRESENT, PAGE_SIZE_2M, PAGE_TABLE_ENTRIES,
+    PAGE_USER, PAGE_WRITABLE,
+};
+use north_hal_x64::syscall::{
+    read_msr, star_value, syscall_proof_sfmask, write_msr, EFER_SYSCALL_ENABLE, IA32_EFER,
+    IA32_LSTAR, IA32_SFMASK, IA32_STAR,
 };
 use north_hal_x64::{feature_supported, BootMemoryDescriptor, BootMemoryKind, X64Feature};
 use north_kernel::{
@@ -60,12 +66,17 @@ static mut CPU_TABLES: CpuTables = CpuTables {
         IDT_VECTORS],
 };
 
+#[repr(align(16))]
+struct KernelStack([u8; 16 * 1024]);
+static mut SYSCALL_KERNEL_STACK: KernelStack = KernelStack([0; 16 * 1024]);
+
 #[repr(C, align(4096))]
 struct IdentityPageTables {
     pml4: PageTable,
     pdpt: PageTable,
     pd: PageTable,
     pd_high: PageTable,
+    user_pt: PageTable,
 }
 
 static mut IDENTITY_PAGE_TABLES: IdentityPageTables = IdentityPageTables {
@@ -73,6 +84,7 @@ static mut IDENTITY_PAGE_TABLES: IdentityPageTables = IdentityPageTables {
     pdpt: [0; PAGE_TABLE_ENTRIES],
     pd: [0; PAGE_TABLE_ENTRIES],
     pd_high: [0; PAGE_TABLE_ENTRIES],
+    user_pt: [0; PAGE_TABLE_ENTRIES],
 };
 
 #[no_mangle]
@@ -81,6 +93,8 @@ static mut NORTH_INT3_SEEN: u8 = 0;
 static mut NORTH_LAPIC_TIMER_SEEN: u32 = 0;
 #[no_mangle]
 static mut NORTH_ISA_TIMER_SEEN: u32 = 0;
+#[no_mangle]
+static mut NORTH_SYSCALL_SEEN: u32 = 0;
 
 const LAPIC_EOI_ADDRESS: u64 = LAPIC_BASE + LAPIC_EOI as u64;
 
@@ -250,6 +264,62 @@ unsafe extern "C" fn isa_timer_handler() {
     )
 }
 
+#[no_mangle]
+unsafe extern "efiapi" fn north_syscall_second_report() -> ! {
+    serial::print_str("NORTH: syscall ring3 roundtrip count 2\n");
+    unsafe {
+        core::arch::asm!(
+            "xor eax, eax",
+            "xor edx, edx",
+            "div eax",
+            out("eax") _,
+            out("edx") _,
+        );
+    }
+    loop {
+        unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)) };
+    }
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn syscall_proof_handler() {
+    core::arch::naked_asm!(
+        "inc dword ptr [rip + {}]",
+        "cmp dword ptr [rip + {}], 2",
+        "jb 2f",
+        "cli",
+        "and rsp, -16",
+        "sub rsp, 32",
+        "call {}",
+        "2:",
+        "sysretq",
+        sym NORTH_SYSCALL_SEEN,
+        sym NORTH_SYSCALL_SEEN,
+        sym north_syscall_second_report
+    )
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn enter_user_mode_proof() -> ! {
+    core::arch::naked_asm!(
+        "mov rax, {}",
+        "push rax",
+        "mov rax, {}",
+        "push rax",
+        "mov rax, 0x202",
+        "push rax",
+        "mov rax, {}",
+        "push rax",
+        "mov rax, {}",
+        "push rax",
+        "iretq",
+        const (USER_DATA_SELECTOR | 3) as u64,
+        const 0xc000_2000u64,
+        const (USER_CODE_SELECTOR | 3) as u64,
+        const 0xc000_0000u64
+    )
+}
+
 /// Build and activate the minimal ring-zero CPU control tables, then prove
 /// that the architectural interrupt path returns control through vector 3.
 ///
@@ -259,6 +329,9 @@ unsafe extern "C" fn isa_timer_handler() {
 /// is a one-time boot transition; no concurrent accessors exist at this stage.
 unsafe fn initialize_cpu_tables() -> bool {
     let tables = unsafe { &mut *core::ptr::addr_of_mut!(CPU_TABLES) };
+    let stack = unsafe { &mut *core::ptr::addr_of_mut!(SYSCALL_KERNEL_STACK) };
+    let stack_top = core::ptr::addr_of_mut!(stack.0).cast::<u8>() as u64 + stack.0.len() as u64;
+    tables.tss.set_rsp0(stack_top);
     initialize_kernel_gdt(&mut tables.gdt, &tables.tss);
     for vector in 0..32u8 {
         install_idt_gate(
@@ -604,6 +677,54 @@ unsafe fn apic_timer_proof() -> bool {
     lapic_count != 0 && isa_count != 0
 }
 
+/// Map and enter a two-instruction ring3 proof program whose second SYSCALL
+/// deliberately terminates in controlled kernel evidence.
+///
+/// # Safety
+/// Requires active proof page tables/GDT, allocated writable physical frames,
+/// and a quiescent controlled boot environment. On success this never returns
+/// to the caller because execution continues in ring3.
+unsafe fn enter_syscall_user_mode_proof(code_frame: u64, stack_frame: u64) -> bool {
+    if code_frame >= IDENTITY_MAP_BYTES_1GIB || stack_frame >= IDENTITY_MAP_BYTES_1GIB {
+        serial::print_str("NORTH: syscall frames outside identity range\n");
+        return false;
+    }
+    let code = [0x0fu8, 0x05, 0x0f, 0x05];
+    unsafe {
+        core::ptr::copy_nonoverlapping(code.as_ptr(), code_frame as *mut u8, code.len());
+    }
+
+    let tables = unsafe { &mut *core::ptr::addr_of_mut!(IDENTITY_PAGE_TABLES) };
+    let user_pt_physical = core::ptr::from_ref(&tables.user_pt) as u64;
+    let (Ok(pt_ref), Ok(code_entry), Ok(stack_entry)) = (
+        small_page_entry(user_pt_physical, true),
+        small_page_entry(code_frame, true),
+        small_page_entry(stack_frame, true),
+    ) else {
+        serial::print_str("NORTH: syscall user paging failed\n");
+        return false;
+    };
+    tables.user_pt.fill(0);
+    tables.user_pt[0] = code_entry;
+    tables.user_pt[1] = stack_entry;
+    tables.pd_high[0] = pt_ref;
+    tables.pdpt[3] |= PAGE_USER;
+    tables.pml4[0] |= PAGE_USER;
+
+    let handler = syscall_proof_handler as *const () as usize as u64;
+    unsafe {
+        write_msr(IA32_EFER, read_msr(IA32_EFER) | EFER_SYSCALL_ENABLE);
+        write_msr(
+            IA32_STAR,
+            star_value(KERNEL_CODE_SELECTOR, SYSRET_BASE_SELECTOR),
+        );
+        write_msr(IA32_LSTAR, handler);
+        write_msr(IA32_SFMASK, syscall_proof_sfmask());
+        serial::print_str("NORTH: syscall msr configured\n");
+        enter_user_mode_proof();
+    }
+}
+
 /// Run the bare-metal proof after firmware has supplied boot services.
 ///
 /// # Safety
@@ -760,17 +881,17 @@ pub unsafe fn boot_proof(
         return Err(uefi::EFI_LOAD_ERROR);
     }
 
+    let (Ok(code_frame), Ok(stack_frame)) = (allocator.allocate(1, 1), allocator.allocate(1, 1))
+    else {
+        serial::print_str("NORTH: syscall frame allocation failed\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    };
     serial::print_str("NORTH: proof complete\n");
-    unsafe {
-        core::arch::asm!(
-            "xor eax, eax",
-            "xor edx, edx",
-            "div eax",
-            out("eax") _,
-            out("edx") _,
-        );
+    if !unsafe { enter_syscall_user_mode_proof(code_frame, stack_frame) } {
+        serial::print_str("NORTH: syscall user-mode proof failed\n");
+        return Err(uefi::EFI_LOAD_ERROR);
     }
-    serial::print_str("NORTH: divide fault missing\n");
+    serial::print_str("NORTH: syscall return missing\n");
     Err(uefi::EFI_LOAD_ERROR)
 }
 

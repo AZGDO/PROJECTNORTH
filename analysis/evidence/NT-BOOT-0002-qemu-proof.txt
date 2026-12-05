@@ -6,17 +6,19 @@ NORTH boot proof 0.1
 NORTH: ExitBootServices ok
 NORTH: cpu tables loaded int3_count 1
 NORTH: cpu int3 handled
-NORTH: paging identity 1GiB cr3 0x5d93000
+NORTH: paging identity 1GiB cr3 0x5d99000
 NORTH: paging cr3 active
-NORTH: memory map bytes 6144 descriptor_size 48 descriptors 128
-NORTH: usable frames 19959 span 0x1000..0x7e77000
+NORTH: memory map bytes 6240 descriptor_size 48 descriptors 130
+NORTH: usable frames 19969 span 0x1000..0x7e77000
 NORTH: acpi rsdp rev2 xsdt 0x777d0e8
 NORTH: acpi xsdt entries 6 apic1 facp1 hpet1
 NORTH: madt lapic 0xfee00000 cpus1/1 x2apic0/0 ioapic1 iso5
-NORTH: apic timer lapic1 isa1 spins9318
+NORTH: apic timer lapic1 isa1 spins11072
 NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
 NORTH: paging memory probe ok1 frame 0x1000
-NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19958->19959
+NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19968->19969
 NORTH: proof complete
-NORTH: exception vector 0 error 0x0 rip 0x5d74068
+NORTH: syscall msr configured
+NORTH: syscall ring3 roundtrip count 2
+NORTH: exception vector 0 error 0x0 rip 0x5d7b4f4
 NORTH: controlled bugcheck exception

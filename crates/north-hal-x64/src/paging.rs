@@ -100,6 +100,21 @@ pub fn large_page_entry_2m(physical_start: u64) -> Result<u64, PagingError> {
     Ok(physical_start | PAGE_PRESENT | PAGE_WRITABLE | PAGE_LARGE)
 }
 
+/// Construct one present/writable 4 KiB page or page-table reference.
+pub fn small_page_entry(physical_start: u64, user_accessible: bool) -> Result<u64, PagingError> {
+    if physical_start % PAGE_SIZE_4K != 0 {
+        return Err(PagingError::MisalignedRange);
+    }
+    if !valid_table_address(physical_start) {
+        return Err(PagingError::RangeOverflow);
+    }
+    let mut entry = physical_start | PAGE_PRESENT | PAGE_WRITABLE;
+    if user_accessible {
+        entry |= PAGE_USER;
+    }
+    Ok(entry)
+}
+
 /// Read CR3.
 ///
 /// # Safety
@@ -157,6 +172,18 @@ mod tests {
         );
         assert_eq!(pd[2], 0);
         assert_eq!(pml4[1], 0);
+    }
+
+    #[test]
+    fn small_page_entries_encode_user_permission() {
+        assert_eq!(
+            small_page_entry(0x5000, true),
+            Ok(0x5000 | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER)
+        );
+        assert_eq!(
+            small_page_entry(0x5100, false),
+            Err(PagingError::MisalignedRange)
+        );
     }
 
     #[test]
