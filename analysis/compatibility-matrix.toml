@@ -109,8 +109,8 @@ id = "ps"
 name = "Process and thread manager"
 owner = "process"
 state = "partial"
-specs = ["NT-PS-0001", "NT-PS-0002", "NT-PS-0003", "NT-PS-0004", "NT-PS-0005", "NT-PS-0006", "NT-PS-0007", "NT-PS-0008", "NT-PS-0009", "NT-PS-0010", "NT-PS-0011"]
-notes = "Fixed-capacity process lifecycle, independent virtual-range state, process-local handle-table integration, process-bound scheduler-thread infrastructure, process-termination mutant abandonment/wakeup and dispatcher wait cancellation, PE32+ structural/export/import parsing, virtual image-layout planning, image section-copy foundations, process-owned sparse virtual image mapping, validated DIR64 base-relocation fixups, bounded name/ordinal import resolution into sparse IAT memory, and a deterministic preferred-base image-loading pipeline are implemented with host tests; threads, process objects, image sections as shareable objects, tokens, jobs, notifications, exact lifecycle semantics, and complete production synchronization semantics remain missing"
+specs = ["NT-PS-0001", "NT-PS-0002", "NT-PS-0003", "NT-PS-0004", "NT-PS-0005", "NT-PS-0006", "NT-PS-0007", "NT-PS-0008", "NT-PS-0009", "NT-PS-0010", "NT-PS-0011", "NT-PS-0012"]
+notes = "Fixed-capacity process lifecycle, independent virtual-range state, process-local handle-table integration, process-bound scheduler-thread infrastructure, process-termination mutant abandonment/wakeup and dispatcher wait cancellation, waitable thread object foundation, PE32+ structural/export/import parsing, virtual image-layout planning, image section-copy foundations, process-owned sparse virtual image mapping, validated DIR64 base-relocation fixups, bounded name/ordinal import resolution into sparse IAT memory, and a deterministic preferred-base image-loading pipeline are implemented with host tests; threads, process objects, image sections as shareable objects, tokens, jobs, notifications, exact lifecycle semantics, and complete production synchronization semantics remain missing"
 
 [[component]]
 id = "se"
@@ -126,7 +126,7 @@ name = "I/O manager"
 owner = "io"
 state = "partial"
 specs = ["NT-IO-0001", "NT-IO-0002", "NT-IO-0003", "NT-IO-0004"]
-notes = "Fixed-capacity IRP state, top-down device-stack dispatch, and major-function driver dispatch tables, and pending/completion queue infrastructure are implemented with host tests; drivers, files, buffering/MDLs, completion routines, cancellation, queues, power/PNP, exact IRQL and asynchronous semantics remain missing"
+notes = "Fixed-capacity IRP state, top-down device-stack dispatch, and major-function driver dispatch tables, and pending/completion queue infrastructure with dispatcher-event completion signaling are implemented with host tests; drivers, files, buffering/MDLs, completion routines, cancellation, queues, power/PNP, exact IRQL and asynchronous semantics remain missing"
 
 [[component]]
 id = "pnp"

@@ -14,6 +14,7 @@ pub mod image_memory;
 pub mod image_reloc;
 pub mod process_image;
 pub mod section;
+pub mod thread_object;
 use north_core::executive_sync::MutantError;
 use north_core::object::HandleTable;
 use north_core::scheduler::{Scheduler, SchedulerError, ThreadState};
@@ -332,6 +333,22 @@ impl<const THREADS: usize> ThreadManager<THREADS> {
         let thread = self.scheduler.spawn(priority, quantum_ticks)?;
         self.processes[thread] = Some(process);
         Ok(thread)
+    }
+
+    /// Remove a newly created ready thread and its process association for
+    /// transactional creation rollback. Threads that have ever run or blocked
+    /// are rejected by the scheduler.
+    pub fn remove_created_thread(&mut self, thread: usize) -> Result<(), ThreadError> {
+        self.scheduler.remove_ready(thread)?;
+        self.processes[thread] = None;
+        Ok(())
+    }
+
+    /// Terminate one thread slot without process-wide iteration.
+    pub fn terminate_thread(&mut self, thread: usize) -> Result<(), ThreadError> {
+        self.scheduler.thread(thread)?;
+        self.scheduler.terminate(thread)?;
+        Ok(())
     }
 
     #[must_use]

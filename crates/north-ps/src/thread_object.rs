@@ -1,0 +1,520 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Narrow waitable thread-object foundation.
+
+use crate::{ProcessTable, ThreadManager};
+use north_core::dispatcher::{Event, EventKind, WaitOutcome};
+use north_core::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
+use north_core::scheduler::Scheduler;
+use north_core::NtStatus;
+
+pub const THREAD_TERMINATE_ACCESS: u32 = 0x0001;
+pub const THREAD_QUERY_INFORMATION_ACCESS: u32 = 0x0040;
+pub const THREAD_SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
+pub const THREAD_ALL_ACCESS: u32 = 0x001f_ffff;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ThreadCreateRequest {
+    pub process: usize,
+    pub priority: u8,
+    pub quantum_ticks: u32,
+    pub desired_access: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CreatedThreadObject {
+    pub handle: u32,
+    pub object: usize,
+    pub thread: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ThreadObjectEntry<const WAITERS: usize> {
+    object_index: usize,
+    process: usize,
+    thread: usize,
+    completion: Event<WAITERS>,
+}
+
+/// Fixed-capacity association between thread object indexes, scheduler
+/// threads, and narrow waitable completion state.
+#[derive(Clone, Copy, Debug)]
+pub struct ThreadObjectTable<const THREAD_OBJECTS: usize, const WAITERS: usize> {
+    entries: [Option<ThreadObjectEntry<WAITERS>>; THREAD_OBJECTS],
+}
+
+impl<const THREAD_OBJECTS: usize, const WAITERS: usize> ThreadObjectTable<THREAD_OBJECTS, WAITERS> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: [None; THREAD_OBJECTS],
+        }
+    }
+
+    pub fn create(
+        &mut self,
+        object_index: usize,
+        process: usize,
+        thread: usize,
+    ) -> Result<usize, NtStatus> {
+        if self
+            .entries
+            .iter()
+            .flatten()
+            .any(|entry| entry.object_index == object_index || entry.thread == thread)
+        {
+            return Err(NtStatus::UNSUCCESSFUL);
+        }
+        let Some(index) = self.entries.iter().position(Option::is_none) else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+        self.entries[index] = Some(ThreadObjectEntry {
+            object_index,
+            process,
+            thread,
+            completion: Event::new(EventKind::Synchronization, false),
+        });
+        Ok(index)
+    }
+
+    pub fn entry_mut_for_object(
+        &mut self,
+        object_index: usize,
+    ) -> Option<&mut ThreadObjectEntry<WAITERS>> {
+        self.entries
+            .iter_mut()
+            .flatten()
+            .find(|entry| entry.object_index == object_index)
+    }
+
+    #[must_use]
+    pub fn entry_for_object(&self, object_index: usize) -> Option<&ThreadObjectEntry<WAITERS>> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|entry| entry.object_index == object_index)
+    }
+
+    pub fn signal_terminated<const THREADS: usize>(
+        &mut self,
+        thread: usize,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> Result<usize, NtStatus> {
+        let mut signaled = 0usize;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.thread == thread {
+                entry
+                    .completion
+                    .set(scheduler)
+                    .map_err(|_| NtStatus::UNSUCCESSFUL)?;
+                signaled += 1;
+            }
+        }
+        Ok(signaled)
+    }
+
+    pub fn remove_for_object(&mut self, object_index: usize) -> bool {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
+        else {
+            return false;
+        };
+        self.entries[index] = None;
+        true
+    }
+
+    #[must_use]
+    pub fn process_for_object(&self, object_index: usize) -> Option<usize> {
+        self.entry_for_object(object_index)
+            .map(|entry| entry.process)
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.iter().flatten().count()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl<const THREAD_OBJECTS: usize, const WAITERS: usize> Default
+    for ThreadObjectTable<THREAD_OBJECTS, WAITERS>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn open_status(error: ObjectError) -> NtStatus {
+    match error {
+        ObjectError::HandleTableFull | ObjectError::TableFull => NtStatus::INSUFFICIENT_RESOURCES,
+        ObjectError::AccessDenied => NtStatus::ACCESS_DENIED,
+        _ => NtStatus::UNSUCCESSFUL,
+    }
+}
+
+/// Create a scheduler thread and waitable thread object transactionally in
+/// this narrow host model. The process index is internal proof state rather
+/// than an NT process handle.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_create_thread_object<
+    const N: usize,
+    const H: usize,
+    const THREAD_OBJECTS: usize,
+    const WAITERS: usize,
+    const PROCESSES: usize,
+    const VIRTUAL_RANGES: usize,
+    const MAPPED_PAGES: usize,
+    const PROCESS_HANDLES: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    thread_objects: &mut ThreadObjectTable<THREAD_OBJECTS, WAITERS>,
+    processes: &ProcessTable<PROCESSES, VIRTUAL_RANGES, MAPPED_PAGES, PROCESS_HANDLES>,
+    threads: &mut ThreadManager<THREADS>,
+    request: ThreadCreateRequest,
+) -> Result<CreatedThreadObject, NtStatus> {
+    let thread = threads
+        .create_thread(
+            processes,
+            request.process,
+            request.priority,
+            request.quantum_ticks,
+        )
+        .map_err(|_| NtStatus::INVALID_PARAMETER)?;
+    let object = match objects.create(ObjectTypeTag::Thread) {
+        Ok(object) => object,
+        Err(_) => {
+            let _ = threads.remove_created_thread(thread);
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        }
+    };
+    let metadata = (request.process as u64) | ((thread as u64) << 32);
+    if objects
+        .set_metadata(object, ObjectTypeTag::Thread, metadata)
+        .is_err()
+    {
+        let _ = objects.dereference(object, ObjectTypeTag::Thread);
+        let _ = threads.remove_created_thread(thread);
+        return Err(NtStatus::UNSUCCESSFUL);
+    }
+    let handle = match handles.open(
+        objects,
+        object,
+        ObjectTypeTag::Thread,
+        request.desired_access,
+    ) {
+        Ok(handle) => handle,
+        Err(error) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Thread);
+            let _ = threads.remove_created_thread(thread);
+            return Err(open_status(error));
+        }
+    };
+    let _ = objects.dereference(object, ObjectTypeTag::Thread);
+    if let Err(status) = thread_objects.create(object, request.process, thread) {
+        let _ = handles.close(objects, handle);
+        let _ = threads.remove_created_thread(thread);
+        return Err(status);
+    }
+    Ok(CreatedThreadObject {
+        handle,
+        object,
+        thread,
+    })
+}
+
+/// Wait for narrow thread completion through a synchronization-enabled
+/// handle. `PENDING` models the blocked wait; termination signaling itself is
+/// the wait completion in this host model.
+pub fn nt_wait_thread<
+    const N: usize,
+    const H: usize,
+    const THREAD_OBJECTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    thread_objects: &mut ThreadObjectTable<THREAD_OBJECTS, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Thread, THREAD_SYNCHRONIZE_ACCESS) {
+        Ok(object) => object,
+        Err(ObjectError::AccessDenied) => return NtStatus::ACCESS_DENIED,
+        Err(_) => return NtStatus::INVALID_HANDLE,
+    };
+    if objects.metadata(object, ObjectTypeTag::Thread).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let Some(thread) = scheduler.current_thread() else {
+        return NtStatus::UNSUCCESSFUL;
+    };
+    let Some(entry) = thread_objects.entry_mut_for_object(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    match entry.completion.wait(thread) {
+        Ok(WaitOutcome::AlreadySignaled) => NtStatus::SUCCESS,
+        Ok(WaitOutcome::Queued) => match scheduler.block_current() {
+            Ok(_) => NtStatus::PENDING,
+            Err(_) => NtStatus::UNSUCCESSFUL,
+        },
+        Err(_) => NtStatus::UNSUCCESSFUL,
+    }
+}
+
+/// Terminate the scheduler thread represented by a thread object and signal
+/// its narrow completion event. Termination precedes signaling; a scheduler
+/// consistency failure can therefore leave termination applied.
+pub fn nt_terminate_thread<
+    const N: usize,
+    const H: usize,
+    const THREAD_OBJECTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    thread_objects: &mut ThreadObjectTable<THREAD_OBJECTS, WAITERS>,
+    threads: &mut ThreadManager<THREADS>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Thread, THREAD_TERMINATE_ACCESS) {
+        Ok(object) => object,
+        Err(ObjectError::AccessDenied) => return NtStatus::ACCESS_DENIED,
+        Err(_) => return NtStatus::INVALID_HANDLE,
+    };
+    if objects.metadata(object, ObjectTypeTag::Thread).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let Some(thread) = thread_objects
+        .entry_for_object(object)
+        .map(|entry| entry.thread)
+    else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if threads.terminate_thread(thread).is_err() {
+        return NtStatus::UNSUCCESSFUL;
+    }
+    if thread_objects.signal_terminated(thread, threads.scheduler_mut()) != Ok(1) {
+        return NtStatus::UNSUCCESSFUL;
+    }
+    NtStatus::SUCCESS
+}
+
+/// Close a thread object handle and remove completion state when this close
+/// destroys the backing object. Closing the object does not terminate or
+/// remove the underlying scheduler thread.
+pub fn nt_close_thread_object<
+    const N: usize,
+    const H: usize,
+    const THREAD_OBJECTS: usize,
+    const WAITERS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    thread_objects: &mut ThreadObjectTable<THREAD_OBJECTS, WAITERS>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Thread, 0) {
+        Ok(object) => object,
+        Err(_) => return NtStatus::INVALID_HANDLE,
+    };
+    match handles.close(objects, handle) {
+        Ok(true) => {
+            let _ = thread_objects.remove_for_object(object);
+            NtStatus::SUCCESS
+        }
+        Ok(false) => NtStatus::SUCCESS,
+        Err(_) => NtStatus::INVALID_HANDLE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ProcessState;
+    use north_core::scheduler::ThreadState;
+
+    const USER_BASE_PAGE: u64 = 0x1000;
+    const USER_PAGES: u64 = 0x1000;
+
+    #[test]
+    fn thread_object_wait_termination_signal_and_close_lifecycle() {
+        let mut processes = ProcessTable::<1, 8, 16, 2>::new();
+        let process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        processes.activate(process).unwrap();
+        assert_eq!(
+            processes.process(process).unwrap().state,
+            ProcessState::Active
+        );
+        let mut threads = ThreadManager::<2>::new();
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let mut thread_objects = ThreadObjectTable::<1, 1>::new();
+        let created = nt_create_thread_object(
+            &mut objects,
+            &mut handles,
+            &mut thread_objects,
+            &processes,
+            &mut threads,
+            ThreadCreateRequest {
+                process,
+                priority: 8,
+                quantum_ticks: 10,
+                desired_access: THREAD_ALL_ACCESS,
+            },
+        )
+        .unwrap();
+        let waiter = threads.create_thread(&processes, process, 8, 10).unwrap();
+        assert_eq!(created.thread, 0);
+        assert_eq!(waiter, 1);
+        assert_eq!(threads.scheduler_mut().schedule_next(), Ok(created.thread));
+        assert_eq!(threads.scheduler_mut().yield_current(), Ok(waiter));
+        assert_eq!(
+            nt_wait_thread(
+                &objects,
+                &handles,
+                &mut thread_objects,
+                threads.scheduler_mut(),
+                created.handle,
+            ),
+            NtStatus::PENDING
+        );
+        assert_eq!(
+            threads.scheduler().thread(waiter).unwrap().state,
+            ThreadState::Waiting
+        );
+        assert_eq!(threads.scheduler().current_thread(), Some(created.thread));
+        assert_eq!(
+            nt_terminate_thread(
+                &objects,
+                &handles,
+                &mut thread_objects,
+                &mut threads,
+                created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            threads.scheduler().thread(created.thread).unwrap().state,
+            ThreadState::Terminated
+        );
+        assert_eq!(
+            threads.scheduler().thread(waiter).unwrap().state,
+            ThreadState::Ready
+        );
+        assert_eq!(
+            nt_close_thread_object(
+                &mut objects,
+                &mut handles,
+                &mut thread_objects,
+                created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert!(thread_objects.is_empty());
+        assert_eq!(objects.live_object_count(), 0);
+    }
+
+    #[test]
+    fn thread_object_creation_rolls_back_table_capacity_failure() {
+        let mut processes = ProcessTable::<1, 8, 16, 2>::new();
+        let process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        processes.activate(process).unwrap();
+        let mut threads = ThreadManager::<1>::new();
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let mut full = ThreadObjectTable::<0, 1>::new();
+        assert_eq!(
+            nt_create_thread_object(
+                &mut objects,
+                &mut handles,
+                &mut full,
+                &processes,
+                &mut threads,
+                ThreadCreateRequest {
+                    process,
+                    priority: 8,
+                    quantum_ticks: 10,
+                    desired_access: THREAD_ALL_ACCESS,
+                },
+            ),
+            Err(NtStatus::INSUFFICIENT_RESOURCES)
+        );
+        assert_eq!(objects.live_object_count(), 0);
+        assert!(threads.scheduler().thread(0).is_err());
+        let mut available = ThreadObjectTable::<1, 1>::new();
+        assert!(nt_create_thread_object(
+            &mut objects,
+            &mut handles,
+            &mut available,
+            &processes,
+            &mut threads,
+            ThreadCreateRequest {
+                process,
+                priority: 8,
+                quantum_ticks: 10,
+                desired_access: THREAD_ALL_ACCESS,
+            },
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn thread_object_access_bits_are_enforced() {
+        let mut processes = ProcessTable::<1, 8, 16, 2>::new();
+        let process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        processes.activate(process).unwrap();
+        let mut threads = ThreadManager::<1>::new();
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let mut thread_objects = ThreadObjectTable::<1, 1>::new();
+        let created = nt_create_thread_object(
+            &mut objects,
+            &mut handles,
+            &mut thread_objects,
+            &processes,
+            &mut threads,
+            ThreadCreateRequest {
+                process,
+                priority: 8,
+                quantum_ticks: 10,
+                desired_access: THREAD_QUERY_INFORMATION_ACCESS,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            nt_terminate_thread(
+                &objects,
+                &handles,
+                &mut thread_objects,
+                &mut threads,
+                created.handle,
+            ),
+            NtStatus::ACCESS_DENIED
+        );
+        assert_eq!(
+            nt_wait_thread(
+                &objects,
+                &handles,
+                &mut thread_objects,
+                threads.scheduler_mut(),
+                created.handle,
+            ),
+            NtStatus::ACCESS_DENIED
+        );
+    }
+}

@@ -150,6 +150,21 @@ impl<const N: usize> Scheduler<N> {
         self.set_thread_state(index, ThreadState::Ready)
     }
 
+    /// Remove a never-scheduled ready thread slot. This is creation-rollback
+    /// infrastructure, not thread termination; running, waiting, current, or
+    /// terminated threads are rejected so existing scheduling observations
+    /// cannot be erased.
+    pub fn remove_ready(&mut self, index: usize) -> Result<(), SchedulerError> {
+        if self.current == Some(index) {
+            return Err(SchedulerError::InvalidState);
+        }
+        if self.thread(index)?.state != ThreadState::Ready {
+            return Err(SchedulerError::InvalidState);
+        }
+        self.threads[index] = None;
+        Ok(())
+    }
+
     pub fn terminate(&mut self, index: usize) -> Result<(), SchedulerError> {
         if self.thread(index)?.state == ThreadState::Terminated {
             return Err(SchedulerError::InvalidState);
