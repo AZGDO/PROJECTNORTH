@@ -593,6 +593,34 @@ unsafe fn probe_user_writable_memory(root_physical: u64, destination: u64, len: 
     true
 }
 
+/// Copy one stack-resident syscall argument beyond the first four registers.
+/// Argument indexes are zero-based syscall argument positions; index 4 is the
+/// first x64 stack argument at user `rsp + 0x28` in the leaf-stub convention
+/// used by the proof ABI.
+///
+/// # Safety
+/// Requires the CPU-local user stack snapshot captured by the syscall entry
+/// and an active proof paging hierarchy.
+unsafe fn syscall_user_stack_argument(root_physical: u64, argument_index: usize) -> Option<u64> {
+    if argument_index < 4 {
+        return None;
+    }
+    let user_rsp =
+        unsafe { core::ptr::read_volatile(core::ptr::addr_of!(CPU_LOCAL_STATE.user_rsp_scratch)) };
+    let offset = 0x28usize.checked_add((argument_index - 4).checked_mul(8)?)?;
+    let source = user_rsp.checked_add(offset as u64)?;
+    let mut value = 0u64;
+    unsafe {
+        copy_user_memory(
+            root_physical,
+            source,
+            core::ptr::from_mut(&mut value).cast::<u8>(),
+            core::mem::size_of::<u64>(),
+        )
+    }
+    .then_some(value)
+}
+
 #[no_mangle]
 unsafe extern "sysv64" fn north_syscall_dispatch(
     service: u64,
@@ -602,17 +630,41 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     argument3: u64,
 ) -> u64 {
     if service == SYSCALL_EVENT_CREATE_SERVICE {
+        if argument1 > u64::from(u32::MAX) || argument3 > u64::from(u32::MAX) || argument2 != 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(initial_state) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
-        let created = nt_create_event(objects, handles, events, EVENT_ALL_ACCESS, 0, false)
-            .map(|(handle, _)| u64::from(handle))
-            .unwrap_or(u64::MAX);
-        serial::print_fmt(format_args!(
-            "NORTH: object syscall create handle {created:#x}
-"
-        ));
-        return created;
+        let created = nt_create_event(
+            objects,
+            handles,
+            events,
+            argument1 as u32,
+            argument3 as u32,
+            initial_state != 0,
+        );
+        let status = match created {
+            Ok((handle, _)) => {
+                let bytes = handle.to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_fmt(format_args!(
+                    "NORTH: object syscall create handle {handle:#x}\n"
+                ));
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
+        };
+        return u64::from(status.0);
     }
     if service == SYSCALL_EVENT_CLEAR_SERVICE {
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -2101,6 +2153,8 @@ unsafe fn enter_syscall_user_mode_proof(
         return false;
     }
     let code = [
+        0x48, 0x81, 0xec, 0x00, 0x01, 0x00,
+        0x00, // sub rsp, 0x100 (syscall stack-argument frame)
         0x48, 0xb9, 0xf0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rcx, USER_STACK_TOP - 16
         0x51, 0x41, 0x5a, // push rcx; pop r10 (first syscall argument)
@@ -2112,8 +2166,21 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov r10, USER_STACK_TOP - 16 (caller-saved state does not survive the first service)
         0xb8, 0x4e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_PROOF_SERVICE
         0x0f, 0x05, // syscall
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 0 (fifth argument: initially nonsignaled)
+        0x49, 0xba, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 120 (handle output)
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS
+        0x45, 0x31, 0xc0, // xor r8d, r8d (null object attributes)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (notification event)
         0xb8, 0x48, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
         0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if event creation failed
+        0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 120] (created handle)
         0x48, 0xa3, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 24], rax (event handle)
         0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,

@@ -13,9 +13,10 @@ tests = [
 
 [behavior]
 summary = "The internal syscall foundation creates an unnamed event backing object, opens a generation-encoded process-local handle with the requested access mask, exposes narrow target-numbered create/set/clear/query/close proof entry points, closes valid handles exactly once while releasing object references, invalidates reused slots generationally, and maps invalid or stale close handles to STATUS_INVALID_HANDLE."
-preconditions = ["single-threaded or externally synchronized proof use", "caller uses the fixed-capacity internal object/handle tables", "object attributes, names, security descriptors, user-output probing, and wait/set/reset behavior are not part of this narrow foundation"]
+preconditions = ["single-threaded or externally synchronized proof use", "caller uses the fixed-capacity internal object/handle tables", "object attributes must be null in the proof path", "names, security descriptors, object attributes, and full wait/set/reset behavior are not part of this narrow foundation"]
 requirements = [
-  "successful event creation references the backing object through the returned handle",
+  "successful event creation references the backing object through a handle written to a probed writable user output pointer",
+  "the proof path reads the initial-state fifth syscall argument from user stack memory using the leaf-stub stack layout",
   "event type values are validated as notification=0 or synchronization=1 and type/initial-state bits are retained in backing-object metadata",
   "set/clear operations require EVENT_MODIFY_STATE and update the retained signaled bit; narrow query requires EVENT_QUERY_STATE and returns retained type/signaled state, with explicit invalid-handle/access-denied statuses",
   "waitable event creation associates dispatcher state with the backing object, nonsignaled waits queue/block the current scheduler thread, set-release wakes queued waiters according to notification/synchronization kind, and synchronization waits consume signal state in both dispatcher and metadata views",
@@ -26,7 +27,7 @@ requirements = [
 ]
 uncertainty = [
   "This is only a narrow internal semantic foundation and is not complete NtCreateEvent/NtClose syscall compatibility",
-  "complete syscall-number coverage, object attributes, root-directory/name handling, previous-state output, exact wait completion status/timeout/alertable behavior, production object deletion, security validation, access-mask normalization, user-output probing, exact validation order, handle auditing, kernel/user handle distinctions, exception behavior, and return-through-real-system-service-table integration remain unimplemented",
+  "complete syscall-number coverage, object attributes, root-directory/name handling, previous-state output, exact wait completion status/timeout/alertable behavior, production object deletion, security validation, access-mask normalization, complete user-output probing edge cases, exact validation order, handle auditing, kernel/user handle distinctions, exception behavior, and return-through-real-system-service-table integration remain unimplemented",
 ]
 
 [provenance]

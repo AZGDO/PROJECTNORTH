@@ -94,7 +94,7 @@ name = "Object manager"
 owner = "object"
 state = "partial"
 specs = ["NT-OB-0001", "NT-OB-0002", "NT-OB-0003", "NT-OB-0004", "NT-OB-0005", "NT-OB-0006", "NT-OB-0007"]
-notes = "Fixed-capacity type-tagged object lifetime and generation-protected handle-table and fixed-capacity namespace-directory infrastructure and narrow target-numbered event create/set/clear/query/close syscall semantics, exact object ABI structures, transactional named-event creation, and checked named-event open, and same-process handle duplication are implemented with host and QEMU tests; object types, namespaces, security validation integration, callbacks, exact handle semantics, quotas, and concurrency remain missing"
+notes = "Fixed-capacity type-tagged object lifetime and generation-protected handle-table and fixed-capacity namespace-directory infrastructure and narrow target-numbered event create/set/clear/query/close syscall semantics with fifth-stack-argument and output-handle marshaling, exact object ABI structures, transactional named-event creation, and checked named-event open, and same-process handle duplication are implemented with host and QEMU tests; object types, namespaces, security validation integration, callbacks, exact handle semantics, quotas, and concurrency remain missing"
 
 [[component]]
 id = "mm"
