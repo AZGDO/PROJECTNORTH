@@ -114,6 +114,7 @@ static mut PROOF_TIMERS: TimerObjectTable<1, 1> = TimerObjectTable::new();
 static mut PROOF_TIMER_SCHEDULER: Scheduler<1> = Scheduler::new();
 static mut PROOF_EVENT_SCHEDULER: Scheduler<1> = Scheduler::new();
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
+static mut OBJECT_CLOSE_FIRST_OK: u8 = 0;
 static mut DEMAND_PAGE_DATA_FRAME: u64 = 0;
 static mut DEMAND_PAGE_TABLE_FRAME: u64 = 0;
 static mut DEMAND_PAGE_RESOLVED: u8 = 0;
@@ -474,7 +475,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         unsafe { core::ptr::write_volatile(count_pointer, count) };
         let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
         let status = nt_close_event(objects, handles, events, argument0 as u32);
-        if count == 2 && status == north_core::NtStatus::INVALID_HANDLE {
+        if count == 1 && status == north_core::NtStatus::SUCCESS {
+            unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(OBJECT_CLOSE_FIRST_OK), 1) };
+        }
+        let first_ok =
+            unsafe { core::ptr::read_volatile(core::ptr::addr_of!(OBJECT_CLOSE_FIRST_OK)) };
+        if count == 2 && first_ok == 1 && status == north_core::NtStatus::INVALID_HANDLE {
             serial::print_str(
                 "NORTH: object syscall close proof ok
 ",
