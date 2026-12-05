@@ -14,7 +14,7 @@ preconditions = ["single controlled boot processor", "proof page tables directly
 requirements = [
   "the first syscall argument arrives through the user rcx to kernel r10 convention used by the proof transition",
   "noncanonical, overflowing, unmapped, or supervisor-only source addresses fail without a kernel dereference",
-  "noncanonical, overflowing, unmapped, supervisor-only, or non-writable destination addresses fail the write without a kernel dereference",
+  "noncanonical, overflowing, unmapped, supervisor-only, or non-writable destination addresses fail the write without a kernel dereference; ring3 explicitly verifies STATUS_ACCESS_VIOLATION for output aimed at its non-writable code page",
   "the query proof validates information class zero and a minimum eight-byte length before writing output",
   "ring3 must be able to read back the exact type/signaled output values before later object proof markers complete",
   "copying refreshes translation at architectural page boundaries so noncontiguous physical backing is not assumed",
