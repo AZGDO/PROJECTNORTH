@@ -1975,33 +1975,60 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(status.0);
     }
     if service == SYSCALL_EVENT_QUERY_SERVICE {
+        if argument1 != 0 {
+            return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
+        }
+        if argument3 < 8 {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument2 == 0 || !unsafe { probe_user_writable_memory(root, argument2, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if return_length_pointer != 0
+            && !unsafe { probe_user_writable_memory(root, return_length_pointer, 4) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
-        if argument1 != 0 || argument3 < 8 {
-            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
-        }
-        let Ok((synchronization, signaled)) =
-            nt_query_event_state(objects, handles, events, argument0 as u32)
-        else {
-            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
-        };
-        let mut information = [0u8; 8];
-        information[..4].copy_from_slice(&u32::from(synchronization).to_le_bytes());
-        information[4..].copy_from_slice(&u32::from(signaled).to_le_bytes());
-        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        let written =
-            unsafe { write_user_memory(root, argument2, information.as_ptr(), information.len()) };
-        if !written {
-            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
-        }
-        serial::print_fmt(format_args!(
-            "NORTH: object syscall query event type{} signaled{}
+        let queried = nt_query_event_state(objects, handles, events, argument0 as u32);
+        let status = match queried {
+            Ok((synchronization, signaled)) => {
+                let mut information = [0u8; 8];
+                information[..4].copy_from_slice(&u32::from(synchronization).to_le_bytes());
+                information[4..].copy_from_slice(&u32::from(signaled).to_le_bytes());
+                if !unsafe { write_user_memory(root, argument2, information.as_ptr(), 8) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                if return_length_pointer != 0 {
+                    let length = 8u32.to_le_bytes();
+                    if !unsafe {
+                        write_user_memory(
+                            root,
+                            return_length_pointer,
+                            length.as_ptr(),
+                            length.len(),
+                        )
+                    } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                }
+                serial::print_fmt(format_args!(
+                    "NORTH: object syscall query event type{} signaled{}
 ",
-            u32::from(synchronization),
-            u32::from(signaled)
-        ));
-        return u64::from(north_core::NtStatus::SUCCESS.0);
+                    u32::from(synchronization),
+                    u32::from(signaled)
+                ));
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
+        };
+        return u64::from(status.0);
     }
     if service == SYSCALL_EVENT_CLOSE_SERVICE {
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -3178,11 +3205,20 @@ unsafe fn enter_syscall_user_mode_proof(
         0x49, 0xb8, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r8, USER_STACK_TOP - 64 (query output)
         0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, // mov r9d, 8
+        0x48, 0xb8, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 80 (return-length output)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax
         0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 24]
         0x49, 0x89, 0xc2, // mov r10, rax
         0xb8, 0x56, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_QUERY_SERVICE
         0x0f, 0x05, // syscall
+        0xa1, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 80] (return length)
+        0x83, 0xf8, 0x08, // cmp eax, 8
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if event query return length was not 8
         0x48, 0xa1, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 64] (query output)
         0x85, 0xc0, // test eax, eax (notification event type)
@@ -3620,6 +3656,9 @@ unsafe fn enter_syscall_user_mode_proof(
         0x49, 0xb8, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r8, USER_STACK_TOP - 64 (query output)
         0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, // mov r9d, 8
+        0x48, 0xb8, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 80 (return-length output)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax
         0xb8, 0x56, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_QUERY_SERVICE
         0x0f, 0x05, // syscall
         0x85, 0xc0, // test eax, eax
