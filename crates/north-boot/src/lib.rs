@@ -1687,10 +1687,15 @@ unsafe fn enter_syscall_user_mode_proof(
             Ok(space) => space,
             Err(_) => return false,
         };
-    let permissions = PagePermissions {
+    let code_permissions = PagePermissions {
+        user_accessible: true,
+        writable: false,
+        executable: true,
+    };
+    let stack_permissions = PagePermissions {
         user_accessible: true,
         writable: true,
-        executable: true,
+        executable: false,
     };
     let mapped = user_space
         .reserve_at_pages(USER_CODE_VIRTUAL, 1)
@@ -1700,7 +1705,7 @@ unsafe fn enter_syscall_user_mode_proof(
                 process_root_frame,
                 USER_CODE_VIRTUAL,
                 &[code_frame / north_mm::PAGE_SIZE],
-                permissions,
+                code_permissions,
                 &mut allocate_table,
             )
         })
@@ -1709,7 +1714,7 @@ unsafe fn enter_syscall_user_mode_proof(
                 process_root_frame,
                 USER_STACK_VIRTUAL,
                 &[stack_frame / north_mm::PAGE_SIZE],
-                permissions,
+                stack_permissions,
                 &mut allocate_table,
             )
         });
@@ -1720,11 +1725,21 @@ unsafe fn enter_syscall_user_mode_proof(
 
     let original_translation = unsafe { translate_identity(pml4_physical, USER_CODE_VIRTUAL) };
     let process_translation = unsafe { translate_identity(process_root_frame, USER_CODE_VIRTUAL) };
+    let stack_translation = unsafe { translate_identity(process_root_frame, USER_STACK_VIRTUAL) };
     let isolation_ok = matches!(original_translation, Ok(None))
         && matches!(
             process_translation,
             Ok(Some(translation)) if translation.physical_address == code_frame
                 && translation.user_accessible
+                && !translation.writable
+                && translation.executable
+        )
+        && matches!(
+            stack_translation,
+            Ok(Some(translation)) if translation.physical_address == stack_frame
+                && translation.user_accessible
+                && translation.writable
+                && !translation.executable
         );
     serial::print_fmt(format_args!(
         "NORTH: process address space isolated{} root {process_root_frame:#x}
