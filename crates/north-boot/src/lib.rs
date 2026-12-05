@@ -13,8 +13,11 @@ pub mod serial;
 pub mod uefi;
 
 use north_core::object::{HandleTable, ObjectTable};
+use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
-    nt_close_event, nt_create_event, EventObjectTable, EVENT_ALL_ACCESS,
+    nt_close_event, nt_close_timer, nt_create_event, nt_create_timer, nt_expire_timer_object,
+    nt_set_timer, nt_wait_timer, EventObjectTable, TimerObjectTable, EVENT_ALL_ACCESS,
+    TIMER_ALL_ACCESS,
 };
 use north_hal_x64::acpi::{
     parse_hpet, parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count,
@@ -106,6 +109,8 @@ static mut NORTH_ISA_TIMER_SEEN: u32 = 0;
 static mut PROOF_OBJECTS: ObjectTable<4> = ObjectTable::new();
 static mut PROOF_HANDLES: HandleTable<4> = HandleTable::new();
 static mut PROOF_EVENTS: EventObjectTable<2, 2> = EventObjectTable::new();
+static mut PROOF_TIMERS: TimerObjectTable<1, 1> = TimerObjectTable::new();
+static mut PROOF_TIMER_SCHEDULER: Scheduler<1> = Scheduler::new();
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
 static mut DEMAND_PAGE_DATA_FRAME: u64 = 0;
 static mut DEMAND_PAGE_TABLE_FRAME: u64 = 0;
@@ -893,6 +898,72 @@ unsafe fn apic_timer_proof() -> bool {
     lapic_count != 0 && isa_count != 0
 }
 
+/// Prove that interrupt-observed timer ticks can expire a dispatcher timer
+/// object and wake its queued scheduler waiter. The actual programming and
+/// expiration remain controlled and single-processor; this is not production
+/// clock or preemptive scheduling policy.
+///
+/// # Safety
+/// Requires the proof interrupt handlers and controlled APIC/PIT programming
+/// already established by `apic_timer_proof`. External interrupts are enabled
+/// only for the bounded tick-observation window.
+unsafe fn dispatcher_timer_interrupt_proof() -> bool {
+    let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+    let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+    let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
+    let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMER_SCHEDULER) };
+    let baseline = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_LAPIC_TIMER_SEEN)) };
+    let Ok((handle, object)) = nt_create_timer(objects, handles, timers, TIMER_ALL_ACCESS, 1)
+    else {
+        serial::print_str("NORTH: irq timer create failed\n");
+        return false;
+    };
+    if nt_set_timer(objects, handles, timers, handle, u64::from(baseline), 4, 0)
+        != north_core::NtStatus::SUCCESS
+    {
+        serial::print_str("NORTH: irq timer set failed\n");
+        return false;
+    }
+    let Ok(thread) = scheduler.spawn(8, 10) else {
+        serial::print_str("NORTH: irq timer thread failed\n");
+        return false;
+    };
+    if scheduler.schedule_next() != Ok(thread)
+        || nt_wait_timer(objects, handles, timers, scheduler, handle)
+            != north_core::NtStatus::PENDING
+    {
+        serial::print_str("NORTH: irq timer wait failed\n");
+        return false;
+    }
+
+    unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
+    let mut spins = 0usize;
+    let mut observed = baseline;
+    while spins < 100_000_000 {
+        observed = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_LAPIC_TIMER_SEEN)) };
+        if observed >= baseline.saturating_add(4) {
+            break;
+        }
+        core::hint::spin_loop();
+        spins += 1;
+    }
+    unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
+    let expired = nt_expire_timer_object(timers, scheduler, object, u64::from(observed));
+    let state = scheduler
+        .thread(thread)
+        .map(|control| control.state)
+        .unwrap_or(ThreadState::Terminated);
+    let closed = nt_close_timer(objects, handles, timers, handle);
+    serial::print_fmt(format_args!(
+        "NORTH: irq dispatcher timer base {baseline} observed {observed} expired{} wake{} spins{spins}\n",
+        matches!(expired, Ok(true)) as u8,
+        (state == ThreadState::Ready) as u8,
+    ));
+    matches!(expired, Ok(true))
+        && state == ThreadState::Ready
+        && closed == north_core::NtStatus::SUCCESS
+}
+
 /// Validate HPET and use its main counter to measure the LAPIC timer frequency.
 ///
 /// # Safety
@@ -1291,6 +1362,14 @@ pub unsafe fn boot_proof(
     }
     if !unsafe { hpet_lapic_calibration_proof(hpet_physical) } {
         serial::print_str("NORTH: hpet calibration validation failed\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    }
+
+    if !unsafe { dispatcher_timer_interrupt_proof() } {
+        serial::print_str(
+            "NORTH: irq dispatcher timer validation failed
+",
+        );
         return Err(uefi::EFI_LOAD_ERROR);
     }
 

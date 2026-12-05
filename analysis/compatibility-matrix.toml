@@ -69,8 +69,8 @@ id = "hal"
 name = "Hardware abstraction layer"
 owner = "hal"
 state = "partial"
-specs = ["NT-HAL-0005", "NT-HAL-0006", "NT-HAL-0007", "NT-HAL-0008", "NT-HAL-0009", "NT-HAL-0010"]
-notes = "UEFI ACPI RSDP discovery, checksum-validated XSDT inventory, MADT CPU/I/O-APIC/interrupt-source-override inventory, QEMU APIC/FACP/HPET presence proof, local-APIC timer delivery, controlled I/O-APIC ISA-timer routing, and HPET-based LAPIC frequency calibration, and cooperative kernel context switching are implemented; production interrupt objects/routing, production clock policy, x2APIC, ACPI namespace, DMA, MSI, production syscall semantics, and SMP remain missing"
+specs = ["NT-HAL-0005", "NT-HAL-0006", "NT-HAL-0007", "NT-HAL-0008", "NT-HAL-0009", "NT-HAL-0010", "NT-HAL-0011"]
+notes = "UEFI ACPI RSDP discovery, checksum-validated XSDT inventory, MADT CPU/I/O-APIC/interrupt-source-override inventory, QEMU APIC/FACP/HPET presence proof, local-APIC timer delivery, controlled I/O-APIC ISA-timer routing, and HPET-based LAPIC frequency calibration, interrupt-driven dispatcher timer expiry/wakeup proof, and cooperative kernel context switching are implemented; production interrupt objects/routing, production clock policy, x2APIC, ACPI namespace, DMA, MSI, production syscall semantics, and SMP remain missing"
 
 [[component]]
 id = "ke"

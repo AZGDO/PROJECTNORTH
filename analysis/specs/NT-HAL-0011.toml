@@ -1,0 +1,28 @@
+id = "NT-HAL-0011"
+title = "Interrupt-driven dispatcher timer proof integration"
+state = "specified"
+owner = "hal"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["python3 scripts/run_boot_proof.py: QEMU APIC timer IRQ dispatcher expiration serial marker"]
+
+[behavior]
+summary = "The controlled bare-metal proof programs local-APIC timer interrupts, creates a synchronization dispatcher timer object through the internal object/handle foundation, queues a scheduler waiter, observes at least four interrupt-delivered timer ticks, expires the timer at the observed logical tick, proves deterministic waiter wakeup, removes the object through its specialized close operation, and emits serial evidence before the remaining boot proofs."
+preconditions = ["single-processor QEMU/OVMF proof boot", "proof IDT, LAPIC, I/O APIC, and timer programming already validated", "external interrupts enabled only for the bounded tick-observation window"]
+requirements = [
+  "timer creation and programming must succeed before interrupts are re-enabled",
+  "the unsignaled timer wait must queue and block the scheduler thread before tick observation",
+  "the LAPIC interrupt handler must independently increment the observed interrupt count",
+  "expiration must occur only after the observed count reaches the programmed logical due tick",
+  "expiration must wake the queued waiter and specialized close must destroy the object state",
+  "the serial marker must include baseline, observed count, expiration result, wake result, and bounded spin count",
+]
+uncertainty = [
+  "This is a controlled integration proof, not production NT clock interrupt or preemptive scheduling semantics",
+  "tick conversion uses interrupt counts rather than calibrated NT time units, interrupt entry does not yet dispatch kernel scheduling inline, APIC/HPET clock policy, SMP affinity, timer coalescing, dynamic tick modes, DPC processing, IRQL enforcement, and production object deletion callbacks remain unimplemented",
+]
+
+[provenance]
+notes = "Black-box proof of PROJECTNORTH behavior under QEMU/OVMF; it does not assert corresponding Microsoft internal behavior."
