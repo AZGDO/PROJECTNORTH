@@ -20,6 +20,7 @@ requirements = [
   "STAR stores the kernel SYSCALL selector in bits 47:32 and SYSRET base in bits 63:48",
   "EFER.SCE is enabled and LSTAR names the controlled proof handler",
   "the controlled proof masks interrupts across syscall entry through SFMASK",
+  "the proof handler executes swapgs and accesses CPU-local state through kernel GS before returning or reporting",
   "user code and stack mappings are user-accessible at every paging level while low kernel identity pages remain supervisor-only",
   "ring3 entry uses architecturally ordered IRET frame fields",
   "the first syscall returns through SYSRET to the next user instruction; the second produces serial evidence and controlled bugcheck evidence",

@@ -23,6 +23,7 @@ use north_hal_x64::apic::{
     LAPIC_LVT_TIMER, LAPIC_SPURIOUS_VECTOR, LAPIC_TIMER_DIVIDE, LAPIC_TIMER_DIVIDE_BY_16,
     LAPIC_TIMER_INITIAL_COUNT, PIT_CHANNEL0_PORT, PIT_CHANNEL0_RATE_GENERATOR, PIT_COMMAND_PORT,
 };
+use north_hal_x64::cpu_local::{CpuLocalState, IA32_KERNEL_GS_BASE};
 use north_hal_x64::cpu_tables::{
     initialize_kernel_gdt, install_idt_gate, load_idt, load_kernel_gdt, InterruptGateDescriptor,
     TaskStateSegment, IDT_VECTORS, KERNEL_CODE_SELECTOR, KERNEL_GDT_ENTRIES, SYSRET_BASE_SELECTOR,
@@ -93,8 +94,13 @@ static mut NORTH_INT3_SEEN: u8 = 0;
 static mut NORTH_LAPIC_TIMER_SEEN: u32 = 0;
 #[no_mangle]
 static mut NORTH_ISA_TIMER_SEEN: u32 = 0;
-#[no_mangle]
-static mut NORTH_SYSCALL_SEEN: u32 = 0;
+static mut CPU_LOCAL_STATE: CpuLocalState = CpuLocalState {
+    self_address: 0,
+    kernel_rsp0: 0,
+    user_rsp_scratch: 0,
+    cpu_index: 0,
+    nested_entries: 0,
+};
 
 const LAPIC_EOI_ADDRESS: u64 = LAPIC_BASE + LAPIC_EOI as u64;
 
@@ -266,7 +272,11 @@ unsafe extern "C" fn isa_timer_handler() {
 
 #[no_mangle]
 unsafe extern "efiapi" fn north_syscall_second_report() -> ! {
-    serial::print_str("NORTH: syscall ring3 roundtrip count 2\n");
+    let count =
+        unsafe { core::ptr::read_volatile(core::ptr::addr_of!(CPU_LOCAL_STATE.nested_entries)) };
+    serial::print_fmt(format_args!(
+        "NORTH: syscall ring3 roundtrip count {count}\n"
+    ));
     unsafe {
         core::arch::asm!(
             "xor eax, eax",
@@ -284,17 +294,17 @@ unsafe extern "efiapi" fn north_syscall_second_report() -> ! {
 #[unsafe(naked)]
 unsafe extern "C" fn syscall_proof_handler() {
     core::arch::naked_asm!(
-        "inc dword ptr [rip + {}]",
-        "cmp dword ptr [rip + {}], 2",
+        "swapgs",
+        "inc dword ptr gs:[28]",
+        "cmp dword ptr gs:[28], 2",
         "jb 2f",
         "cli",
         "and rsp, -16",
         "sub rsp, 32",
         "call {}",
         "2:",
+        "swapgs",
         "sysretq",
-        sym NORTH_SYSCALL_SEEN,
-        sym NORTH_SYSCALL_SEEN,
         sym north_syscall_second_report
     )
 }
@@ -712,8 +722,14 @@ unsafe fn enter_syscall_user_mode_proof(code_frame: u64, stack_frame: u64) -> bo
     tables.pml4[0] |= PAGE_USER;
 
     let handler = syscall_proof_handler as *const () as usize as u64;
+    let cpu_local = unsafe { &mut *core::ptr::addr_of_mut!(CPU_LOCAL_STATE) };
+    let cpu_local_base = core::ptr::from_mut(cpu_local) as u64;
+    cpu_local.self_address = cpu_local_base;
+    cpu_local.kernel_rsp0 = stack_frame + 4096;
+    cpu_local.nested_entries = 0;
     unsafe {
         write_msr(IA32_EFER, read_msr(IA32_EFER) | EFER_SYSCALL_ENABLE);
+        write_msr(IA32_KERNEL_GS_BASE, cpu_local_base);
         write_msr(
             IA32_STAR,
             star_value(KERNEL_CODE_SELECTOR, SYSRET_BASE_SELECTOR),

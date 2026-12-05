@@ -6,6 +6,7 @@
 
 pub mod acpi;
 pub mod apic;
+pub mod cpu_local;
 pub mod cpu_tables;
 pub mod paging;
 pub mod syscall;
