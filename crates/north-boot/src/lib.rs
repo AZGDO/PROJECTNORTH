@@ -16,8 +16,8 @@ use north_core::object::{HandleTable, ObjectTable};
 use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
     nt_close_event, nt_close_timer, nt_create_event, nt_create_timer, nt_expire_due_timers,
-    nt_set_timer, nt_wait_timer, EventObjectTable, TimerObjectTable, EVENT_ALL_ACCESS,
-    TIMER_ALL_ACCESS,
+    nt_set_event, nt_set_timer, nt_wait_event, nt_wait_timer, EventObjectTable, TimerObjectTable,
+    EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
 use north_hal_x64::acpi::{
     parse_hpet, parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count,
@@ -112,6 +112,7 @@ static mut PROOF_HANDLES: HandleTable<4> = HandleTable::new();
 static mut PROOF_EVENTS: EventObjectTable<2, 2> = EventObjectTable::new();
 static mut PROOF_TIMERS: TimerObjectTable<1, 1> = TimerObjectTable::new();
 static mut PROOF_TIMER_SCHEDULER: Scheduler<1> = Scheduler::new();
+static mut PROOF_EVENT_SCHEDULER: Scheduler<1> = Scheduler::new();
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
 static mut DEMAND_PAGE_DATA_FRAME: u64 = 0;
 static mut DEMAND_PAGE_TABLE_FRAME: u64 = 0;
@@ -359,6 +360,8 @@ unsafe extern "sysv64" fn north_syscall_second_report() {
 const SYSCALL_PROOF_SERVICE: u64 = 0x4e;
 const SYSCALL_EVENT_CREATE_SERVICE: u64 = 0x48;
 const SYSCALL_EVENT_CLOSE_SERVICE: u64 = 0x0f;
+const SYSCALL_EVENT_SET_SERVICE: u64 = 0x0e;
+const SYSCALL_WAIT_SINGLE_SERVICE: u64 = 0x04;
 const SYSCALL_PROOF_RESULT: u64 = 0x4e4f_5254;
 const SYSCALL_PROOF_USER_SECRET: u64 = 0x1122_3344_5566_7788;
 
@@ -422,9 +425,46 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
-        return nt_create_event(objects, handles, events, EVENT_ALL_ACCESS, 0, false)
+        let created = nt_create_event(objects, handles, events, EVENT_ALL_ACCESS, 0, false)
             .map(|(handle, _)| u64::from(handle))
             .unwrap_or(u64::MAX);
+        serial::print_fmt(format_args!(
+            "NORTH: object syscall create handle {created:#x}
+"
+        ));
+        return created;
+    }
+    if service == SYSCALL_EVENT_SET_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
+        let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
+        let status = nt_set_event(objects, handles, events, scheduler, argument0 as u32);
+        serial::print_fmt(format_args!(
+            "NORTH: object syscall set status {:#x} handle {:#x}
+",
+            status.0, argument0
+        ));
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_WAIT_SINGLE_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
+        let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
+        let status = nt_wait_event(objects, handles, events, scheduler, argument0 as u32);
+        serial::print_fmt(format_args!(
+            "NORTH: object syscall wait status {:#x} handle {:#x}
+",
+            status.0, argument0
+        ));
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: object syscall wait proof ok
+",
+            );
+        }
+        return u64::from(status.0);
     }
     if service == SYSCALL_EVENT_CLOSE_SERVICE {
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -1305,11 +1345,26 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0xb8, 0x48, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
         0x0f, 0x05, // syscall
-        0x48, 0x89, 0xc3, // mov rbx, rax (event handle)
-        0x4c, 0x89, 0xda, // mov r10, rbx
+        0x48, 0xa3, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 24], rax (event handle)
+        0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 24]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x0e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_SET_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 24]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 24]
+        0x49, 0x89, 0xc2, // mov r10, rax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
-        0x4c, 0x89, 0xda, // mov r10, rbx
+        0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 24]
+        0x49, 0x89, 0xc2, // mov r10, rax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
         0x31, 0xc0, // xor eax, eax
@@ -1388,6 +1443,14 @@ unsafe fn enter_syscall_user_mode_proof(
     cpu_local.kernel_rsp0 =
         core::ptr::addr_of_mut!(kernel_stack.0).cast::<u8>() as u64 + kernel_stack.0.len() as u64;
     cpu_local.nested_entries = 0;
+    let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
+    if scheduler.spawn(8, 1).is_err() || scheduler.schedule_next().is_err() {
+        serial::print_str(
+            "NORTH: syscall scheduler initialization failed
+",
+        );
+        return false;
+    }
     unsafe {
         write_msr(IA32_EFER, read_msr(IA32_EFER) | EFER_SYSCALL_ENABLE);
         write_msr(IA32_KERNEL_GS_BASE, cpu_local_base);
