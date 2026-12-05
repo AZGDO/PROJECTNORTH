@@ -9,7 +9,7 @@ implementation = "crates/north-ps/src/thread_object.rs"
 tests = ["cargo test --workspace: north-ps waitable thread object lifecycle/rollback/access tests"]
 
 [behavior]
-summary = "The fixed-capacity process/thread foundation creates a scheduler thread and generation-protected thread object transactionally, records process/thread identity in object metadata, supports opening additional handles by internal thread identity, exposes narrow scheduler state through query-enabled handles, exposes a narrow notification completion-event state, blocks waiters through the scheduler, pins the backing object for each queued wait, releases that reference when the wait completes or is canceled, signals one waiter when the represented thread is terminated through a modify-enabled handle, removes completion state when specialized close destroys the object, and rolls back scheduler/object/handle state if any creation stage fails."
+summary = "The fixed-capacity process/thread foundation creates a scheduler thread and generation-protected thread object transactionally, records process/thread identity in object metadata, supports opening additional handles by internal thread identity, exposes narrow scheduler state through query-enabled handles, exposes a narrow notification completion-event state, blocks waiters through the scheduler, pins the backing object for each queued wait, releases that reference when the wait completes or is canceled, records the caller-supplied exit status and signals waiters when the represented thread is terminated through a modify-enabled handle, removes completion state when specialized close destroys the object, and rolls back scheduler/object/handle state if any creation stage fails."
 preconditions = ["single-threaded or externally synchronized proof use", "the target process is represented by an internal fixed-capacity index rather than a process handle", "one object association is allowed per scheduler thread", "fixed object and waiter capacity is selected statically"]
 requirements = [
   "thread creation requires a live initializing/active process and valid scheduler priority/quantum",
@@ -18,13 +18,13 @@ requirements = [
   "querying requires query access and reports internal scheduler state rather than an NT thread information class",
   "waiting requires synchronization access and termination requires terminate access",
   "waiting on an unsignaled thread object queues and blocks the current scheduler thread",
-  "termination transitions the represented scheduler thread and signals the completion event exactly once in this narrow model",
+  "termination transitions the represented scheduler thread, stores its exit status in the narrow object entry, and signals the completion event exactly once in this narrow model",
   "queued waits hold object references so handle close cannot destroy an object still needed by a waiter",
   "closing the final handle removes object completion state but does not terminate or erase the underlying scheduler thread",
 ]
 uncertainty = [
   "This is not exact NtCreateThread, NtCreateThreadEx, NtTerminateThread, NtWaitForSingleObject, or thread object semantics",
-  "thread contexts, start routines, process handles, exit statuses, suspend/resume, scheduling of the initial thread, object security, exact access masks, multiple wait completion state, alertability/APCs, cleanup integration for the waiting thread itself, SMP locking, IRQL policy, and production object lifecycle callbacks remain unimplemented",
+  "thread contexts, start routines, process handles, exact exit-status propagation to processes, suspend/resume, scheduling of the initial thread, object security, exact access masks, multiple wait completion state, alertability/APCs, cleanup integration for the waiting thread itself, SMP locking, IRQL policy, and production object lifecycle callbacks remain unimplemented",
   "notification-event wakeup is treated as wait completion; no reacquisition protocol is implied",
 ]
 

@@ -35,6 +35,7 @@ pub struct ThreadObjectEntry<const WAITERS: usize> {
     object_index: usize,
     process: usize,
     thread: usize,
+    exit_status: Option<u32>,
     completion: Event<WAITERS>,
 }
 
@@ -95,6 +96,7 @@ impl<const THREAD_OBJECTS: usize, const WAITERS: usize> ThreadObjectTable<THREAD
             object_index,
             process,
             thread,
+            exit_status: None,
             completion: Event::new(EventKind::Notification, false),
         });
         Ok(index)
@@ -346,6 +348,7 @@ pub struct ThreadSnapshot {
     pub priority: u8,
     pub suspend_count: u32,
     pub total_ticks: u64,
+    pub exit_status: Option<u32>,
 }
 
 /// Query narrow scheduler state through a query-enabled thread handle.
@@ -388,6 +391,7 @@ pub fn nt_query_thread<
         priority: control.priority,
         suspend_count: control.suspend_count,
         total_ticks: control.total_ticks,
+        exit_status: entry.exit_status,
     })
 }
 
@@ -580,6 +584,7 @@ pub fn nt_terminate_thread<
     thread_objects: &mut ThreadObjectTable<THREAD_OBJECTS, WAITERS>,
     threads: &mut ThreadManager<THREADS>,
     handle: u32,
+    exit_status: u32,
 ) -> NtStatus {
     let object = match handles.resolve(handle, ObjectTypeTag::Thread, THREAD_TERMINATE_ACCESS) {
         Ok(object) => object,
@@ -597,6 +602,9 @@ pub fn nt_terminate_thread<
     };
     if threads.terminate_thread(thread).is_err() {
         return NtStatus::UNSUCCESSFUL;
+    }
+    if let Some(entry) = thread_objects.entry_mut_for_object(object) {
+        entry.exit_status = Some(exit_status);
     }
     let Ok((signaled, woken)) =
         thread_objects.signal_terminated_detailed(thread, threads.scheduler_mut())
@@ -711,8 +719,21 @@ mod tests {
                 &mut thread_objects,
                 &mut threads,
                 created.handle,
+                0x42,
             ),
             NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_query_thread(
+                &objects,
+                &handles,
+                &thread_objects,
+                &threads,
+                created.handle
+            )
+            .unwrap()
+            .exit_status,
+            Some(0x42)
         );
         assert_eq!(
             threads.scheduler().thread(created.thread).unwrap().state,
@@ -792,6 +813,7 @@ mod tests {
                 &mut thread_objects,
                 &mut threads,
                 created.handle,
+                0x33,
             ),
             NtStatus::SUCCESS
         );
@@ -880,6 +902,7 @@ mod tests {
                 &mut thread_objects,
                 &mut threads,
                 terminate_handle,
+                0x44,
             ),
             NtStatus::SUCCESS
         );
@@ -951,6 +974,7 @@ mod tests {
                 priority: 8,
                 suspend_count: 1,
                 total_ticks: 0,
+                exit_status: None,
             })
         );
         assert_eq!(
@@ -1099,6 +1123,7 @@ mod tests {
                 &mut thread_objects,
                 &mut threads,
                 created.handle,
+                0,
             ),
             NtStatus::ACCESS_DENIED
         );
