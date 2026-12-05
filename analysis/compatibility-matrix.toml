@@ -110,7 +110,7 @@ name = "Process and thread manager"
 owner = "process"
 state = "partial"
 specs = ["NT-PS-0001", "NT-PS-0002", "NT-PS-0003"]
-notes = "Fixed-capacity process lifecycle, independent virtual-range state, process-local handle-table integration, process-bound scheduler-thread infrastructure, and PE32+ structural parsing are implemented with host tests; threads, process objects, images/sections, tokens, jobs, notifications, exact lifecycle semantics, and complete production synchronization semantics remain missing"
+notes = "Fixed-capacity process lifecycle, independent virtual-range state, process-local handle-table integration, process-bound scheduler-thread infrastructure, and PE32+ structural/export parsing are implemented with host tests; threads, process objects, images/sections, tokens, jobs, notifications, exact lifecycle semantics, and complete production synchronization semantics remain missing"
 
 [[component]]
 id = "se"

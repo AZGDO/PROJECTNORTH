@@ -70,11 +70,29 @@ pub struct SectionHeader {
     pub characteristics: u32,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DataDirectory {
+    pub virtual_address: u32,
+    pub size: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExportDirectory {
+    pub ordinal_base: u32,
+    pub function_count: u32,
+    pub name_count: u32,
+    pub functions_rva: u32,
+    pub names_rva: u32,
+    pub ordinals_rva: u32,
+    pub name_rva: u32,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct PeImage64<'a> {
     data: &'a [u8],
     pub coff: CoffHeader,
     pub optional: OptionalHeader64,
+    optional_offset: usize,
     section_table_offset: usize,
 }
 
@@ -123,6 +141,7 @@ impl<'a> PeImage64<'a> {
             data,
             coff,
             optional,
+            optional_offset,
             section_table_offset: optional_end,
         };
         let count = usize::from(coff.section_count);
@@ -181,6 +200,71 @@ impl<'a> PeImage64<'a> {
         Err(PeError::RvaNotMapped)
     }
 
+    pub fn data_directory(&self, index: u32) -> Result<Option<DataDirectory>, PeError> {
+        if index >= self.optional.data_directory_count {
+            return Ok(None);
+        }
+        let directory_offset = self.optional_offset
+            + 112
+            + usize::try_from(index).map_err(|_| PeError::Truncated)? * 8;
+        if directory_offset + 8 > self.section_table_offset {
+            return Err(PeError::UnsupportedOptionalHeader);
+        }
+        Ok(Some(DataDirectory {
+            virtual_address: u32_le(self.data, directory_offset)?,
+            size: u32_le(self.data, directory_offset + 4)?,
+        }))
+    }
+
+    pub fn export_directory(&self) -> Result<Option<ExportDirectory>, PeError> {
+        let Some(directory) = self.data_directory(0)? else {
+            return Ok(None);
+        };
+        if directory.virtual_address == 0 {
+            return Ok(None);
+        }
+        let offset = self.rva_to_offset(directory.virtual_address)?;
+        let bytes = self.bytes_at_offset(offset, 40).ok_or(PeError::Truncated)?;
+        Ok(Some(ExportDirectory {
+            ordinal_base: u32_le(bytes, 16)?,
+            function_count: u32_le(bytes, 20)?,
+            name_count: u32_le(bytes, 24)?,
+            functions_rva: u32_le(bytes, 28)?,
+            names_rva: u32_le(bytes, 32)?,
+            ordinals_rva: u32_le(bytes, 36)?,
+            name_rva: u32_le(bytes, 12)?,
+        }))
+    }
+
+    pub fn find_export(&self, wanted: &[u8]) -> Result<Option<u32>, PeError> {
+        let Some(exports) = self.export_directory()? else {
+            return Ok(None);
+        };
+        for index in 0..exports.name_count {
+            let names_offset = self.rva_to_offset(exports.names_rva + index * 4)?;
+            let name_rva = u32_le(self.data, names_offset)?;
+            let mut cursor = self.rva_to_offset(name_rva)?;
+            let mut matched = true;
+            for expected in wanted {
+                if self.data.get(cursor) != Some(expected) {
+                    matched = false;
+                    break;
+                }
+                cursor += 1;
+            }
+            if matched && self.data.get(cursor) == Some(&0) {
+                let ordinals_offset = self.rva_to_offset(exports.ordinals_rva + index * 2)?;
+                let ordinal = u32::from(u16_le(self.data, ordinals_offset)?);
+                if ordinal >= exports.function_count {
+                    return Err(PeError::InvalidSectionBounds);
+                }
+                let functions_offset = self.rva_to_offset(exports.functions_rva + ordinal * 4)?;
+                return u32_le(self.data, functions_offset).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
     #[must_use]
     pub fn bytes_at_offset(&self, offset: usize, len: usize) -> Option<&'a [u8]> {
         self.data.get(offset..offset.checked_add(len)?)
@@ -208,6 +292,21 @@ mod tests {
         data[0xbc..0xc0].copy_from_slice(&0x200u32.to_le_bytes());
         data[0xd0..0xd4].copy_from_slice(&0x2000u32.to_le_bytes());
         data[0x98 + 108..0x98 + 112].copy_from_slice(&16u32.to_le_bytes());
+        data[0x108..0x10c].copy_from_slice(&0x1010u32.to_le_bytes());
+        data[0x10c..0x110].copy_from_slice(&40u32.to_le_bytes());
+        let export = 0x210;
+        data[export + 12..export + 16].copy_from_slice(&0x1050u32.to_le_bytes());
+        data[export + 16..export + 20].copy_from_slice(&1u32.to_le_bytes());
+        data[export + 20..export + 24].copy_from_slice(&1u32.to_le_bytes());
+        data[export + 24..export + 28].copy_from_slice(&1u32.to_le_bytes());
+        data[export + 28..export + 32].copy_from_slice(&0x1040u32.to_le_bytes());
+        data[export + 32..export + 36].copy_from_slice(&0x1044u32.to_le_bytes());
+        data[export + 36..export + 40].copy_from_slice(&0x1048u32.to_le_bytes());
+        data[0x240..0x244].copy_from_slice(&0x1100u32.to_le_bytes());
+        data[0x244..0x248].copy_from_slice(&0x105au32.to_le_bytes());
+        data[0x248..0x24a].copy_from_slice(&0u16.to_le_bytes());
+        data[0x250..0x25a].copy_from_slice(b"image.dll ");
+        data[0x25a..0x266].copy_from_slice(b"DriverEntry ");
         let section = 0x188;
         data[section..section + 5].copy_from_slice(b".text");
         data[section + 8..section + 12].copy_from_slice(&0x100u32.to_le_bytes());
@@ -229,6 +328,16 @@ mod tests {
         assert_eq!(&section.name[..5], b".text");
         assert_eq!(image.rva_to_offset(0x1001), Ok(0x201));
         assert_eq!(image.rva_to_offset(0x1200), Err(PeError::RvaNotMapped));
+    }
+
+    #[test]
+    fn export_directory_names_resolve_to_function_rvas() {
+        let data = fixture();
+        let image = PeImage64::parse(&data).unwrap();
+        let exports = image.export_directory().unwrap().unwrap();
+        assert_eq!(exports.name_count, 1);
+        assert_eq!(image.find_export(b"DriverEntry"), Ok(Some(0x1100)));
+        assert_eq!(image.find_export(b"Missing"), Ok(None));
     }
 
     #[test]
