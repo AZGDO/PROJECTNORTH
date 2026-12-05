@@ -8,6 +8,9 @@
 
 use crate::virtual_space::{VirtualSpaceAllocator, VirtualSpaceError};
 use crate::PAGE_SIZE;
+use north_hal_x64::paging::{
+    map_small_page_identity_with_permissions, unmap_small_page_identity, PagingError,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AddressSpaceError {
@@ -20,6 +23,7 @@ pub enum AddressSpaceError {
     AlreadyMapped,
     Unmapped,
     AccessDenied,
+    Paging(PagingError),
 }
 
 impl From<VirtualSpaceError> for AddressSpaceError {
@@ -134,6 +138,68 @@ impl<const RANGES: usize, const PAGES: usize> AddressSpace<RANGES, PAGES> {
                 permissions: permissions_for(offset),
             });
         }
+        Ok(())
+    }
+
+    /// Map exactly reserved pages into both this sparse metadata model and a
+    /// four-level x64 hardware hierarchy whose tables are directly accessible
+    /// at physical addresses. Metadata validation is transactional: it is
+    /// committed only after every hardware leaf is installed. If hardware
+    /// mapping fails partway, already installed leaves are unmapped before the
+    /// error is returned; empty intermediate table frames may remain allocated
+    /// because their ownership belongs to the caller's table-frame allocator.
+    ///
+    /// `frames` are page-frame numbers, while the HAL receives physical byte
+    /// addresses. TLB invalidation is unnecessary for newly absent mappings;
+    /// rollback invalidation/shootdowns remain the caller's responsibility.
+    ///
+    /// # Safety
+    /// The hardware hierarchy requirements of
+    /// `map_small_page_identity_with_permissions` apply to every page. Frames
+    /// must be exclusively owned backing pages and table frames returned by
+    /// `allocate_table` must be valid directly accessible aligned frames.
+    pub unsafe fn map_reserved_pages_hardware_identity<F>(
+        &mut self,
+        root_physical: u64,
+        virtual_address: u64,
+        frames: &[u64],
+        permissions: PagePermissions,
+        allocate_table: &mut F,
+    ) -> Result<(), AddressSpaceError>
+    where
+        F: FnMut() -> Option<u64>,
+    {
+        let mut transaction = *self;
+        transaction.map_reserved_pages(virtual_address, frames, permissions)?;
+        for (mapped_pages, (offset, frame)) in frames.iter().copied().enumerate().enumerate() {
+            let page_virtual = virtual_address
+                .checked_add(offset as u64 * PAGE_SIZE)
+                .ok_or(AddressSpaceError::RangeOverflow)?;
+            let physical = frame
+                .checked_mul(PAGE_SIZE)
+                .ok_or(AddressSpaceError::RangeOverflow)?;
+            let result = unsafe {
+                map_small_page_identity_with_permissions(
+                    root_physical,
+                    page_virtual,
+                    physical,
+                    permissions.user_accessible,
+                    permissions.writable,
+                    permissions.executable,
+                    allocate_table,
+                )
+            };
+            if let Err(error) = result {
+                for rollback_offset in 0..mapped_pages {
+                    let rollback_virtual = virtual_address
+                        .checked_add(rollback_offset as u64 * PAGE_SIZE)
+                        .ok_or(AddressSpaceError::RangeOverflow)?;
+                    let _ = unsafe { unmap_small_page_identity(root_physical, rollback_virtual) };
+                }
+                return Err(AddressSpaceError::Paging(error));
+            }
+        }
+        *self = transaction;
         Ok(())
     }
 
@@ -295,6 +361,7 @@ impl<const RANGES: usize, const PAGES: usize> AddressSpace<RANGES, PAGES> {
 mod tests {
     extern crate std;
     use super::*;
+    use north_hal_x64::paging::translate_identity;
     use std::vec;
 
     #[test]
@@ -390,6 +457,61 @@ mod tests {
             space.write_virtual(base + PAGE_SIZE, &[1], &mut writer),
             Err(AddressSpaceError::Unmapped)
         );
+    }
+
+    #[test]
+    fn hardware_identity_mapping_matches_sparse_metadata_and_permissions() {
+        #[repr(align(4096))]
+        struct Frame([u8; 4096]);
+
+        let root = Frame([0; 4096]);
+        assert_eq!(root.0.len(), 4096);
+        let tables = [Frame([0; 4096]), Frame([0; 4096]), Frame([0; 4096])];
+        let target = Frame([0; 4096]);
+        let root_address = &root as *const Frame as u64;
+        let target_address = &target as *const Frame as u64;
+        let target_frame = target_address / PAGE_SIZE;
+        let virtual_address = 0x1000_0000;
+        let mut space = AddressSpace::<2, 1>::new(virtual_address / PAGE_SIZE, 1).unwrap();
+        space.reserve_at_pages(virtual_address, 1).unwrap();
+        let mut next_table = 0usize;
+        let mut allocate = || {
+            let frame = tables.get(next_table)?;
+            next_table += 1;
+            Some(frame as *const Frame as u64)
+        };
+        let permissions = PagePermissions {
+            user_accessible: true,
+            writable: false,
+            executable: false,
+        };
+        unsafe {
+            space
+                .map_reserved_pages_hardware_identity(
+                    root_address,
+                    virtual_address,
+                    &[target_frame],
+                    permissions,
+                    &mut allocate,
+                )
+                .unwrap()
+        };
+        assert_eq!(space.mapped_page_count(), 1);
+        assert_eq!(
+            space.mapping_for_page(virtual_address / PAGE_SIZE),
+            Some(PageMapping {
+                virtual_page: virtual_address / PAGE_SIZE,
+                physical_frame: target_frame,
+                permissions,
+            })
+        );
+        let translation = unsafe { translate_identity(root_address, virtual_address) }
+            .unwrap()
+            .unwrap();
+        assert_eq!(translation.physical_address, target_address);
+        assert!(translation.user_accessible);
+        assert!(!translation.writable);
+        assert!(!translation.executable);
     }
 
     #[test]

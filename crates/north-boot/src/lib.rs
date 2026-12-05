@@ -57,6 +57,7 @@ use north_kernel::{
     boot_memory_descriptors, validate_boot_handoff_static, BootHandoff, BOOT_HANDOFF_ABI_VERSION,
     BOOT_HANDOFF_MAGIC,
 };
+use north_mm::address_space::{AddressSpace, PagePermissions};
 use north_mm::{memory_map_stats, BitmapFrameAllocator};
 use uefi::{BootServicesRef, EfiHandle, EFI_SUCCESS};
 
@@ -1681,24 +1682,37 @@ unsafe fn enter_syscall_user_mode_proof(
         table_index += usize::from(frame.is_some());
         frame
     };
-    let mapped = unsafe {
-        map_small_page_identity(
-            process_root_frame,
-            USER_CODE_VIRTUAL,
-            code_frame,
-            true,
-            &mut allocate_table,
-        )
-        .and_then(|()| {
-            map_small_page_identity(
+    let mut user_space =
+        match AddressSpace::<2, 2>::new(USER_ADDRESS_SPACE_BASE / north_mm::PAGE_SIZE, 2) {
+            Ok(space) => space,
+            Err(_) => return false,
+        };
+    let permissions = PagePermissions {
+        user_accessible: true,
+        writable: true,
+        executable: true,
+    };
+    let mapped = user_space
+        .reserve_at_pages(USER_CODE_VIRTUAL, 1)
+        .and_then(|_| user_space.reserve_at_pages(USER_STACK_VIRTUAL, 1))
+        .and_then(|_| unsafe {
+            user_space.map_reserved_pages_hardware_identity(
                 process_root_frame,
-                USER_STACK_VIRTUAL,
-                stack_frame,
-                true,
+                USER_CODE_VIRTUAL,
+                &[code_frame / north_mm::PAGE_SIZE],
+                permissions,
                 &mut allocate_table,
             )
         })
-    };
+        .and_then(|()| unsafe {
+            user_space.map_reserved_pages_hardware_identity(
+                process_root_frame,
+                USER_STACK_VIRTUAL,
+                &[stack_frame / north_mm::PAGE_SIZE],
+                permissions,
+                &mut allocate_table,
+            )
+        });
     if mapped.is_err() {
         serial::print_str("NORTH: syscall user paging failed\n");
         return false;

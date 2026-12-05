@@ -175,6 +175,38 @@ pub unsafe fn map_small_page_identity<F>(
 where
     F: FnMut() -> Option<u64>,
 {
+    unsafe {
+        map_small_page_identity_with_permissions(
+            root_physical,
+            virtual_address,
+            physical_address,
+            user,
+            true,
+            true,
+            allocate_table,
+        )
+    }
+}
+
+/// Map one 4 KiB page with explicit leaf permissions. Parent table entries
+/// remain writable because x64 write permission is the intersection of all
+/// levels; the leaf controls the effective writability of this mapping.
+///
+/// # Safety
+/// The requirements are the same as `map_small_page_identity`; no live alias
+/// may depend on permissions broader than the leaf permissions being installed.
+pub unsafe fn map_small_page_identity_with_permissions<F>(
+    root_physical: u64,
+    virtual_address: u64,
+    physical_address: u64,
+    user: bool,
+    writable: bool,
+    executable: bool,
+    allocate_table: &mut F,
+) -> Result<(), PagingError>
+where
+    F: FnMut() -> Option<u64>,
+{
     if !is_canonical_address(virtual_address) {
         return Err(PagingError::NonCanonicalAddress);
     }
@@ -222,7 +254,14 @@ where
     if unsafe { leaf_pointer.read_volatile() } & PAGE_PRESENT != 0 {
         return Err(PagingError::MappingConflict);
     }
-    unsafe { leaf_pointer.write_volatile(small_page_entry(physical_address, user)?) };
+    let mut leaf = small_page_entry(physical_address, user)?;
+    if !writable {
+        leaf &= !PAGE_WRITABLE;
+    }
+    if !executable {
+        leaf |= PAGE_NO_EXECUTE;
+    }
+    unsafe { leaf_pointer.write_volatile(leaf) };
     Ok(())
 }
 
