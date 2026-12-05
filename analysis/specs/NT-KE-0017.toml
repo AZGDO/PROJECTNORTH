@@ -6,7 +6,7 @@ target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "inference"
 confidence = "low"
 implementation = "crates/north-core/src/system_calls.rs"
-tests = ["cargo test --workspace: north-core zero-timeout wait-any selection, wait-all success, and partial-acquisition rollback tests"]
+tests = ["cargo test --workspace: north-core zero-timeout wait-any selection, wait-all success, and partial-acquisition rollback tests", "scripts/run_boot_proof.py: ring3 target-numbered multi-object wait copies a two-entry user handle array and completes WaitAll through duplicate-event and semaphore handles"]
 
 [behavior]
 summary = "The core dispatcher foundation provides a fixed-maximum nonblocking multi-object wait over event, semaphore, mutant, and timer handles. Wait-any returns STATUS_WAIT_0 plus the first satisfiable handle index. Wait-all succeeds only if every handle is immediately satisfiable. Because blocking wait machinery is not yet multi-object aware, unsatisfied attempts are transactionally rolled back across object tables, dispatcher state, scheduler state, and object references; a partial acquisition never survives STATUS_TIMEOUT. Abandoned mutant acquisition uses the abandoned WAIT_0 status base in the narrow wait-any result mapping."
@@ -16,10 +16,11 @@ requirements = [
   "wait-any scans handles in array order and returns the index of the first immediately satisfiable object",
   "wait-all consumes signal state for every object only when every object is satisfiable in one atomic host-model transaction",
   "timeout leaves semaphore counts, event signal consumption, mutant ownership, timer signal consumption, queued waiters, object references, and scheduler state unchanged",
+  "the narrow ring3 service copies the user handle array through page-aware user-memory validation before dispatch",
 ]
 uncertainty = [
   "This is not a full NtWaitForMultipleObjects implementation",
-  "blocking multi-object wait blocks, timeout time conversion, alertable waits, APC interaction, wait completion unqueuing across multiple objects, exact duplicate-handle validation, wait-object type matrix expansion, SMP locking/IRQL, exact status ordering for unusual combinations, and user syscall marshaling remain unimplemented",
+  "blocking multi-object wait blocks, timeout time conversion, alertable waits, APC interaction, wait completion unqueuing across multiple objects, exact duplicate-handle validation, wait-object type matrix expansion, SMP locking/IRQL, exact status ordering for unusual combinations, and timeout argument marshaling and production user syscall ABI validation remain unimplemented",
 ]
 
 [provenance]
