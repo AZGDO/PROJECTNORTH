@@ -16,13 +16,20 @@ use north_hal_x64::acpi::{
     parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count, FADT_SIGNATURE,
     HPET_SIGNATURE, MADT_SIGNATURE, XSDT_SIGNATURE,
 };
+use north_hal_x64::apic::{
+    ioapic_redirection_high, ioapic_redirection_low, ioapic_redirection_register,
+    lvt_timer_periodic_vector, pit_divisor, spurious_vector_value, IOAPIC_BASE,
+    IOAPIC_REGISTER_SELECT, IOAPIC_REGISTER_WINDOW, LAPIC_BASE, LAPIC_EOI, LAPIC_ID,
+    LAPIC_LVT_TIMER, LAPIC_SPURIOUS_VECTOR, LAPIC_TIMER_DIVIDE, LAPIC_TIMER_DIVIDE_BY_16,
+    LAPIC_TIMER_INITIAL_COUNT, PIT_CHANNEL0_PORT, PIT_CHANNEL0_RATE_GENERATOR, PIT_COMMAND_PORT,
+};
 use north_hal_x64::cpu_tables::{
     initialize_kernel_gdt, install_idt_gate, load_idt, load_kernel_gdt, InterruptGateDescriptor,
     TaskStateSegment, IDT_VECTORS, KERNEL_CODE_SELECTOR, KERNEL_GDT_ENTRIES,
 };
 use north_hal_x64::paging::{
-    initialize_identity_2m, read_cr3, write_cr3, PageTable, CR3_ADDRESS_MASK,
-    IDENTITY_MAP_BYTES_1GIB, PAGE_TABLE_ENTRIES,
+    initialize_identity_2m, large_page_entry_2m, read_cr3, write_cr3, PageTable, CR3_ADDRESS_MASK,
+    IDENTITY_MAP_BYTES_1GIB, PAGE_PRESENT, PAGE_SIZE_2M, PAGE_TABLE_ENTRIES, PAGE_WRITABLE,
 };
 use north_hal_x64::{feature_supported, BootMemoryDescriptor, BootMemoryKind, X64Feature};
 use north_kernel::{
@@ -58,16 +65,24 @@ struct IdentityPageTables {
     pml4: PageTable,
     pdpt: PageTable,
     pd: PageTable,
+    pd_high: PageTable,
 }
 
 static mut IDENTITY_PAGE_TABLES: IdentityPageTables = IdentityPageTables {
     pml4: [0; PAGE_TABLE_ENTRIES],
     pdpt: [0; PAGE_TABLE_ENTRIES],
     pd: [0; PAGE_TABLE_ENTRIES],
+    pd_high: [0; PAGE_TABLE_ENTRIES],
 };
 
 #[no_mangle]
 static mut NORTH_INT3_SEEN: u8 = 0;
+#[no_mangle]
+static mut NORTH_LAPIC_TIMER_SEEN: u32 = 0;
+#[no_mangle]
+static mut NORTH_ISA_TIMER_SEEN: u32 = 0;
+
+const LAPIC_EOI_ADDRESS: u64 = LAPIC_BASE + LAPIC_EOI as u64;
 
 macro_rules! exception_stub_no_error {
     ($name:ident, $vector:expr) => {
@@ -207,6 +222,34 @@ unsafe extern "C" fn breakpoint_handler() {
     )
 }
 
+#[unsafe(naked)]
+unsafe extern "C" fn lapic_timer_handler() {
+    core::arch::naked_asm!(
+        "push rax",
+        "inc dword ptr [rip + {}]",
+        "mov rax, {}",
+        "mov dword ptr [rax], 0",
+        "pop rax",
+        "iretq",
+        sym NORTH_LAPIC_TIMER_SEEN,
+        const LAPIC_EOI_ADDRESS
+    )
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn isa_timer_handler() {
+    core::arch::naked_asm!(
+        "push rax",
+        "inc dword ptr [rip + {}]",
+        "mov rax, {}",
+        "mov dword ptr [rax], 0",
+        "pop rax",
+        "iretq",
+        sym NORTH_ISA_TIMER_SEEN,
+        const LAPIC_EOI_ADDRESS
+    )
+}
+
 /// Build and activate the minimal ring-zero CPU control tables, then prove
 /// that the architectural interrupt path returns control through vector 3.
 ///
@@ -243,6 +286,23 @@ unsafe fn initialize_cpu_tables() -> bool {
             true,
         ),
     );
+    for (vector, handler) in [
+        (0x40u8, lapic_timer_handler as *const () as usize as u64),
+        (0x41u8, isa_timer_handler as *const () as usize as u64),
+    ] {
+        install_idt_gate(
+            &mut tables.idt,
+            vector,
+            InterruptGateDescriptor::new(
+                handler,
+                KERNEL_CODE_SELECTOR,
+                0,
+                0,
+                InterruptGateDescriptor::INTERRUPT_GATE,
+                true,
+            ),
+        );
+    }
 
     unsafe {
         load_kernel_gdt(&tables.gdt);
@@ -293,6 +353,23 @@ unsafe fn initialize_identity_paging() -> bool {
         return false;
     }
 
+    let pd_high_physical = core::ptr::from_ref(&tables.pd_high) as u64;
+    if pd_high_physical >= IDENTITY_MAP_BYTES_1GIB {
+        serial::print_str("NORTH: high paging table outside identity range\n");
+        return false;
+    }
+    tables.pd_high.fill(0);
+    tables.pdpt[3] = pd_high_physical | PAGE_PRESENT | PAGE_WRITABLE;
+    for mmio_base in [IOAPIC_BASE, LAPIC_BASE] {
+        let large_page_base = mmio_base & !(PAGE_SIZE_2M - 1);
+        let index = ((large_page_base / PAGE_SIZE_2M) % PAGE_TABLE_ENTRIES as u64) as usize;
+        let Ok(entry) = large_page_entry_2m(large_page_base) else {
+            serial::print_str("NORTH: mmio paging construction failed\n");
+            return false;
+        };
+        tables.pd_high[index] = entry;
+    }
+
     unsafe { write_cr3(pml4_physical) };
     let active = unsafe { read_cr3() };
     serial::print_fmt(format_args!(
@@ -323,6 +400,21 @@ unsafe fn read_identity_bytes(physical: u64, out: &mut [u8]) -> bool {
         core::ptr::copy_nonoverlapping(physical as *const u8, out.as_mut_ptr(), out.len());
     }
     true
+}
+
+unsafe fn mmio_read32(address: u64) -> u32 {
+    unsafe { (address as *const u32).read_volatile() }
+}
+
+unsafe fn mmio_write32(address: u64, value: u32) {
+    unsafe { (address as *mut u32).write_volatile(value) };
+}
+
+unsafe fn ioapic_write32(register: u32, value: u32) {
+    unsafe {
+        mmio_write32(IOAPIC_BASE + IOAPIC_REGISTER_SELECT as u64, register);
+        mmio_write32(IOAPIC_BASE + IOAPIC_REGISTER_WINDOW as u64, value);
+    }
 }
 
 /// Validate the ACPI root and enumerate boot-critical table signatures.
@@ -458,6 +550,60 @@ unsafe fn madt_inventory_proof(madt_physical: u64) -> bool {
     usable_cpus != 0 && madt.ioapic_entries != 0
 }
 
+/// Program the local APIC timer and route ISA PIT IRQ0 through the I/O APIC.
+///
+/// # Safety
+/// Requires the proof IDT, controlled identity map, and masked legacy PICs.
+/// This is controlled single-processor boot hardware programming, not a
+/// production interrupt subsystem.
+unsafe fn apic_timer_proof() -> bool {
+    let apic_id = unsafe { mmio_read32(LAPIC_BASE + LAPIC_ID as u64) } >> 24;
+    unsafe {
+        mmio_write32(
+            LAPIC_BASE + LAPIC_SPURIOUS_VECTOR as u64,
+            spurious_vector_value(0xff),
+        );
+        mmio_write32(
+            LAPIC_BASE + LAPIC_TIMER_DIVIDE as u64,
+            LAPIC_TIMER_DIVIDE_BY_16,
+        );
+        mmio_write32(
+            LAPIC_BASE + LAPIC_LVT_TIMER as u64,
+            lvt_timer_periodic_vector(0x40),
+        );
+
+        let redirection = ioapic_redirection_register(2);
+        ioapic_write32(redirection + 1, ioapic_redirection_high(apic_id as u8));
+        ioapic_write32(redirection, ioapic_redirection_low(0x41, false, false));
+
+        let divisor = pit_divisor(1000);
+        write_port8(PIT_COMMAND_PORT, PIT_CHANNEL0_RATE_GENERATOR);
+        write_port8(PIT_CHANNEL0_PORT, divisor as u8);
+        write_port8(PIT_CHANNEL0_PORT, (divisor >> 8) as u8);
+        mmio_write32(LAPIC_BASE + LAPIC_TIMER_INITIAL_COUNT as u64, 100_000);
+        core::arch::asm!("sti", options(nomem, nostack));
+    }
+
+    let mut spins = 0usize;
+    let mut lapic_count = 0u32;
+    let mut isa_count = 0u32;
+    while spins < 100_000_000 {
+        lapic_count =
+            unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_LAPIC_TIMER_SEEN)) };
+        isa_count = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_ISA_TIMER_SEEN)) };
+        if lapic_count != 0 && isa_count != 0 {
+            break;
+        }
+        core::hint::spin_loop();
+        spins += 1;
+    }
+    unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
+    serial::print_fmt(format_args!(
+        "NORTH: apic timer lapic{lapic_count} isa{isa_count} spins{spins}\n"
+    ));
+    lapic_count != 0 && isa_count != 0
+}
+
 /// Run the bare-metal proof after firmware has supplied boot services.
 ///
 /// # Safety
@@ -550,6 +696,10 @@ pub unsafe fn boot_proof(
     }
     if !unsafe { madt_inventory_proof(madt_physical) } {
         serial::print_str("NORTH: madt validation failed\n");
+        return Err(uefi::EFI_LOAD_ERROR);
+    }
+    if !unsafe { apic_timer_proof() } {
+        serial::print_str("NORTH: apic timer validation failed\n");
         return Err(uefi::EFI_LOAD_ERROR);
     }
 
@@ -662,6 +812,17 @@ fn u32_at(data: &[u8], offset: usize) -> u32 {
 
 fn u64_at(data: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap())
+}
+
+unsafe fn write_port8(port: u16, value: u8) {
+    unsafe {
+        core::arch::asm!(
+            "out dx, al",
+            in("dx") port,
+            in("al") value,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
 }
 
 unsafe fn mask_legacy_pics() {

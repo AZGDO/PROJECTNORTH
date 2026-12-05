@@ -1,0 +1,34 @@
+id = "NT-HAL-0007"
+title = "xAPIC and I/O APIC timer-interrupt proof"
+state = "specified"
+owner = "hal"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-hal-x64/src/apic.rs"
+tests = ["cargo test --workspace: north-hal-x64 apic unit tests", "python3 scripts/run_boot_proof.py"]
+
+[behavior]
+summary = "The controlled x64 boot proof maps APIC MMIO pages, enables the local APIC, programs a periodic local-APIC timer, routes ISA PIT IRQ0 through I/O APIC GSI2, and proves both vectors arrive through the PROJECTNORTH IDT on bare-metal QEMU/OVMF."
+preconditions = [
+  "the MADT inventory in NT-HAL-0006 has reported at least one usable CPU and I/O APIC",
+  "the controlled paging environment includes identity mappings for the architectural xAPIC and I/O APIC MMIO pages",
+  "legacy PICs are masked and proof interrupt vectors 0x40/0x41 are installed in the active IDT",
+]
+requirements = [
+  "local APIC spurious-vector programming sets the software-enable bit and uses the proof spurious vector",
+  "local APIC timer programming selects divide-by-16, periodic mode, vector 0x40, and a nonzero initial count",
+  "I/O APIC redirection entry construction distinguishes vector, polarity, trigger, mask, and physical destination fields architecturally",
+  "IRQ0 is routed through GSI2 to vector 0x41 for the controlled QEMU topology",
+  "both handlers increment independent counters and write local-APIC EOI before returning with iretq",
+  "serial proof evidence records nonzero LAPIC and ISA timer interrupt counts before the boot proof may complete",
+  "PIT divisor calculation is architecturally 16-bit with exact zero/divisor saturation semantics",
+]
+uncertainty = [
+  "This is controlled proof interrupt programming, not the Windows HAL clock, interrupt affinity, interrupt object, DPC, power-management, x2APIC, MSI, SMP, or IRQL model",
+  "The routing proof assumes the controlled QEMU MADT IRQ0-to-GSI2 topology and does not yet consume every interrupt source override generically",
+  "APIC MMIO currently uses controlled large identity mappings rather than production memory-manager mappings and cacheability policy",
+]
+
+[provenance]
+notes = "Register offsets and bit layouts are public Intel/ACPI architecture facts. QEMU serial counts are black-box evidence for PROJECTNORTH behavior only, not Windows compatibility evidence."

@@ -89,6 +89,17 @@ pub fn initialize_identity_2m(
     Ok(())
 }
 
+/// Construct one present/writable 2 MiB large-page entry.
+pub fn large_page_entry_2m(physical_start: u64) -> Result<u64, PagingError> {
+    if physical_start % PAGE_SIZE_2M != 0 {
+        return Err(PagingError::MisalignedRange);
+    }
+    if !valid_table_address(physical_start) {
+        return Err(PagingError::RangeOverflow);
+    }
+    Ok(physical_start | PAGE_PRESENT | PAGE_WRITABLE | PAGE_LARGE)
+}
+
 /// Read CR3.
 ///
 /// # Safety
@@ -146,6 +157,18 @@ mod tests {
         );
         assert_eq!(pd[2], 0);
         assert_eq!(pml4[1], 0);
+    }
+
+    #[test]
+    fn individual_large_page_entry_is_validated() {
+        assert_eq!(
+            large_page_entry_2m(0xfee0_0000),
+            Ok(0xfee0_0000 | PAGE_PRESENT | PAGE_WRITABLE | PAGE_LARGE)
+        );
+        assert_eq!(
+            large_page_entry_2m(0xfee0_1000),
+            Err(PagingError::MisalignedRange)
+        );
     }
 
     #[test]
