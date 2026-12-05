@@ -18,14 +18,15 @@ use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
     decode_nt_wait_timeout, nt_cancel_timer, nt_clear_event, nt_close, nt_close_event,
     nt_close_mutant, nt_close_semaphore, nt_close_timer, nt_create_event, nt_create_mutant,
-    nt_create_named_event, nt_create_semaphore, nt_create_timer, nt_duplicate_handle,
-    nt_expire_due_timers, nt_open_named_event, nt_pulse_event, nt_query_event_state,
-    nt_query_semaphore_state, nt_release_mutant, nt_release_semaphore, nt_reset_event,
-    nt_set_event, nt_set_timer, nt_wait_core_dispatcher_object,
-    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
+    nt_create_named_event, nt_create_named_semaphore, nt_create_semaphore, nt_create_timer,
+    nt_duplicate_handle, nt_expire_due_timers, nt_open_named_event, nt_open_named_semaphore,
+    nt_pulse_event, nt_query_event_state, nt_query_semaphore_state, nt_release_mutant,
+    nt_release_semaphore, nt_reset_event, nt_set_event, nt_set_timer,
+    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
     nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer, CoreDispatcherTables,
     EventObjectTable, MutantObjectTable, NamedCreateDisposition, NamedEventCreateRequest,
-    NtWaitTimeoutValue, SemaphoreObjectTable, TimerObjectTable, EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
+    NamedSemaphoreCreateRequest, NtWaitTimeoutValue, SemaphoreObjectTable, TimerObjectTable,
+    EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
 use north_core::{ObjectAttributes, UnicodeString, OBJ_CASE_INSENSITIVE, OBJ_OPENIF};
 use north_hal_x64::acpi::{
@@ -458,6 +459,7 @@ const SYSCALL_EVENT_CLEAR_SERVICE: u64 = 0x3e;
 const SYSCALL_EVENT_SET_SERVICE: u64 = 0x0e;
 const SYSCALL_WAIT_SINGLE_SERVICE: u64 = 0x04;
 const SYSCALL_SEMAPHORE_CREATE_SERVICE: u64 = 0xc7;
+const SYSCALL_SEMAPHORE_OPEN_SERVICE: u64 = 0x136;
 const SYSCALL_SEMAPHORE_RELEASE_SERVICE: u64 = 0x0a;
 const SYSCALL_SEMAPHORE_QUERY_SERVICE: u64 = 0x16a;
 const SYSCALL_MUTANT_CREATE_SERVICE: u64 = 0xba;
@@ -1135,7 +1137,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(status.0);
     }
     if service == SYSCALL_SEMAPHORE_CREATE_SERVICE {
-        if argument1 > u64::from(u32::MAX) || argument3 > u64::from(u32::MAX) || argument2 != 0 {
+        if argument1 > u64::from(u32::MAX) || argument3 > u64::from(u32::MAX) {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -1148,26 +1150,126 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if maximum_count > u64::from(u32::MAX) {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
+        let parsed_name = if argument2 == 0 {
+            None
+        } else {
+            match unsafe { copy_object_attributes_name(root, argument2) } {
+                Ok(name) => name,
+                Err(status) => return u64::from(status.0),
+            }
+        };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let semaphores = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SEMAPHORES) };
-        let created = nt_create_semaphore(
+        let created = if let Some(parsed) = parsed_name {
+            let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) };
+            let Some(name) = core::str::from_utf8(&parsed.storage[..parsed.len]).ok() else {
+                return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+            };
+            nt_create_named_semaphore(
+                objects,
+                handles,
+                semaphores,
+                directory,
+                NamedSemaphoreCreateRequest {
+                    name,
+                    desired_access: argument1 as u32,
+                    initial_count: argument3 as u32,
+                    maximum_count: maximum_count as u32,
+                    open_if: parsed.open_if,
+                    case_insensitive: parsed.case_insensitive,
+                    security_descriptor: None,
+                },
+            )
+            .map(|created| {
+                (
+                    created.handle,
+                    Some(created.disposition == NamedCreateDisposition::OpenedExisting),
+                )
+            })
+        } else {
+            nt_create_semaphore(
+                objects,
+                handles,
+                semaphores,
+                argument1 as u32,
+                argument3 as u32,
+                maximum_count as u32,
+            )
+            .map(|(handle, _)| (handle, None))
+        };
+        let status = match created {
+            Ok((handle, opened_existing)) => {
+                let bytes = handle.to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                if let Some(opened) = opened_existing {
+                    serial::print_fmt(format_args!(
+                        "NORTH: object syscall named semaphore handle {handle:#x} opened{}
+",
+                        u8::from(opened)
+                    ));
+                    if opened {
+                        serial::print_str(
+                            "NORTH: object syscall named semaphore proof ok
+",
+                        );
+                    }
+                } else {
+                    serial::print_fmt(format_args!(
+                        "NORTH: object syscall semaphore create handle {handle:#x}
+"
+                    ));
+                }
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
+        };
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_SEMAPHORE_OPEN_SERVICE {
+        if argument1 > u64::from(u32::MAX) || argument2 == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let parsed_name = match unsafe { copy_object_attributes_name(root, argument2) } {
+            Ok(Some(name)) => name,
+            Ok(None) => return u64::from(north_core::NtStatus::INVALID_PARAMETER.0),
+            Err(status) => return u64::from(status.0),
+        };
+        let Some(name) = core::str::from_utf8(&parsed_name.storage[..parsed_name.len]).ok() else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let directory = unsafe { &*core::ptr::addr_of!(PROOF_OBJECT_DIRECTORY) };
+        let opened = nt_open_named_semaphore(
             objects,
             handles,
-            semaphores,
+            directory,
+            name,
             argument1 as u32,
-            argument3 as u32,
-            maximum_count as u32,
+            parsed_name.case_insensitive,
+            &[],
         );
-        let status = match created {
+        let status = match opened {
             Ok((handle, _)) => {
                 let bytes = handle.to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
                 serial::print_fmt(format_args!(
-                    "NORTH: object syscall semaphore create handle {handle:#x}\n"
+                    "NORTH: object syscall open semaphore handle {handle:#x}
+"
                 ));
+                serial::print_str(
+                    "NORTH: object syscall open semaphore proof ok
+",
+                );
                 north_core::NtStatus::SUCCESS
             }
             Err(status) => status,
@@ -3059,6 +3161,116 @@ unsafe fn enter_syscall_user_mode_proof(
         0x75, 0x02, // jne ud2
         0xeb, 0x02, // jmp past ud2
         0x0f, 0x0b, // ud2 if pulse left the event signaled
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xb8, 0x10, 0x00, 0x12, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 18 << 16) | length 16
+        0x48, 0xa3, 0x40, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 192], rax
+        0x48, 0xb8, 0x4e, 0x00, 0x6f, 0x00, 0x72, 0x00, 0x74, 0x00, // mov rax, UTF16 "Nort"
+        0x48, 0xa3, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 256], rax
+        0x48, 0xb8, 0x68, 0x00, 0x53, 0x00, 0x65, 0x00, 0x6d, 0x00, // mov rax, UTF16 "hSem"
+        0x48, 0xa3, 0x08, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 248], rax
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x02, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 2 (maximum count)
+        0x49, 0xba, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 120 (semaphore handle output)
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, SEMAPHORE_ALL_ACCESS
+        0x49, 0xb8, 0x50, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 176 (OBJECT_ATTRIBUTES)
+        0x41, 0xb9, 0x01, 0x00, 0x00, 0x00, // mov r9d, 1 (initial count)
+        0xb8, 0xc7, 0x00, 0x00, 0x00, // mov eax, SYSCALL_SEMAPHORE_CREATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if named semaphore creation failed
+        0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 120]
+        0x48, 0xa3, 0x90, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 112], rax (first named-semaphore handle)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x02, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 2 (maximum count)
+        0x49, 0xba, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 120 (second handle output)
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, SEMAPHORE_ALL_ACCESS
+        0x49, 0xb8, 0x50, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 176 (same OBJECT_ATTRIBUTES)
+        0x41, 0xb9, 0x01, 0x00, 0x00, 0x00, // mov r9d, 1 (initial count)
+        0xb8, 0xc7, 0x00, 0x00, 0x00, // mov eax, SYSCALL_SEMAPHORE_CREATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if named semaphore open-if failed
+        0x48, 0xa1, 0x90, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 112]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout)
+        0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if first semaphore wait failed
+        0x49, 0xb8, 0x98, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 104 (zero timeout pointer)
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x02, 0x01, 0x00, 0x00, // cmp eax, STATUS_TIMEOUT
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if handles did not share semaphore count
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xba, 0x01, 0x00, 0x00, 0x00, // mov edx, 1 (release count)
+        0x45, 0x31, 0xc0, // xor r8d, r8d (null previous-count output)
+        0xb8, 0x0a, 0x00, 0x00, 0x00, // mov eax, SYSCALL_SEMAPHORE_RELEASE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if named semaphore release failed
+        0x48, 0xa1, 0x90, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 112]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x49, 0xba, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 120 (opened-semaphore output)
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, SEMAPHORE_ALL_ACCESS
+        0x49, 0xb8, 0x50, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 176 (same OBJECT_ATTRIBUTES)
+        0xb8, 0x36, 0x01, 0x00, 0x00, // mov eax, SYSCALL_SEMAPHORE_OPEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if named semaphore open failed
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout)
+        0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if opened semaphore wait failed
         0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 120]
         0x49, 0x89, 0xc2, // mov r10, rax
