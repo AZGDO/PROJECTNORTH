@@ -120,6 +120,36 @@ impl<const EVENTS: usize, const WAITERS: usize> EventObjectTable<EVENTS, WAITERS
         removed
     }
 
+    /// Remove a terminating waiter and release the object reference acquired
+    /// by that queued wait. If this releases the final reference after handle
+    /// close, remove the now-dead dispatcher association as well.
+    pub fn remove_queued_waiter_with_objects<const N: usize>(
+        &mut self,
+        objects: &mut ObjectTable<N>,
+        thread: usize,
+    ) -> usize {
+        let mut removed = 0usize;
+        let mut destroyed = [0usize; EVENTS];
+        let mut destroyed_count = 0usize;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.event.remove_waiter(thread) {
+                removed += 1;
+                if objects
+                    .dereference(entry.object_index, ObjectTypeTag::Event)
+                    .unwrap_or(false)
+                    && destroyed_count < EVENTS
+                {
+                    destroyed[destroyed_count] = entry.object_index;
+                    destroyed_count += 1;
+                }
+            }
+        }
+        for object_index in destroyed.iter().take(destroyed_count) {
+            let _ = self.remove_for_object(*object_index);
+        }
+        removed
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.iter().flatten().count()
@@ -388,6 +418,9 @@ pub fn nt_wait_event<
     let Some(event) = event_objects.event_mut_for_object(object) else {
         return NtStatus::INVALID_HANDLE;
     };
+    if objects.reference(object, ObjectTypeTag::Event).is_err() {
+        return NtStatus::UNSUCCESSFUL;
+    }
     let outcome = event.wait(thread);
     let signaled = event.is_signaled();
     if let Ok(metadata) = objects.metadata(object, ObjectTypeTag::Event) {
@@ -398,12 +431,22 @@ pub fn nt_wait_event<
         );
     }
     match outcome {
-        Ok(WaitOutcome::AlreadySignaled) => NtStatus::SUCCESS,
+        Ok(WaitOutcome::AlreadySignaled) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Event);
+            NtStatus::SUCCESS
+        }
         Ok(WaitOutcome::Queued) => match scheduler.block_current() {
             Ok(_) => NtStatus::PENDING,
-            Err(_) => NtStatus::UNSUCCESSFUL,
+            Err(_) => {
+                let _ = event.remove_waiter(thread);
+                let _ = objects.dereference(object, ObjectTypeTag::Event);
+                NtStatus::UNSUCCESSFUL
+            }
         },
-        Err(_) => NtStatus::UNSUCCESSFUL,
+        Err(_) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Event);
+            NtStatus::UNSUCCESSFUL
+        }
     }
 }
 
@@ -515,9 +558,20 @@ pub fn nt_set_event<
     let Some(event) = event_objects.event_mut_for_object(object) else {
         return NtStatus::INVALID_HANDLE;
     };
-    if event.set(scheduler).is_err() {
+    let Ok(woken) = event.set(scheduler) else {
         return NtStatus::UNSUCCESSFUL;
+    };
+    for _ in 0..woken {
+        let Ok(destroyed) = objects.dereference(object, ObjectTypeTag::Event) else {
+            return NtStatus::UNSUCCESSFUL;
+        };
+        if destroyed {
+            let _ = event_objects.remove_for_object(object);
+        }
     }
+    let Some(event) = event_objects.event_for_object(object) else {
+        return NtStatus::SUCCESS;
+    };
     let signaled = event.is_signaled();
     let metadata = match objects.metadata(object, ObjectTypeTag::Event) {
         Ok(metadata) => metadata,
@@ -1706,6 +1760,7 @@ mod tests {
             nt_wait_event(&mut objects, &handles, &mut events, &mut scheduler, handle),
             NtStatus::PENDING
         );
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(2));
         assert_eq!(scheduler.thread(first).unwrap().state, ThreadState::Waiting);
         assert_eq!(scheduler.current_thread(), Some(second));
         assert_eq!(
@@ -1716,6 +1771,7 @@ mod tests {
             scheduler.thread(second).unwrap().state,
             ThreadState::Waiting
         );
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(3));
         assert_eq!(
             nt_set_event(&mut objects, &handles, &mut events, &mut scheduler, handle),
             NtStatus::SUCCESS
@@ -1727,6 +1783,7 @@ mod tests {
             1
         );
         assert_eq!(events.event_for_object(object).unwrap().waiter_count(), 0);
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(1));
     }
 
     #[test]

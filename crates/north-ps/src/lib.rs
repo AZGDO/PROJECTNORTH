@@ -337,7 +337,8 @@ impl<
     /// Remove the thread from every dispatcher queue and return the number of
     /// queue entries removed.
     pub fn remove_thread(&mut self, thread: usize) -> usize {
-        self.events.remove_queued_waiter(thread)
+        self.events
+            .remove_queued_waiter_with_objects(self.objects, thread)
             + self.semaphores.remove_queued_waiter(thread)
             + self.mutants.remove_queued_waiter(thread)
             + self.timers.remove_queued_waiter(thread)
