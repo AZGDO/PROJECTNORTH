@@ -8,7 +8,7 @@ confidence = "low"
 implementation = "crates/north-core/src/system_calls.rs"
 tests = [
   "cargo test --workspace: north-core timer object wait/expiration/query/access/lifetime tests",
-  "scripts/run_boot_proof.py: ring3 timer create output/access/type marshaling evidence",
+  "scripts/run_boot_proof.py: ring3 timer create output/access/type marshaling plus target-numbered cancel evidence",
 ]
 
 [behavior]

@@ -16,12 +16,13 @@ use north_core::object::{HandleTable, ObjectTable, ObjectTypeTag};
 use north_core::object_namespace::{decode_utf16_component, ObjectDirectory};
 use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
-    decode_nt_wait_timeout, nt_clear_event, nt_close, nt_close_event, nt_close_mutant,
-    nt_close_semaphore, nt_close_timer, nt_create_event, nt_create_mutant, nt_create_named_event,
-    nt_create_semaphore, nt_create_timer, nt_duplicate_handle, nt_expire_due_timers,
-    nt_open_named_event, nt_pulse_event, nt_query_event_state, nt_query_semaphore_state,
-    nt_release_mutant, nt_release_semaphore, nt_reset_event, nt_set_event, nt_set_timer,
-    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
+    decode_nt_wait_timeout, nt_cancel_timer, nt_clear_event, nt_close, nt_close_event,
+    nt_close_mutant, nt_close_semaphore, nt_close_timer, nt_create_event, nt_create_mutant,
+    nt_create_named_event, nt_create_semaphore, nt_create_timer, nt_duplicate_handle,
+    nt_expire_due_timers, nt_open_named_event, nt_pulse_event, nt_query_event_state,
+    nt_query_semaphore_state, nt_release_mutant, nt_release_semaphore, nt_reset_event,
+    nt_set_event, nt_set_timer, nt_wait_core_dispatcher_object,
+    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
     nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer, CoreDispatcherTables,
     EventObjectTable, MutantObjectTable, NamedCreateDisposition, NamedEventCreateRequest,
     NtWaitTimeoutValue, SemaphoreObjectTable, TimerObjectTable, EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
@@ -467,6 +468,7 @@ const SYSCALL_EVENT_PULSE_SERVICE: u64 = 0x148;
 const SYSCALL_WAIT_MULTIPLE_SERVICE: u64 = 0x5b;
 const SYSCALL_TIMER_CREATE_SERVICE: u64 = 0xcb;
 const SYSCALL_TIMER_SET_SERVICE: u64 = 0x62;
+const SYSCALL_TIMER_CANCEL_SERVICE: u64 = 0x61;
 const SYSCALL_PROOF_RESULT: u64 = 0x4e4f_5254;
 const SYSCALL_PROOF_USER_SECRET: u64 = 0x1122_3344_5566_7788;
 
@@ -1002,6 +1004,24 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
             status.0
         ));
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_TIMER_CANCEL_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
+        let status = nt_cancel_timer(objects, handles, timers, argument0 as u32);
+        serial::print_fmt(format_args!(
+            "NORTH: object syscall timer cancel status {:#x}
+",
+            status.0
+        ));
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: object syscall timer cancel proof ok
+",
+            );
+        }
         return u64::from(status.0);
     }
     if service == SYSCALL_WAIT_SINGLE_SERVICE {
@@ -2856,6 +2876,15 @@ unsafe fn enter_syscall_user_mode_proof(
         0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout)
         0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
         0x0f, 0x05, // syscall
+        0x48, 0xa1, 0xb8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 72]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x61, 0x00, 0x00, 0x00, // mov eax, SYSCALL_TIMER_CANCEL_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if timer cancel failed
         0x48, 0xa1, 0xb8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 72]
         0x49, 0x89, 0xc2, // mov r10, rax
