@@ -16,11 +16,11 @@ use north_core::object::{HandleTable, ObjectTable, ObjectTypeTag};
 use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
     nt_close, nt_close_event, nt_close_mutant, nt_close_semaphore, nt_close_timer, nt_create_event,
-    nt_create_mutant, nt_create_semaphore, nt_create_timer, nt_expire_due_timers,
-    nt_query_event_state, nt_release_mutant, nt_release_semaphore, nt_set_event, nt_set_timer,
-    nt_wait_core_dispatcher_object, nt_wait_event, nt_wait_timer, CoreDispatcherTables,
-    EventObjectTable, MutantObjectTable, SemaphoreObjectTable, TimerObjectTable, EVENT_ALL_ACCESS,
-    MUTANT_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, TIMER_ALL_ACCESS,
+    nt_create_mutant, nt_create_semaphore, nt_create_timer, nt_duplicate_handle,
+    nt_expire_due_timers, nt_query_event_state, nt_release_mutant, nt_release_semaphore,
+    nt_set_event, nt_set_timer, nt_wait_core_dispatcher_object, nt_wait_event, nt_wait_timer,
+    CoreDispatcherTables, EventObjectTable, MutantObjectTable, SemaphoreObjectTable,
+    TimerObjectTable, EVENT_ALL_ACCESS, MUTANT_ALL_ACCESS, SEMAPHORE_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
 use north_hal_x64::acpi::{
     parse_hpet, parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count,
@@ -125,6 +125,7 @@ static mut WAIT_EVENT_HANDLE: u32 = u32::MAX;
 static mut WAIT_THREAD_RESUMED: u8 = 0;
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
 static mut OBJECT_CLOSE_FIRST_OK: u8 = 0;
+static mut PROOF_DUPLICATE_HANDLE: u32 = u32::MAX;
 static mut OBJECT_WAIT_SUCCESS_COUNT: u32 = 0;
 static mut DEMAND_PAGE_DATA_FRAME: u64 = 0;
 static mut DEMAND_PAGE_TABLE_FRAME: u64 = 0;
@@ -372,6 +373,7 @@ unsafe extern "sysv64" fn north_syscall_second_report() {
 const SYSCALL_PROOF_SERVICE: u64 = 0x4e;
 const SYSCALL_EVENT_CREATE_SERVICE: u64 = 0x48;
 const SYSCALL_EVENT_CLOSE_SERVICE: u64 = 0x0f;
+const SYSCALL_DUPLICATE_OBJECT_SERVICE: u64 = 0x3c;
 const SYSCALL_EVENT_SET_SERVICE: u64 = 0x0e;
 const SYSCALL_WAIT_SINGLE_SERVICE: u64 = 0x04;
 const SYSCALL_SEMAPHORE_CREATE_SERVICE: u64 = 0xc7;
@@ -510,6 +512,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
             status.0, argument0
         ));
+        let duplicate =
+            unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PROOF_DUPLICATE_HANDLE)) };
+        if status == north_core::NtStatus::ACCESS_DENIED && argument0 as u32 == duplicate {
+            serial::print_str(
+                "NORTH: object syscall duplicate access proof ok
+",
+            );
+        }
         return u64::from(status.0);
     }
     if service == SYSCALL_WAIT_SINGLE_SERVICE {
@@ -556,6 +566,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             if count == 3 {
                 serial::print_str(
                     "NORTH: object syscall mutant wait proof ok
+",
+                );
+            }
+            let duplicate =
+                unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PROOF_DUPLICATE_HANDLE)) };
+            if count == 4 && argument0 as u32 == duplicate {
+                serial::print_str(
+                    "NORTH: object syscall duplicate wait proof ok
 ",
                 );
             }
@@ -622,6 +640,29 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             status.0
         ));
         return u64::from(status.0);
+    }
+    if service == SYSCALL_DUPLICATE_OBJECT_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let duplicated = nt_duplicate_handle(
+            objects,
+            handles,
+            argument0 as u32,
+            argument1 as u32,
+            argument2 as u32,
+        );
+        if let Ok(handle) = duplicated {
+            unsafe {
+                core::ptr::write_volatile(core::ptr::addr_of_mut!(PROOF_DUPLICATE_HANDLE), handle)
+            };
+        }
+        serial::print_fmt(format_args!(
+            "NORTH: object syscall duplicate access{} handle {:#x}
+",
+            duplicated.is_ok() as u8,
+            duplicated.unwrap_or(u32::MAX)
+        ));
+        return duplicated.map_or(u64::MAX, u64::from);
     }
     if service == SYSCALL_EVENT_QUERY_SERVICE {
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -1677,6 +1718,15 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 24]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0xba, 0x00, 0x00, 0x10, 0x00, // mov edx, EVENT_SYNCHRONIZE
+        0x45, 0x31, 0xc0, // xor r8d, r8d (no duplicate options)
+        0xb8, 0x3c, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DUPLICATE_OBJECT_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa3, 0xc8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 56], rax (restricted duplicate handle)
+        0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 24]
+        0x49, 0x89, 0xc2, // mov r10, rax
         0xb8, 0x0e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_SET_SERVICE
         0x0f, 0x05, // syscall
         0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -1747,6 +1797,21 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x48, 0xa1, 0xd0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 48]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa1, 0xc8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 56]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa1, 0xc8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 56]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xb8, 0x0e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_SET_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xa1, 0xc8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 56]
         0x49, 0x89, 0xc2, // mov r10, rax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall

@@ -48,6 +48,8 @@ PROOF_MARKERS = [
     "NORTH: object syscall wait proof ok",
     "NORTH: object syscall semaphore wait proof ok",
     "NORTH: object syscall mutant wait proof ok",
+    "NORTH: object syscall duplicate wait proof ok",
+    "NORTH: object syscall duplicate access proof ok",
     "NORTH: object syscall close proof ok",
     "NORTH: exception vector 0 error 0x0 rip 0x",
     "NORTH: controlled bugcheck exception",
