@@ -21,14 +21,14 @@ use north_core::system_calls::{
     nt_create_named_event, nt_create_named_mutant, nt_create_named_semaphore,
     nt_create_named_timer, nt_create_semaphore, nt_create_timer, nt_duplicate_handle,
     nt_expire_due_timers, nt_open_named_event, nt_open_named_mutant, nt_open_named_semaphore,
-    nt_open_named_timer, nt_pulse_event, nt_query_event_state, nt_query_semaphore_state,
-    nt_query_timer, nt_release_mutant, nt_release_semaphore, nt_reset_event, nt_set_event,
-    nt_set_timer, nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout,
-    nt_wait_event, nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer,
-    CoreDispatcherTables, EventObjectTable, MutantObjectTable, NamedCreateDisposition,
-    NamedEventCreateRequest, NamedMutantCreateRequest, NamedSemaphoreCreateRequest,
-    NamedTimerCreateRequest, NtWaitTimeoutValue, SemaphoreObjectTable, TimerObjectTable,
-    EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
+    nt_open_named_timer, nt_pulse_event, nt_query_event_state, nt_query_mutant,
+    nt_query_semaphore_state, nt_query_timer, nt_release_mutant, nt_release_semaphore,
+    nt_reset_event, nt_set_event, nt_set_timer, nt_wait_core_dispatcher_object,
+    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
+    nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer, CoreDispatcherTables,
+    EventObjectTable, MutantObjectTable, NamedCreateDisposition, NamedEventCreateRequest,
+    NamedMutantCreateRequest, NamedSemaphoreCreateRequest, NamedTimerCreateRequest,
+    NtWaitTimeoutValue, SemaphoreObjectTable, TimerObjectTable, EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
 use north_core::{ObjectAttributes, UnicodeString, OBJ_CASE_INSENSITIVE, OBJ_OPENIF};
 use north_hal_x64::acpi::{
@@ -467,6 +467,7 @@ const SYSCALL_SEMAPHORE_QUERY_SERVICE: u64 = 0x16a;
 const SYSCALL_MUTANT_CREATE_SERVICE: u64 = 0xba;
 const SYSCALL_MUTANT_OPEN_SERVICE: u64 = 0x12f;
 const SYSCALL_MUTANT_RELEASE_SERVICE: u64 = 0x20;
+const SYSCALL_MUTANT_QUERY_SERVICE: u64 = 0x162;
 const SYSCALL_EVENT_QUERY_SERVICE: u64 = 0x56;
 const SYSCALL_EVENT_RESET_SERVICE: u64 = 0x187;
 const SYSCALL_EVENT_PULSE_SERVICE: u64 = 0x148;
@@ -1784,6 +1785,62 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 ));
                 serial::print_str(
                     "NORTH: object syscall open mutant proof ok
+",
+                );
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
+        };
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_MUTANT_QUERY_SERVICE {
+        if argument1 != 0 {
+            return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
+        }
+        if argument3 < 8 {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument2 == 0 || !unsafe { probe_user_writable_memory(root, argument2, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if return_length_pointer != 0
+            && !unsafe { probe_user_writable_memory(root, return_length_pointer, 4) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
+        let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
+        let queried = nt_query_mutant(objects, handles, mutants, scheduler, argument0 as u32);
+        let status = match queried {
+            Ok(state) => {
+                let mut information = [0u8; 6];
+                information[..4].copy_from_slice(&state.current_count.to_le_bytes());
+                information[4] = u8::from(state.owned_by_caller);
+                information[5] = u8::from(state.abandoned);
+                if !unsafe { write_user_memory(root, argument2, information.as_ptr(), 6) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                if return_length_pointer != 0 {
+                    let length = 8u32.to_le_bytes();
+                    if !unsafe {
+                        write_user_memory(
+                            root,
+                            return_length_pointer,
+                            length.as_ptr(),
+                            length.len(),
+                        )
+                    } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                }
+                serial::print_str(
+                    "NORTH: object syscall mutant query proof ok
 ",
                 );
                 north_core::NtStatus::SUCCESS
@@ -3762,6 +3819,56 @@ unsafe fn enter_syscall_user_mode_proof(
         0x75, 0x02, // jne ud2
         0xeb, 0x02, // jmp past ud2
         0x0f, 0x0b, // ud2 if opened mutant wait failed
+        0x48, 0xb8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, // mov rax, -1 (query padding canary)
+        0x48, 0xa3, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 64], rax
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x31, 0xd2, // xor edx, edx (MutantBasicInformation)
+        0x49, 0xb8, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 64 (query output)
+        0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, // mov r9d, 8
+        0x48, 0xb8, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 80 (return-length output)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax
+        0xb8, 0x62, 0x01, 0x00, 0x00, // mov eax, SYSCALL_MUTANT_QUERY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if mutant query failed
+        0xa1, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 64] (current count)
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if mutant count was not zero
+        0xa0, 0xc4, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov al, [USER_STACK_TOP - 60] (owned by caller)
+        0x3c, 0x01, // cmp al, 1
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if mutant was not owned by caller
+        0xa0, 0xc5, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov al, [USER_STACK_TOP - 59] (abandoned state)
+        0x84, 0xc0, // test al, al
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if mutant was abandoned
+        0xa0, 0xc7, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov al, [USER_STACK_TOP - 57] (final padding byte)
+        0x3c, 0xff, // cmp al, 0xff
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if mutant query overwrote padding
+        0xa1, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 80] (return length)
+        0x83, 0xf8, 0x08, // cmp eax, 8
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if mutant query return length was not 8
         0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 120]
         0x49, 0x89, 0xc2, // mov r10, rax

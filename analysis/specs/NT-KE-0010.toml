@@ -7,12 +7,12 @@ evidence_class = "inference"
 confidence = "low"
 implementation = "crates/north-core/src/system_calls.rs"
 tests = [
-  "cargo test --workspace: north-core mutant recursive/queued/release/access/lifetime tests",
-  "scripts/run_boot_proof.py: ring3 mutant create output/access/initial-owner plus OBJECT_ATTRIBUTES named-create/open marshaling evidence",
+  "cargo test --workspace: north-core mutant recursive/query/queued/release/access/lifetime tests",
+  "scripts/run_boot_proof.py: ring3 mutant create output/access/initial-owner plus OBJECT_ATTRIBUTES named-create/open plus target-numbered NtQueryMutant basic-information marshaling evidence",
 ]
 
 [behavior]
-summary = "The internal dispatcher foundation creates unnamed recursive mutant objects optionally owned by the current scheduler thread, binds fixed-capacity dispatcher state transactionally, exposes generation-protected handles through a probed user output in the target-numbered proof, recursively acquires without queueing for the owner, queues and blocks non-owner waiters while pinning the backing object until wake/cancellation, wakes at most one FIFO waiter on final release, reports narrow abandoned-wait acquisition state, enforces synchronization/modify access bits, and removes dispatcher state when specialized close destroys the backing object."
+summary = "The internal dispatcher foundation creates unnamed recursive mutant objects optionally owned by the current scheduler thread, binds fixed-capacity dispatcher state transactionally, exposes generation-protected handles through a probed user output in the target-numbered proof, recursively acquires without queueing for the owner, queues and blocks non-owner waiters while pinning the backing object until wake/cancellation, wakes at most one FIFO waiter on final release, reports narrow abandoned-wait acquisition state, marshals target-numbered MutantBasicInformation output while preserving trailing padding, enforces synchronization/modify/query access bits, and removes dispatcher state when specialized close destroys the backing object."
 preconditions = ["single-threaded or externally synchronized proof use", "wait/release callers use the scheduler's current running thread", "fixed waiter capacity is selected statically"]
 requirements = [
   "initial-owner creation requires a current scheduler thread and otherwise fails before object mutation; the syscall proof marshals the initial-owner boolean and writes the created handle through a probed writable user output",
@@ -21,12 +21,13 @@ requirements = [
   "contended mutant wait queues the current thread once and blocks it through the scheduler",
   "release requires the current owner and wakes at most one queued waiter only on final release",
   "released ownership is not reserved for a woken waiter; reacquisition is deterministic in this narrow model",
+  "query computes CurrentCount as one when unowned or one minus recursion while owned, reports OwnedByCaller relative to the scheduler current thread, writes only the six member bytes of the fixed eight-byte basic-information output, and requires query access",
   "specialized close removes mutant state only when the close destroys the object",
 ]
 uncertainty = [
-  "This is not exact NtCreateMutant, NtWaitForSingleObject, NtReleaseMutant, or NtClose semantics",
-  "exact NTSTATUS validation order and abandoned/mutant-not-owned statuses, named mutants, timeout/alertability, APC interaction, object security assignment, deletion callbacks for non-close paths, cross-object wait ordering, priority boosting, IRQL constraints, and concurrency/SMP behavior remain unimplemented",
+  "This is not exact NtCreateMutant, NtWaitForSingleObject, NtReleaseMutant, NtQueryMutant, or NtClose semantics",
+  "exact NTSTATUS validation order and abandoned/mutant-not-owned statuses, complete named mutant semantics, timeout/alertability, APC interaction, object security assignment, deletion callbacks for non-close paths, cross-object wait ordering, priority boosting, IRQL constraints, and concurrency/SMP behavior remain unimplemented",
 ]
 
 [provenance]
-notes = "Implemented as PROJECTNORTH infrastructure inferred from documented recursive mutex/mutant behavior; exact Microsoft internal behavior is not asserted."
+notes = "Implemented as PROJECTNORTH infrastructure inferred from documented recursive mutex/mutant behavior; exact Microsoft internal behavior is not asserted. MUTANT_BASIC_INFORMATION shape/padding observations use the independent System Informer phnt reference at https://github.com/winsiderss/systeminformer/blob/master/phnt/include/ntexapi.h rather than copied implementation code."

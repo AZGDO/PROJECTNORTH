@@ -64,6 +64,7 @@ PROOF_MARKERS = [
     "NORTH: object syscall open semaphore proof ok",
     "NORTH: object syscall named mutant proof ok",
     "NORTH: object syscall open mutant proof ok",
+    "NORTH: object syscall mutant query proof ok",
     "NORTH: object syscall named timer proof ok",
     "NORTH: object syscall open timer proof ok",
     "NORTH: object syscall timer wait proof ok",

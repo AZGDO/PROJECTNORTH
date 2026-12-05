@@ -1184,6 +1184,13 @@ pub const MUTANT_QUERY_STATE: u32 = 0x0001;
 pub const MUTANT_MODIFY_STATE: u32 = 0x0002;
 pub const MUTANT_ALL_ACCESS: u32 = 0x001f_0003;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MutantState {
+    pub current_count: i32,
+    pub owned_by_caller: bool,
+    pub abandoned: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct MutantObjectEntry<const WAITERS: usize> {
     object_index: usize,
@@ -1554,6 +1561,41 @@ pub fn nt_open_named_mutant<const N: usize, const H: usize, const ENTRIES: usize
         )
         .map_err(object_open_status)?;
     Ok((handle, object))
+}
+
+/// Query the narrow observable mutant state through a query-enabled handle.
+/// `current_count` follows the public basic-information convention: one when
+/// unowned and one minus the recursion count while owned, clamped to `i32`.
+pub fn nt_query_mutant<
+    const N: usize,
+    const H: usize,
+    const MUTANTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    mutant_objects: &MutantObjectTable<MUTANTS, WAITERS>,
+    scheduler: &Scheduler<THREADS>,
+    handle: u32,
+) -> Result<MutantState, NtStatus> {
+    let object = handles
+        .resolve(handle, ObjectTypeTag::Mutant, MUTANT_QUERY_STATE)
+        .map_err(event_status_error)?;
+    if objects.metadata(object, ObjectTypeTag::Mutant).is_err() {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    let Some(mutant) = mutant_objects.mutant_for_object(object) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    let count = mutant
+        .owner()
+        .map_or(1i64, |_| 1i64 - i64::from(mutant.recursion()));
+    Ok(MutantState {
+        current_count: count.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        owned_by_caller: mutant.owner().is_some() && mutant.owner() == scheduler.current_thread(),
+        abandoned: mutant.was_abandoned(),
+    })
 }
 
 /// Wait on a mutant through a handle with SYNCHRONIZE access. Queued waits
@@ -3660,6 +3702,14 @@ mod tests {
         );
         assert_eq!(mutants.mutant_for_object(object).unwrap().recursion(), 2);
         assert_eq!(
+            nt_query_mutant(&objects, &handles, &mutants, &scheduler, handle),
+            Ok(MutantState {
+                current_count: -1,
+                owned_by_caller: true,
+                abandoned: false,
+            })
+        );
+        assert_eq!(
             nt_release_mutant(&mut objects, &handles, &mut mutants, &mut scheduler, handle,),
             NtStatus::SUCCESS
         );
@@ -3672,6 +3722,14 @@ mod tests {
             NtStatus::SUCCESS
         );
         assert_eq!(mutants.mutant_for_object(object).unwrap().owner(), None);
+        assert_eq!(
+            nt_query_mutant(&objects, &handles, &mutants, &scheduler, handle),
+            Ok(MutantState {
+                current_count: 1,
+                owned_by_caller: false,
+                abandoned: false,
+            })
+        );
         assert_eq!(
             nt_close_mutant(&mut objects, &mut handles, &mut mutants, handle),
             NtStatus::SUCCESS
