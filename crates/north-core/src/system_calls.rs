@@ -3991,6 +3991,118 @@ fn registry_key_index<const N: usize, const H: usize>(
     Ok((metadata - 1) as usize)
 }
 
+fn file_index<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> Result<usize, NtStatus> {
+    let (object, type_tag, _) = handles
+        .inspect(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if type_tag != crate::object::ObjectTypeTag::File {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    let metadata = objects
+        .metadata(object, crate::object::ObjectTypeTag::File)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if metadata == 0 {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    Ok((metadata - 1) as usize)
+}
+
+/// Narrow NtCreateFile foundation: fixed-capacity in-memory file creation/open with
+/// NT creation dispositions and IoStatusBlock information values.
+pub fn nt_create_file<const N: usize, const H: usize, const FILES: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    store: &mut crate::file::FileStore<FILES>,
+    path: &str,
+    desired_access: u32,
+    create_disposition: u32,
+) -> Result<(u32, u32), NtStatus> {
+    let (file_index_value, information) = match store.create_file(path, create_disposition) {
+        Ok(result) => result,
+        Err(crate::file::FileStoreError::NotFound) => return Err(NtStatus::OBJECT_NAME_NOT_FOUND),
+        Err(crate::file::FileStoreError::Collision) => return Err(NtStatus::OBJECT_NAME_COLLISION),
+        Err(crate::file::FileStoreError::InvalidName) => return Err(NtStatus::OBJECT_NAME_INVALID),
+        Err(crate::file::FileStoreError::TableFull) => {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES)
+        }
+        Err(_) => return Err(NtStatus::UNSUCCESSFUL),
+    };
+    let object = objects
+        .create_with_security(crate::object::ObjectTypeTag::File, None)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    if objects
+        .set_metadata(
+            object,
+            crate::object::ObjectTypeTag::File,
+            file_index_value as u64 + 1,
+        )
+        .is_err()
+    {
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    let handle = handles
+        .open(
+            objects,
+            object,
+            crate::object::ObjectTypeTag::File,
+            desired_access,
+        )
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    Ok((handle, information))
+}
+
+/// Narrow NtWriteFile foundation: write bytes at an explicit offset or current position.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_write_file<const N: usize, const H: usize, const FILES: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    store: &mut crate::file::FileStore<FILES>,
+    handle: u32,
+    explicit_offset: Option<u64>,
+    bytes: &[u8],
+) -> Result<usize, NtStatus> {
+    let index = file_index(objects, handles, handle)?;
+    match store.write_file(index, explicit_offset, bytes) {
+        Ok(written) => Ok(written),
+        Err(crate::file::FileStoreError::InvalidFile) => Err(NtStatus::INVALID_HANDLE),
+        Err(crate::file::FileStoreError::ContentTooLarge) => Err(NtStatus::INSUFFICIENT_RESOURCES),
+        Err(_) => Err(NtStatus::UNSUCCESSFUL),
+    }
+}
+
+/// Narrow NtReadFile foundation: read bytes at an explicit offset or current position,
+/// reporting end-of-file when the start offset is at or beyond content length.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_read_file<const N: usize, const H: usize, const FILES: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    store: &mut crate::file::FileStore<FILES>,
+    handle: u32,
+    explicit_offset: Option<u64>,
+    output: &mut [u8],
+) -> Result<usize, NtStatus> {
+    let index = file_index(objects, handles, handle)?;
+    let offset = explicit_offset.unwrap_or(0);
+    if explicit_offset.is_some()
+        && !output.is_empty()
+        && store
+            .content_length(index)
+            .is_some_and(|length| offset >= length as u64)
+    {
+        return Err(NtStatus::END_OF_FILE);
+    }
+    match store.read_file(index, explicit_offset, output) {
+        Ok(0) if !output.is_empty() => Err(NtStatus::END_OF_FILE),
+        Ok(read) => Ok(read),
+        Err(crate::file::FileStoreError::InvalidFile) => Err(NtStatus::INVALID_HANDLE),
+        Err(_) => Err(NtStatus::UNSUCCESSFUL),
+    }
+}
+
 pub const KEY_BASIC_INFORMATION_CLASS: u32 = 0;
 
 /// Narrow NtEnumerateKey foundation: enumerate subkey names with KeyBasicInformation layout.
@@ -6760,6 +6872,80 @@ mod tests {
         assert_eq!(
             nt_query_process_basic_information(0xffff, &mut output, &mut return_length),
             NtStatus::INVALID_INFO_CLASS
+        );
+    }
+
+    #[test]
+    fn file_create_write_read_round_trip() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut store = crate::file::FileStore::<4>::default();
+        let (handle, info) = nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\f",
+            0x1f01ff,
+            crate::file::FILE_CREATE,
+        )
+        .expect("create");
+        assert_eq!(info, crate::file::FILE_CREATED_INFO);
+        assert!(nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\f",
+            0x1f01ff,
+            crate::file::FILE_CREATE
+        )
+        .is_err());
+        assert!(nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\missing",
+            0x1f01ff,
+            crate::file::FILE_OPEN
+        )
+        .is_err());
+        assert_eq!(
+            nt_write_file(&objects, &handles, &mut store, handle, None, b"abcd"),
+            Ok(4)
+        );
+        let mut out = [0u8; 8];
+        assert_eq!(
+            nt_read_file(
+                &objects,
+                &handles,
+                &mut store,
+                handle,
+                Some(0),
+                &mut out[..4]
+            ),
+            Ok(4)
+        );
+        assert_eq!(&out[..4], b"abcd");
+        assert_eq!(
+            nt_read_file(
+                &objects,
+                &handles,
+                &mut store,
+                handle,
+                Some(4),
+                &mut out[..4]
+            ),
+            Err(NtStatus::END_OF_FILE)
+        );
+        assert_eq!(
+            nt_read_file(
+                &objects,
+                &handles,
+                &mut store,
+                handle,
+                Some(2),
+                &mut out[..4]
+            ),
+            Ok(2)
         );
     }
 

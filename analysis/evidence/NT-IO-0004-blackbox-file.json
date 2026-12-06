@@ -1,0 +1,29 @@
+{
+ "probe": "windows build 20348 live ctypes/ntdll file create/read/write",
+ "results": {
+  "open_missing": "-0x3fffffcc",
+  "create_new": "0x0",
+  "create_iosb_status": "0x0",
+  "create_iosb_info": 2,
+  "create_existing": "-0x3fffffcb",
+  "write": "-0x3fffffde",
+  "write_info": 0,
+  "read": "-0x3fffffef",
+  "read_info": 0,
+  "read_bytes": "00000000",
+  "read_eof": "-0x3fffffef",
+  "read_eof_info": 0,
+  "rw_probe": {
+   "create_openif": "0x0",
+   "write": "0x0",
+   "write_info": 4,
+   "read": "0x0",
+   "read_info": 4,
+   "read_bytes": "41424344",
+   "write_off": "0x0",
+   "read2_bytes": "41425859",
+   "read_partial": "0x0",
+   "read_partial_info": 2
+  }
+ }
+}

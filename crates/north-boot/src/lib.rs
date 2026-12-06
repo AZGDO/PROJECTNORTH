@@ -163,6 +163,8 @@ static mut PROOF_SECTION_VIEWS: [Option<(u64, u64)>; 4] = [None; 4];
 static mut PROOF_SYMLINKS: north_core::system_calls::SymbolicLinkObjectTable<2> =
     north_core::system_calls::SymbolicLinkObjectTable::new();
 static mut PROOF_HIVE: north_cm::RegistryHive<8, 8> = north_cm::RegistryHive::new(true);
+static mut PROOF_FILE_STORE: north_core::file::FileStore<4> =
+    north_core::file::FileStore::new(true);
 static mut WAIT_EVENT_HANDLE: u32 = u32::MAX;
 static mut WAIT_THREAD_RESUMED: u8 = 0;
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
@@ -509,6 +511,9 @@ const SYSCALL_ENUMERATE_KEY_SERVICE: u64 = 0x32;
 const SYSCALL_DELETE_KEY_SERVICE: u64 = 0xdc;
 const SYSCALL_ENUMERATE_VALUE_KEY_SERVICE: u64 = 0x13;
 const SYSCALL_DELETE_VALUE_KEY_SERVICE: u64 = 0xdf;
+const SYSCALL_CREATE_FILE_SERVICE: u64 = 0x55;
+const SYSCALL_READ_FILE_SERVICE: u64 = 0x06;
+const SYSCALL_WRITE_FILE_SERVICE: u64 = 0x08;
 const SYSCALL_MAP_VIEW_SERVICE: u64 = 0x28;
 const SYSCALL_UNMAP_VIEW_SERVICE: u64 = 0x2a;
 const SYSCALL_OPEN_DIRECTORY_SERVICE: u64 = 0x58;
@@ -661,6 +666,38 @@ unsafe fn probe_user_writable_memory(root_physical: u64, destination: u64, len: 
             return false;
         };
         if !translation.user_accessible || !translation.writable {
+            return false;
+        }
+        let page_offset = current & (translation.page_size - 1);
+        let chunk = usize::try_from(translation.page_size - page_offset)
+            .unwrap_or(usize::MAX)
+            .min(len - probed);
+        probed += chunk;
+    }
+    true
+}
+
+/// Probe that a user memory range is present and user-accessible (read or write).
+///
+/// # Safety
+/// Requires an active proof paging hierarchy and valid physical addresses.
+unsafe fn probe_user_memory(root_physical: u64, destination: u64, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let Some(end) = destination.checked_add(len as u64 - 1) else {
+        return false;
+    };
+    if end < destination {
+        return false;
+    }
+    let mut probed = 0usize;
+    while probed < len {
+        let current = destination + probed as u64;
+        let Ok(Some(translation)) = (unsafe { translate_identity(root_physical, current) }) else {
+            return false;
+        };
+        if !translation.user_accessible {
             return false;
         }
         let page_offset = current & (translation.page_size - 1);
@@ -1424,6 +1461,170 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             "NORTH: registry syscall enumerate key proof ok
 ",
         );
+        return 0;
+    }
+    if service == SYSCALL_CREATE_FILE_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut oa_header = [0u8; 48];
+        if argument2 == 0
+            || !unsafe { copy_user_memory(root, argument2, oa_header.as_mut_ptr(), 48) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let name_ptr = u64::from_le_bytes(oa_header[16..24].try_into().unwrap_or([0; 8]));
+        if name_ptr == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let mut path_storage = [0u8; 128];
+        let Some(path_len) =
+            (unsafe { copy_user_unicode_ascii(root, name_ptr, &mut path_storage) })
+        else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let Ok(path) = core::str::from_utf8(&path_storage[..path_len]) else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let Some(create_disposition) = (unsafe { syscall_user_stack_argument(root, 7) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let store = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_FILE_STORE) };
+        let created = north_core::system_calls::nt_create_file(
+            objects,
+            handles,
+            store,
+            path,
+            argument1 as u32,
+            create_disposition as u32,
+        );
+        return match created {
+            Ok((handle, information)) => {
+                let bytes = handle.to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 4) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                if argument3 != 0 {
+                    if !unsafe { probe_user_writable_memory(root, argument3, 16) } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                    let zero = 0u32.to_le_bytes();
+                    if !unsafe { write_user_memory(root, argument3, zero.as_ptr(), 4) } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                    let info = (information as u64).to_le_bytes();
+                    if !unsafe { write_user_memory(root, argument3 + 8, info.as_ptr(), 8) } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                }
+                serial::print_str("NORTH: file syscall create proof ok\n");
+                0
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_READ_FILE_SERVICE || service == SYSCALL_WRITE_FILE_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let Some(iosb_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(buffer_pointer) = (unsafe { syscall_user_stack_argument(root, 5) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(length) = (unsafe { syscall_user_stack_argument(root, 6) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(offset_pointer) = (unsafe { syscall_user_stack_argument(root, 7) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if length > 512 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let capacity = usize::try_from(length).unwrap_or(0).min(512);
+        if buffer_pointer == 0
+            || !unsafe { probe_user_memory(root, buffer_pointer, capacity.max(1)) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let explicit_offset = if offset_pointer != 0 {
+            let mut offset_bytes = [0u8; 8];
+            if !unsafe { copy_user_memory(root, offset_pointer, offset_bytes.as_mut_ptr(), 8) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            Some(u64::from_le_bytes(offset_bytes))
+        } else {
+            None
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let store = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_FILE_STORE) };
+        let mut buffer = [0u8; 512];
+        let (status, transferred) = if service == SYSCALL_WRITE_FILE_SERVICE {
+            if !unsafe { probe_user_memory(root, buffer_pointer, capacity.max(1)) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            if capacity != 0
+                && !unsafe { copy_user_memory(root, buffer_pointer, buffer.as_mut_ptr(), capacity) }
+            {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            match north_core::system_calls::nt_write_file(
+                objects,
+                handles,
+                store,
+                argument0 as u32,
+                explicit_offset,
+                &buffer[..capacity],
+            ) {
+                Ok(written) => (north_core::NtStatus::SUCCESS, written),
+                Err(status) => (status, 0usize),
+            }
+        } else {
+            if !unsafe { probe_user_writable_memory(root, buffer_pointer, capacity.max(1)) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            match north_core::system_calls::nt_read_file(
+                objects,
+                handles,
+                store,
+                argument0 as u32,
+                explicit_offset,
+                &mut buffer[..capacity],
+            ) {
+                Ok(read) => (north_core::NtStatus::SUCCESS, read),
+                Err(status) => (status, 0usize),
+            }
+        };
+        if iosb_pointer != 0 {
+            if !unsafe { probe_user_writable_memory(root, iosb_pointer, 16) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let status_bytes = status.0.to_le_bytes();
+            if !unsafe { write_user_memory(root, iosb_pointer, status_bytes.as_ptr(), 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let info_bytes = (transferred as u64).to_le_bytes();
+            if !unsafe { write_user_memory(root, iosb_pointer + 8, info_bytes.as_ptr(), 8) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
+        if status != north_core::NtStatus::SUCCESS {
+            return u64::from(status.0);
+        }
+        if service == SYSCALL_READ_FILE_SERVICE
+            && transferred != 0
+            && !unsafe { write_user_memory(root, buffer_pointer, buffer.as_ptr(), transferred) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if service == SYSCALL_READ_FILE_SERVICE {
+            serial::print_str("NORTH: file syscall read proof ok\n");
+        } else {
+            serial::print_str("NORTH: file syscall write proof ok\n");
+        }
         return 0;
     }
     if service == SYSCALL_ENUMERATE_VALUE_KEY_SERVICE {
@@ -8474,6 +8675,149 @@ unsafe fn enter_syscall_user_mode_proof(
         0x3d, 0x34, 0x00, 0x00, 0xc0, // cmp eax, STATUS_OBJECT_NAME_NOT_FOUND
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if missing value delete was not rejected
+        0x48, 0xb8, 0x5c, 0x00, 0x6e, 0x00, 0x66, 0x00, 0x6c, 0x00, // mov rax, UTF16 "\\nfl"
+        0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 760], rax (file path bytes)
+        0x48, 0xb8, 0x08, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 10 << 16) | length 8
+        0x48, 0xa3, 0xf0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 784], rax (path header)
+        0x48, 0xb8, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 760
+        0x48, 0xa3, 0xf8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 776], rax (buffer pointer)
+        0x48, 0xc7, 0xc0, 0x30, 0x00, 0x00, 0x00, // mov rax, 48
+        0x48, 0xa3, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 840], rax (OBJECT_ATTRIBUTES length)
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0xc0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 832], rax (null root)
+        0x48, 0xa3, 0xd8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 808], rax (null security descriptor)
+        0x48, 0xa3, 0xe0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 800], rax (null security qos)
+        0x48, 0xb8, 0xf0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 784
+        0x48, 0xa3, 0xc8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 824], rax (ObjectName pointer)
+        0x48, 0xb8, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, OBJ_CASE_INSENSITIVE
+        0x48, 0xa3, 0xd0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 816], rax (attributes)
+        0x48, 0xc7, 0x44, 0x24, 0x40, 0x02, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x40], 2 (FILE_CREATE disposition)
+        0x49, 0xba, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 168 (file handle output)
+        0xba, 0xff, 0x01, 0x1f, 0x00, // mov edx, FILE_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES)
+        0x49, 0xb9, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 960 (io status block)
+        0xb8, 0x55, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if file creation failed
+        0x48, 0xa1, 0x48, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 952] (iosb information)
+        0x83, 0xf8, 0x02, // cmp eax, 2 (FILE_CREATED)
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if create information mismatched
+        0x48, 0xb8, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, // mov rax, "ABCDEFGH"
+        0x48, 0xa3, 0x18, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 1000], rax (write bytes)
+        0x48, 0xb8, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 960 (io status block)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax
+        0x48, 0xb8, 0x18, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 1000 (write buffer)
+        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp + 0x30], rax
+        0x48, 0xc7, 0x44, 0x24, 0x38, 0x08, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x38], 8 (write length)
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0x89, 0x44, 0x24, 0x40, // mov [rsp + 0x40], rax (no explicit offset)
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x08, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WRITE_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if file write failed
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0x38, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 968], rax (read offset zero)
+        0x48, 0xb8, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 960 (io status block)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax
+        0x48, 0xb8, 0xa0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 1120 (read buffer)
+        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp + 0x30], rax
+        0x48, 0xc7, 0x44, 0x24, 0x38, 0x08, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x38], 8 (read length)
+        0x48, 0xb8, 0x38, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 968 (offset pointer)
+        0x48, 0x89, 0x44, 0x24, 0x40, // mov [rsp + 0x40], rax
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x06, 0x00, 0x00, 0x00, // mov eax, SYSCALL_READ_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if file read failed
+        0x48, 0xa1, 0xa0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 1120] (read bytes)
+        0x3c, 0x41, // cmp al, 0x41 ('A')
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if first read byte mismatched
+        0x48, 0xc1, 0xe8, 0x20, // shr rax, 32 (fifth byte)
+        0x3c, 0x45, // cmp al, 0x45 ('E')
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if position-dependent byte mismatched
+        0x48, 0xc7, 0xc0, 0x08, 0x00, 0x00, 0x00, // mov rax, 8
+        0x48, 0xa3, 0x38, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 968], rax (offset at end)
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x06, 0x00, 0x00, 0x00, // mov eax, SYSCALL_READ_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x11, 0x00, 0x00, 0xc0, // cmp eax, STATUS_END_OF_FILE
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if end-of-file read was not reported
+        0x48, 0xc7, 0x44, 0x24, 0x40, 0x02, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x40], 2 (FILE_CREATE disposition)
+        0x49, 0xba, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 728 (second handle output)
+        0xba, 0xff, 0x01, 0x1f, 0x00, // mov edx, FILE_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES)
+        0x49, 0xb9, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 960 (io status block)
+        0xb8, 0x55, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x35, 0x00, 0x00, 0xc0, // cmp eax, STATUS_OBJECT_NAME_COLLISION
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if existing file create was not rejected
+        0x48, 0xb8, 0x5c, 0x00, 0x6e, 0x00, 0x7a, 0x00, 0x7a,
+        0x00, // mov rax, UTF16 "\\nzz" (missing file)
+        0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 760], rax
+        0x48, 0xc7, 0x44, 0x24, 0x40, 0x01, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x40], 1 (FILE_OPEN disposition)
+        0x49, 0xba, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 728
+        0xba, 0xff, 0x01, 0x1f, 0x00, // mov edx, FILE_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840
+        0x49, 0xb9, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 960
+        0xb8, 0x55, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x34, 0x00, 0x00, 0xc0, // cmp eax, STATUS_OBJECT_NAME_NOT_FOUND
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if missing file open was not rejected
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof

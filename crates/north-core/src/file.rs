@@ -1,0 +1,257 @@
+//! Fixed-capacity in-memory file store backing the narrow file-object syscall foundation.
+//!
+//! This is not a real filesystem: it provides path-keyed byte content with NT-compatible
+//! create dispositions, positions, and end-of-file semantics for compatibility proofs.
+
+/// Maximum bytes of a stored file path.
+pub const MAX_FILE_NAME_BYTES: usize = 96;
+/// Maximum content bytes per file.
+pub const MAX_FILE_CONTENT_BYTES: usize = 512;
+
+/// Errors reported by the fixed-capacity file store.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileStoreError {
+    InvalidName,
+    NotFound,
+    Collision,
+    TableFull,
+    ContentTooLarge,
+    InvalidFile,
+}
+
+/// NtCreateFile creation dispositions.
+pub const FILE_SUPERSEDE: u32 = 0;
+pub const FILE_OPEN: u32 = 1;
+pub const FILE_CREATE: u32 = 2;
+pub const FILE_OPEN_IF: u32 = 3;
+pub const FILE_OVERWRITE: u32 = 4;
+pub const FILE_OVERWRITE_IF: u32 = 5;
+
+/// IoStatusBlock information values for create operations.
+pub const FILE_SUPERSEDED_INFO: u32 = 0;
+pub const FILE_OPENED_INFO: u32 = 1;
+pub const FILE_CREATED_INFO: u32 = 2;
+pub const FILE_OVERWRITTEN_INFO: u32 = 3;
+pub const FILE_EXISTS_INFO: u32 = 4;
+pub const FILE_DOES_NOT_EXIST_INFO: u32 = 5;
+
+#[derive(Clone, Copy, Debug)]
+struct FileEntry {
+    name_len: u8,
+    name: [u8; MAX_FILE_NAME_BYTES],
+    content_len: u16,
+    content: [u8; MAX_FILE_CONTENT_BYTES],
+    position: u64,
+}
+
+impl FileEntry {
+    const fn empty() -> Self {
+        Self {
+            name_len: 0,
+            name: [0; MAX_FILE_NAME_BYTES],
+            content_len: 0,
+            content: [0; MAX_FILE_CONTENT_BYTES],
+            position: 0,
+        }
+    }
+}
+
+/// Fixed-capacity path-keyed in-memory file store.
+pub struct FileStore<const FILES: usize> {
+    entries: [Option<FileEntry>; FILES],
+    case_insensitive: bool,
+}
+
+impl<const FILES: usize> FileStore<FILES> {
+    pub const fn new(case_insensitive: bool) -> Self {
+        Self {
+            entries: [None; FILES],
+            case_insensitive,
+        }
+    }
+
+    fn names_equal(&self, left: &[u8], right: &[u8]) -> bool {
+        if left.len() != right.len() {
+            return false;
+        }
+        if self.case_insensitive {
+            left.eq_ignore_ascii_case(right)
+        } else {
+            left == right
+        }
+    }
+
+    fn find(&self, path: &str) -> Option<usize> {
+        self.entries.iter().position(|entry| {
+            entry.is_some_and(|file| {
+                self.names_equal(&file.name[..file.name_len as usize], path.as_bytes())
+            })
+        })
+    }
+
+    /// Creates or opens a file according to the creation disposition.
+    ///
+    /// # Errors
+    /// Returns [`FileStoreError::NotFound`] when opening a missing file without create
+    /// disposition, [`FileStoreError::Collision`] when creating an existing file,
+    /// [`FileStoreError::TableFull`] when capacity is exhausted, and
+    /// [`FileStoreError::InvalidName`] for empty or overlong paths.
+    pub fn create_file(
+        &mut self,
+        path: &str,
+        disposition: u32,
+    ) -> Result<(usize, u32), FileStoreError> {
+        if path.is_empty() || path.len() > MAX_FILE_NAME_BYTES {
+            return Err(FileStoreError::InvalidName);
+        }
+        let existing = self.find(path);
+        match (disposition, existing) {
+            (FILE_OPEN, Some(index)) | (FILE_OPEN_IF, Some(index)) => Ok((index, FILE_OPENED_INFO)),
+            (FILE_OPEN, None) => Err(FileStoreError::NotFound),
+            (FILE_CREATE, Some(_)) => Err(FileStoreError::Collision),
+            (FILE_CREATE, None) | (FILE_OPEN_IF, None) => {
+                let index = self.allocate(path)?;
+                Ok((index, FILE_CREATED_INFO))
+            }
+            (FILE_OVERWRITE, Some(index)) | (FILE_OVERWRITE_IF, Some(index)) => {
+                if let Some(file) = self.entries[index].as_mut() {
+                    file.content_len = 0;
+                    file.position = 0;
+                }
+                Ok((index, FILE_OVERWRITTEN_INFO))
+            }
+            (FILE_OVERWRITE, None) => Err(FileStoreError::NotFound),
+            (FILE_OVERWRITE_IF, None) => {
+                let index = self.allocate(path)?;
+                Ok((index, FILE_CREATED_INFO))
+            }
+            (FILE_SUPERSEDE, _) => {
+                let index = match existing {
+                    Some(index) => {
+                        if let Some(file) = self.entries[index].as_mut() {
+                            file.content_len = 0;
+                            file.position = 0;
+                        }
+                        index
+                    }
+                    None => self.allocate(path)?,
+                };
+                Ok((index, FILE_SUPERSEDED_INFO))
+            }
+            _ => Err(FileStoreError::InvalidName),
+        }
+    }
+
+    fn allocate(&mut self, path: &str) -> Result<usize, FileStoreError> {
+        let Some(index) = self.entries.iter().position(Option::is_none) else {
+            return Err(FileStoreError::TableFull);
+        };
+        let mut entry = FileEntry::empty();
+        entry.name[..path.len()].copy_from_slice(path.as_bytes());
+        entry.name_len = path.len() as u8;
+        self.entries[index] = Some(entry);
+        Ok(index)
+    }
+
+    /// Writes bytes at an explicit offset or the current position, extending content as needed.
+    ///
+    /// # Errors
+    /// Returns [`FileStoreError::InvalidFile`] for an invalid index and
+    /// [`FileStoreError::ContentTooLarge`] when the write exceeds per-file capacity.
+    pub fn write_file(
+        &mut self,
+        index: usize,
+        explicit_offset: Option<u64>,
+        bytes: &[u8],
+    ) -> Result<usize, FileStoreError> {
+        let Some(file) = self.entries.get_mut(index).and_then(Option::as_mut) else {
+            return Err(FileStoreError::InvalidFile);
+        };
+        let offset = explicit_offset.unwrap_or(file.position);
+        let end = offset as usize + bytes.len();
+        if end > MAX_FILE_CONTENT_BYTES {
+            return Err(FileStoreError::ContentTooLarge);
+        }
+        file.content[offset as usize..end].copy_from_slice(bytes);
+        file.content_len = file.content_len.max(end as u16);
+        file.position = end as u64;
+        Ok(bytes.len())
+    }
+
+    /// Reads bytes at an explicit offset or the current position.
+    ///
+    /// Returns the number of bytes read; a read fully at or beyond the end returns `Ok(0)`
+    /// and the caller maps that to the end-of-file status.
+    ///
+    /// # Errors
+    /// Returns [`FileStoreError::InvalidFile`] for an invalid index.
+    pub fn read_file(
+        &mut self,
+        index: usize,
+        explicit_offset: Option<u64>,
+        output: &mut [u8],
+    ) -> Result<usize, FileStoreError> {
+        let Some(file) = self.entries.get_mut(index).and_then(Option::as_mut) else {
+            return Err(FileStoreError::InvalidFile);
+        };
+        let offset = explicit_offset.unwrap_or(file.position);
+        let available = (file.content_len as usize).saturating_sub(offset as usize);
+        let length = output.len().min(available);
+        output[..length].copy_from_slice(&file.content[offset as usize..offset as usize + length]);
+        file.position = offset + length as u64;
+        Ok(length)
+    }
+
+    /// Returns the current content length of a file.
+    #[must_use]
+    pub fn content_length(&self, index: usize) -> Option<usize> {
+        self.entries
+            .get(index)
+            .and_then(Option::as_ref)
+            .map(|file| file.content_len as usize)
+    }
+}
+
+impl<const FILES: usize> Default for FileStore<FILES> {
+    fn default() -> Self {
+        Self::new(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_dispositions_match_nt() {
+        let mut store = FileStore::<4>::default();
+        assert_eq!(
+            store.create_file("\\a", FILE_OPEN),
+            Err(FileStoreError::NotFound)
+        );
+        let (index, info) = store.create_file("\\a", FILE_CREATE).expect("create");
+        assert_eq!(info, FILE_CREATED_INFO);
+        assert_eq!(
+            store.create_file("\\a", FILE_CREATE),
+            Err(FileStoreError::Collision)
+        );
+        assert_eq!(
+            store.create_file("\\a", FILE_OPEN).map(|(_, i)| i),
+            Ok(FILE_OPENED_INFO)
+        );
+        let _ = index;
+    }
+
+    #[test]
+    fn write_read_round_trip_with_positions() {
+        let mut store = FileStore::<4>::default();
+        let (index, _) = store.create_file("\\f", FILE_CREATE).expect("create");
+        assert_eq!(store.write_file(index, None, b"abcd"), Ok(4));
+        assert_eq!(store.write_file(index, Some(2), b"xy"), Ok(2));
+        let mut out = [0u8; 8];
+        assert_eq!(store.read_file(index, Some(0), &mut out[..4]), Ok(4));
+        assert_eq!(&out[..4], b"abxy");
+        assert_eq!(store.read_file(index, Some(4), &mut out[..4]), Ok(0));
+        assert_eq!(store.read_file(index, Some(2), &mut out[..4]), Ok(2));
+    }
+}

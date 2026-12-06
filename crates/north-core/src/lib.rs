@@ -6,6 +6,7 @@
 
 pub mod dispatcher;
 pub mod executive_sync;
+pub mod file;
 pub mod multiwait;
 pub mod object;
 pub mod object_namespace;
@@ -54,6 +55,7 @@ impl NtStatus {
     pub const HANDLE_NOT_CLOSABLE: Self = Self(0xC000_0235);
     pub const INSUFFICIENT_RESOURCES: Self = Self(0xC000_009A);
     pub const INVALID_ALIGNMENT: Self = Self(0xC000_0270);
+    pub const END_OF_FILE: Self = Self(0xC000_0011);
     pub const NO_MORE_ENTRIES: Self = Self(0x8000_001A);
     pub const CANNOT_DELETE: Self = Self(0xC000_0121);
 

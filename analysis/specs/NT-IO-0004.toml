@@ -1,29 +1,29 @@
 id = "NT-IO-0004"
-title = "Pending IRP completion event signaling"
+title = "File object create/read/write syscall foundation"
 state = "specified"
 owner = "io"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
-evidence_class = "inference"
+evidence_class = "black-box"
 confidence = "low"
-implementation = "crates/north-io/src/lib.rs"
-tests = ["cargo test --workspace: north-io pending IRP event completion tests"]
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-IO-0004-blackbox-file.json: Windows build 20348 file create/read/write probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered file create/write/read round trip and error paths (file syscall proof markers)",
+]
 
 [behavior]
-summary = "The fixed-capacity pending-IRP owner provides an explicit completion helper that validates both the queued IRP slot and an internal dispatcher event object before mutation, signals the event through the scheduler, then completes and removes the pending IRP with final status and information. In the narrow single-processor model a queued waiter becomes ready only when validation and signaling succeed; invalid pending slots or invalid event objects leave all state unchanged."
-preconditions = ["single-threaded or externally synchronized proof use", "the caller supplies the internal object index for a live event", "completion is explicit rather than interrupt/DPC driven"]
+summary = "NtCreateFile resolves the object-name path in a fixed-capacity in-memory store applying creation dispositions (FILE_OPEN requires existing, FILE_CREATE collides on existing, FILE_OPEN_IF either) and reports IoStatusBlock information (FILE_CREATED 2 / FILE_OPENED 1); NtWriteFile writes at an explicit byte offset or the current file-object position extending content; NtReadFile reads at an explicit offset or position, returns fewer bytes for partial end-of-file reads, and is STATUS_END_OF_FILE when the start offset is at or beyond the content length."
+preconditions = ["fixed-capacity in-memory file store", "ASCII-compatible paths"]
 requirements = [
-  "invalid pending slots fail before event signal state or scheduler state changes",
-  "invalid event objects fail before pending IRP removal or completion",
-  "event signaling uses the underlying notification/synchronization dispatcher wakeup rules",
-  "the IRP is removed and marked complete only after event signaling succeeds",
-  "final status and information are copied exactly into the returned completed IRP",
-  "scheduler wakeup inconsistency fails completion before pending IRP removal",
+    "opening a missing path is STATUS_OBJECT_NAME_NOT_FOUND; creating an existing path is STATUS_OBJECT_NAME_COLLISION",
+    "writes round-trip through reads and explicit offsets overwrite in place",
+    "partial reads return success with fewer bytes; reads starting at end are STATUS_END_OF_FILE",
 ]
 uncertainty = [
-  "This is not exact IoCompleteRequest, file-object event signaling, completion-port, APC, or cancellation semantics",
-  "the event association is caller-supplied rather than tracked through file objects or IRP overlapped state",
-  "completion routines, priority boosting, IRQL rules, threaded/DPC completion, completion ordering, cancellation races, object references, and SMP behavior remain unimplemented",
+    "backing is an in-memory store, not a filesystem or device stack; real file objects go through I/O managers, drivers, shares, oplocks, and security checks",
+    "access-mask enforcement, sharing violations, synchronous/asynchronous behavior, FILE_ALL_ACCESS validation, create options, extended attributes, byte-range locks, and cross-build differences remain unverified",
+    "the position is shared per file object rather than tracked with full NT file-object semantics; handles to the same file share one position here",
 ]
 
 [provenance]
-notes = "Implemented as PROJECTNORTH infrastructure inferred from documented asynchronous I/O completion concepts; exact Microsoft internal ordering is not asserted."
+notes = "Disposition, iosb information, partial-read, and end-of-file behavior probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
