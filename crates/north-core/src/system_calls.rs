@@ -1912,7 +1912,11 @@ pub fn nt_release_semaphore<
             }
         }
     }
-    result.map_err(|_| NtStatus::INVALID_PARAMETER)
+    result.map_err(|error| match error {
+        crate::executive_sync::SemaphoreError::InvalidReleaseCount => NtStatus::INVALID_PARAMETER,
+        crate::executive_sync::SemaphoreError::LimitExceeded => NtStatus::SEMAPHORE_LIMIT_EXCEEDED,
+        crate::executive_sync::SemaphoreError::Dispatcher(_) => NtStatus::UNSUCCESSFUL,
+    })
 }
 
 /// Close a semaphore handle and remove dispatcher state when this close
@@ -2522,7 +2526,7 @@ pub fn nt_release_mutant<
             }
             NtStatus::SUCCESS
         }
-        Err(crate::executive_sync::MutantError::NotOwned) => NtStatus::ACCESS_DENIED,
+        Err(crate::executive_sync::MutantError::NotOwned) => NtStatus::MUTANT_NOT_OWNED,
         Err(_) => NtStatus::UNSUCCESSFUL,
     }
 }

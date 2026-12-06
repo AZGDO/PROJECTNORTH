@@ -1,0 +1,18 @@
+id = "NT-KE-0069"
+title = "Semaphore and mutant release error fidelity"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-KE-0069-blackbox-release.json: Windows build 20348 behavioral probes", "north-core unit tests"]
+
+[behavior]
+summary = "NtReleaseSemaphore with a zero count is STATUS_INVALID_PARAMETER, releases exceeding the maximum are STATUS_SEMAPHORE_LIMIT_EXCEEDED, and NtReleaseMutant without ownership is STATUS_MUTANT_NOT_OWNED. Semaphore creation rejects zero maximums, initial counts above the maximum, and negative initial counts as STATUS_INVALID_PARAMETER."
+preconditions = ["user caller"]
+requirements = ["zero release count is STATUS_INVALID_PARAMETER", "over-limit release is STATUS_SEMAPHORE_LIMIT_EXCEEDED", "unowned mutant release is STATUS_MUTANT_NOT_OWNED", "invalid creation counts are STATUS_INVALID_PARAMETER"]
+uncertainty = ["probe build is not a declared target build", "recursion-underflow mutant release ordering is not probed", "query semaphore exact-length semantics are only partially probed"]
+
+[provenance]
+notes = "Release error semantics probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

@@ -71,6 +71,8 @@ impl NtStatus {
     pub const CONFLICTING_ADDRESSES: Self = Self(0xC000_0018);
     pub const MEMORY_NOT_ALLOCATED: Self = Self(0xC000_00A0);
     pub const SHARING_VIOLATION: Self = Self(0xC000_0043);
+    pub const MUTANT_NOT_OWNED: Self = Self(0xC000_0046);
+    pub const SEMAPHORE_LIMIT_EXCEEDED: Self = Self(0xC000_0047);
     pub const FREE_VM_NOT_AT_BASE: Self = Self(0xC000_009F);
     pub const UNABLE_TO_FREE_VM: Self = Self(0xC000_001A);
     pub const NOT_COMMITTED: Self = Self(0xC000_002D);
