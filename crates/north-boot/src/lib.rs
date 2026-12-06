@@ -139,8 +139,8 @@ static mut NORTH_INT3_SEEN: u8 = 0;
 static mut NORTH_LAPIC_TIMER_SEEN: u32 = 0;
 #[no_mangle]
 static mut NORTH_ISA_TIMER_SEEN: u32 = 0;
-static mut PROOF_OBJECTS: ObjectTable<24> = ObjectTable::new();
-static mut PROOF_HANDLES: HandleTable<24> = HandleTable::new();
+static mut PROOF_OBJECTS: ObjectTable<64> = ObjectTable::new();
+static mut PROOF_HANDLES: HandleTable<64> = HandleTable::new();
 static mut PROOF_EVENTS: EventObjectTable<6, 3> = EventObjectTable::new();
 static mut PROOF_SEMAPHORES: SemaphoreObjectTable<2, 1> = SemaphoreObjectTable::new();
 static mut PROOF_MUTANTS: MutantObjectTable<1, 1> = MutantObjectTable::new();
@@ -162,7 +162,7 @@ static mut PROOF_SECTIONS: north_core::system_calls::SectionObjectTable<2> =
 static mut PROOF_SECTION_VIEWS: [Option<(u64, u64)>; 4] = [None; 4];
 static mut PROOF_SYMLINKS: north_core::system_calls::SymbolicLinkObjectTable<2> =
     north_core::system_calls::SymbolicLinkObjectTable::new();
-static mut PROOF_HIVE: north_cm::RegistryHive<8, 8> = north_cm::RegistryHive::new(true);
+static mut PROOF_HIVE: north_cm::RegistryHive<24, 24> = north_cm::RegistryHive::new(true);
 static mut PROOF_FILE_STORE: north_core::file::FileStore<4> =
     north_core::file::FileStore::new(true);
 static mut WAIT_EVENT_HANDLE: u32 = u32::MAX;
@@ -551,6 +551,7 @@ const SYSCALL_SET_INFORMATION_FILE_SERVICE: u64 = 0x27;
 const SYSCALL_QUERY_DIRECTORY_FILE_SERVICE: u64 = 0x35;
 const SYSCALL_OPEN_PROCESS_TOKEN_SERVICE: u64 = 0x12e;
 const SYSCALL_QUERY_INFORMATION_TOKEN_SERVICE: u64 = 0x21;
+const SYSCALL_QUERY_MULTIPLE_VALUE_KEY_SERVICE: u64 = 0x161;
 const SYSCALL_OPEN_FILE_SERVICE: u64 = 0x33;
 const SYSCALL_DELETE_FILE_SERVICE: u64 = 0xdb;
 const SYSCALL_QUERY_KEY_SERVICE: u64 = 0x16;
@@ -1850,6 +1851,118 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
         }
         serial::print_str("NORTH: file syscall query information proof ok\n");
+        return 0;
+    }
+    if service == SYSCALL_QUERY_MULTIPLE_VALUE_KEY_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let count = usize::try_from(argument2).unwrap_or(0);
+        if count == 0 || count > 8 || argument1 == 0 || argument3 == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let entries_bytes = count * 24;
+        if !unsafe { probe_user_memory(root, argument1, entries_bytes) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut raw_entries = [0u8; 24 * 8];
+        if !unsafe { copy_user_memory(root, argument1, raw_entries.as_mut_ptr(), entries_bytes) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut names = [[0u8; 64]; 8];
+        let mut name_lengths = [0usize; 8];
+        let mut name_storage = [0u8; 128];
+        for entry in 0..count {
+            let base = entry * 24;
+            let us_ptr =
+                u64::from_le_bytes(raw_entries[base..base + 8].try_into().unwrap_or([0; 8]));
+            if us_ptr == 0 {
+                return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            }
+            let Some(length) =
+                (unsafe { copy_user_unicode_ascii(root, us_ptr, &mut name_storage) })
+            else {
+                return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+            };
+            if length > 64 {
+                return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            }
+            names[entry][..length].copy_from_slice(&name_storage[..length]);
+            name_lengths[entry] = length;
+        }
+        let Some(length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let mut capacity = 0u64;
+        if length_pointer != 0
+            && !unsafe {
+                copy_user_memory(
+                    root,
+                    length_pointer,
+                    core::ptr::addr_of_mut!(capacity).cast::<u8>(),
+                    4,
+                )
+            }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let capacity = usize::try_from(capacity & 0xffff_ffff)
+            .unwrap_or(0)
+            .min(512);
+        if capacity == 0 {
+            return u64::from(north_core::NtStatus::BUFFER_TOO_SMALL.0);
+        }
+        if !unsafe { probe_user_writable_memory(root, argument3, capacity) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let hive = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HIVE) };
+        let mut output = [0u8; 512];
+        let mut writeback = [(0u32, 0u32, 0u32); 8];
+        let status = north_core::system_calls::nt_query_multiple_value_key(
+            objects,
+            handles,
+            hive,
+            argument0 as u32,
+            &names,
+            &name_lengths,
+            count,
+            &mut output[..capacity],
+            &mut writeback,
+        );
+        let total = match status {
+            Ok(total) => total,
+            Err(status) => return u64::from(status.0),
+        };
+        if !unsafe { write_user_memory(root, argument3, output.as_ptr(), total) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        for (entry, writeback_entry) in writeback.iter().enumerate().take(count) {
+            let base = entry * 24;
+            let (data_len, data_offset, value_type) = *writeback_entry;
+            for (field_offset, value) in [(8usize, data_len), (12, data_offset), (16, value_type)] {
+                let bytes = value.to_le_bytes();
+                if !unsafe {
+                    write_user_memory(
+                        root,
+                        argument1 + base as u64 + field_offset as u64,
+                        bytes.as_ptr(),
+                        4,
+                    )
+                } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+            }
+        }
+        if length_pointer != 0 {
+            let len_bytes = (total as u32).to_le_bytes();
+            if !unsafe { write_user_memory(root, length_pointer, len_bytes.as_ptr(), 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
+        serial::print_str(
+            "NORTH: registry syscall query multiple value proof ok
+",
+        );
         return 0;
     }
     if service == SYSCALL_OPEN_PROCESS_TOKEN_SERVICE {
@@ -10430,6 +10543,142 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x03, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_INFO_CLASS / jz past ud2 / ud2 if invalid class was not rejected
+        0x48, 0xb8, 0x5c, 0x00, 0x71, 0x00, 0x6b, 0x00, 0x00,
+        0x00, // mov rax, UTF16 key path qk
+        0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 760], rax (key path bytes)
+        0x48, 0xb8, 0x06, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 8 shifted) length 6
+        0x48, 0xa3, 0xf0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 784], rax (path header)
+        0x48, 0xb8, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 760
+        0x48, 0xa3, 0xf8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 776], rax (buffer pointer)
+        0x48, 0xb8, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rax, 48
+        0x48, 0xa3, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 840], rax (OBJECT_ATTRIBUTES length)
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0xc0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 832], rax (null root)
+        0x48, 0xa3, 0xd8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 808], rax (null security descriptor)
+        0x48, 0xa3, 0xe0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 800], rax (null security qos)
+        0x48, 0xb8, 0xf0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 784
+        0x48, 0xa3, 0xc8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 824], rax (ObjectName pointer)
+        0x48, 0xb8, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, OBJ_CASE_INSENSITIVE
+        0x48, 0xa3, 0xd0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 816], rax (attributes)
+        0x48, 0xb8, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 960 (disposition output)
+        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (seventh argument)
+        0x49, 0xba, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 168 (key handle output)
+        0xba, 0x3f, 0x00, 0x0f, 0x00, // mov edx, REGISTRY_KEY_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES)
+        0xb8, 0x1d, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_KEY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if multiquery key creation failed
+        0x48, 0xb8, 0x71, 0x00, 0x76, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, UTF16 value name qv
+        0x48, 0xa3, 0x00, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [value name bytes], rax
+        0x48, 0xb8, 0x04, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 6 shifted) length 4
+        0x48, 0xa3, 0x08, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [value name header], rax
+        0x48, 0xb8, 0x00, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, value name bytes address
+        0x48, 0xa3, 0x10, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [value name buffer pointer], rax
+        0x48, 0xb8, 0x44, 0x33, 0x22, 0x11, 0x00, 0x00, 0x00,
+        0x00, // mov rax, 0x11223344 (value data)
+        0x48, 0xa3, 0x18, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [value data bytes], rax
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (key handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x08, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, value name unicode string
+        0x45, 0x31, 0xc0, // xor r8d, r8d (title index zero)
+        0x41, 0xb9, 0x04, 0x00, 0x00, 0x00, // mov r9d, 4 (REG_DWORD type)
+        0x48, 0xb8, 0x18, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, value data address
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (data pointer)
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x04, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], 4 (data length)
+        0xb8, 0x60, 0x00, 0x00, 0x00, // mov eax, SYSCALL_SET_VALUE_KEY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if multiquery value set failed
+        0x48, 0xb8, 0x71, 0x00, 0x76, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, UTF16 qv for query entry
+        0x48, 0xa3, 0x90, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [query value name bytes], rax
+        0x48, 0xb8, 0x04, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 6 shifted) length 4
+        0x48, 0xa3, 0x80, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [query value name header], rax
+        0x48, 0xb8, 0x90, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, query value name address
+        0x48, 0xa3, 0x88, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [query value name buffer pointer], rax
+        0x48, 0xb8, 0x80, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, query unicode string address
+        0x48, 0xa3, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [multiple value entry name pointer], rax
+        0x48, 0xb8, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, 512 (buffer capacity input)
+        0x48, 0xa3, 0x20, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [multiple value length cell], rax
+        0x48, 0xb8, 0x20, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, length cell address
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (buffer length pointer)
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (key handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, multiple value entries
+        0x41, 0xb8, 0x01, 0x00, 0x00, 0x00, // mov r8d, 1 (entry count)
+        0x49, 0xb9, 0x00, 0x22, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, multiple value output buffer
+        0xb8, 0x61, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_MULTIPLE_VALUE_KEY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if multiple value query failed
+        0xa1, 0x00, 0x22, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [multiple value output buffer]
+        0x3c, 0x44, 0x74, 0x02, 0x0f,
+        0x0b, // cmp al, 0x44 / jz past ud2 / ud2 if multiple value data mismatched
+        0xa1, 0x10, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [entry type writeback]
+        0x83, 0xf8, 0x04, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, 4 / jz past ud2 / ud2 if multiple value type mismatched
+        0xa1, 0x20, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [multiple value length cell]
+        0x83, 0xf8, 0x04, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, 4 / jz past ud2 / ud2 if multiple value length mismatched
+        0x48, 0xb8, 0x7a, 0x00, 0x7a, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, UTF16 zz missing value
+        0x48, 0xa3, 0x90, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [query value name bytes], rax
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (key handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, multiple value entries
+        0x41, 0xb8, 0x01, 0x00, 0x00, 0x00, // mov r8d, 1
+        0x49, 0xb9, 0x00, 0x22, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r9, output buffer
+        0xb8, 0x61, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_MULTIPLE_VALUE_KEY_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x34, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_NAME_NOT_FOUND / jz past ud2 / ud2 if missing value was not rejected
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof

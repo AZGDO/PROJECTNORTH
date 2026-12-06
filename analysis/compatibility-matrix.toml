@@ -157,7 +157,7 @@ id = "cm"
 name = "Configuration manager"
 owner = "registry"
 state = "partial"
-specs = ["NT-CM-0001", "NT-CM-0002", "NT-CM-0003", "NT-CM-0004", "NT-CM-0005", "NT-CM-0006", "NT-CM-0007", "NT-CM-0008", "NT-CM-0009"]
+specs = ["NT-CM-0001", "NT-CM-0002", "NT-CM-0003", "NT-CM-0004", "NT-CM-0005", "NT-CM-0006", "NT-CM-0007", "NT-CM-0008", "NT-CM-0009", "NT-CM-0010"]
 notes = "Fixed-capacity normalized registry key/value tree infrastructure is implemented with host tests; hive files, security, callbacks, transactions, volatile keys, notifications, object integration, and exact semantics remain missing"
 
 [[component]]

@@ -1,0 +1,15 @@
+{
+ "target": "windows build 20348 (non-target host; low confidence)",
+ "success_status": "0x0",
+ "entry_stride_bytes": 24,
+ "writeback": {
+  "data_length_offset": 8,
+  "buffer_offset_offset": 12,
+  "type_offset": 16
+ },
+ "packing": "sequential in entry order; alpha REG_DWORD at 0, beta REG_SZ at 4",
+ "total_length": 12,
+ "missing_value": "0xc0000034",
+ "invalid_handle": "0xc0000008",
+ "method": "ctypes/ntdll probe with 0xAA sentinel prefill of KEY_VALUE_ENTRY array"
+}

@@ -4344,6 +4344,52 @@ pub fn nt_query_information_token<const N: usize, const H: usize, const SUBJECTS
     }
 }
 
+/// Narrow NtQueryMultipleValueKey foundation: resolves a fixed list of value
+/// names under one key, packing value data sequentially into the output buffer
+/// and reporting per-entry data length, buffer offset, and type.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_query_multiple_value_key<
+    const N: usize,
+    const H: usize,
+    const KEYS: usize,
+    const VALUES: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    hive: &north_cm::RegistryHive<KEYS, VALUES>,
+    handle: u32,
+    names: &[[u8; 64]; 8],
+    name_lengths: &[usize; 8],
+    count: usize,
+    output: &mut [u8],
+    writeback: &mut [(u32, u32, u32); 8],
+) -> Result<usize, NtStatus> {
+    let Ok(key_index) = registry_key_index(objects, handles, handle) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    if count == 0 || count > 8 {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    let mut offset = 0usize;
+    for entry in 0..count {
+        let name_len = name_lengths[entry].min(64);
+        let Ok(name) = core::str::from_utf8(&names[entry][..name_len]) else {
+            return Err(NtStatus::OBJECT_NAME_INVALID);
+        };
+        let Ok(value) = hive.query_value(key_index, name) else {
+            return Err(NtStatus::OBJECT_NAME_NOT_FOUND);
+        };
+        let data = value.data();
+        if offset + data.len() > output.len() {
+            return Err(NtStatus::BUFFER_TOO_SMALL);
+        }
+        output[offset..offset + data.len()].copy_from_slice(data);
+        writeback[entry] = (data.len() as u32, offset as u32, value.value_type);
+        offset += data.len();
+    }
+    Ok(offset)
+}
+
 /// Narrow NtSetInformationFile foundation: FilePositionInformation updates.
 pub fn nt_set_information_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &ObjectTable<N>,
@@ -7707,6 +7753,82 @@ mod tests {
         assert_eq!(
             nt_delete_value_key(&objects, &handles, &mut hive, parent, "nm"),
             NtStatus::OBJECT_NAME_NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn registry_query_multiple_value_semantics() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut hive = north_cm::RegistryHive::<8, 8>::new(true);
+        let (parent, _) =
+            nt_create_key(&mut objects, &mut handles, &mut hive, "\\mq", 0x20006).expect("create");
+        assert_eq!(
+            nt_set_value_key(
+                &objects,
+                &handles,
+                &mut hive,
+                parent,
+                "aa",
+                4,
+                &[0x11, 0x22, 0x33, 0x44]
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_set_value_key(&objects, &handles, &mut hive, parent, "bb", 1, &[9, 8]),
+            NtStatus::SUCCESS
+        );
+        let mut names = [[0u8; 64]; 8];
+        names[0][..2].copy_from_slice(b"aa");
+        names[1][..2].copy_from_slice(b"bb");
+        let name_lengths = [2usize, 2, 0, 0, 0, 0, 0, 0];
+        let mut output = [0u8; 32];
+        let mut writeback = [(0u32, 0u32, 0u32); 8];
+        let total = nt_query_multiple_value_key(
+            &objects,
+            &handles,
+            &hive,
+            parent,
+            &names,
+            &name_lengths,
+            2,
+            &mut output,
+            &mut writeback,
+        )
+        .expect("query");
+        assert_eq!(total, 6);
+        assert_eq!(writeback[0], (4, 0, 4));
+        assert_eq!(writeback[1], (2, 4, 1));
+        assert_eq!(&output[..6], &[0x11, 0x22, 0x33, 0x44, 9, 8]);
+        names[1][..2].copy_from_slice(b"zz");
+        assert_eq!(
+            nt_query_multiple_value_key(
+                &objects,
+                &handles,
+                &hive,
+                parent,
+                &names,
+                &name_lengths,
+                2,
+                &mut output,
+                &mut writeback,
+            ),
+            Err(NtStatus::OBJECT_NAME_NOT_FOUND)
+        );
+        assert_eq!(
+            nt_query_multiple_value_key(
+                &objects,
+                &handles,
+                &hive,
+                0xdead,
+                &names,
+                &name_lengths,
+                1,
+                &mut output,
+                &mut writeback,
+            ),
+            Err(NtStatus::INVALID_HANDLE)
         );
     }
 
