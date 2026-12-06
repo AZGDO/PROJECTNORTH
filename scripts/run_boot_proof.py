@@ -109,6 +109,8 @@ PROOF_MARKERS = [
     "NORTH: power action proof ok",
     "NORTH: allocate uuids proof ok",
     "NORTH: create transaction proof ok",
+    "NORTH: mui registry proof ok",
+    "NORTH: transaction manager proof ok",
     "NORTH: create token proof ok",
     "NORTH: freeze registry proof ok",
     "NORTH: thaw registry proof ok",

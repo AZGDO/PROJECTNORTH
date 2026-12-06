@@ -1,0 +1,11 @@
+{
+  "id": "NT-CM-0016",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "query_open_subkeys_null": "0xc0000005",
+    "get_mui_registry_info": "0xc000000d",
+    "create_transaction_manager": "0xc000000d",
+    "open_transaction_manager": "0xc000000d"
+  }
+}
