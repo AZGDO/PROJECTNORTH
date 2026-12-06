@@ -1,0 +1,18 @@
+id = "NT-MM-0035"
+title = "Named section and section basic information probes"
+state = "specified"
+owner = "mm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-mm/src/section.rs"
+tests = ["analysis/evidence/NT-MM-0035-blackbox-namedsec.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Named sections collide case-insensitively with STATUS_OBJECT_NAME_COLLISION; opens resolve case-insensitively; SectionBasicInformation is exactly 24 bytes with attributes at offset 8 and maximum size at offset 16."
+preconditions = ["user caller"]
+requirements = ["duplicate named creates are STATUS_OBJECT_NAME_COLLISION", "case-insensitive opens resolve", "basic information layout has attributes at offset 8 and size at offset 16"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Named sections probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

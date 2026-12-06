@@ -1,0 +1,14 @@
+{
+  "spec": "NT-MM-0035",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "create_named": "0x0",
+    "create_again": "0xc0000035",
+    "open_named": "0x0",
+    "open_case_insensitive": "0x0",
+    "basic_len": "0x18",
+    "attrs_at_offset8": "0x8000000",
+    "maxsize_at_offset16": "0x1000"
+  }
+}
