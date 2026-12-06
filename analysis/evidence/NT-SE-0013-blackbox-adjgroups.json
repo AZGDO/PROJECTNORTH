@@ -1,0 +1,11 @@
+{
+  "id": "NT-SE-0013",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "empty_adjustment": "0x0",
+    "null_new_state": "0xc000000d",
+    "bogus_handle": "0xc0000008",
+    "event_as_token": "0xc0000024"
+  }
+}

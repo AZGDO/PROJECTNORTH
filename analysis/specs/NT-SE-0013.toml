@@ -1,0 +1,28 @@
+id = "NT-SE-0013"
+title = "NtAdjustGroupsToken narrow validation semantics"
+state = "specified"
+owner = "se"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-SE-0013-blackbox-adjgroups.json: Windows build 20348 group adjustment probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered group adjustment validation",
+]
+
+[behavior]
+summary = "NtAdjustGroupsToken accepts a zero-length zero-count group state as a no-op, rejects a null new-state pointer as STATUS_INVALID_PARAMETER, bogus token handles as STATUS_INVALID_HANDLE, and non-token handles as STATUS_OBJECT_TYPE_MISMATCH."
+preconditions = ["open token handle"]
+requirements = [
+    "zero-count empty adjustment succeeds",
+    "null new-state pointer is STATUS_INVALID_PARAMETER",
+    "bogus handles are STATUS_INVALID_HANDLE",
+    "non-token handles are STATUS_OBJECT_TYPE_MISMATCH",
+]
+uncertainty = [
+    "actual group enable/disable mutations, previous-state capture, and reset-to-default semantics are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Empty adjustment success, null-state rejection, and handle validation probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

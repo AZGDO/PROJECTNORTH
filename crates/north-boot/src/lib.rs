@@ -591,6 +591,7 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_ADJUST_GROUPS_TOKEN_SERVICE: u64 = 0x6c;
 const SYSCALL_QUERY_SECTION_SERVICE: u64 = 0x51;
 const SYSCALL_OPEN_SECTION_SERVICE: u64 = 0x37;
 const SYSCALL_YIELD_EXECUTION_SERVICE: u64 = 0x46;
@@ -3043,6 +3044,43 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 } else {
                     u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
                 }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_ADJUST_GROUPS_TOKEN_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument2 != 0 && !unsafe { probe_user_memory(root, argument2, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut count = 0u32;
+        if argument2 != 0
+            && !unsafe {
+                copy_user_memory(
+                    root,
+                    argument2,
+                    core::ptr::from_mut(&mut count).cast::<u8>(),
+                    4,
+                )
+            }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        return match north_core::system_calls::nt_adjust_groups_token(
+            objects,
+            handles,
+            argument0 as u32,
+            argument2 != 0,
+            count,
+        ) {
+            Ok(()) => {
+                serial::print_str(
+                    "NORTH: groups adjust proof ok
+",
+                );
+                0
             }
             Err(status) => u64::from(status.0),
         };
@@ -13459,6 +13497,29 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x04, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INFO_LENGTH_MISMATCH / jz past ud2 / ud2 if short section query was not rejected
+        0x31, 0xc0, 0x48, 0xa3, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // xor eax, eax / mov [groups state scratch], rax
+        0xa1, 0x70, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [token output] (valid groups adjust)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx (no reset)
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, groups state scratch
+        0x4d, 0x31, 0xc9, // xor r9, r9 (zero buffer length)
+        0xb8, 0x6c, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ADJUST_GROUPS_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if groups adjust failed
+        0xa1, 0x70, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [token output] (null state groups adjust)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx (no reset)
+        0x4d, 0x31, 0xc0, // xor r8, r8 (null new state)
+        0x4d, 0x31, 0xc9, // xor r9, r9 (zero buffer length)
+        0xb8, 0x6c, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ADJUST_GROUPS_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if null-state groups adjust was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

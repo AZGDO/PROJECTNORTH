@@ -6163,6 +6163,31 @@ pub fn nt_query_section<const N: usize, const H: usize, const SECTIONS: usize>(
     bytes[16..24].copy_from_slice(&size.to_le_bytes());
     Ok(bytes)
 }
+/// Narrow NtAdjustGroupsToken: validates the token handle and null-state
+/// rejection exactly as probed; zero-count empty adjustments are no-ops and
+/// group mutations are not implemented.
+pub fn nt_adjust_groups_token<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+    new_state_present: bool,
+    group_count: u32,
+) -> Result<(), NtStatus> {
+    let _ = objects;
+    let (_, object_type, _) = handles
+        .inspect(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if object_type != ObjectTypeTag::Token {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    if !new_state_present {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    if group_count != 0 {
+        return Err(NtStatus::NOT_IMPLEMENTED);
+    }
+    Ok(())
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11287,6 +11312,33 @@ mod tests {
         assert_eq!(
             nt_query_section(&objects, &handles, &sections, 0xdead, 0, 24),
             Err(NtStatus::INVALID_HANDLE)
+        );
+    }
+
+    #[test]
+    fn adjust_groups_token_validation() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let object = objects.create(ObjectTypeTag::Token).unwrap();
+        let handle = handles
+            .open(&mut objects, object, ObjectTypeTag::Token, 0x1f0003)
+            .unwrap();
+        assert!(nt_adjust_groups_token(&objects, &handles, handle, true, 0).is_ok());
+        assert_eq!(
+            nt_adjust_groups_token(&objects, &handles, handle, false, 0),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            nt_adjust_groups_token(&objects, &handles, 0xdead, true, 0),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+        let event_object = objects.create(ObjectTypeTag::Event).unwrap();
+        let event_handle = handles
+            .open(&mut objects, event_object, ObjectTypeTag::Event, 0x1f0003)
+            .unwrap();
+        assert_eq!(
+            nt_adjust_groups_token(&objects, &handles, event_handle, true, 0),
+            Err(NtStatus::OBJECT_TYPE_MISMATCH)
         );
     }
 }
