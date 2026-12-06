@@ -6311,7 +6311,12 @@ pub fn nt_query_section<const N: usize, const H: usize, const SECTIONS: usize>(
     if object_type != ObjectTypeTag::Section {
         return Err(NtStatus::OBJECT_TYPE_MISMATCH);
     }
-    if information_class != 0 || buffer_length < 24 {
+    // Probe-corrected NT-MM-0019: invalid classes are STATUS_INVALID_INFO_CLASS
+    // while short buffers are STATUS_INFO_LENGTH_MISMATCH.
+    if information_class != 0 {
+        return Err(NtStatus::INVALID_INFO_CLASS);
+    }
+    if buffer_length < 24 {
         return Err(NtStatus::INFO_LENGTH_MISMATCH);
     }
     let Some((size, _)) = section_objects.state_for_object(object_index) else {
