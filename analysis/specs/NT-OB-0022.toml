@@ -1,0 +1,18 @@
+id = "NT-OB-0022"
+title = "Per-operation access enforcement probes"
+state = "specified"
+owner = "ob"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/object.rs"
+tests = ["analysis/evidence/NT-OB-0022-blackbox-opaccess.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Object operations enforce handle access masks: synchronization-only handles wait but cannot query or modify events; modify-state handles set but cannot query; query-state handles query but cannot set, with STATUS_ACCESS_DENIED for disallowed operations."
+preconditions = ["user caller", "named event"]
+requirements = ["synchronization-only handles wait successfully", "query without query access is STATUS_ACCESS_DENIED", "set without modify access is STATUS_ACCESS_DENIED", "operations matching the granted mask succeed"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Access enforcement probed live via ctypes/ntdll/kernel32 on a Windows host; implementation must be clean-room Rust from this specification."

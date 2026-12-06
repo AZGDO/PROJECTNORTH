@@ -1,0 +1,18 @@
+id = "NT-KE-0083"
+title = "Keyed event pairing probes"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/executive_sync.rs"
+tests = ["analysis/evidence/NT-KE-0083-blackbox-keyedpair.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Keyed event waits and releases without a counterpart time out, including null keys; pairing requires both sides."
+preconditions = ["user caller"]
+requirements = ["unpaired keyed waits time out", "unpaired keyed releases time out", "null keys are valid keys"]
+uncertainty = ["probe build is not a declared target build", "successful pairing is unprobed in this matrix"]
+
+[provenance]
+notes = "Keyed event pairing probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

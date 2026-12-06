@@ -1,0 +1,14 @@
+{
+  "spec": "NT-OB-0022",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "query_sync_only": "0xc0000022",
+    "wait_sync_only": "0x102 (timeout, wait permitted)",
+    "set_sync_only": "0xc0000022",
+    "set_modify": "0x0",
+    "query_modify": "0xc0000022",
+    "query_qacc": "0x0",
+    "set_qacc": "0xc0000022"
+  }
+}

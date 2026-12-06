@@ -1,0 +1,10 @@
+{
+  "spec": "NT-KE-0083",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "kewait_alone": "0x102",
+    "kerelease_alone": "0x102",
+    "kewait_nullkey": "0x102"
+  }
+}
