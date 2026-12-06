@@ -1,0 +1,10 @@
+{
+  "id": "NT-IO-0025",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "null_iosb_valid_file": "0xc0000005",
+    "valid_file_valid_iosb": "0x0",
+    "valid_iosb_bogus_file": "0xc0000024"
+  }
+}
