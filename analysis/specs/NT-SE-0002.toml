@@ -1,27 +1,18 @@
 id = "NT-SE-0002"
-title = "Self-relative security descriptor structural parser"
+title = "Security descriptor set validation probes"
 state = "specified"
-owner = "security"
+owner = "se"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
-evidence_class = "official"
-confidence = "medium"
+evidence_class = "black-box"
+confidence = "low"
 implementation = "crates/north-core/src/security.rs"
-tests = ["cargo test --workspace: north-core security-descriptor fixture decode tests"]
+tests = ["analysis/evidence/NT-SE-0002-blackbox-secset.json: Windows build 20348 behavioral probes"]
 
 [behavior]
-summary = "The parser validates the public 20-byte self-relative security-descriptor header, revision, little-endian control bits and owner/group/SACL/DACL offsets, bounds component offsets against the caller-owned byte slice, parses present ACLs structurally, and exposes owner/group SIDs plus DACL/SACL views without copying."
-preconditions = ["input bytes represent a self-relative descriptor", "higher layers enforce object-type-specific control combinations and access policy"]
-requirements = [
-  "revision and self-relative control requirements are validated before component parsing",
-  "a nonzero present DACL or SACL offset must be in bounds and structurally valid; zero represents the documented NULL ACL form",
-  "zero owner/group offsets are represented as absent rather than malformed; NULL DACL is distinguished from absent and present DACLs",
-  "owner and group binary SIDs round-trip exactly through the parser",
-  "non-self-relative descriptors, truncated headers, and out-of-bounds component offsets are rejected explicitly",
-]
-uncertainty = [
-  "Only documented self-relative structural layout is implemented; complete NT security-descriptor semantics are not implemented",
-  "absolute descriptors, mandatory labels, resource attributes, central policy, conditional ACEs, compound ACEs, object ACEs, inheritance validation, canonical ordering, control-bit combination rules, object-specific access evaluation, and exact validation order remain unimplemented",
-]
+summary = "Setting security descriptors validates structural alignment with STATUS_DATATYPE_MISALIGNMENT; setting owner without a valid owner field yields 0xC0000079; SACL writes require privilege; DACL writes without WRITE_DAC access yield 0xC00000D7; security queries report needed lengths for short buffers."
+preconditions = ["user caller"]
+requirements = ["misaligned descriptor pointers are STATUS_DATATYPE_MISALIGNMENT", "invalid owners are 0xC0000079", "SACL writes are STATUS_ACCESS_DENIED without privilege", "short query buffers are STATUS_BUFFER_TOO_SMALL with needed length"]
+uncertainty = ["probe build is not a declared target build", "the exact meaning of 0xC00000D7 needs access-controlled reprobes"]
 
 [provenance]
-notes = "Based on the documented public Windows security-descriptor layout and existing PROJECTNORTH SID/ACL binary parsers; exact internal Security Reference Monitor behavior is not asserted."
+notes = "Security descriptor set validation probed live via ctypes/ntdll/advapi32 on a Windows host; implementation must be clean-room Rust from this specification."

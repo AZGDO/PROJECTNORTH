@@ -1,0 +1,13 @@
+{
+  "spec": "NT-SE-0002",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "set_dacl_valid_sd": "0xc00000d7",
+    "query_after": "0x0 rl 0x14",
+    "set_misaligned": "0x80000002",
+    "set_owner": "0xc0000079",
+    "set_sacl": "0xc0000022",
+    "query_tiny": "0xc0000023 rl 0x14"
+  }
+}
