@@ -4606,6 +4606,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 &mut output[..capacity],
                 &mut return_length,
             )
+        } else if argument0 as u32 == 21 {
+            north_core::system_calls::nt_query_system_file_cache_information(
+                argument0 as u32,
+                &mut output[..capacity],
+                &mut return_length,
+            )
         } else {
             north_core::system_calls::nt_query_system_basic_information(
                 argument0 as u32,
@@ -14332,6 +14338,19 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x04, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INFO_LENGTH_MISMATCH / jz past ud2 / ud2 if short interrupt query was not rejected
+        0x49, 0xc7, 0xc2, 0x15, 0x00, 0x00, 0x00, // mov r10, file cache information class
+        0x48, 0xba, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, system information output buffer
+        0x49, 0xc7, 0xc0, 0x40, 0x00, 0x00, 0x00, // mov r8, 64 buffer length
+        0x49, 0xb9, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, return length cell
+        0xb8, 0x36, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_SYSTEM_INFORMATION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if file cache information query failed
+        0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov eax, [return length cell]
+        0x3d, 0x40, 0x00, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, 64 / jz past ud2 / ud2 if file cache information length was wrong
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

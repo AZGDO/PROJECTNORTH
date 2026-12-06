@@ -3813,6 +3813,28 @@ pub fn nt_query_system_interrupt_information(
     NtStatus::SUCCESS
 }
 
+pub const SYSTEM_FILE_CACHE_INFORMATION_CLASS: u32 = 21;
+pub const SYSTEM_FILE_CACHE_INFORMATION_BYTES: usize = 64;
+
+/// Narrow NtQuerySystemInformation SystemFileCacheInformation: minimum length
+/// semantics with the required length reported on mismatch, zero-filled cache
+/// accounting in the proof environment.
+pub fn nt_query_system_file_cache_information(
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+) -> NtStatus {
+    if information_class != SYSTEM_FILE_CACHE_INFORMATION_CLASS {
+        return NtStatus::INVALID_INFO_CLASS;
+    }
+    *return_length = SYSTEM_FILE_CACHE_INFORMATION_BYTES;
+    if output.len() < SYSTEM_FILE_CACHE_INFORMATION_BYTES {
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    output[..SYSTEM_FILE_CACHE_INFORMATION_BYTES].fill(0);
+    NtStatus::SUCCESS
+}
+
 pub const SYSTEM_TIMEOFDAY_INFORMATION_CLASS: u32 = 3;
 pub const SYSTEM_TIMEOFDAY_INFORMATION_BYTES: usize = 48;
 
@@ -11911,6 +11933,21 @@ mod tests {
         assert_eq!(return_length, 192);
         assert_eq!(
             nt_query_system_interrupt_information(23, &mut output[..4], &mut return_length),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+    }
+
+    #[test]
+    fn system_file_cache_information_validation() {
+        let mut output = [0u8; 128];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_system_file_cache_information(21, &mut output, &mut return_length),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 64);
+        assert_eq!(
+            nt_query_system_file_cache_information(21, &mut output[..4], &mut return_length),
             NtStatus::INFO_LENGTH_MISMATCH
         );
     }
