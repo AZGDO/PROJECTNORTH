@@ -1,0 +1,12 @@
+{
+ "first": "0x0",
+ "bytes": 66,
+ "entry_offset": 0,
+ "name": ".",
+ "second": "0x0",
+ "name2": "..",
+ "end_status": "0x80000006",
+ "end_count": 28,
+ "filtered": "0x0",
+ "filtered_name": "northprobe.bin"
+}

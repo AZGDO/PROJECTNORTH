@@ -1,0 +1,26 @@
+id = "NT-IO-0013"
+title = "FileNetworkOpenInformation query foundation"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-IO-0007-blackbox-filebasic.json: Windows build 20348 network-open information probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered network-open query with end-of-file round trip",
+]
+
+[behavior]
+summary = "NtQueryInformationFile FileNetworkOpenInformation (class 34) requires at least 56 bytes and writes times, archive attributes, end-of-file, and allocation size."
+preconditions = ["fixed-capacity file store"]
+requirements = [
+    "lengths below 56 are STATUS_INFO_LENGTH_MISMATCH",
+    "end-of-file and allocation report content length in this narrow foundation",
+]
+uncertainty = [
+    "allocation granularity rounding, attribute fidelity, and cross-build differences remain unverified",
+]
+
+[provenance]
+notes = "56-byte minimum length, short-buffer rejection, and layout probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

@@ -4105,6 +4105,7 @@ pub fn nt_delete_file<const FILES: usize>(
 }
 
 pub const FILE_BASIC_INFORMATION_CLASS: u32 = 4;
+const FILE_NETWORK_OPEN_INFORMATION_CLASS: u32 = 34;
 const FILE_STANDARD_INFORMATION_CLASS: u32 = 5;
 pub const FILE_POSITION_INFORMATION_CLASS: u32 = 14;
 
@@ -4124,6 +4125,24 @@ pub fn nt_query_information_file<const N: usize, const H: usize, const FILES: us
         Err(status) => return status,
     };
     match information_class {
+        FILE_NETWORK_OPEN_INFORMATION_CLASS => {
+            if output.len() < 56 {
+                return NtStatus::INFO_LENGTH_MISMATCH;
+            }
+            for byte in output[..56].iter_mut() {
+                *byte = 0;
+            }
+            let (created, changed) = store.times(index).unwrap_or((0, 0));
+            output[..8].copy_from_slice(&created.to_le_bytes());
+            output[8..16].copy_from_slice(&created.to_le_bytes());
+            output[16..24].copy_from_slice(&changed.to_le_bytes());
+            output[24..32].copy_from_slice(&changed.to_le_bytes());
+            output[32..36].copy_from_slice(&0x20u32.to_le_bytes());
+            let length = store.content_length(index).unwrap_or(0) as u64;
+            output[40..48].copy_from_slice(&length.to_le_bytes());
+            output[48..56].copy_from_slice(&length.to_le_bytes());
+            NtStatus::SUCCESS
+        }
         FILE_BASIC_INFORMATION_CLASS => {
             if output.len() < 40 {
                 return NtStatus::INFO_LENGTH_MISMATCH;
