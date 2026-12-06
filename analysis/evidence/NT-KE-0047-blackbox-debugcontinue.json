@@ -1,0 +1,11 @@
+{
+  "id": "NT-KE-0047",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "bogus_debug_null_cid": "0xc000000d",
+    "null_debug": "0xc000000d",
+    "valid_debug_null_cid": "0xc000000d",
+    "valid_debug_dbg_continue": "0xc000000d"
+  }
+}

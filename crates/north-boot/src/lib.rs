@@ -595,6 +595,7 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_DEBUG_CONTINUE_SERVICE: u64 = 0xd7;
 const SYSCALL_IS_UI_LANGUAGE_COMITTED_SERVICE: u64 = 0x10c;
 const SYSCALL_QUERY_DEBUG_FILTER_STATE_SERVICE: u64 = 0x14c;
 const SYSCALL_SET_DEBUG_FILTER_STATE_SERVICE: u64 = 0x19b;
@@ -3381,6 +3382,30 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
             Err(status) => u64::from(status.0),
         };
+    }
+    if service == SYSCALL_DEBUG_CONTINUE_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument1 == 0 {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut client_id_storage = [0u8; 16];
+        if !unsafe { copy_user_memory(root, argument1, client_id_storage.as_mut_ptr(), 16) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let cid_zero = client_id_storage.iter().all(|byte| *byte == 0);
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let is_debug = handles
+            .inspect(argument0 as u32)
+            .map(|(_, tag, _)| tag == north_core::object::ObjectTypeTag::DebugObject)
+            .unwrap_or(false);
+        let status = north_core::system_calls::nt_debug_continue(is_debug, cid_zero);
+        if status == north_core::NtStatus::INVALID_PARAMETER {
+            serial::print_str(
+                "NORTH: debug continue proof ok
+",
+            );
+        }
+        return u64::from(status.0);
     }
     if service == SYSCALL_IS_UI_LANGUAGE_COMITTED_SERVICE {
         serial::print_str(
@@ -14590,6 +14615,21 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // test eax, eax / jz past ud2 / ud2 if debug filter set failed
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus debug handle
+        0x48, 0xba, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, zero client id cell
+        0x4d, 0x31, 0xc0, // xor r8, r8 (continuation status zero)
+        0xb8, 0xd7, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DEBUG_CONTINUE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if bogus debug continue was not rejected
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus debug handle
+        0x48, 0x31, 0xd2, // xor rdx, rdx (null client id)
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0xb8, 0xd7, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DEBUG_CONTINUE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null client id debug continue was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

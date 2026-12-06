@@ -6521,6 +6521,16 @@ pub fn nt_compact_keys(count: u32, array_present: bool) -> Result<(), NtStatus> 
     }
     Ok(())
 }
+/// Narrow NtDebugContinue validation: non-debug handles and zero client
+/// ids without waiting debuggee threads are STATUS_INVALID_PARAMETER in
+/// the probe environment.
+pub fn nt_debug_continue(is_debug_object: bool, client_id_zero: bool) -> NtStatus {
+    if !is_debug_object || client_id_zero {
+        return NtStatus::INVALID_PARAMETER;
+    }
+    NtStatus::INVALID_PARAMETER
+}
+
 /// Narrow NtQueryDebugFilterState semantics: the raw return is one for all
 /// probed component/level combinations in the unattached environment.
 /// This is a raw syscall return, not an NTSTATUS interpretation.
@@ -12034,5 +12044,12 @@ mod tests {
         assert_eq!(nt_query_debug_filter_state(), 1);
         assert_eq!(nt_set_debug_filter_state(), 0);
         assert_eq!(nt_is_ui_language_comitted(), 0);
+    }
+
+    #[test]
+    fn debug_continue_validation() {
+        assert_eq!(nt_debug_continue(false, true), NtStatus::INVALID_PARAMETER);
+        assert_eq!(nt_debug_continue(true, true), NtStatus::INVALID_PARAMETER);
+        assert_eq!(nt_debug_continue(true, false), NtStatus::INVALID_PARAMETER);
     }
 }
