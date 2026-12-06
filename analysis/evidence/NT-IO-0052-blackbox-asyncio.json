@@ -1,0 +1,10 @@
+{
+  "spec": "NT-IO-0052",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "open_no_sync": "0x0",
+    "read_async": "0x103",
+    "wait_completion": "0x0 iosb 0 info 0x40"
+  }
+}

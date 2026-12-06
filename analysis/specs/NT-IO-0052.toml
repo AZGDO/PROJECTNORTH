@@ -1,0 +1,18 @@
+id = "NT-IO-0052"
+title = "Asynchronous file io completion probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/file.rs"
+tests = ["analysis/evidence/NT-IO-0052-blackbox-asyncio.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Files opened without the synchronous option pend reads, signal the caller event at completion, and fill the io status block with final status and byte counts."
+preconditions = ["user caller", "overlapped file handle"]
+requirements = ["async reads return STATUS_PENDING", "completion events signal", "io status blocks fill at completion"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Async io probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
