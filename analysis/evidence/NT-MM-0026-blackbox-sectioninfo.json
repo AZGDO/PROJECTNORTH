@@ -1,0 +1,9 @@
+{
+  "spec": "NT-MM-0026",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "qsec_unmapped": "0x0 base 0 attr 0x8000000 size correct",
+    "qsec_mapped": "0x0 base still 0"
+  }
+}

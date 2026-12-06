@@ -1,0 +1,18 @@
+id = "NT-MM-0026"
+title = "Section basic information probes"
+state = "specified"
+owner = "mm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-mm/src/section.rs"
+tests = ["analysis/evidence/NT-MM-0026-blackbox-sectioninfo.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Section basic information reports a null base address even after mapping, the allocation attributes, and the maximum size."
+preconditions = ["user caller", "section handle"]
+requirements = ["basic information reports null base addresses", "attributes echo creation dispositions", "sizes echo maximum sizes"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Section information probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
