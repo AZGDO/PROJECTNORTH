@@ -1,28 +1,18 @@
 id = "NT-CM-0014"
-title = "Registry freeze/thaw and audit alarm narrow validation semantics"
+title = "Registry notification and maintenance validation semantics"
 state = "specified"
 owner = "cm"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "black-box"
 confidence = "low"
-implementation = "crates/north-core/src/system_calls.rs"
-tests = [
-    "analysis/evidence/NT-CM-0014-blackbox-freeze.json: Windows build 20348 freeze/thaw probes",
-    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered freeze/thaw proof",
-]
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-CM-0014-blackbox-notify.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
 
 [behavior]
-summary = "NtFreezeRegistry accepts small freeze intervals as STATUS_SUCCESS and rejects very large intervals as STATUS_INVALID_PARAMETER, NtThawRegistry succeeds unconditionally, and NtPrivilegedServiceAuditAlarm rejects unprivileged callers as STATUS_PRIVILEGE_NOT_HELD."
-preconditions = ["unprivileged caller"]
-requirements = [
-    "freeze intervals of zero succeed",
-    "very large freeze intervals are STATUS_INVALID_PARAMETER",
-    "thaw always succeeds",
-    "audit alarm is STATUS_PRIVILEGE_NOT_HELD",
-]
-uncertainty = [
-    "real hive freeze/thaw transaction semantics, exact interval upper bounds, and audit record generation are unimplemented; probe build is not a declared target build",
-]
+summary = "Registry change notification syscalls probe event or I/O status arguments first as STATUS_ACCESS_VIOLATION, session notification rejects null arguments, rename and replace fault on null name buffers, restore and merged-save reject invalid handles, save-extended rejects null arguments, unload faults on null output, and registry key locking requires privileges."
+preconditions = ["user caller"]
+requirements = ["key and file change notifications fault on null status arguments", "session notification rejects null arguments", "rename and replace fault on null arguments", "restore and merged save reject bogus handles", "unload faults on null output", "key locking is privilege-rejected"]
+uncertainty = ["real change notification queueing and registry maintenance are unimplemented; probe build is not a declared target build"]
 
 [provenance]
-notes = "Return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
+notes = "Validation return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
