@@ -1,0 +1,18 @@
+{
+  "spec": "NT-OB-0021",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "objq_len56": "0x0",
+    "objq_len55": "0xc0000004",
+    "objq_len57": "0xc0000004",
+    "objq_len64": "0xc0000004",
+    "objq_name_unnamed": "0x0 len16",
+    "objq_type": "0x0 len0x78",
+    "objq_class3": "0xc0000004",
+    "objq_class4": "0x0",
+    "objq_class99": "0xc0000003",
+    "objq_bogus": "0xc0000008",
+    "objq_nullbuf": "0xc0000005"
+  }
+}

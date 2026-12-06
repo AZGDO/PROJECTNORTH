@@ -1,0 +1,18 @@
+id = "NT-OB-0021"
+title = "NtQueryObject class length and validation probe matrix"
+state = "specified"
+owner = "ob"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-OB-0021-blackbox-queryobject.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Object basic information requires exactly 56 bytes with needed-length reporting; unnamed objects return an empty name information header; type information succeeds; classes 3 and 4 exist with their own length rules; invalid classes are STATUS_INVALID_INFO_CLASS and bogus handles STATUS_INVALID_HANDLE."
+preconditions = ["user caller"]
+requirements = ["basic information requires exactly 56 bytes", "unnamed objects yield empty name information", "invalid classes are STATUS_INVALID_INFO_CLASS", "bogus handles are STATUS_INVALID_HANDLE", "null buffers fault"]
+uncertainty = ["probe build is not a declared target build", "class 3 and 4 semantics and lengths are unprobed"]
+
+[provenance]
+notes = "Object query classes probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

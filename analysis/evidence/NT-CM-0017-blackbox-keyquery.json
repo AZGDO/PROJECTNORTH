@@ -1,0 +1,16 @@
+{
+  "spec": "NT-CM-0017",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "basic_512": "0x0",
+    "basic_4": "0xc0000023",
+    "node": "0x0",
+    "full": "0x0",
+    "full_8": "0xc0000023",
+    "class99": "0xc000000d",
+    "class3": "0x0",
+    "class4": "0x0",
+    "query_event": "0xc0000024"
+  }
+}
