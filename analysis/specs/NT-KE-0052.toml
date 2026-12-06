@@ -12,7 +12,7 @@ tests = [
 ]
 
 [behavior]
-summary = "NtQueryEvent, NtQueryMutant, and NtQuerySemaphore class zero require exactly 8 output bytes and NtQueryTimer class zero requires exactly 16; any other length is STATUS_INFO_LENGTH_MISMATCH with the required length written back, and the length validation precedes handle validation."
+summary = "NtQueryEvent, NtQueryMutant, and NtQuerySemaphore class zero require exactly 8 output bytes NtQueryTimer class zero requires exactly 16, and NtQueryIoCompletion class zero requires exactly 4; any other length is STATUS_INFO_LENGTH_MISMATCH with the required length written back, and the length validation precedes handle validation."
 preconditions = ["class zero basic information queries"]
 requirements = [
     "exact-length buffers succeed with the required length reported",

@@ -2374,7 +2374,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if buffer == 0 {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
-        if length < 4 {
+        if length != 4 {
             return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
         }
         if !unsafe { probe_user_memory(root, buffer, 4) } {

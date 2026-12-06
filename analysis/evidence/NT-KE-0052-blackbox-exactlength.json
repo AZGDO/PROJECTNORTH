@@ -9,6 +9,8 @@
     "timer_len16": "0x0 rl 16",
     "timer_len8": "0xc0000004 rl 8",
     "sem_len8": "0x0 rl 8",
-    "bogus_len256": "0xc0000004"
+    "bogus_len256": "0xc0000004",
+    "ioc_len4": "0x0 rl 4",
+    "ioc_len8": "0xc0000004 rl 4"
   }
 }
