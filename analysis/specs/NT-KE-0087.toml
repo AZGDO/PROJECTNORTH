@@ -1,0 +1,18 @@
+id = "NT-KE-0087"
+title = "Alertable wait interruption probes"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/multiwait.rs"
+tests = ["analysis/evidence/NT-KE-0087-blackbox-alertwait.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Alertable waits with a pending alert return STATUS_ALERTED even when the object is already signaled; non-alertable waits do not consume the alert state; queuing a null-routine APC to self succeeds."
+preconditions = ["user caller", "pending thread alert"]
+requirements = ["alertable waits with pending alerts are STATUS_ALERTED", "the alert takes precedence over a signaled object", "non-alertable waits preserve the alert state"]
+uncertainty = ["probe build is not a declared target build", "APC delivery interaction is unprobed"]
+
+[provenance]
+notes = "Alertable wait semantics probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

@@ -1,0 +1,11 @@
+{
+  "spec": "NT-KE-0087",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "alertwait_alerted": "0x101",
+    "nonalert_wait": "0x102 alert preserved",
+    "signaled_alertable": "0x101 alert wins",
+    "queueapc_nullroutine": "0x0"
+  }
+}
