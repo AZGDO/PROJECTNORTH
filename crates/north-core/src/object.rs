@@ -31,6 +31,7 @@ pub enum ObjectTypeTag {
     Job,
     DebugObject,
     ReserveObject,
+    WaitCompletionPacket,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

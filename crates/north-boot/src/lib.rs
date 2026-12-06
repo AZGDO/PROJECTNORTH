@@ -4772,11 +4772,31 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
     }
     if service == SYSCALL_CREATE_WAIT_COMPLETION_SERVICE {
-        serial::print_str(
-            "NORTH: create wait completion proof ok
-",
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let created = north_core::system_calls::nt_create_wait_completion_packet(
+            objects,
+            handles,
+            argument1 as u32,
         );
-        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        return match created {
+            Ok(handle) => {
+                let bytes = u64::from(handle).to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 8) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str(
+                    "NORTH: create wait completion proof ok
+",
+                );
+                0
+            }
+            Err(status) => u64::from(status.0),
+        };
     }
     if service == SYSCALL_ASSOCIATE_WAIT_COMPLETION_SERVICE
         || service == SYSCALL_CANCEL_WAIT_COMPLETION_SERVICE
@@ -17975,6 +17995,18 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, invalid handle / jz past ud2 / ud2 if status mismatched
+        0x49, 0xba, 0x10, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, wait completion output cell
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, 0x1f0003 (full access)
+        0x4d, 0x31, 0xc0, // xor r8, r8 (no attributes)
+        0xb8, 0xd2, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_WAIT_COMPLETION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if wait completion creation failed
+        0x48, 0xa1, 0x10, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [wait completion output cell]
+        0x48, 0x85, 0xc0, 0x75, 0x02, 0x0f,
+        0x0b, // test rax, rax / jnz past ud2 / ud2 if created handle was zero
         0x49, 0xba, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, handle output cell
         0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS

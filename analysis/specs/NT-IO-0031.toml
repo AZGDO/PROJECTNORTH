@@ -1,0 +1,18 @@
+id = "NT-IO-0031"
+title = "NtCreateWaitCompletionPacket object creation"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-IO-0031-blackbox-wcp.json: Windows build 20348 behavioral probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered creation proof"]
+
+[behavior]
+summary = "NtCreateWaitCompletionPacket probes the output pointer first as STATUS_ACCESS_VIOLATION, then creates a wait completion packet object and returns a real handle that can be closed."
+preconditions = ["user caller"]
+requirements = ["null output pointers fault", "valid creation succeeds with a nonzero handle", "created handles close successfully"]
+uncertainty = ["wait completion packet queueing, association, and cancel semantics are unimplemented; probe build is not a declared target build"]
+
+[provenance]
+notes = "Creation success, handle nonzero, close success, and null-output fault probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

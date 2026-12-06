@@ -1,0 +1,1 @@
+{"id":"NT-IO-0031","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"create_valid":"0x0 nonzero handle","create_second":"0x0","close":"0x0","create_null_output":"0xc0000005"}}

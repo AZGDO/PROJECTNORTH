@@ -6777,6 +6777,32 @@ pub fn nt_allocate_reserve_object<const OBJS: usize, const H: usize>(
     }
 }
 
+/// Narrow NtCreateWaitCompletionPacket core: creates an unnamed wait
+/// completion packet object. Queueing, association, and cancel semantics
+/// are not implemented.
+pub fn nt_create_wait_completion_packet<const OBJS: usize, const H: usize>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    desired_access: u32,
+) -> Result<u32, NtStatus> {
+    let object = match objects.create(crate::object::ObjectTypeTag::WaitCompletionPacket) {
+        Ok(object) => object,
+        Err(_) => return Err(NtStatus::INSUFFICIENT_RESOURCES),
+    };
+    match handles.open(
+        objects,
+        object,
+        crate::object::ObjectTypeTag::WaitCompletionPacket,
+        desired_access,
+    ) {
+        Ok(handle) => Ok(handle),
+        Err(_) => {
+            let _ = objects.dereference(object, crate::object::ObjectTypeTag::WaitCompletionPacket);
+            Err(NtStatus::INSUFFICIENT_RESOURCES)
+        }
+    }
+}
+
 pub fn nt_lock_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &ObjectTable<N>,
     handles: &HandleTable<H>,
