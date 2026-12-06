@@ -1,0 +1,18 @@
+id = "NT-OB-0027"
+title = "Object query class length detail probes"
+state = "specified"
+owner = "ob"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-OB-0027-blackbox-objqlen.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Object types information reports a large needed length covering all object types with minimum-length semantics; object handle flag information succeeds even in tiny buffers reporting two bytes; type information uses minimum-length semantics."
+preconditions = ["user caller"]
+requirements = ["types information reports needed length on short buffers", "handle flag information succeeds in small buffers", "type information is minimum-length"]
+uncertainty = ["probe build is not a declared target build", "handle flag output content is unprobed"]
+
+[provenance]
+notes = "Object query lengths probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

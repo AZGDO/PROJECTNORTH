@@ -1,0 +1,11 @@
+{
+  "spec": "NT-OB-0027",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "typesinfo_needed": "0x23a0",
+    "handleflag_len4": "0x0 rl 2",
+    "typeinfo_len100": "0xc0000004 rl 0x78",
+    "typeinfo_len120": "0x0"
+  }
+}

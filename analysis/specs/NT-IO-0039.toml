@@ -1,0 +1,18 @@
+id = "NT-IO-0039"
+title = "Volume information class inventory probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-IO-0039-blackbox-volclasses.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Volume information classes 1 and 3 through 8, 11, and 12 succeed with adequate buffers; class 2 is invalid; class 9 reports object name invalid; classes 10 and 13 are STATUS_INVALID_PARAMETER on this volume."
+preconditions = ["user caller", "file handle on an NTFS volume"]
+requirements = ["supported classes succeed with adequate buffers", "class 2 is STATUS_INVALID_INFO_CLASS", "unsupported-for-volume classes produce their statuses"]
+uncertainty = ["probe build is not a declared target build", "some statuses are volume-dependent"]
+
+[provenance]
+notes = "Volume information classes probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
