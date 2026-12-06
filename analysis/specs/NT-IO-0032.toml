@@ -12,7 +12,7 @@ tests = ["analysis/evidence/NT-IO-0032-blackbox-sharedelete.json: Windows build 
 summary = "NtDeleteFile of a file with no open handles succeeds; deleting a file whose opens all granted FILE_SHARE_DELETE succeeds while open and the name is gone after the last close; deleting a file open without FILE_SHARE_DELETE is STATUS_SHARING_VIOLATION; deleting a missing file is STATUS_OBJECT_NAME_NOT_FOUND."
 preconditions = ["user caller"]
 requirements = ["delete of unopen file succeeds", "delete with share-delete opens succeeds while open", "delete without share-delete open is STATUS_SHARING_VIOLATION", "delete of missing file is STATUS_OBJECT_NAME_NOT_FOUND", "FILE_OPEN_IF over an existing file reports FILE_OPENED in the io-status information field"]
-uncertainty = ["probe build is not a declared target build", "delete-pending access restrictions between delete and last close are not yet probed", "sharing-mode conflict matrix for concurrent opens is not yet probed"]
+uncertainty = ["probe build is not a declared target build", "delete-pending access restrictions between delete and last close are not yet probed", "share conflict check is enforced for create/open success paths only and supersede truncation ordering is approximate"]
 
 [provenance]
 notes = "Sharing and deletion semantics probed live with real files via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

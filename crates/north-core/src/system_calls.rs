@@ -1198,6 +1198,24 @@ pub fn file_open_counts(object_metadata: u64) -> (usize, bool) {
     (index, object_metadata & (1 << 32) != 0)
 }
 
+/// Map desired access onto the narrow R=1/W=2/D=4 bits used for share
+/// conflict checks: read data or generic read sets R, write/append data or
+/// generic write sets W, and DELETE sets D.
+#[must_use]
+pub fn file_access_bits(desired_access: u32) -> u8 {
+    let mut bits = 0u8;
+    if desired_access & (0x1 | 0x8_0000 | 0x8000_0000) != 0 {
+        bits |= 1;
+    }
+    if desired_access & (0x2 | 0x4 | 0x4_0000 | 0x4000_0000) != 0 {
+        bits |= 2;
+    }
+    if desired_access & 0x1_0000 != 0 {
+        bits |= 4;
+    }
+    bits
+}
+
 fn event_status_error(error: ObjectError) -> NtStatus {
     match error {
         ObjectError::InvalidHandle | ObjectError::InvalidObject | ObjectError::TypeMismatch => {
@@ -7111,7 +7129,14 @@ pub fn nt_create_file<const N: usize, const H: usize, const FILES: usize>(
         Err(_) => return Err(NtStatus::UNSUCCESSFUL),
     };
     let share_delete = share_access & 4 != 0;
-    store.note_open(file_index_value, share_delete);
+    let access_bits = file_access_bits(desired_access);
+    let share_bits = (share_access & 7) as u8;
+    if share_access > u32::from(u8::MAX)
+        || !store.sharing_permits(file_index_value, access_bits, share_bits)
+    {
+        return Err(NtStatus::SHARING_VIOLATION);
+    }
+    store.record_open_full(file_index_value, access_bits, share_bits);
     let object = objects
         .create_with_security(crate::object::ObjectTypeTag::File, None)
         .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;

@@ -65,6 +65,7 @@ struct FileEntry {
     locks: [Option<ByteRangeLock>; 2],
     open_count: u8,
     share_delete_count: u8,
+    opens: [(u8, u8); 4],
 }
 
 impl FileEntry {
@@ -82,6 +83,7 @@ impl FileEntry {
             locks: [None; 2],
             open_count: 0,
             share_delete_count: 0,
+            opens: [(0, 0); 4],
         }
     }
 }
@@ -465,22 +467,62 @@ impl<const FILES: usize> FileStore<FILES> {
     /// Record an open of the entry at `index`; `share_delete` marks opens
     /// granting FILE_SHARE_DELETE. Counts saturate rather than overflowing.
     pub fn note_open(&mut self, index: usize, share_delete: bool) {
+        self.record_open_full(index, 0, u8::from(share_delete) * 4);
+    }
+
+    /// Record one open with explicit access/share bitmasks (R=1, W=2, D=4)
+    /// for share-conflict checks. Counts saturate rather than overflowing.
+    pub fn record_open_full(&mut self, index: usize, access: u8, share: u8) {
         if let Some(entry) = self.entries.get_mut(index).and_then(Option::as_mut) {
+            let count = entry.open_count as usize;
             entry.open_count = entry.open_count.saturating_add(1);
-            if share_delete {
+            if share & 4 != 0 {
                 entry.share_delete_count = entry.share_delete_count.saturating_add(1);
+            }
+            if count < entry.opens.len() {
+                entry.opens[count] = (access, share);
+            }
+        }
+    }
+
+    /// Bidirectional share-conflict check mirroring the probed NT matrix: a
+    /// new open fails when any existing open's access is not granted by the
+    /// new share mode, or the new access is not granted by any existing
+    /// open's share mode.
+    #[must_use]
+    pub fn sharing_permits(&self, index: usize, access: u8, share: u8) -> bool {
+        let Some(entry) = self.entries.get(index).and_then(Option::as_ref) else {
+            return true;
+        };
+        for slot in entry.opens.iter().take(entry.open_count as usize) {
+            let (prior_access, prior_share) = *slot;
+            if prior_access & !share != 0 {
+                return false;
+            }
+            if access & !prior_share != 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Remove the most recent open record on close.
+    pub fn record_close_full(&mut self, index: usize, share_delete: bool) {
+        if let Some(entry) = self.entries.get_mut(index).and_then(Option::as_mut) {
+            entry.open_count = entry.open_count.saturating_sub(1);
+            if share_delete {
+                entry.share_delete_count = entry.share_delete_count.saturating_sub(1);
+            }
+            let count = entry.open_count as usize;
+            if count < entry.opens.len() {
+                entry.opens[count] = (0, 0);
             }
         }
     }
 
     /// Record a close of one open of the entry at `index`.
     pub fn note_close(&mut self, index: usize, share_delete: bool) {
-        if let Some(entry) = self.entries.get_mut(index).and_then(Option::as_mut) {
-            entry.open_count = entry.open_count.saturating_sub(1);
-            if share_delete {
-                entry.share_delete_count = entry.share_delete_count.saturating_sub(1);
-            }
-        }
+        self.record_close_full(index, share_delete);
     }
 
     /// Returns the current file-object position.
