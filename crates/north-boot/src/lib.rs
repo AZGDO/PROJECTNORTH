@@ -73,7 +73,7 @@ use north_kernel::{
 };
 use north_mm::address_space::{AddressSpace, PagePermissions};
 use north_mm::virtual_memory::{
-    VirtualMemoryTable, MEM_COMMIT, MEM_RELEASE, PAGE_EXECUTE, PAGE_EXECUTE_READ,
+    VirtualMemoryTable, MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, PAGE_EXECUTE, PAGE_EXECUTE_READ,
     PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
 };
 use north_mm::virtual_space::VirtualSpaceAllocator;
@@ -159,7 +159,7 @@ static mut FRAME_ALLOCATOR: core::mem::MaybeUninit<BitmapFrameAllocator<'static>
 static mut PROOF_PROCESS_ROOT_FRAME: u64 = 0;
 static mut PROOF_VM_SPACE: Option<VirtualSpaceAllocator<8>> = None;
 static mut PROOF_VM_TABLE: VirtualMemoryTable<4, 16> = VirtualMemoryTable::new();
-static mut PROOF_VM_FRAMES: [Option<(u64, [u64; 16], usize)>; 4] = [None; 4];
+static mut PROOF_VM_FRAMES: [Option<(u64, u64)>; 64] = [None; 64];
 static mut DEMAND_PAGE_DATA_FRAME: u64 = 0;
 static mut DEMAND_PAGE_TABLE_FRAME: u64 = 0;
 static mut DEMAND_PAGE_RESOLVED: u8 = 0;
@@ -921,15 +921,10 @@ fn vm_page_permissions(protection: u32) -> PagePermissions {
     }
 }
 
-/// Back one committed virtual-memory region with zeroed frames mapped into
-/// the proof process page hierarchy. On any failure every page installed by
-/// this attempt is unmapped and every frame freed before reporting failure,
-/// so the caller can release the virtual region without leaking state.
-unsafe fn vm_back_region(base: u64, size: u64, protection: u32) -> bool {
-    let page_count = usize::try_from(size / north_mm::PAGE_SIZE).unwrap_or(0);
-    if page_count == 0 || page_count > 16 {
-        return false;
-    }
+/// Back one newly committed page with a zeroed frame mapped into the proof
+/// process page hierarchy. The frame is recorded per page so partial commits
+/// and decommits can reverse exactly the pages they own.
+unsafe fn vm_back_page(virtual_address: u64, protection: u32) -> bool {
     let frames = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_FRAMES) };
     let Some(slot_index) = frames.iter().position(Option::is_none) else {
         return false;
@@ -937,81 +932,46 @@ unsafe fn vm_back_region(base: u64, size: u64, protection: u32) -> bool {
     let allocator = unsafe { (*core::ptr::addr_of_mut!(FRAME_ALLOCATOR)).assume_init_mut() };
     let root = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PROOF_PROCESS_ROOT_FRAME)) };
     let permissions = vm_page_permissions(protection);
-    let mut record = [0u64; 16];
-    let mut mapped = 0usize;
-    let mut failed = false;
-    for (page, record_slot) in record.iter_mut().enumerate().take(page_count) {
-        let Ok(frame) = allocator.allocate(1, 1) else {
-            failed = true;
-            break;
-        };
-        if frame >= IDENTITY_MAP_BYTES_1GIB {
-            let _ = allocator.free(frame, 1);
-            failed = true;
-            break;
-        }
-        unsafe { core::ptr::write_bytes(frame as *mut u8, 0, 4096) };
-        let virtual_address = base + page as u64 * north_mm::PAGE_SIZE;
-        let mut allocate_table = || allocator.allocate(1, 1).ok();
-        let mapped_page = unsafe {
-            map_small_page_identity_with_permissions(
-                root,
-                virtual_address,
-                frame,
-                permissions.user_accessible,
-                permissions.writable,
-                permissions.executable,
-                &mut allocate_table,
-            )
-        };
-        if mapped_page.is_err() {
-            let _ = allocator.free(frame, 1);
-            failed = true;
-            break;
-        }
-        *record_slot = frame;
-        mapped += 1;
-    }
-    if failed {
-        let mut reclaimed = [0u64; 8];
-        let mut reclaimed_count = 0usize;
-        {
-            let mut release_table = |frame: u64| {
-                if reclaimed_count < reclaimed.len() {
-                    reclaimed[reclaimed_count] = frame;
-                    reclaimed_count += 1;
-                }
-            };
-            for page in 0..mapped {
-                let virtual_address = base + page as u64 * north_mm::PAGE_SIZE;
-                let _ = unsafe {
-                    unmap_small_page_identity_reclaim(root, virtual_address, &mut release_table)
-                };
-            }
-        }
-        for frame in reclaimed.iter().take(reclaimed_count) {
-            let _ = allocator.free(*frame, 1);
-        }
-        for frame in record.iter().take(mapped) {
-            let _ = allocator.free(*frame, 1);
-        }
+    let Ok(frame) = allocator.allocate(1, 1) else {
+        return false;
+    };
+    if frame >= IDENTITY_MAP_BYTES_1GIB {
+        let _ = allocator.free(frame, 1);
         return false;
     }
-    frames[slot_index] = Some((base / north_mm::PAGE_SIZE, record, page_count));
+    unsafe { core::ptr::write_bytes(frame as *mut u8, 0, 4096) };
+    let mut allocate_table = || allocator.allocate(1, 1).ok();
+    let mapped = unsafe {
+        map_small_page_identity_with_permissions(
+            root,
+            virtual_address,
+            frame,
+            permissions.user_accessible,
+            permissions.writable,
+            permissions.executable,
+            &mut allocate_table,
+        )
+    };
+    if mapped.is_err() {
+        let _ = allocator.free(frame, 1);
+        return false;
+    }
+    frames[slot_index] = Some((virtual_address / north_mm::PAGE_SIZE, frame));
     true
 }
 
-/// Unmap and release every frame backing a region previously committed by
-/// `vm_back_region`, reclaiming intermediate page-table frames.
-unsafe fn vm_unback_region(base_page: u64) {
+/// Unmap and free the frame backing one page, if any, reclaiming
+/// intermediate page-table frames that become empty.
+unsafe fn vm_unback_page(virtual_address: u64) {
     let frames = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_FRAMES) };
+    let page = virtual_address / north_mm::PAGE_SIZE;
     let Some(slot_index) = frames
         .iter()
-        .position(|slot| matches!(slot, Some((base, _, _)) if *base == base_page))
+        .position(|slot| matches!(slot, Some((base, _)) if *base == page))
     else {
         return;
     };
-    let Some((_, record, page_count)) = frames[slot_index] else {
+    let Some((_, frame)) = frames[slot_index] else {
         return;
     };
     frames[slot_index] = None;
@@ -1020,24 +980,26 @@ unsafe fn vm_unback_region(base_page: u64) {
     let mut reclaimed = [0u64; 8];
     let mut reclaimed_count = 0usize;
     {
-        let mut release_table = |frame: u64| {
+        let mut release_table = |table_frame: u64| {
             if reclaimed_count < reclaimed.len() {
-                reclaimed[reclaimed_count] = frame;
+                reclaimed[reclaimed_count] = table_frame;
                 reclaimed_count += 1;
             }
         };
-        for page in 0..page_count {
-            let virtual_address = (base_page + page as u64) * north_mm::PAGE_SIZE;
-            let _ = unsafe {
-                unmap_small_page_identity_reclaim(root, virtual_address, &mut release_table)
-            };
-        }
+        let _ =
+            unsafe { unmap_small_page_identity_reclaim(root, virtual_address, &mut release_table) };
     }
-    for frame in reclaimed.iter().take(reclaimed_count) {
-        let _ = allocator.free(*frame, 1);
+    for table_frame in reclaimed.iter().take(reclaimed_count) {
+        let _ = allocator.free(*table_frame, 1);
     }
-    for frame in record.iter().take(page_count) {
-        let _ = allocator.free(*frame, 1);
+    let _ = allocator.free(frame, 1);
+}
+
+/// Unback every recorded page in the byte range `[base, base + size)`.
+unsafe fn vm_unback_range(base: u64, size: u64) {
+    let page_count = size / north_mm::PAGE_SIZE;
+    for page in 0..page_count {
+        unsafe { vm_unback_page(base + page * north_mm::PAGE_SIZE) };
     }
 }
 
@@ -1089,9 +1051,6 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
-        if base != 0 {
-            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
-        }
         if allocation_type > u64::from(u32::MAX) || protection > u64::from(u32::MAX) {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
@@ -1100,16 +1059,68 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let Some(space) = space_slot.as_mut() else {
             return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
         };
+        // Snapshot pre-existing commit state so backing failure can reverse
+        // exactly the pages this call newly commits.
+        let rounded_first_page = base / north_mm::PAGE_SIZE;
+        let mut previously_committed = [false; 64];
+        let region_preexisted = base != 0 && table.region_for_page(base).is_some();
+        if base != 0 && size != 0 {
+            let end_page = (base + size).div_ceil(north_mm::PAGE_SIZE);
+            for (index, page) in (rounded_first_page..end_page).enumerate().take(64) {
+                previously_committed[index] = table.is_committed(page * north_mm::PAGE_SIZE);
+            }
+        }
         let allocation =
             match table.allocate(space, base, size, allocation_type as u32, protection as u32) {
                 Ok(allocation) => allocation,
                 Err(status) => return u64::from(status.0),
             };
-        if allocation_type as u32 & MEM_COMMIT != 0
-            && !unsafe { vm_back_region(allocation.base, allocation.size, protection as u32) }
-        {
-            let _ = table.free(space, allocation.base, 0, MEM_RELEASE);
-            return u64::from(north_core::NtStatus::NO_MEMORY.0);
+        if allocation_type as u32 & MEM_COMMIT != 0 {
+            let page_count = allocation.size / north_mm::PAGE_SIZE;
+            let mut backed = [false; 64];
+            let mut backing_failed = false;
+            for page in 0..page_count {
+                let page_bytes = allocation.base + page * north_mm::PAGE_SIZE;
+                let newly_committed = if base == 0 {
+                    true
+                } else {
+                    let index =
+                        usize::try_from(page_bytes / north_mm::PAGE_SIZE - rounded_first_page)
+                            .unwrap_or(0);
+                    !previously_committed.get(index).copied().unwrap_or(false)
+                };
+                if newly_committed
+                    && table.is_committed(page_bytes)
+                    && unsafe { vm_back_page(page_bytes, protection as u32) }
+                {
+                    backed[usize::try_from(page).unwrap_or(0)] = true;
+                } else if newly_committed && table.is_committed(page_bytes) {
+                    backing_failed = true;
+                    break;
+                }
+            }
+            if backing_failed {
+                for page in 0..page_count {
+                    if backed[usize::try_from(page).unwrap_or(0)] {
+                        unsafe { vm_unback_page(allocation.base + page * north_mm::PAGE_SIZE) };
+                    }
+                }
+                if region_preexisted {
+                    for page in 0..page_count {
+                        if backed[usize::try_from(page).unwrap_or(0)] {
+                            let _ = table.free(
+                                space,
+                                allocation.base + page * north_mm::PAGE_SIZE,
+                                north_mm::PAGE_SIZE,
+                                MEM_DECOMMIT,
+                            );
+                        }
+                    }
+                } else {
+                    let _ = table.free(space, allocation.base, 0, MEM_RELEASE);
+                }
+                return u64::from(north_core::NtStatus::NO_MEMORY.0);
+            }
         }
         if !unsafe {
             write_user_memory(
@@ -1177,9 +1188,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             Ok(released) => released,
             Err(status) => return u64::from(status.0),
         };
-        if argument3 as u32 & MEM_RELEASE != 0 {
-            unsafe { vm_unback_region(released.base / north_mm::PAGE_SIZE) };
-        }
+        unsafe { vm_unback_range(released.base, released.size) };
         if !unsafe {
             write_user_memory(
                 root,
@@ -5053,6 +5062,74 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, // test eax, eax
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if virtual-memory release failed
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 520], rax (zero base input)
+        0x48, 0xc7, 0xc0, 0x00, 0x40, 0x00, 0x00, // mov rax, 0x4000
+        0x48, 0xa3, 0xf0, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 528], rax (reservation size)
+        0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, // mov rax, -1 (current process)
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x48, 0xba, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 520
+        0x45, 0x31, 0xc0, // xor r8d, r8d
+        0x49, 0xb9, 0xf0, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 528
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x20, 0x00,
+        0x00, // mov qword [rsp + 0x28], MEM_RESERVE
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x04, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], PAGE_READWRITE
+        0xb8, 0x18, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALLOCATE_VIRTUAL_MEMORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if virtual-memory reservation failed
+        0x48, 0xa1, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 520] (reservation base)
+        0x48, 0x8d, 0x88, 0x23, 0x11, 0x00, 0x00, // lea rcx, [rax + 0x1123]
+        0x48, 0x89, 0xc8, // mov rax, rcx
+        0x48, 0xa3, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 520], rax (unaligned commit base input)
+        0x48, 0xc7, 0xc0, 0x45, 0x23, 0x00, 0x00, // mov rax, 0x2345
+        0x48, 0xa3, 0xf0, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 528], rax (unaligned commit size input)
+        0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, // mov rax, -1 (current process)
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x48, 0xba, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 520
+        0x45, 0x31, 0xc0, // xor r8d, r8d
+        0x49, 0xb9, 0xf0, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 528
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x10, 0x00,
+        0x00, // mov qword [rsp + 0x28], MEM_COMMIT
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x04, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], PAGE_READWRITE
+        0xb8, 0x18, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALLOCATE_VIRTUAL_MEMORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if commit inside reservation failed
+        0x48, 0xa1, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 520] (page-rounded commit base)
+        0xc6, 0x00, 0x5a, // mov byte [rax], 0x5a
+        0x80, 0x38, 0x5a, // cmp byte [rax], 0x5a
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if committed reservation memory did not retain a byte
+        0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, // mov rax, -1 (current process)
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x48, 0xba, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 520
+        0x49, 0xb8, 0xf0, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 528
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0xf0, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 528], rax (zero size for whole-region release)
+        0x41, 0xb9, 0x00, 0x80, 0x00, 0x00, // mov r9d, MEM_RELEASE
+        0xb8, 0x1e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_FREE_VIRTUAL_MEMORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if reservation release failed
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof
