@@ -1,31 +1,18 @@
 id = "NT-MM-0016"
-title = "Pagefile-backed section object and view mapping foundation"
+title = "Virtual memory protection validation fidelity"
 state = "specified"
-owner = "memory-manager"
+owner = "mm"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "black-box"
 confidence = "low"
-implementation = "crates/north-core/src/system_calls.rs"
-tests = [
-    "analysis/evidence/NT-MM-0016-blackbox-section.json: Windows build 20348 section create/map/unmap probes",
-    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered section create/map/write-read/unmap (memory syscall section create/map/unmap proof ok)",
-]
+implementation = "crates/north-mm/src/virtual_memory.rs"
+tests = ["analysis/evidence/NT-MM-0016-blackbox-vmprotect.json: Windows build 20348 behavioral probes", "north-mm unit tests"]
 
 [behavior]
-summary = "NtCreateSection with a null file handle creates a pagefile-backed section object of the supplied maximum size; zero sizes are rejected and invalid page protections are STATUS_INVALID_PAGE_PROTECTION. NtMapViewOfSection commits a view of the section into the calling process address space, returning the base and view size; bytes written through the view are readable. NtUnmapViewOfSection releases the view; unmapping unmapped memory fails. Invalid section handles are STATUS_INVALID_HANDLE."
-preconditions = ["fixed-capacity proof tables", "private-memory backing store"]
-requirements = [
-    "zero maximum size is rejected (black-box 0xc00000f2 on build 20348)",
-    "invalid section page protection is STATUS_INVALID_PAGE_PROTECTION",
-    "mapping through an invalid handle is STATUS_INVALID_HANDLE",
-    "a full-section view mapping reports the aligned base and the section size",
-    "writes through a committed view are readable through the same view",
-    "unmapping a valid view succeeds; unmapping an unmapped address fails (black-box 0xc0000019 on build 20348)",
-]
-uncertainty = [
-    "exact validation order, SEC_IMAGE/SEC_RESERVE semantics, file-backed sections, inheritance and disposition bits, section object types/access masks, partial views with offsets, copy-on-write, and exact error statuses on other target builds remain unverified",
-    "evidence was recorded on Windows build 20348 rather than a declared target build",
-]
+summary = "NtProtectVirtualMemory rejects zero sizes as STATUS_INVALID_PARAMETER_3, invalid protections as STATUS_INVALID_PAGE_PROTECTION, unallocated or out-of-region spans as STATUS_CONFLICTING_ADDRESSES, and uncommitted pages as STATUS_NOT_COMMITTED, while tolerating unaligned bases through page rounding."
+preconditions = ["user caller"]
+requirements = ["zero size is STATUS_INVALID_PARAMETER_3", "invalid protection is STATUS_INVALID_PAGE_PROTECTION", "unaligned base succeeds through rounding", "uncommitted target is STATUS_NOT_COMMITTED", "span outside the region is STATUS_CONFLICTING_ADDRESSES"]
+uncertainty = ["probe build is not a declared target build", "validation ordering between protection and size checks is inferred", "guard-page and write-watch interaction is out of scope"]
 
 [provenance]
-notes = "Behavioral facts probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
+notes = "Protection edge cases probed live with real allocations via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

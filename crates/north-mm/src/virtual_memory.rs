@@ -397,13 +397,13 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
         if !SUPPORTED_PROTECTIONS.contains(&protection) {
             return Err(NtStatus::INVALID_PAGE_PROTECTION);
         }
+        if size == 0 {
+            return Err(NtStatus::INVALID_PARAMETER_3);
+        }
         let first_page = base / PAGE_SIZE;
         let Some(index) = self.find_region(first_page) else {
             return Err(NtStatus::CONFLICTING_ADDRESSES);
         };
-        if size == 0 {
-            return Err(NtStatus::NOT_COMMITTED);
-        }
         let end = base.checked_add(size).ok_or(NtStatus::INVALID_PARAMETER)?;
         let end_page = end.wrapping_add(PAGE_SIZE - 1) / PAGE_SIZE;
         let region = self.regions[index].expect("indexed region");
