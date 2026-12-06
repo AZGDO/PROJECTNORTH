@@ -6,53 +6,54 @@ NORTH boot proof 0.1
 NORTH: ExitBootServices ok
 NORTH: cpu tables loaded int3_count 1
 NORTH: cpu int3 handled
-NORTH: paging identity 1GiB cr3 0x5d6a000
+NORTH: paging identity 1GiB cr3 0x5d72000
 NORTH: paging cr3 active
-NORTH: memory map bytes 6048 descriptor_size 48 descriptors 126
-NORTH: usable frames 19913 span 0x1000..0x7e77000
+NORTH: memory map bytes 6240 descriptor_size 48 descriptors 130
+NORTH: usable frames 19925 span 0x1000..0x7e77000
 NORTH: acpi rsdp rev2 xsdt 0x777d0e8
 NORTH: acpi xsdt entries 6 apic1 facp1 hpet1
 NORTH: madt lapic 0xfee00000 cpus1/1 x2apic0/0 ioapic1 iso5
-NORTH: apic timer lapic1 isa1 spins11282
-NORTH: hpet lapic_hz 1045824000 period_fs 10000000 ticks 100000
-NORTH: irq dispatcher timer base 1 observed 5 expired1 wake1 spins42835
+NORTH: apic timer lapic1 isa1 spins10427
+NORTH: hpet lapic_hz 1023600695 period_fs 10000000 ticks 100014
+NORTH: finite timeout expiry proof expired 1 queued 0 state Ready ok true
+NORTH: irq dispatcher timer base 5 observed 9 expired1 wake1 spins36813
 NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
 NORTH: paging memory probe ok1 frame 0x1000
-NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19912->19913
+NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19924->19925
 NORTH: proof complete
 NORTH: kernel context before
 NORTH: kernel context entered
 NORTH: kernel context roundtrip seen1 selected1
 NORTH: kernel wait thread resumed
 NORTH: kernel wait wakeup ok1 waiting1 terminated1
-NORTH: preemptive context switches a1 b1 switches6 spins11142
-NORTH: demand fault resolved cr2 0xc0200000 rip 0x5d3cdad
+NORTH: preemptive context switches a1 b1 switches6 spins9659
+NORTH: demand fault resolved cr2 0xc0200000 rip 0x5d4487d
 NORTH: demand paging read ok1
-NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5d3d1a2
+NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5d44c72
 NORTH: write protect fault ok1
 NORTH: process address teardown ok1 root 0x8000
 NORTH: process address space isolated1 root 0x4000
 NORTH: syscall msr configured
 NORTH: syscall user_copy ok
 NORTH: syscall ring3 roundtrip count 2
-NORTH: object syscall create handle 0x20000
+NORTH: object syscall create handle 0x20001
 NORTH: object syscall basic query proof ok
 NORTH: object syscall duplicate marshal proof ok
 NORTH: object syscall duplicate status 0x0
-NORTH: object syscall set status 0x0 handle 0x20000
-NORTH: object syscall wait status 0x0 handle 0x20000
+NORTH: object syscall set status 0x0 handle 0x20001
+NORTH: object syscall wait status 0x0 handle 0x20001
 NORTH: object syscall wait proof ok
 NORTH: object syscall query event type0 signaled1
-NORTH: object syscall clear status 0x0 handle 0x20000
+NORTH: object syscall clear status 0x0 handle 0x20001
 NORTH: object syscall clear proof ok
 NORTH: object syscall query event type0 signaled0
 NORTH: object syscall set previous proof ok
-NORTH: object syscall set status 0x0 handle 0x20000
+NORTH: object syscall set status 0x0 handle 0x20001
 NORTH: object syscall reset previous1
 NORTH: object syscall reset proof ok
-NORTH: object syscall set status 0x0 handle 0x20000
+NORTH: object syscall set status 0x0 handle 0x20001
 NORTH: object syscall close proof ok
-NORTH: object syscall semaphore create handle 0x30000
+NORTH: object syscall semaphore create handle 0x30001
 NORTH: object syscall semaphore release ok1 previous 1
 NORTH: object syscall semaphore release proof ok
 NORTH: object syscall multiwait status 0x0
@@ -60,29 +61,29 @@ NORTH: object syscall multiwait proof ok
 NORTH: object syscall multiwait timeout proof ok
 NORTH: object syscall semaphore release ok1 previous 1
 NORTH: object syscall semaphore release proof ok
-NORTH: object syscall wait status 0x0 handle 0x30000
+NORTH: object syscall wait status 0x0 handle 0x30001
 NORTH: object syscall semaphore wait proof ok
-NORTH: object syscall wait status 0x0 handle 0x30000
-NORTH: object syscall wait status 0x102 handle 0x30000
+NORTH: object syscall wait status 0x0 handle 0x30001
+NORTH: object syscall wait status 0x102 handle 0x30001
 NORTH: object syscall wait timeout proof ok
 NORTH: object syscall semaphore query count0 limit2
 NORTH: object syscall semaphore query proof ok
-NORTH: object syscall mutant create handle 0x10002
-NORTH: object syscall wait status 0x0 handle 0x10002
+NORTH: object syscall mutant create handle 0x10003
+NORTH: object syscall wait status 0x0 handle 0x10003
 NORTH: object syscall mutant wait proof ok
 NORTH: object syscall mutant release status 0x0
-NORTH: object syscall wait status 0x0 handle 0x10001
+NORTH: object syscall wait status 0x0 handle 0x10002
 NORTH: object syscall duplicate wait proof ok
-NORTH: object syscall set status 0xc0000022 handle 0x10001
+NORTH: object syscall set status 0xc0000022 handle 0x10002
 NORTH: object syscall duplicate access proof ok
-NORTH: object syscall timer create handle 0x20001
+NORTH: object syscall timer create handle 0x20002
 NORTH: object syscall timer set state proof ok
 NORTH: object syscall timer periodic proof ok
 NORTH: object syscall timer set status 0x0
 NORTH: object syscall timer set state proof ok
 NORTH: object syscall timer periodic proof ok
 NORTH: object syscall timer set status 0x0
-NORTH: object syscall wait status 0x0 handle 0x20001
+NORTH: object syscall wait status 0x0 handle 0x20002
 NORTH: object syscall timer wait proof ok
 NORTH: object syscall timer cancel state proof ok
 NORTH: object syscall timer cancel status 0x0
@@ -90,7 +91,7 @@ NORTH: object syscall timer cancel proof ok
 NORTH: object syscall wait status 0xc0000008 handle 0xffffffff
 NORTH: object syscall invalid handle proof ok
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall named event handle 0x30001 opened0
+NORTH: object syscall named event handle 0x30002 opened0
 NORTH: object syscall security query proof ok
 NORTH: object syscall security set proof ok
 NORTH: object syscall security query proof ok
@@ -98,62 +99,62 @@ NORTH: object syscall basic query proof ok
 NORTH: object syscall handle flags proof ok
 NORTH: object syscall handle flags proof ok
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall named event handle 0x20002 opened1
+NORTH: object syscall named event handle 0x20003 opened1
 NORTH: object syscall named event proof ok
-NORTH: object syscall set status 0x0 handle 0x30001
-NORTH: object syscall wait status 0x0 handle 0x20002
+NORTH: object syscall set status 0x0 handle 0x30002
+NORTH: object syscall wait status 0x0 handle 0x20003
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall open event handle 0x40001
+NORTH: object syscall open event handle 0x40002
 NORTH: object syscall open event proof ok
-NORTH: object syscall wait status 0x0 handle 0x40001
+NORTH: object syscall wait status 0x0 handle 0x40002
 NORTH: object syscall pulse previous1
 NORTH: object syscall pulse proof ok
 NORTH: object syscall query event type0 signaled0
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall named semaphore handle 0x50001 opened0
+NORTH: object syscall named semaphore handle 0x50002 opened0
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall named semaphore handle 0x30002 opened1
+NORTH: object syscall named semaphore handle 0x30003 opened1
 NORTH: object syscall named semaphore proof ok
-NORTH: object syscall wait status 0x0 handle 0x50001
-NORTH: object syscall wait status 0x102 handle 0x30002
+NORTH: object syscall wait status 0x0 handle 0x50002
+NORTH: object syscall wait status 0x102 handle 0x30003
 NORTH: object syscall wait timeout proof ok
 NORTH: object syscall semaphore release ok1 previous 0
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall open semaphore handle 0x60001
+NORTH: object syscall open semaphore handle 0x60002
 NORTH: object syscall open semaphore proof ok
-NORTH: object syscall wait status 0x0 handle 0x60001
+NORTH: object syscall wait status 0x0 handle 0x60002
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall named mutant handle 0x70001 opened0
+NORTH: object syscall named mutant handle 0x70002 opened0
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall named mutant handle 0x40002 opened1
+NORTH: object syscall named mutant handle 0x40003 opened1
 NORTH: object syscall named mutant proof ok
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall open mutant handle 0x80001
+NORTH: object syscall open mutant handle 0x80002
 NORTH: object syscall open mutant proof ok
-NORTH: object syscall wait status 0x0 handle 0x80001
+NORTH: object syscall wait status 0x0 handle 0x80002
 NORTH: object syscall mutant query proof ok
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall named timer handle 0x90001 opened0
+NORTH: object syscall named timer handle 0x90002 opened0
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall named timer handle 0x50002 opened1
+NORTH: object syscall named timer handle 0x50003 opened1
 NORTH: object syscall named timer proof ok
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall open timer handle 0xa0001
+NORTH: object syscall open timer handle 0xa0002
 NORTH: object syscall open timer proof ok
 NORTH: object syscall timer set state proof ok
 NORTH: object syscall timer set status 0x0
 NORTH: object syscall timer query proof ok
-NORTH: object syscall signal-and-wait status 0x0 signal 0x30000 wait 0xa0001
+NORTH: object syscall signal-and-wait status 0x0 signal 0x30001 wait 0xa0002
 NORTH: object syscall signal-and-wait proof ok
-NORTH: object syscall wait status 0x0 handle 0x30000
+NORTH: object syscall wait status 0x0 handle 0x30001
 NORTH: object syscall directory create proof ok
 NORTH: object syscall directory open proof ok
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall named event handle 0x70002 opened0
+NORTH: object syscall named event handle 0x70003 opened0
 NORTH: object security descriptor marshaling proof ok
 NORTH: object syscall named event status 0xc0000035
-NORTH: object syscall create handle 0xc0001
-NORTH: object syscall wait status 0x0 handle 0xc0001
+NORTH: object syscall create handle 0xc0002
+NORTH: object syscall wait status 0x0 handle 0xc0002
 NORTH: memory syscall allocate proof ok
 NORTH: memory syscall query proof ok
 NORTH: memory syscall free proof ok

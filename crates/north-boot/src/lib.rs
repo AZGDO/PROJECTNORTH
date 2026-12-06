@@ -16,18 +16,18 @@ use north_core::object::{HandleTable, ObjectTable, ObjectTypeTag};
 use north_core::object_namespace::{decode_utf16_component, ObjectDirectory};
 use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
-    absolute_100ns_to_ticks_rounding_up, decode_nt_wait_timeout, nt_cancel_timer, nt_clear_event,
-    nt_close, nt_close_event, nt_close_mutant, nt_close_semaphore, nt_close_timer, nt_create_event,
-    nt_create_mutant, nt_create_named_event, nt_create_named_mutant, nt_create_named_semaphore,
-    nt_create_named_timer, nt_create_semaphore, nt_create_timer, nt_duplicate_handle,
-    nt_expire_due_timers, nt_open_named_event, nt_open_named_mutant, nt_open_named_semaphore,
-    nt_open_named_timer, nt_pulse_event, nt_query_event_state, nt_query_mutant,
-    nt_query_object_basic_information, nt_query_security_object, nt_query_semaphore_state,
-    nt_query_timer, nt_release_mutant, nt_release_semaphore, nt_reset_event, nt_set_event,
-    nt_set_object_handle_flags, nt_set_security_object, nt_set_timer,
-    nt_signal_and_wait_core_dispatcher_object, nt_wait_core_dispatcher_object,
-    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event, nt_wait_event_timeout,
-    nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer,
+    absolute_100ns_to_ticks_rounding_up, decode_nt_wait_timeout, expire_core_dispatcher_waits,
+    nt_cancel_timer, nt_clear_event, nt_close, nt_close_event, nt_close_mutant, nt_close_semaphore,
+    nt_close_timer, nt_create_event, nt_create_mutant, nt_create_named_event,
+    nt_create_named_mutant, nt_create_named_semaphore, nt_create_named_timer, nt_create_semaphore,
+    nt_create_timer, nt_duplicate_handle, nt_expire_due_timers, nt_open_named_event,
+    nt_open_named_mutant, nt_open_named_semaphore, nt_open_named_timer, nt_pulse_event,
+    nt_query_event_state, nt_query_mutant, nt_query_object_basic_information,
+    nt_query_security_object, nt_query_semaphore_state, nt_query_timer, nt_release_mutant,
+    nt_release_semaphore, nt_reset_event, nt_set_event, nt_set_object_handle_flags,
+    nt_set_security_object, nt_set_timer, nt_signal_and_wait_core_dispatcher_object,
+    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
+    nt_wait_event_timeout, nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer,
     relative_100ns_to_ticks_rounding_up, CoreDispatcherTables, EventObjectTable, MutantObjectTable,
     NamedCreateDisposition, NamedEventCreateRequest, NamedMutantCreateRequest,
     NamedSemaphoreCreateRequest, NamedTimerCreateRequest, NtWaitTimeoutValue, SemaphoreObjectTable,
@@ -150,6 +150,8 @@ static mut PROOF_EVENT_SCHEDULER: Scheduler<1> = Scheduler::new();
 static mut WAIT_OBJECTS: ObjectTable<1> = ObjectTable::new();
 static mut WAIT_HANDLES: HandleTable<1> = HandleTable::new();
 static mut WAIT_EVENTS: EventObjectTable<1, 1> = EventObjectTable::new();
+static mut PROOF_TIMEOUT_EVENTS: EventObjectTable<1, 2> = EventObjectTable::new();
+static mut PROOF_TIMEOUT_SCHEDULER: Scheduler<2> = Scheduler::new();
 static mut WAIT_EVENT_HANDLE: u32 = u32::MAX;
 static mut WAIT_THREAD_RESUMED: u8 = 0;
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
@@ -4348,6 +4350,94 @@ where
 /// Requires active proof page tables/GDT, allocated writable physical frames,
 /// and a quiescent controlled boot environment. On success this never returns
 /// to the caller because execution continues in ring3.
+/// Hardware-tick finite-timeout wait proof: a kernel thread queues on an
+/// unsignaled event with an absolute LAPIC tick deadline, real timer
+/// interrupts advance the tick domain, and the expiry scan must dequeue the
+/// waiter and wake the thread without any signal.
+unsafe fn finite_timeout_expiry_proof() -> bool {
+    let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+    let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+    let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMEOUT_EVENTS) };
+    let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMEOUT_SCHEDULER) };
+    let baseline = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_LAPIC_TIMER_SEEN)) };
+    let Ok((handle, object)) =
+        nt_create_event(objects, handles, events, EVENT_ALL_ACCESS, 1, false)
+    else {
+        serial::print_str(
+            "NORTH: finite timeout event create failed
+",
+        );
+        return false;
+    };
+    let Ok(thread) = scheduler.spawn(8, 10) else {
+        serial::print_str(
+            "NORTH: finite timeout thread failed
+",
+        );
+        return false;
+    };
+    if scheduler.schedule_next() != Ok(thread) {
+        serial::print_str(
+            "NORTH: finite timeout schedule failed
+",
+        );
+        return false;
+    }
+    let deadline = u64::from(baseline).saturating_add(4);
+    let status = nt_wait_event_timeout(
+        objects,
+        handles,
+        events,
+        scheduler,
+        handle,
+        deadline,
+        u64::from(baseline),
+    );
+    if status != north_core::NtStatus::PENDING {
+        serial::print_str(
+            "NORTH: finite timeout wait not pending
+",
+        );
+        return false;
+    }
+    unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
+    let mut spins = 0usize;
+    let mut observed = baseline;
+    while spins < 100_000_000 {
+        observed = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_LAPIC_TIMER_SEEN)) };
+        if observed >= baseline.saturating_add(4) {
+            break;
+        }
+        core::hint::spin_loop();
+        spins += 1;
+    }
+    unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
+    let semaphores = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SEMAPHORES) };
+    let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
+    let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
+    let mut tables = CoreDispatcherTables {
+        events,
+        semaphores,
+        mutants,
+        timers,
+    };
+    let expired = expire_core_dispatcher_waits(&mut tables, scheduler, u64::from(observed));
+    let state = scheduler
+        .thread(thread)
+        .map(|control| control.state)
+        .unwrap_or(ThreadState::Terminated);
+    let queued = events
+        .event_for_object(object)
+        .map(|event| event.waiter_count())
+        .unwrap_or(1);
+    let ok = expired == 1 && queued == 0 && state == ThreadState::Ready;
+    serial::print_fmt(format_args!(
+        "NORTH: finite timeout expiry proof expired {expired} queued {queued} state {state:?} ok {ok}
+"
+    ));
+    ok
+}
+
 unsafe fn enter_syscall_user_mode_proof(
     code_frame: u64,
     code_frame_tail: u64,
@@ -6170,6 +6260,12 @@ pub unsafe fn boot_proof(
         return Err(uefi::EFI_LOAD_ERROR);
     }
 
+    if !unsafe { finite_timeout_expiry_proof() } {
+        serial::print_str(
+            "NORTH: finite timeout expiry proof failed
+",
+        );
+    }
     if !unsafe { dispatcher_timer_interrupt_proof() } {
         serial::print_str(
             "NORTH: irq dispatcher timer validation failed
