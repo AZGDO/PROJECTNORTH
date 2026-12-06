@@ -1,0 +1,17 @@
+{
+  "spec": "NT-KE-0072",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "setevent_on_sem": "0xc0000024",
+    "queryevent_on_sem": "0xc0000024",
+    "relsem_on_mutant": "0xc0000024",
+    "close_twice": "0xc0000008",
+    "wait_closed": "0xc0000008",
+    "close_pseudo_proc": "0x0",
+    "close_pseudo_thread": "0x0",
+    "close_neg3": "0x0",
+    "close_bogus": "0xc0000008",
+    "setevent_queryonly": "0xc0000022"
+  }
+}

@@ -9994,6 +9994,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(status.0);
     }
     if service == SYSCALL_EVENT_CLOSE_SERVICE {
+        // Probe-corrected NT-KE-0072: closing current-process/thread pseudo
+        // handle values (and -3) succeeds as a no-op.
+        if argument0 >= 0xFFFF_FFFF_FFFF_FFFD {
+            return u64::from(north_core::NtStatus::SUCCESS.0);
+        }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let count_pointer = core::ptr::addr_of_mut!(OBJECT_CLOSE_COUNT);

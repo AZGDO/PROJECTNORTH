@@ -1,0 +1,18 @@
+id = "NT-KE-0072"
+title = "NtClose pseudo-handle success and handle validation statuses"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-KE-0072-blackbox-close.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Closing current-process (-1), current-thread (-2), and -3 pseudo handle values succeeds as a no-op, while closing a real handle twice, a bogus handle, or waiting on a closed handle yields STATUS_INVALID_HANDLE; wrong-type object operations yield STATUS_OBJECT_TYPE_MISMATCH and insufficient-access operations STATUS_ACCESS_DENIED."
+preconditions = ["user caller"]
+requirements = ["NtClose(-1) succeeds", "NtClose(-2) succeeds", "NtClose(-3) succeeds", "closing a real handle twice yields STATUS_INVALID_HANDLE", "bogus handle values yield STATUS_INVALID_HANDLE", "operating on a handle of the wrong object type yields STATUS_OBJECT_TYPE_MISMATCH", "operation access beyond the granted mask yields STATUS_ACCESS_DENIED"]
+uncertainty = ["probe build is not a declared target build", "the exact boundary of accepted negative pseudo values is unprobed", "whether closing a real duplicated pseudo handle differs is unprobed"]
+
+[provenance]
+notes = "Close and handle-validation behaviors probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
