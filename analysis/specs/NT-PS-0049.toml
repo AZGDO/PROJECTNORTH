@@ -1,0 +1,18 @@
+id = "NT-PS-0049"
+title = "Thread suspend and resume count probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-ps/src/thread_object.rs"
+tests = ["analysis/evidence/NT-PS-0049-blackbox-suspend.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Thread suspension uses a nesting count returned through the previous-count output; resuming below zero succeeds silently with a zero previous count."
+preconditions = ["user caller", "suspended thread"]
+requirements = ["suspend increments the count", "resume decrements and reports the previous count", "resuming a non-suspended thread succeeds with previous count zero"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Suspend semantics probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

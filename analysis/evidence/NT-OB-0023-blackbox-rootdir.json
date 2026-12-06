@@ -1,0 +1,9 @@
+{
+  "spec": "NT-OB-0023",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "rootdir_event": "0xc0000024",
+    "rootdir_bogus": "0xc0000008"
+  }
+}
