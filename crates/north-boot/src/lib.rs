@@ -1320,20 +1320,32 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(status.0);
     }
     if service == SYSCALL_TIMER_CANCEL_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument1 != 0 && !unsafe { probe_user_writable_memory(root, argument1, 1) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
+        let current_state = handles
+            .inspect(argument0 as u32)
+            .ok()
+            .and_then(|(object, _, _)| timers.timer_for_object(object))
+            .is_some_and(|timer| timer.signaled());
         let status = nt_cancel_timer(objects, handles, timers, argument0 as u32);
+        if status == north_core::NtStatus::SUCCESS && argument1 != 0 {
+            let byte = u8::from(current_state);
+            if !unsafe { write_user_memory(root, argument1, core::ptr::from_ref(&byte), 1) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            serial::print_str("NORTH: object syscall timer cancel state proof ok\n");
+        }
         serial::print_fmt(format_args!(
-            "NORTH: object syscall timer cancel status {:#x}
-",
+            "NORTH: object syscall timer cancel status {:#x}\n",
             status.0
         ));
         if status == north_core::NtStatus::SUCCESS {
-            serial::print_str(
-                "NORTH: object syscall timer cancel proof ok
-",
-            );
+            serial::print_str("NORTH: object syscall timer cancel proof ok\n");
         }
         return u64::from(status.0);
     }
@@ -3593,12 +3605,20 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xa1, 0xb8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 72]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0x48, 0xba, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 80 (current-state output)
         0xb8, 0x61, 0x00, 0x00, 0x00, // mov eax, SYSCALL_TIMER_CANCEL_SERVICE
         0x0f, 0x05, // syscall
         0x85, 0xc0, // test eax, eax
         0x75, 0x02, // jne ud2
         0xeb, 0x02, // jmp past ud2
         0x0f, 0x0b, // ud2 if timer cancel failed
+        0xa0, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov al, [USER_STACK_TOP - 80] (current state)
+        0x84, 0xc0, // test al, al
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if canceled timer state was not clear
         0x48, 0xa1, 0xb8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 72]
         0x49, 0x89, 0xc2, // mov r10, rax
