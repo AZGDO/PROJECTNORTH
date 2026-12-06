@@ -1,0 +1,18 @@
+id = "NT-PS-0054"
+title = "Token duplication and filtering probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/token.rs"
+tests = ["analysis/evidence/NT-PS-0054-blackbox-tokdup.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtDuplicateToken accepts token types 1 and 2 with an unowned output handle and succeeds; invalid type 3 is STATUS_INVALID_PARAMETER; bogus source handles are STATUS_INVALID_HANDLE; NtFilterToken with zero flags and null arrays succeeds."
+preconditions = ["user caller", "token handle"]
+requirements = ["types 1 and 2 duplicate successfully", "type 3 is STATUS_INVALID_PARAMETER", "bogus sources are STATUS_INVALID_HANDLE", "empty filtering succeeds"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Token duplication probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

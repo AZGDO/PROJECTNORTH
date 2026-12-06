@@ -1,0 +1,12 @@
+{
+  "spec": "NT-PS-0054",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "dup_primary": "0x0",
+    "dup_impersonation": "0x0",
+    "dup_type3": "0xc000000d",
+    "dup_bogus": "0xc0000008",
+    "filtertok_f0_nullarrays": "0x0"
+  }
+}
