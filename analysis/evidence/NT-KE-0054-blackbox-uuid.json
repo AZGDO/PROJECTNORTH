@@ -1,0 +1,10 @@
+{
+  "id": "NT-KE-0054",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "allocate_uuids_null": "0xc0000005",
+    "create_transaction_null_output": "0xc0000005",
+    "create_transaction_valid_output_null_args": "0xc000000d"
+  }
+}

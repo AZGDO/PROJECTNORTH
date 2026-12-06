@@ -595,6 +595,8 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_ALLOCATE_UUIDS_SERVICE: u64 = 0x77;
+const SYSCALL_CREATE_TRANSACTION_SERVICE: u64 = 0xcf;
 const SYSCALL_SET_WNF_PROCESS_NOTIFICATION_EVENT_SERVICE: u64 = 0x1c5;
 const SYSCALL_COMMIT_TRANSACTION_SERVICE: u64 = 0x9d;
 const SYSCALL_ROLLBACK_TRANSACTION_SERVICE: u64 = 0x18f;
@@ -3564,6 +3566,30 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return u64::from(north_core::NtStatus::PRIVILEGE_NOT_HELD.0);
+    }
+    if service == SYSCALL_ALLOCATE_UUIDS_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        for pointer in [argument0, argument1, argument2] {
+            if pointer == 0 || !unsafe { probe_user_memory(root, pointer, 8) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
+        serial::print_str(
+            "NORTH: allocate uuids proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+    }
+    if service == SYSCALL_CREATE_TRANSACTION_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_memory(root, argument0, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        serial::print_str(
+            "NORTH: create transaction proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
     }
     if service == SYSCALL_SAVE_KEY_SERVICE {
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -15415,6 +15441,40 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if power action was not privilege-rejected
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0xb8, 0x77, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALLOCATE_UUIDS_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null uuid outputs were not access-violated
+        0x49, 0xba, 0x20, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, 0x10000002a20 uuid output one
+        0x48, 0xba, 0x28, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, 0x10000002a28 uuid output two
+        0x49, 0xb8, 0x30, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, 0x10000002a30 uuid output three
+        0xb8, 0x77, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALLOCATE_UUIDS_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if valid uuid outputs were not invalid-parameter
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xcf, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_TRANSACTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null transaction output was not access-violated
+        0x49, 0xba, 0x20, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, 0x10000002a20 output cell
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xcf, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_TRANSACTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if null transaction args were not invalid-parameter
         0xa1, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [job preservation cell]
         0x41, 0x89, 0xc2, // mov r10d, eax
