@@ -4011,6 +4011,21 @@ pub fn nt_open_file<const N: usize, const H: usize, const FILES: usize>(
     )
 }
 
+/// Narrow NtFlushBuffersFile foundation: the in-memory store is fully synchronous,
+/// so a valid file handle flushes as a no-op success.
+pub fn nt_flush_buffers_file<const N: usize, const H: usize, const FILES: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    store: &crate::file::FileStore<FILES>,
+    handle: u32,
+) -> NtStatus {
+    let _ = store;
+    match file_index(objects, handles, handle) {
+        Ok(_) => NtStatus::SUCCESS,
+        Err(status) => status,
+    }
+}
+
 /// Narrow NtQueryAttributesFile foundation: 40-byte basic information by path.
 #[must_use]
 pub fn nt_query_attributes_file<const FILES: usize>(

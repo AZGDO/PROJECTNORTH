@@ -543,6 +543,7 @@ const SYSCALL_READ_FILE_SERVICE: u64 = 0x06;
 const SYSCALL_WRITE_FILE_SERVICE: u64 = 0x08;
 const SYSCALL_QUERY_INFORMATION_FILE_SERVICE: u64 = 0x11;
 const SYSCALL_QUERY_ATTRIBUTES_FILE_SERVICE: u64 = 0x3d;
+const SYSCALL_FLUSH_BUFFERS_FILE_SERVICE: u64 = 0x4b;
 const SYSCALL_SET_INFORMATION_FILE_SERVICE: u64 = 0x27;
 const SYSCALL_OPEN_FILE_SERVICE: u64 = 0x33;
 const SYSCALL_DELETE_FILE_SERVICE: u64 = 0xdb;
@@ -1670,6 +1671,24 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
             Err(status) => u64::from(status.0),
         };
+    }
+    if service == SYSCALL_FLUSH_BUFFERS_FILE_SERVICE {
+        let objects = unsafe { &*core::ptr::addr_of!(PROOF_OBJECTS) };
+        let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+        let store = unsafe { &*core::ptr::addr_of!(PROOF_FILE_STORE) };
+        let status = north_core::system_calls::nt_flush_buffers_file(
+            objects,
+            handles,
+            store,
+            argument0 as u32,
+        );
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: flush buffers file proof ok
+",
+            );
+        }
+        return u64::from(status.0);
     }
     if service == SYSCALL_QUERY_ATTRIBUTES_FILE_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -9186,6 +9205,22 @@ unsafe fn enter_syscall_user_mode_proof(
         0x83, 0xf8, 0x20, // cmp eax, 0x20 (FILE_ATTRIBUTE_ARCHIVE)
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if queried attributes mismatched
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 960 (io status block)
+        0xb8, 0x4b, 0x00, 0x00, 0x00, // mov eax, SYSCALL_FLUSH_BUFFERS_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if flush failed
+        0x49, 0xc7, 0xc2, 0xad, 0xde, 0x00, 0x00, // mov r10, 0xdead (invalid handle)
+        0xb8, 0x4b, 0x00, 0x00, 0x00, // mov eax, SYSCALL_FLUSH_BUFFERS_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, // cmp eax, STATUS_INVALID_HANDLE
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if invalid flush handle was not rejected
         0x48, 0xb8, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, // mov rax, "ABCDEFGH"
         0x48, 0xa3, 0x18, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 1000], rax (write bytes)
