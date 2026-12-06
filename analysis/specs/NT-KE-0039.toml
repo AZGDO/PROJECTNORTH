@@ -1,0 +1,28 @@
+id = "NT-KE-0039"
+title = "NtQuerySystemInformation SystemPerformanceInformation narrow semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0039-blackbox-systemperformance.json: Windows build 20348 performance information probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered performance information proof",
+]
+
+[behavior]
+summary = "SystemPerformanceInformation requires at least 344 output bytes: shorter buffers are STATUS_INFO_LENGTH_MISMATCH with the required length reported, sufficient buffers succeed with 344 bytes written, null buffers are STATUS_ACCESS_VIOLATION, and a null return-length pointer is tolerated."
+preconditions = ["single-processor proof environment"]
+requirements = [
+    "buffers of 344 bytes or more succeed with return length 344",
+    "shorter buffers are STATUS_INFO_LENGTH_MISMATCH with return length 344",
+    "null output buffers are STATUS_ACCESS_VIOLATION",
+    "null return-length pointers are tolerated",
+]
+uncertainty = [
+    "real performance counter contents, per-processor arrays, and idle-time accounting are unimplemented; output is zero-filled beyond layout size; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Minimum-length semantics, return-length writeback, and null-buffer validation probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
