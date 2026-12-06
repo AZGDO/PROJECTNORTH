@@ -595,6 +595,8 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_FLUSH_INSTRUCTION_CACHE_SERVICE: u64 = 0xf1;
+const SYSCALL_GET_CURRENT_PROCESSOR_NUMBER_SERVICE: u64 = 0xfc;
 const SYSCALL_DISPLAY_STRING_SERVICE: u64 = 0xe4;
 const SYSCALL_QUERY_DEFAULT_LOCALE_SERVICE: u64 = 0x15;
 const SYSCALL_QUERY_DEFAULT_UI_LANGUAGE_SERVICE: u64 = 0x44;
@@ -3307,6 +3309,24 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 u64::from(status.0)
             }
         };
+    }
+    if service == SYSCALL_FLUSH_INSTRUCTION_CACHE_SERVICE {
+        let status = north_core::system_calls::nt_flush_instruction_cache();
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: instruction cache flush proof ok
+",
+            );
+        }
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_GET_CURRENT_PROCESSOR_NUMBER_SERVICE {
+        let number = north_core::system_calls::nt_get_current_processor_number();
+        serial::print_str(
+            "NORTH: processor number proof ok
+",
+        );
+        return u64::from(number);
     }
     if service == SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -14166,6 +14186,17 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if null display string was not rejected
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, -1 (pseudo process)
+        0x31, 0xd2, // xor edx, edx (null base)
+        0x4d, 0x31, 0xc0, // xor r8, r8 (zero length)
+        0xb8, 0xf1, 0x00, 0x00, 0x00, // mov eax, SYSCALL_FLUSH_INSTRUCTION_CACHE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if instruction cache flush failed
+        0xb8, 0xfc, 0x00, 0x00, 0x00, // mov eax, SYSCALL_GET_CURRENT_PROCESSOR_NUMBER_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if processor number was nonzero
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

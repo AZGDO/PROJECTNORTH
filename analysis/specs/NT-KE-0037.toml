@@ -1,0 +1,27 @@
+id = "NT-KE-0037"
+title = "NtFlushInstructionCache narrow no-op semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0037-blackbox-flushicache.json: Windows build 20348 instruction cache probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered instruction cache flush proof",
+]
+
+[behavior]
+summary = "NtFlushInstructionCache returns zero for the current process and even for bogus process handles on x64, performing no validation of the flush range."
+preconditions = ["x64 coherent instruction cache architecture"]
+requirements = [
+    "flushing with a null range succeeds",
+    "flushing with a bogus process handle still returns zero as probed",
+    "flushing a valid range succeeds",
+]
+uncertainty = [
+    "cross-process cache synchronization semantics on real multi-processor systems and the surprising bogus-handle tolerance are recorded verbatim but the underlying reason is unverified; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "All-success validation-free behavior including bogus-handle tolerance probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

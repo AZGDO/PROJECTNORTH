@@ -1,0 +1,10 @@
+{
+  "id": "NT-KE-0037",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "self_null_range": "0x0",
+    "bogus_process": "0x0",
+    "valid_range": "0x0"
+  }
+}

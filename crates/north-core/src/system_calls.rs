@@ -6421,6 +6421,17 @@ pub fn nt_display_string(string_present: bool) -> Result<(), NtStatus> {
     }
     Err(NtStatus::PRIVILEGE_NOT_HELD)
 }
+/// Narrow NtFlushInstructionCache: x64 instruction cache coherence makes
+/// this a validation-free success exactly as probed.
+pub fn nt_flush_instruction_cache() -> NtStatus {
+    NtStatus::SUCCESS
+}
+
+/// Narrow NtGetCurrentProcessorNumber: the single-processor proof
+/// environment always executes on processor zero.
+pub fn nt_get_current_processor_number() -> u32 {
+    0
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11781,5 +11792,11 @@ mod tests {
     fn display_string_validation() {
         assert_eq!(nt_display_string(true), Err(NtStatus::PRIVILEGE_NOT_HELD));
         assert_eq!(nt_display_string(false), Err(NtStatus::INVALID_PARAMETER));
+    }
+
+    #[test]
+    fn flush_icache_and_processor_number() {
+        assert_eq!(nt_flush_instruction_cache(), NtStatus::SUCCESS);
+        assert_eq!(nt_get_current_processor_number(), 0);
     }
 }

@@ -1,0 +1,26 @@
+id = "NT-KE-0038"
+title = "NtGetCurrentProcessorNumber narrow semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0038-blackbox-cpunumber.json: Windows build 20348 processor number probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered processor number proof",
+]
+
+[behavior]
+summary = "NtGetCurrentProcessorNumber returns the executing processor index directly as the syscall return value rather than an NTSTATUS; the single-processor proof environment always returns zero."
+preconditions = ["single-processor proof environment"]
+requirements = [
+    "the return value is the processor index, not a status code",
+    "processor zero systems return zero",
+]
+uncertainty = [
+    "multi-processor indexing and group-aware numbering are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Direct index return observed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

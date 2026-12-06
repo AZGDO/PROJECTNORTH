@@ -1,0 +1,8 @@
+{
+  "id": "NT-KE-0038",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "return_value": "processor index directly (0x1 on the probed cpu), not an NTSTATUS"
+  }
+}
