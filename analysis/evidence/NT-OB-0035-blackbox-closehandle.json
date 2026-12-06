@@ -1,0 +1,10 @@
+{
+  "spec": "NT-OB-0035",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "close_twice": "0xc0000008",
+    "close_null": "0xc0000008",
+    "close_unaligned": "0xc0000008"
+  }
+}

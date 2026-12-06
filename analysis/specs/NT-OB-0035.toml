@@ -1,0 +1,18 @@
+id = "NT-OB-0035"
+title = "Handle close validation probes"
+state = "specified"
+owner = "ob"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/object.rs"
+tests = ["analysis/evidence/NT-OB-0035-blackbox-closehandle.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Closing an already-closed or null handle is STATUS_INVALID_HANDLE."
+preconditions = ["user caller"]
+requirements = ["double closes are STATUS_INVALID_HANDLE", "null handles are STATUS_INVALID_HANDLE"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Close validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
