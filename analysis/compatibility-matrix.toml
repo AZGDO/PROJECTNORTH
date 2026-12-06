@@ -61,7 +61,7 @@ id = "mm-physical-frame-allocator"
 name = "Pre-heap physical frame allocator"
 owner = "memory"
 state = "implemented"
-specs = ["NT-MM-0001"]
+specs = ["NT-MM-0001", "NT-MM-0016"]
 notes = "Caller-buffer-backed contiguous frame allocation from boot memory descriptors; no PFN database or NT virtual-memory manager yet"
 
 [[component]]

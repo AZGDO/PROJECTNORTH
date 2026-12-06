@@ -155,6 +155,9 @@ static mut PROOF_TIMEOUT_EVENTS: EventObjectTable<1, 2> = EventObjectTable::new(
 static mut PROOF_TIMEOUT_SCHEDULER: Scheduler<2> = Scheduler::new();
 static mut PROOF_MULTIWAITS: north_core::multiwait::MultiWaitTable<2> =
     north_core::multiwait::MultiWaitTable::new();
+static mut PROOF_SECTIONS: north_core::system_calls::SectionObjectTable<2> =
+    north_core::system_calls::SectionObjectTable::new();
+static mut PROOF_SECTION_VIEWS: [Option<(u64, u64)>; 4] = [None; 4];
 static mut WAIT_EVENT_HANDLE: u32 = u32::MAX;
 static mut WAIT_THREAD_RESUMED: u8 = 0;
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
@@ -483,6 +486,9 @@ const SYSCALL_ALLOCATE_VIRTUAL_MEMORY_SERVICE: u64 = 0x18;
 const SYSCALL_PROTECT_VIRTUAL_MEMORY_SERVICE: u64 = 0x50;
 const SYSCALL_QUERY_VIRTUAL_MEMORY_SERVICE: u64 = 0x23;
 const SYSCALL_CREATE_DIRECTORY_SERVICE: u64 = 0xac;
+const SYSCALL_CREATE_SECTION_SERVICE: u64 = 0x4a;
+const SYSCALL_MAP_VIEW_SERVICE: u64 = 0x28;
+const SYSCALL_UNMAP_VIEW_SERVICE: u64 = 0x2a;
 const SYSCALL_OPEN_DIRECTORY_SERVICE: u64 = 0x58;
 const SYSCALL_FREE_VIRTUAL_MEMORY_SERVICE: u64 = 0x1e;
 const SYSCALL_SET_INFORMATION_OBJECT_SERVICE: u64 = 0x5c;
@@ -1067,6 +1073,214 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     argument2: u64,
     argument3: u64,
 ) -> u64 {
+    if service == SYSCALL_CREATE_SECTION_SERVICE {
+        if argument1 > u64::from(u32::MAX) {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if argument3 == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let mut maximum_size = 0u64;
+        if !unsafe {
+            copy_user_memory(
+                root,
+                argument3,
+                core::ptr::from_mut(&mut maximum_size).cast::<u8>(),
+                8,
+            )
+        } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(protection) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(file_handle) = (unsafe { syscall_user_stack_argument(root, 6) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if protection > u64::from(u32::MAX) {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        if file_handle != 0 {
+            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+        }
+        let parsed_name = if argument2 == 0 {
+            None
+        } else {
+            match unsafe { copy_object_attributes_name(root, argument2) } {
+                Ok(name) => name,
+                Err(status) => return u64::from(status.0),
+            }
+        };
+        if parsed_name.as_ref().is_some_and(|parsed| parsed.named) {
+            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+        }
+        let security = parsed_name
+            .as_ref()
+            .and_then(|parsed| parsed.security_descriptor.as_ref());
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let sections = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SECTIONS) };
+        let created = north_core::system_calls::nt_create_section(
+            objects,
+            handles,
+            sections,
+            argument1 as u32,
+            maximum_size,
+            protection as u32,
+            security.map(|descriptor| &descriptor.bytes[..descriptor.len]),
+        );
+        let status = match created {
+            Ok((handle, _)) => {
+                if let Some(parsed) = parsed_name.as_ref() {
+                    if parsed.handle_attributes != 0 {
+                        let _ = handles.set_attributes(handle, parsed.handle_attributes);
+                    }
+                }
+                let bytes = handle.to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str("NORTH: memory syscall section create proof ok\n");
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
+        };
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_MAP_VIEW_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument1 != u64::MAX {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        if argument2 == 0 || !unsafe { probe_user_writable_memory(root, argument2, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(view_size_pointer) = (unsafe { syscall_user_stack_argument(root, 6) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if view_size_pointer == 0
+            || !unsafe { probe_user_writable_memory(root, view_size_pointer, 8) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if argument3 != 0 {
+            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+        }
+        let mut base = 0u64;
+        if !unsafe {
+            copy_user_memory(
+                root,
+                argument2,
+                core::ptr::from_mut(&mut base).cast::<u8>(),
+                8,
+            )
+        } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if base != 0 {
+            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let sections = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SECTIONS) };
+        let Ok((object, type_tag, _)) = handles.inspect(argument0 as u32) else {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        };
+        if type_tag != north_core::object::ObjectTypeTag::Section {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        if objects
+            .metadata(object, north_core::object::ObjectTypeTag::Section)
+            .is_err()
+        {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        let Some((section_size, protection)) = sections.state_for_object(object) else {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        };
+        let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_TABLE) };
+        let space_slot = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_SPACE) };
+        let Some(space) = space_slot.as_mut() else {
+            return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+        };
+        let allocation = match table.allocate(space, 0, section_size, 0x1000 | 0x2000, protection) {
+            Ok(allocation) => allocation,
+            Err(status) => return u64::from(status.0),
+        };
+        let page_count = allocation.size / north_mm::PAGE_SIZE;
+        let mut backing_failed = false;
+        let mut backed_pages = 0u64;
+        for page in 0..page_count {
+            let page_bytes = allocation.base + page * north_mm::PAGE_SIZE;
+            if unsafe { vm_back_page(page_bytes, protection) } {
+                backed_pages += 1;
+            } else {
+                backing_failed = true;
+                break;
+            }
+        }
+        if backing_failed {
+            if backed_pages != 0 {
+                unsafe { vm_unback_range(allocation.base, backed_pages * north_mm::PAGE_SIZE) };
+            }
+            let _ = table.free(space, allocation.base, 0, 0x8000);
+            return u64::from(north_core::NtStatus::NO_MEMORY.0);
+        }
+        let views = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SECTION_VIEWS) };
+        let Some(slot) = views.iter_mut().find(|slot| slot.is_none()) else {
+            unsafe { vm_unback_range(allocation.base, allocation.size) };
+            let _ = table.free(space, allocation.base, 0, 0x8000);
+            return u64::from(north_core::NtStatus::INSUFFICIENT_RESOURCES.0);
+        };
+        *slot = Some((allocation.base, allocation.size));
+        let base_bytes = allocation.base.to_le_bytes();
+        let size_bytes = allocation.size.to_le_bytes();
+        if !unsafe { write_user_memory(root, argument2, base_bytes.as_ptr(), 8) }
+            || !unsafe { write_user_memory(root, view_size_pointer, size_bytes.as_ptr(), 8) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        serial::print_str("NORTH: memory syscall section map proof ok\n");
+        return 0;
+    }
+    if service == SYSCALL_UNMAP_VIEW_SERVICE {
+        if argument0 != u64::MAX || argument1 == 0 {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        if argument1 % north_mm::PAGE_SIZE != 0 {
+            return u64::from(north_core::NtStatus::NOT_MAPPED_VIEW.0);
+        }
+        let views = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SECTION_VIEWS) };
+        let Some(index) = views
+            .iter()
+            .position(|slot| slot.is_some_and(|(base, _)| base == argument1))
+        else {
+            return u64::from(north_core::NtStatus::NOT_MAPPED_VIEW.0);
+        };
+        let Some((base, size)) = views[index] else {
+            return u64::from(north_core::NtStatus::NOT_MAPPED_VIEW.0);
+        };
+        unsafe { vm_unback_range(base, size) };
+        let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_TABLE) };
+        let space_slot = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_SPACE) };
+        let Some(space) = space_slot.as_mut() else {
+            return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+        };
+        let freed = table.free(space, base, 0, 0x8000);
+        views[index] = None;
+        let status = match freed {
+            Ok(_) => {
+                serial::print_str("NORTH: memory syscall section unmap proof ok\n");
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
+        };
+        return u64::from(status.0);
+    }
     if service == SYSCALL_ALLOCATE_VIRTUAL_MEMORY_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         if argument0 != u64::MAX {
@@ -5815,6 +6029,78 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x0b, // ud2 if finite-timeout wait-any on a signaled event was not successful
         0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 112] (event handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xb8, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, 0x10000 (section size 64k)
+        0x48, 0xa3, 0xa0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 864], rax
+        0x49, 0xba, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 112 (section handle output)
+        0xba, 0x1f, 0x00, 0x0f, 0x00, // mov edx, SECTION_ALL_ACCESS
+        0x45, 0x31, 0xc0, // xor r8d, r8d (null object attributes)
+        0x49, 0xb9, 0xa0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 864 (maximum size pointer)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x04, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 4 (PAGE_READWRITE)
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x00, 0x00, 0x00,
+        0x08, // mov qword [rsp + 0x30], 0x08000000 (SEC_COMMIT)
+        0x48, 0xc7, 0x44, 0x24, 0x38, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x38], 0 (pagefile-backed)
+        0xb8, 0x4a, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_SECTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if section creation failed
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 520], rax (zero base input)
+        0x48, 0xa3, 0xf0, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 528], rax (zero view size input)
+        0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 112] (section handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov rdx, -1 (current process)
+        0x49, 0xb8, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 520 (base pointer)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (zero bits)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 0 (commit size)
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], 0 (section offset pointer)
+        0x48, 0xb8, 0xf0, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 528 (view size pointer)
+        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax
+        0x48, 0xc7, 0x44, 0x24, 0x40, 0x02, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x40], 2 (VIEW_SHARE)
+        0x48, 0xc7, 0x44, 0x24, 0x48, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x48], 0 (allocation type)
+        0x48, 0xc7, 0x44, 0x24, 0x50, 0x04, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x50], 4 (PAGE_READWRITE)
+        0xb8, 0x28, 0x00, 0x00, 0x00, // mov eax, SYSCALL_MAP_VIEW_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if section mapping failed
+        0x48, 0xa1, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 520] (mapped base)
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jnz past ud2
+        0x0f, 0x0b, // ud2 if the view base is null
+        0xc6, 0x00, 0x41, // mov byte [rax], 0x41
+        0x80, 0x38, 0x41, // cmp byte [rax], 0x41
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if the view did not read back the written byte
+        0x48, 0x89, 0xc2, // mov rdx, rax (view base)
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, -1 (current process)
+        0xb8, 0x2a, 0x00, 0x00, 0x00, // mov eax, SYSCALL_UNMAP_VIEW_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if section unmap failed
+        0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 112] (section handle)
         0x41, 0x89, 0xc2, // mov r10d, eax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall

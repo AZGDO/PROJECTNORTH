@@ -46,6 +46,7 @@ impl NtStatus {
     pub const MEMORY_NOT_ALLOCATED: Self = Self(0xC000_00A0);
     pub const NOT_COMMITTED: Self = Self(0xC000_002D);
     pub const INVALID_PAGE_PROTECTION: Self = Self(0xC000_0045);
+    pub const NOT_MAPPED_VIEW: Self = Self(0xC000_0019);
     pub const NOT_SUPPORTED: Self = Self(0xC000_00BB);
     pub const ACCESS_DENIED: Self = Self(0xC000_0022);
     pub const UNKNOWN_REVISION: Self = Self(0xC000_0058);

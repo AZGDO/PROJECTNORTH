@@ -1,0 +1,30 @@
+{
+ "windows_version": "sys.getwindowsversion(major=10, minor=0, build=20348, platform=2, service_pack='')",
+ "create_pagefile_64k": {
+  "status": "0x00000000",
+  "handle": "0x19c"
+ },
+ "map_whole": {
+  "status": "0x00000000",
+  "base": "0x211751d0000",
+  "viewsize": "0x10000"
+ },
+ "write_read": {
+  "data": "41424344"
+ },
+ "unmap": {
+  "status": "0x00000000"
+ },
+ "create_zero_size": {
+  "status": "0xc00000f2"
+ },
+ "create_bad_protect": {
+  "status": "0xc0000045"
+ },
+ "map_bad_handle": {
+  "status": "0xc0000008"
+ },
+ "unmap_unmapped": {
+  "status": "0xc0000019"
+ }
+}

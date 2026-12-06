@@ -86,6 +86,8 @@ PROOF_MARKERS = [
     "NORTH: memory syscall allocate proof ok",
     "NORTH: memory syscall query proof ok",
     "NORTH: memory syscall protect proof ok",
+    "NORTH: memory syscall section map proof ok",
+    "NORTH: memory syscall section unmap proof ok",
     "NORTH: object syscall directory create proof ok",
     "NORTH: object syscall directory open proof ok",
     "NORTH: memory syscall free proof ok",

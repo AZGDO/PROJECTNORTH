@@ -231,6 +231,135 @@ fn object_open_status(error: ObjectError) -> NtStatus {
 /// rollback. `open_if` controls whether an existing compatible object may be
 /// opened or must report a name collision. This is internal object-manager
 /// infrastructure, not exact NtCreateEvent object-attributes semantics.
+pub const SECTION_ALL_ACCESS: u32 = 0x000f_001f;
+pub const SECTION_QUERY: u32 = 0x0001;
+pub const SECTION_MAP_WRITE: u32 = 0x0002;
+pub const SECTION_MAP_READ: u32 = 0x0004;
+pub const SECTION_MAP_EXECUTE: u32 = 0x0008;
+
+#[derive(Clone, Copy, Debug)]
+struct SectionObjectEntry {
+    object_index: usize,
+    size: u64,
+    protection: u32,
+}
+
+/// Fixed-capacity association between section object indexes and their
+/// pagefile-backed size/protection state. Narrow foundation: no file backing,
+/// no image sections, no copy-on-write.
+#[derive(Clone, Copy, Debug)]
+pub struct SectionObjectTable<const SECTIONS: usize> {
+    entries: [Option<SectionObjectEntry>; SECTIONS],
+}
+
+impl<const SECTIONS: usize> SectionObjectTable<SECTIONS> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: [None; SECTIONS],
+        }
+    }
+
+    pub fn create(
+        &mut self,
+        object_index: usize,
+        size: u64,
+        protection: u32,
+    ) -> Result<(), NtStatus> {
+        if self
+            .entries
+            .iter()
+            .flatten()
+            .any(|entry| entry.object_index == object_index)
+        {
+            return Err(NtStatus::UNSUCCESSFUL);
+        }
+        let Some(index) = self.entries.iter().position(Option::is_none) else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+        self.entries[index] = Some(SectionObjectEntry {
+            object_index,
+            size,
+            protection,
+        });
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn state_for_object(&self, object_index: usize) -> Option<(u64, u32)> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|entry| entry.object_index == object_index)
+            .map(|entry| (entry.size, entry.protection))
+    }
+
+    pub fn remove_for_object(&mut self, object_index: usize) -> bool {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
+        else {
+            return false;
+        };
+        self.entries[index] = None;
+        true
+    }
+}
+
+impl<const SECTIONS: usize> Default for SectionObjectTable<SECTIONS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Create an unnamed pagefile-backed section object. Zero sizes are invalid;
+/// protection must be a valid page protection. Narrow foundation: no object
+/// attributes naming, no file handle backing, no SEC_IMAGE/SEC_RESERVE.
+pub fn nt_create_section<const N: usize, const H: usize, const SECTIONS: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    section_objects: &mut SectionObjectTable<SECTIONS>,
+    desired_access: u32,
+    size: u64,
+    protection: u32,
+    security_descriptor: Option<&'_ [u8]>,
+) -> Result<(u32, usize), NtStatus> {
+    if size == 0 {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    if !matches!(
+        protection,
+        0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x80
+    ) {
+        return Err(NtStatus::INVALID_PAGE_PROTECTION);
+    }
+    let object = objects
+        .create_with_security(ObjectTypeTag::Section, security_descriptor)
+        .map_err(|error| match error {
+            ObjectError::TableFull => NtStatus::INSUFFICIENT_RESOURCES,
+            ObjectError::Security(_) | ObjectError::SecurityDescriptorTooLarge => {
+                NtStatus::INVALID_PARAMETER
+            }
+            _ => NtStatus::UNSUCCESSFUL,
+        })?;
+    if section_objects.create(object, size, protection).is_err() {
+        let _ = objects.dereference(object, ObjectTypeTag::Section);
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    match handles.open(objects, object, ObjectTypeTag::Section, desired_access) {
+        Ok(handle) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Section);
+            Ok((handle, object))
+        }
+        Err(error) => {
+            section_objects.remove_for_object(object);
+            let _ = objects.dereference(object, ObjectTypeTag::Section);
+            Err(object_open_status(error))
+        }
+    }
+}
+
 pub const DIRECTORY_ALL_ACCESS: u32 = 0x000f_000f;
 
 /// Fixed-capacity table of directory objects: object index to the namespace
