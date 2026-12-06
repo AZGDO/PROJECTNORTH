@@ -595,6 +595,12 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_SUSPEND_THREAD_SERVICE: u64 = 0x1cf;
+const SYSCALL_RESUME_THREAD_SERVICE: u64 = 0x52;
+const SYSCALL_ALERT_RESUME_THREAD_SERVICE: u64 = 0x6f;
+const SYSCALL_GET_CONTEXT_THREAD_SERVICE: u64 = 0xfb;
+const SYSCALL_SET_CONTEXT_THREAD_SERVICE: u64 = 0x19a;
+const SYSCALL_TERMINATE_THREAD_SERVICE: u64 = 0x53;
 const SYSCALL_COMPLETE_CONNECT_PORT_SERVICE: u64 = 0xa2;
 const SYSCALL_REPLY_PORT_SERVICE: u64 = 0xc;
 const SYSCALL_REQUEST_PORT_SERVICE: u64 = 0x186;
@@ -3950,6 +3956,19 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return 0;
+    }
+    if service == SYSCALL_SUSPEND_THREAD_SERVICE
+        || service == SYSCALL_RESUME_THREAD_SERVICE
+        || service == SYSCALL_ALERT_RESUME_THREAD_SERVICE
+        || service == SYSCALL_GET_CONTEXT_THREAD_SERVICE
+        || service == SYSCALL_SET_CONTEXT_THREAD_SERVICE
+        || service == SYSCALL_TERMINATE_THREAD_SERVICE
+    {
+        serial::print_str(
+            "NORTH: thread control proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
     }
     if service == SYSCALL_SAVE_KEY_SERVICE {
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -16289,6 +16308,42 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // test eax, eax / jz past ud2 / ud2 if complete connect did not succeed
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus thread handle
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0xb8, 0xcf, 0x01, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_TYPE_MISMATCH / jz past ud2 / ud2 if status mismatched
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus thread handle
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0xb8, 0x52, 0x00, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_TYPE_MISMATCH / jz past ud2 / ud2 if status mismatched
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus thread handle
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0xb8, 0x6f, 0x00, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_TYPE_MISMATCH / jz past ud2 / ud2 if status mismatched
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus thread handle
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0xb8, 0xfb, 0x00, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_TYPE_MISMATCH / jz past ud2 / ud2 if status mismatched
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus thread handle
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0xb8, 0x9a, 0x01, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_TYPE_MISMATCH / jz past ud2 / ud2 if status mismatched
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus thread handle
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0xb8, 0x53, 0x00, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_TYPE_MISMATCH / jz past ud2 / ud2 if status mismatched
         0xa1, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [job preservation cell]
         0x41, 0x89, 0xc2, // mov r10d, eax

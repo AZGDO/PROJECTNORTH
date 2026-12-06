@@ -1,0 +1,1 @@
+{"id":"NT-PS-0030","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"suspend_thread_bogus":"0xc0000024","resume_thread_bogus":"0xc0000024","alert_resume_thread_bogus":"0xc0000024","get_context_thread_bogus":"0xc0000024","set_context_thread_bogus":"0xc0000024","terminate_thread_bogus":"0xc0000024"}}
