@@ -1,0 +1,13 @@
+{
+  "spec": "NT-PS-0053",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "notes": "16-byte garbage input probes of JobObjectInformationClass 1..44 set paths",
+  "probes": {
+    "successes": [7,14,44],
+    "info_length_mismatch": [1,2,4,5,6,8,9,10,12,13,15,16,17,19,20,21,22,23,24,25,26,27,29,30,31,33,34,35,38,39,41,42,43],
+    "invalid_info_class": [3,28,36],
+    "invalid_parameter": [11,18,32],
+    "privilege_not_held": [37,40]
+  }
+}

@@ -1,0 +1,18 @@
+id = "NT-PS-0053"
+title = "Job set-information class inventory probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0053-blackbox-jobset.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Setting job information classes produces exact-length mismatches for most classes, invalid classes for some, invalid parameters for size-dependent classes, and privilege requirements for classes 37 and 40; classes 7, 14, and 44 accept 16-byte inputs on this build."
+preconditions = ["user caller", "job object"]
+requirements = ["exact-length classes mismatch wrong sizes", "invalid classes are STATUS_INVALID_INFO_CLASS", "privileged classes are STATUS_PRIVILEGE_NOT_HELD", "limit classes succeed with correct input"]
+uncertainty = ["probe build is not a declared target build", "probes may have mutated job object state", "exact per-class sizes are unprobed"]
+
+[provenance]
+notes = "Job set-information classes probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
