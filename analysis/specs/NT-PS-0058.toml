@@ -1,0 +1,18 @@
+id = "NT-PS-0058"
+title = "Thread and process basic query exact lengths"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0058-blackbox-basicexact.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Thread and process basic-information queries require exactly 48 bytes; thread times queries accept 32 bytes; invalid classes are STATUS_INVALID_INFO_CLASS."
+preconditions = ["user caller", "pseudo handles"]
+requirements = ["basic queries are exact-length 48", "thread times accept 32", "invalid classes are STATUS_INVALID_INFO_CLASS"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Basic query lengths probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

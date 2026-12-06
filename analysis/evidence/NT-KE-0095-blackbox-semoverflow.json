@@ -1,0 +1,10 @@
+{
+  "spec": "NT-KE-0095",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "release_at_max": "0xc0000047",
+    "release_over_by5": "0xc0000047",
+    "release_bogus": "0xc0000008"
+  }
+}

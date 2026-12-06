@@ -1,0 +1,13 @@
+{
+  "spec": "NT-PS-0058",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "qthread_basic_len32": "0xc0000004",
+    "qthread_basic_len48": "0x0",
+    "qthread_times32": "0x0 rl 0x20",
+    "qthread_cls99": "0xc0000003",
+    "qproc_basic_len48": "0x0",
+    "qproc_basic_len40": "0xc0000004"
+  }
+}
