@@ -12,14 +12,14 @@ tests = [
 ]
 
 [behavior]
-summary = "NtQueryInformationFile FileBasicInformation requires at least 40 bytes, writes four zero time fields and FILE_ATTRIBUTE_ARCHIVE attributes in this narrow foundation; short buffers are STATUS_INFO_LENGTH_MISMATCH and longer buffers are accepted."
+summary = "NtQueryInformationFile FileBasicInformation requires at least 40 bytes, writes creation/access/write/change times from the boot-relative tick clock and FILE_ATTRIBUTE_ARCHIVE attributes in this narrow foundation; short buffers are STATUS_INFO_LENGTH_MISMATCH and longer buffers are accepted."
 preconditions = ["fixed-capacity file store"]
 requirements = [
     "lengths below 40 are STATUS_INFO_LENGTH_MISMATCH",
     "lengths of 40 or more succeed and write archive attributes at offset 32",
 ]
 uncertainty = [
-    "real files carry creation/access/write/change times; the fixed-capacity store has no time source and reports zeros",
+    "times use the boot-relative tick clock domain rather than wall-clock FILETIME epoch; overwrite truncation stamps are narrower than real NT semantics",
     "attribute derivation from create-time attributes, directory objects, and cross-build differences remain unverified",
 ]
 

@@ -3998,6 +3998,7 @@ pub fn nt_open_file<const N: usize, const H: usize, const FILES: usize>(
     store: &mut crate::file::FileStore<FILES>,
     path: &str,
     desired_access: u32,
+    now_100ns: u64,
 ) -> Result<(u32, u32), NtStatus> {
     nt_create_file(
         objects,
@@ -4006,6 +4007,7 @@ pub fn nt_open_file<const N: usize, const H: usize, const FILES: usize>(
         path,
         desired_access,
         crate::file::FILE_OPEN,
+        now_100ns,
     )
 }
 
@@ -4048,6 +4050,11 @@ pub fn nt_query_information_file<const N: usize, const H: usize, const FILES: us
             for byte in output[..40].iter_mut() {
                 *byte = 0;
             }
+            let (created, changed) = store.times(index).unwrap_or((0, 0));
+            output[..8].copy_from_slice(&created.to_le_bytes());
+            output[8..16].copy_from_slice(&created.to_le_bytes());
+            output[16..24].copy_from_slice(&changed.to_le_bytes());
+            output[24..32].copy_from_slice(&changed.to_le_bytes());
             output[32..36].copy_from_slice(&0x20u32.to_le_bytes());
             NtStatus::SUCCESS
         }
@@ -4133,17 +4140,25 @@ pub fn nt_create_file<const N: usize, const H: usize, const FILES: usize>(
     path: &str,
     desired_access: u32,
     create_disposition: u32,
+    now_100ns: u64,
 ) -> Result<(u32, u32), NtStatus> {
-    let (file_index_value, information) = match store.create_file(path, create_disposition) {
-        Ok(result) => result,
-        Err(crate::file::FileStoreError::NotFound) => return Err(NtStatus::OBJECT_NAME_NOT_FOUND),
-        Err(crate::file::FileStoreError::Collision) => return Err(NtStatus::OBJECT_NAME_COLLISION),
-        Err(crate::file::FileStoreError::InvalidName) => return Err(NtStatus::OBJECT_NAME_INVALID),
-        Err(crate::file::FileStoreError::TableFull) => {
-            return Err(NtStatus::INSUFFICIENT_RESOURCES)
-        }
-        Err(_) => return Err(NtStatus::UNSUCCESSFUL),
-    };
+    let (file_index_value, information) =
+        match store.create_file(path, create_disposition, now_100ns) {
+            Ok(result) => result,
+            Err(crate::file::FileStoreError::NotFound) => {
+                return Err(NtStatus::OBJECT_NAME_NOT_FOUND)
+            }
+            Err(crate::file::FileStoreError::Collision) => {
+                return Err(NtStatus::OBJECT_NAME_COLLISION)
+            }
+            Err(crate::file::FileStoreError::InvalidName) => {
+                return Err(NtStatus::OBJECT_NAME_INVALID)
+            }
+            Err(crate::file::FileStoreError::TableFull) => {
+                return Err(NtStatus::INSUFFICIENT_RESOURCES)
+            }
+            Err(_) => return Err(NtStatus::UNSUCCESSFUL),
+        };
     let object = objects
         .create_with_security(crate::object::ObjectTypeTag::File, None)
         .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
@@ -4177,9 +4192,10 @@ pub fn nt_write_file<const N: usize, const H: usize, const FILES: usize>(
     handle: u32,
     explicit_offset: Option<u64>,
     bytes: &[u8],
+    now_100ns: u64,
 ) -> Result<usize, NtStatus> {
     let index = file_index(objects, handles, handle)?;
-    match store.write_file(index, explicit_offset, bytes) {
+    match store.write_file(index, explicit_offset, bytes, now_100ns) {
         Ok(written) => Ok(written),
         Err(crate::file::FileStoreError::InvalidFile) => Err(NtStatus::INVALID_HANDLE),
         Err(crate::file::FileStoreError::ContentTooLarge) => Err(NtStatus::INSUFFICIENT_RESOURCES),
@@ -7039,7 +7055,15 @@ mod tests {
         let mut objects = ObjectTable::<8>::new();
         let mut handles = HandleTable::<8>::new();
         let mut store = crate::file::FileStore::<4>::default();
-        assert!(nt_open_file(&mut objects, &mut handles, &mut store, "\\gone", 0x1f01ff).is_err());
+        assert!(nt_open_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\gone",
+            0x1f01ff,
+            0
+        )
+        .is_err());
         nt_create_file(
             &mut objects,
             &mut handles,
@@ -7047,10 +7071,18 @@ mod tests {
             "\\here",
             0x1f01ff,
             crate::file::FILE_CREATE,
+            0,
         )
         .expect("create");
-        let (_, info) =
-            nt_open_file(&mut objects, &mut handles, &mut store, "\\here", 0x1f01ff).expect("open");
+        let (_, info) = nt_open_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\here",
+            0x1f01ff,
+            0,
+        )
+        .expect("open");
         assert_eq!(info, crate::file::FILE_OPENED_INFO);
         assert_eq!(nt_delete_file(&mut store, "\\here"), NtStatus::SUCCESS);
         assert_eq!(
@@ -7071,10 +7103,11 @@ mod tests {
             "\\fi",
             0x1f01ff,
             crate::file::FILE_CREATE,
+            0,
         )
         .expect("create");
         assert_eq!(
-            nt_write_file(&objects, &handles, &mut store, handle, None, b"abcdef"),
+            nt_write_file(&objects, &handles, &mut store, handle, None, b"abcdef", 0),
             Ok(6)
         );
         let mut out = [0u8; 24];
@@ -7143,6 +7176,7 @@ mod tests {
             "\\f",
             0x1f01ff,
             crate::file::FILE_CREATE,
+            0,
         )
         .expect("create");
         assert_eq!(info, crate::file::FILE_CREATED_INFO);
@@ -7152,7 +7186,8 @@ mod tests {
             &mut store,
             "\\f",
             0x1f01ff,
-            crate::file::FILE_CREATE
+            crate::file::FILE_CREATE,
+            0,
         )
         .is_err());
         assert!(nt_create_file(
@@ -7161,11 +7196,12 @@ mod tests {
             &mut store,
             "\\missing",
             0x1f01ff,
-            crate::file::FILE_OPEN
+            crate::file::FILE_OPEN,
+            0,
         )
         .is_err());
         assert_eq!(
-            nt_write_file(&objects, &handles, &mut store, handle, None, b"abcd"),
+            nt_write_file(&objects, &handles, &mut store, handle, None, b"abcd", 0),
             Ok(4)
         );
         let mut out = [0u8; 8];

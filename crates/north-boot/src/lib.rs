@@ -398,6 +398,11 @@ unsafe extern "C" fn breakpoint_handler() {
 #[no_mangle]
 static mut NORTH_BOOT_TICKS: u64 = 0;
 
+fn north_boot_now_100ns() -> u64 {
+    let ticks = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS)) };
+    north_core::system_calls::encode_system_time_100ns(ticks)
+}
+
 unsafe extern "sysv64" fn north_lapic_timer_interrupt(frame_rsp: u64) -> u64 {
     unsafe {
         let ticks = core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS));
@@ -1578,6 +1583,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             path,
             argument1 as u32,
             create_disposition as u32,
+            north_boot_now_100ns(),
         );
         return match created {
             Ok((handle, information)) => {
@@ -1631,8 +1637,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let store = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_FILE_STORE) };
-        let opened =
-            north_core::system_calls::nt_open_file(objects, handles, store, path, argument1 as u32);
+        let opened = north_core::system_calls::nt_open_file(
+            objects,
+            handles,
+            store,
+            path,
+            argument1 as u32,
+            north_boot_now_100ns(),
+        );
         return match opened {
             Ok((handle, information)) => {
                 let bytes = handle.to_le_bytes();
@@ -1828,6 +1840,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 argument0 as u32,
                 explicit_offset,
                 &buffer[..capacity],
+                north_boot_now_100ns(),
             ) {
                 Ok(written) => (north_core::NtStatus::SUCCESS, written),
                 Err(status) => (status, 0usize),

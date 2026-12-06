@@ -42,6 +42,8 @@ struct FileEntry {
     content_len: u16,
     content: [u8; MAX_FILE_CONTENT_BYTES],
     position: u64,
+    created_100ns: u64,
+    changed_100ns: u64,
 }
 
 impl FileEntry {
@@ -52,6 +54,8 @@ impl FileEntry {
             content_len: 0,
             content: [0; MAX_FILE_CONTENT_BYTES],
             position: 0,
+            created_100ns: 0,
+            changed_100ns: 0,
         }
     }
 }
@@ -100,6 +104,7 @@ impl<const FILES: usize> FileStore<FILES> {
         &mut self,
         path: &str,
         disposition: u32,
+        now_100ns: u64,
     ) -> Result<(usize, u32), FileStoreError> {
         if path.is_empty() || path.len() > MAX_FILE_NAME_BYTES {
             return Err(FileStoreError::InvalidName);
@@ -110,19 +115,20 @@ impl<const FILES: usize> FileStore<FILES> {
             (FILE_OPEN, None) => Err(FileStoreError::NotFound),
             (FILE_CREATE, Some(_)) => Err(FileStoreError::Collision),
             (FILE_CREATE, None) | (FILE_OPEN_IF, None) => {
-                let index = self.allocate(path)?;
+                let index = self.allocate(path, now_100ns)?;
                 Ok((index, FILE_CREATED_INFO))
             }
             (FILE_OVERWRITE, Some(index)) | (FILE_OVERWRITE_IF, Some(index)) => {
                 if let Some(file) = self.entries[index].as_mut() {
                     file.content_len = 0;
                     file.position = 0;
+                    file.changed_100ns = now_100ns;
                 }
                 Ok((index, FILE_OVERWRITTEN_INFO))
             }
             (FILE_OVERWRITE, None) => Err(FileStoreError::NotFound),
             (FILE_OVERWRITE_IF, None) => {
-                let index = self.allocate(path)?;
+                let index = self.allocate(path, now_100ns)?;
                 Ok((index, FILE_CREATED_INFO))
             }
             (FILE_SUPERSEDE, _) => {
@@ -131,10 +137,11 @@ impl<const FILES: usize> FileStore<FILES> {
                         if let Some(file) = self.entries[index].as_mut() {
                             file.content_len = 0;
                             file.position = 0;
+                            file.changed_100ns = now_100ns;
                         }
                         index
                     }
-                    None => self.allocate(path)?,
+                    None => self.allocate(path, now_100ns)?,
                 };
                 Ok((index, FILE_SUPERSEDED_INFO))
             }
@@ -142,13 +149,23 @@ impl<const FILES: usize> FileStore<FILES> {
         }
     }
 
-    fn allocate(&mut self, path: &str) -> Result<usize, FileStoreError> {
+    /// Returns `(created, changed)` times in 100-nanosecond units.
+    pub fn times(&self, index: usize) -> Option<(u64, u64)> {
+        self.entries
+            .get(index)
+            .and_then(Option::as_ref)
+            .map(|file| (file.created_100ns, file.changed_100ns))
+    }
+
+    fn allocate(&mut self, path: &str, now_100ns: u64) -> Result<usize, FileStoreError> {
         let Some(index) = self.entries.iter().position(Option::is_none) else {
             return Err(FileStoreError::TableFull);
         };
         let mut entry = FileEntry::empty();
         entry.name[..path.len()].copy_from_slice(path.as_bytes());
         entry.name_len = path.len() as u8;
+        entry.created_100ns = now_100ns;
+        entry.changed_100ns = now_100ns;
         self.entries[index] = Some(entry);
         Ok(index)
     }
@@ -163,6 +180,7 @@ impl<const FILES: usize> FileStore<FILES> {
         index: usize,
         explicit_offset: Option<u64>,
         bytes: &[u8],
+        now_100ns: u64,
     ) -> Result<usize, FileStoreError> {
         let Some(file) = self.entries.get_mut(index).and_then(Option::as_mut) else {
             return Err(FileStoreError::InvalidFile);
@@ -175,6 +193,7 @@ impl<const FILES: usize> FileStore<FILES> {
         file.content[offset as usize..end].copy_from_slice(bytes);
         file.content_len = file.content_len.max(end as u16);
         file.position = end as u64;
+        file.changed_100ns = now_100ns;
         Ok(bytes.len())
     }
 
@@ -259,17 +278,17 @@ mod tests {
     fn create_dispositions_match_nt() {
         let mut store = FileStore::<4>::default();
         assert_eq!(
-            store.create_file("\\a", FILE_OPEN),
+            store.create_file("\\a", FILE_OPEN, 0),
             Err(FileStoreError::NotFound)
         );
-        let (index, info) = store.create_file("\\a", FILE_CREATE).expect("create");
+        let (index, info) = store.create_file("\\a", FILE_CREATE, 0).expect("create");
         assert_eq!(info, FILE_CREATED_INFO);
         assert_eq!(
-            store.create_file("\\a", FILE_CREATE),
+            store.create_file("\\a", FILE_CREATE, 0),
             Err(FileStoreError::Collision)
         );
         assert_eq!(
-            store.create_file("\\a", FILE_OPEN).map(|(_, i)| i),
+            store.create_file("\\a", FILE_OPEN, 0).map(|(_, i)| i),
             Ok(FILE_OPENED_INFO)
         );
         let _ = index;
@@ -278,9 +297,9 @@ mod tests {
     #[test]
     fn write_read_round_trip_with_positions() {
         let mut store = FileStore::<4>::default();
-        let (index, _) = store.create_file("\\f", FILE_CREATE).expect("create");
-        assert_eq!(store.write_file(index, None, b"abcd"), Ok(4));
-        assert_eq!(store.write_file(index, Some(2), b"xy"), Ok(2));
+        let (index, _) = store.create_file("\\f", FILE_CREATE, 0).expect("create");
+        assert_eq!(store.write_file(index, None, b"abcd", 100), Ok(4));
+        assert_eq!(store.write_file(index, Some(2), b"xy", 100), Ok(2));
         let mut out = [0u8; 8];
         assert_eq!(store.read_file(index, Some(0), &mut out[..4]), Ok(4));
         assert_eq!(&out[..4], b"abxy");
