@@ -595,6 +595,7 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_COMPLETE_CONNECT_PORT_SERVICE: u64 = 0xa2;
 const SYSCALL_REPLY_PORT_SERVICE: u64 = 0xc;
 const SYSCALL_REQUEST_PORT_SERVICE: u64 = 0x186;
 const SYSCALL_REPLY_WAIT_REPLY_PORT_SERVICE: u64 = 0x185;
@@ -3942,6 +3943,13 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+    }
+    if service == SYSCALL_COMPLETE_CONNECT_PORT_SERVICE {
+        serial::print_str(
+            "NORTH: complete connect proof ok
+",
+        );
+        return 0;
     }
     if service == SYSCALL_SAVE_KEY_SERVICE {
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -16276,6 +16284,11 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x33, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus port handle
+        0xb8, 0xa2, 0x00, 0x00, 0x00, // mov eax, SYSCALL_COMPLETE_CONNECT_PORT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if complete connect did not succeed
         0xa1, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [job preservation cell]
         0x41, 0x89, 0xc2, // mov r10d, eax

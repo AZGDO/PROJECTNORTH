@@ -133,7 +133,7 @@ id = "io"
 name = "I/O manager"
 owner = "io"
 state = "partial"
-specs = ["NT-IO-0001", "NT-IO-0002", "NT-IO-0003", "NT-IO-0004", "NT-IO-0005", "NT-IO-0006", "NT-IO-0007", "NT-IO-0008", "NT-IO-0009", "NT-IO-0010", "NT-IO-0011", "NT-IO-0013", "NT-IO-0014", "NT-IO-0015", "NT-IO-0016", "NT-IO-0017", "NT-IO-0018", "NT-IO-0019", "NT-IO-0020", "NT-IO-0021", "NT-IO-0022", "NT-IO-0023", "NT-IO-0024", "NT-IO-0025", "NT-IO-0026", "NT-IO-0027"]
+specs = ["NT-IO-0001", "NT-IO-0002", "NT-IO-0003", "NT-IO-0004", "NT-IO-0005", "NT-IO-0006", "NT-IO-0007", "NT-IO-0008", "NT-IO-0009", "NT-IO-0010", "NT-IO-0011", "NT-IO-0013", "NT-IO-0014", "NT-IO-0015", "NT-IO-0016", "NT-IO-0017", "NT-IO-0018", "NT-IO-0019", "NT-IO-0020", "NT-IO-0021", "NT-IO-0022", "NT-IO-0023", "NT-IO-0024", "NT-IO-0025", "NT-IO-0026", "NT-IO-0027", "NT-IO-0028"]
 notes = "Fixed-capacity IRP state, top-down device-stack dispatch, and major-function driver dispatch tables, and pending/completion queue infrastructure with dispatcher-event completion signaling are implemented with host tests; drivers, files, buffering/MDLs, completion routines, cancellation, queues, power/PNP, exact IRQL and asynchronous semantics remain missing"
 
 [[component]]

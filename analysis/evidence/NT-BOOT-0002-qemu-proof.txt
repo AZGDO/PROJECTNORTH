@@ -6,30 +6,30 @@ NORTH boot proof 0.1
 NORTH: ExitBootServices ok
 NORTH: cpu tables loaded int3_count 1
 NORTH: cpu int3 handled
-NORTH: paging identity 1GiB cr3 0x5d14000
+NORTH: paging identity 1GiB cr3 0x5d1d000
 NORTH: paging cr3 active
-NORTH: memory map bytes 6048 descriptor_size 48 descriptors 126
-NORTH: usable frames 19827 span 0x1000..0x7e77000
+NORTH: memory map bytes 6240 descriptor_size 48 descriptors 130
+NORTH: usable frames 19840 span 0x1000..0x7e77000
 NORTH: acpi rsdp rev2 xsdt 0x777d0e8
 NORTH: acpi xsdt entries 6 apic1 facp1 hpet1
 NORTH: madt lapic 0xfee00000 cpus1/1 x2apic0/0 ioapic1 iso5
-NORTH: apic timer lapic1 isa1 spins11298
-NORTH: hpet lapic_hz 1019981807 period_fs 10000000 ticks 100041
+NORTH: apic timer lapic1 isa1 spins11520
+NORTH: hpet lapic_hz 1027698338 period_fs 10000000 ticks 100006
 NORTH: finite timeout expiry proof expired 1 queued 0 state Ready ok true
-NORTH: irq dispatcher timer base 5 observed 9 expired1 wake1 spins36017
+NORTH: irq dispatcher timer base 5 observed 9 expired1 wake1 spins37768
 NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
 NORTH: paging memory probe ok1 frame 0x1000
-NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19826->19827
+NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19839->19840
 NORTH: proof complete
 NORTH: kernel context before
 NORTH: kernel context entered
 NORTH: kernel context roundtrip seen1 selected1
 NORTH: kernel wait thread resumed
 NORTH: kernel wait wakeup ok1 waiting1 terminated1
-NORTH: preemptive context switches a1 b1 switches6 spins10654
-NORTH: demand fault resolved cr2 0xc0200000 rip 0x5caca2d
+NORTH: preemptive context switches a1 b1 switches6 spins11219
+NORTH: demand fault resolved cr2 0xc0200000 rip 0x5cb5a3d
 NORTH: demand paging read ok1
-NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5cace22
+NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5cb5e32
 NORTH: write protect fault ok1
 NORTH: process address teardown ok1 root 0xe000
 NORTH: process address space isolated1 root 0xa000
@@ -664,6 +664,7 @@ NORTH: port operation proof ok
 NORTH: port operation proof ok
 NORTH: port connect proof ok
 NORTH: port connect proof ok
+NORTH: complete connect proof ok
 NORTH: syscall system information query proof ok
 NORTH: io completion create proof ok
 NORTH: io completion open proof ok
@@ -672,6 +673,6 @@ NORTH: keyed event open proof ok
 NORTH: registry syscall create key proof ok
 NORTH: registry syscall set value proof ok
 NORTH: registry syscall query multiple value proof ok
-NORTH: exception vector 0 error 0x0 rip 0x10000007d90
-NORTH: perf syscall cycles 0x10da99e
+NORTH: exception vector 0 error 0x0 rip 0x10000007da4
+NORTH: perf syscall cycles 0x1008f5c
 NORTH: controlled bugcheck exception
