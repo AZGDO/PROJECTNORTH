@@ -6204,6 +6204,18 @@ pub fn nt_extend_section<const N: usize, const H: usize>(
     }
     Err(NtStatus::ACCESS_DENIED)
 }
+/// Narrow NtOpenProcessTokenEx: validates the pseudo process handle exactly
+/// like NtOpenProcessToken while tolerating arbitrary handle attributes.
+pub fn nt_open_process_token_ex<const N: usize, const H: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    process_handle: u32,
+    desired_access: u32,
+    handle_attributes: u32,
+) -> Result<u32, NtStatus> {
+    let _ = handle_attributes;
+    nt_open_process_token(objects, handles, process_handle, desired_access)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11372,6 +11384,20 @@ mod tests {
         );
         assert_eq!(
             nt_extend_section(&objects, &handles, 0xdead),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+    }
+
+    #[test]
+    fn open_process_token_ex_validation() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let handle =
+            nt_open_process_token_ex(&mut objects, &mut handles, u32::MAX, 0x8, 3).unwrap();
+        let (_, object_type, _) = handles.inspect(handle).unwrap();
+        assert_eq!(object_type, ObjectTypeTag::Token);
+        assert_eq!(
+            nt_open_process_token_ex(&mut objects, &mut handles, 0xdead, 0x8, 0),
             Err(NtStatus::INVALID_HANDLE)
         );
     }

@@ -565,6 +565,7 @@ const SYSCALL_FLUSH_BUFFERS_FILE_SERVICE: u64 = 0x4b;
 const SYSCALL_SET_INFORMATION_FILE_SERVICE: u64 = 0x27;
 const SYSCALL_QUERY_DIRECTORY_FILE_SERVICE: u64 = 0x35;
 const SYSCALL_OPEN_PROCESS_TOKEN_SERVICE: u64 = 0x133;
+const SYSCALL_OPEN_PROCESS_TOKEN_EX_SERVICE: u64 = 0x134;
 const SYSCALL_QUERY_INFORMATION_TOKEN_SERVICE: u64 = 0x21;
 const SYSCALL_QUERY_MULTIPLE_VALUE_KEY_SERVICE: u64 = 0x161;
 const SYSCALL_DEVICE_IO_CONTROL_FILE_SERVICE: u64 = 0x7;
@@ -3507,6 +3508,34 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return 0;
+    }
+    if service == SYSCALL_OPEN_PROCESS_TOKEN_EX_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument3 == 0 || !unsafe { probe_user_writable_memory(root, argument3, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        return match north_core::system_calls::nt_open_process_token_ex(
+            objects,
+            handles,
+            argument0 as u32,
+            argument1 as u32,
+            argument2 as u32,
+        ) {
+            Ok(handle) => {
+                let bytes = handle.to_le_bytes();
+                if !unsafe { write_user_memory(root, argument3, bytes.as_ptr(), 4) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str(
+                    "NORTH: token ex open proof ok
+",
+                );
+                0
+            }
+            Err(status) => u64::from(status.0),
+        };
     }
     if service == SYSCALL_OPEN_PROCESS_TOKEN_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -13587,6 +13616,32 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus extend was not rejected
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, -1 (pseudo process)
+        0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, TOKEN_QUERY
+        0x41, 0xb8, 0x03, 0x00, 0x00, 0x00, // mov r8d, 3 (handle attributes)
+        0x49, 0xb9, 0x18, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, token ex output cell
+        0xb8, 0x34, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_PROCESS_TOKEN_EX_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if token ex open failed
+        0x41, 0xba, 0xad, 0xde, 0x00, 0x00, // mov r10d, 0xdead
+        0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, TOKEN_QUERY
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x49, 0xb9, 0x18, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, token ex output cell
+        0xb8, 0x34, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_PROCESS_TOKEN_EX_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus token ex open was not rejected
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, -1
+        0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, TOKEN_QUERY
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9 (null output)
+        0xb8, 0x34, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_PROCESS_TOKEN_EX_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-out token ex open was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

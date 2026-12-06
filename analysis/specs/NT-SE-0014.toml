@@ -1,0 +1,28 @@
+id = "NT-SE-0014"
+title = "NtOpenProcessTokenEx narrow validation semantics"
+state = "specified"
+owner = "se"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-SE-0014-blackbox-opentokenex.json: Windows build 20348 token-open probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered token open proof",
+]
+
+[behavior]
+summary = "NtOpenProcessTokenEx opens the process token for the pseudo process handle like NtOpenProcessToken, tolerates arbitrary handle attributes, requires a non-null output pointer, and rejects bogus process handles as STATUS_INVALID_HANDLE."
+preconditions = ["current pseudo process"]
+requirements = [
+    "valid open returns zero and a usable token handle",
+    "null output pointer is STATUS_ACCESS_VIOLATION",
+    "bogus process handles are STATUS_INVALID_HANDLE",
+    "handle attributes do not reject valid values",
+]
+uncertainty = [
+    "handle attribute propagation onto the returned handle, thread-token variant distinctions, and access-mask filtering are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Open success, null-output rejection, bogus-process rejection, and handle-attribute tolerance probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
