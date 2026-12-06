@@ -1,0 +1,18 @@
+id = "NT-PS-0045"
+title = "Thread information class inventory probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0045-blackbox-threadclasses.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Thread information classes 0 through 49 produce exact-length mismatches, invalid classes, and rare successes on the current-thread pseudo handle; classes 34 and 38 succeed with a 4096-byte buffer and small outputs."
+preconditions = ["user caller", "current thread pseudo handle"]
+requirements = ["invalid classes are STATUS_INVALID_INFO_CLASS", "known classes with wrong exact lengths are STATUS_INFO_LENGTH_MISMATCH", "class 6 is STATUS_NOT_IMPLEMENTED on this build"]
+uncertainty = ["probe build is not a declared target build", "per-class length requirements are unprobed except as reflected by successes"]
+
+[provenance]
+notes = "Thread information classes probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

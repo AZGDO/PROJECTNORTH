@@ -1,0 +1,18 @@
+id = "NT-KE-0078"
+title = "Dispatcher object query exact lengths"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-KE-0078-blackbox-dispquery.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Dispatcher object queries are exact-length: mutant basic 8 bytes and mutant ownership 16 bytes, timer basic 16 bytes, event basic 8 bytes, semaphore basic 8 bytes; wrong lengths are STATUS_INFO_LENGTH_MISMATCH and invalid classes STATUS_INVALID_INFO_CLASS."
+preconditions = ["user caller"]
+requirements = ["mutant basic information requires exactly 8 bytes", "mutant ownership information requires exactly 16 bytes", "timer basic information requires exactly 16 bytes", "event basic information requires exactly 8 bytes", "semaphore basic information requires exactly 8 bytes", "invalid classes are STATUS_INVALID_INFO_CLASS"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Dispatcher query lengths probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

@@ -1,0 +1,16 @@
+{
+  "spec": "NT-KE-0078",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "mutant_class0_exact": 8,
+    "mutant_class1_exact": 16,
+    "mutant_class2plus": "0xc0000003",
+    "timer_class0_exact": 16,
+    "timer_class1plus": "0xc0000003",
+    "event_class0_exact": 8,
+    "event_class1plus": "0xc0000003",
+    "semaphore_class0_exact": 8,
+    "semaphore_class1plus": "0xc0000003"
+  }
+}

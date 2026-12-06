@@ -1,0 +1,15 @@
+{
+  "spec": "NT-PS-0044",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "notes": "4096-byte buffer probes of ProcessInformationClass 0..59 on pseudo self process",
+  "probes": {
+    "successes_at_4096": {"27": "rl 0x86", "43": "rl 0x5c", "47": "rl 0x2", "50": "rl 0x50", "58": "rl 0x1c4"},
+    "info_length_mismatch": [0,1,2,3,4,7,12,14,18,19,20,21,22,23,24,26,28,29,30,31,33,34,36,37,38,39,44,45,46,49,51,52,54,55,59],
+    "invalid_info_class": [5,6,8,9,11,13,16,17,25,35,40,41,48,53,56,57],
+    "not_implemented": [10],
+    "unsuccessful": [15,42],
+    "invalid_parameter": [32],
+    "class51_needed": "0x11b8"
+  }
+}
