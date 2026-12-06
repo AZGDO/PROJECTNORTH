@@ -1,0 +1,18 @@
+id = "NT-PS-0075"
+title = "Thread name information probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0075-blackbox-threadname.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Thread name set and query through class 38 round trips unicode names; malformed name lengths are STATUS_INVALID_PARAMETER."
+preconditions = ["user caller", "thread handle"]
+requirements = ["names set and query round trip", "malformed lengths are STATUS_INVALID_PARAMETER"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Thread name probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

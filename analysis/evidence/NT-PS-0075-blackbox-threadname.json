@@ -1,0 +1,10 @@
+{
+  "spec": "NT-PS-0075",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "setname38": "0x0",
+    "queryname38": "0x0",
+    "setname_badlen": "0xc000000d"
+  }
+}
