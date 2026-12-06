@@ -1,0 +1,15 @@
+{
+  "spec": "NT-KE-0074",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "ev_noaccess": "0x0",
+    "ev_type5": "0xc000000d",
+    "ev_init5": "0x0",
+    "ev_nullout": "0xc0000005",
+    "sem_noaccess": "0x0",
+    "mut_noaccess": "0x0",
+    "tmr_noaccess": "0x0",
+    "tmr_type5": "0xc00000f2"
+  }
+}
