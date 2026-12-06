@@ -121,6 +121,7 @@ PROOF_MARKERS = [
     "NORTH: next thread proof ok",
     "NORTH: job assignment proof ok",
     "NORTH: object syscall multiwait block timeout proof ok",
+    "NORTH: object syscall multiwait wake proof ok",
     "NORTH: create token proof ok",
     "NORTH: freeze registry proof ok",
     "NORTH: thaw registry proof ok",
