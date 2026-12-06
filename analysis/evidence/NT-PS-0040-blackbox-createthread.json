@@ -1,0 +1,13 @@
+{
+  "spec": "NT-PS-0040",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "createthread_nullstart": "0x0",
+    "createthread_bogusproc": "0xc0000008",
+    "createthread_noaccess": "0xc0000022",
+    "createthread_badattrlist": "0x80000002",
+    "createthread_susp": "0x0",
+    "createthread_hugestack": "0xc0000018"
+  }
+}

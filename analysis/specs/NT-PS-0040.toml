@@ -1,0 +1,18 @@
+id = "NT-PS-0040"
+title = "NtCreateThreadEx validation probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-PS-0040-blackbox-createthread.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Thread creation with a null start routine and with the suspended flag succeeds; a bogus process handle is STATUS_INVALID_HANDLE; zero desired access is STATUS_ACCESS_DENIED; a misaligned attribute list pointer is STATUS_DATATYPE_MISALIGNMENT; huge stack sizes fail with 0xC0000018."
+preconditions = ["user caller"]
+requirements = ["null start routine creation succeeds", "suspended creation succeeds", "bogus process handle is STATUS_INVALID_HANDLE", "zero access is STATUS_ACCESS_DENIED", "misaligned attribute list is STATUS_DATATYPE_MISALIGNMENT", "huge stack sizes are 0xC0000018"]
+uncertainty = ["probe build is not a declared target build", "thread start execution semantics are unprobed", "stack size boundary validation is unprobed", "attribute list content validation is unprobed"]
+
+[provenance]
+notes = "Thread creation validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
