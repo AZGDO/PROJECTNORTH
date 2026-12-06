@@ -13108,6 +13108,12 @@ unsafe fn enter_syscall_user_mode_proof(
         0x80, 0x38, 0x5a, // cmp byte [rax], 0x5a
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if committed reservation memory did not retain a byte
+        0x48, 0xa1, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 520] (page-rounded commit base)
+        0x48, 0x25, 0x00, 0x00, 0xff,
+        0xff, // and rax, -0x10000 (allocation-granule region base)
+        0x48, 0xa3, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 520], rax (exact region base for release)
         0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, // mov rax, -1 (current process)
         0x49, 0x89, 0xc2, // mov r10, rax
         0x48, 0xba, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -13123,32 +13129,6 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, // test eax, eax
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if reservation release failed
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
         0x90, // nop (page-boundary pad)
         0x90, // nop (page-boundary pad)
         0x90, // nop (page-boundary pad)

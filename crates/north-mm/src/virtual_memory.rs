@@ -253,7 +253,7 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
         free_type: u32,
     ) -> Result<VirtualMemoryAllocation, NtStatus> {
         if free_type & !(MEM_RELEASE | MEM_DECOMMIT) != 0 || free_type == 0 {
-            return Err(NtStatus::INVALID_PARAMETER);
+            return Err(NtStatus::INVALID_PARAMETER_4);
         }
         let page = base / PAGE_SIZE;
         let Some(index) = self.find_region(page) else {
@@ -262,8 +262,11 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
         let region = self.regions[index].expect("indexed region");
 
         if free_type & MEM_RELEASE != 0 {
-            if size != 0 && size != region.page_count * PAGE_SIZE {
-                return Err(NtStatus::INVALID_PARAMETER);
+            if base != region.base_page * PAGE_SIZE {
+                return Err(NtStatus::FREE_VM_NOT_AT_BASE);
+            }
+            if size > region.page_count * PAGE_SIZE {
+                return Err(NtStatus::UNABLE_TO_FREE_VM);
             }
             self.regions[index] = None;
             let _ = space.free(region.base_page, region.page_count);
@@ -558,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn release_inside_region_releases_whole_region() {
+    fn release_off_base_is_rejected_and_undersize_release_succeeds() {
         let mut table = VirtualMemoryTable::<8, 64>::new();
         let mut space = space();
         let allocation = table
@@ -570,8 +573,12 @@ mod tests {
                 PAGE_READWRITE,
             )
             .unwrap();
+        assert_eq!(
+            table.free(&mut space, allocation.base + 0x1000, 0, MEM_RELEASE),
+            Err(NtStatus::FREE_VM_NOT_AT_BASE)
+        );
         let released = table
-            .free(&mut space, allocation.base + 0x111, 0, MEM_RELEASE)
+            .free(&mut space, allocation.base, 0x1000, MEM_RELEASE)
             .unwrap();
         assert_eq!(released.base, allocation.base);
         assert_eq!(released.size, 0x2000);
