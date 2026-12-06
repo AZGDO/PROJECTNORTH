@@ -37,6 +37,7 @@ impl NtStatus {
     pub const OBJECT_NAME_COLLISION: Self = Self(0xC000_0035);
     pub const OBJECT_PATH_NOT_FOUND: Self = Self(0xC000_003A);
     pub const OBJECT_PATH_SYNTAX_INVALID: Self = Self(0xC000_003B);
+    pub const PIPE_NOT_AVAILABLE: Self = Self(0xC000_00AB);
     pub const OBJECT_PATH_SYNTAX_BAD: Self = Self(0xC000_003B);
     pub const UNSUCCESSFUL: Self = Self(0xC000_0001);
     pub const NOT_IMPLEMENTED: Self = Self(0xC000_0002);

@@ -5691,6 +5691,64 @@ pub fn nt_create_mailslot_file<const OBJS: usize, const H: usize, const ENTRIES:
         Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
     }
 }
+/// Narrow NtCreateNamedPipeFile core: validates creation parameters and
+/// enforces the probed same-name instance-limit semantics in the
+/// caller-provided pipe namespace directory. Pipe messaging, instances,
+/// and client/server I/O are not implemented.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_create_named_pipe_file<const OBJS: usize, const H: usize, const ENTRIES: usize>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    directory: &mut crate::object_namespace::ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    case_insensitive: bool,
+    disposition: u32,
+    pipe_type: u32,
+    read_mode: u32,
+    completion_mode: u32,
+    max_instances: u32,
+) -> Result<u32, NtStatus> {
+    if disposition != crate::file::FILE_CREATE
+        || pipe_type > 1
+        || read_mode > 1
+        || completion_mode > 1
+        || max_instances == 0
+    {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    match directory.lookup_with_mode(name, case_insensitive) {
+        Ok(_) => return Err(NtStatus::PIPE_NOT_AVAILABLE),
+        Err(crate::object_namespace::NamespaceError::NotFound) => {}
+        Err(error) => return Err(namespace_status(error)),
+    }
+    let object = match objects.create(crate::object::ObjectTypeTag::NamedPipe) {
+        Ok(object) => object,
+        Err(_) => return Err(NtStatus::INSUFFICIENT_RESOURCES),
+    };
+    if directory
+        .insert_with_mode(
+            objects,
+            name,
+            object,
+            crate::object::ObjectTypeTag::NamedPipe,
+            case_insensitive,
+        )
+        .is_err()
+    {
+        let _ = objects.dereference(object, crate::object::ObjectTypeTag::NamedPipe);
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    match handles.open(
+        objects,
+        object,
+        crate::object::ObjectTypeTag::NamedPipe,
+        desired_access,
+    ) {
+        Ok(handle) => Ok(handle),
+        Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
+    }
+}
 
 pub fn nt_lock_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &ObjectTable<N>,
@@ -10362,6 +10420,75 @@ mod tests {
                 true,
             ),
             Err(NtStatus::OBJECT_NAME_COLLISION)
+        );
+    }
+
+    #[test]
+    fn create_named_pipe_validation() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<4>::new(true);
+        assert!(nt_create_named_pipe_file(
+            &mut objects,
+            &mut handles,
+            &mut directory,
+            "ptest",
+            0x1f01ff,
+            true,
+            crate::file::FILE_CREATE,
+            0,
+            0,
+            0,
+            1,
+        )
+        .is_ok());
+        assert_eq!(
+            nt_create_named_pipe_file(
+                &mut objects,
+                &mut handles,
+                &mut directory,
+                "ptest",
+                0x1f01ff,
+                true,
+                crate::file::FILE_CREATE,
+                0,
+                0,
+                0,
+                1,
+            ),
+            Err(NtStatus::PIPE_NOT_AVAILABLE)
+        );
+        assert_eq!(
+            nt_create_named_pipe_file(
+                &mut objects,
+                &mut handles,
+                &mut directory,
+                "other",
+                0x1f01ff,
+                true,
+                7,
+                0,
+                0,
+                0,
+                1,
+            ),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            nt_create_named_pipe_file(
+                &mut objects,
+                &mut handles,
+                &mut directory,
+                "other2",
+                0x1f01ff,
+                true,
+                crate::file::FILE_CREATE,
+                0,
+                0,
+                0,
+                0,
+            ),
+            Err(NtStatus::INVALID_PARAMETER)
         );
     }
 }

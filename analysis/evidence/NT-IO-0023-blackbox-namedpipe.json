@@ -1,0 +1,15 @@
+{
+  "id": "NT-IO-0023",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "create_valid": "0x0 with FILE_CREATE disposition",
+    "same_name_at_instance_limit": "0xc00000ab",
+    "file_open_disposition_missing": "0xc0000034",
+    "invalid_disposition": "0xc000000d",
+    "zero_maxinstances": "0xc000000d",
+    "bad_type_or_modes": "0xc000000d",
+    "null_object_name": "0xc000003b",
+    "null_output_handle": "0xc0000005"
+  }
+}

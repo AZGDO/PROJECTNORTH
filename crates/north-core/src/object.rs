@@ -27,6 +27,7 @@ pub enum ObjectTypeTag {
     IoCompletion,
     KeyedEvent,
     Mailslot,
+    NamedPipe,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
