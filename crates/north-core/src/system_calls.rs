@@ -2748,7 +2748,7 @@ pub fn nt_create_timer<
     timer_type: u32,
 ) -> Result<(u32, usize), NtStatus> {
     let Some(timer_type) = timer_type_from_raw(timer_type) else {
-        return Err(NtStatus::INVALID_PARAMETER);
+        return Err(NtStatus::INVALID_PARAMETER_3);
     };
     let object = objects
         .create(ObjectTypeTag::Timer)
@@ -2808,7 +2808,7 @@ pub fn nt_create_named_timer<
     request: NamedTimerCreateRequest<'_>,
 ) -> Result<NamedTimerCreate, NtStatus> {
     let Some(decoded_type) = timer_type_from_raw(request.timer_type) else {
-        return Err(NtStatus::INVALID_PARAMETER);
+        return Err(NtStatus::INVALID_PARAMETER_3);
     };
     match directory.lookup_with_mode(request.name, request.case_insensitive) {
         Ok((existing, ObjectTypeTag::Timer)) => {
@@ -9309,7 +9309,7 @@ mod tests {
         let mut timers = TimerObjectTable::<1, 2>::new();
         assert_eq!(
             nt_create_timer(&mut objects, &mut handles, &mut timers, TIMER_ALL_ACCESS, 2,),
-            Err(NtStatus::INVALID_PARAMETER)
+            Err(NtStatus::INVALID_PARAMETER_3)
         );
         assert_eq!(objects.live_object_count(), 0);
         let (first_handle, _) =
