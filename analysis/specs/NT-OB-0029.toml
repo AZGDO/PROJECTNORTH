@@ -1,0 +1,18 @@
+id = "NT-OB-0029"
+title = "Object basic information exact length confirmation"
+state = "specified"
+owner = "ob"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/object.rs"
+tests = ["analysis/evidence/NT-OB-0029-blackbox-objbasiclen.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Object basic information queries require exactly 56 bytes with both shorter and longer buffers failing as STATUS_INFO_LENGTH_MISMATCH."
+preconditions = ["user caller", "object handle"]
+requirements = ["class 0 queries are exact-length 56", "length 64 fails"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Object query lengths probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

@@ -1,0 +1,10 @@
+{
+  "spec": "NT-OB-0029",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "qobj0_len56": "0x0",
+    "qobj0_len64": "0xc0000004 exact length",
+    "qobj1_len64": "0x0 rl 0x10"
+  }
+}
