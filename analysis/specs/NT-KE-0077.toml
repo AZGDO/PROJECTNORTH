@@ -1,0 +1,18 @@
+id = "NT-KE-0077"
+title = "Mutant and timer query class length probe refinement"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-KE-0077-blackbox-mutantquery.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Mutant query class 1 requires exactly 16 bytes; mutant class 0 is a valid class requiring exactly 8 bytes; timer query class 0 requires exactly 16 bytes and timer class 1 is STATUS_INVALID_INFO_CLASS."
+preconditions = ["user caller"]
+requirements = ["mutant class 1 requires exactly 16 bytes", "mutant class 0 requires exactly 8 bytes", "timer class 0 requires exactly 16 bytes", "timer class 1 is STATUS_INVALID_INFO_CLASS"]
+uncertainty = ["probe build is not a declared target build", "mutant class 0 content semantics are unprobed"]
+
+[provenance]
+notes = "Mutant and timer query lengths probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

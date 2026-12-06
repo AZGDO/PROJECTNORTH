@@ -1,0 +1,17 @@
+{
+  "spec": "NT-KE-0077",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "mutq_class1_len16": "0x0",
+    "mutq_class1_len15": "0xc0000004",
+    "mutq_class1_len17": "0xc0000004",
+    "mutq_class0_len8": "0x0",
+    "mutq_class0_len4": "0xc0000004",
+    "mutq_class0_len12": "0xc0000004",
+    "tmrq_len16": "0x0",
+    "tmrq_len15": "0xc0000004",
+    "tmrq_len17": "0xc0000004",
+    "tmrq_class1": "0xc0000003"
+  }
+}
