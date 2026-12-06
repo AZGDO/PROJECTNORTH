@@ -595,6 +595,7 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_POWER_INFORMATION_SERVICE: u64 = 0x5f;
 const SYSCALL_QUERY_LICENSE_VALUE_SERVICE: u64 = 0x160;
 const SYSCALL_DEBUG_CONTINUE_SERVICE: u64 = 0xd7;
 const SYSCALL_IS_UI_LANGUAGE_COMITTED_SERVICE: u64 = 0x10c;
@@ -3437,6 +3438,33 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
             Err(status) => u64::from(status.0),
         };
+    }
+    if service == SYSCALL_POWER_INFORMATION_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 > u64::from(u32::MAX) {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let Some(output_length) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let mut output = [0u8; 512];
+        let capacity = (output_length as usize).min(512);
+        let status = north_core::system_calls::nt_power_information(
+            argument0 as u32,
+            &mut output[..capacity],
+        );
+        if status == north_core::NtStatus::SUCCESS {
+            if argument3 != 0
+                && !unsafe { write_user_memory(root, argument3, output.as_ptr(), capacity) }
+            {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            serial::print_str(
+                "NORTH: power information proof ok
+",
+            );
+        }
+        return u64::from(status.0);
     }
     if service == SYSCALL_QUERY_LICENSE_VALUE_SERVICE {
         let status = north_core::system_calls::nt_query_license_value(argument0 != 0);
@@ -14931,6 +14959,28 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // test eax, eax / jz past ud2 / ud2 if blocking signal-and-wait did not complete
+        0x49, 0xc7, 0xc2, 0x04, 0x00, 0x00, 0x00, // mov r10, power class 4
+        0x48, 0x31, 0xd2, // xor rdx, rdx (null input)
+        0x4d, 0x31, 0xc0, // xor r8, r8 (zero input length)
+        0x49, 0xb9, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, power output buffer
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x80, 0x00, 0x00,
+        0x00, // mov qword [rsp+0x28], 128 (output length)
+        0xb8, 0x5f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_POWER_INFORMATION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if power information query failed
+        0x49, 0xc7, 0xc2, 0x04, 0x00, 0x00, 0x00, // mov r10, power class 4
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x49, 0xb9, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, power output buffer
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp+0x28], 0 (zero output length)
+        0xb8, 0x5f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_POWER_INFORMATION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if zero-length power query was not rejected
         0xa1, 0x50, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [signal timer preservation cell]
         0x41, 0x89, 0xc2, // mov r10d, eax

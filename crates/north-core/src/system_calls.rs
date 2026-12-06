@@ -6543,6 +6543,22 @@ pub fn nt_compact_keys(count: u32, array_present: bool) -> Result<(), NtStatus> 
     }
     Ok(())
 }
+/// Narrow NtPowerInformation validation: zero-length output is invalid
+/// and the simple probed classes succeed with zero-filled content.
+pub fn nt_power_information(information_class: u32, output: &mut [u8]) -> NtStatus {
+    if output.is_empty() {
+        return NtStatus::INVALID_PARAMETER;
+    }
+    match information_class {
+        4 | 5 | 16 => {
+            let fill = output.len().min(128);
+            output[..fill].fill(0);
+            NtStatus::SUCCESS
+        }
+        _ => NtStatus::BUFFER_TOO_SMALL,
+    }
+}
+
 /// Narrow NtQueryLicenseValue validation: null name pointers are invalid
 /// and all names are not found while the licensing data store is absent
 /// in the proof environment.
@@ -12110,6 +12126,21 @@ mod tests {
                 &mut return_length
             ),
             NtStatus::INFO_LENGTH_MISMATCH
+        );
+    }
+
+    #[test]
+    fn power_information_validation() {
+        let mut output = [0u8; 128];
+        assert_eq!(nt_power_information(4, &mut output), NtStatus::SUCCESS);
+        assert_eq!(nt_power_information(16, &mut output), NtStatus::SUCCESS);
+        assert_eq!(
+            nt_power_information(4, &mut output[..0]),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(
+            nt_power_information(0, &mut output),
+            NtStatus::BUFFER_TOO_SMALL
         );
     }
 }

@@ -1,0 +1,26 @@
+id = "NT-KE-0051"
+title = "NtPowerInformation narrow class validation semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0051-blackbox-power.json: Windows build 20348 power information probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered power information proof",
+]
+
+[behavior]
+summary = "NtPowerInformation rejects zero-length output buffers as STATUS_INVALID_PARAMETER, returns STATUS_BUFFER_TOO_SMALL for classes whose fixed output exceeds the buffer, and succeeds with zero-filled fixed-size output for probed simple information classes in the proof environment."
+preconditions = ["unprivileged caller"]
+requirements = [
+    "zero output lengths are STATUS_INVALID_PARAMETER",
+    "simple classes 4, 5, and 16 succeed with sufficient output buffers",
+]
+uncertainty = [
+    "real power policy content, per-class exact output sizes, input-consuming classes, and privilege-gated setter classes are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
