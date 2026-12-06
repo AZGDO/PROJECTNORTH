@@ -1,0 +1,18 @@
+id = "NT-PS-0028"
+title = "Process suspend/resume and iteration handle validation semantics"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-PS-0028-blackbox-suspend.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
+
+[behavior]
+summary = "NtSuspendProcess, NtResumeProcess, and NtTerminateProcess report unresolvable handles as STATUS_INVALID_HANDLE, while NtGetNextProcess on the current-process pseudo handle exhausts iteration as STATUS_NO_MORE_ENTRIES in the probe environment."
+preconditions = ["user caller"]
+requirements = ["unresolvable process handles are STATUS_INVALID_HANDLE", "iteration from the pseudo process handle is STATUS_NO_MORE_ENTRIES"]
+uncertainty = ["real suspend/resume execution, termination rundown, and cross-process iteration are unimplemented; probe build is not a declared target build"]
+
+[provenance]
+notes = "Validation return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

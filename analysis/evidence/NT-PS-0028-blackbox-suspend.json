@@ -1,0 +1,1 @@
+{"id":"NT-PS-0028","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"suspend_process_invalid":"0xc0000008","resume_process_invalid":"0xc0000008","terminate_process_invalid":"0xc0000008","get_next_process_pseudo":"0x8000001a","create_debug_object":"0x0"}}

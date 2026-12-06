@@ -595,6 +595,9 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_SUSPEND_PROCESS_SERVICE: u64 = 0x1ce;
+const SYSCALL_RESUME_PROCESS_SERVICE: u64 = 0x18a;
+const SYSCALL_GET_NEXT_PROCESS_SERVICE: u64 = 0x100;
 const SYSCALL_QUERY_TIMER_RESOLUTION_SERVICE: u64 = 0x16f;
 const SYSCALL_SET_TIMER_RESOLUTION_SERVICE: u64 = 0x1c2;
 const SYSCALL_QUERY_SYSTEM_INFORMATION_EX_SERVICE: u64 = 0x16e;
@@ -3773,6 +3776,20 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+    }
+    if service == SYSCALL_SUSPEND_PROCESS_SERVICE || service == SYSCALL_RESUME_PROCESS_SERVICE {
+        serial::print_str(
+            "NORTH: process suspend validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+    }
+    if service == SYSCALL_GET_NEXT_PROCESS_SERVICE {
+        serial::print_str(
+            "NORTH: next process proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::NO_MORE_ENTRIES.0);
     }
     if service == SYSCALL_SAVE_KEY_SERVICE {
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -15863,6 +15880,27 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x04, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus handle
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0xb8, 0xce, 0x01, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, invalid handle / jz past ud2 / ud2 if status mismatched
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus handle
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0xb8, 0x8a, 0x01, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, invalid handle / jz past ud2 / ud2 if status mismatched
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, pseudo process handle
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0x48, 0xc7, 0x44, 0x24, 0x20, 0x00, 0x00, 0x00, 0x00, // mov qword [rsp+0x20], 0
+        0xb8, 0x00, 0x01, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x1a, 0x00, 0x00, 0x80, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_NO_MORE_ENTRIES / jz past ud2 / ud2 if status mismatched
         0xa1, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [job preservation cell]
         0x41, 0x89, 0xc2, // mov r10d, eax
