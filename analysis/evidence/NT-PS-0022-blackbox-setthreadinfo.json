@@ -1,0 +1,13 @@
+{
+  "id": "NT-PS-0022",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "class3_len4_valid": "0x0",
+    "class99_bogus_handle": "0xc0000003",
+    "class2": "0xc000000d",
+    "null_buffer": "0xc0000005",
+    "wrong_length": "0xc0000004",
+    "bogus_handle_valid_class": "0xc0000008"
+  }
+}

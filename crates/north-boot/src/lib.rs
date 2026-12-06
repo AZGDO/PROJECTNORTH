@@ -592,6 +592,7 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_SET_INFORMATION_THREAD_SERVICE: u64 = 0xd;
 const SYSCALL_EXTEND_SECTION_SERVICE: u64 = 0xeb;
 const SYSCALL_ADJUST_GROUPS_TOKEN_SERVICE: u64 = 0x6c;
 const SYSCALL_QUERY_SECTION_SERVICE: u64 = 0x51;
@@ -3109,6 +3110,33 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 }
                 u64::from(status.0)
             }
+        };
+    }
+    if service == SYSCALL_SET_INFORMATION_THREAD_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let length = usize::try_from(argument3).unwrap_or(0);
+        let buffer_present = argument2 != 0;
+        if buffer_present && !unsafe { probe_user_memory(root, argument2, length.min(4)) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        return match north_core::system_calls::nt_set_information_thread(
+            objects,
+            handles,
+            argument0 as u32,
+            argument1 as u32,
+            buffer_present,
+            length,
+        ) {
+            Ok(()) => {
+                serial::print_str(
+                    "NORTH: thread information set proof ok
+",
+                );
+                0
+            }
+            Err(status) => u64::from(status.0),
         };
     }
     if service == SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE {
@@ -13642,6 +13670,47 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-out token ex open was not rejected
+        0x49, 0xc7, 0xc2, 0xfe, 0xff, 0xff, 0xff, // mov r10, -2 (pseudo thread)
+        0xba, 0x03, 0x00, 0x00,
+        0x00, // mov edx, information class (valid thread information set)
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r8, info scratch
+        0x49, 0xc7, 0xc1, 0x04, 0x00, 0x00, 0x00, // mov r9, information length
+        0xb8, 0x0d, 0x00, 0x00, 0x00, // mov eax, SYSCALL_SET_INFORMATION_THREAD_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if thread information set failed
+        0x49, 0xc7, 0xc2, 0xfe, 0xff, 0xff, 0xff, // mov r10, -2 (pseudo thread)
+        0xba, 0x63, 0x00, 0x00, 0x00, // mov edx, information class (invalid class)
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r8, info scratch
+        0x49, 0xc7, 0xc1, 0x04, 0x00, 0x00, 0x00, // mov r9, information length
+        0xb8, 0x0d, 0x00, 0x00, 0x00, // mov eax, SYSCALL_SET_INFORMATION_THREAD_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x03, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_INFO_CLASS / jz past ud2 / ud2 if invalid-class thread set was not rejected
+        0x49, 0xc7, 0xc2, 0xfe, 0xff, 0xff, 0xff, // mov r10, -2 (pseudo thread)
+        0xba, 0x03, 0x00, 0x00, 0x00, // mov edx, information class (null information buffer)
+        0x4d, 0x31, 0xc0, // xor r8, r8 (null information buffer)
+        0x49, 0xc7, 0xc1, 0x04, 0x00, 0x00, 0x00, // mov r9, information length
+        0xb8, 0x0d, 0x00, 0x00, 0x00, // mov eax, SYSCALL_SET_INFORMATION_THREAD_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-buffer thread set was not rejected
+        0x49, 0xc7, 0xc2, 0xfe, 0xff, 0xff, 0xff, // mov r10, -2 (pseudo thread)
+        0xba, 0x03, 0x00, 0x00, 0x00, // mov edx, information class (wrong length)
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r8, info scratch
+        0x49, 0xc7, 0xc1, 0x08, 0x00, 0x00, 0x00, // mov r9, information length
+        0xb8, 0x0d, 0x00, 0x00, 0x00, // mov eax, SYSCALL_SET_INFORMATION_THREAD_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x04, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INFO_LENGTH_MISMATCH / jz past ud2 / ud2 if wrong-length thread set was not rejected
+        0x41, 0xba, 0xad, 0xde, 0x00, 0x00, // mov r10d, 0xdead
+        0xba, 0x03, 0x00, 0x00, 0x00, // mov edx, information class (bogus handle)
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r8, info scratch
+        0x49, 0xc7, 0xc1, 0x04, 0x00, 0x00, 0x00, // mov r9, information length
+        0xb8, 0x0d, 0x00, 0x00, 0x00, // mov eax, SYSCALL_SET_INFORMATION_THREAD_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus thread set was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

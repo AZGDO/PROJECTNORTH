@@ -1,0 +1,29 @@
+id = "NT-PS-0022"
+title = "NtSetInformationThread narrow validation semantics"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-PS-0022-blackbox-setthreadinfo.json: Windows build 20348 thread information probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered thread information validation",
+]
+
+[behavior]
+summary = "NtSetInformationThread validates the information class before the handle, accepts a four-byte class-3 base-priority write on the current pseudo thread as a success no-op, rejects a null buffer as STATUS_ACCESS_VIOLATION, wrong lengths as STATUS_INFO_LENGTH_MISMATCH, and rejects invalid classes as STATUS_INVALID_INFO_CLASS regardless of handle validity."
+preconditions = ["current pseudo thread"]
+requirements = [
+    "invalid information class is STATUS_INVALID_INFO_CLASS checked before the handle",
+    "class-3 four-byte write on the pseudo thread succeeds",
+    "null information buffer is STATUS_ACCESS_VIOLATION",
+    "wrong buffer length is STATUS_INFO_LENGTH_MISMATCH",
+    "bogus thread handles are STATUS_INVALID_HANDLE",
+]
+uncertainty = [
+    "actual priority mutation, the complete class matrix, and per-class validation ordering are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Class-before-handle ordering, class-3 success, and error matrix probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
