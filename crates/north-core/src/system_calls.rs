@@ -5749,6 +5749,75 @@ pub fn nt_create_named_pipe_file<const OBJS: usize, const H: usize, const ENTRIE
         Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
     }
 }
+/// Narrow NtCreateJobObject: creates unnamed or namespace-named job objects
+/// with collision semantics. Limits, process assignment, and accounting are
+/// not implemented.
+pub fn nt_create_job_object<const OBJS: usize, const H: usize, const ENTRIES: usize>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    directory: &mut crate::object_namespace::ObjectDirectory<ENTRIES>,
+    name: Option<&str>,
+    desired_access: u32,
+    case_insensitive: bool,
+) -> Result<u32, NtStatus> {
+    if let Some(name) = name {
+        match directory.lookup_with_mode(name, case_insensitive) {
+            Ok(_) => return Err(NtStatus::OBJECT_NAME_COLLISION),
+            Err(crate::object_namespace::NamespaceError::NotFound) => {}
+            Err(error) => return Err(namespace_status(error)),
+        }
+    }
+    let object = match objects.create(crate::object::ObjectTypeTag::Job) {
+        Ok(object) => object,
+        Err(_) => return Err(NtStatus::INSUFFICIENT_RESOURCES),
+    };
+    if let Some(name) = name {
+        if directory
+            .insert_with_mode(
+                objects,
+                name,
+                object,
+                crate::object::ObjectTypeTag::Job,
+                case_insensitive,
+            )
+            .is_err()
+        {
+            let _ = objects.dereference(object, crate::object::ObjectTypeTag::Job);
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        }
+    }
+    match handles.open(
+        objects,
+        object,
+        crate::object::ObjectTypeTag::Job,
+        desired_access,
+    ) {
+        Ok(handle) => Ok(handle),
+        Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
+    }
+}
+
+/// Narrow NtOpenJobObject: opens a namespace-named job object.
+pub fn nt_open_job_object<const OBJS: usize, const H: usize, const ENTRIES: usize>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    directory: &crate::object_namespace::ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    case_insensitive: bool,
+) -> Result<u32, NtStatus> {
+    let (object, type_tag) = match directory.lookup_with_mode(name, case_insensitive) {
+        Ok(found) => found,
+        Err(error) => return Err(namespace_status(error)),
+    };
+    if type_tag != crate::object::ObjectTypeTag::Job {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    match handles.open(objects, object, type_tag, desired_access) {
+        Ok(handle) => Ok(handle),
+        Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
+    }
+}
 
 pub fn nt_lock_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &ObjectTable<N>,
@@ -10489,6 +10558,62 @@ mod tests {
                 0,
             ),
             Err(NtStatus::INVALID_PARAMETER)
+        );
+    }
+
+    #[test]
+    fn job_object_create_open_validation() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<4>::new(true);
+        assert!(nt_create_job_object(
+            &mut objects,
+            &mut handles,
+            &mut directory,
+            None,
+            0x1f001f,
+            true,
+        )
+        .is_ok());
+        assert!(nt_create_job_object(
+            &mut objects,
+            &mut handles,
+            &mut directory,
+            Some("NorthJob"),
+            0x1f001f,
+            true,
+        )
+        .is_ok());
+        assert_eq!(
+            nt_create_job_object(
+                &mut objects,
+                &mut handles,
+                &mut directory,
+                Some("NorthJob"),
+                0x1f001f,
+                true,
+            ),
+            Err(NtStatus::OBJECT_NAME_COLLISION)
+        );
+        assert!(nt_open_job_object(
+            &mut objects,
+            &mut handles,
+            &directory,
+            "northjob",
+            0x1f001f,
+            true,
+        )
+        .is_ok());
+        assert_eq!(
+            nt_open_job_object(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "missing",
+                0x1f001f,
+                true,
+            ),
+            Err(NtStatus::OBJECT_NAME_NOT_FOUND)
         );
     }
 }

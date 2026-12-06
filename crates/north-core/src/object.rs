@@ -28,6 +28,7 @@ pub enum ObjectTypeTag {
     KeyedEvent,
     Mailslot,
     NamedPipe,
+    Job,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

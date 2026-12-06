@@ -1,0 +1,30 @@
+id = "NT-PS-0018"
+title = "NtCreateJobObject and NtOpenJobObject narrow validation semantics"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-PS-0018-blackbox-jobobject.json: Windows build 20348 job object probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered job validation",
+]
+
+[behavior]
+summary = "NtCreateJobObject creates unnamed or namespace-named job objects; duplicate named creation is STATUS_OBJECT_NAME_COLLISION, NtOpenJobObject opens existing named jobs, plain non-path names are STATUS_OBJECT_PATH_SYNTAX_INVALID, a null output pointer is STATUS_ACCESS_VIOLATION, and a null object attributes pointer on open is STATUS_INVALID_PARAMETER."
+preconditions = ["job limits, process assignment, accounting, and notifications are unimplemented"]
+requirements = [
+    "unnamed creation succeeds",
+    "named creation under a valid object namespace path succeeds",
+    "duplicate named creation is STATUS_OBJECT_NAME_COLLISION",
+    "open of an existing named job succeeds",
+    "open of a missing named job is STATUS_OBJECT_NAME_NOT_FOUND",
+    "null output handle pointer is STATUS_ACCESS_VIOLATION",
+]
+uncertainty = [
+    "job limit enforcement, process assignment, completion port notifications, and object namespace path resolution are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Creation, duplicate, open, and null-validation results probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

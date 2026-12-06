@@ -587,6 +587,8 @@ const SYSCALL_CANCEL_IO_FILE_EX_SERVICE: u64 = 0x94;
 const SYSCALL_CANCEL_SYNCHRONOUS_IO_FILE_SERVICE: u64 = 0x95;
 const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
+const SYSCALL_CREATE_JOB_SERVICE: u64 = 0xb4;
+const SYSCALL_OPEN_JOB_SERVICE: u64 = 0x12a;
 const SYSCALL_ADD_ATOM_SERVICE: u64 = 0x47;
 const SYSCALL_FIND_ATOM_SERVICE: u64 = 0x14;
 const SYSCALL_DELETE_ATOM_SERVICE: u64 = 0xd8;
@@ -2500,6 +2502,100 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
                     serial::print_str(
                         "NORTH: named pipe create proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_CREATE_JOB_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let output = argument0;
+        if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let parsed_name = if argument2 == 0 {
+            None
+        } else {
+            match unsafe { copy_object_attributes_name(root, argument2) } {
+                Ok(name) => name,
+                Err(status) => return u64::from(status.0),
+            }
+        };
+        let name = match parsed_name.as_ref().filter(|p| p.named) {
+            Some(parsed) => match core::str::from_utf8(&parsed.storage[..parsed.len]).ok() {
+                Some(name) => Some(name),
+                None => return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0),
+            },
+            None => None,
+        };
+        let case_insensitive = parsed_name.as_ref().is_some_and(|p| p.case_insensitive);
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) };
+        return match north_core::system_calls::nt_create_job_object(
+            objects,
+            handles,
+            directory,
+            name,
+            argument1 as u32,
+            case_insensitive,
+        ) {
+            Ok(handle) => {
+                let bytes = handle.to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                    serial::print_str(
+                        "NORTH: job create proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_OPEN_JOB_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let output = argument0;
+        if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if argument2 == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let parsed = match unsafe { copy_object_attributes_name(root, argument2) } {
+            Ok(Some(parsed)) => parsed,
+            Ok(None) => return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0),
+            Err(status) => return u64::from(status.0),
+        };
+        if !parsed.named {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        }
+        let Some(name) = core::str::from_utf8(&parsed.storage[..parsed.len]).ok() else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) };
+        return match north_core::system_calls::nt_open_job_object(
+            objects,
+            handles,
+            directory,
+            name,
+            argument1 as u32,
+            parsed.case_insensitive,
+        ) {
+            Ok(handle) => {
+                let bytes = handle.to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                    serial::print_str(
+                        "NORTH: job open proof ok
 ",
                     );
                     0
@@ -12278,6 +12374,77 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-output pipe create was not rejected
+        0x48, 0xb8, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rax, 48
+        0x48, 0xa3, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [job object attributes length], rax
+        0x31, 0xc0, 0x48, 0xa3, 0x08, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // xor eax, eax / mov [job object attributes root], rax
+        0x48, 0xb8, 0x50, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0xa3, 0x10, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, unicode header / mov [job object attributes name pointer], rax
+        0x48, 0xb8, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0xa3, 0x18, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, OBJ_CASE_INSENSITIVE / mov [job object attributes flags], rax
+        0x31, 0xc0, 0x48, 0xa3, 0x20, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // xor eax, eax / mov [job object attributes security], rax
+        0x31, 0xc0, 0x48, 0xa3, 0x28, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // xor eax, eax / mov [job object attributes qos], rax
+        0x48, 0xb8, 0x10, 0x00, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0xa3, 0x50, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, packed job unicode lengths / mov [job unicode header lengths], rax
+        0x48, 0xb8, 0x80, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0xa3, 0x58, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, name buffer / mov [job unicode header buffer], rax
+        0x48, 0xb8, 0x4e, 0x00, 0x6f, 0x00, 0x72, 0x00, 0x74, 0x00, 0x48, 0xa3, 0x80, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x00, // mov rax, utf16 Nort / mov [job name buffer], rax
+        0x48, 0xb8, 0x68, 0x00, 0x4a, 0x00, 0x6f, 0x00, 0x62, 0x00, 0x48, 0xa3, 0x88, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x00, // mov rax, utf16 hJob / mov [job name buffer + 8], rax
+        0x49, 0xba, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, job handle output
+        0xba, 0x1f, 0x00, 0x1f, 0x00, // mov edx, JOB_ALL_ACCESS
+        0x4d, 0x31, 0xc0, // xor r8, r8 (no object attributes)
+        0xb8, 0xb4, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_JOB_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if unnamed job create failed
+        0x49, 0xba, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, named job handle output
+        0xba, 0x1f, 0x00, 0x1f, 0x00, // mov edx, JOB_ALL_ACCESS
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, job object attributes
+        0xb8, 0xb4, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_JOB_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if named job create failed
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, second job handle output
+        0xba, 0x1f, 0x00, 0x1f, 0x00, // mov edx, JOB_ALL_ACCESS
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, job object attributes
+        0xb8, 0xb4, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_JOB_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x35, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_NAME_COLLISION / jz past ud2 / ud2 if duplicate job create was not a collision
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, opened job handle output
+        0xba, 0x1f, 0x00, 0x1f, 0x00, // mov edx, JOB_ALL_ACCESS
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, job object attributes
+        0xb8, 0x2a, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_JOB_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if job open failed
+        0x48, 0xb8, 0x58, 0x00, 0x6f, 0x00, 0x72, 0x00, 0x74, 0x00, 0x48, 0xa3, 0x80, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x00, // mov rax, utf16 Xort / mov [job name buffer], rax
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, opened job handle output
+        0xba, 0x1f, 0x00, 0x1f, 0x00, // mov edx, JOB_ALL_ACCESS
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, job object attributes
+        0xb8, 0x2a, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_JOB_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x34, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_NAME_NOT_FOUND / jz past ud2 / ud2 if missing job open was not not-found
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

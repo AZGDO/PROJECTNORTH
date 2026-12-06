@@ -1,0 +1,14 @@
+{
+  "id": "NT-PS-0018",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "create_unnamed": "0x0",
+    "create_named_valid_path": "0x0",
+    "duplicate_named": "0xc0000035",
+    "open_existing": "0x0",
+    "plain_name_create": "0xc000003b",
+    "open_null_object_attributes": "0xc000000d",
+    "null_output": "0xc0000005"
+  }
+}
