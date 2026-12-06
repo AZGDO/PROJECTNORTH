@@ -7518,8 +7518,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let Ok((object, type_tag, _)) = handles.inspect(argument0 as u32) else {
             return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
         };
+        // Probe-corrected NT-MM-0018: mapping through a non-section handle
+        // is STATUS_OBJECT_TYPE_MISMATCH.
         if type_tag != north_core::object::ObjectTypeTag::Section {
-            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+            return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
         }
         if objects
             .metadata(object, north_core::object::ObjectTypeTag::Section)

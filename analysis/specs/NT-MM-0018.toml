@@ -1,0 +1,18 @@
+id = "NT-MM-0018"
+title = "NtMapViewOfSection and NtUnmapViewOfSection validation probes"
+state = "specified"
+owner = "mm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-MM-0018-blackbox-mapview.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "A zero view size maps the whole section and writes the size back; a bogus process handle is STATUS_INVALID_HANDLE; a non-section handle is STATUS_OBJECT_TYPE_MISMATCH; invalid allocation type or inherit disposition is STATUS_INVALID_PARAMETER; invalid protection is STATUS_INVALID_PAGE_PROTECTION; an oversized view is 0xC000001F; unmapping a bogus or null base is 0xC0000019."
+preconditions = ["user caller"]
+requirements = ["zero view size maps the entire section", "non-section handles are STATUS_OBJECT_TYPE_MISMATCH", "invalid allocation type is STATUS_INVALID_PARAMETER", "invalid protection is STATUS_INVALID_PAGE_PROTECTION", "invalid inherit disposition is STATUS_INVALID_PARAMETER", "oversized views are 0xC000001F", "bogus or null unmap bases are 0xC0000019"]
+uncertainty = ["probe build is not a declared target build", "validation ordering across combinations is unprobed", "view offset alignment rules are unprobed"]
+
+[provenance]
+notes = "Map and unmap validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

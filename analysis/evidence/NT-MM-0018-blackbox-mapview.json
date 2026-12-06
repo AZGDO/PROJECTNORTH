@@ -1,0 +1,16 @@
+{
+  "spec": "NT-MM-0018",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "map_zero_size": "0x0 size 0x4000",
+    "map_bogusproc": "0xc0000008",
+    "map_event": "0xc0000024",
+    "map_badalloctype": "0xc000000d",
+    "map_badprot": "0xc0000045",
+    "map_badinherit": "0xc000000d",
+    "map_oversize": "0xc000001f",
+    "unmap_bogus": "0xc0000019",
+    "unmap_null": "0xc0000019"
+  }
+}
