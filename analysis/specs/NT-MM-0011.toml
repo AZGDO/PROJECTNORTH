@@ -1,31 +1,18 @@
 id = "NT-MM-0011"
-title = "Process-root hardware address-space proof"
+title = "Virtual memory lock, flush, and extended unmap validation semantics"
 state = "specified"
-owner = "memory"
+owner = "mm"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
-evidence_class = "inference"
+evidence_class = "black-box"
 confidence = "low"
 implementation = "crates/north-boot/src/lib.rs"
-tests = [
-  "cargo test --workspace: x64 paging unit tests",
-  "scripts/run_boot_proof.py: process address-space isolation, private-branch teardown, and ring3 execution under a process-specific CR3",
-]
+tests = ["analysis/evidence/NT-MM-0011-blackbox-vmlock.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
 
 [behavior]
-summary = "The QEMU proof constructs a process-specific PML4 root frame, copies the existing kernel identity/MMIO mappings into it, allocates three process-private intermediate page-table frames, maps high canonical user code and stack pages through that private hierarchy, verifies that the user mapping is absent from the original kernel root but present and user-accessible in the process root, separately unmaps a private high-address branch while reclaiming and freeing its three empty intermediate table frames bottom-up, activates the active process root with CR3 before entering ring3, and completes the established syscall/user-memory/object proof under that address space."
-preconditions = ["single-processor controlled proof environment", "kernel code/data/device mappings remain identity mapped in the copied low half", "all allocated frames are below the proof identity-map limit", "no concurrent page-table mutation occurs"]
-requirements = [
-  "user mappings are placed outside the kernel root's low shared PML4 slot so process-private intermediate tables provide observable isolation",
-  "the original root must not translate the high user code mapping before process-root construction",
-  "the process root must translate the high user code mapping to its backing frame with user permission",
-  "teardown clears each empty parent entry before releasing the table frame and never releases the root through the table callback",
-  "CR3 is switched to the process root before ring3 entry and the syscall proof must execute there",
-  "copying kernel mappings shares supervisor translation state rather than establishing production per-process kernel-map policy",
-]
-uncertainty = [
-  "This is architectural process address-space evidence, not Windows NT process address-space management",
-  "No VADs, working sets, user/kernel split policy, process teardown, TLB shootdowns, SMP, copy-on-write, section integration, or production root lifetime exists yet",
-]
+summary = "NtFlushVirtualMemory probes caller base arguments as STATUS_ACCESS_VIOLATION, NtLockVirtualMemory and NtUnlockVirtualMemory validate lock types as STATUS_INVALID_PARAMETER, and NtUnmapViewOfSectionEx reports unmapped addresses as STATUS_NOT_MAPPED_VIEW."
+preconditions = ["user caller"]
+requirements = ["null flush base arguments are STATUS_ACCESS_VIOLATION", "zero lock types are STATUS_INVALID_PARAMETER", "unmapped addresses are STATUS_NOT_MAPPED_VIEW"]
+uncertainty = ["real page locking, dirty-page flush processing, and view unmapping are unimplemented; probe build is not a declared target build"]
 
 [provenance]
-notes = "Implemented from public x64 paging architecture and PROJECTNORTH requirements; no exact Microsoft internal behavior is asserted."
+notes = "Validation return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
