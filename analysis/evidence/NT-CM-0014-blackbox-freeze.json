@@ -1,0 +1,11 @@
+{
+  "id": "NT-CM-0014",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "freeze_zero": "0x0",
+    "freeze_max": "0xc000000d",
+    "thaw": "0x0",
+    "privileged_service_audit_alarm": "0xc0000061"
+  }
+}

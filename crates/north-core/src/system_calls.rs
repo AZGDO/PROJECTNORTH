@@ -6564,6 +6564,21 @@ pub fn nt_set_system_time(new_time_present: bool) -> Result<(), NtStatus> {
     }
     Err(NtStatus::PRIVILEGE_NOT_HELD)
 }
+/// Narrow NtFreezeRegistry validation: small freeze intervals succeed and
+/// very large intervals are invalid in the probe environment.
+pub fn nt_freeze_registry(interval_seconds: u64) -> NtStatus {
+    if interval_seconds > 0x0fff_ffff {
+        return NtStatus::INVALID_PARAMETER;
+    }
+    NtStatus::SUCCESS
+}
+
+/// Narrow NtThawRegistry semantics: unconditional success in the proof
+/// environment.
+pub fn nt_thaw_registry() -> NtStatus {
+    NtStatus::SUCCESS
+}
+
 /// Narrow NtInitializeRegistry: unprivileged callers are always denied
 /// regardless of the setup flag as probed.
 pub fn nt_initialize_registry() -> NtStatus {
@@ -12207,5 +12222,12 @@ mod tests {
             nt_query_job_information_length(99, 64),
             Err(NtStatus::INVALID_INFO_CLASS)
         );
+    }
+
+    #[test]
+    fn freeze_thaw_validation() {
+        assert_eq!(nt_freeze_registry(0), NtStatus::SUCCESS);
+        assert_eq!(nt_freeze_registry(0xffff_ffff), NtStatus::INVALID_PARAMETER);
+        assert_eq!(nt_thaw_registry(), NtStatus::SUCCESS);
     }
 }

@@ -595,6 +595,9 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_FREEZE_REGISTRY_SERVICE: u64 = 0xf7;
+const SYSCALL_THAW_REGISTRY_SERVICE: u64 = 0x1d4;
+const SYSCALL_PRIVILEGED_SERVICE_AUDIT_ALARM_SERVICE: u64 = 0x144;
 const SYSCALL_POWER_INFORMATION_SERVICE: u64 = 0x5f;
 const SYSCALL_QUERY_LICENSE_VALUE_SERVICE: u64 = 0x160;
 const SYSCALL_DEBUG_CONTINUE_SERVICE: u64 = 0xd7;
@@ -3439,6 +3442,30 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
             Err(status) => u64::from(status.0),
         };
+    }
+    if service == SYSCALL_FREEZE_REGISTRY_SERVICE {
+        let status = north_core::system_calls::nt_freeze_registry(argument0);
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: freeze registry proof ok
+",
+            );
+        }
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_THAW_REGISTRY_SERVICE {
+        serial::print_str(
+            "NORTH: thaw registry proof ok
+",
+        );
+        return u64::from(north_core::system_calls::nt_thaw_registry().0);
+    }
+    if service == SYSCALL_PRIVILEGED_SERVICE_AUDIT_ALARM_SERVICE {
+        serial::print_str(
+            "NORTH: service audit alarm proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::PRIVILEGE_NOT_HELD.0);
     }
     if service == SYSCALL_QUERY_JOB_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -15109,6 +15136,29 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x04, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INFO_LENGTH_MISMATCH / jz past ud2 / ud2 if undersized job query was not rejected
+        0x4d, 0x31, 0xd2, // xor r10, r10 (zero freeze interval)
+        0xb8, 0xf7, 0x00, 0x00, 0x00, // mov eax, SYSCALL_FREEZE_REGISTRY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if zero freeze failed
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, huge freeze interval
+        0xb8, 0xf7, 0x00, 0x00, 0x00, // mov eax, SYSCALL_FREEZE_REGISTRY_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if huge freeze was not rejected
+        0xb8, 0xd4, 0x01, 0x00, 0x00, // mov eax, SYSCALL_THAW_REGISTRY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if thaw failed
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0x44, 0x01, 0x00,
+        0x00, // mov eax, SYSCALL_PRIVILEGED_SERVICE_AUDIT_ALARM_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if audit alarm was not privilege-rejected
         0xa1, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [job preservation cell]
         0x41, 0x89, 0xc2, // mov r10d, eax
