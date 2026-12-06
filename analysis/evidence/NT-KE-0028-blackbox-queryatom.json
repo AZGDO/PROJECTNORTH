@@ -1,0 +1,13 @@
+{
+  "id": "NT-KE-0028",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "class0_valid": "0x0 with usage/flags/byte-length/utf16 name",
+    "short_buffer": "0xc0000004",
+    "class1_small_buffer": "0xc0000004",
+    "null_buffer": "0xc0000005",
+    "bogus_atom": "0xc0000008",
+    "null_return_length": "0x0"
+  }
+}

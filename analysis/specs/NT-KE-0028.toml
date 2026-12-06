@@ -1,0 +1,28 @@
+id = "NT-KE-0028"
+title = "NtQueryInformationAtom narrow basic information semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0028-blackbox-queryatom.json: Windows build 20348 atom query probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered atom query validation",
+]
+
+[behavior]
+summary = "NtQueryInformationAtom class AtomBasicInformation writes the usage count, flags, byte-counted name length, and UTF-16 name; undersized buffers are STATUS_INFO_LENGTH_MISMATCH, unknown atoms are STATUS_INVALID_HANDLE, null output buffers are STATUS_ACCESS_VIOLATION, and a null result-length pointer is tolerated."
+preconditions = ["atom exists in the table"]
+requirements = [
+    "class zero writes usage count, flags, byte-length, and name",
+    "short buffers are STATUS_INFO_LENGTH_MISMATCH",
+    "unknown atoms are STATUS_INVALID_HANDLE",
+    "null output buffer is STATUS_ACCESS_VIOLATION",
+]
+uncertainty = [
+    "atom table information class, pinned-atom flags, and wide-character atom names are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Basic information layout, buffer length validation, and error paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

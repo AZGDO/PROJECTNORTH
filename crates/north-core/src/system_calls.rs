@@ -4639,6 +4639,22 @@ impl<const ATOMS: usize> AtomTable<ATOMS> {
         Ok(self.entries[index].map_or(0, |entry| entry.atom))
     }
 
+    /// NtQueryInformationAtom basic information: usage count, flags, byte-length, name.
+    pub fn query_basic(
+        &self,
+        atom: u16,
+    ) -> Result<(u32, usize, [u8; MAX_ATOM_NAME_BYTES]), NtStatus> {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .flatten()
+            .find(|entry| entry.atom == atom)
+        else {
+            return Err(NtStatus::INVALID_HANDLE);
+        };
+        Ok((entry.references, usize::from(entry.name_len), entry.name))
+    }
+
     /// NtDeleteAtom semantics: decrements the reference count, removing at zero.
     pub fn delete(&mut self, atom: u16) -> NtStatus {
         let Some(index) = self
@@ -5983,6 +5999,25 @@ pub fn nt_duplicate_token<const N: usize, const H: usize>(
             Err(NtStatus::INSUFFICIENT_RESOURCES)
         }
     }
+}
+/// Narrow NtQueryInformationAtom: class zero serializes usage count, flags,
+/// byte-counted name length, and the UTF-16 widened name. Class one is not
+/// implemented.
+pub fn nt_query_information_atom<const ATOMS: usize>(
+    atoms: &AtomTable<ATOMS>,
+    atom: u16,
+    information_class: u32,
+    buffer_length: u64,
+) -> Result<(u32, usize, [u8; MAX_ATOM_NAME_BYTES]), NtStatus> {
+    if information_class != 0 {
+        return Err(NtStatus::INFO_LENGTH_MISMATCH);
+    }
+    let result = atoms.query_basic(atom)?;
+    let needed = 6 + u64::from(result.1 as u16) * 2 + 2;
+    if buffer_length < needed {
+        return Err(NtStatus::INFO_LENGTH_MISMATCH);
+    }
+    Ok(result)
 }
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
@@ -10974,6 +11009,23 @@ mod tests {
         assert_eq!(
             nt_duplicate_token(&mut objects, &mut handles, event_handle, 1, 0x1f0003),
             Err(NtStatus::OBJECT_TYPE_MISMATCH)
+        );
+    }
+
+    #[test]
+    fn query_information_atom_validation() {
+        let mut atoms = AtomTable::<4>::new();
+        let atom = atoms.add(b"probe").unwrap();
+        let (uses, len, _) = nt_query_information_atom(&atoms, atom, 0, 64).unwrap();
+        assert_eq!(uses, 1);
+        assert_eq!(len, 5);
+        assert_eq!(
+            nt_query_information_atom(&atoms, atom, 0, 4),
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        );
+        assert_eq!(
+            nt_query_information_atom(&atoms, 0xdead, 0, 64),
+            Err(NtStatus::INVALID_HANDLE)
         );
     }
 }

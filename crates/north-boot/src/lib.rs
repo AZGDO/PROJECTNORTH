@@ -591,6 +591,7 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_QUERY_INFORMATION_ATOM_SERVICE: u64 = 0x152;
 const SYSCALL_DUPLICATE_TOKEN_SERVICE: u64 = 0x42;
 const SYSCALL_SET_INFORMATION_KEY_SERVICE: u64 = 0x1aa;
 const SYSCALL_QUERY_VOLUME_INFORMATION_SERVICE: u64 = 0x49;
@@ -2877,6 +2878,50 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
                     serial::print_str(
                         "NORTH: token duplicate proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_QUERY_INFORMATION_ATOM_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument2 == 0 {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let atoms = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_ATOM_TABLE) };
+        return match north_core::system_calls::nt_query_information_atom(
+            atoms,
+            argument0 as u16,
+            argument1 as u32,
+            argument3,
+        ) {
+            Ok((uses, name_len, name)) => {
+                let mut information = [0u8; 128];
+                information[..2].copy_from_slice(&(uses as u16).to_le_bytes());
+                information[4..6].copy_from_slice(&((name_len as u16) * 2).to_le_bytes());
+                for index in 0..name_len.min(60) {
+                    information[6 + index * 2] = name[index];
+                }
+                let total = 6 + name_len.min(60) * 2 + 2;
+                if usize::try_from(argument3).unwrap_or(0) < total {
+                    return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+                }
+                if !unsafe { probe_user_memory(root, argument2, total) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                if unsafe { write_user_memory(root, argument2, information.as_ptr(), total) } {
+                    let retlen = (unsafe { syscall_user_stack_argument(root, 5) }).unwrap_or(0);
+                    if retlen != 0 {
+                        let length = (total as u32).to_le_bytes();
+                        let _ = unsafe { write_user_memory(root, retlen, length.as_ptr(), 4) };
+                    }
+                    serial::print_str(
+                        "NORTH: atom query proof ok
 ",
                     );
                     0
@@ -13059,6 +13104,53 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if invalid token type was not rejected
+        0x48, 0xb8, 0x71, 0x00, 0x61, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, UTF16 atom query probe name
+        0x48, 0xa3, 0x80, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [atom name scratch], rax
+        0x49, 0xba, 0x80, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, atom name scratch
+        0xba, 0x04, 0x00, 0x00, 0x00, // mov edx, 4 (byte length)
+        0x49, 0xb8, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, atom output cell
+        0xb8, 0x47, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ADD_ATOM_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if atom query probe add failed
+        0x48, 0xb8, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, atom return length cell
+        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp + 0x30], rax (fifth argument)
+        0x31, 0xc0, 0x66, 0xa1, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // xor eax, eax / mov ax, [atom output cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx (class zero)
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, atom query output
+        0x49, 0xc7, 0xc1, 0x40, 0x00, 0x00, 0x00, // mov r9, 64 (buffer length)
+        0xb8, 0x52, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_INFORMATION_ATOM_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if atom query failed
+        0x31, 0xc0, 0x66, 0xa1, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // xor eax, eax / mov ax, [atom output cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, atom query output
+        0x49, 0xc7, 0xc1, 0x04, 0x00, 0x00, 0x00, // mov r9, 4 (short length)
+        0xb8, 0x52, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_INFORMATION_ATOM_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x04, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INFO_LENGTH_MISMATCH / jz past ud2 / ud2 if short atom query was not rejected
+        0x41, 0xba, 0xad, 0xde, 0x00, 0x00, // mov r10d, 0xdead
+        0x31, 0xd2, // xor edx, edx
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, atom query output
+        0x49, 0xc7, 0xc1, 0x40, 0x00, 0x00, 0x00, // mov r9, 64
+        0xb8, 0x52, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_INFORMATION_ATOM_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus atom query was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell
