@@ -1,0 +1,1 @@
+{"id":"NT-CM-0017","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"create_key_transacted_bogus":"0xc0000024","open_key_transacted_bogus":"0xc0000024","load_key_null":"0xc0000005","load_key2_null":"0xc0000005","load_key_ex_null":"0xc0000005","unload_key_null":"0xc0000005"}}

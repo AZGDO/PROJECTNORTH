@@ -1,0 +1,18 @@
+id = "NT-CM-0017"
+title = "Transacted key type validation and hive load marshaling semantics"
+state = "specified"
+owner = "cm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-CM-0017-blackbox-transacted.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
+
+[behavior]
+summary = "NtCreateKeyTransacted and NtOpenKeyTransacted report non-transaction handles as STATUS_OBJECT_TYPE_MISMATCH, while NtLoadKey, NtLoadKey2, NtLoadKeyEx, and NtUnloadKey probe caller name arguments as STATUS_ACCESS_VIOLATION."
+preconditions = ["user caller"]
+requirements = ["bogus transaction handles are STATUS_OBJECT_TYPE_MISMATCH", "null hive load arguments are STATUS_ACCESS_VIOLATION"]
+uncertainty = ["transaction integration, hive loading, and trust-class processing are unimplemented; probe build is not a declared target build"]
+
+[provenance]
+notes = "Validation return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
