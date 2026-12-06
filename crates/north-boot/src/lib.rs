@@ -55,9 +55,10 @@ use north_hal_x64::cpu_tables::{
 };
 use north_hal_x64::paging::{
     initialize_identity_2m, invalidate_page, large_page_entry_2m, map_small_page_identity,
-    page_table_index, protect_small_page_identity, read_cr3, translate_identity,
-    unmap_small_page_identity_reclaim, write_cr3, PageTable, PageTableLevel, CR3_ADDRESS_MASK,
-    IDENTITY_MAP_BYTES_1GIB, PAGE_PRESENT, PAGE_SIZE_2M, PAGE_TABLE_ENTRIES, PAGE_WRITABLE,
+    map_small_page_identity_with_permissions, page_table_index, protect_small_page_identity,
+    read_cr3, translate_identity, unmap_small_page_identity_reclaim, write_cr3, PageTable,
+    PageTableLevel, CR3_ADDRESS_MASK, IDENTITY_MAP_BYTES_1GIB, PAGE_PRESENT, PAGE_SIZE_2M,
+    PAGE_TABLE_ENTRIES, PAGE_WRITABLE,
 };
 use north_hal_x64::syscall::{
     read_msr, star_value, syscall_proof_sfmask, write_msr, EFER_SYSCALL_ENABLE, IA32_EFER,
@@ -71,6 +72,11 @@ use north_kernel::{
     BOOT_HANDOFF_MAGIC,
 };
 use north_mm::address_space::{AddressSpace, PagePermissions};
+use north_mm::virtual_memory::{
+    VirtualMemoryTable, MEM_COMMIT, MEM_RELEASE, PAGE_EXECUTE, PAGE_EXECUTE_READ,
+    PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+};
+use north_mm::virtual_space::VirtualSpaceAllocator;
 use north_mm::{memory_map_stats, BitmapFrameAllocator};
 use uefi::{BootServicesRef, EfiHandle, EFI_SUCCESS};
 
@@ -148,6 +154,12 @@ static mut OBJECT_CLOSE_COUNT: u32 = 0;
 static mut OBJECT_CLOSE_FIRST_OK: u8 = 0;
 static mut PROOF_DUPLICATE_HANDLE: u32 = u32::MAX;
 static mut OBJECT_WAIT_SUCCESS_COUNT: u32 = 0;
+static mut FRAME_ALLOCATOR: core::mem::MaybeUninit<BitmapFrameAllocator<'static>> =
+    core::mem::MaybeUninit::uninit();
+static mut PROOF_PROCESS_ROOT_FRAME: u64 = 0;
+static mut PROOF_VM_SPACE: Option<VirtualSpaceAllocator<8>> = None;
+static mut PROOF_VM_TABLE: VirtualMemoryTable<4, 16> = VirtualMemoryTable::new();
+static mut PROOF_VM_FRAMES: [Option<(u64, [u64; 16], usize)>; 4] = [None; 4];
 static mut DEMAND_PAGE_DATA_FRAME: u64 = 0;
 static mut DEMAND_PAGE_TABLE_FRAME: u64 = 0;
 static mut DEMAND_PAGE_RESOLVED: u8 = 0;
@@ -460,6 +472,8 @@ const SYSCALL_EVENT_CREATE_SERVICE: u64 = 0x48;
 const SYSCALL_EVENT_OPEN_SERVICE: u64 = 0x40;
 const SYSCALL_EVENT_CLOSE_SERVICE: u64 = 0x0f;
 const SYSCALL_QUERY_OBJECT_SERVICE: u64 = 0x10;
+const SYSCALL_ALLOCATE_VIRTUAL_MEMORY_SERVICE: u64 = 0x18;
+const SYSCALL_FREE_VIRTUAL_MEMORY_SERVICE: u64 = 0x1e;
 const SYSCALL_SET_INFORMATION_OBJECT_SERVICE: u64 = 0x5c;
 const SYSCALL_QUERY_SECURITY_OBJECT_SERVICE: u64 = 0x168;
 const SYSCALL_SET_SECURITY_OBJECT_SERVICE: u64 = 0x1b9;
@@ -872,6 +886,161 @@ unsafe fn copy_object_attributes_name(
     }))
 }
 
+fn vm_page_permissions(protection: u32) -> PagePermissions {
+    match protection {
+        PAGE_NOACCESS => PagePermissions {
+            user_accessible: false,
+            writable: false,
+            executable: false,
+        },
+        PAGE_READONLY => PagePermissions {
+            user_accessible: true,
+            writable: false,
+            executable: false,
+        },
+        PAGE_READWRITE => PagePermissions {
+            user_accessible: true,
+            writable: true,
+            executable: false,
+        },
+        PAGE_EXECUTE | PAGE_EXECUTE_READ => PagePermissions {
+            user_accessible: true,
+            writable: false,
+            executable: true,
+        },
+        PAGE_EXECUTE_READWRITE => PagePermissions {
+            user_accessible: true,
+            writable: true,
+            executable: true,
+        },
+        _ => PagePermissions {
+            user_accessible: false,
+            writable: false,
+            executable: false,
+        },
+    }
+}
+
+/// Back one committed virtual-memory region with zeroed frames mapped into
+/// the proof process page hierarchy. On any failure every page installed by
+/// this attempt is unmapped and every frame freed before reporting failure,
+/// so the caller can release the virtual region without leaking state.
+unsafe fn vm_back_region(base: u64, size: u64, protection: u32) -> bool {
+    let page_count = usize::try_from(size / north_mm::PAGE_SIZE).unwrap_or(0);
+    if page_count == 0 || page_count > 16 {
+        return false;
+    }
+    let frames = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_FRAMES) };
+    let Some(slot_index) = frames.iter().position(Option::is_none) else {
+        return false;
+    };
+    let allocator = unsafe { (*core::ptr::addr_of_mut!(FRAME_ALLOCATOR)).assume_init_mut() };
+    let root = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PROOF_PROCESS_ROOT_FRAME)) };
+    let permissions = vm_page_permissions(protection);
+    let mut record = [0u64; 16];
+    let mut mapped = 0usize;
+    let mut failed = false;
+    for (page, record_slot) in record.iter_mut().enumerate().take(page_count) {
+        let Ok(frame) = allocator.allocate(1, 1) else {
+            failed = true;
+            break;
+        };
+        if frame >= IDENTITY_MAP_BYTES_1GIB {
+            let _ = allocator.free(frame, 1);
+            failed = true;
+            break;
+        }
+        unsafe { core::ptr::write_bytes(frame as *mut u8, 0, 4096) };
+        let virtual_address = base + page as u64 * north_mm::PAGE_SIZE;
+        let mut allocate_table = || allocator.allocate(1, 1).ok();
+        let mapped_page = unsafe {
+            map_small_page_identity_with_permissions(
+                root,
+                virtual_address,
+                frame,
+                permissions.user_accessible,
+                permissions.writable,
+                permissions.executable,
+                &mut allocate_table,
+            )
+        };
+        if mapped_page.is_err() {
+            let _ = allocator.free(frame, 1);
+            failed = true;
+            break;
+        }
+        *record_slot = frame;
+        mapped += 1;
+    }
+    if failed {
+        let mut reclaimed = [0u64; 8];
+        let mut reclaimed_count = 0usize;
+        {
+            let mut release_table = |frame: u64| {
+                if reclaimed_count < reclaimed.len() {
+                    reclaimed[reclaimed_count] = frame;
+                    reclaimed_count += 1;
+                }
+            };
+            for page in 0..mapped {
+                let virtual_address = base + page as u64 * north_mm::PAGE_SIZE;
+                let _ = unsafe {
+                    unmap_small_page_identity_reclaim(root, virtual_address, &mut release_table)
+                };
+            }
+        }
+        for frame in reclaimed.iter().take(reclaimed_count) {
+            let _ = allocator.free(*frame, 1);
+        }
+        for frame in record.iter().take(mapped) {
+            let _ = allocator.free(*frame, 1);
+        }
+        return false;
+    }
+    frames[slot_index] = Some((base / north_mm::PAGE_SIZE, record, page_count));
+    true
+}
+
+/// Unmap and release every frame backing a region previously committed by
+/// `vm_back_region`, reclaiming intermediate page-table frames.
+unsafe fn vm_unback_region(base_page: u64) {
+    let frames = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_FRAMES) };
+    let Some(slot_index) = frames
+        .iter()
+        .position(|slot| matches!(slot, Some((base, _, _)) if *base == base_page))
+    else {
+        return;
+    };
+    let Some((_, record, page_count)) = frames[slot_index] else {
+        return;
+    };
+    frames[slot_index] = None;
+    let allocator = unsafe { (*core::ptr::addr_of_mut!(FRAME_ALLOCATOR)).assume_init_mut() };
+    let root = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PROOF_PROCESS_ROOT_FRAME)) };
+    let mut reclaimed = [0u64; 8];
+    let mut reclaimed_count = 0usize;
+    {
+        let mut release_table = |frame: u64| {
+            if reclaimed_count < reclaimed.len() {
+                reclaimed[reclaimed_count] = frame;
+                reclaimed_count += 1;
+            }
+        };
+        for page in 0..page_count {
+            let virtual_address = (base_page + page as u64) * north_mm::PAGE_SIZE;
+            let _ = unsafe {
+                unmap_small_page_identity_reclaim(root, virtual_address, &mut release_table)
+            };
+        }
+    }
+    for frame in reclaimed.iter().take(reclaimed_count) {
+        let _ = allocator.free(*frame, 1);
+    }
+    for frame in record.iter().take(page_count) {
+        let _ = allocator.free(*frame, 1);
+    }
+}
+
 #[no_mangle]
 unsafe extern "sysv64" fn north_syscall_dispatch(
     service: u64,
@@ -880,6 +1049,160 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     argument2: u64,
     argument3: u64,
 ) -> u64 {
+    if service == SYSCALL_ALLOCATE_VIRTUAL_MEMORY_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 != u64::MAX {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        if argument2 != 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let Some(allocation_type) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(protection) = (unsafe { syscall_user_stack_argument(root, 5) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if argument1 == 0
+            || argument3 == 0
+            || !unsafe { probe_user_writable_memory(root, argument1, 8) }
+            || !unsafe { probe_user_writable_memory(root, argument3, 8) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut base = 0u64;
+        let mut size = 0u64;
+        if !unsafe {
+            copy_user_memory(
+                root,
+                argument1,
+                core::ptr::from_mut(&mut base).cast::<u8>(),
+                8,
+            )
+        } || !unsafe {
+            copy_user_memory(
+                root,
+                argument3,
+                core::ptr::from_mut(&mut size).cast::<u8>(),
+                8,
+            )
+        } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if base != 0 {
+            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+        }
+        if allocation_type > u64::from(u32::MAX) || protection > u64::from(u32::MAX) {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_TABLE) };
+        let space_slot = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_SPACE) };
+        let Some(space) = space_slot.as_mut() else {
+            return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+        };
+        let allocation =
+            match table.allocate(space, base, size, allocation_type as u32, protection as u32) {
+                Ok(allocation) => allocation,
+                Err(status) => return u64::from(status.0),
+            };
+        if allocation_type as u32 & MEM_COMMIT != 0
+            && !unsafe { vm_back_region(allocation.base, allocation.size, protection as u32) }
+        {
+            let _ = table.free(space, allocation.base, 0, MEM_RELEASE);
+            return u64::from(north_core::NtStatus::NO_MEMORY.0);
+        }
+        if !unsafe {
+            write_user_memory(
+                root,
+                argument1,
+                core::ptr::from_ref(&allocation.base).cast::<u8>(),
+                8,
+            )
+        } || !unsafe {
+            write_user_memory(
+                root,
+                argument3,
+                core::ptr::from_ref(&allocation.size).cast::<u8>(),
+                8,
+            )
+        } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        serial::print_str(
+            "NORTH: memory syscall allocate proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::SUCCESS.0);
+    }
+    if service == SYSCALL_FREE_VIRTUAL_MEMORY_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 != u64::MAX {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        if argument1 == 0
+            || argument2 == 0
+            || !unsafe { probe_user_writable_memory(root, argument1, 8) }
+            || !unsafe { probe_user_writable_memory(root, argument2, 8) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if argument3 > u64::from(u32::MAX) {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let mut base = 0u64;
+        let mut size = 0u64;
+        if !unsafe {
+            copy_user_memory(
+                root,
+                argument1,
+                core::ptr::from_mut(&mut base).cast::<u8>(),
+                8,
+            )
+        } || !unsafe {
+            copy_user_memory(
+                root,
+                argument2,
+                core::ptr::from_mut(&mut size).cast::<u8>(),
+                8,
+            )
+        } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_TABLE) };
+        let space_slot = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_SPACE) };
+        let Some(space) = space_slot.as_mut() else {
+            return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+        };
+        let released = match table.free(space, base, size, argument3 as u32) {
+            Ok(released) => released,
+            Err(status) => return u64::from(status.0),
+        };
+        if argument3 as u32 & MEM_RELEASE != 0 {
+            unsafe { vm_unback_region(released.base / north_mm::PAGE_SIZE) };
+        }
+        if !unsafe {
+            write_user_memory(
+                root,
+                argument1,
+                core::ptr::from_ref(&released.base).cast::<u8>(),
+                8,
+            )
+        } || !unsafe {
+            write_user_memory(
+                root,
+                argument2,
+                core::ptr::from_ref(&released.size).cast::<u8>(),
+                8,
+            )
+        } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        serial::print_str(
+            "NORTH: memory syscall free proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::SUCCESS.0);
+    }
     if service == SYSCALL_EVENT_CREATE_SERVICE {
         if argument1 > u64::from(u32::MAX) || argument3 > u64::from(u32::MAX) {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
@@ -4684,6 +5007,53 @@ unsafe fn enter_syscall_user_mode_proof(
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
         0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 520], rax (zero base input)
+        0x48, 0xc7, 0xc0, 0x00, 0x10, 0x00, 0x00, // mov rax, 0x1000
+        0x48, 0xa3, 0xf0, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 528], rax (region size input)
+        0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, // mov rax, -1 (current process)
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x48, 0xba, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 520 (base address pointer)
+        0x45, 0x31, 0xc0, // xor r8d, r8d (zero bits)
+        0x49, 0xb9, 0xf0, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 528 (region size pointer)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x30, 0x00,
+        0x00, // mov qword [rsp + 0x28], MEM_RESERVE | MEM_COMMIT
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x04, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], PAGE_READWRITE
+        0xb8, 0x18, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALLOCATE_VIRTUAL_MEMORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if virtual-memory allocation failed
+        0x48, 0xa1, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 520] (allocated base)
+        0x48, 0x89, 0xc1, // mov rcx, rax
+        0x48, 0x81, 0xe1, 0xff, 0xff, 0x00, 0x00, // and rcx, 0xffff
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if allocation base was not 64k aligned
+        0xc6, 0x00, 0x5a, // mov byte [rax], 0x5a
+        0x80, 0x38, 0x5a, // cmp byte [rax], 0x5a
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if committed memory did not retain a written byte
+        0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, // mov rax, -1 (current process)
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x48, 0xba, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 520
+        0x49, 0xb8, 0xf0, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 528
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0xf0, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 528], rax (zero size for whole-region release)
+        0x41, 0xb9, 0x00, 0x80, 0x00, 0x00, // mov r9d, MEM_RELEASE
+        0xb8, 0x1e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_FREE_VIRTUAL_MEMORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if virtual-memory release failed
+        0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof
     ];
@@ -4770,6 +5140,21 @@ unsafe fn enter_syscall_user_mode_proof(
     if mapped.is_err() {
         serial::print_str("NORTH: syscall user paging failed\n");
         return false;
+    }
+
+    unsafe {
+        core::ptr::write_volatile(
+            core::ptr::addr_of_mut!(PROOF_PROCESS_ROOT_FRAME),
+            process_root_frame,
+        );
+    }
+    let vm_space_slot = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_SPACE) };
+    if vm_space_slot.is_none() {
+        *vm_space_slot = VirtualSpaceAllocator::new(
+            (USER_ADDRESS_SPACE_BASE + 0x10000) / north_mm::PAGE_SIZE,
+            0x100,
+        )
+        .ok();
     }
 
     let original_translation = unsafe { translate_identity(pml4_physical, USER_CODE_VIRTUAL) };
@@ -4968,7 +5353,7 @@ pub unsafe fn boot_proof(
     ));
 
     let bitmap = unsafe { &mut *core::ptr::addr_of_mut!(FRAME_BITMAP) };
-    let mut allocator = match BitmapFrameAllocator::from_memory_map(bitmap, boot_memory) {
+    let allocator = match BitmapFrameAllocator::from_memory_map(bitmap, boot_memory) {
         Ok(allocator) => allocator,
         Err(error) => {
             serial::print_fmt(format_args!(
@@ -4977,6 +5362,13 @@ pub unsafe fn boot_proof(
             return Err(uefi::EFI_LOAD_ERROR);
         }
     };
+    // Move the allocator into static storage so syscall-time memory
+    // management can allocate backing frames. The bitmap backing is itself a
+    // static, and the kernel never returns after this point in the proof.
+    unsafe {
+        (*core::ptr::addr_of_mut!(FRAME_ALLOCATOR)).write(allocator);
+    }
+    let allocator = unsafe { (*core::ptr::addr_of_mut!(FRAME_ALLOCATOR)).assume_init_mut() };
     let frame = match allocator.allocate(1, 1) {
         Ok(frame) => frame,
         Err(error) => {

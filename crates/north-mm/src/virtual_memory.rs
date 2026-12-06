@@ -61,7 +61,7 @@ pub struct VirtualMemoryTable<const REGIONS: usize, const PAGES_PER_REGION: usiz
 impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
     VirtualMemoryTable<REGIONS, PAGES_PER_REGION>
 {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         assert!(PAGES_PER_REGION > 0 && PAGES_PER_REGION <= 64);
         Self {
             regions: [None; REGIONS],

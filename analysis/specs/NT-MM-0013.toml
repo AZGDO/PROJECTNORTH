@@ -8,6 +8,7 @@ confidence = "low"
 implementation = "crates/north-mm/src/virtual_memory.rs"
 tests = [
   "cargo test --workspace: north-mm virtual-memory region allocation/commit/release unit tests",
+  "scripts/run_boot_proof.py: ring3 target-numbered NtAllocateVirtualMemory/NtFreeVirtualMemory allocate-write-read-release evidence",
   "analysis/evidence/NT-MM-0013-blackbox-allocate-virtual-memory.json: Windows black-box allocation, rounding, conflict, and release facts",
 ]
 
@@ -19,6 +20,9 @@ requirements = [
   "allocation type must contain MEM_COMMIT or MEM_RESERVE and must not contain MEM_RELEASE or MEM_DECOMMIT; violations are INVALID_PARAMETER",
   "unsupported protection values are NOT_SUPPORTED",
   "zero-base allocations choose a 64k-aligned free range",
+  "syscall-marshaled zero-base committed allocations are backed by zeroed frames with protection-derived user page permissions and are writable and readable in ring3",
+  "release unmaps backed pages, reclaims intermediate table frames, and frees data frames",
+  "hardware backing failure rolls back the virtual region and every frame installed by the attempt",
   "unaligned commit bases round down and unaligned commit ends round up to page granularity",
   "MEM_COMMIT over already-committed pages succeeds idempotently",
   "MEM_RESERVE over a reserved range is CONFLICTING_ADDRESSES",
@@ -26,6 +30,7 @@ requirements = [
 ]
 uncertainty = [
   "black-box observations were recorded on Windows build 20348 rather than a target build",
+  "the syscall marshaling path supports only zero-base allocations; nonzero-base commit-inside-reservation is implemented in the core state machine but not yet marshaled",
   "exact 64k rounding of nonzero reserve bases, ZeroBits constraints, MEM_TOP_DOWN, MEM_LARGE_PAGES, guard pages, write-copy, physical memory, exact validation ordering outside probed cases, and partition/NUMA affinity remain unresolved",
 ]
 
