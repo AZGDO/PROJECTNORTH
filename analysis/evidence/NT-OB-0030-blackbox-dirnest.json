@@ -1,0 +1,10 @@
+{
+  "spec": "NT-OB-0030",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "createdir": "0x0",
+    "createev_in_dir": "0x0",
+    "enumdir_single": "0x0 rl 0x52"
+  }
+}
