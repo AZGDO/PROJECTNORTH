@@ -93,6 +93,7 @@ PROOF_MARKERS = [
     "NORTH: cancel io file proof ok",
     "NORTH: mailslot create proof ok",
     "NORTH: named pipe create proof ok",
+    "NORTH: token duplicate proof ok",
     "NORTH: key information proof ok",
     "NORTH: volume query proof ok",
     "NORTH: timer2 create proof ok",

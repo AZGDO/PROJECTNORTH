@@ -5944,6 +5944,46 @@ pub fn nt_set_information_key<const N: usize, const H: usize>(
     }
     Ok(())
 }
+/// Narrow NtDuplicateToken: validates the token type exactly as probed and
+/// duplicates the token object into a new handle. Impersonation levels and
+/// effective-only filtering are not implemented.
+pub fn nt_duplicate_token<const N: usize, const H: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    source_handle: u32,
+    token_type: u32,
+    desired_access: u32,
+) -> Result<u32, NtStatus> {
+    if !(1..=2).contains(&token_type) {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    let (source_index, object_type, _) = handles
+        .inspect(source_handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if object_type != ObjectTypeTag::Token {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    let metadata = objects
+        .metadata(source_index, ObjectTypeTag::Token)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    let object = objects
+        .create(ObjectTypeTag::Token)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    if objects
+        .set_metadata(object, ObjectTypeTag::Token, metadata)
+        .is_err()
+    {
+        let _ = objects.dereference(object, ObjectTypeTag::Token);
+        return Err(NtStatus::UNSUCCESSFUL);
+    }
+    match handles.open(objects, object, ObjectTypeTag::Token, desired_access) {
+        Ok(handle) => Ok(handle),
+        Err(_) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Token);
+            Err(NtStatus::INSUFFICIENT_RESOURCES)
+        }
+    }
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -10906,6 +10946,33 @@ mod tests {
             .unwrap();
         assert_eq!(
             nt_set_information_key(&objects, &handles, event_handle, 0, 8),
+            Err(NtStatus::OBJECT_TYPE_MISMATCH)
+        );
+    }
+
+    #[test]
+    fn duplicate_token_validation() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let object = objects.create(ObjectTypeTag::Token).unwrap();
+        let handle = handles
+            .open(&mut objects, object, ObjectTypeTag::Token, 0x1f0003)
+            .unwrap();
+        assert!(nt_duplicate_token(&mut objects, &mut handles, handle, 1, 0x1f0003).is_ok());
+        assert_eq!(
+            nt_duplicate_token(&mut objects, &mut handles, handle, 3, 0x1f0003),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            nt_duplicate_token(&mut objects, &mut handles, 0xdead, 1, 0x1f0003),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+        let event_object = objects.create(ObjectTypeTag::Event).unwrap();
+        let event_handle = handles
+            .open(&mut objects, event_object, ObjectTypeTag::Event, 0x1f0003)
+            .unwrap();
+        assert_eq!(
+            nt_duplicate_token(&mut objects, &mut handles, event_handle, 1, 0x1f0003),
             Err(NtStatus::OBJECT_TYPE_MISMATCH)
         );
     }

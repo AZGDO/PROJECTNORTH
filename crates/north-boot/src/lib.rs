@@ -591,6 +591,7 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_DUPLICATE_TOKEN_SERVICE: u64 = 0x42;
 const SYSCALL_SET_INFORMATION_KEY_SERVICE: u64 = 0x1aa;
 const SYSCALL_QUERY_VOLUME_INFORMATION_SERVICE: u64 = 0x49;
 const SYSCALL_OPEN_THREAD_SERVICE: u64 = 0x139;
@@ -2852,6 +2853,36 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
                 );
                 0
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_DUPLICATE_TOKEN_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let output = (unsafe { syscall_user_stack_argument(root, 6) }).unwrap_or(0);
+        if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        return match north_core::system_calls::nt_duplicate_token(
+            objects,
+            handles,
+            argument0 as u32,
+            (unsafe { syscall_user_stack_argument(root, 5) }).unwrap_or(0) as u32,
+            argument1 as u32,
+        ) {
+            Ok(handle) => {
+                let bytes = handle.to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                    serial::print_str(
+                        "NORTH: token duplicate proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
             }
             Err(status) => u64::from(status.0),
         };
@@ -12998,6 +13029,36 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x03, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_INFO_CLASS / jz past ud2 / ud2 if invalid key class was not rejected
+        0x48, 0xb8, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, token duplicate output cell
+        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (sixth argument)
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x01, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], 1 (token type)
+        0xa1, 0x70, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [token output] (valid token duplicate)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, TOKEN_ALL_ACCESS
+        0x4d, 0x31, 0xc0, // xor r8, r8 (null object attributes)
+        0x4d, 0x31, 0xc9, // xor r9, r9 (not effective only)
+        0xb8, 0x42, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DUPLICATE_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if token duplication failed
+        0x48, 0xb8, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, token duplicate output cell
+        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (sixth argument)
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x03, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], 3 (token type)
+        0xa1, 0x70, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [token output] (invalid type token duplicate)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, TOKEN_ALL_ACCESS
+        0x4d, 0x31, 0xc0, // xor r8, r8 (null object attributes)
+        0x4d, 0x31, 0xc9, // xor r9, r9 (not effective only)
+        0xb8, 0x42, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DUPLICATE_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if invalid token type was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

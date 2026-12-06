@@ -1,0 +1,29 @@
+id = "NT-SE-0012"
+title = "NtDuplicateToken narrow validation semantics"
+state = "specified"
+owner = "se"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-SE-0012-blackbox-duptoken.json: Windows build 20348 token duplication probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered token duplication validation",
+]
+
+[behavior]
+summary = "NtDuplicateToken duplicates token objects for token types TokenPrimary(1) and TokenImpersonation(2), tolerates a null object attributes pointer, rejects other token types as STATUS_INVALID_PARAMETER, null output as STATUS_ACCESS_VIOLATION, and non-token handles as STATUS_OBJECT_TYPE_MISMATCH."
+preconditions = ["open token handle"]
+requirements = [
+    "duplication with token type one or two succeeds",
+    "other token types are STATUS_INVALID_PARAMETER",
+    "null object attributes is tolerated",
+    "null output handle pointer is STATUS_ACCESS_VIOLATION",
+    "non-token handles are STATUS_OBJECT_TYPE_MISMATCH",
+]
+uncertainty = [
+    "impersonation-level semantics, security descriptor inheritance on the duplicate, effective-only filtering, and pseudo-token inputs are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Duplication success, token-type validation, null tolerance, and type-mismatch results probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

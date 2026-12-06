@@ -1,0 +1,13 @@
+{
+  "id": "NT-SE-0012",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "duplicate_primary": "0x0",
+    "token_type_3": "0xc000000d",
+    "null_object_attributes": "0x0",
+    "null_output": "0xc0000005",
+    "bogus_handle": "0xc0000008",
+    "event_as_token": "0xc0000024"
+  }
+}
