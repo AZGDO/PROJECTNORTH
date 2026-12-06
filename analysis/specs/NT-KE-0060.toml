@@ -1,0 +1,18 @@
+id = "NT-KE-0060"
+title = "Keyed event flags invalid-parameter-three semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-KE-0060-blackbox-keyedflags.json: Windows build 20348 keyed flags probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered keyed flags proof"]
+
+[behavior]
+summary = "NtCreateKeyedEvent rejects nonzero flag values as STATUS_INVALID_PARAMETER_3 (0xc00000f2), matching the timer type validation pattern."
+preconditions = ["user caller"]
+requirements = ["zero flags create successfully", "flag value five is STATUS_INVALID_PARAMETER_3"]
+uncertainty = ["whether individual flag bits produce differing statuses is unprobed; probe build is not a declared target build"]
+
+[provenance]
+notes = "Return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

@@ -2293,6 +2293,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         };
     }
     if service == SYSCALL_CREATE_KEYED_EVENT_SERVICE {
+        if argument3 != 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_3.0);
+        }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         let output = argument0;
         if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
@@ -12885,6 +12888,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xba, 0x03, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x00,
         0x00, // mov rdx, KEYEDEVENT_ALL_ACCESS
         0x4d, 0x31, 0xc0, // xor r8, r8 (no object attributes)
+        0x4d, 0x31, 0xc9, // xor r9, r9 (zero keyed event flags)
         0xb8, 0xb7, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_KEYED_EVENT_SERVICE
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
@@ -16116,6 +16120,15 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x49, 0xba, 0x20, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, 0x10000002a20 output cell
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8 (null attributes)
+        0x49, 0xc7, 0xc1, 0x05, 0x00, 0x00, 0x00, // mov r9, 5 invalid keyed flags
+        0xb8, 0xb7, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_KEYED_EVENT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0xf2, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER_3 / jz past ud2 / ud2 if nonzero keyed flags were not parameter-three
         0xa1, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [job preservation cell]
         0x41, 0x89, 0xc2, // mov r10d, eax
