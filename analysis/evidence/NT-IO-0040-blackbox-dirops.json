@@ -1,0 +1,12 @@
+{
+  "spec": "NT-IO-0040",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "read_dir": "0xc0000010",
+    "write_dir_readonly": "0xc0000022",
+    "opendir_noflag": "0x0",
+    "openfile_dirflag": "0xc0000103"
+  },
+  "note": "companion profiling probes: createprofile positional INVALID_PARAMETER_7 before handle validation, start/stop bogus INVALID_HANDLE, trace event INVALID_PARAMETER"
+}
