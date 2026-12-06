@@ -2502,6 +2502,21 @@ pub fn relative_100ns_to_ticks_rounding_up(
     Some(interval_100ns.div_ceil(tick_period_100ns))
 }
 
+/// Convert an absolute 100 ns timestamp into a tick count relative to an
+/// explicitly supplied current time in the same time base. Already-due
+/// timestamps produce zero ticks; future nonzero intervals round up.
+#[must_use]
+pub fn absolute_100ns_to_ticks_rounding_up(
+    now_100ns: u64,
+    due_100ns: u64,
+    tick_period_100ns: u64,
+) -> Option<u64> {
+    if due_100ns <= now_100ns {
+        return (tick_period_100ns != 0).then_some(0);
+    }
+    relative_100ns_to_ticks_rounding_up(due_100ns - now_100ns, tick_period_100ns)
+}
+
 /// Nonblocking type-dispatched wait over one core dispatcher handle. This is
 /// the exact single-object composition of the transactional multi-object
 /// zero-timeout wait and therefore consumes no signal state on timeout.
@@ -4416,6 +4431,21 @@ mod tests {
             Some(u64::MAX / 10_000 + 1)
         );
         assert_eq!(relative_100ns_to_ticks_rounding_up(1, 0), None);
+    }
+
+    #[test]
+    fn absolute_timeout_conversion_uses_explicit_time_base() {
+        assert_eq!(absolute_100ns_to_ticks_rounding_up(50, 50, 10_000), Some(0));
+        assert_eq!(absolute_100ns_to_ticks_rounding_up(50, 51, 10_000), Some(1));
+        assert_eq!(
+            absolute_100ns_to_ticks_rounding_up(50, 10_050, 10_000),
+            Some(1)
+        );
+        assert_eq!(
+            absolute_100ns_to_ticks_rounding_up(50, 10_051, 10_000),
+            Some(2)
+        );
+        assert_eq!(absolute_100ns_to_ticks_rounding_up(50, 51, 0), None);
     }
 
     #[test]

@@ -16,9 +16,9 @@ use north_core::object::{HandleTable, ObjectTable, ObjectTypeTag};
 use north_core::object_namespace::{decode_utf16_component, ObjectDirectory};
 use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
-    decode_nt_wait_timeout, nt_cancel_timer, nt_clear_event, nt_close, nt_close_event,
-    nt_close_mutant, nt_close_semaphore, nt_close_timer, nt_create_event, nt_create_mutant,
-    nt_create_named_event, nt_create_named_mutant, nt_create_named_semaphore,
+    absolute_100ns_to_ticks_rounding_up, decode_nt_wait_timeout, nt_cancel_timer, nt_clear_event,
+    nt_close, nt_close_event, nt_close_mutant, nt_close_semaphore, nt_close_timer, nt_create_event,
+    nt_create_mutant, nt_create_named_event, nt_create_named_mutant, nt_create_named_semaphore,
     nt_create_named_timer, nt_create_semaphore, nt_create_timer, nt_duplicate_handle,
     nt_expire_due_timers, nt_open_named_event, nt_open_named_mutant, nt_open_named_semaphore,
     nt_open_named_timer, nt_pulse_event, nt_query_event_state, nt_query_mutant,
@@ -1267,11 +1267,18 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let due_time = i64::from_le_bytes(due_time.to_le_bytes());
-        if due_time > 0 {
-            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
-        }
         const PROOF_TIMER_TICK_PERIOD_100NS: u64 = 10_000;
-        let due_ticks = if due_time < 0 {
+        const PROOF_SYSTEM_TIME_100NS: u64 = 0;
+        let due_ticks = if due_time > 0 {
+            let Some(ticks) = absolute_100ns_to_ticks_rounding_up(
+                PROOF_SYSTEM_TIME_100NS,
+                due_time as u64,
+                PROOF_TIMER_TICK_PERIOD_100NS,
+            ) else {
+                return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            };
+            ticks
+        } else if due_time < 0 {
             let Some(ticks) = relative_100ns_to_ticks_rounding_up(
                 due_time.unsigned_abs(),
                 PROOF_TIMER_TICK_PERIOD_100NS,

@@ -25,7 +25,7 @@ requirements = [
 ]
 uncertainty = [
   "This is not exact NtCreateTimer, NtSetTimer, NtCancelTimer, NtQueryTimer, NtWaitForSingleObject, or NtClose semantics",
-  "production-configured tick cadence, exact Windows rounding, positive absolute due times, timer APC/completion routines, exact cancellation validation ordering and Timer2/interrupt-routine object distinctions, complete named timer semantics, complete object security defaulting, hardware clock integration and NT 100ns remaining-time conversion, timeout-aware waits, exact NTSTATUS validation order, object deletion callbacks for non-close paths, multiprocessor ordering, IRQL constraints, and SMP behavior remain unimplemented",
+  "production-configured tick cadence and system-time base, exact Windows rounding, timer APC/completion routines, exact cancellation validation ordering and Timer2/interrupt-routine object distinctions, complete named timer semantics, complete object security defaulting, hardware clock integration and NT 100ns remaining-time conversion, timeout-aware waits, exact NTSTATUS validation order, object deletion callbacks for non-close paths, multiprocessor ordering, IRQL constraints, and SMP behavior remain unimplemented",
 ]
 
 [provenance]
