@@ -1,0 +1,27 @@
+id = "NT-SE-0005"
+title = "Self-relative security descriptor query construction foundation"
+state = "specified"
+owner = "security"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "low"
+implementation = "crates/north-core/src/security.rs"
+tests = ["cargo test --workspace: north-core query-security-descriptor component-selection and required-length tests"]
+
+[behavior]
+summary = "The security foundation can construct a self-relative security-descriptor subset for the documented OWNER_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, DACL_SECURITY_INFORMATION, and SACL_SECURITY_INFORMATION query bits. It computes the exact required length before writing, relayouts selected owner/group SIDs and present SACL/DACL bytes in owner/group/SACL/DACL order with fresh little-endian offsets, preserves only control bits relevant to the requested components, and reports output-too-small separately from malformed input or unsupported information bits."
+preconditions = ["input is a validated self-relative security descriptor", "label, attribute, scope, process-trust, conditional ACE, and other non-owner/group/SACL/DACL information classes are outside this narrow foundation", "higher layers remain responsible for handle access checks, output probing, and exact syscall validation order"]
+requirements = [
+  "zero or unsupported security-information bits are explicit invalid-information errors",
+  "the required length includes the 20-byte header plus exactly the selected present owner/group SID lengths and selected present SACL/DACL lengths",
+  "absent owner/group components and absent or NULL ACLs produce zero offsets while preserving requested applicable control-bit state",
+  "selected components are copied exactly and relayout offsets are little-endian, in-bounds, and parseable by the self-relative descriptor parser",
+  "an undersized output buffer produces OutputTooSmall with the same required length that a sufficiently large buffer reports",
+]
+uncertainty = [
+  "This is structural query construction only and is not complete NtQuerySecurityObject semantics",
+  "READ_CONTROL/ACCESS_SYSTEM_SECURITY enforcement, object security defaulting, mandatory labels, resource attributes, central policy, conditional/object ACE transformations, canonicalization rules, absolute descriptors, exact control-bit filtering, exact NTSTATUS validation order, and user-memory syscall marshaling remain unimplemented",
+]
+
+[provenance]
+notes = "Based on documented public Windows security-information bit meanings and self-relative security-descriptor layout; exact Security Reference Monitor query behavior is not asserted."

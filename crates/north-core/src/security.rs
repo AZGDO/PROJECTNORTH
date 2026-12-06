@@ -121,6 +121,15 @@ pub const SE_DACL_PROTECTED: u16 = 0x1000;
 pub const SE_SACL_PROTECTED: u16 = 0x2000;
 pub const SE_SELF_RELATIVE: u16 = 0x8000;
 
+pub const OWNER_SECURITY_INFORMATION: u32 = 0x0000_0001;
+pub const GROUP_SECURITY_INFORMATION: u32 = 0x0000_0002;
+pub const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+pub const SACL_SECURITY_INFORMATION: u32 = 0x0000_0008;
+pub const QUERY_SECURITY_INFORMATION_MASK: u32 = OWNER_SECURITY_INFORMATION
+    | GROUP_SECURITY_INFORMATION
+    | DACL_SECURITY_INFORMATION
+    | SACL_SECURITY_INFORMATION;
+
 fn u16_le(data: &[u8], offset: usize) -> Result<u16, SecurityError> {
     let bytes = data
         .get(offset..offset + 2)
@@ -244,6 +253,123 @@ impl<'a> SecurityDescriptorView<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SecurityDescriptorQueryError {
+    InvalidInformation,
+    MalformedSecurityDescriptor,
+    OutputTooSmall { required: usize },
+}
+
+/// Construct the self-relative security-descriptor subset selected by the
+/// public OWNER/GROUP/DACL/SACL security-information bits. Components are
+/// relaid out in owner, group, SACL, DACL order with fresh little-endian
+/// offsets. Label, attribute, scope, and process-trust information bits are
+/// outside this narrow structural foundation and are rejected explicitly.
+pub fn write_query_security_descriptor(
+    source: &[u8],
+    security_information: u32,
+    output: &mut [u8],
+) -> Result<usize, SecurityDescriptorQueryError> {
+    if security_information == 0 || security_information & !QUERY_SECURITY_INFORMATION_MASK != 0 {
+        return Err(SecurityDescriptorQueryError::InvalidInformation);
+    }
+    let descriptor = SecurityDescriptorView::parse(source)
+        .map_err(|_| SecurityDescriptorQueryError::MalformedSecurityDescriptor)?;
+    let owner = descriptor
+        .owner()
+        .map_err(|_| SecurityDescriptorQueryError::MalformedSecurityDescriptor)?;
+    let group = descriptor
+        .group()
+        .map_err(|_| SecurityDescriptorQueryError::MalformedSecurityDescriptor)?;
+    let dacl = descriptor
+        .dacl()
+        .map_err(|_| SecurityDescriptorQueryError::MalformedSecurityDescriptor)?;
+    let sacl = descriptor
+        .sacl()
+        .map_err(|_| SecurityDescriptorQueryError::MalformedSecurityDescriptor)?;
+
+    let owner_len = if security_information & OWNER_SECURITY_INFORMATION != 0 {
+        owner.map(|(_, len)| len).unwrap_or(0)
+    } else {
+        0
+    };
+    let group_len = if security_information & GROUP_SECURITY_INFORMATION != 0 {
+        group.map(|(_, len)| len).unwrap_or(0)
+    } else {
+        0
+    };
+    let sacl_len = if security_information & SACL_SECURITY_INFORMATION != 0 {
+        sacl.map(AclView::len).unwrap_or(0)
+    } else {
+        0
+    };
+    let dacl_len = if security_information & DACL_SECURITY_INFORMATION != 0 {
+        dacl.map(AclView::len).unwrap_or(0)
+    } else {
+        0
+    };
+    let required = SECURITY_DESCRIPTOR_HEADER_BYTES + owner_len + group_len + sacl_len + dacl_len;
+    if output.len() < required {
+        return Err(SecurityDescriptorQueryError::OutputTooSmall { required });
+    }
+
+    output[..required].fill(0);
+    output[0] = SECURITY_DESCRIPTOR_REVISION;
+    let mut control = descriptor.control() & SE_SELF_RELATIVE;
+    if security_information & OWNER_SECURITY_INFORMATION != 0 {
+        control |= descriptor.control() & SE_OWNER_DEFAULTED;
+    }
+    if security_information & GROUP_SECURITY_INFORMATION != 0 {
+        control |= descriptor.control() & SE_GROUP_DEFAULTED;
+    }
+    if security_information & DACL_SECURITY_INFORMATION != 0 {
+        control |= descriptor.control()
+            & (SE_DACL_PRESENT | SE_DACL_DEFAULTED | SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED);
+    }
+    if security_information & SACL_SECURITY_INFORMATION != 0 {
+        control |= descriptor.control()
+            & (SE_SACL_PRESENT | SE_SACL_DEFAULTED | SE_SACL_AUTO_INHERITED | SE_SACL_PROTECTED);
+    }
+    output[2..4].copy_from_slice(&control.to_le_bytes());
+
+    let mut cursor = SECURITY_DESCRIPTOR_HEADER_BYTES;
+    let mut write_component = |bytes: &[u8], header_offset: usize| {
+        if bytes.is_empty() {
+            return;
+        }
+        output[header_offset..header_offset + 4].copy_from_slice(&(cursor as u32).to_le_bytes());
+        output[cursor..cursor + bytes.len()].copy_from_slice(bytes);
+        cursor += bytes.len();
+    };
+
+    if owner_len != 0 {
+        let (sid, len) = owner.expect("owner length implies an owner SID");
+        let mut sid_bytes = [0u8; 8 + SID_MAX_SUBAUTHORITIES * 4];
+        let encoded = sid
+            .encode_into(&mut sid_bytes)
+            .map_err(|_| SecurityDescriptorQueryError::MalformedSecurityDescriptor)?;
+        debug_assert_eq!(encoded, len);
+        write_component(&sid_bytes[..encoded], 4);
+    }
+    if group_len != 0 {
+        let (sid, len) = group.expect("group length implies a group SID");
+        let mut sid_bytes = [0u8; 8 + SID_MAX_SUBAUTHORITIES * 4];
+        let encoded = sid
+            .encode_into(&mut sid_bytes)
+            .map_err(|_| SecurityDescriptorQueryError::MalformedSecurityDescriptor)?;
+        debug_assert_eq!(encoded, len);
+        write_component(&sid_bytes[..encoded], 8);
+    }
+    if sacl_len != 0 {
+        write_component(sacl.expect("SACL length implies an ACL").bytes(), 12);
+    }
+    if dacl_len != 0 {
+        write_component(dacl.expect("DACL length implies an ACL").bytes(), 16);
+    }
+    debug_assert_eq!(cursor, required);
+    Ok(required)
+}
+
 pub fn sid_matches_bytes(sid: &Sid, data: &[u8]) -> Result<bool, SecurityError> {
     let (candidate, len) = parse_sid(data)?;
     Ok(len == sid.serialized_len() && candidate == *sid)
@@ -280,6 +406,21 @@ impl<'a> AclView<'a> {
             }
         }
         Ok(acl)
+    }
+
+    #[must_use]
+    pub const fn bytes(&self) -> &'a [u8] {
+        self.data
+    }
+
+    #[must_use]
+    pub const fn len(self) -> usize {
+        self.data.len()
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.data.is_empty()
     }
 
     #[must_use]
@@ -691,6 +832,67 @@ mod tests {
             DaclPresence::Null
         ));
         assert!(descriptor.dacl().unwrap().is_none());
+    }
+
+    fn descriptor_fixture() -> std::vec::Vec<u8> {
+        let sid = subject();
+        let acl = acl_with_aces(&[(ACCESS_ALLOWED_ACE_TYPE, 0x3, sid)]);
+        let mut sid_bytes = [0; 64];
+        let sid_len = sid.encode_into(&mut sid_bytes).unwrap();
+        let owner_offset = 20u32;
+        let group_offset = owner_offset + sid_len as u32;
+        let dacl_offset = group_offset + sid_len as u32;
+        let mut bytes = std::vec::Vec::new();
+        bytes.push(SECURITY_DESCRIPTOR_REVISION);
+        bytes.push(0);
+        bytes.extend_from_slice(&(SE_SELF_RELATIVE | SE_DACL_PRESENT).to_le_bytes());
+        bytes.extend_from_slice(&owner_offset.to_le_bytes());
+        bytes.extend_from_slice(&group_offset.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&dacl_offset.to_le_bytes());
+        bytes.extend_from_slice(&sid_bytes[..sid_len]);
+        bytes.extend_from_slice(&sid_bytes[..sid_len]);
+        bytes.extend_from_slice(&acl);
+        bytes
+    }
+
+    #[test]
+    fn query_security_descriptor_relays_selected_components() {
+        let source = descriptor_fixture();
+        let mut output = [0u8; 128];
+        let len = write_query_security_descriptor(
+            &source,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut output,
+        )
+        .unwrap();
+        let queried = SecurityDescriptorView::parse(&output[..len]).unwrap();
+        assert_eq!(queried.owner().unwrap().unwrap().0, subject());
+        assert!(queried.group().unwrap().is_none());
+        assert!(queried.dacl().unwrap().is_some());
+        assert_eq!(len, 20 + 16 + 32);
+    }
+
+    #[test]
+    fn query_security_descriptor_reports_required_length_and_rejects_bad_information() {
+        let source = descriptor_fixture();
+        let mut output = [0u8; 20];
+        assert_eq!(
+            write_query_security_descriptor(
+                &source,
+                OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut output,
+            ),
+            Err(SecurityDescriptorQueryError::OutputTooSmall { required: 84 })
+        );
+        assert_eq!(
+            write_query_security_descriptor(&source, 0, &mut output),
+            Err(SecurityDescriptorQueryError::InvalidInformation)
+        );
+        assert_eq!(
+            write_query_security_descriptor(&source, 0x10, &mut output),
+            Err(SecurityDescriptorQueryError::InvalidInformation)
+        );
     }
 
     fn token_subject(index: u32) -> Sid {
