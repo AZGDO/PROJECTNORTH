@@ -1,0 +1,15 @@
+{
+  "spec": "NT-OB-0020",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "open_noaccess": "0xc0000022",
+    "open_nullout": "0xc0000005",
+    "open_nulloa": "0xc000000d",
+    "open_badlen": "0xc000000d",
+    "open_missing": "0xc0000034",
+    "open_sync": "0x0",
+    "wait_sync": "0x0",
+    "query_sync": "0xc0000022"
+  }
+}

@@ -1,0 +1,18 @@
+id = "NT-OB-0020"
+title = "Open-access validation and open syscall parameter probes"
+state = "specified"
+owner = "ob"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/object.rs"
+tests = ["analysis/evidence/NT-OB-0020-blackbox-openaccess.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Opening a named object with zero desired access is STATUS_ACCESS_DENIED even though creating with zero access succeeds; null handle output is an access violation; null object attributes or bad lengths are STATUS_INVALID_PARAMETER; SYNCHRONIZE-only opens can wait but not query."
+preconditions = ["user caller"]
+requirements = ["zero-access open is STATUS_ACCESS_DENIED", "null output is an access violation", "null object attributes are STATUS_INVALID_PARAMETER", "bad object attributes length is STATUS_INVALID_PARAMETER", "missing names are STATUS_OBJECT_NAME_NOT_FOUND", "synchronize-only handles wait successfully but queries are STATUS_ACCESS_DENIED"]
+uncertainty = ["probe build is not a declared target build", "whether the zero-access rejection is uniform across object types is unprobed beyond events", "openif interaction with zero access is unprobed"]
+
+[provenance]
+notes = "Open access validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

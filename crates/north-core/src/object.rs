@@ -353,6 +353,11 @@ impl<const H: usize> HandleTable<H> {
         access: u32,
         subject_sids: &[Sid],
     ) -> Result<HandleValue, ObjectError> {
+        // Probe-corrected NT-OB-0020: opening an object with a zero desired
+        // access mask is denied, unlike zero-access creation which succeeds.
+        if access == 0 {
+            return Err(ObjectError::AccessDenied);
+        }
         if !objects.check_access(object, type_tag, subject_sids, access)? {
             return Err(ObjectError::AccessDenied);
         }
