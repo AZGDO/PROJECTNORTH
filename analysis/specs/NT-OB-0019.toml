@@ -1,0 +1,18 @@
+id = "NT-OB-0019"
+title = "NtDuplicateObject option combination and close-source probes"
+state = "specified"
+owner = "ob"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-OB-0019-blackbox-dupopts.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "DUPLICATE_SAME_ACCESS combined with a nonzero desired access succeeds with the source mask on the probe host; DUPLICATE_CLOSE_SOURCE duplication to the same process leaves the source handle valid in the probed cases; duplication to a bogus target process is STATUS_INVALID_HANDLE."
+preconditions = ["user caller"]
+requirements = ["same-access with nonzero desired access succeeds", "same-process close-source duplication leaves the source usable in probed cases", "bogus target process is STATUS_INVALID_HANDLE"]
+uncertainty = ["probe build is not a declared target build", "whether close-source is ignored only for same-process duplication or in general is unprobed", "the exact granted mask for the same-access combination is inferred as the source mask", "cross-process duplication is unprobed"]
+
+[provenance]
+notes = "Duplication option behaviors probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

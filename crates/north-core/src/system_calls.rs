@@ -7849,10 +7849,10 @@ pub fn nt_duplicate_handle<const N: usize, const H: usize>(
         Ok(inspected) => inspected,
         Err(_) => return Err(NtStatus::INVALID_HANDLE),
     };
+    // Probe-corrected NT-OB-0019: DUPLICATE_SAME_ACCESS combined with a
+    // nonzero desired access succeeds on the probe host; the granted access
+    // is the source handle's mask.
     let access = if options & DUPLICATE_SAME_ACCESS != 0 {
-        if desired_access != 0 {
-            return Err(NtStatus::INVALID_PARAMETER);
-        }
         source_access
     } else {
         // Probe-corrected NT-OB-0016: explicit-access duplication revalidates
@@ -8939,10 +8939,16 @@ mod tests {
             nt_duplicate_handle(&mut objects, &mut handles, source, 0, 0x8000_0000),
             Err(NtStatus::INVALID_PARAMETER)
         );
+        // Probe-corrected NT-OB-0019: same-access combined with nonzero
+        // desired access succeeds with the source mask.
+        let combined =
+            nt_duplicate_handle(&mut objects, &mut handles, source, 1, DUPLICATE_SAME_ACCESS)
+                .expect("same-access combination succeeds");
         assert_eq!(
-            nt_duplicate_handle(&mut objects, &mut handles, source, 1, DUPLICATE_SAME_ACCESS),
-            Err(NtStatus::INVALID_PARAMETER)
+            handles.resolve(combined, ObjectTypeTag::Event, EVENT_QUERY_STATE),
+            Ok(object)
         );
+        let _ = handles.close(&mut objects, combined);
         assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(before));
         assert_eq!(
             handles.resolve(source, ObjectTypeTag::Event, EVENT_QUERY_STATE),

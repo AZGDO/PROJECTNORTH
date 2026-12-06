@@ -1,0 +1,14 @@
+{
+  "spec": "NT-OB-0019",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "dup_closesource_sameproc": "0x0",
+    "wait_source_after_closesource": "0x0",
+    "wait_dup": "0x0",
+    "dup_close_explicit": "0x0",
+    "close_source_after": "0x0",
+    "dup_bogus_target": "0xc0000008",
+    "dup_sameplusaccess": "0x0"
+  }
+}
