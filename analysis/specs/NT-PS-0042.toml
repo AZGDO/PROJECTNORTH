@@ -1,0 +1,18 @@
+id = "NT-PS-0042"
+title = "Token query length and type validation probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0042-blackbox-tokenquery.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Token information classes use minimum-length semantics: short buffers yield STATUS_BUFFER_TOO_SMALL with the needed length while oversized buffers succeed; invalid classes are STATUS_INVALID_INFO_CLASS; querying a non-token handle is STATUS_OBJECT_TYPE_MISMATCH."
+preconditions = ["user caller"]
+requirements = ["short buffers are STATUS_BUFFER_TOO_SMALL with needed length", "oversized buffers succeed for token statistics and type classes", "invalid classes are STATUS_INVALID_INFO_CLASS", "non-token handles are STATUS_OBJECT_TYPE_MISMATCH"]
+uncertainty = ["probe build is not a declared target build", "length semantics for remaining classes are unprobed"]
+
+[provenance]
+notes = "Token query behaviors probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

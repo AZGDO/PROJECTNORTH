@@ -1,0 +1,18 @@
+{
+  "spec": "NT-PS-0042",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "user_tiny": "0xc0000023 neededlen 0x2c",
+    "user_full": "0x0",
+    "privs": "0x0",
+    "stats_len56": "0x0",
+    "stats_len55": "0xc0000023",
+    "stats_len57": "0x0",
+    "stats_len512": "0x0",
+    "type_len4": "0x0",
+    "type_len8": "0x0",
+    "class99": "0xc0000003",
+    "query_event": "0xc0000024"
+  }
+}

@@ -4549,7 +4549,9 @@ pub fn nt_query_information_token<const N: usize, const H: usize, const SUBJECTS
         .inspect(handle)
         .map_err(|_| NtStatus::INVALID_HANDLE)?;
     if type_tag != crate::object::ObjectTypeTag::Token {
-        return Err(NtStatus::INVALID_HANDLE);
+        // Probe-corrected NT-PS-0042: non-token handles are
+        // STATUS_OBJECT_TYPE_MISMATCH.
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
     }
     if objects
         .metadata(object, crate::object::ObjectTypeTag::Token)
