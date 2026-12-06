@@ -1,0 +1,1 @@
+{"id":"NT-KE-0065","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"set_thread_execution_state_nulls":"0xc0000005","create_io_ring_nulls":"0xc0000005","set_timer2_nulls":"0xc00000f0"}}

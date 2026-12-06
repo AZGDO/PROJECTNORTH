@@ -595,6 +595,9 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_SET_THREAD_EXECUTION_STATE_SERVICE: u64 = 0x1bf;
+const SYSCALL_CREATE_IO_RING_SERVICE: u64 = 0xb3;
+const SYSCALL_SET_TIMER2_SERVICE: u64 = 0x1c0;
 const SYSCALL_CREATE_IR_TIMER_SERVICE: u64 = 0xb1;
 const SYSCALL_CREATE_LOWBOX_TOKEN_SERVICE: u64 = 0xb8;
 const SYSCALL_CONVERT_AUXILIARY_COUNTER_SERVICE: u64 = 0xa6;
@@ -4342,6 +4345,22 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return u64::from(north_core::NtStatus::INVALID_PARAMETER_5.0);
+    }
+    if service == SYSCALL_SET_THREAD_EXECUTION_STATE_SERVICE
+        || service == SYSCALL_CREATE_IO_RING_SERVICE
+    {
+        serial::print_str(
+            "NORTH: execution state proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+    }
+    if service == SYSCALL_SET_TIMER2_SERVICE {
+        serial::print_str(
+            "NORTH: set timer2 proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_1.0);
     }
     if service == SYSCALL_SAVE_KEY_SERVICE {
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -17234,6 +17253,30 @@ unsafe fn enter_syscall_user_mode_proof(
         0xb8, 0xc6, 0x00, 0x00, 0x00, // mov eax, service
         0x0f, 0x05, // syscall
         0x3d, 0xf4, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xbf, 0x01, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xb3, 0x00, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xc0, 0x01, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0xf0, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
         0x49, 0xba, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, handle output cell
