@@ -1,0 +1,13 @@
+{
+  "spec": "NT-IO-0055",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "lock_excl": "0x0",
+    "lock_overlap_same_handle": "0xc0000055",
+    "lock_disjoint": "0x0",
+    "unlock": "0x0",
+    "unlock_twice": "0xc000007e",
+    "unlock_bogus": "0xc0000008"
+  }
+}

@@ -1,0 +1,18 @@
+id = "NT-IO-0055"
+title = "Byte range lock depth probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/file.rs"
+tests = ["analysis/evidence/NT-IO-0055-blackbox-lockdepth.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Overlapping exclusive locks conflict even within one handle; disjoint ranges lock independently; double unlocks are STATUS_RANGE_NOT_LOCKED; bogus files are STATUS_INVALID_HANDLE."
+preconditions = ["user caller", "writable file"]
+requirements = ["same-handle overlaps are STATUS_LOCK_CONFLICT", "disjoint locks succeed", "double unlocks are STATUS_RANGE_NOT_LOCKED", "bogus files are STATUS_INVALID_HANDLE"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Lock depth probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
