@@ -1,0 +1,18 @@
+id = "NT-PS-0041"
+title = "Process creation and open validation probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-PS-0041-blackbox-createprocess.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Minimal NtCreateProcess and NtCreateProcessEx calls succeed even without a section; a bogus parent process handle is STATUS_INVALID_HANDLE; NtOpenProcess with a missing process id is 0xC000000B, a null client id is STATUS_INVALID_PARAMETER_MIX, and opening the caller's own process by id succeeds."
+preconditions = ["user caller"]
+requirements = ["minimal process creation succeeds", "bogus parent process is STATUS_INVALID_HANDLE", "missing process id is 0xC000000B", "null client id is STATUS_INVALID_PARAMETER_MIX", "opening the caller's process id succeeds"]
+uncertainty = ["probe build is not a declared target build", "created process usability is unprobed", "flag validation for process creation is unprobed"]
+
+[provenance]
+notes = "Process creation and open validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

@@ -1,0 +1,13 @@
+{
+  "spec": "NT-PS-0041",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "createproc_basic": "0x0",
+    "createprocex": "0x0",
+    "createproc_bogusparent": "0xc0000008",
+    "openproc_missing": "0xc000000b",
+    "openproc_nullcid": "0xc0000030",
+    "openproc_self": "0x0"
+  }
+}
