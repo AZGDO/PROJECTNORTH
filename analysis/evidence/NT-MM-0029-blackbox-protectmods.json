@@ -1,0 +1,12 @@
+{
+  "spec": "NT-MM-0029",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "valid": ["noaccess", "exec", "execread", "execrw", "rw_guard"],
+    "writecopy": "0xc00000f2",
+    "execwritecopy": "0xc00000f2",
+    "guard_alone": "0xc0000045",
+    "prot_1000": "0xc0000045"
+  }
+}

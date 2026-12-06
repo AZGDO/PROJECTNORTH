@@ -1,0 +1,18 @@
+id = "NT-MM-0029"
+title = "Protection modifier validation probes"
+state = "specified"
+owner = "mm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-mm/src/virtual_memory.rs"
+tests = ["analysis/evidence/NT-MM-0029-blackbox-protectmods.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Standard page protections succeed on private committed memory; writecopy and writecopy-execute are positional STATUS_INVALID_PARAMETER_6; guard alone is STATUS_INVALID_PAGE_PROTECTION while guard combined with readwrite succeeds; unknown high bits are STATUS_INVALID_PAGE_PROTECTION."
+preconditions = ["user caller", "committed memory"]
+requirements = ["writecopy on private memory is positional parameter error", "guard requires a base protection", "unknown protection bits are STATUS_INVALID_PAGE_PROTECTION"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Protection validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
