@@ -22,9 +22,10 @@ use north_core::system_calls::{
     nt_create_named_timer, nt_create_semaphore, nt_create_timer, nt_duplicate_handle,
     nt_expire_due_timers, nt_open_named_event, nt_open_named_mutant, nt_open_named_semaphore,
     nt_open_named_timer, nt_pulse_event, nt_query_event_state, nt_query_mutant,
-    nt_query_semaphore_state, nt_query_timer, nt_release_mutant, nt_release_semaphore,
-    nt_reset_event, nt_set_event, nt_set_timer, nt_signal_and_wait_core_dispatcher_object,
-    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
+    nt_query_security_object, nt_query_semaphore_state, nt_query_timer, nt_release_mutant,
+    nt_release_semaphore, nt_reset_event, nt_set_event, nt_set_timer,
+    nt_signal_and_wait_core_dispatcher_object, nt_wait_core_dispatcher_object,
+    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
     nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer,
     relative_100ns_to_ticks_rounding_up, CoreDispatcherTables, EventObjectTable, MutantObjectTable,
     NamedCreateDisposition, NamedEventCreateRequest, NamedMutantCreateRequest,
@@ -457,6 +458,7 @@ const SYSCALL_PROOF_SERVICE: u64 = 0x4e;
 const SYSCALL_EVENT_CREATE_SERVICE: u64 = 0x48;
 const SYSCALL_EVENT_OPEN_SERVICE: u64 = 0x40;
 const SYSCALL_EVENT_CLOSE_SERVICE: u64 = 0x0f;
+const SYSCALL_QUERY_SECURITY_OBJECT_SERVICE: u64 = 0x168;
 const SYSCALL_DUPLICATE_OBJECT_SERVICE: u64 = 0x3c;
 const SYSCALL_EVENT_CLEAR_SERVICE: u64 = 0x3e;
 const SYSCALL_EVENT_SET_SERVICE: u64 = 0x0e;
@@ -2063,6 +2065,65 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
             status.0
         ));
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_QUERY_SECURITY_OBJECT_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument3 > u64::from(u32::MAX) {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        if argument3 != 0 && argument2 == 0 {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let probe_len = usize::try_from(argument3).unwrap_or(usize::MAX).min(128);
+        if probe_len != 0 && !unsafe { probe_user_writable_memory(root, argument2, probe_len) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(length_needed_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if length_needed_pointer == 0
+            || !unsafe { probe_user_writable_memory(root, length_needed_pointer, 4) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let mut descriptor_bytes = [0u8; 128];
+        let output_len = usize::try_from(argument3).unwrap_or(usize::MAX).min(128);
+        let mut length_needed = 0usize;
+        let status = nt_query_security_object(
+            objects,
+            handles,
+            argument0 as u32,
+            argument1 as u32,
+            &mut descriptor_bytes[..output_len],
+            &mut length_needed,
+        );
+        let length32 = u32::try_from(length_needed).unwrap_or(u32::MAX);
+        if !unsafe {
+            write_user_memory(
+                root,
+                length_needed_pointer,
+                length32.to_le_bytes().as_ptr(),
+                4,
+            )
+        } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if status == north_core::NtStatus::SUCCESS
+            && !unsafe {
+                write_user_memory(root, argument2, descriptor_bytes.as_ptr(), length_needed)
+            }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: object syscall security query proof ok
+",
+            );
+        }
         return u64::from(status.0);
     }
     if service == SYSCALL_DUPLICATE_OBJECT_SERVICE {
@@ -3886,6 +3947,37 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov eax, [USER_STACK_TOP - 120]
         0x48, 0xa3, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 120], rax (first named-event handle)
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0xba, 0x07, 0x00, 0x00, 0x00, // mov edx, OWNER|GROUP|DACL security information
+        0x49, 0xb8, 0x70, 0x1e, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 400 (security query output)
+        0x41, 0xb9, 0x14, 0x00, 0x00, 0x00, // mov r9d, 20
+        0x48, 0xb8, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 80 (length-needed output)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (fifth argument)
+        0xb8, 0x68, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_SECURITY_OBJECT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if security query failed
+        0xa1, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 80] (length needed)
+        0x83, 0xf8, 0x14, // cmp eax, 20
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if security query length was not 20
+        0x48, 0xa1, 0x70, 0x1e, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 400] (queried descriptor header)
+        0x48, 0xb9, 0xc0, 0x1e, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rcx, USER_STACK_TOP - 320 (original descriptor)
+        0x48, 0x8b, 0x09, // mov rcx, [rcx]
+        0x48, 0x39, 0xc8, // cmp rax, rcx
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if queried descriptor header differed
         0x48, 0xb8, 0x6e, 0x00, 0x6f, 0x00, 0x72, 0x00, 0x74, 0x00, // mov rax, UTF16 "nort"
         0x48, 0xa3, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 256], rax

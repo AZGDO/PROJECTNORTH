@@ -11,7 +11,11 @@ use crate::executive_sync::{AcquireOutcome, Mutant, MutantError, Semaphore, Time
 use crate::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
 use crate::object_namespace::{NamespaceError, ObjectDirectory};
 use crate::scheduler::Scheduler;
-use crate::security::AccessToken;
+use crate::security::{
+    write_query_security_descriptor, AccessToken, SecurityDescriptorQueryError,
+    DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    SACL_SECURITY_INFORMATION,
+};
 use crate::NtStatus;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2559,6 +2563,63 @@ pub fn nt_wait_core_dispatcher_object_zero_timeout<
     )
 }
 
+/// Query the stored self-relative security descriptor for a handle whose
+/// object type participates in the narrow core object-security model. Missing
+/// descriptors are explicitly unsupported because production default security
+/// assignment is not yet modeled.
+pub fn nt_query_security_object<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+    security_information: u32,
+    output: &mut [u8],
+    required_len: &mut usize,
+) -> NtStatus {
+    *required_len = 0;
+    let Ok((object, type_tag, granted_access)) = handles.inspect(handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    let mut required_access = 0u32;
+    if security_information
+        & (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION)
+        != 0
+    {
+        required_access |= crate::access::READ_CONTROL;
+    }
+    if security_information & SACL_SECURITY_INFORMATION != 0 {
+        required_access |= crate::access::ACCESS_SYSTEM_SECURITY;
+    }
+    if granted_access & required_access != required_access {
+        return NtStatus::ACCESS_DENIED;
+    }
+    let descriptor = match objects.security_descriptor(object, type_tag) {
+        Ok(Some(descriptor)) => descriptor,
+        Ok(None) => return NtStatus::NOT_IMPLEMENTED,
+        Err(_) => return NtStatus::INVALID_HANDLE,
+    };
+    let required = match write_query_security_descriptor(descriptor, security_information, &mut [])
+    {
+        Ok(required) => required,
+        Err(SecurityDescriptorQueryError::OutputTooSmall { required }) => required,
+        Err(SecurityDescriptorQueryError::InvalidInformation) => {
+            return NtStatus::INVALID_PARAMETER
+        }
+        Err(SecurityDescriptorQueryError::MalformedSecurityDescriptor) => {
+            return NtStatus::UNSUCCESSFUL
+        }
+    };
+    *required_len = required;
+    if output.len() < required {
+        return NtStatus::BUFFER_TOO_SMALL;
+    }
+    match write_query_security_descriptor(descriptor, security_information, output) {
+        Ok(_) => NtStatus::SUCCESS,
+        Err(SecurityDescriptorQueryError::OutputTooSmall { .. }) => NtStatus::BUFFER_TOO_SMALL,
+        Err(SecurityDescriptorQueryError::InvalidInformation) => NtStatus::INVALID_PARAMETER,
+        Err(SecurityDescriptorQueryError::MalformedSecurityDescriptor) => NtStatus::UNSUCCESSFUL,
+    }
+}
+
 pub const CORE_DISPATCHER_MULTI_WAIT_MAX_HANDLES: usize = 8;
 
 /// Nonblocking type-dispatched wait over multiple core dispatcher handles.
@@ -4417,6 +4478,67 @@ mod tests {
         assert_eq!(
             decode_nt_wait_timeout(Some(99)),
             NtWaitTimeoutValue::Absolute100ns(99)
+        );
+    }
+
+    #[test]
+    fn query_security_object_returns_required_length_and_writes_selected_descriptor() {
+        let sid = security_subject();
+        let descriptor = security_descriptor_with_allow(sid, EVENT_QUERY_STATE);
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<2>::new();
+        let object = objects
+            .create_with_security(ObjectTypeTag::Event, Some(&descriptor))
+            .unwrap();
+        let handle = handles
+            .open(&mut objects, object, ObjectTypeTag::Event, EVENT_ALL_ACCESS)
+            .unwrap();
+        let mut output = [0u8; 128];
+        let mut required = 0usize;
+        assert_eq!(
+            nt_query_security_object(
+                &objects,
+                &handles,
+                handle,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut output,
+                &mut required,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(required, 68);
+        assert!(crate::security::SecurityDescriptorView::parse(&output[..required]).is_ok());
+        let mut short_required = 0usize;
+        assert_eq!(
+            nt_query_security_object(
+                &objects,
+                &handles,
+                handle,
+                OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut output[..20],
+                &mut short_required,
+            ),
+            NtStatus::BUFFER_TOO_SMALL
+        );
+        assert_eq!(short_required, 84);
+        let restricted = handles
+            .open(
+                &mut objects,
+                object,
+                ObjectTypeTag::Event,
+                EVENT_QUERY_STATE,
+            )
+            .unwrap();
+        assert_eq!(
+            nt_query_security_object(
+                &objects,
+                &handles,
+                restricted,
+                OWNER_SECURITY_INFORMATION,
+                &mut output,
+                &mut required,
+            ),
+            NtStatus::ACCESS_DENIED
         );
     }
 
