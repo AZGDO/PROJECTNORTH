@@ -1,0 +1,1 @@
+{"id":"NT-KE-0064","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"trace_event_nulls":"0xc000000d","create_profile_nulls":"0xc00000f5"}}

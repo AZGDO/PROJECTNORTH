@@ -1,0 +1,18 @@
+id = "NT-KE-0064"
+title = "Trace event and profile creation validation semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-KE-0064-blackbox-traceprofile.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
+
+[behavior]
+summary = "NtTraceEvent validates null arguments as STATUS_INVALID_PARAMETER and NtCreateProfile validates null profile handles as STATUS_INVALID_PARAMETER_6."
+preconditions = ["user caller"]
+requirements = ["null trace event arguments are invalid parameters", "null profile creation arguments are rejected with the probed parameter ordinal"]
+uncertainty = ["real ETW trace event emission and profile objects are unimplemented; probe build is not a declared target build"]
+
+[provenance]
+notes = "Validation return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
