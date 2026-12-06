@@ -532,6 +532,7 @@ const SYSCALL_QUERY_INFORMATION_PROCESS_SERVICE: u64 = 0x19;
 const SYSCALL_QUERY_INFORMATION_THREAD_SERVICE: u64 = 0x25;
 const SYSCALL_CREATE_KEY_SERVICE: u64 = 0x1d;
 const SYSCALL_OPEN_KEY_SERVICE: u64 = 0x12;
+const SYSCALL_OPEN_KEY_EX_SERVICE: u64 = 0x12b;
 const SYSCALL_QUERY_VALUE_KEY_SERVICE: u64 = 0x17;
 const SYSCALL_SET_VALUE_KEY_SERVICE: u64 = 0x60;
 const SYSCALL_ENUMERATE_KEY_SERVICE: u64 = 0x32;
@@ -1320,7 +1321,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     argument2: u64,
     argument3: u64,
 ) -> u64 {
-    if service == SYSCALL_CREATE_KEY_SERVICE || service == SYSCALL_OPEN_KEY_SERVICE {
+    if service == SYSCALL_CREATE_KEY_SERVICE
+        || service == SYSCALL_OPEN_KEY_SERVICE
+        || service == SYSCALL_OPEN_KEY_EX_SERVICE
+    {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
@@ -8897,6 +8901,17 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, // test eax, eax
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if key open failed
+        0x49, 0xba, 0x70, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 152 (ex key handle output)
+        0xba, 0x3f, 0x00, 0x0f, 0x00, // mov edx, REGISTRY_KEY_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (zero open options)
+        0xb8, 0x2b, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_KEY_EX_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if key open-ex failed
         0x48, 0xb8, 0x5c, 0x00, 0x6e, 0x00, 0x72, 0x00, 0x78,
         0x00, // mov rax, UTF16 "\\nrx" (missing key path)
         0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
