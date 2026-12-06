@@ -9081,6 +9081,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if maximum_count > u64::from(u32::MAX) {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
+        // Probe-corrected NT-KE-0080: the initial count may not exceed the
+        // maximum and a zero maximum is invalid.
+        if maximum_count == 0 || argument3 > maximum_count {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
         let parsed_name = if argument2 == 0 {
             None
         } else {

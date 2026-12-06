@@ -1,0 +1,18 @@
+id = "NT-KE-0080"
+title = "Dispatcher creation access and semaphore count probes"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-KE-0080-blackbox-createacc.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Dispatcher object creation accepts arbitrary access masks including zero and all-ones; semaphore creation rejects an initial count above the maximum or a zero maximum with STATUS_INVALID_PARAMETER."
+preconditions = ["user caller"]
+requirements = ["creation does not validate access masks", "semaphore initial count above maximum is STATUS_INVALID_PARAMETER", "semaphore zero maximum is STATUS_INVALID_PARAMETER"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Dispatcher creation validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

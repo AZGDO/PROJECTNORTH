@@ -1,0 +1,14 @@
+{
+  "spec": "NT-KE-0080",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "event_access_any": "0x0 for zero, all, ones, generic",
+    "mutant_access_any": "0x0",
+    "timer_access_any": "0x0",
+    "semaphore_access_any": "0x0",
+    "sem_count_gt_max": "0xc000000d",
+    "sem_negcount": "0xc000000d",
+    "sem_maxzero": "0xc000000d"
+  }
+}
