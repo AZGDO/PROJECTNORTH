@@ -1,0 +1,18 @@
+id = "NT-PS-0060"
+title = "Process set information class inventory depth"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0060-blackbox-procsetdepth.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtSetInformationProcess classes with 8-byte buffers split into length-validated classes, invalid classes, privilege errors for classes 8 and 16, not-implemented classes 10, 11, and 13, and handle validation for class 23."
+preconditions = ["user caller", "process pseudo handle"]
+requirements = ["invalid classes are STATUS_INVALID_INFO_CLASS", "classes 8 and 16 are STATUS_PRIVILEGE_NOT_HELD", "classes 10, 11, 13 are STATUS_NOT_IMPLEMENTED", "class 15 with zero input succeeds"]
+uncertainty = ["probe build is not a declared target build", "buffer contents were zeroed garbage"]
+
+[provenance]
+notes = "Process set class inventory probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
