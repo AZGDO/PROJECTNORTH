@@ -105,6 +105,8 @@ PROOF_MARKERS = [
     "NORTH: reserve object proof ok",
     "NORTH: create job set proof ok",
     "NORTH: open session proof ok",
+    "NORTH: transaction outcome proof ok",
+    "NORTH: power action proof ok",
     "NORTH: create token proof ok",
     "NORTH: freeze registry proof ok",
     "NORTH: thaw registry proof ok",

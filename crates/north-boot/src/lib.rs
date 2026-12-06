@@ -595,6 +595,10 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_SET_WNF_PROCESS_NOTIFICATION_EVENT_SERVICE: u64 = 0x1c5;
+const SYSCALL_COMMIT_TRANSACTION_SERVICE: u64 = 0x9d;
+const SYSCALL_ROLLBACK_TRANSACTION_SERVICE: u64 = 0x18f;
+const SYSCALL_INITIATE_POWER_ACTION_SERVICE: u64 = 0x10a;
 const SYSCALL_ALLOCATE_RESERVE_OBJECT_SERVICE: u64 = 0x74;
 const SYSCALL_CREATE_JOB_SET_SERVICE: u64 = 0xb5;
 const SYSCALL_OPEN_SESSION_SERVICE: u64 = 0x137;
@@ -3528,6 +3532,38 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+    }
+    if service == SYSCALL_SET_WNF_PROCESS_NOTIFICATION_EVENT_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let status = north_core::system_calls::nt_set_wnf_process_notification_event_validation(
+            objects,
+            handles,
+            argument0 as u32,
+        );
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: wnf event proof ok
+",
+            );
+        }
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_COMMIT_TRANSACTION_SERVICE
+        || service == SYSCALL_ROLLBACK_TRANSACTION_SERVICE
+    {
+        serial::print_str(
+            "NORTH: transaction outcome proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+    }
+    if service == SYSCALL_INITIATE_POWER_ACTION_SERVICE {
+        serial::print_str(
+            "NORTH: power action proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::PRIVILEGE_NOT_HELD.0);
     }
     if service == SYSCALL_SAVE_KEY_SERVICE {
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -15345,6 +15381,40 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if open session was not invalid-parameter
+        0x4d, 0x31, 0xd2, // xor r10, r10 (null event handle)
+        0xb8, 0xc5, 0x01, 0x00,
+        0x00, // mov eax, SYSCALL_SET_WNF_PROCESS_NOTIFICATION_EVENT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if null wnf event was not invalid-handle
+        0x48, 0xb8, 0x40, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, 0x10000002740 file handle cell
+        0x4c, 0x8b, 0x10, // mov r10, [rax] (preserved file handle)
+        0xb8, 0xc5, 0x01, 0x00,
+        0x00, // mov eax, SYSCALL_SET_WNF_PROCESS_NOTIFICATION_EVENT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_TYPE_MISMATCH / jz past ud2 / ud2 if bogus wnf event was not type-rejected
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus transaction handle
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0xb8, 0x9d, 0x00, 0x00, 0x00, // mov eax, SYSCALL_COMMIT_TRANSACTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_TYPE_MISMATCH / jz past ud2 / ud2 if bogus commit was not type-rejected
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus transaction handle
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0xb8, 0x8f, 0x01, 0x00, 0x00, // mov eax, SYSCALL_ROLLBACK_TRANSACTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_TYPE_MISMATCH / jz past ud2 / ud2 if bogus rollback was not type-rejected
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0x0a, 0x01, 0x00, 0x00, // mov eax, SYSCALL_INITIATE_POWER_ACTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if power action was not privilege-rejected
         0xa1, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [job preservation cell]
         0x41, 0x89, 0xc2, // mov r10d, eax

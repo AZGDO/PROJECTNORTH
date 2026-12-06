@@ -6729,6 +6729,24 @@ pub fn nt_create_timer2<
     }
     nt_create_timer(objects, handles, timer_objects, desired_access, 0).map(|(handle, _)| handle)
 }
+/// Narrow NtSetWnfProcessNotificationEvent validation: null handles are
+/// invalid and non-event object types are mismatched. Notification binding
+/// semantics are not implemented.
+pub fn nt_set_wnf_process_notification_event_validation<const N: usize, const H: usize>(
+    objects: &crate::object::ObjectTable<N>,
+    handles: &crate::object::HandleTable<H>,
+    event_handle: u32,
+) -> NtStatus {
+    let _ = objects;
+    let Ok((_, type_tag, _)) = handles.inspect(event_handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if type_tag != crate::object::ObjectTypeTag::Event {
+        return NtStatus::OBJECT_TYPE_MISMATCH;
+    }
+    NtStatus::SUCCESS
+}
+
 /// Narrow NtAllocateReserveObject core: validates the reserve type value
 /// and creates an unnamed reserve object. Reserve accounting semantics are
 /// not implemented.
@@ -12311,5 +12329,15 @@ mod tests {
             Err(NtStatus::INVALID_PARAMETER)
         );
         assert!(nt_allocate_reserve_object(&mut objects, &mut handles, 0, 0).is_ok());
+    }
+
+    #[test]
+    fn wnf_event_validation() {
+        let objects = crate::object::ObjectTable::<8>::new();
+        let handles = crate::object::HandleTable::<8>::new();
+        assert_eq!(
+            nt_set_wnf_process_notification_event_validation(&objects, &handles, 0),
+            NtStatus::INVALID_HANDLE
+        );
     }
 }

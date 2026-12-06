@@ -1,0 +1,12 @@
+{
+  "id": "NT-KE-0053",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "wnf_event_bogus": "0xc0000024",
+    "wnf_event_null": "0xc0000008",
+    "commit_transaction_bogus": "0xc0000024",
+    "rollback_transaction_bogus": "0xc0000024",
+    "initiate_power_action": "0xc0000061"
+  }
+}

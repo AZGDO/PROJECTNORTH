@@ -1,0 +1,28 @@
+id = "NT-KE-0053"
+title = "Notification event and transaction/power handle validation semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0053-blackbox-txn-validation.json: Windows build 20348 validation probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof",
+]
+
+[behavior]
+summary = "NtSetWnfProcessNotificationEvent resolves the handle as STATUS_INVALID_HANDLE for null values and STATUS_OBJECT_TYPE_MISMATCH for non-event objects, transaction commit and rollback report non-transaction handles as STATUS_OBJECT_TYPE_MISMATCH, and NtInitiatePowerAction rejects unprivileged callers as STATUS_PRIVILEGE_NOT_HELD."
+preconditions = ["proof object environment", "unprivileged caller"]
+requirements = [
+    "null notification event handles are STATUS_INVALID_HANDLE",
+    "non-event notification handles are STATUS_OBJECT_TYPE_MISMATCH",
+    "bogus transaction handles are STATUS_OBJECT_TYPE_MISMATCH",
+    "power actions are STATUS_PRIVILEGE_NOT_HELD for unprivileged callers",
+]
+uncertainty = [
+    "real WNF notification binding, transaction outcome processing, transaction object types, and power transition execution are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Handle validation return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
