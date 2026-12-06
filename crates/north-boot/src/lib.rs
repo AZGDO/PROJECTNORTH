@@ -9522,7 +9522,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if argument1 > 1 {
             return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
         }
-        if argument3 != 8 {
+        // Probe-corrected NT-KE-0078: mutant basic information is exactly 8 bytes
+        // while owner information requires exactly 16 bytes.
+        let required_length = if argument1 == 0 { 8 } else { 16 };
+        if argument3 != required_length {
             return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
