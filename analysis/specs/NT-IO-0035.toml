@@ -1,0 +1,18 @@
+id = "NT-IO-0035"
+title = "File set-information class validation probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-IO-0035-blackbox-fileset.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "File position and end-of-file setters require exactly 8 bytes; allocation size setting succeeds; invalid classes are STATUS_INVALID_INFO_CLASS; disposition setting without delete access is STATUS_ACCESS_DENIED."
+preconditions = ["user caller"]
+requirements = ["position information requires exactly 8 bytes", "end-of-file information requires exactly 8 bytes", "invalid classes are STATUS_INVALID_INFO_CLASS", "disposition without delete access is STATUS_ACCESS_DENIED"]
+uncertainty = ["probe build is not a declared target build", "rename and link information classes are unprobed"]
+
+[provenance]
+notes = "File set-information validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

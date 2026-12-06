@@ -1,0 +1,14 @@
+{
+  "spec": "NT-IO-0035",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "setpos_len8": "0x0",
+    "setpos_len4": "0xc0000004",
+    "setclass99": "0xc0000003",
+    "seteof_len8": "0x0",
+    "seteof_len4": "0xc0000004",
+    "setalloc_len8": "0x0",
+    "setdisposition_noaccess": "0xc0000022"
+  }
+}
