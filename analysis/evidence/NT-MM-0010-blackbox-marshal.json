@@ -1,0 +1,11 @@
+{
+  "id": "NT-MM-0010",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "query_interval_profile_null": "0xc0000005",
+    "call_enclave_null": "0xc0000005",
+    "create_private_namespace_null": "0xc0000005",
+    "open_private_namespace_null": "0xc0000005"
+  }
+}
