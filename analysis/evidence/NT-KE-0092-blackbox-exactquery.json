@@ -1,0 +1,15 @@
+{
+  "spec": "NT-KE-0092",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "qev_len4": "0xc0000004",
+    "qev_len8": "0x0",
+    "qev_len16": "0xc0000004 oversized fails",
+    "qsem_len8": "0x0 count correct",
+    "qsem_len12": "0xc0000004",
+    "qioc_len4": "0x0",
+    "qioc_len8": "0xc0000004 oversized fails",
+    "qioc_cls1": "0xc0000003"
+  }
+}

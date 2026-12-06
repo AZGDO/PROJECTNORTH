@@ -1,0 +1,18 @@
+id = "NT-KE-0092"
+title = "Dispatcher object exact length query probes"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-KE-0092-blackbox-exactquery.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Event and semaphore basic queries require exactly 8 bytes and io completion queries exactly 4, with both undersized and oversized buffers failing as STATUS_INFO_LENGTH_MISMATCH; invalid query classes are STATUS_INVALID_INFO_CLASS."
+preconditions = ["user caller"]
+requirements = ["event and semaphore queries are exact-length 8", "io completion queries are exact-length 4", "oversized buffers also fail", "invalid classes are STATUS_INVALID_INFO_CLASS"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Exact-length query behavior probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
