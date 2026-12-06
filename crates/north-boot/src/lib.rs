@@ -568,6 +568,7 @@ const SYSCALL_OPEN_PROCESS_TOKEN_SERVICE: u64 = 0x133;
 const SYSCALL_OPEN_PROCESS_TOKEN_EX_SERVICE: u64 = 0x134;
 const SYSCALL_OPEN_THREAD_TOKEN_EX_SERVICE: u64 = 0x2f;
 const SYSCALL_QUERY_SYSTEM_ENVIRONMENT_VALUE_SERVICE: u64 = 0x16c;
+const SYSCALL_SET_SYSTEM_ENVIRONMENT_VALUE_SERVICE: u64 = 0x1ba;
 const SYSCALL_QUERY_INFORMATION_TOKEN_SERVICE: u64 = 0x21;
 const SYSCALL_QUERY_MULTIPLE_VALUE_KEY_SERVICE: u64 = 0x161;
 const SYSCALL_DEVICE_IO_CONTROL_FILE_SERVICE: u64 = 0x7;
@@ -3579,6 +3580,23 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return 0;
+    }
+    if service == SYSCALL_SET_SYSTEM_ENVIRONMENT_VALUE_SERVICE {
+        return match north_core::system_calls::nt_set_system_environment_value(
+            argument0 != 0,
+            argument1 != 0,
+        ) {
+            Ok(()) => 0,
+            Err(status) => {
+                if status == north_core::NtStatus::PRIVILEGE_NOT_HELD {
+                    serial::print_str(
+                        "NORTH: system environment set proof ok
+",
+                    );
+                }
+                u64::from(status.0)
+            }
+        };
     }
     if service == SYSCALL_QUERY_SYSTEM_ENVIRONMENT_VALUE_SERVICE {
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -13917,6 +13935,21 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if environment query was not privilege-rejected
+        0x49, 0xba, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, environment name scratch
+        0x48, 0xba, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, environment value scratch
+        0xb8, 0xba, 0x01, 0x00, 0x00, // mov eax, SYSCALL_SET_SYSTEM_ENVIRONMENT_VALUE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if environment set was not privilege-rejected
+        0x4d, 0x31, 0xd2, // xor r10, r10 (null name)
+        0x48, 0xba, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, environment value scratch
+        0xb8, 0xba, 0x01, 0x00, 0x00, // mov eax, SYSCALL_SET_SYSTEM_ENVIRONMENT_VALUE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-name environment set was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

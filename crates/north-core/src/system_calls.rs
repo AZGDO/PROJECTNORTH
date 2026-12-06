@@ -6322,6 +6322,18 @@ pub fn nt_query_system_environment_value(
     }
     Err(NtStatus::PRIVILEGE_NOT_HELD)
 }
+/// Narrow NtSetSystemEnvironmentValue: the proof context holds no system
+/// environment privilege, so well-formed sets are STATUS_PRIVILEGE_NOT_HELD
+/// after null-string validation as probed.
+pub fn nt_set_system_environment_value(
+    name_present: bool,
+    value_present: bool,
+) -> Result<(), NtStatus> {
+    if !name_present || !value_present {
+        return Err(NtStatus::ACCESS_VIOLATION);
+    }
+    Err(NtStatus::PRIVILEGE_NOT_HELD)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11597,6 +11609,22 @@ mod tests {
         );
         assert_eq!(
             nt_query_system_environment_value(true, false),
+            Err(NtStatus::ACCESS_VIOLATION)
+        );
+    }
+
+    #[test]
+    fn set_system_environment_value_validation() {
+        assert_eq!(
+            nt_set_system_environment_value(true, true),
+            Err(NtStatus::PRIVILEGE_NOT_HELD)
+        );
+        assert_eq!(
+            nt_set_system_environment_value(false, true),
+            Err(NtStatus::ACCESS_VIOLATION)
+        );
+        assert_eq!(
+            nt_set_system_environment_value(true, false),
             Err(NtStatus::ACCESS_VIOLATION)
         );
     }
