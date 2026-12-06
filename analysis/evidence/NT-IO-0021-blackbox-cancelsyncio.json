@@ -1,0 +1,14 @@
+{
+  "id": "NT-IO-0021",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "valid_thread_nothing_pending": "0xc0000225, iosb.status written 0xc0000225",
+    "file_handle_as_thread": "0xc0000024",
+    "process_handle_as_thread": "0xc0000024",
+    "bogus_handle": "0xc0000008",
+    "null_input_iosb": "0xc0000225 (tolerated)",
+    "null_result_iosb": "0xc0000005",
+    "pseudo_current_thread": "accepted, 0xc0000225"
+  }
+}

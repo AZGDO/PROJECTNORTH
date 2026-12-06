@@ -1,0 +1,29 @@
+id = "NT-IO-0021"
+title = "NtCancelSynchronousIoFile validation semantics"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-IO-0021-blackbox-cancelsyncio.json: Windows build 20348 cancel-synchronous probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered cancel-synchronous validation",
+]
+
+[behavior]
+summary = "NtCancelSynchronousIoFile requires a thread handle; file and process handles are STATUS_OBJECT_TYPE_MISMATCH, invalid handles are STATUS_INVALID_HANDLE, a valid thread with nothing pending is STATUS_NOT_FOUND with the result status written back, the input I/O status block may be null, and a null result pointer is STATUS_ACCESS_VIOLATION."
+preconditions = ["no synchronous I/O cancellation tracking exists yet"]
+requirements = [
+    "non-thread handles are STATUS_OBJECT_TYPE_MISMATCH",
+    "invalid handles are STATUS_INVALID_HANDLE",
+    "valid thread with nothing pending is STATUS_NOT_FOUND with writeback",
+    "null input I/O status block is tolerated",
+    "null result I/O status block is STATUS_ACCESS_VIOLATION",
+]
+uncertainty = [
+    "actual synchronous I/O cancellation, cross-thread cancellation races, and alertable wait interactions are unimplemented",
+]
+
+[provenance]
+notes = "Type-mismatch matrix, not-found semantics, writeback, and null-pointer validation probed live via ctypes/ntdll on a Windows host with real and pseudo thread handles; implementation is clean-room Rust from this specification."

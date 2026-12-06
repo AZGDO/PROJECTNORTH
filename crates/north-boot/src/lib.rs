@@ -582,6 +582,7 @@ const SYSCALL_QUERY_IO_COMPLETION_SERVICE: u64 = 0x15e;
 const SYSCALL_OPEN_THREAD_TOKEN_SERVICE: u64 = 0x24;
 const SYSCALL_CANCEL_IO_FILE_SERVICE: u64 = 0x5d;
 const SYSCALL_CANCEL_IO_FILE_EX_SERVICE: u64 = 0x94;
+const SYSCALL_CANCEL_SYNCHRONOUS_IO_FILE_SERVICE: u64 = 0x95;
 const SYSCALL_ADD_ATOM_SERVICE: u64 = 0x47;
 const SYSCALL_FIND_ATOM_SERVICE: u64 = 0x14;
 const SYSCALL_DELETE_ATOM_SERVICE: u64 = 0xd8;
@@ -2368,6 +2369,31 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             if unsafe { write_user_memory(root, result_iosb, block.as_ptr(), 16) } {
                 serial::print_str(
                     "NORTH: cancel io file ex proof ok
+",
+                );
+            }
+        }
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_CANCEL_SYNCHRONOUS_IO_FILE_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let result_iosb = argument2;
+        if result_iosb == 0 || !unsafe { probe_user_memory(root, result_iosb, 16) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let status = north_core::system_calls::nt_cancel_synchronous_io_file(
+            objects,
+            handles,
+            argument0 as u32,
+        );
+        if status == north_core::NtStatus::NOT_FOUND {
+            let mut block = [0u8; 16];
+            block[..4].copy_from_slice(&status.0.to_le_bytes());
+            if unsafe { write_user_memory(root, result_iosb, block.as_ptr(), 16) } {
+                serial::print_str(
+                    "NORTH: cancel synchronous io file proof ok
 ",
                 );
             }
@@ -11961,6 +11987,31 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if cancel-ex null result was not rejected
+        0xa1, 0x40, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [preserved file handle cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx
+        0x49, 0xb8, 0x28, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, cancel io status block cell
+        0xb8, 0x95, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CANCEL_SYNCHRONOUS_IO_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_TYPE_MISMATCH / jz past ud2 / ud2 if cancel-sync file-as-thread was not type mismatch
+        0x41, 0xba, 0x0d, 0xf0, 0xad, 0xba, // mov r10d, 0xbaadf00d
+        0x31, 0xd2, // xor edx, edx
+        0x49, 0xb8, 0x28, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, cancel io status block cell
+        0xb8, 0x95, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CANCEL_SYNCHRONOUS_IO_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if cancel-sync bogus handle was not rejected
+        0x31, 0xd2, // xor edx, edx
+        0x4d, 0x31, 0xc0, // xor r8, r8 (null result iosb)
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0xb8, 0x95, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CANCEL_SYNCHRONOUS_IO_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if cancel-sync null result was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

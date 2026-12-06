@@ -5630,6 +5630,23 @@ pub fn nt_cancel_io_file_ex<const N: usize, const H: usize>(
     let _ = objects;
     NtStatus::NOT_FOUND
 }
+/// Narrow NtCancelSynchronousIoFile: requires a thread handle; nothing
+/// pending is STATUS_NOT_FOUND rather than success.
+pub fn nt_cancel_synchronous_io_file<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> NtStatus {
+    let (_, type_tag, _) = match handles.inspect(handle) {
+        Ok(entry) => entry,
+        Err(_) => return NtStatus::INVALID_HANDLE,
+    };
+    if type_tag != crate::object::ObjectTypeTag::Thread {
+        return NtStatus::OBJECT_TYPE_MISMATCH;
+    }
+    let _ = objects;
+    NtStatus::NOT_FOUND
+}
 
 pub fn nt_lock_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &ObjectTable<N>,
@@ -10221,6 +10238,47 @@ mod tests {
         assert_eq!(
             nt_cancel_io_file_ex(&objects, &handles, 0xbaadf00d),
             NtStatus::INVALID_HANDLE
+        );
+    }
+
+    #[test]
+    fn cancel_synchronous_io_file_validation() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut store = crate::file::FileStore::<4>::default();
+        let (file, _) = nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\cs",
+            0x1f01ff,
+            crate::file::FILE_CREATE,
+            0,
+            0,
+        )
+        .expect("create");
+        assert_eq!(
+            nt_cancel_synchronous_io_file(&objects, &handles, file),
+            NtStatus::OBJECT_TYPE_MISMATCH
+        );
+        assert_eq!(
+            nt_cancel_synchronous_io_file(&objects, &handles, 0xdead),
+            NtStatus::INVALID_HANDLE
+        );
+        let thread_object = objects
+            .create(crate::object::ObjectTypeTag::Thread)
+            .expect("thread object");
+        let thread = handles
+            .open(
+                &mut objects,
+                thread_object,
+                crate::object::ObjectTypeTag::Thread,
+                0x1f0003,
+            )
+            .expect("thread handle");
+        assert_eq!(
+            nt_cancel_synchronous_io_file(&objects, &handles, thread),
+            NtStatus::NOT_FOUND
         );
     }
 }
