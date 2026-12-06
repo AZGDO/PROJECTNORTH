@@ -1,0 +1,16 @@
+{
+  "spec": "NT-PS-0039",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "testalert": "0x0",
+    "yield": "0x40000024",
+    "alert_self": "0x0",
+    "alert_bogus": "0xc0000008",
+    "alertresume_self": "0x0",
+    "alert_event": "0xc0000024",
+    "resume_bogus": "0xc0000008",
+    "suspend_bogus": "0xc0000008",
+    "suspend_nullcnt_bogus": "0xc0000008"
+  }
+}

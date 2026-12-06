@@ -1,0 +1,18 @@
+id = "NT-PS-0039"
+title = "Alert, yield, and thread suspension validation probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0039-blackbox-alert.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtTestAlert succeeds with no pending alerts; NtYieldExecution returns the informational STATUS_NO_YIELD_PERFORMED when no other thread is ready; NtAlertThread and NtAlertResumeThread accept the current-thread pseudo handle, reject bogus handles with STATUS_INVALID_HANDLE and wrong-type handles with STATUS_OBJECT_TYPE_MISMATCH."
+preconditions = ["user caller"]
+requirements = ["test alert with no alerts is STATUS_SUCCESS", "yield with no peers is STATUS_NO_YIELD_PERFORMED", "alert of the current-thread pseudo handle succeeds", "alert of a bogus handle is STATUS_INVALID_HANDLE", "alert of a non-thread handle is STATUS_OBJECT_TYPE_MISMATCH", "resume and suspend of bogus handles are STATUS_INVALID_HANDLE"]
+uncertainty = ["probe build is not a declared target build", "yield success when a peer exists is unprobed in this probe set", "alert delivery semantics are unprobed"]
+
+[provenance]
+notes = "Alert and yield behaviors probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
