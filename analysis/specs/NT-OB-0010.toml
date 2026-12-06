@@ -16,6 +16,7 @@ requirements = [
   "creation with Attributes zero yields a handle whose ObjectBasicInformation Attributes are zero",
   "unsupported OBJECT_ATTRIBUTES bits such as 0x8 are rejected with INVALID_PARAMETER even when combined with supported bits",
   "OBJ_INHERIT propagation applies uniformly to event, semaphore, mutant, and timer creation and open paths",
+  "unnamed objects created through OBJECT_ATTRIBUTES without a name still propagate OBJ_INHERIT to the resulting handle",
 ]
 uncertainty = [
   "This is not complete handle-inheritance semantics: child process creation and inheritance do not exist",
