@@ -4409,6 +4409,56 @@ pub fn nt_query_key<const N: usize, const H: usize, const KEYS: usize, const VAL
     output: &mut [u8],
     return_length: &mut usize,
 ) -> NtStatus {
+    if information_class == KEY_NODE_INFORMATION_CLASS
+        || information_class == KEY_FULL_INFORMATION_CLASS
+    {
+        let key_index = match registry_key_index(objects, handles, handle) {
+            Ok(index) => index,
+            Err(status) => return status,
+        };
+        let name = match hive.key_name_bytes(key_index) {
+            Ok(name) => name,
+            Err(_) => return NtStatus::INVALID_HANDLE,
+        };
+        if information_class == KEY_NODE_INFORMATION_CLASS {
+            let utf16_len = name.len() * 2;
+            let required = 24 + utf16_len;
+            *return_length = required;
+            if output.len() < required {
+                return NtStatus::BUFFER_TOO_SMALL;
+            }
+            output[..required].fill(0);
+            output[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+            output[20..24].copy_from_slice(&(utf16_len as u32).to_le_bytes());
+            for (position, byte) in name.iter().enumerate() {
+                output[24 + position * 2] = *byte;
+            }
+            return NtStatus::SUCCESS;
+        }
+        let required = 44;
+        *return_length = required;
+        if output.len() < required {
+            return NtStatus::BUFFER_TOO_SMALL;
+        }
+        output[..required].fill(0);
+        output[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut subkey_count = 0u32;
+        let mut max_name_len = 0u32;
+        for child_index in hive.enumerate_children(key_index) {
+            subkey_count += 1;
+            if let Ok(child_name) = hive.key_name_bytes(child_index) {
+                max_name_len = max_name_len.max(child_name.len() as u32 * 2);
+            }
+        }
+        let mut value_count = 0u32;
+        for _value in hive.enumerate_values(key_index) {
+            value_count += 1;
+        }
+        output[20..24].copy_from_slice(&subkey_count.to_le_bytes());
+        output[24..28].copy_from_slice(&max_name_len.to_le_bytes());
+        output[32..36].copy_from_slice(&value_count.to_le_bytes());
+        return NtStatus::SUCCESS;
+    }
     if information_class != KEY_BASIC_INFORMATION_CLASS {
         return NtStatus::INVALID_PARAMETER;
     }
@@ -4435,6 +4485,8 @@ pub fn nt_query_key<const N: usize, const H: usize, const KEYS: usize, const VAL
     NtStatus::SUCCESS
 }
 
+const KEY_NODE_INFORMATION_CLASS: u32 = 1;
+const KEY_FULL_INFORMATION_CLASS: u32 = 2;
 pub const KEY_VALUE_BASIC_INFORMATION_CLASS: u32 = 0;
 
 /// Narrow NtEnumerateValueKey foundation: enumerate value names with KeyValueBasicInformation layout.
