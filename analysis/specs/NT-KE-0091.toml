@@ -1,0 +1,18 @@
+id = "NT-KE-0091"
+title = "Timer query and cancel probes"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/executive_sync.rs"
+tests = ["analysis/evidence/NT-KE-0091-blackbox-timerquery.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Timer basic queries require exactly 16 bytes with shorter buffers reporting STATUS_INFO_LENGTH_MISMATCH; canceling an unset timer succeeds with a false previous state; canceling a set timer reports whether it was already signaled."
+preconditions = ["user caller", "timer handle"]
+requirements = ["query length must be exactly 16", "canceling unset timers succeeds false", "cancel previous state reflects signal state"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Timer query probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

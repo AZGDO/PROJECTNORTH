@@ -1,0 +1,12 @@
+{
+  "spec": "NT-KE-0091",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "qtimer_len8": "0xc0000004",
+    "qtimer_len16": "0x0 rl 0x10",
+    "cancel_unset": "0x0 state 0",
+    "set_fresh": "0x0 prev 0",
+    "cancel_set": "0x0"
+  }
+}
