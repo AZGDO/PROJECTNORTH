@@ -1,0 +1,10 @@
+{
+  "id": "NT-KE-0041",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "len192": "0x0 rl 192",
+    "len191": "0xc0000004 rl 192",
+    "len4096": "0x0 rl 192"
+  }
+}

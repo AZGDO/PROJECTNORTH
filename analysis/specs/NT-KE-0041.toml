@@ -1,0 +1,26 @@
+id = "NT-KE-0041"
+title = "NtQuerySystemInformation SystemInterruptInformation narrow semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0041-blackbox-systeminterrupt.json: Windows build 20348 interrupt information probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered interrupt information proof",
+]
+
+[behavior]
+summary = "SystemInterruptInformation requires at least 192 output bytes: shorter buffers are STATUS_INFO_LENGTH_MISMATCH with the required length reported and sufficient buffers succeed with 192 bytes written."
+preconditions = ["single-processor proof environment"]
+requirements = [
+    "buffers of 192 bytes or more succeed with return length 192",
+    "shorter buffers are STATUS_INFO_LENGTH_MISMATCH with return length 192",
+]
+uncertainty = [
+    "real interrupt counting, per-vector distribution, and multi-processor extension are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Minimum-length semantics and return-length writeback probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
