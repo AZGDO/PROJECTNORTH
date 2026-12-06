@@ -1,0 +1,17 @@
+{
+  "spec": "NT-PS-0050",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "notes": "8-byte garbage input probes of ProcessInformationClass 0..59 set paths",
+  "probes": {
+    "successes": [15,32,33,40],
+    "info_length_mismatch": [1,5,6,9,12,17,18,19,22,24,25,29,31,34,35,39,41,45,46,48,53,54,57,59],
+    "invalid_info_class": [0,2,3,4,7,14,20,26,27,28,30,36,37,38,43,44,47,50,51,55,58],
+    "privilege_not_held": [8,16],
+    "not_implemented": [10,11,13],
+    "invalid_parameter": [21,49,56],
+    "invalid_handle": [23],
+    "not_supported": [52],
+    "class42": "0xc0000048"
+  }
+}

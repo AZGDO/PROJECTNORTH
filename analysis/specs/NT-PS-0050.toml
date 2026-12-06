@@ -1,0 +1,18 @@
+id = "NT-PS-0050"
+title = "Process set-information class inventory probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0050-blackbox-procset.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Setting process information classes produces a mixed matrix of exact-length mismatches, invalid classes, privilege requirements, and rare successes with small inputs on the current process."
+preconditions = ["user caller", "current process pseudo handle"]
+requirements = ["invalid classes are STATUS_INVALID_INFO_CLASS", "wrong lengths are STATUS_INFO_LENGTH_MISMATCH", "privileged classes are STATUS_PRIVILEGE_NOT_HELD", "classes 15, 32, 33, and 40 accept small inputs on this build"]
+uncertainty = ["probe build is not a declared target build", "some probes may have mutated process state", "semantics of successful classes are unprobed"]
+
+[provenance]
+notes = "Process set-information classes probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

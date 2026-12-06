@@ -1,0 +1,14 @@
+{
+  "spec": "NT-KE-0084",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "pulse_manual_state": 0,
+    "pulse_auto_state": 0,
+    "after_set_state": 1,
+    "reset_prev": 1,
+    "after_reset_state": 0,
+    "query_event_on_sem": "0xc0000024",
+    "set_event_on_sem": "0xc0000024"
+  }
+}
