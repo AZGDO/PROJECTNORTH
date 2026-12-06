@@ -1,0 +1,27 @@
+id = "NT-OB-0011"
+title = "Directory object creation and root-relative naming foundation"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-OB-0011-blackbox-directory-object.json: Windows black-box directory create/open/root-relative facts"]
+
+[behavior]
+summary = "Directory objects are named or unnamed object-table objects wrapping a namespace. NtCreateDirectoryObject with a duplicate name collides, NtOpenDirectoryObject opens existing directories or reports OBJECT_NAME_NOT_FOUND, OBJECT_ATTRIBUTES RootDirectory selects the namespace for relative object names, and an absolute name combined with a nonzero root directory is OBJECT_PATH_SYNTAX_BAD."
+preconditions = ["fixed-capacity object and directory tables", "single flat root namespace per directory object in the narrow foundation"]
+requirements = [
+  "unnamed directory creation with null object attributes succeeds",
+  "duplicate directory names are OBJECT_NAME_COLLISION",
+  "opening a missing directory is OBJECT_NAME_NOT_FOUND",
+  "objects can be created inside a directory through a root handle and relative name",
+  "absolute names with a nonzero root directory are OBJECT_PATH_SYNTAX_BAD",
+]
+uncertainty = [
+  "black-box observations were recorded on Windows build 20348 rather than a target build",
+  "nested directory hierarchy, symbolic links, case sensitivity interactions, exact access masks, and validation ordering outside probed cases remain unresolved",
+]
+
+[provenance]
+notes = "Uses controlled black-box observations in analysis/evidence/NT-OB-0011-blackbox-directory-object.json; no Microsoft implementation code or decompiler pseudocode is used."

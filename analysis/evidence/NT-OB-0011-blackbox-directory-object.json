@@ -1,0 +1,25 @@
+{
+  "windows_version": "sys.getwindowsversion(major=10, minor=0, build=20348, platform=2, service_pack='')",
+  "create_root_dir": {
+    "status": "0x00000000",
+    "handle": "0x1a0"
+  },
+  "open_existing": {
+    "status": "0x00000000"
+  },
+  "open_missing": {
+    "status": "0xc0000034"
+  },
+  "create_duplicate": {
+    "status": "0xc0000035"
+  },
+  "create_event_in_dir": {
+    "status": "0x00000000"
+  },
+  "create_absolute_with_root": {
+    "status": "0xc000003b"
+  },
+  "create_null_attributes": {
+    "status": "0x00000000"
+  }
+}
