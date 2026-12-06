@@ -2697,6 +2697,61 @@ pub fn nt_wait_timer<
     }
 }
 
+/// Timeout-aware timer wait in the continuation-less deterministic model.
+/// Signaled acquisition succeeds immediately; an unsignaled wait queues with
+/// the armed deadline and reports STATUS_PENDING. Already-expired deadlines
+/// degrade to zero-timeout semantics without blocking.
+pub fn nt_wait_timer_timeout<
+    const N: usize,
+    const H: usize,
+    const TIMERS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    timer_objects: &mut TimerObjectTable<TIMERS, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+    deadline_tick: u64,
+    current_tick: u64,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Timer, EVENT_SYNCHRONIZE) {
+        Ok(object) => object,
+        Err(error) => return event_status_error(error),
+    };
+    if objects.metadata(object, ObjectTypeTag::Timer).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let Some(timer) = timer_objects.timer_mut_for_object(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    let expired = deadline_tick <= current_tick;
+    if expired && !timer.signaled() {
+        return NtStatus::TIMEOUT;
+    }
+    if !expired && scheduler.arm_current_deadline(deadline_tick).is_err() {
+        return NtStatus::UNSUCCESSFUL;
+    }
+    if objects.reference(object, ObjectTypeTag::Timer).is_err() {
+        let _ = scheduler.clear_current_deadline();
+        return NtStatus::UNSUCCESSFUL;
+    }
+    match timer.wait(scheduler) {
+        Ok(AcquireOutcome::Acquired) | Ok(AcquireOutcome::AlreadyOwned) => {
+            let _ = scheduler.clear_current_deadline();
+            let _ = objects.dereference(object, ObjectTypeTag::Timer);
+            NtStatus::SUCCESS
+        }
+        Ok(AcquireOutcome::Queued) => NtStatus::PENDING,
+        Ok(AcquireOutcome::AcquiredAbandoned) | Err(_) => {
+            let _ = scheduler.clear_current_deadline();
+            let _ = objects.dereference(object, ObjectTypeTag::Timer);
+            NtStatus::UNSUCCESSFUL
+        }
+    }
+}
+
 /// Internal clock-integration hook: expire one timer object if it is due at
 /// the supplied logical tick. This is deliberately not modeled as a user
 /// syscall because expiration is clock-driven rather than caller-driven.
@@ -3076,6 +3131,15 @@ pub fn nt_wait_core_dispatcher_object_timeout<
             objects,
             handles,
             tables.mutants,
+            scheduler,
+            handle,
+            deadline_tick,
+            current_tick,
+        ),
+        ObjectTypeTag::Timer => nt_wait_timer_timeout(
+            objects,
+            handles,
+            tables.timers,
             scheduler,
             handle,
             deadline_tick,

@@ -26,7 +26,7 @@ requirements = [
 ]
 uncertainty = [
     "delivery of the final STATUS_TIMEOUT to a resumed thread awaits blocking syscall integration; the deterministic model reports STATUS_PENDING when queuing",
-    "finite multi-object waits are marshaled only for wait-any; wait-all finite waits remain NOT_IMPLEMENTED, and timer objects are not yet timeout-wired in the type-dispatched single wait",
+    "finite multi-object waits are marshaled only for wait-any; wait-all finite waits remain NOT_IMPLEMENTED",
     "ring3 evidence covers immediate acquisition only; hardware-tick expiry is proven for kernel threads but ring3 threads do not yet block inside wait syscalls",
     "multiprocessor wake racing, alertable waits, APC interruption, exact NT timeout rounding against the real clock interrupt, and timeout ordering across contending waiters remain unimplemented",
 ]
