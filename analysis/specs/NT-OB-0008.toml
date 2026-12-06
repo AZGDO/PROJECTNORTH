@@ -1,0 +1,29 @@
+id = "NT-OB-0008"
+title = "ObjectBasicInformation query serialization foundation"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["cargo test --workspace: north-core object basic-information layout, access, count, validation-order, and error tests", "scripts/run_boot_proof.py: ring3 target-numbered NtQueryObject ObjectBasicInformation marshaling evidence", "analysis/evidence/NT-OB-0008-blackbox-query-object.json: Windows black-box length, error ordering, optional ReturnLength, and Event scalar-field facts"]
+
+[behavior]
+summary = "The object foundation serializes the fixed 56-byte x64 ObjectBasicInformation structure for handles in the narrow object model. It reports zero handle attributes, the handle's granted access, the number of live handles to the object in the fixed handle table, the fixed object reference count in PointerCount, narrow Event pool/type-size compatibility constants, the stored security-descriptor byte length, and zero CreationTime. ReturnLength is optional and, when present, receives 56 only on successful serialization."
+preconditions = ["only information class ObjectBasicInformation zero is implemented", "the proof covers the narrow fixed-table object model and ring3 Event handle", "ObjectNameInformation, ObjectTypeInformation, ObjectTypesInformation, handle flags, kernel object pointer accounting, quotas, object creation timestamps, exact name/type size calculation, and complete type coverage are outside this foundation"]
+requirements = [
+  "invalid or stale handles fail before information-class or length validation",
+  "unsupported information classes return INVALID_INFO_CLASS before output-length validation",
+  "ObjectBasicInformation requires exactly 56 output bytes; shorter or longer lengths return INFO_LENGTH_MISMATCH without writing ReturnLength",
+  "a null output with the correct length and an invalid nonzero ReturnLength pointer produce ACCESS_VIOLATION without output mutation in the syscall marshaling layer",
+  "a null ReturnLength pointer is valid on success",
+  "successful output uses exact little-endian x64 field layout and writes ReturnLength 56 when requested",
+]
+uncertainty = [
+  "This is not complete NtQueryObject semantics",
+  "black-box observations were recorded on Windows build 20348, which is not one of the target builds; target-version confirmation remains open",
+  "PointerCount is modeled from fixed proof references rather than Windows object-manager pointer accounting, Event pool/type sizes are narrow compatibility constants rather than complete allocator/type accounting, namespace name size is not modeled, exact validation order outside the probed cases, object-specific attributes, creation time, and concurrency-visible count ordering remain unresolved",
+]
+
+[provenance]
+notes = "Uses the fixed public OBJECT_BASIC_INFORMATION layout facts and controlled black-box observations recorded in analysis/evidence/NT-OB-0008-blackbox-query-object.json. No Microsoft implementation code or decompiler pseudocode is used."

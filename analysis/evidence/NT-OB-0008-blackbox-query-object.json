@@ -1,0 +1,92 @@
+{
+  "windows_version": "sys.getwindowsversion(major=10, minor=0, build=20348, platform=2, service_pack='')",
+  "basic_len56": {
+    "status": "0x00000000",
+    "return_length": 56,
+    "fields": {
+      "attributes": 0,
+      "granted_access": "0x001f0003",
+      "handle_count": 1,
+      "paged_pool_charge": 0,
+      "nonpaged_pool_charge": 112,
+      "name_info_size": 0,
+      "type_info_size": 116,
+      "security_descriptor_size": 0,
+      "creation_time_nonzero": false
+    }
+  },
+  "basic_len55": {
+    "status": "0xc0000004",
+    "return_length": 2863311530
+  },
+  "basic_len0": {
+    "status": "0xc0000004",
+    "return_length": 2863311530
+  },
+  "invalid_class": {
+    "status": "0xc0000003",
+    "return_length": 2863311530,
+    "fields": {
+      "attributes": 0,
+      "granted_access": "0x00000000",
+      "handle_count": 0,
+      "paged_pool_charge": 0,
+      "nonpaged_pool_charge": 0,
+      "name_info_size": 0,
+      "type_info_size": 0,
+      "security_descriptor_size": 0,
+      "creation_time_nonzero": false
+    }
+  },
+  "invalid_handle": {
+    "status": "0xc0000008",
+    "return_length": 2863311530,
+    "fields": {
+      "attributes": 0,
+      "granted_access": "0x00000000",
+      "handle_count": 0,
+      "paged_pool_charge": 0,
+      "nonpaged_pool_charge": 0,
+      "name_info_size": 0,
+      "type_info_size": 0,
+      "security_descriptor_size": 0,
+      "creation_time_nonzero": false
+    }
+  },
+  "null_buffer_len56": {
+    "status": "0xc0000005",
+    "return_length": 2863311530
+  },
+  "null_buffer_len0": {
+    "status": "0xc0000004",
+    "return_length": 2863311530
+  },
+  "bad_return_pointer": {
+    "status": "0xc0000005",
+    "fields": {
+      "attributes": 0,
+      "granted_access": "0x00000000",
+      "handle_count": 0,
+      "paged_pool_charge": 0,
+      "nonpaged_pool_charge": 0,
+      "name_info_size": 0,
+      "type_info_size": 0,
+      "security_descriptor_size": 0,
+      "creation_time_nonzero": false
+    }
+  },
+  "null_return_pointer": {
+    "status": "0x00000000",
+    "fields": {
+      "attributes": 0,
+      "granted_access": "0x001f0003",
+      "handle_count": 1,
+      "paged_pool_charge": 0,
+      "nonpaged_pool_charge": 112,
+      "name_info_size": 0,
+      "type_info_size": 116,
+      "security_descriptor_size": 0,
+      "creation_time_nonzero": false
+    }
+  }
+}

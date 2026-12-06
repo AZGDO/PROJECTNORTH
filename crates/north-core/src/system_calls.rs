@@ -2564,6 +2564,60 @@ pub fn nt_wait_core_dispatcher_object_zero_timeout<
     )
 }
 
+pub const OBJECT_BASIC_INFORMATION_BYTES: usize = 56;
+pub const OBJECT_BASIC_INFORMATION_CLASS: u32 = 0;
+
+/// Serialize the narrow fixed-layout ObjectBasicInformation query for a core
+/// object handle. Counts and charges are derived from the fixed proof object
+/// model; namespace name size, object creation time, and complete pool/type
+/// accounting are not production semantics.
+pub fn nt_query_object_basic_information<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+) -> NtStatus {
+    let Ok((object, type_tag, granted_access)) = handles.inspect(handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if information_class != OBJECT_BASIC_INFORMATION_CLASS {
+        return NtStatus::INVALID_INFO_CLASS;
+    }
+    if output.len() != OBJECT_BASIC_INFORMATION_BYTES {
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    let references = objects.references(object, type_tag).unwrap_or(0);
+    let handle_count = handles.handle_count_for_object(object, type_tag);
+    let security_descriptor_size = objects
+        .security_descriptor(object, type_tag)
+        .ok()
+        .flatten()
+        .map_or(0, |descriptor| descriptor.len() as u32);
+    let (nonpaged_pool_charge, type_info_size) = match type_tag {
+        ObjectTypeTag::Event => (112u32, 116u32),
+        _ => (0, 0),
+    };
+
+    output.fill(0);
+    let mut write32 = |offset: usize, value: u32| {
+        output[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    write32(0, 0);
+    write32(4, granted_access);
+    write32(8, handle_count as u32);
+    write32(12, references);
+    write32(16, 0);
+    write32(20, nonpaged_pool_charge);
+    write32(36, 0);
+    write32(40, type_info_size);
+    write32(44, security_descriptor_size);
+    output[48..56].copy_from_slice(&0u64.to_le_bytes());
+    *return_length = OBJECT_BASIC_INFORMATION_BYTES;
+    NtStatus::SUCCESS
+}
+
 /// Query the stored self-relative security descriptor for a handle whose
 /// object type participates in the narrow core object-security model. Missing
 /// descriptors are explicitly unsupported because production default security
@@ -4544,6 +4598,72 @@ mod tests {
             decode_nt_wait_timeout(Some(99)),
             NtWaitTimeoutValue::Absolute100ns(99)
         );
+    }
+
+    #[test]
+    fn query_object_basic_information_serializes_layout_and_validates_exact_length() {
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<2>::new();
+        let object = objects.create(ObjectTypeTag::Event).unwrap();
+        let first = handles
+            .open(&mut objects, object, ObjectTypeTag::Event, EVENT_ALL_ACCESS)
+            .unwrap();
+        let _second = handles
+            .open(
+                &mut objects,
+                object,
+                ObjectTypeTag::Event,
+                EVENT_QUERY_STATE,
+            )
+            .unwrap();
+        let mut output = [0u8; OBJECT_BASIC_INFORMATION_BYTES];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_object_basic_information(
+                &objects,
+                &handles,
+                first,
+                OBJECT_BASIC_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, OBJECT_BASIC_INFORMATION_BYTES);
+        assert_eq!(u32::from_le_bytes(output[0..4].try_into().unwrap()), 0);
+        assert_eq!(
+            u32::from_le_bytes(output[4..8].try_into().unwrap()),
+            EVENT_ALL_ACCESS
+        );
+        assert_eq!(u32::from_le_bytes(output[8..12].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(output[12..16].try_into().unwrap()), 3);
+        assert_eq!(u32::from_le_bytes(output[20..24].try_into().unwrap()), 112);
+        assert_eq!(u32::from_le_bytes(output[40..44].try_into().unwrap()), 116);
+        let mut sentinel = 77usize;
+        assert_eq!(
+            nt_query_object_basic_information(
+                &objects,
+                &handles,
+                first,
+                OBJECT_BASIC_INFORMATION_CLASS,
+                &mut output[..55],
+                &mut sentinel,
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(sentinel, 77);
+        assert_eq!(
+            nt_query_object_basic_information(
+                &objects,
+                &handles,
+                u32::MAX,
+                OBJECT_BASIC_INFORMATION_CLASS,
+                &mut output,
+                &mut sentinel,
+            ),
+            NtStatus::INVALID_HANDLE
+        );
+        assert_eq!(sentinel, 77);
     }
 
     #[test]

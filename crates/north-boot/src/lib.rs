@@ -22,10 +22,10 @@ use north_core::system_calls::{
     nt_create_named_timer, nt_create_semaphore, nt_create_timer, nt_duplicate_handle,
     nt_expire_due_timers, nt_open_named_event, nt_open_named_mutant, nt_open_named_semaphore,
     nt_open_named_timer, nt_pulse_event, nt_query_event_state, nt_query_mutant,
-    nt_query_security_object, nt_query_semaphore_state, nt_query_timer, nt_release_mutant,
-    nt_release_semaphore, nt_reset_event, nt_set_event, nt_set_security_object, nt_set_timer,
-    nt_signal_and_wait_core_dispatcher_object, nt_wait_core_dispatcher_object,
-    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
+    nt_query_object_basic_information, nt_query_security_object, nt_query_semaphore_state,
+    nt_query_timer, nt_release_mutant, nt_release_semaphore, nt_reset_event, nt_set_event,
+    nt_set_security_object, nt_set_timer, nt_signal_and_wait_core_dispatcher_object,
+    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
     nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer,
     relative_100ns_to_ticks_rounding_up, CoreDispatcherTables, EventObjectTable, MutantObjectTable,
     NamedCreateDisposition, NamedEventCreateRequest, NamedMutantCreateRequest,
@@ -458,6 +458,7 @@ const SYSCALL_PROOF_SERVICE: u64 = 0x4e;
 const SYSCALL_EVENT_CREATE_SERVICE: u64 = 0x48;
 const SYSCALL_EVENT_OPEN_SERVICE: u64 = 0x40;
 const SYSCALL_EVENT_CLOSE_SERVICE: u64 = 0x0f;
+const SYSCALL_QUERY_OBJECT_SERVICE: u64 = 0x10;
 const SYSCALL_QUERY_SECURITY_OBJECT_SERVICE: u64 = 0x168;
 const SYSCALL_SET_SECURITY_OBJECT_SERVICE: u64 = 0x1b9;
 const SYSCALL_DUPLICATE_OBJECT_SERVICE: u64 = 0x3c;
@@ -2069,6 +2070,72 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
             status.0
         ));
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_QUERY_OBJECT_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+        if handles.inspect(argument0 as u32).is_err() {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        if argument1 != u64::from(north_core::system_calls::OBJECT_BASIC_INFORMATION_CLASS) {
+            return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
+        }
+        if argument3 != u64::from(north_core::system_calls::OBJECT_BASIC_INFORMATION_BYTES as u32) {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+        }
+        if argument2 == 0
+            || !unsafe {
+                probe_user_writable_memory(
+                    root,
+                    argument2,
+                    north_core::system_calls::OBJECT_BASIC_INFORMATION_BYTES,
+                )
+            }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if return_length_pointer != 0
+            && !unsafe { probe_user_writable_memory(root, return_length_pointer, 4) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &*core::ptr::addr_of!(PROOF_OBJECTS) };
+        let mut output = [0u8; north_core::system_calls::OBJECT_BASIC_INFORMATION_BYTES];
+        let mut return_length = 0usize;
+        let status = nt_query_object_basic_information(
+            objects,
+            handles,
+            argument0 as u32,
+            argument1 as u32,
+            &mut output,
+            &mut return_length,
+        );
+        if status == north_core::NtStatus::SUCCESS {
+            if return_length_pointer != 0 {
+                let length32 = u32::try_from(return_length).unwrap_or(u32::MAX);
+                if !unsafe {
+                    write_user_memory(
+                        root,
+                        return_length_pointer,
+                        length32.to_le_bytes().as_ptr(),
+                        4,
+                    )
+                } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+            }
+            if !unsafe { write_user_memory(root, argument2, output.as_ptr(), output.len()) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            serial::print_str(
+                "NORTH: object syscall basic query proof ok
+",
+            );
+        }
         return u64::from(status.0);
     }
     if service == SYSCALL_SET_SECURITY_OBJECT_SERVICE {
@@ -4016,6 +4083,26 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0x39, 0xc8, // cmp rax, rcx
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if security set did not produce a NULL DACL
+        0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 120]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx (ObjectBasicInformation)
+        0x49, 0xb8, 0x70, 0x1e, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 400 (basic information output)
+        0x41, 0xb9, 0x38, 0x00, 0x00, 0x00, // mov r9d, 56
+        0x48, 0xb8, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 80 (return-length output)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (fifth argument)
+        0xb8, 0x10, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_OBJECT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if object basic query failed
+        0xa1, 0x74, 0x1e, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 396] (granted access field)
+        0x3d, 0x03, 0x00, 0x1f, 0x00, // cmp eax, EVENT_ALL_ACCESS
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if object basic query access differed
         0x48, 0xb8, 0x6e, 0x00, 0x6f, 0x00, 0x72, 0x00, 0x74, 0x00, // mov rax, UTF16 "nort"
         0x48, 0xa3, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 256], rax

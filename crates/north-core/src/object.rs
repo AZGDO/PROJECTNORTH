@@ -317,6 +317,15 @@ impl<const H: usize> HandleTable<H> {
         self.open(objects, object, type_tag, access)
     }
 
+    #[must_use]
+    pub fn handle_count_for_object(&self, object: usize, type_tag: ObjectTypeTag) -> usize {
+        self.entries
+            .iter()
+            .flatten()
+            .filter(|entry| entry.object == object && entry.type_tag == type_tag)
+            .count()
+    }
+
     pub fn close<const N: usize>(
         &mut self,
         objects: &mut ObjectTable<N>,

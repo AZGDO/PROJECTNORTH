@@ -6,29 +6,29 @@ NORTH boot proof 0.1
 NORTH: ExitBootServices ok
 NORTH: cpu tables loaded int3_count 1
 NORTH: cpu int3 handled
-NORTH: paging identity 1GiB cr3 0x5d7c000
+NORTH: paging identity 1GiB cr3 0x5d70000
 NORTH: paging cr3 active
-NORTH: memory map bytes 6240 descriptor_size 48 descriptors 130
-NORTH: usable frames 19936 span 0x1000..0x7e77000
+NORTH: memory map bytes 6144 descriptor_size 48 descriptors 128
+NORTH: usable frames 19921 span 0x1000..0x7e77000
 NORTH: acpi rsdp rev2 xsdt 0x777d0e8
 NORTH: acpi xsdt entries 6 apic1 facp1 hpet1
 NORTH: madt lapic 0xfee00000 cpus1/1 x2apic0/0 ioapic1 iso5
-NORTH: apic timer lapic1 isa1 spins10529
-NORTH: hpet lapic_hz 1035313498 period_fs 10000000 ticks 101978
-NORTH: irq dispatcher timer base 1 observed 5 expired1 wake1 spins37919
+NORTH: apic timer lapic1 isa1 spins11140
+NORTH: hpet lapic_hz 1020101798 period_fs 10000000 ticks 100001
+NORTH: irq dispatcher timer base 1 observed 5 expired1 wake1 spins43528
 NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
 NORTH: paging memory probe ok1 frame 0x1000
-NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19935->19936
+NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19920->19921
 NORTH: proof complete
 NORTH: kernel context before
 NORTH: kernel context entered
 NORTH: kernel context roundtrip seen1 selected1
 NORTH: kernel wait thread resumed
 NORTH: kernel wait wakeup ok1 waiting1 terminated1
-NORTH: preemptive context switches a1 b1 switches6 spins10811
-NORTH: demand fault resolved cr2 0xc0200000 rip 0x5d5284d
+NORTH: preemptive context switches a1 b1 switches6 spins10068
+NORTH: demand fault resolved cr2 0xc0200000 rip 0x5d46cbd
 NORTH: demand paging read ok1
-NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5d52c22
+NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5d47092
 NORTH: write protect fault ok1
 NORTH: process address teardown ok1 root 0x7000
 NORTH: process address space isolated1 root 0x3000
@@ -93,6 +93,7 @@ NORTH: object syscall named event handle 0x30001 opened0
 NORTH: object syscall security query proof ok
 NORTH: object syscall security set proof ok
 NORTH: object syscall security query proof ok
+NORTH: object syscall basic query proof ok
 NORTH: object security descriptor marshaling proof ok
 NORTH: object syscall named event handle 0x20002 opened1
 NORTH: object syscall named event proof ok
@@ -142,5 +143,5 @@ NORTH: object syscall timer query proof ok
 NORTH: object syscall signal-and-wait status 0x0 signal 0x30000 wait 0xa0001
 NORTH: object syscall signal-and-wait proof ok
 NORTH: object syscall wait status 0x0 handle 0x30000
-NORTH: exception vector 0 error 0x0 rip 0x10000000f8a
+NORTH: exception vector 0 error 0x0 rip 0x10000000fd6
 NORTH: controlled bugcheck exception
