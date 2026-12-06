@@ -1,0 +1,1 @@
+{"id":"NT-KE-0057","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"wait_for_debug_event_null":"0xc0000005","remove_process_debug_invalid":"0xc0000008"}}
