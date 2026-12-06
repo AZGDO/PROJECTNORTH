@@ -4097,6 +4097,19 @@ pub fn nt_set_information_file<const N: usize, const H: usize, const FILES: usiz
         Err(status) => return status,
     };
     match information_class {
+        FILE_BASIC_INFORMATION_CLASS => {
+            if input.len() < 40 {
+                return NtStatus::INFO_LENGTH_MISMATCH;
+            }
+            let created = u64::from_le_bytes(input[..8].try_into().unwrap_or([0; 8]));
+            let changed = u64::from_le_bytes(input[16..24].try_into().unwrap_or([0; 8]));
+            let created_value = if created == 0 { None } else { Some(created) };
+            let changed_value = if changed == 0 { None } else { Some(changed) };
+            match store.set_times(index, created_value, changed_value) {
+                Ok(()) => NtStatus::SUCCESS,
+                Err(_) => NtStatus::INVALID_HANDLE,
+            }
+        }
         FILE_POSITION_INFORMATION_CLASS => {
             if input.len() != 8 {
                 return NtStatus::INFO_LENGTH_MISMATCH;

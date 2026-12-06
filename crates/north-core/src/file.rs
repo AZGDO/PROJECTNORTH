@@ -149,6 +149,25 @@ impl<const FILES: usize> FileStore<FILES> {
         }
     }
 
+    /// Applies nonzero creation/change times in 100-nanosecond units.
+    pub fn set_times(
+        &mut self,
+        index: usize,
+        created_100ns: Option<u64>,
+        changed_100ns: Option<u64>,
+    ) -> Result<(), FileStoreError> {
+        let Some(file) = self.entries.get_mut(index).and_then(Option::as_mut) else {
+            return Err(FileStoreError::InvalidFile);
+        };
+        if let Some(value) = created_100ns {
+            file.created_100ns = value;
+        }
+        if let Some(value) = changed_100ns {
+            file.changed_100ns = value;
+        }
+        Ok(())
+    }
+
     /// Returns `(created, changed)` times in 100-nanosecond units.
     pub fn times(&self, index: usize) -> Option<(u64, u64)> {
         self.entries
@@ -305,5 +324,14 @@ mod tests {
         assert_eq!(&out[..4], b"abxy");
         assert_eq!(store.read_file(index, Some(4), &mut out[..4]), Ok(0));
         assert_eq!(store.read_file(index, Some(2), &mut out[..4]), Ok(2));
+    }
+
+    #[test]
+    fn times_update_applies_nonzero_values() {
+        let mut store = FileStore::<2>::new(false);
+        let (index, _) = store.create_file("\t", FILE_CREATE, 5).expect("create");
+        assert_eq!(store.times(index), Some((5, 5)));
+        store.set_times(index, Some(9), None).expect("set");
+        assert_eq!(store.times(index), Some((9, 5)));
     }
 }
