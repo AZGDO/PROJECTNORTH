@@ -1,0 +1,26 @@
+id = "NT-KE-0049"
+title = "NtQuerySystemInformation SystemProcessorPerformanceInformation narrow semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0049-blackbox-procperf.json: Windows build 20348 processor performance probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered processor performance proof",
+]
+
+[behavior]
+summary = "SystemProcessorPerformanceInformation requires at least 384 output bytes in the single-processor proof environment: shorter buffers are STATUS_INFO_LENGTH_MISMATCH with the required length reported and sufficient buffers succeed with 384 bytes written."
+preconditions = ["single-processor proof environment"]
+requirements = [
+    "buffers of 384 bytes or more succeed with return length 384",
+    "shorter buffers are STATUS_INFO_LENGTH_MISMATCH with return length 384",
+]
+uncertainty = [
+    "real idle/kernel/user time accounting, per-processor scaling, and DPC/interrupt accounting are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Minimum-length semantics and return-length writeback probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

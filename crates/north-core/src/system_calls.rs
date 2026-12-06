@@ -3835,6 +3835,28 @@ pub fn nt_query_system_file_cache_information(
     NtStatus::SUCCESS
 }
 
+pub const SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION_CLASS: u32 = 8;
+pub const SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION_BYTES: usize = 384;
+
+/// Narrow NtQuerySystemInformation SystemProcessorPerformanceInformation:
+/// minimum length semantics with the required length reported on mismatch,
+/// zero-filled counters in the proof environment.
+pub fn nt_query_system_processor_performance_information(
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+) -> NtStatus {
+    if information_class != SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION_CLASS {
+        return NtStatus::INVALID_INFO_CLASS;
+    }
+    *return_length = SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION_BYTES;
+    if output.len() < SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION_BYTES {
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    output[..SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION_BYTES].fill(0);
+    NtStatus::SUCCESS
+}
+
 pub const SYSTEM_TIMEOFDAY_INFORMATION_CLASS: u32 = 3;
 pub const SYSTEM_TIMEOFDAY_INFORMATION_BYTES: usize = 48;
 
@@ -12070,5 +12092,24 @@ mod tests {
             NtStatus::OBJECT_NAME_NOT_FOUND
         );
         assert_eq!(nt_query_license_value(false), NtStatus::INVALID_PARAMETER);
+    }
+
+    #[test]
+    fn processor_performance_information_validation() {
+        let mut output = [0u8; 400];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_system_processor_performance_information(8, &mut output, &mut return_length),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 384);
+        assert_eq!(
+            nt_query_system_processor_performance_information(
+                8,
+                &mut output[..4],
+                &mut return_length
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
     }
 }

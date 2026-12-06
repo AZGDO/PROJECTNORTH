@@ -4773,6 +4773,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 &mut output[..capacity],
                 &mut return_length,
             )
+        } else if argument0 as u32 == 8 {
+            north_core::system_calls::nt_query_system_processor_performance_information(
+                argument0 as u32,
+                &mut output[..capacity],
+                &mut return_length,
+            )
         } else {
             north_core::system_calls::nt_query_system_basic_information(
                 argument0 as u32,
@@ -14654,6 +14660,19 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if null-name license query was not rejected
+        0x49, 0xc7, 0xc2, 0x08, 0x00, 0x00, 0x00, // mov r10, processor performance class
+        0x48, 0xba, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, system information output buffer
+        0x49, 0xc7, 0xc0, 0x80, 0x01, 0x00, 0x00, // mov r8, 384 buffer length
+        0x49, 0xb9, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, return length cell
+        0xb8, 0x36, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_SYSTEM_INFORMATION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if processor performance query failed
+        0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov eax, [return length cell]
+        0x3d, 0x80, 0x01, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, 384 / jz past ud2 / ud2 if processor performance length was wrong
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell
