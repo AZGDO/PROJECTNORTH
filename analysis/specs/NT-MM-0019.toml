@@ -1,0 +1,18 @@
+id = "NT-MM-0019"
+title = "Section query length semantics and extension probes"
+state = "specified"
+owner = "mm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-MM-0019-blackbox-sectionquery.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Section basic information queries use minimum-length semantics requiring at least 24 bytes; length validation precedes type validation; invalid classes are STATUS_INVALID_INFO_CLASS; extending a read-only section is STATUS_ACCESS_DENIED."
+preconditions = ["user caller"]
+requirements = ["section basic information requires at least 24 bytes", "oversized buffers succeed", "length validation precedes type validation", "invalid classes are STATUS_INVALID_INFO_CLASS", "read-only extension is STATUS_ACCESS_DENIED"]
+uncertainty = ["probe build is not a declared target build", "writable extension semantics are unprobed"]
+
+[provenance]
+notes = "Section query and extension behaviors probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

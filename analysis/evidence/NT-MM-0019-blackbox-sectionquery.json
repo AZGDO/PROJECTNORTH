@@ -1,0 +1,14 @@
+{
+  "spec": "NT-MM-0019",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "secq_len24": "0x0",
+    "secq_len32": "0x0",
+    "secq_len16": "0xc0000004",
+    "secq_len8": "0xc0000004",
+    "secq_c99": "0xc0000003",
+    "secq_event_len16": "0xc0000004",
+    "extend_readonly": "0xc0000022"
+  }
+}
