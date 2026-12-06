@@ -120,6 +120,7 @@ PROOF_MARKERS = [
     "NORTH: transaction manager query proof ok",
     "NORTH: next thread proof ok",
     "NORTH: job assignment proof ok",
+    "NORTH: object syscall multiwait block timeout proof ok",
     "NORTH: create token proof ok",
     "NORTH: freeze registry proof ok",
     "NORTH: thaw registry proof ok",

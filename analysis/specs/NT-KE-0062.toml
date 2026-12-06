@@ -1,0 +1,18 @@
+id = "NT-KE-0062"
+title = "Blocking multi-object waits anchored to the hardware tick domain"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 blocked multiwait timeout proof"]
+
+[behavior]
+summary = "Nonzero-timeout multi-object wait-any syscalls genuinely block the calling thread in kernel mode instead of returning fabricated results: finite deadlines are anchored to the live hardware LAPIC tick domain at entry, the idle loop expires multiwait deadlines and completes signal wakeups each tick, and a woken waiter re-evaluates acquisition exactly like a resumed NT waiter."
+preconditions = ["user caller", "wait-any type"]
+requirements = ["finite timeouts are relative to the real entry tick count", "blocked waiters only return after a hardware tick wake or object signal", "timeout expiry returns STATUS_TIMEOUT after genuine elapsed time", "zero-timeout and wait-all waits keep their existing narrow semantics"]
+uncertainty = ["blocking wait-all is still unimplemented and returns STATUS_NOT_IMPLEMENTED", "alertable interruption and APC delivery during multiwaits are unimplemented", "only timer expiry and explicit object signals can wake blocked proof waiters"]
+
+[provenance]
+notes = "Blocking semantics follow documented NT waiter behavior; integration validated by ring3 machine-code proof under QEMU with hardware LAPIC timing."
