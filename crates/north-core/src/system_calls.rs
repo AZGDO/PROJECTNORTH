@@ -6454,6 +6454,15 @@ pub fn nt_flush_instruction_cache() -> NtStatus {
 pub fn nt_get_current_processor_number() -> u32 {
     0
 }
+/// Narrow NtSetSystemTime: the proof context holds no system time
+/// privilege, so present-time sets are STATUS_PRIVILEGE_NOT_HELD while a
+/// null new-time pointer is a tolerated no-op exactly as probed.
+pub fn nt_set_system_time(new_time_present: bool) -> Result<(), NtStatus> {
+    if !new_time_present {
+        return Ok(());
+    }
+    Err(NtStatus::PRIVILEGE_NOT_HELD)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11840,5 +11849,11 @@ mod tests {
             nt_query_system_performance_information(99, &mut output, &mut return_length),
             NtStatus::INVALID_INFO_CLASS
         );
+    }
+
+    #[test]
+    fn set_system_time_validation() {
+        assert_eq!(nt_set_system_time(true), Err(NtStatus::PRIVILEGE_NOT_HELD));
+        assert!(nt_set_system_time(false).is_ok());
     }
 }

@@ -595,6 +595,7 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_SET_SYSTEM_TIME_SERVICE: u64 = 0x1be;
 const SYSCALL_FLUSH_INSTRUCTION_CACHE_SERVICE: u64 = 0xf1;
 const SYSCALL_GET_CURRENT_PROCESSOR_NUMBER_SERVICE: u64 = 0xfc;
 const SYSCALL_DISPLAY_STRING_SERVICE: u64 = 0xe4;
@@ -3327,6 +3328,20 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return u64::from(number);
+    }
+    if service == SYSCALL_SET_SYSTEM_TIME_SERVICE {
+        return match north_core::system_calls::nt_set_system_time(argument0 != 0) {
+            Ok(()) => 0,
+            Err(status) => {
+                if status == north_core::NtStatus::PRIVILEGE_NOT_HELD {
+                    serial::print_str(
+                        "NORTH: system time set proof ok
+",
+                    );
+                }
+                u64::from(status.0)
+            }
+        };
     }
     if service == SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -14229,6 +14244,20 @@ unsafe fn enter_syscall_user_mode_proof(
         0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov eax, [return length cell]
         0x3d, 0x58, 0x01, 0x00, 0x00, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, 344 / jz past ud2 / ud2 if short-query required length was wrong
+        0x49, 0xba, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, system time input scratch
+        0x48, 0xba, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, previous time output scratch
+        0xb8, 0xbe, 0x01, 0x00, 0x00, // mov eax, SYSCALL_SET_SYSTEM_TIME_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if system time set was not privilege-rejected
+        0x4d, 0x31, 0xd2, // xor r10, r10 (null new time)
+        0x31, 0xd2, // xor edx, edx (null previous time)
+        0xb8, 0xbe, 0x01, 0x00, 0x00, // mov eax, SYSCALL_SET_SYSTEM_TIME_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if null system time set failed
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

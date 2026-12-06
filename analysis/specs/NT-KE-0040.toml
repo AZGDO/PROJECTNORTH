@@ -1,0 +1,26 @@
+id = "NT-KE-0040"
+title = "NtSetSystemTime narrow validation semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0040-blackbox-setsystemtime.json: Windows build 20348 system time set probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered system time set validation",
+]
+
+[behavior]
+summary = "NtSetSystemTime returns STATUS_PRIVILEGE_NOT_HELD for callers without SeSystemtimePrivilege when a new-time pointer is present, and tolerates a null new-time pointer as a successful no-op."
+preconditions = ["caller without system time privilege"]
+requirements = [
+    "well-formed unprivileged sets are STATUS_PRIVILEGE_NOT_HELD",
+    "null new-time pointers are a successful no-op",
+]
+uncertainty = [
+    "privileged time mutation, the previous-time output parameter, and the reason null input is tolerated are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Privilege rejection and null-input tolerance probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
