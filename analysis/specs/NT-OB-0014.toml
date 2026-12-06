@@ -1,0 +1,30 @@
+id = "NT-OB-0014"
+title = "NtQueryObject ObjectNameInformation foundation"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-OB-0014-blackbox-namequery.json: Windows build 20348 object name query probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered object name query round trip (object syscall name query proof ok)",
+]
+
+[behavior]
+summary = "NtQueryObject information class 1 writes a UNICODE_STRING header followed by the object name as UTF-16LE in the caller buffer, reporting the required length (header plus name bytes plus terminator); undersized buffers are STATUS_INFO_LENGTH_MISMATCH with the required length reported; unnamed objects succeed with a zero-length name."
+preconditions = ["fixed-capacity proof tables"]
+requirements = [
+    "the reported required length is 16 + name byte length + 2",
+    "undersized buffers return STATUS_INFO_LENGTH_MISMATCH and still report the required length",
+    "unnamed objects query successfully with length zero",
+    "invalid handles are STATUS_INVALID_HANDLE and wrong classes STATUS_INVALID_INFO_CLASS",
+]
+uncertainty = [
+    "full rooted path reconstruction across nested directory objects is not implemented; the stored single component is reported verbatim (Windows reports the canonical full path)",
+    "unnamed-object maxlen/retlen byte details, buffer pointer behavior for zero-length names, validation order, and cross-build differences remain unverified",
+    "non-ASCII name re-encoding uses per-character UTF-16 code units without surrogate validation",
+]
+
+[provenance]
+notes = "Behavioral facts probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

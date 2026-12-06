@@ -1,0 +1,15 @@
+{
+  "note": "windows build 20348 probes; class 1 ObjectNameInformation",
+  "results": {
+    "create": "0x0",
+    "query_len0": "0xc0000004",
+    "retlen_len0": 28,
+    "query": "0x0",
+    "retlen": 28,
+    "us_len": 10,
+    "us_max": 12,
+    "ptr_nonzero": true,
+    "name": "\\qnp1",
+    "query_unnamed": "0x0"
+  }
+}

@@ -3615,6 +3615,64 @@ pub fn nt_change_object_permanence<const N: usize, const H: usize>(
     }
 }
 
+pub const OBJECT_NAME_INFORMATION_CLASS: u32 = 1;
+
+/// Narrow NtQueryObject ObjectNameInformation foundation: copy the stored
+/// single-component object name as UTF-16LE after a UNICODE_STRING header in
+/// the caller buffer. Full rooted path reconstruction across nested directory
+/// objects is not yet implemented; the stored component is reported verbatim.
+pub fn nt_query_object_name_information<const N: usize, const H: usize, const E: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    namespace: &crate::object_namespace::ObjectDirectory<E>,
+    handle: u32,
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+) -> NtStatus {
+    let Ok((object, type_tag, _)) = handles.inspect(handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if information_class != OBJECT_NAME_INFORMATION_CLASS {
+        return NtStatus::INVALID_INFO_CLASS;
+    }
+    if objects.metadata(object, type_tag).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let (name_storage, name_len) = namespace
+        .name_for_object(object, type_tag)
+        .unwrap_or(([0u8; crate::object_namespace::MAX_COMPONENT_BYTES], 0));
+    let name = &name_storage[..usize::from(name_len)];
+    // Re-encode the stored UTF-8 component as UTF-16LE code units.
+    let mut utf16_units = 0usize;
+    let mut utf16_bytes = [0u8; crate::object_namespace::MAX_COMPONENT_BYTES * 2];
+    if let Ok(text) = core::str::from_utf8(name) {
+        for ch in text.chars() {
+            let mut units = [0u16; 2];
+            for unit in ch.encode_utf16(&mut units) {
+                if utf16_units * 2 + 2 <= utf16_bytes.len() {
+                    utf16_bytes[utf16_units * 2..utf16_units * 2 + 2]
+                        .copy_from_slice(&unit.to_le_bytes());
+                }
+                utf16_units += 1;
+            }
+        }
+    }
+    let byte_len = utf16_units * 2;
+    let needed = 16 + byte_len + 2;
+    *return_length = needed;
+    if output.len() < needed {
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    output[..needed].fill(0);
+    let length16 = u16::try_from(byte_len).unwrap_or(u16::MAX);
+    let maximum16 = length16.saturating_add(2);
+    output[0..2].copy_from_slice(&length16.to_le_bytes());
+    output[2..4].copy_from_slice(&maximum16.to_le_bytes());
+    output[16..16 + byte_len].copy_from_slice(&utf16_bytes[..byte_len]);
+    NtStatus::SUCCESS
+}
+
 pub fn nt_query_object_basic_information<const N: usize, const H: usize>(
     objects: &ObjectTable<N>,
     handles: &HandleTable<H>,
@@ -6060,6 +6118,53 @@ mod tests {
             nt_change_object_permanence(&mut objects, &handles, 0xffff_ffff, true),
             NtStatus::INVALID_HANDLE
         );
+    }
+
+    #[test]
+    fn query_object_name_information_round_trips_stored_component() {
+        use crate::object_namespace::ObjectDirectory;
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut namespace = ObjectDirectory::<4>::new(true);
+        let object = objects.create(ObjectTypeTag::Event).expect("create");
+        namespace
+            .insert(&mut objects, "probe", object, ObjectTypeTag::Event)
+            .expect("insert");
+        let handle = handles
+            .open(&mut objects, object, ObjectTypeTag::Event, 0x1f0003)
+            .expect("open");
+        let mut output = [0u8; 64];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_object_name_information(
+                &objects,
+                &handles,
+                &namespace,
+                handle,
+                OBJECT_NAME_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 16 + 10 + 2);
+        assert_eq!(u16::from_le_bytes(output[0..2].try_into().unwrap()), 10);
+        assert_eq!(&output[16..22], b"p r o ");
+        let mut small = [0u8; 20];
+        let mut small_len = 0usize;
+        assert_eq!(
+            nt_query_object_name_information(
+                &objects,
+                &handles,
+                &namespace,
+                handle,
+                OBJECT_NAME_INFORMATION_CLASS,
+                &mut small,
+                &mut small_len,
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(small_len, 28);
     }
 
     #[test]

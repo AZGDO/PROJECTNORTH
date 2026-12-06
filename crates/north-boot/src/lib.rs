@@ -3397,6 +3397,57 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if handles.inspect(argument0 as u32).is_err() {
             return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
         }
+        if argument1 == u64::from(north_core::system_calls::OBJECT_NAME_INFORMATION_CLASS) {
+            if argument2 == 0 || argument3 == 0 || argument3 > 512 {
+                return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+            }
+            if !unsafe { probe_user_writable_memory(root, argument2, argument3 as usize) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) })
+            else {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            };
+            let objects = unsafe { &*core::ptr::addr_of!(PROOF_OBJECTS) };
+            let namespace = unsafe { &*core::ptr::addr_of!(PROOF_OBJECT_DIRECTORY) };
+            let mut output = [0u8; 512];
+            let mut return_length = 0usize;
+            let capacity = usize::try_from(argument3).unwrap_or(0).min(512);
+            let status = north_core::system_calls::nt_query_object_name_information(
+                objects,
+                handles,
+                namespace,
+                argument0 as u32,
+                argument1 as u32,
+                &mut output[..capacity],
+                &mut return_length,
+            );
+            if return_length_pointer != 0 {
+                if !unsafe { probe_user_writable_memory(root, return_length_pointer, 4) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                let length32 = u32::try_from(return_length).unwrap_or(u32::MAX);
+                let length = length32.to_le_bytes();
+                if !unsafe { write_user_memory(root, return_length_pointer, length.as_ptr(), 4) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+            }
+            if status != north_core::NtStatus::SUCCESS {
+                return u64::from(status.0);
+            }
+            if !unsafe { write_user_memory(root, argument2, output.as_ptr(), return_length) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let buffer_pointer = (argument2 + 16).to_le_bytes();
+            if !unsafe { write_user_memory(root, argument2 + 8, buffer_pointer.as_ptr(), 8) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            serial::print_str(
+                "NORTH: object syscall name query proof ok
+",
+            );
+            return 0;
+        }
         if argument1 != u64::from(north_core::system_calls::OBJECT_BASIC_INFORMATION_CLASS) {
             return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
         }
@@ -6384,8 +6435,40 @@ unsafe fn enter_syscall_user_mode_proof(
         0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 112] (link handle)
         0x41, 0x89, 0xc2, // mov r10d, eax
+        0xba, 0x01, 0x00, 0x00, 0x00, // mov edx, ObjectNameInformation class 1
+        0x49, 0xb8, 0x44, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 700 (name query output buffer)
+        0x41, 0xb9, 0x40, 0x00, 0x00, 0x00, // mov r9d, 64 (buffer capacity)
+        0x48, 0xb8, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 960 (return length pointer)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (fifth argument)
+        0xb8, 0x10, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_OBJECT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if name query failed
+        0x48, 0xa1, 0x54, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 684] (first queried name bytes)
+        0x3c, 0x6e, // cmp al, 0x6e (ASCII n)
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if queried name does not start with n
+        0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 112] (link handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
+        0x48, 0xc7, 0xc0, 0x30, 0x00, 0x00, 0x00, // mov rax, 48
+        0x48, 0xa3, 0x40, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 704], rax (OBJECT_ATTRIBUTES length)
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0x48, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 696], rax (null root)
+        0x48, 0xa3, 0x50, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 688], rax (null object name)
+        0x48, 0xa3, 0x60, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 672], rax (null security descriptor)
+        0x48, 0xa3, 0x68, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 664], rax (null security quality of service)
         0x48, 0xb8, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, // mov rax, OBJ_INHERIT | OBJ_PERMANENT
         0x48, 0xa3, 0x58, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,

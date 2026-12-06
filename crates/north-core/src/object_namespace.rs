@@ -138,6 +138,21 @@ impl<const ENTRIES: usize> ObjectDirectory<ENTRIES> {
         self.len() == 0
     }
 
+    /// Reverse lookup: return the stored single-component name bytes for an
+    /// object, or None when the object is not present in this namespace.
+    #[must_use]
+    pub fn name_for_object(
+        &self,
+        object: usize,
+        type_tag: ObjectTypeTag,
+    ) -> Option<([u8; MAX_COMPONENT_BYTES], u8)> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|entry| entry.object == object && entry.type_tag == type_tag)
+            .map(|entry| (entry.name, entry.len))
+    }
+
     fn find_entry(&self, name: &[u8], case_insensitive: bool) -> Option<NamespaceEntry> {
         self.entries
             .iter()

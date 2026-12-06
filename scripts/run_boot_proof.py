@@ -61,6 +61,7 @@ PROOF_MARKERS = [
     "NORTH: object syscall symlink create proof ok",
     "NORTH: object syscall symlink open proof ok",
     "NORTH: object syscall symlink query proof ok",
+    "NORTH: object syscall name query proof ok",
     "NORTH: object syscall permanence proof ok",
     "NORTH: object syscall set previous proof ok",
     "NORTH: object syscall pulse proof ok",
