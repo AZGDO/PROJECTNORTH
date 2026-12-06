@@ -1,0 +1,1 @@
+{"id":"NT-KE-0058","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"query_transaction_manager_class0_len0":"0xc0000004","get_next_thread_bogus":"0xc0000024"}}
