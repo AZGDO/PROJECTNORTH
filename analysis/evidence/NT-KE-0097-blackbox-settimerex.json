@@ -1,0 +1,10 @@
+{
+  "spec": "NT-KE-0097",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "settimerex_zero_input": "0xc0000004",
+    "settimerex_cls99": "0xc0000003",
+    "cancel_after": "0x0"
+  }
+}

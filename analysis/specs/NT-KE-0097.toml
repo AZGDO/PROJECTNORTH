@@ -1,0 +1,18 @@
+id = "NT-KE-0097"
+title = "Timer extended set validation probes"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-KE-0097-blackbox-settimerex.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtSetTimerEx validates tolerable-delay information lengths with STATUS_INFO_LENGTH_MISMATCH and rejects invalid timer information classes as STATUS_INVALID_INFO_CLASS."
+preconditions = ["user caller", "timer handle"]
+requirements = ["malformed tolerable delays are STATUS_INFO_LENGTH_MISMATCH", "invalid classes are STATUS_INVALID_INFO_CLASS"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Timer extended set probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
