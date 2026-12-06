@@ -533,6 +533,7 @@ const SYSCALL_QUERY_INFORMATION_THREAD_SERVICE: u64 = 0x25;
 const SYSCALL_CREATE_KEY_SERVICE: u64 = 0x1d;
 const SYSCALL_OPEN_KEY_SERVICE: u64 = 0x12;
 const SYSCALL_OPEN_KEY_EX_SERVICE: u64 = 0x12b;
+const SYSCALL_FLUSH_KEY_SERVICE: u64 = 0xf2;
 const SYSCALL_QUERY_VALUE_KEY_SERVICE: u64 = 0x17;
 const SYSCALL_SET_VALUE_KEY_SERVICE: u64 = 0x60;
 const SYSCALL_ENUMERATE_KEY_SERVICE: u64 = 0x32;
@@ -2085,6 +2086,18 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         }
         serial::print_str("NORTH: query system time proof ok\n");
         return u64::from(north_core::NtStatus::SUCCESS.0);
+    }
+    if service == SYSCALL_FLUSH_KEY_SERVICE {
+        let objects = unsafe { &*core::ptr::addr_of!(PROOF_OBJECTS) };
+        let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+        let status = north_core::system_calls::nt_flush_key(objects, handles, argument0 as u32);
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: flush key proof ok
+",
+            );
+        }
+        return u64::from(status.0);
     }
     if service == SYSCALL_QUERY_KEY_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -8912,6 +8925,20 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, // test eax, eax
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if key open-ex failed
+        0xa1, 0x70, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 152] (ex key handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0xf2, 0x00, 0x00, 0x00, // mov eax, SYSCALL_FLUSH_KEY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if key flush failed
+        0x49, 0xc7, 0xc2, 0xad, 0xde, 0x00, 0x00, // mov r10, 0xdead (invalid handle)
+        0xb8, 0xf2, 0x00, 0x00, 0x00, // mov eax, SYSCALL_FLUSH_KEY_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, // cmp eax, STATUS_INVALID_HANDLE
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if invalid flush key was not rejected
         0x48, 0xb8, 0x5c, 0x00, 0x6e, 0x00, 0x72, 0x00, 0x78,
         0x00, // mov rax, UTF16 "\\nrx" (missing key path)
         0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,

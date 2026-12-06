@@ -4053,6 +4053,19 @@ pub fn nt_flush_buffers_file<const N: usize, const H: usize, const FILES: usize>
     }
 }
 
+/// Narrow NtFlushKey foundation: the fixed-capacity hive is fully synchronous,
+/// so a valid key handle flushes as a no-op success.
+pub fn nt_flush_key<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> NtStatus {
+    match registry_key_index(objects, handles, handle) {
+        Ok(_) => NtStatus::SUCCESS,
+        Err(status) => status,
+    }
+}
+
 /// Narrow NtQueryAttributesFile foundation: 40-byte basic information by path.
 #[must_use]
 pub fn nt_query_attributes_file<const FILES: usize>(

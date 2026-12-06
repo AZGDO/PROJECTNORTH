@@ -89,6 +89,7 @@ PROOF_MARKERS = [
     "NORTH: query attributes file proof ok",
     "NORTH: flush buffers file proof ok",
     "NORTH: query full attributes file proof ok",
+    "NORTH: flush key proof ok",
     "NORTH: perf syscall cycles",
     "NORTH: object syscall permanence proof ok",
     "NORTH: object syscall set previous proof ok",
