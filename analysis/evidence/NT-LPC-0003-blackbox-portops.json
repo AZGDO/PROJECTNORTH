@@ -1,0 +1,11 @@
+{
+  "spec": "NT-LPC-0003",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "replywait_null": "0xc0000005",
+    "listen_null": "0xc0000005",
+    "accept_null": "0xc0000005",
+    "completeconn_idle": "0x0"
+  }
+}

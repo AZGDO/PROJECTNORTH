@@ -1,0 +1,18 @@
+id = "NT-LPC-0003"
+title = "Port operation validation depth"
+state = "specified"
+owner = "lpc"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-LPC-0003-blackbox-portops.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Port message-buffer arguments dereference immediately with STATUS_ACCESS_VIOLATION for nulls; NtCompleteConnectPort succeeds even with no pending connection."
+preconditions = ["user caller", "port handle"]
+requirements = ["null message buffers are STATUS_ACCESS_VIOLATION", "complete-connect succeeds idle"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Port validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
