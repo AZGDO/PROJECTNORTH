@@ -40,6 +40,7 @@ impl NtStatus {
     pub const INVALID_INFO_CLASS: Self = Self(0xC000_0003);
     pub const INFO_LENGTH_MISMATCH: Self = Self(0xC000_0004);
     pub const ACCESS_VIOLATION: Self = Self(0xC000_0005);
+    pub const DATATYPE_MISALIGNMENT: Self = Self(0x8000_0002);
     pub const INVALID_HANDLE: Self = Self(0xC000_0008);
     pub const INVALID_PARAMETER: Self = Self(0xC000_000D);
     pub const NO_MEMORY: Self = Self(0xC000_0017);

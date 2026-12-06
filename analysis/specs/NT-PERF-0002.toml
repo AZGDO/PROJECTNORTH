@@ -1,0 +1,28 @@
+id = "NT-PERF-0002"
+title = "NtQueryPerformanceCounter syscall foundation"
+state = "specified"
+owner = "performance"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = [
+    "analysis/evidence/NT-PERF-0002-blackbox-qpc.json: Windows build 20348 performance counter probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered performance counter query with frequency, null-frequency, and misalignment paths",
+]
+
+[behavior]
+summary = "NtQueryPerformanceCounter writes an 8-byte counter and optionally an 8-byte frequency of 10000000 (100-nanosecond units); a null frequency pointer is accepted, a null counter is ACCESS_VIOLATION, and a misaligned counter is STATUS_DATATYPE_MISALIGNMENT."
+preconditions = ["boot-relative tick time base"]
+requirements = [
+    "counter output must be non-null, naturally aligned, and user-writable",
+    "frequency output may be null; when present it is 10000000",
+    "misaligned counter output is STATUS_DATATYPE_MISALIGNMENT",
+]
+uncertainty = [
+    "counter value is boot-relative ticks scaled to 100-nanosecond units, not the platform QPC hardware counter domain",
+    "probe order for combined misaligned-plus-unmapped pointers, frequency alignment validation, and cross-build differences remain unverified",
+]
+
+[provenance]
+notes = "Success, null-frequency acceptance, null-counter violation, and misalignment rejection probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

@@ -21,7 +21,7 @@ id = "performance"
 name = "Performance measurement infrastructure"
 owner = "performance"
 state = "partial"
-specs = ["NT-PERF-0001"]
+specs = ["NT-PERF-0001", "NT-PERF-0002"]
 notes = "Syscall latency measurement harness and Windows baseline established; no ratio claim. QEMU timing is emulation-domain."
 
 [[component]]

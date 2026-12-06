@@ -1,0 +1,8 @@
+{
+ "success_with_freq": "0x0",
+ "counter": 200027677909,
+ "frequency": 10000000,
+ "null_frequency": "0x0",
+ "null_counter": "0xc0000005",
+ "bogus_counter": "0x80000002"
+}

@@ -542,6 +542,7 @@ const SYSCALL_OPEN_FILE_SERVICE: u64 = 0x33;
 const SYSCALL_DELETE_FILE_SERVICE: u64 = 0xdb;
 const SYSCALL_QUERY_KEY_SERVICE: u64 = 0x16;
 const SYSCALL_QUERY_SYSTEM_TIME_SERVICE: u64 = 0x5a;
+const SYSCALL_QUERY_PERFORMANCE_COUNTER_SERVICE: u64 = 0x31;
 const SYSCALL_MAP_VIEW_SERVICE: u64 = 0x28;
 const SYSCALL_UNMAP_VIEW_SERVICE: u64 = 0x2a;
 const SYSCALL_OPEN_DIRECTORY_SERVICE: u64 = 0x58;
@@ -1826,6 +1827,47 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             serial::print_str("NORTH: file syscall write proof ok\n");
         }
         return 0;
+    }
+    if service == SYSCALL_QUERY_PERFORMANCE_COUNTER_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if argument0 & 7 != 0 {
+            return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
+        }
+        if !unsafe { probe_user_writable_memory(root, argument0, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let ticks = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS)) };
+        let counter = north_core::system_calls::encode_system_time_100ns(ticks) as i64;
+        unsafe {
+            write_user_memory(
+                root,
+                argument0,
+                core::ptr::addr_of!(counter).cast::<u8>(),
+                8,
+            );
+        }
+        if argument1 != 0 {
+            if !unsafe { probe_user_writable_memory(root, argument1, 8) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let frequency: i64 = 10_000_000;
+            unsafe {
+                write_user_memory(
+                    root,
+                    argument1,
+                    core::ptr::addr_of!(frequency).cast::<u8>(),
+                    8,
+                );
+            }
+        }
+        serial::print_str(
+            "NORTH: query performance counter proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::SUCCESS.0);
     }
     if service == SYSCALL_QUERY_SYSTEM_TIME_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -9348,6 +9390,27 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, // test eax, eax
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if system time query failed
+        0x49, 0x89, 0xe2, // mov r10, rsp (counter output)
+        0x48, 0x89, 0xe2, // mov rdx, rsp (frequency output)
+        0xb8, 0x31, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_PERFORMANCE_COUNTER_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if performance counter query failed
+        0x49, 0x89, 0xe2, // mov r10, rsp
+        0x31, 0xd2, // xor edx, edx (null frequency output allowed)
+        0xb8, 0x31, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_PERFORMANCE_COUNTER_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if null-frequency query was rejected
+        0x49, 0x89, 0xe2, // mov r10, rsp
+        0x49, 0x83, 0xc2, 0x01, // add r10, 1 (misaligned counter output)
+        0xb8, 0x31, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_PERFORMANCE_COUNTER_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x02, 0x00, 0x00, 0x80, // cmp eax, STATUS_DATATYPE_MISALIGNMENT
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if misaligned counter was not rejected
         0x0f, 0x31, // rdtsc (measurement start)
         0x48, 0xc1, 0xe2, 0x20, // shl rdx, 32
         0x48, 0x09, 0xd0, // or rax, rdx
