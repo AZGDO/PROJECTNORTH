@@ -1,0 +1,28 @@
+id = "NT-SE-0007"
+title = "NtOpenProcessToken and NtQueryInformationToken narrow foundation"
+state = "specified"
+owner = "security"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-SE-0007-blackbox-token.json: Windows build 20348 token open/query probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered token open/query round trip",
+]
+
+[behavior]
+summary = "NtOpenProcessToken with the current-process pseudo handle creates a token object handle; other process handles are STATUS_INVALID_HANDLE in the narrow foundation. NtQueryInformationToken TokenUser serializes SID_AND_ATTRIBUTES with the SID bytes after the 16-byte header and the pointer addressing the user output buffer; TokenStatistics serializes the 56-byte statistics record. Short buffers are STATUS_BUFFER_TOO_SMALL with the needed length reported; invalid classes are STATUS_INVALID_INFO_CLASS."
+preconditions = ["fixed-capacity object and handle tables", "fixed narrow access token contents"]
+requirements = [
+    "pseudo-handle open succeeds and bogus process handles are STATUS_INVALID_HANDLE",
+    "TokenUser output embeds a pointer addressing the user output buffer at offset 16",
+    "short buffers report STATUS_BUFFER_TOO_SMALL with the needed length",
+    "invalid information classes are STATUS_INVALID_INFO_CLASS",
+]
+uncertainty = [
+    "real process handles, per-process token identity, access-check enforcement, group and privilege serialization, and remaining information classes remain unimplemented",
+]
+
+[provenance]
+notes = "Open success, class lengths, error statuses, and return-length behavior probed live via ctypes/ntdll on a Windows build 20348 host; syscall numbers read from export bytes; implementation is clean-room Rust from this specification."

@@ -3711,6 +3711,7 @@ pub fn nt_query_object_type_information<const N: usize, const H: usize>(
         ObjectTypeTag::Section => "Section",
         ObjectTypeTag::Process => "Process",
         ObjectTypeTag::Thread => "Thread",
+        ObjectTypeTag::Token => "Token",
         _ => "Unknown",
     };
     let byte_len = type_name.len() * 2;
@@ -4247,6 +4248,99 @@ pub fn nt_query_directory_file<const N: usize, const H: usize, const FILES: usiz
         return NtStatus::NO_MORE_FILES;
     }
     NtStatus::SUCCESS
+}
+
+/// Narrow NtOpenProcessToken foundation: pseudo-handle-only token object creation.
+/// Real process handles and access-check enforcement are not yet modeled.
+pub fn nt_open_process_token<const N: usize, const H: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    process_handle: u32,
+    desired_access: u32,
+) -> Result<u32, NtStatus> {
+    if process_handle != u32::MAX {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    let object = objects
+        .create_with_security(crate::object::ObjectTypeTag::Token, None)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    let handle = handles
+        .open(
+            objects,
+            object,
+            crate::object::ObjectTypeTag::Token,
+            desired_access,
+        )
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    Ok(handle)
+}
+
+/// Narrow NtQueryInformationToken foundation: TokenUser and TokenStatistics
+/// serialization from the provided access token.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_query_information_token<const N: usize, const H: usize, const SUBJECTS: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    token: &crate::security::AccessToken<SUBJECTS>,
+    handle: u32,
+    information_class: u32,
+    output: &mut [u8],
+    user_base: u64,
+) -> Result<usize, NtStatus> {
+    let (object, type_tag, _) = handles
+        .inspect(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if type_tag != crate::object::ObjectTypeTag::Token {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    if objects
+        .metadata(object, crate::object::ObjectTypeTag::Token)
+        .is_err()
+    {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    match information_class {
+        1 => {
+            let user = token.user();
+            let sid_bytes = 8 + user.subauthority_count as usize * 4;
+            let needed = 16 + sid_bytes;
+            if output.len() < needed {
+                return Err(NtStatus::BUFFER_TOO_SMALL);
+            }
+            for byte in output[..needed].iter_mut() {
+                *byte = 0;
+            }
+            let sid_pointer = user_base + 16;
+            output[..8].copy_from_slice(&sid_pointer.to_le_bytes());
+            output[16] = user.revision;
+            output[17] = user.subauthority_count;
+            output[18..24].copy_from_slice(&user.identifier_authority);
+            for (index, subauthority) in user
+                .subauthorities
+                .iter()
+                .take(user.subauthority_count as usize)
+                .enumerate()
+            {
+                let offset = 24 + index * 4;
+                output[offset..offset + 4].copy_from_slice(&subauthority.to_le_bytes());
+            }
+            Ok(needed)
+        }
+        10 => {
+            let needed = 56;
+            if output.len() < needed {
+                return Err(NtStatus::BUFFER_TOO_SMALL);
+            }
+            for byte in output[..needed].iter_mut() {
+                *byte = 0;
+            }
+            output[8..16].copy_from_slice(&token.authentication_id().to_le_bytes());
+            output[24..28].copy_from_slice(&1u32.to_le_bytes());
+            output[48..52].copy_from_slice(&1u32.to_le_bytes());
+            Ok(needed)
+        }
+        _ => Err(NtStatus::INVALID_INFO_CLASS),
+    }
 }
 
 /// Narrow NtSetInformationFile foundation: FilePositionInformation updates.
@@ -8223,5 +8317,63 @@ mod tests {
             ),
             NtStatus::INVALID_PARAMETER
         );
+    }
+
+    #[test]
+    fn token_open_and_query_user() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        assert_eq!(
+            nt_open_process_token(&mut objects, &mut handles, 12345, 8),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+        let handle = nt_open_process_token(&mut objects, &mut handles, u32::MAX, 8).expect("open");
+        let mut subauthorities = [0u32; crate::security::SID_MAX_SUBAUTHORITIES];
+        subauthorities[0] = 21;
+        subauthorities[1] = 1001;
+        let user = crate::security::Sid {
+            revision: 1,
+            identifier_authority: [0, 0, 0, 0, 0, 5],
+            subauthority_count: 2,
+            subauthorities,
+        };
+        let token = crate::security::AccessToken::<4>::new(
+            0x3e7,
+            user,
+            crate::security::TokenType::Primary,
+        )
+        .expect("token");
+        let mut output = [0u8; 256];
+        let needed =
+            nt_query_information_token(&objects, &handles, &token, handle, 1, &mut output, 0x1000)
+                .expect("query");
+        assert_eq!(needed, 32);
+        assert_eq!(u64::from_le_bytes(output[..8].try_into().unwrap()), 0x1010);
+        assert_eq!(output[16], 1);
+        assert_eq!(output[17], 2);
+        assert_eq!(
+            nt_query_information_token(
+                &objects,
+                &handles,
+                &token,
+                handle,
+                1,
+                &mut output[..4],
+                0x1000
+            ),
+            Err(NtStatus::BUFFER_TOO_SMALL)
+        );
+        assert_eq!(
+            nt_query_information_token(&objects, &handles, &token, handle, 99, &mut output, 0x1000),
+            Err(NtStatus::INVALID_INFO_CLASS)
+        );
+        assert_eq!(
+            nt_query_information_token(&objects, &handles, &token, 0xdead, 1, &mut output, 0x1000),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+        let stats =
+            nt_query_information_token(&objects, &handles, &token, handle, 10, &mut output, 0x1000)
+                .expect("statistics");
+        assert_eq!(stats, 56);
     }
 }

@@ -1,0 +1,10 @@
+{
+ "open_pseudo_status": "0x0",
+ "class1_user_length": 44,
+ "class10_statistics_length": 56,
+ "class99_status": "0xc0000003",
+ "short_buffer_status": "0xc0000023",
+ "short_buffer_retlen": 44,
+ "bogus_process_status": "0xc0000008",
+ "notes": "build 20348 black-box probes via ctypes/ntdll; syscall numbers 0x12e/0x21 from export bytes"
+}

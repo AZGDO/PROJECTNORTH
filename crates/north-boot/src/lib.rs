@@ -549,6 +549,8 @@ const SYSCALL_QUERY_FULL_ATTRIBUTES_FILE_SERVICE: u64 = 0x151;
 const SYSCALL_FLUSH_BUFFERS_FILE_SERVICE: u64 = 0x4b;
 const SYSCALL_SET_INFORMATION_FILE_SERVICE: u64 = 0x27;
 const SYSCALL_QUERY_DIRECTORY_FILE_SERVICE: u64 = 0x35;
+const SYSCALL_OPEN_PROCESS_TOKEN_SERVICE: u64 = 0x12e;
+const SYSCALL_QUERY_INFORMATION_TOKEN_SERVICE: u64 = 0x21;
 const SYSCALL_OPEN_FILE_SERVICE: u64 = 0x33;
 const SYSCALL_DELETE_FILE_SERVICE: u64 = 0xdb;
 const SYSCALL_QUERY_KEY_SERVICE: u64 = 0x16;
@@ -1848,6 +1850,115 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
         }
         serial::print_str("NORTH: file syscall query information proof ok\n");
+        return 0;
+    }
+    if service == SYSCALL_OPEN_PROCESS_TOKEN_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument2 == 0 || !unsafe { probe_user_writable_memory(root, argument2, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        return match north_core::system_calls::nt_open_process_token(
+            objects,
+            handles,
+            argument0 as u32,
+            argument1 as u32,
+        ) {
+            Ok(handle) => {
+                let bytes = handle.to_le_bytes();
+                if !unsafe { write_user_memory(root, argument2, bytes.as_ptr(), 4) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str(
+                    "NORTH: token syscall open proof ok
+",
+                );
+                0
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_QUERY_INFORMATION_TOKEN_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument2 == 0 || argument3 > 512 {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+        }
+        let capacity = usize::try_from(argument3).unwrap_or(0).min(512);
+        if capacity != 0 && !unsafe { probe_user_writable_memory(root, argument2, capacity) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let mut subauthorities = [0u32; north_core::security::SID_MAX_SUBAUTHORITIES];
+        subauthorities[0] = 21;
+        subauthorities[1] = 1001;
+        let user = north_core::security::Sid {
+            revision: 1,
+            identifier_authority: [0, 0, 0, 0, 0, 5],
+            subauthority_count: 2,
+            subauthorities,
+        };
+        let Ok(token) = north_core::security::AccessToken::<4>::new(
+            0x3e7,
+            user,
+            north_core::security::TokenType::Primary,
+        ) else {
+            return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+        };
+        let mut output = [0u8; 512];
+        let status = north_core::system_calls::nt_query_information_token(
+            objects,
+            handles,
+            &token,
+            argument0 as u32,
+            argument1 as u32,
+            &mut output[..capacity],
+            argument2,
+        );
+        let needed = match status {
+            Ok(needed) => needed,
+            Err(north_core::NtStatus::BUFFER_TOO_SMALL) => {
+                let Some(return_length) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                };
+                if return_length != 0 {
+                    if !unsafe { probe_user_writable_memory(root, return_length, 4) } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                    let needed_hint: u32 = match argument1 {
+                        1 => 32,
+                        10 => 56,
+                        _ => 0,
+                    };
+                    let len_bytes = needed_hint.to_le_bytes();
+                    if !unsafe { write_user_memory(root, return_length, len_bytes.as_ptr(), 4) } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                }
+                return u64::from(north_core::NtStatus::BUFFER_TOO_SMALL.0);
+            }
+            Err(status) => return u64::from(status.0),
+        };
+        if !unsafe { write_user_memory(root, argument2, output.as_ptr(), needed) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(return_length) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if return_length != 0 {
+            if !unsafe { probe_user_writable_memory(root, return_length, 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let len_bytes = (needed as u32).to_le_bytes();
+            if !unsafe { write_user_memory(root, return_length, len_bytes.as_ptr(), 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
+        serial::print_str(
+            "NORTH: token syscall query proof ok
+",
+        );
         return 0;
     }
     if service == SYSCALL_QUERY_DIRECTORY_FILE_SERVICE {
@@ -10203,6 +10314,68 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if non-directory was not rejected
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff,
+        0xff, // mov r10, -1 (current process pseudo handle)
+        0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, 8 (TOKEN_QUERY)
+        0x49, 0xb8, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 168 (token handle output)
+        0xb8, 0x2e, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_PROCESS_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if token open failed
+        0x49, 0xba, 0x39, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov r10, 12345 (bogus process handle)
+        0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, 8
+        0x49, 0xb8, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 168
+        0xb8, 0x2e, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_PROCESS_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus process was not rejected
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 0 (placeholder zeroed)
+        0x48, 0xb8, 0x38, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 968 (return length pointer)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (token handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xba, 0x01, 0x00, 0x00, 0x00, // mov edx, 1 (TokenUser)
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, enumeration scratch buffer
+        0x41, 0xb9, 0x00, 0x01, 0x00, 0x00, // mov r9d, 256 (buffer capacity)
+        0xb8, 0x21, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_INFORMATION_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if token query failed
+        0xa1, 0x38, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 968] (return length)
+        0x83, 0xf8, 0x20, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, 32 / jz past ud2 / ud2 if token user length mismatched
+        0xa1, 0x10, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [scratch + 16] (sid revision)
+        0x3c, 0x01, 0x74, 0x02, 0x0f,
+        0x0b, // cmp al, 1 / jz past ud2 / ud2 if sid revision mismatched
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (token handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xba, 0x01, 0x00, 0x00, 0x00, // mov edx, 1
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r8, scratch buffer
+        0x41, 0xb9, 0x04, 0x00, 0x00, 0x00, // mov r9d, 4 (short buffer)
+        0xb8, 0x21, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_INFORMATION_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x23, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_BUFFER_TOO_SMALL / jz past ud2 / ud2 if short buffer was not rejected
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (token handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xba, 0x63, 0x00, 0x00, 0x00, // mov edx, 99 (invalid class)
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r8, scratch buffer
+        0x41, 0xb9, 0x00, 0x01, 0x00, 0x00, // mov r9d, 256
+        0xb8, 0x21, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_INFORMATION_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x03, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_INFO_CLASS / jz past ud2 / ud2 if invalid class was not rejected
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof
