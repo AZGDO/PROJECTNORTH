@@ -6403,6 +6403,15 @@ pub fn nt_query_default_ui_language(output_present: bool) -> Result<u16, NtStatu
 pub fn nt_query_install_ui_language(output_present: bool) -> Result<u16, NtStatus> {
     nt_query_default_ui_language(output_present)
 }
+/// Narrow NtQueryDefaultLocale: writes the fixed en-US locale identifier
+/// for both user and system selections in the proof environment.
+pub fn nt_query_default_locale(user_profile: bool, output_present: bool) -> Result<u32, NtStatus> {
+    let _ = user_profile;
+    if !output_present {
+        return Err(NtStatus::ACCESS_VIOLATION);
+    }
+    Ok(0x0409)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11747,5 +11756,15 @@ mod tests {
             Err(NtStatus::ACCESS_VIOLATION)
         );
         assert_eq!(nt_query_install_ui_language(true), Ok(0x0409));
+    }
+
+    #[test]
+    fn default_locale_validation() {
+        assert_eq!(nt_query_default_locale(true, true), Ok(0x0409));
+        assert_eq!(nt_query_default_locale(false, true), Ok(0x0409));
+        assert_eq!(
+            nt_query_default_locale(true, false),
+            Err(NtStatus::ACCESS_VIOLATION)
+        );
     }
 }

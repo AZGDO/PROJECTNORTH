@@ -1,0 +1,10 @@
+{
+  "id": "NT-KE-0035",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "user_valid": "0x0 lcid 0x409",
+    "system_valid": "0x0 lcid 0x409",
+    "null_output": "0xc0000005"
+  }
+}

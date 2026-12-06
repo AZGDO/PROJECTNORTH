@@ -595,6 +595,7 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_QUERY_DEFAULT_LOCALE_SERVICE: u64 = 0x15;
 const SYSCALL_QUERY_DEFAULT_UI_LANGUAGE_SERVICE: u64 = 0x44;
 const SYSCALL_QUERY_INSTALL_UI_LANGUAGE_SERVICE: u64 = 0x15c;
 const SYSCALL_COMPRESS_KEY_SERVICE: u64 = 0xa3;
@@ -3227,6 +3228,29 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 }
                 u64::from(status.0)
             }
+        };
+    }
+    if service == SYSCALL_QUERY_DEFAULT_LOCALE_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument1 == 0 || !unsafe { probe_user_writable_memory(root, argument1, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        return match north_core::system_calls::nt_query_default_locale(
+            argument0 != 0,
+            argument1 != 0,
+        ) {
+            Ok(lcid) => {
+                let bytes = lcid.to_le_bytes();
+                if !unsafe { write_user_memory(root, argument1, bytes.as_ptr(), 4) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str(
+                    "NORTH: default locale proof ok
+",
+                );
+                0
+            }
+            Err(status) => u64::from(status.0),
         };
     }
     if service == SYSCALL_QUERY_DEFAULT_UI_LANGUAGE_SERVICE {
@@ -14100,6 +14124,22 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov ax, [install language output cell]
         0x3d, 0x09, 0x04, 0x00, 0x00, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, 0x409 / jz past ud2 / ud2 if install ui language was wrong
+        0x49, 0xc7, 0xc2, 0x01, 0x00, 0x00, 0x00, // mov r10, 1 (user profile)
+        0x48, 0xba, 0x3c, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, locale output cell
+        0xb8, 0x15, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_DEFAULT_LOCALE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if default locale query failed
+        0xa1, 0x3c, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov eax, [locale output cell]
+        0x3d, 0x09, 0x04, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, 0x409 / jz past ud2 / ud2 if default locale was wrong
+        0x49, 0xc7, 0xc2, 0x01, 0x00, 0x00, 0x00, // mov r10, 1
+        0x31, 0xd2, // xor edx, edx (null output)
+        0xb8, 0x15, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_DEFAULT_LOCALE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-out locale was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell
