@@ -1,0 +1,11 @@
+{
+  "id": "NT-PS-0024",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "pseudo_process_valid_debug": "0xc0000022",
+    "pseudo_process_event_as_debug": "0xc0000022",
+    "bogus_process_valid_debug": "0xc0000008",
+    "bogus_process_bogus_debug": "0xc0000008"
+  }
+}

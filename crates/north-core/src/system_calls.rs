@@ -6334,6 +6334,32 @@ pub fn nt_set_system_environment_value(
     }
     Err(NtStatus::PRIVILEGE_NOT_HELD)
 }
+/// Narrow NtDebugActiveProcess: the process handle is validated first as
+/// probed, and attaching the pseudo process is always STATUS_ACCESS_DENIED.
+pub fn nt_debug_active_process<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    process_handle: u32,
+    debug_handle: u32,
+) -> Result<(), NtStatus> {
+    let _ = objects;
+    if process_handle == u32::MAX {
+        return Err(NtStatus::ACCESS_DENIED);
+    }
+    let (_, process_type, _) = handles
+        .inspect(process_handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if process_type != ObjectTypeTag::Process {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    let (_, debug_type, _) = handles
+        .inspect(debug_handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if debug_type != ObjectTypeTag::DebugObject {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    Err(NtStatus::NOT_IMPLEMENTED)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11626,6 +11652,20 @@ mod tests {
         assert_eq!(
             nt_set_system_environment_value(true, false),
             Err(NtStatus::ACCESS_VIOLATION)
+        );
+    }
+
+    #[test]
+    fn debug_active_process_validation() {
+        let objects = ObjectTable::<4>::new();
+        let handles = HandleTable::<4>::new();
+        assert_eq!(
+            nt_debug_active_process(&objects, &handles, u32::MAX, 0),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            nt_debug_active_process(&objects, &handles, 0xdead, 0xdead),
+            Err(NtStatus::INVALID_HANDLE)
         );
     }
 }

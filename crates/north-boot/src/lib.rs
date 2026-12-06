@@ -611,6 +611,7 @@ const SYSCALL_SET_INFORMATION_KEY_SERVICE: u64 = 0x1aa;
 const SYSCALL_QUERY_VOLUME_INFORMATION_SERVICE: u64 = 0x49;
 const SYSCALL_OPEN_THREAD_SERVICE: u64 = 0x139;
 const SYSCALL_CREATE_DEBUG_OBJECT_SERVICE: u64 = 0xab;
+const SYSCALL_DEBUG_ACTIVE_PROCESS_SERVICE: u64 = 0xd6;
 const SYSCALL_CREATE_JOB_SERVICE: u64 = 0xb4;
 const SYSCALL_OPEN_JOB_SERVICE: u64 = 0x12a;
 const SYSCALL_ADD_ATOM_SERVICE: u64 = 0x47;
@@ -2628,6 +2629,27 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 }
             }
             Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_DEBUG_ACTIVE_PROCESS_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        return match north_core::system_calls::nt_debug_active_process(
+            objects,
+            handles,
+            argument0 as u32,
+            argument1 as u32,
+        ) {
+            Ok(()) => 0,
+            Err(status) => {
+                if status == north_core::NtStatus::ACCESS_DENIED {
+                    serial::print_str(
+                        "NORTH: debug attach proof ok
+",
+                    );
+                }
+                u64::from(status.0)
+            }
         };
     }
     if service == SYSCALL_CREATE_DEBUG_OBJECT_SERVICE {
@@ -13950,6 +13972,18 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-name environment set was not rejected
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, -1 (pseudo process)
+        0xba, 0x01, 0x00, 0x00, 0x00, // mov edx, 1 (debug object handle placeholder)
+        0xb8, 0xd6, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DEBUG_ACTIVE_PROCESS_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x22, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_DENIED / jz past ud2 / ud2 if self debug attachment was not denied
+        0x41, 0xba, 0xad, 0xde, 0x00, 0x00, // mov r10d, 0xdead
+        0xba, 0x01, 0x00, 0x00, 0x00, // mov edx, 1
+        0xb8, 0xd6, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DEBUG_ACTIVE_PROCESS_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus debug attachment was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

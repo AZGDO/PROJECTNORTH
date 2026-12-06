@@ -1,0 +1,26 @@
+id = "NT-PS-0024"
+title = "NtDebugActiveProcess narrow validation semantics"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-PS-0024-blackbox-debugactive.json: Windows build 20348 debug attachment probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered debug attachment validation",
+]
+
+[behavior]
+summary = "NtDebugActiveProcess validates the process handle first: bogus processes are STATUS_INVALID_HANDLE regardless of the debug object, and attaching to the current pseudo process is STATUS_ACCESS_DENIED even before debug object validation."
+preconditions = ["created debug object"]
+requirements = [
+    "bogus process handles are STATUS_INVALID_HANDLE",
+    "attaching the current pseudo process is STATUS_ACCESS_DENIED",
+]
+uncertainty = [
+    "actual target-process attachment, debug message dispatch, and debug object validation ordering beyond the probed matrix are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Process-first validation ordering and self-attachment denial probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
