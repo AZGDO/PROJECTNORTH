@@ -1,0 +1,10 @@
+{
+  "id": "NT-KE-0048",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "null_name": "0xc000000d",
+    "valid_name_form": "0xc0000034",
+    "nonexistent_name": "0xc0000034"
+  }
+}

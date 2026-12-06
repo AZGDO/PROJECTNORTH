@@ -1,0 +1,26 @@
+id = "NT-KE-0048"
+title = "NtQueryLicenseValue narrow validation semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0048-blackbox-license.json: Windows build 20348 license value probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered license value validation",
+]
+
+[behavior]
+summary = "NtQueryLicenseValue validates a non-null name pointer and otherwise reports STATUS_OBJECT_NAME_NOT_FOUND for all probed license value names in the probe environment."
+preconditions = ["licensing data store unavailable to the caller"]
+requirements = [
+    "null name pointers are STATUS_INVALID_PARAMETER",
+    "non-null names are STATUS_OBJECT_NAME_NOT_FOUND",
+]
+uncertainty = [
+    "real licensing data lookup, type reporting, serialization, and license policy evaluation are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

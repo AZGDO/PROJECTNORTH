@@ -6521,6 +6521,16 @@ pub fn nt_compact_keys(count: u32, array_present: bool) -> Result<(), NtStatus> 
     }
     Ok(())
 }
+/// Narrow NtQueryLicenseValue validation: null name pointers are invalid
+/// and all names are not found while the licensing data store is absent
+/// in the proof environment.
+pub fn nt_query_license_value(name_present: bool) -> NtStatus {
+    if !name_present {
+        return NtStatus::INVALID_PARAMETER;
+    }
+    NtStatus::OBJECT_NAME_NOT_FOUND
+}
+
 /// Narrow NtDebugContinue validation: non-debug handles and zero client
 /// ids without waiting debuggee threads are STATUS_INVALID_PARAMETER in
 /// the probe environment.
@@ -12051,5 +12061,14 @@ mod tests {
         assert_eq!(nt_debug_continue(false, true), NtStatus::INVALID_PARAMETER);
         assert_eq!(nt_debug_continue(true, true), NtStatus::INVALID_PARAMETER);
         assert_eq!(nt_debug_continue(true, false), NtStatus::INVALID_PARAMETER);
+    }
+
+    #[test]
+    fn license_value_validation() {
+        assert_eq!(
+            nt_query_license_value(true),
+            NtStatus::OBJECT_NAME_NOT_FOUND
+        );
+        assert_eq!(nt_query_license_value(false), NtStatus::INVALID_PARAMETER);
     }
 }
