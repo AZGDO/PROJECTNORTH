@@ -1,0 +1,26 @@
+id = "NT-KE-0034"
+title = "NtQueryDefaultUILanguage and NtQueryInstallUILanguage narrow semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0034-blackbox-uilanguage.json: Windows build 20348 UI language probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered UI language proofs",
+]
+
+[behavior]
+summary = "NtQueryDefaultUILanguage and NtQueryInstallUILanguage write the system language identifier through the output pointer and return zero, rejecting null output pointers as STATUS_ACCESS_VIOLATION."
+preconditions = ["boot-time language selection fixed to en-US in the proof environment"]
+requirements = [
+    "valid queries return zero and write a language identifier",
+    "null output pointers are STATUS_ACCESS_VIOLATION",
+]
+uncertainty = [
+    "multilingual SKU behavior, registry-driven language selection, and per-thread overrides are unimplemented; the fixed 0x0409 output matches the probed en-US host only; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Success paths and null-output rejection probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

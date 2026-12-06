@@ -1,0 +1,10 @@
+{
+  "id": "NT-KE-0034",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "query_default_valid": "0x0 langid 0x409",
+    "query_default_null_output": "0xc0000005",
+    "query_install_valid": "0x0 langid 0x409"
+  }
+}

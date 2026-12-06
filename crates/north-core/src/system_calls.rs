@@ -6385,6 +6385,24 @@ pub fn nt_remove_process_debug<const N: usize, const H: usize>(
     }
     Err(NtStatus::DEBUGGER_INACTIVE)
 }
+/// Fixed proof-environment language identifier matching the probed en-US
+/// host; multilingual selection is unimplemented.
+pub const PROOF_UI_LANGUAGE_ID: u16 = 0x0409;
+
+/// Narrow NtQueryDefaultUILanguage: writes the fixed language identifier
+/// for the proof environment.
+pub fn nt_query_default_ui_language(output_present: bool) -> Result<u16, NtStatus> {
+    if !output_present {
+        return Err(NtStatus::ACCESS_VIOLATION);
+    }
+    Ok(PROOF_UI_LANGUAGE_ID)
+}
+
+/// Narrow NtQueryInstallUILanguage: identical fixed-language behavior in
+/// this implementation.
+pub fn nt_query_install_ui_language(output_present: bool) -> Result<u16, NtStatus> {
+    nt_query_default_ui_language(output_present)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11719,5 +11737,15 @@ mod tests {
             nt_remove_process_debug(&objects, &handles, u32::MAX, 0xdead),
             Err(NtStatus::INVALID_HANDLE)
         );
+    }
+
+    #[test]
+    fn ui_language_validation() {
+        assert_eq!(nt_query_default_ui_language(true), Ok(0x0409));
+        assert_eq!(
+            nt_query_default_ui_language(false),
+            Err(NtStatus::ACCESS_VIOLATION)
+        );
+        assert_eq!(nt_query_install_ui_language(true), Ok(0x0409));
     }
 }
