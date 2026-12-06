@@ -1,0 +1,13 @@
+{
+  "id": "NT-KE-0055",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "start_profile_bogus": "0xc0000024",
+    "stop_profile_bogus": "0xc0000024",
+    "delete_private_namespace_bogus": "0xc0000024",
+    "recover_transaction_manager_bogus": "0xc0000024",
+    "shutdown_system": "0xc0000061",
+    "draw_text": "0xc0000061"
+  }
+}
