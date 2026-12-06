@@ -1,0 +1,12 @@
+{
+  "spec": "NT-OB-0034",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "dup_into_child": "0x0",
+    "dup_back": "0x0",
+    "set_via_dupback": "0x0",
+    "dup_close_remote_null_target": "0x0",
+    "dup_bogus_target": "0xc0000008"
+  }
+}

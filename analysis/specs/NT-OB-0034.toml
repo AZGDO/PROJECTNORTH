@@ -1,0 +1,18 @@
+id = "NT-OB-0034"
+title = "Cross process duplication probes"
+state = "specified"
+owner = "ob"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/object.rs"
+tests = ["analysis/evidence/NT-OB-0034-blackbox-crossdup.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Handles duplicate across processes in both directions with full usability; a null target process with DUPLICATE_CLOSE_SOURCE closes the source handle without copying; bogus target processes are STATUS_INVALID_HANDLE."
+preconditions = ["user caller", "two processes"]
+requirements = ["cross-process duplication succeeds both directions", "duplicated handles are fully usable", "close-source with null targets closes remotely", "bogus targets are STATUS_INVALID_HANDLE"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Cross-process duplication probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
