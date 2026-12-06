@@ -4344,6 +4344,26 @@ pub fn nt_query_information_token<const N: usize, const H: usize, const SUBJECTS
     }
 }
 
+/// Narrow NtDeviceIoControlFile foundation: validates the file handle and
+/// reports invalid-request semantics for a file store without device objects.
+pub fn nt_device_io_control_file<const N: usize, const H: usize, const FILES: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    store: &crate::file::FileStore<FILES>,
+    handle: u32,
+) -> NtStatus {
+    let Ok(index) = file_index(objects, handles, handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if store.content_length(index).is_none() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    // The in-memory file store hosts regular files, not device objects.
+    // Windows returns STATUS_INVALID_PARAMETER when an io control is issued
+    // against a handle that is not a device object handle.
+    NtStatus::INVALID_PARAMETER
+}
+
 /// Narrow NtQueryMultipleValueKey foundation: resolves a fixed list of value
 /// names under one key, packing value data sequentially into the output buffer
 /// and reporting per-entry data length, buffer offset, and type.
@@ -7753,6 +7773,32 @@ mod tests {
         assert_eq!(
             nt_delete_value_key(&objects, &handles, &mut hive, parent, "nm"),
             NtStatus::OBJECT_NAME_NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn device_io_control_file_rejects_non_device_handles() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut store = crate::file::FileStore::<4>::default();
+        let (created, _) = nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\dev-ioctl",
+            0x100000,
+            crate::file::FILE_CREATE,
+            0,
+            0,
+        )
+        .expect("create");
+        assert_eq!(
+            nt_device_io_control_file(&objects, &handles, &store, created),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(
+            nt_device_io_control_file(&objects, &handles, &store, 0xdead),
+            NtStatus::INVALID_HANDLE
         );
     }
 

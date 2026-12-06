@@ -1,0 +1,8 @@
+{
+ "target": "windows build 20348 (non-target host; low confidence)",
+ "arbitrary_ioctl_on_file_handle": "0xc000000d",
+ "arbitrary_ioctl_on_nul_device": "0xc0000010",
+ "zero_ioctl_on_nul_device": "0xc0000010",
+ "invalid_handle": "0xc0000008",
+ "method": "ctypes/ntdll probe opening null.sys as a file and the NUL device"
+}

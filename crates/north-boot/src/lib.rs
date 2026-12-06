@@ -552,6 +552,7 @@ const SYSCALL_QUERY_DIRECTORY_FILE_SERVICE: u64 = 0x35;
 const SYSCALL_OPEN_PROCESS_TOKEN_SERVICE: u64 = 0x12e;
 const SYSCALL_QUERY_INFORMATION_TOKEN_SERVICE: u64 = 0x21;
 const SYSCALL_QUERY_MULTIPLE_VALUE_KEY_SERVICE: u64 = 0x161;
+const SYSCALL_DEVICE_IO_CONTROL_FILE_SERVICE: u64 = 0x7;
 const SYSCALL_OPEN_FILE_SERVICE: u64 = 0x33;
 const SYSCALL_DELETE_FILE_SERVICE: u64 = 0xdb;
 const SYSCALL_QUERY_KEY_SERVICE: u64 = 0x16;
@@ -1852,6 +1853,24 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         }
         serial::print_str("NORTH: file syscall query information proof ok\n");
         return 0;
+    }
+    if service == SYSCALL_DEVICE_IO_CONTROL_FILE_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let store = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_FILE_STORE) };
+        let status = north_core::system_calls::nt_device_io_control_file(
+            objects,
+            handles,
+            store,
+            argument0 as u32,
+        );
+        if status == north_core::NtStatus::INVALID_PARAMETER {
+            serial::print_str(
+                "NORTH: file syscall device io control proof ok
+",
+            );
+        }
+        return u64::from(status.0);
     }
     if service == SYSCALL_QUERY_MULTIPLE_VALUE_KEY_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -9921,6 +9940,21 @@ unsafe fn enter_syscall_user_mode_proof(
         0x83, 0xf8, 0x08, // cmp eax, 8 (restored length)
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if truncation did not round trip
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x45, 0x31, 0xc0, // xor r8d, r8d
+        0x45, 0x31, 0xc9, // xor r9d, r9d
+        0x31, 0xd2, // xor edx, edx
+        0xb8, 0x07, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DEVICE_IO_CONTROL_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if file ioctl was not rejected
+        0x49, 0xc7, 0xc2, 0xad, 0xde, 0x00, 0x00, // mov r10, 0xdead (bogus handle)
+        0xb8, 0x07, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DEVICE_IO_CONTROL_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus ioctl handle was not rejected
         0x48, 0xc7, 0x44, 0x24, 0x28, 0x04, 0x00, 0x00,
         0x00, // mov qword [rsp + 0x28], 4 (FileBasicInformation short buffer)
         0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
