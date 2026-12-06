@@ -1,0 +1,9 @@
+{
+  "spec": "NT-LPC-0004",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "create_named_port": "0x0",
+    "connect_without_accepting_server": "blocks pending"
+  }
+}

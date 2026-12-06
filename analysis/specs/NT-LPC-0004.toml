@@ -1,0 +1,18 @@
+id = "NT-LPC-0004"
+title = "Alpc connection blocking probes"
+state = "specified"
+owner = "lpc"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-LPC-0004-blackbox-alpcblock.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Alpc connection attempts to named ports with no accepting server block until accepted rather than failing or completing."
+preconditions = ["user caller", "server port"]
+requirements = ["unaccepted connections pend"]
+uncertainty = ["probe build is not a declared target build", "full accept handshake marshaling is unprobed"]
+
+[provenance]
+notes = "Alpc blocking probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
