@@ -1,0 +1,1 @@
+{"id":"NT-SE-0017","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"compare_tokens_null":"0xc0000005","filter_token_bogus":"0xc0000024","set_information_token_class0":"0xc0000003"}}
