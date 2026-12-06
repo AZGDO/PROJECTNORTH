@@ -1,0 +1,18 @@
+id = "NT-OB-0033"
+title = "Duplication access expansion probes"
+state = "specified"
+owner = "ob"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/object.rs"
+tests = ["analysis/evidence/NT-OB-0033-blackbox-dupexpand.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Duplicating a zero-access event handle with expanded access succeeds and the expanded handle performs operations, indicating duplication access validation does not subset-check the source handle grant for owner-created unnamed objects."
+preconditions = ["user caller", "zero-access handle"]
+requirements = ["expansion duplication succeeds", "expanded handles operate fully"]
+uncertainty = ["probe build is not a declared target build", "security-descriptor interaction is unprobed"]
+
+[provenance]
+notes = "Duplication expansion probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
