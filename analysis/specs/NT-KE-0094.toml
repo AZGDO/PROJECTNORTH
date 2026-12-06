@@ -1,0 +1,18 @@
+id = "NT-KE-0094"
+title = "Event set reset clear probes"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/executive_sync.rs"
+tests = ["analysis/evidence/NT-KE-0094-blackbox-setreset.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtClearEvent on a clear event succeeds trivially; NtResetEvent and NtSetEvent report the previous signal state through their output pointers; bogus handles are STATUS_INVALID_HANDLE."
+preconditions = ["user caller", "event handle"]
+requirements = ["clearing clear events succeeds", "reset and set report previous states", "bogus handles are STATUS_INVALID_HANDLE"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Set reset clear semantics probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

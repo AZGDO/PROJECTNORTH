@@ -1,0 +1,12 @@
+{
+  "spec": "NT-KE-0094",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "clear_clear": "0x0",
+    "reset_signaled": "0x0 prev 1",
+    "reset_clear": "0x0 prev 0",
+    "set_signaled": "0x0 prev 1",
+    "reset_bogus": "0xc0000008"
+  }
+}
