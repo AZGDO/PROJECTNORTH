@@ -1,0 +1,9 @@
+{
+  "spec": "NT-IO-0051",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "open_append_only": "0x0",
+    "write_offset_zero": "0x0 data appended at eof"
+  }
+}
