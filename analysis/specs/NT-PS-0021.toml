@@ -1,0 +1,27 @@
+id = "NT-PS-0021"
+title = "NtOpenThread narrow validation semantics"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-PS-0021-blackbox-openthread.json: Windows build 20348 open-thread probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered open-thread validation",
+]
+
+[behavior]
+summary = "NtOpenThread validates the client id exactly as probed; a null client id pointer is 0xc0000030, a zero or nonexistent thread id is STATUS_INVALID_CID, a valid thread id opens a handle, and unreadable object attributes are STATUS_ACCESS_VIOLATION."
+preconditions = ["thread identity is a single fixed proof thread; no real thread enumeration exists"]
+requirements = [
+    "null client id pointer is 0xc0000030",
+    "zero or nonexistent thread id is STATUS_INVALID_CID",
+    "valid thread id opens a thread handle",
+]
+uncertainty = [
+    "access checks, cross-process thread opening, and real multi-thread identity are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Open-self, invalid-cid matrix, and null-validation probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

@@ -5870,6 +5870,29 @@ pub fn nt_open_process<const OBJS: usize, const H: usize>(
         Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
     }
 }
+/// Narrow NtOpenThread: validates the client id exactly as probed and opens
+/// a handle to the single identified thread object.
+pub fn nt_open_thread<const OBJS: usize, const H: usize>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    thread_object: usize,
+    thread_id: u64,
+    client_thread: u64,
+    desired_access: u32,
+) -> Result<u32, NtStatus> {
+    if client_thread == 0 || client_thread != thread_id {
+        return Err(NtStatus::INVALID_CID);
+    }
+    match handles.open(
+        objects,
+        thread_object,
+        crate::object::ObjectTypeTag::Thread,
+        desired_access,
+    ) {
+        Ok(handle) => Ok(handle),
+        Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
+    }
+}
 
 pub fn nt_lock_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &ObjectTable<N>,
@@ -10703,6 +10726,24 @@ mod tests {
         );
         assert_eq!(
             nt_open_process(&mut objects, &mut handles, process, 4, 4, 4, 0x1f0fff),
+            Err(NtStatus::INVALID_CID)
+        );
+    }
+
+    #[test]
+    fn open_thread_validation() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let thread = objects
+            .create(crate::object::ObjectTypeTag::Thread)
+            .expect("thread object");
+        assert!(nt_open_thread(&mut objects, &mut handles, thread, 8, 8, 0x1f03ff).is_ok());
+        assert_eq!(
+            nt_open_thread(&mut objects, &mut handles, thread, 8, 0xdead, 0x1f03ff),
+            Err(NtStatus::INVALID_CID)
+        );
+        assert_eq!(
+            nt_open_thread(&mut objects, &mut handles, thread, 8, 0, 0x1f03ff),
             Err(NtStatus::INVALID_CID)
         );
     }

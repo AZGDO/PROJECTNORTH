@@ -1,0 +1,13 @@
+{
+  "id": "NT-PS-0021",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "open_self_by_tid": "0x0",
+    "bogus_tid": "0xc000000b",
+    "zero_tid": "0xc000000b",
+    "process_and_thread_cid": "0x0",
+    "null_client_id": "0xc0000030",
+    "null_object_attributes": "0xc0000005"
+  }
+}

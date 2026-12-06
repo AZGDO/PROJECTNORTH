@@ -149,6 +149,7 @@ static mut PROOF_OBJECT_DIRECTORY: ObjectDirectory<16> = ObjectDirectory::new(tr
 static mut PROOF_MAILSLOT_DIRECTORY: ObjectDirectory<4> = ObjectDirectory::new(true);
 static mut PROOF_PIPE_DIRECTORY: ObjectDirectory<4> = ObjectDirectory::new(true);
 static mut PROOF_PROCESS_OBJECT_INDEX: usize = usize::MAX;
+static mut PROOF_THREAD_OBJECT_INDEX: usize = usize::MAX;
 static mut PROOF_DIRECTORIES: north_core::system_calls::DirectoryObjectTable<2, 16> =
     north_core::system_calls::DirectoryObjectTable::new();
 static mut PROOF_TIMER_SCHEDULER: Scheduler<1> = Scheduler::new();
@@ -589,6 +590,7 @@ const SYSCALL_CANCEL_SYNCHRONOUS_IO_FILE_SERVICE: u64 = 0x95;
 const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
+const SYSCALL_OPEN_THREAD_SERVICE: u64 = 0x139;
 const SYSCALL_CREATE_DEBUG_OBJECT_SERVICE: u64 = 0xab;
 const SYSCALL_CREATE_JOB_SERVICE: u64 = 0xb4;
 const SYSCALL_OPEN_JOB_SERVICE: u64 = 0x12a;
@@ -2693,6 +2695,69 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
                     serial::print_str(
                         "NORTH: process open proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_OPEN_THREAD_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let output = argument0;
+        if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if argument2 == 0 || !unsafe { probe_user_memory(root, argument2, 48) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if argument3 == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_MIX.0);
+        }
+        if !unsafe { probe_user_memory(root, argument3, 16) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut cid = [0u8; 16];
+        if !unsafe { copy_user_memory(root, argument3, cid.as_mut_ptr(), 16) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let client_thread = u64::from_le_bytes(cid[8..].try_into().unwrap_or([0; 8]));
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let index =
+            unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PROOF_THREAD_OBJECT_INDEX)) };
+        let thread_object = if index == usize::MAX {
+            match objects.create(north_core::object::ObjectTypeTag::Thread) {
+                Ok(created) => {
+                    unsafe {
+                        core::ptr::write_volatile(
+                            core::ptr::addr_of_mut!(PROOF_THREAD_OBJECT_INDEX),
+                            created,
+                        )
+                    };
+                    created
+                }
+                Err(_) => return u64::from(north_core::NtStatus::INSUFFICIENT_RESOURCES.0),
+            }
+        } else {
+            index
+        };
+        return match north_core::system_calls::nt_open_thread(
+            objects,
+            handles,
+            thread_object,
+            8,
+            client_thread,
+            argument1 as u32,
+        ) {
+            Ok(handle) => {
+                let bytes = handle.to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                    serial::print_str(
+                        "NORTH: thread open proof ok
 ",
                     );
                     0
@@ -12634,6 +12699,45 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_ACCESS_VIOLATION null output / jz past ud2
+        0x31, 0xc0, 0x48, 0xa3, 0x48, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // xor eax, eax / mov [client id process], rax
+        0x48, 0xb8, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, 8 (proof thread id)
+        0x48, 0xa3, 0x50, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [client id thread], rax
+        0x49, 0xba, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, thread handle output
+        0xba, 0xff, 0x03, 0x1f, 0x00, // mov edx, THREAD_ALL_ACCESS
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, readable object attributes
+        0x49, 0xb9, 0x48, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r9, client id cell
+        0xb8, 0x39, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_THREAD_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if thread open failed
+        0x48, 0xb8, 0xad, 0xde, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rax, 0xdead
+        0x48, 0xa3, 0x50, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [client id thread], rax
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, thread handle output 2
+        0xba, 0xff, 0x03, 0x1f, 0x00, // mov edx, THREAD_ALL_ACCESS
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, readable object attributes
+        0x49, 0xb9, 0x48, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r9, client id cell
+        0xb8, 0x39, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_THREAD_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0b, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_CID / jz past ud2 / ud2 if bogus thread open was not rejected
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, thread handle output 2
+        0xba, 0xff, 0x03, 0x1f, 0x00, // mov edx, THREAD_ALL_ACCESS
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, readable object attributes
+        0x4d, 0x31, 0xc9, // xor r9, r9 (null client id)
+        0xb8, 0x39, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_THREAD_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x30, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, 0xc0000030 / jz past ud2 / ud2 if null-cid thread open was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell
