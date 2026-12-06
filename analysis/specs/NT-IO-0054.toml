@@ -1,0 +1,18 @@
+id = "NT-IO-0054"
+title = "Directory scan state probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/file.rs"
+tests = ["analysis/evidence/NT-IO-0054-blackbox-dirscan.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Repeated directory scans without the restart flag exhaust with STATUS_NO_MORE_FILES; restart scans reset enumeration to the beginning."
+preconditions = ["user caller", "directory handle"]
+requirements = ["scan exhaustion is STATUS_NO_MORE_FILES", "restart resets enumeration"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Directory scan state probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

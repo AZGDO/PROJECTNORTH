@@ -1,0 +1,10 @@
+{
+  "spec": "NT-IO-0054",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "scan_first": "0x0 entries",
+    "scan_exhausted": "0x80000006",
+    "scan_restart": "0x0 same info size"
+  }
+}
