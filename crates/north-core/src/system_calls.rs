@@ -5867,6 +5867,27 @@ pub fn nt_create_named_pipe_file<const OBJS: usize, const H: usize, const ENTRIE
         Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
     }
 }
+/// Narrow NtQueryInformationJobObject length validation: class one is
+/// exactly 48 bytes, class two exactly 64, and class three a minimum of
+/// 8 with 8 bytes reported, zero-filled in the proof environment.
+pub fn nt_query_job_information_length(class: u32, length: u64) -> Result<usize, NtStatus> {
+    let (required, exact) = match class {
+        1 => (48usize, true),
+        2 => (64usize, true),
+        3 => (8usize, false),
+        _ => return Err(NtStatus::INVALID_INFO_CLASS),
+    };
+    let valid = if exact {
+        length == required as u64
+    } else {
+        length >= required as u64
+    };
+    if !valid {
+        return Err(NtStatus::INFO_LENGTH_MISMATCH);
+    }
+    Ok(required)
+}
+
 /// Narrow NtCreateJobObject: creates unnamed or namespace-named job objects
 /// with collision semantics. Limits, process assignment, and accounting are
 /// not implemented.
@@ -12170,6 +12191,21 @@ mod tests {
         assert_eq!(
             nt_query_process_basic_information(27, &mut output[..4], &mut return_length),
             NtStatus::INFO_LENGTH_MISMATCH
+        );
+    }
+
+    #[test]
+    fn job_query_length_validation() {
+        assert_eq!(nt_query_job_information_length(1, 48), Ok(48));
+        assert_eq!(
+            nt_query_job_information_length(1, 40),
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        );
+        assert_eq!(nt_query_job_information_length(2, 64), Ok(64));
+        assert_eq!(nt_query_job_information_length(3, 32), Ok(8));
+        assert_eq!(
+            nt_query_job_information_length(99, 64),
+            Err(NtStatus::INVALID_INFO_CLASS)
         );
     }
 }

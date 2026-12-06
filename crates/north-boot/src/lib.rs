@@ -638,6 +638,7 @@ const SYSCALL_CREATE_DEBUG_OBJECT_SERVICE: u64 = 0xab;
 const SYSCALL_DEBUG_ACTIVE_PROCESS_SERVICE: u64 = 0xd6;
 const SYSCALL_REMOVE_PROCESS_DEBUG_SERVICE: u64 = 0x180;
 const SYSCALL_CREATE_JOB_SERVICE: u64 = 0xb4;
+const SYSCALL_QUERY_JOB_SERVICE: u64 = 0x156;
 const SYSCALL_OPEN_JOB_SERVICE: u64 = 0x12a;
 const SYSCALL_ADD_ATOM_SERVICE: u64 = 0x47;
 const SYSCALL_FIND_ATOM_SERVICE: u64 = 0x14;
@@ -3438,6 +3439,43 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
             Err(status) => u64::from(status.0),
         };
+    }
+    if service == SYSCALL_QUERY_JOB_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let written = match north_core::system_calls::nt_query_job_information_length(
+            argument1 as u32,
+            argument3,
+        ) {
+            Ok(written) => written,
+            Err(status) => return u64::from(status.0),
+        };
+        if argument2 == 0 || !unsafe { probe_user_writable_memory(root, argument2, written) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let is_job = handles
+            .inspect(argument0 as u32)
+            .map(|(_, tag, _)| tag == north_core::object::ObjectTypeTag::Job)
+            .unwrap_or(false);
+        if !is_job {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        let zero = [0u8; 64];
+        if !unsafe { write_user_memory(root, argument2, zero.as_ptr(), written) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let retlen = (unsafe { syscall_user_stack_argument(root, 4) }).unwrap_or(0);
+        if retlen != 0 {
+            let length = (written as u32).to_le_bytes();
+            if !unsafe { write_user_memory(root, retlen, length.as_ptr(), 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
+        serial::print_str(
+            "NORTH: job query proof ok
+",
+        );
+        return 0;
     }
     if service == SYSCALL_POWER_INFORMATION_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -15034,6 +15072,48 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // test eax, eax / jz past ud2 / ud2 if exact-length event query failed
+        0x49, 0xba, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, shared handle output cell
+        0xba, 0x1f, 0x00, 0x1f, 0x00, // mov edx, JOB_OBJECT_ALL_ACCESS
+        0x45, 0x31, 0xc0, // xor r8d, r8d (null object attributes)
+        0xb8, 0xb4, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_JOB_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if job creation failed
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [shared handle output cell]
+        0x48, 0xa3, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [job preservation cell], rax
+        0xa1, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [job preservation cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xc7, 0xc2, 0x01, 0x00, 0x00, 0x00, // mov rdx, job class one
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, job query output buffer
+        0x49, 0xc7, 0xc1, 0x30, 0x00, 0x00, 0x00, // mov r9, 48 exact length
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp+0x28], 0 (null return length)
+        0xb8, 0x56, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_JOB_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if exact job query failed
+        0xa1, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [job preservation cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xc7, 0xc2, 0x01, 0x00, 0x00, 0x00, // mov rdx, job class one
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, job query output buffer
+        0x49, 0xc7, 0xc1, 0x28, 0x00, 0x00, 0x00, // mov r9, 40 undersized length
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00, 0x00, // mov qword [rsp+0x28], 0
+        0xb8, 0x56, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_JOB_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x04, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INFO_LENGTH_MISMATCH / jz past ud2 / ud2 if undersized job query was not rejected
+        0xa1, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [job preservation cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
         0xa1, 0x60, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [exact length event preservation cell]
         0x41, 0x89, 0xc2, // mov r10d, eax

@@ -98,6 +98,7 @@ PROOF_MARKERS = [
     "NORTH: blocking wait proof ok",
     "NORTH: blocking signal-and-wait proof ok",
     "NORTH: power information proof ok",
+    "NORTH: job query proof ok",
     "NORTH: license value proof ok",
     "NORTH: debug continue proof ok",
     "NORTH: ui language commit proof ok",

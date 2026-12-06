@@ -1,0 +1,27 @@
+id = "NT-PS-0027"
+title = "NtQueryInformationJobObject narrow class length semantics"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-PS-0027-blackbox-jobquery.json: Windows build 20348 job query probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered job query proof",
+]
+
+[behavior]
+summary = "NtQueryInformationJobObject class one requires exactly 48 output bytes, class two exactly 64, and class three at least 8 with 8 bytes reported; undersized buffers are STATUS_INFO_LENGTH_MISMATCH and unknown classes STATUS_INVALID_INFO_CLASS."
+preconditions = ["valid job object handle"]
+requirements = [
+    "class one succeeds only at exactly 48 bytes",
+    "class two succeeds only at exactly 64 bytes",
+    "class three succeeds with 8 or more bytes and reports 8",
+]
+uncertainty = [
+    "job accounting and limit content, per-class structure fields, and handle-versus-length validation ordering are partially probed; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Exact and minimum length semantics probed live via ctypes/ntdll on a Windows host with a real job object; implementation is clean-room Rust from this specification."
