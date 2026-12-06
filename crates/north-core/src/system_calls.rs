@@ -5918,6 +5918,32 @@ pub fn nt_query_volume_information_file<const N: usize, const H: usize>(
     let bytes = [0u8; 16];
     Ok(bytes)
 }
+/// Narrow NtSetInformationKey: validates per-class exact buffer lengths as
+/// probed; hive mutations from write time or control flags are not applied.
+pub fn nt_set_information_key<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+    information_class: u32,
+    buffer_length: u64,
+) -> Result<(), NtStatus> {
+    let _ = objects;
+    let (_, object_type, _) = handles
+        .inspect(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if object_type != ObjectTypeTag::Key {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    let required = match information_class {
+        0 => 8,
+        1 | 2 => 4,
+        _ => return Err(NtStatus::INVALID_INFO_CLASS),
+    };
+    if buffer_length != required {
+        return Err(NtStatus::INFO_LENGTH_MISMATCH);
+    }
+    Ok(())
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -10847,6 +10873,39 @@ mod tests {
             .unwrap();
         assert_eq!(
             nt_query_volume_information_file(&objects, &handles, event_handle, 1, 64),
+            Err(NtStatus::OBJECT_TYPE_MISMATCH)
+        );
+    }
+
+    #[test]
+    fn set_information_key_validation() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let object = objects.create(ObjectTypeTag::Key).unwrap();
+        let handle = handles
+            .open(&mut objects, object, ObjectTypeTag::Key, 0x1f0003)
+            .unwrap();
+        assert!(nt_set_information_key(&objects, &handles, handle, 0, 8).is_ok());
+        assert!(nt_set_information_key(&objects, &handles, handle, 1, 4).is_ok());
+        assert!(nt_set_information_key(&objects, &handles, handle, 2, 4).is_ok());
+        assert_eq!(
+            nt_set_information_key(&objects, &handles, handle, 0, 4),
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        );
+        assert_eq!(
+            nt_set_information_key(&objects, &handles, handle, 1, 8),
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        );
+        assert_eq!(
+            nt_set_information_key(&objects, &handles, handle, 99, 8),
+            Err(NtStatus::INVALID_INFO_CLASS)
+        );
+        let event_object = objects.create(ObjectTypeTag::Event).unwrap();
+        let event_handle = handles
+            .open(&mut objects, event_object, ObjectTypeTag::Event, 0x1f0003)
+            .unwrap();
+        assert_eq!(
+            nt_set_information_key(&objects, &handles, event_handle, 0, 8),
             Err(NtStatus::OBJECT_TYPE_MISMATCH)
         );
     }

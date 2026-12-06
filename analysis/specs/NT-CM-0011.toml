@@ -1,0 +1,30 @@
+id = "NT-CM-0011"
+title = "NtSetInformationKey narrow exact-length validation semantics"
+state = "specified"
+owner = "cm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-CM-0011-blackbox-setinfokey.json: Windows build 20348 key information probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered key information validation",
+]
+
+[behavior]
+summary = "NtSetInformationKey enforces exact buffer lengths per information class: KeyWriteTimeInformation requires exactly eight bytes, KeyWow64FlagsInformation and KeyControlFlagsInformation require exactly four, unknown classes are STATUS_INVALID_INFO_CLASS, null buffers are STATUS_ACCESS_VIOLATION, and non-key handles are STATUS_OBJECT_TYPE_MISMATCH."
+preconditions = ["open key handle"]
+requirements = [
+    "class zero accepts exactly eight bytes",
+    "classes one and two accept exactly four bytes",
+    "wrong lengths are STATUS_INFO_LENGTH_MISMATCH",
+    "unknown classes are STATUS_INVALID_INFO_CLASS",
+    "null buffer is STATUS_ACCESS_VIOLATION",
+    "non-key handles are STATUS_OBJECT_TYPE_MISMATCH",
+]
+uncertainty = [
+    "write-time/control-flag effects on the hive, virtualization class, and access-mask requirements are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Per-class exact-length matrix and error paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

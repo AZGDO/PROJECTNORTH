@@ -1,0 +1,16 @@
+{
+  "id": "NT-CM-0011",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "class0_len8": "0x0",
+    "class0_len4_or_len16": "0xc0000004",
+    "class1_len4": "0x0",
+    "class1_len8": "0xc0000004",
+    "class2_len4": "0x0",
+    "class99": "0xc0000003",
+    "null_buffer": "0xc0000005",
+    "bogus_handle": "0xc0000008",
+    "event_as_key": "0xc0000024"
+  }
+}
