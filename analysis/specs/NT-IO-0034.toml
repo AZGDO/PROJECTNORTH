@@ -1,0 +1,18 @@
+id = "NT-IO-0034"
+title = "File read and write buffer validation probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-IO-0034-blackbox-filerw.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Reading past end of file is STATUS_END_OF_FILE; a null write buffer with nonzero length is 0xC00000E8 rather than a plain access violation; zero-length operations with null buffers succeed."
+preconditions = ["user caller"]
+requirements = ["reads past end of file are STATUS_END_OF_FILE", "null write buffers with nonzero length are 0xC00000E8", "zero-length reads with null buffers succeed"]
+uncertainty = ["probe build is not a declared target build", "whether 0xC00000E8 applies to reads and other device types is unprobed", "buffer validation ordering versus position validation is unprobed"]
+
+[provenance]
+notes = "File buffer validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

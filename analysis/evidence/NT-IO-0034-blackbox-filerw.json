@@ -1,0 +1,13 @@
+{
+  "spec": "NT-IO-0034",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "open_rw": "0x0",
+    "write32": "0x0",
+    "read32": "0x0",
+    "read_pasteof": "0xc0000011",
+    "write_nullbuf": "0xc00000e8",
+    "read_zero_nullbuf": "0x0"
+  }
+}
