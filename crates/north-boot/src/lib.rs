@@ -146,6 +146,7 @@ static mut PROOF_SEMAPHORES: SemaphoreObjectTable<2, 1> = SemaphoreObjectTable::
 static mut PROOF_MUTANTS: MutantObjectTable<1, 1> = MutantObjectTable::new();
 static mut PROOF_TIMERS: TimerObjectTable<1, 1> = TimerObjectTable::new();
 static mut PROOF_OBJECT_DIRECTORY: ObjectDirectory<16> = ObjectDirectory::new(true);
+static mut PROOF_MAILSLOT_DIRECTORY: ObjectDirectory<4> = ObjectDirectory::new(true);
 static mut PROOF_DIRECTORIES: north_core::system_calls::DirectoryObjectTable<2, 16> =
     north_core::system_calls::DirectoryObjectTable::new();
 static mut PROOF_TIMER_SCHEDULER: Scheduler<1> = Scheduler::new();
@@ -583,6 +584,7 @@ const SYSCALL_OPEN_THREAD_TOKEN_SERVICE: u64 = 0x24;
 const SYSCALL_CANCEL_IO_FILE_SERVICE: u64 = 0x5d;
 const SYSCALL_CANCEL_IO_FILE_EX_SERVICE: u64 = 0x94;
 const SYSCALL_CANCEL_SYNCHRONOUS_IO_FILE_SERVICE: u64 = 0x95;
+const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_ADD_ATOM_SERVICE: u64 = 0x47;
 const SYSCALL_FIND_ATOM_SERVICE: u64 = 0x14;
 const SYSCALL_DELETE_ATOM_SERVICE: u64 = 0xd8;
@@ -2399,6 +2401,53 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
         }
         return u64::from(status.0);
+    }
+    if service == SYSCALL_CREATE_MAILSLOT_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let output = argument0;
+        if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if argument2 == 0 {
+            return u64::from(north_core::NtStatus::OBJECT_PATH_SYNTAX_INVALID.0);
+        }
+        let parsed = match unsafe { copy_object_attributes_name(root, argument2) } {
+            Ok(Some(parsed)) => parsed,
+            Ok(None) => return u64::from(north_core::NtStatus::OBJECT_PATH_SYNTAX_INVALID.0),
+            Err(status) => return u64::from(status.0),
+        };
+        if !parsed.named {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        }
+        let Some(full) = core::str::from_utf8(&parsed.storage[..parsed.len]).ok() else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let component = full;
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MAILSLOT_DIRECTORY) };
+        return match north_core::system_calls::nt_create_mailslot_file(
+            objects,
+            handles,
+            directory,
+            component,
+            argument1 as u32,
+            parsed.case_insensitive,
+        ) {
+            Ok(handle) => {
+                let bytes = handle.to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                    serial::print_str(
+                        "NORTH: mailslot create proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
     }
     if service == SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -12012,6 +12061,69 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if cancel-sync null result was not rejected
+        0x48, 0xb8, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rax, 48
+        0x48, 0xa3, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [mailslot object attributes length], rax
+        0x31, 0xc0, 0x48, 0xa3, 0x08, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // xor eax, eax / mov [mailslot object attributes root], rax
+        0x48, 0xb8, 0x50, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0xa3, 0x10, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, unicode header / mov [mailslot object attributes name pointer], rax
+        0x48, 0xb8, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0xa3, 0x18, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, OBJ_CASE_INSENSITIVE / mov [mailslot object attributes flags], rax
+        0x31, 0xc0, 0x48, 0xa3, 0x20, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // xor eax, eax / mov [mailslot object attributes security], rax
+        0x31, 0xc0, 0x48, 0xa3, 0x28, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // xor eax, eax / mov [mailslot object attributes qos], rax
+        0x48, 0xb8, 0x14, 0x00, 0x16, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0xa3, 0x50, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, packed unicode lengths / mov [mailslot unicode header lengths], rax
+        0x48, 0xb8, 0x80, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0xa3, 0x58, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, name buffer / mov [mailslot unicode header buffer], rax
+        0x48, 0xb8, 0x4e, 0x00, 0x6f, 0x00, 0x72, 0x00, 0x74, 0x00, 0x48, 0xa3, 0x80, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x00, // mov rax, utf16 Nort / mov [mailslot name buffer], rax
+        0x48, 0xb8, 0x68, 0x00, 0x4d, 0x00, 0x73, 0x00, 0x6c, 0x00, 0x48, 0xa3, 0x88, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, utf16 hMsl / mov [mailslot name buffer + 8], rax
+        0x48, 0xb8, 0x6f, 0x00, 0x74, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0xa3, 0x90, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, utf16 ot / mov [mailslot name buffer + 16], rax
+        0x49, 0xba, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, mailslot handle output
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, access mask
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, mailslot object attributes
+        0xb8, 0xb9, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_MAILSLOT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if mailslot create failed
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, second mailslot handle output
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, access mask
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, mailslot object attributes
+        0xb8, 0xb9, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_MAILSLOT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x35, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_NAME_COLLISION / jz past ud2 / ud2 if duplicate mailslot create was not a collision
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, second mailslot handle output
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, access mask
+        0x4d, 0x31, 0xc0, // xor r8, r8 (null object attributes)
+        0xb8, 0xb9, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_MAILSLOT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x3b, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_NAME_INVALID / jz past ud2 / ud2 if null-name mailslot create was not rejected
+        0x4d, 0x31, 0xd2, // xor r10, r10 (null output)
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, access mask
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, mailslot object attributes
+        0xb8, 0xb9, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_MAILSLOT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-output mailslot create was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

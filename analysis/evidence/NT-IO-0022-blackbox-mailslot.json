@@ -1,0 +1,13 @@
+{
+  "id": "NT-IO-0022",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "create_valid_unc_path": "0x0 success for /??/mailslot/testslot",
+    "duplicate_create": "0xc0000035 collision",
+    "null_object_name": "0xc000003b",
+    "null_output_handle": "0xc0000005",
+    "dos_form_path": "0xc000003a path not found",
+    "bad_namespace_root": "0xc0000033 name invalid"
+  }
+}

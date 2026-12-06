@@ -1,0 +1,27 @@
+id = "NT-IO-0022"
+title = "NtCreateMailslotFile narrow validation semantics"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-IO-0022-blackbox-mailslot.json: Windows build 20348 mailslot probes",
+]
+
+[behavior]
+summary = "NtCreateMailslotFile creates mailslot objects under the /??/mailslot namespace root; duplicate creation is STATUS_OBJECT_NAME_COLLISION, a null object name is STATUS_OBJECT_PATH_SYNTAX_INVALID, a null output handle pointer is STATUS_ACCESS_VIOLATION, and DOS-form paths are rejected with path/name errors."
+preconditions = ["mailslot device semantics, read/write messaging, and timeout behavior are unimplemented"]
+requirements = [
+    "creation under /??/mailslot succeeds with a valid object attributes path",
+    "duplicate creation is STATUS_OBJECT_NAME_COLLISION",
+    "null object name is STATUS_OBJECT_PATH_SYNTAX_INVALID",
+    "null output handle pointer is STATUS_ACCESS_VIOLATION",
+]
+uncertainty = [
+    "message semantics, read timeouts, size validation, quota behavior, and namespace resolution details are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Creation, duplicate-collision, null-name, and null-output results probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

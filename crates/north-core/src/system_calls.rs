@@ -5647,6 +5647,50 @@ pub fn nt_cancel_synchronous_io_file<const N: usize, const H: usize>(
     let _ = objects;
     NtStatus::NOT_FOUND
 }
+/// Narrow NtCreateMailslotFile core: validates the output path shape and
+/// creates a named mailslot object in the caller-provided mailslot
+/// namespace directory with collision semantics. Message queuing, reads,
+/// writes, and timeouts are not implemented.
+pub fn nt_create_mailslot_file<const OBJS: usize, const H: usize, const ENTRIES: usize>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    directory: &mut crate::object_namespace::ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    case_insensitive: bool,
+) -> Result<u32, NtStatus> {
+    match directory.lookup_with_mode(name, case_insensitive) {
+        Ok(_) => return Err(NtStatus::OBJECT_NAME_COLLISION),
+        Err(crate::object_namespace::NamespaceError::NotFound) => {}
+        Err(error) => return Err(namespace_status(error)),
+    }
+    let object = match objects.create(crate::object::ObjectTypeTag::Mailslot) {
+        Ok(object) => object,
+        Err(_) => return Err(NtStatus::INSUFFICIENT_RESOURCES),
+    };
+    if directory
+        .insert_with_mode(
+            objects,
+            name,
+            object,
+            crate::object::ObjectTypeTag::Mailslot,
+            case_insensitive,
+        )
+        .is_err()
+    {
+        let _ = objects.dereference(object, crate::object::ObjectTypeTag::Mailslot);
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    match handles.open(
+        objects,
+        object,
+        crate::object::ObjectTypeTag::Mailslot,
+        desired_access,
+    ) {
+        Ok(handle) => Ok(handle),
+        Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
+    }
+}
 
 pub fn nt_lock_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &ObjectTable<N>,
@@ -10279,6 +10323,45 @@ mod tests {
         assert_eq!(
             nt_cancel_synchronous_io_file(&objects, &handles, thread),
             NtStatus::NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn create_mailslot_collision_and_validation() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<4>::new(true);
+        let first = nt_create_mailslot_file(
+            &mut objects,
+            &mut handles,
+            &mut directory,
+            "testslot",
+            0x1f01ff,
+            true,
+        )
+        .expect("create");
+        assert_ne!(first, 0);
+        assert_eq!(
+            nt_create_mailslot_file(
+                &mut objects,
+                &mut handles,
+                &mut directory,
+                "testslot",
+                0x1f01ff,
+                true,
+            ),
+            Err(NtStatus::OBJECT_NAME_COLLISION)
+        );
+        assert_eq!(
+            nt_create_mailslot_file(
+                &mut objects,
+                &mut handles,
+                &mut directory,
+                "TESTslot",
+                0x1f01ff,
+                true,
+            ),
+            Err(NtStatus::OBJECT_NAME_COLLISION)
         );
     }
 }
