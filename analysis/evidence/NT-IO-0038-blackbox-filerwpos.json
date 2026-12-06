@@ -1,0 +1,12 @@
+{
+  "spec": "NT-IO-0038",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "read_neg1": "0xc000000d",
+    "read_off2": "0x0 correct data",
+    "read_key_invalid_pointer": "0xc0000005",
+    "write_readonly": "0xc0000022",
+    "write_gap_readonly": "0xc0000022"
+  }
+}
