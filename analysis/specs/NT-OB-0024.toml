@@ -1,0 +1,18 @@
+id = "NT-OB-0024"
+title = "Symbolic link query capacity probes"
+state = "specified"
+owner = "ob"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-OB-0024-blackbox-symlink.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Symbolic link target queries use minimum-capacity semantics through the caller UNICODE_STRING maximum length: short capacities are STATUS_BUFFER_TOO_SMALL and adequate capacities succeed with exact lengths; empty targets are valid at creation while a null target structure faults."
+preconditions = ["user caller"]
+requirements = ["short query capacities are STATUS_BUFFER_TOO_SMALL", "adequate capacities succeed with exact lengths", "empty targets are valid", "null target structures fault"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Symbolic link behaviors probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

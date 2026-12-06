@@ -1,0 +1,13 @@
+{
+  "spec": "NT-OB-0024",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "slq_cap4": "0xc0000023",
+    "slq_cap16": "0xc0000023",
+    "slq_cap18": "0x0 len 0x12",
+    "slq_cap256": "0x0",
+    "empty_target_create": "0x0",
+    "null_target_create": "0xc0000005"
+  }
+}
