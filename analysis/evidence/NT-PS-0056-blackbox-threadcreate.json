@@ -1,0 +1,12 @@
+{
+  "spec": "NT-PS-0056",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "createthread_nullstart": "0x0 crashes when scheduled",
+    "createthread_bogusproc": "0xc0000008",
+    "createuserproc_nulls": "0xc0000005",
+    "termthread_bogus": "0xc0000008",
+    "openthread_bogustid": "0xc000000b"
+  }
+}

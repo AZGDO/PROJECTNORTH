@@ -1,0 +1,10 @@
+{
+  "spec": "NT-IO-0043",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "create_concurrency0": "0x0",
+    "create_misaligned_oa": "0x80000002",
+    "rmex_null_entries": "0xc000000d"
+  }
+}

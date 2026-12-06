@@ -1,0 +1,18 @@
+id = "NT-IO-0043"
+title = "Io completion creation edge probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-IO-0043-blackbox-iocedge.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Io completion ports accept zero concurrency; misaligned object-attributes pointers fault as STATUS_DATATYPE_MISALIGNMENT; removing with a null entry buffer is STATUS_INVALID_PARAMETER."
+preconditions = ["user caller"]
+requirements = ["zero concurrency is valid", "misaligned object attributes fault as datatype misalignment", "null removal buffers are STATUS_INVALID_PARAMETER"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Io completion edges probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

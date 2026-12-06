@@ -1,0 +1,18 @@
+id = "NT-PS-0056"
+title = "Thread and process creation validation probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/process.rs"
+tests = ["analysis/evidence/NT-PS-0056-blackbox-threadcreate.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtCreateThreadEx accepts a null start routine and only faults when the thread executes; bogus process handles are STATUS_INVALID_HANDLE; NtCreateUserProcess with null inputs is STATUS_ACCESS_VIOLATION; bogus threads for termination are STATUS_INVALID_HANDLE; nonexistent thread ids for open are STATUS_INVALID_CID."
+preconditions = ["user caller"]
+requirements = ["null start routines are accepted at creation", "bogus process handles are STATUS_INVALID_HANDLE", "null-input process creation is STATUS_ACCESS_VIOLATION", "nonexistent thread ids are STATUS_INVALID_CID"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Creation validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
