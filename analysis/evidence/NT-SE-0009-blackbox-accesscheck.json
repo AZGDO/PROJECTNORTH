@@ -1,0 +1,27 @@
+{
+ "target": "windows build 20348 (non-target host; low confidence)",
+ "allow_everyone_request_granted": {
+  "granted": "0x1",
+  "access_status": true
+ },
+ "allow_bit0_request_bit1": {
+  "granted": "0x0",
+  "access_status": false
+ },
+ "deny_ga_denied": true,
+ "empty_dacl_denied": true,
+ "deny_bit0_allow_both_request_bit1": {
+  "granted": "0x2",
+  "access_status": true
+ },
+ "allow_bit0_then_deny_bit1_request_bit1": {
+  "granted": "0x0",
+  "access_status": false,
+  "note": "deny wins even when listed after allow"
+ },
+ "maxallowed_generic": {
+  "granted": "0x10060000",
+  "note": "generic mapping applied; not yet modeled"
+ },
+ "method": "ctypes/advapi32 AccessCheck with duplicated impersonation token and SDDL-built descriptors"
+}

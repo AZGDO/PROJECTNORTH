@@ -1,0 +1,31 @@
+id = "NT-SE-0009"
+title = "NtAccessCheck narrow DACL evaluation"
+state = "specified"
+owner = "security"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/security.rs"
+tests = [
+    "analysis/evidence/NT-SE-0009-blackbox-accesscheck.json: Windows build 20348 access check probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered access check",
+]
+
+[behavior]
+summary = "NtAccessCheck evaluates a self-relative security descriptor DACL against token subject identifiers: a deny ACE matching any requested bit denies the request regardless of ordering, allow ACE bits accumulate across matching subjects plus Everyone, and the syscall reports the granted mask with a boolean access status."
+preconditions = ["fixed token subject list", "ASCII-free binary SID evaluation"]
+requirements = [
+    "deny ACEs matching the request deny even when listed after matching allow ACEs",
+    "an empty DACL denies all access",
+    "a null DACL grants the requested access",
+    "granted access is the intersection of accumulated allow bits and the request",
+    "denied requests still return syscall success with access status false",
+]
+uncertainty = [
+    "the proof arm copies a fixed 128-byte descriptor window rather than parsing exact length",
+    "generic-bit mapping, privileges, mandatory policy, object ACE types, callbacks, and auditing are unimplemented",
+    "ACE ordering rules for noncanonical ordering beyond the probed deny-wins cases are unverified",
+]
+
+[provenance]
+notes = "Grant/deny outcomes, deny-wins ordering, empty-DACL denial, and granted-mask semantics probed live via ctypes/advapi32 AccessCheck on a Windows host with an impersonation token; implementation is clean-room Rust from this specification and public ACL documentation."

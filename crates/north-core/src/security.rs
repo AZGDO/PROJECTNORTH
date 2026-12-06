@@ -725,6 +725,99 @@ pub enum TokenError {
 /// Fixed-capacity access-token foundation. Subject SIDs are stored packed with
 /// the user first so existing access evaluators can consume one contiguous
 /// slice without allocation.
+/// Errors from narrow access-check evaluation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AccessCheckError {
+    /// The security descriptor bytes are malformed.
+    MalformedDescriptor,
+    /// The requested access is not granted.
+    AccessDenied,
+}
+
+/// Well-known Everyone security identifier (S-1-1-0).
+#[must_use]
+pub const fn everyone_sid() -> Sid {
+    Sid {
+        revision: 1,
+        identifier_authority: [0, 0, 0, 0, 0, 1],
+        subauthority_count: 1,
+        subauthorities: [0; SID_MAX_SUBAUTHORITIES],
+    }
+}
+
+fn ace_sid_matches(sid_bytes: &[u8], subjects: &[Sid]) -> bool {
+    let Ok((candidate, _)) = parse_sid(sid_bytes) else {
+        return false;
+    };
+    if candidate == everyone_sid() {
+        return true;
+    }
+    subjects.contains(&candidate)
+}
+
+/// Narrow DACL access-check evaluation against a self-relative security
+/// descriptor. Deny ACEs matching any requested bit deny the whole request;
+/// allow ACEs accumulate granted bits across all matching subject SIDs plus
+/// the well-known Everyone identifier.
+pub fn evaluate_dacl_access(
+    descriptor: &[u8],
+    subjects: &[Sid],
+    desired_access: u32,
+) -> Result<u32, AccessCheckError> {
+    if descriptor.len() < SECURITY_DESCRIPTOR_HEADER_BYTES {
+        return Err(AccessCheckError::MalformedDescriptor);
+    }
+    if descriptor[0] != SECURITY_DESCRIPTOR_REVISION {
+        return Err(AccessCheckError::MalformedDescriptor);
+    }
+    let control = u16::from_le_bytes([descriptor[2], descriptor[3]]);
+    if control & SE_SELF_RELATIVE == 0 {
+        return Err(AccessCheckError::MalformedDescriptor);
+    }
+    if control & SE_DACL_PRESENT == 0 {
+        return Err(AccessCheckError::AccessDenied);
+    }
+    let dacl_offset = u32::from_le_bytes([
+        descriptor[16],
+        descriptor[17],
+        descriptor[18],
+        descriptor[19],
+    ]) as usize;
+    if dacl_offset == 0 {
+        // Null DACL: grant the requested access to everyone.
+        return Ok(desired_access);
+    }
+    if dacl_offset >= descriptor.len() {
+        return Err(AccessCheckError::MalformedDescriptor);
+    }
+    let acl = AclView::parse(&descriptor[dacl_offset..])
+        .map_err(|_| AccessCheckError::MalformedDescriptor)?;
+    let mut denied_bits = 0u32;
+    let mut granted_bits = 0u32;
+    for ace in acl.aces() {
+        let Ok(ace) = ace else {
+            return Err(AccessCheckError::MalformedDescriptor);
+        };
+        if !ace_sid_matches(ace.sid, subjects) {
+            continue;
+        }
+        match ace.ace_type {
+            ACCESS_DENIED_ACE_TYPE => denied_bits |= ace.access_mask,
+            ACCESS_ALLOWED_ACE_TYPE => granted_bits |= ace.access_mask,
+            _ => {}
+        }
+    }
+    if denied_bits & desired_access != 0 {
+        return Err(AccessCheckError::AccessDenied);
+    }
+    let granted = granted_bits & desired_access;
+    if granted == desired_access {
+        Ok(granted)
+    } else {
+        Err(AccessCheckError::AccessDenied)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct AccessToken<const SUBJECTS: usize> {
     subjects: [Sid; SUBJECTS],
@@ -1131,6 +1224,66 @@ mod tests {
         subauthorities[0] = 21;
         subauthorities[1] = index;
         Sid::new([0, 0, 0, 0, 0, 5], subauthorities, 2)
+    }
+
+    fn build_test_sd(aces: &[(u8, u32)], output: &mut [u8; 128]) -> usize {
+        let everyone: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+        output[0] = 1;
+        output[1] = 0;
+        output[2..4].copy_from_slice(&0x8004u16.to_le_bytes());
+        output[4..20].fill(0);
+        output[16..20].copy_from_slice(&20u32.to_le_bytes());
+        let cursor = 20usize;
+        output[cursor] = 2;
+        output[cursor + 1] = 0;
+        output[cursor + 4..cursor + 6].copy_from_slice(&(aces.len() as u16).to_le_bytes());
+        let mut ace_cursor = cursor + 8;
+        for (ace_type, mask) in aces {
+            let size = 8 + everyone.len();
+            output[ace_cursor] = *ace_type;
+            output[ace_cursor + 1] = 0;
+            output[ace_cursor + 2..ace_cursor + 4].copy_from_slice(&(size as u16).to_le_bytes());
+            output[ace_cursor + 4..ace_cursor + 8].copy_from_slice(&mask.to_le_bytes());
+            output[ace_cursor + 8..ace_cursor + 8 + everyone.len()].copy_from_slice(&everyone);
+            ace_cursor += size;
+        }
+        let acl_size = (ace_cursor - cursor) as u16;
+        output[cursor + 2..cursor + 4].copy_from_slice(&acl_size.to_le_bytes());
+        ace_cursor
+    }
+
+    #[test]
+    fn evaluate_dacl_access_deny_and_allow_semantics() {
+        let mut sd = [0u8; 128];
+        let len = build_test_sd(&[(0, 1)], &mut sd);
+        assert_eq!(evaluate_dacl_access(&sd[..len], &[], 1), Ok(1));
+        assert_eq!(
+            evaluate_dacl_access(&sd[..len], &[], 2),
+            Err(AccessCheckError::AccessDenied)
+        );
+        let len = build_test_sd(&[(1, 1), (0, 3)], &mut sd);
+        assert_eq!(
+            evaluate_dacl_access(&sd[..len], &[], 1),
+            Err(AccessCheckError::AccessDenied)
+        );
+        assert_eq!(evaluate_dacl_access(&sd[..len], &[], 2), Ok(2));
+        // deny listed after allow still wins
+        let len = build_test_sd(&[(0, 1), (1, 2)], &mut sd);
+        assert_eq!(
+            evaluate_dacl_access(&sd[..len], &[], 2),
+            Err(AccessCheckError::AccessDenied)
+        );
+        // empty dacl denies
+        let len = build_test_sd(&[], &mut sd);
+        assert_eq!(
+            evaluate_dacl_access(&sd[..len], &[], 1),
+            Err(AccessCheckError::AccessDenied)
+        );
+        // truncated descriptor malformed
+        assert_eq!(
+            evaluate_dacl_access(&sd[..8], &[], 1),
+            Err(AccessCheckError::MalformedDescriptor)
+        );
     }
 
     #[test]

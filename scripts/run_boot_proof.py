@@ -85,6 +85,7 @@ PROOF_MARKERS = [
     "NORTH: atom add proof ok",
     "NORTH: atom find proof ok",
     "NORTH: atom delete proof ok",
+    "NORTH: access check proof ok",
     "NORTH: file syscall write proof ok",
     "NORTH: file syscall read proof ok",
     "NORTH: file syscall query information proof ok",

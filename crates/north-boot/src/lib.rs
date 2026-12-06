@@ -559,6 +559,7 @@ const SYSCALL_QUERY_MULTIPLE_VALUE_KEY_SERVICE: u64 = 0x161;
 const SYSCALL_DEVICE_IO_CONTROL_FILE_SERVICE: u64 = 0x7;
 const SYSCALL_FS_CONTROL_FILE_SERVICE: u64 = 0x39;
 const SYSCALL_ALLOCATE_LOCALLY_UNIQUE_ID_SERVICE: u64 = 0x73;
+const SYSCALL_ACCESS_CHECK_SERVICE: u64 = 0x0;
 const SYSCALL_ADD_ATOM_SERVICE: u64 = 0x47;
 const SYSCALL_FIND_ATOM_SERVICE: u64 = 0x14;
 const SYSCALL_DELETE_ATOM_SERVICE: u64 = 0xd8;
@@ -1861,6 +1862,87 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
         }
         serial::print_str("NORTH: file syscall query information proof ok\n");
+        return 0;
+    }
+    if service == SYSCALL_ACCESS_CHECK_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        // Narrow proof-domain deviation: copies a fixed 128-byte descriptor window.
+        if !unsafe { probe_user_memory(root, argument0, 128) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut descriptor = [0u8; 128];
+        if !unsafe { copy_user_memory(root, argument0, descriptor.as_mut_ptr(), 128) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let _objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let Ok((object, type_tag, _)) = handles.inspect(argument1 as u32) else {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        };
+        let _ = object;
+        if type_tag != north_core::object::ObjectTypeTag::Token {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        let mut subauthorities = [0u32; 15];
+        subauthorities[0] = 21;
+        subauthorities[1] = 1001;
+        let user = north_core::security::Sid {
+            revision: 1,
+            identifier_authority: [0, 0, 0, 0, 0, 5],
+            subauthority_count: 2,
+            subauthorities,
+        };
+        let Ok(token) = north_core::security::AccessToken::<4>::new(
+            0x3e7,
+            user,
+            north_core::security::TokenType::Primary,
+        ) else {
+            return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+        };
+        let result = north_core::security::evaluate_dacl_access(
+            &descriptor,
+            token.subject_sids(),
+            argument2 as u32,
+        );
+        let Some(granted_pointer) = (unsafe { syscall_user_stack_argument(root, 6) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(status_pointer) = (unsafe { syscall_user_stack_argument(root, 7) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let (granted, access_bool) = match result {
+            Ok(granted) => (granted, 1u8),
+            Err(north_core::security::AccessCheckError::AccessDenied) => (0u32, 0u8),
+            Err(north_core::security::AccessCheckError::MalformedDescriptor) => {
+                return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            }
+        };
+        if granted_pointer != 0 {
+            if !unsafe { probe_user_writable_memory(root, granted_pointer, 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let bytes = granted.to_le_bytes();
+            if !unsafe { write_user_memory(root, granted_pointer, bytes.as_ptr(), 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
+        if status_pointer != 0 {
+            if !unsafe { probe_user_writable_memory(root, status_pointer, 1) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            if !unsafe {
+                write_user_memory(root, status_pointer, core::ptr::addr_of!(access_bool), 1)
+            } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
+        serial::print_str(
+            "NORTH: access check proof ok
+",
+        );
         return 0;
     }
     if service == SYSCALL_ADD_ATOM_SERVICE || service == SYSCALL_FIND_ATOM_SERVICE {
@@ -10175,6 +10257,78 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus atom delete was not rejected
+        0x48, 0xb8, 0x01, 0x00, 0x04, 0x80, 0x00, 0x00, 0x00,
+        0x00, // mov rax, security descriptor qword 0
+        0x48, 0xa3, 0x00, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [security descriptor + 0], rax
+        0x48, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, security descriptor qword 1
+        0x48, 0xa3, 0x08, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [security descriptor + 8], rax
+        0x48, 0xb8, 0x14, 0x00, 0x00, 0x00, 0x02, 0x00, 0x1c,
+        0x00, // mov rax, security descriptor qword 2
+        0x48, 0xa3, 0x10, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [security descriptor + 16], rax
+        0x48, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x14,
+        0x00, // mov rax, security descriptor qword 3
+        0x48, 0xa3, 0x18, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [security descriptor + 24], rax
+        0x48, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00,
+        0x00, // mov rax, security descriptor qword 4
+        0x48, 0xa3, 0x20, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [security descriptor + 32], rax
+        0x48, 0xb8, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        0x00, // mov rax, security descriptor qword 5
+        0x48, 0xa3, 0x28, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [security descriptor + 40], rax
+        0x49, 0xba, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, // mov r10, -1 (current process pseudo handle)
+        0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, 8 (TOKEN_QUERY)
+        0x49, 0xb8, 0x70, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r8, token output
+        0xb8, 0x2e, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_PROCESS_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if access-check token open failed
+        0x48, 0xb8, 0x78, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov rax, granted output
+        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (granted pointer)
+        0x48, 0xb8, 0x80, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, access status output
+        0x48, 0x89, 0x44, 0x24, 0x40, // mov [rsp + 0x40], rax (access status pointer)
+        0x49, 0xba, 0x00, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, security descriptor
+        0xa1, 0x70, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [token output] (token handle)
+        0x48, 0x89, 0xc2, // mov rdx, rax (token handle)
+        0x49, 0xba, 0x00, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, security descriptor
+        0x41, 0xb8, 0x01, 0x00, 0x00, 0x00, // mov r8d, 1 (desired access)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (null generic mapping)
+        0x31, 0xc0, // xor eax, eax (syscall zero)
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if access check syscall failed
+        0xa1, 0x78, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov eax, [granted output]
+        0x83, 0xf8, 0x01, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, 1 / jz past ud2 / ud2 if granted access mismatched
+        0xa1, 0x80, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [access status output]
+        0x3c, 0x01, 0x74, 0x02, 0x0f,
+        0x0b, // cmp al, 1 / jz past ud2 / ud2 if access was not granted
+        0x49, 0xba, 0x00, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, security descriptor
+        0xa1, 0x70, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [token output] (token handle)
+        0x48, 0x89, 0xc2, // mov rdx, rax
+        0x41, 0xb8, 0x02, 0x00, 0x00, 0x00, // mov r8d, 2 (ungranted bit)
+        0x45, 0x31, 0xc9, // xor r9d, r9d
+        0x31, 0xc0, // xor eax, eax
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if denied access check syscall failed
+        0xa1, 0x80, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [access status output]
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if denied access was granted
         0x48, 0xc7, 0x44, 0x24, 0x28, 0x04, 0x00, 0x00,
         0x00, // mov qword [rsp + 0x28], 4 (FileBasicInformation short buffer)
         0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
