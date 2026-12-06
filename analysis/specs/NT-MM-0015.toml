@@ -1,0 +1,31 @@
+id = "NT-MM-0015"
+title = "NtQueryVirtualMemory MemoryBasicInformation foundation"
+state = "specified"
+owner = "memory"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-mm/src/virtual_memory.rs"
+tests = [
+  "cargo test --workspace: north-mm virtual-memory basic query unit tests",
+  "scripts/run_boot_proof.py: ring3 target-numbered NtQueryVirtualMemory state/protect/type evidence",
+  "analysis/evidence/NT-MM-0015-blackbox-query-virtual-memory.json: Windows black-box query layout, length, and free-space facts",
+]
+
+[behavior]
+summary = "MemoryBasicInformation class zero serializes 48 bytes describing the region containing the queried page: allocation base and protection, page-rounded region size, commit/reserve state, per-page protection, and private type. Unallocated pages report MEM_FREE state spanning to the next region or the end of the virtual space. Buffers shorter than 48 bytes are INFO_LENGTH_MISMATCH."
+preconditions = ["single-threaded or externally synchronized proof use", "private memory only", "only information class zero is implemented"]
+requirements = [
+  "the layout matches the observed x64 field order with RegionSize at offset 24 and State at offset 32",
+  "committed pages report MEM_COMMIT with their per-page protection and MEM_PRIVATE type",
+  "unallocated pages report MEM_FREE, zero allocation fields, protection one, and type zero",
+  "lengths shorter than 48 bytes are INFO_LENGTH_MISMATCH",
+  "unsupported information classes are INVALID_INFO_CLASS in this narrow foundation",
+]
+uncertainty = [
+  "black-box observations were recorded on Windows build 20348 rather than a target build",
+  "same-state run coalescing for mixed-commit regions, lengths longer than 48 bytes, null ReturnLength behavior, working-set and section information classes, and exact free-range bases inside partially allocated spaces remain unresolved",
+]
+
+[provenance]
+notes = "Uses controlled black-box observations in analysis/evidence/NT-MM-0015-blackbox-query-virtual-memory.json; no Microsoft implementation code or decompiler pseudocode is used."

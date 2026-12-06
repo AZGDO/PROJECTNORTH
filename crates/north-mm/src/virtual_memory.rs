@@ -329,6 +329,58 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
         })
     }
 
+    /// Serialize the narrow MemoryBasicInformation state for the page
+    /// containing `byte_address`. Returns (base, allocation_base,
+    /// allocation_protect, region_size, state, protect, type) for allocated
+    /// regions, or the free-space representation covering the remainder of
+    /// the virtual space for unallocated pages.
+    pub fn query_basic<const FREE: usize>(
+        &self,
+        space: &VirtualSpaceAllocator<FREE>,
+        byte_address: u64,
+    ) -> (u64, u64, u32, u64, u32, u32, u32) {
+        const MEM_STATE_COMMIT: u32 = 0x1000;
+        const MEM_STATE_RESERVE: u32 = 0x2000;
+        const MEM_STATE_FREE: u32 = 0x10000;
+        const MEM_TYPE_PRIVATE: u32 = 0x20000;
+        let page = byte_address / PAGE_SIZE;
+        if let Some(index) = self.find_region(page) {
+            let region = self.regions[index].expect("indexed region");
+            let bit = usize::try_from(page - region.base_page).unwrap_or(0);
+            let committed = region.committed & (1u64 << (page - region.base_page)) != 0;
+            let protect = if committed {
+                u32::from(region.protections.get(bit).copied().unwrap_or(0))
+            } else {
+                0
+            };
+            return (
+                region.base_page * PAGE_SIZE,
+                region.base_page * PAGE_SIZE,
+                u32::from(region.protections[0]),
+                region.page_count * PAGE_SIZE,
+                if committed {
+                    MEM_STATE_COMMIT
+                } else {
+                    MEM_STATE_RESERVE
+                },
+                protect,
+                MEM_TYPE_PRIVATE,
+            );
+        }
+        let base = page * PAGE_SIZE;
+        let space_end = (space.base_page() + space.total_page_count()) * PAGE_SIZE;
+        let next_region_end = self
+            .regions
+            .iter()
+            .flatten()
+            .filter(|region| region.base_page > page)
+            .map(|region| region.base_page * PAGE_SIZE)
+            .min()
+            .unwrap_or(space_end);
+        let region_size = next_region_end.min(space_end).saturating_sub(base);
+        (base, 0, 0, region_size, MEM_STATE_FREE, 1, 0)
+    }
+
     /// Change the protection of a committed page range. Every page in the
     /// page-rounded range must be committed; the operation is validated
     /// before any per-page protection is updated and returns the previous
@@ -528,6 +580,36 @@ mod tests {
             table.free(&mut space, allocation.base, 0, MEM_RELEASE),
             Err(NtStatus::MEMORY_NOT_ALLOCATED)
         );
+    }
+
+    #[test]
+    fn query_basic_reports_commit_reserve_and_free_states() {
+        let mut table = VirtualMemoryTable::<8, 64>::new();
+        let mut space = space();
+        let allocation = table
+            .allocate(
+                &mut space,
+                0,
+                0x2000,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+            .unwrap();
+        let (_, _, alloc_protect, size, state, protect, type_) =
+            table.query_basic(&space, allocation.base + 0x111);
+        assert_eq!(alloc_protect, PAGE_READWRITE);
+        assert_eq!(size, 0x2000);
+        assert_eq!(state, 0x1000);
+        assert_eq!(protect, PAGE_READWRITE);
+        assert_eq!(type_, 0x20000);
+        let free_base = allocation.base + 0x20000;
+        let (_, alloc_base, _, free_size, state, protect, type_) =
+            table.query_basic(&space, free_base);
+        assert_eq!(alloc_base, 0);
+        assert_eq!(state, 0x10000);
+        assert_eq!(protect, 1);
+        assert_eq!(type_, 0);
+        assert!(free_size > 0);
     }
 
     #[test]

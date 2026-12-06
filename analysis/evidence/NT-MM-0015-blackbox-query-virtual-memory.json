@@ -1,0 +1,56 @@
+{
+  "windows_version": "sys.getwindowsversion(major=10, minor=0, build=20348, platform=2, service_pack='')",
+  "query_committed": {
+    "status": "0x00000000",
+    "return_length": "0x30",
+    "base_address": "0x163fb910000",
+    "allocation_base": "0x163fb910000",
+    "allocation_protect": "0x4",
+    "region_size": "0x2000",
+    "state": "0x1000",
+    "protect": "0x4",
+    "type": "0x20000"
+  },
+  "query_mid_region_unaligned": {
+    "status": "0x00000000",
+    "return_length": "0x30",
+    "base_address": "0x163fb910000",
+    "allocation_base": "0x163fb910000",
+    "allocation_protect": "0x4",
+    "region_size": "0x2000",
+    "state": "0x1000",
+    "protect": "0x4",
+    "type": "0x20000"
+  },
+  "query_short_length": {
+    "status": "0xc0000004",
+    "return_length": "0x0"
+  },
+  "query_zero_length": {
+    "status": "0xc0000004",
+    "return_length": "0x0"
+  },
+  "query_bad_class": {
+    "status": "0x00000000",
+    "return_length": "0x30",
+    "base_address": "0x163fb910000",
+    "allocation_base": "0x100000004",
+    "allocation_protect": "0x2000",
+    "region_size": "0x2000",
+    "state": "0x0",
+    "protect": "0x0",
+    "type": "0xffffffff"
+  },
+  "query_unallocated": {
+    "status": "0x00000000",
+    "return_length": "0x30",
+    "base_address": "0x70000000",
+    "allocation_base": "0x0",
+    "allocation_protect": "0x0",
+    "region_size": "0xffe0000",
+    "state": "0x10000",
+    "protect": "0x1",
+    "type": "0x0"
+  },
+  "query_null_return_length_ok": "skipped-ctypes-requires-pointer"
+}

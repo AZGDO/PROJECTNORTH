@@ -474,6 +474,7 @@ const SYSCALL_EVENT_CLOSE_SERVICE: u64 = 0x0f;
 const SYSCALL_QUERY_OBJECT_SERVICE: u64 = 0x10;
 const SYSCALL_ALLOCATE_VIRTUAL_MEMORY_SERVICE: u64 = 0x18;
 const SYSCALL_PROTECT_VIRTUAL_MEMORY_SERVICE: u64 = 0x50;
+const SYSCALL_QUERY_VIRTUAL_MEMORY_SERVICE: u64 = 0x23;
 const SYSCALL_FREE_VIRTUAL_MEMORY_SERVICE: u64 = 0x1e;
 const SYSCALL_SET_INFORMATION_OBJECT_SERVICE: u64 = 0x5c;
 const SYSCALL_QUERY_SECURITY_OBJECT_SERVICE: u64 = 0x168;
@@ -1234,6 +1235,68 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         }
         serial::print_str(
             "NORTH: memory syscall protect proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::SUCCESS.0);
+    }
+    if service == SYSCALL_QUERY_VIRTUAL_MEMORY_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 != u64::MAX {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        if argument2 != 0 {
+            return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
+        }
+        let Some(length) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 5) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if length < 48 {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+        }
+        if argument3 == 0 || !unsafe { probe_user_writable_memory(root, argument3, 48) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if return_length_pointer != 0
+            && !unsafe { probe_user_writable_memory(root, return_length_pointer, 8) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_TABLE) };
+        let space_slot = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_SPACE) };
+        let Some(space) = space_slot.as_mut() else {
+            return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+        };
+        let (base, allocation_base, allocation_protect, region_size, state, protect, type_) =
+            table.query_basic(space, argument1);
+        let mut output = [0u8; 48];
+        output[0..8].copy_from_slice(&base.to_le_bytes());
+        output[8..16].copy_from_slice(&allocation_base.to_le_bytes());
+        output[16..20].copy_from_slice(&allocation_protect.to_le_bytes());
+        output[24..32].copy_from_slice(&region_size.to_le_bytes());
+        output[32..36].copy_from_slice(&state.to_le_bytes());
+        output[36..40].copy_from_slice(&protect.to_le_bytes());
+        output[40..44].copy_from_slice(&type_.to_le_bytes());
+        if !unsafe { write_user_memory(root, argument3, output.as_ptr(), 48) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if return_length_pointer != 0 {
+            let written = 48u64;
+            if !unsafe {
+                write_user_memory(
+                    root,
+                    return_length_pointer,
+                    core::ptr::from_ref(&written).cast::<u8>(),
+                    8,
+                )
+            } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
+        serial::print_str(
+            "NORTH: memory syscall query proof ok
 ",
         );
         return u64::from(north_core::NtStatus::SUCCESS.0);
@@ -5140,6 +5203,38 @@ unsafe fn enter_syscall_user_mode_proof(
         0x80, 0x38, 0x5a, // cmp byte [rax], 0x5a
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if committed memory did not retain a written byte
+        0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, // mov rax, -1 (current process)
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x48, 0xa1, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 520] (allocated base value)
+        0x48, 0x89, 0xc2, // mov rdx, rax (query base address)
+        0x45, 0x31, 0xc0, // xor r8d, r8d (MemoryBasicInformation)
+        0x49, 0xb9, 0x80, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 640 (query output)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x30, 0x00, 0x00, 0x00, // mov qword [rsp + 0x28], 48
+        0x48, 0xb8, 0x78, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 648 (return length)
+        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp + 0x30], rax
+        0xb8, 0x23, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_VIRTUAL_MEMORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if virtual-memory query failed
+        0xa1, 0xa0, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 608] (state field)
+        0x3d, 0x00, 0x10, 0x00, 0x00, // cmp eax, MEM_COMMIT
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if query state was not committed
+        0xa1, 0xa4, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 604] (protect field)
+        0x83, 0xf8, 0x04, // cmp eax, PAGE_READWRITE
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if query protect was not readwrite
+        0xa1, 0xa8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 600] (type field)
+        0x3d, 0x00, 0x00, 0x02, 0x00, // cmp eax, MEM_PRIVATE
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if query type was not private
         0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, // mov rax, -1 (current process)
         0x49, 0x89, 0xc2, // mov r10, rax
         0x48, 0xba, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,

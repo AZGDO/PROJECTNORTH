@@ -28,6 +28,8 @@ pub enum VirtualSpaceError {
 
 #[derive(Clone, Copy, Debug)]
 pub struct VirtualSpaceAllocator<const N: usize> {
+    base_page: u64,
+    total_page_count: u64,
     free_ranges: [Option<VirtualRange>; N],
     allocated_ranges: [Option<VirtualRange>; N],
 }
@@ -43,6 +45,8 @@ impl<const N: usize> VirtualSpaceAllocator<N> {
             page_count,
         });
         Ok(Self {
+            base_page,
+            total_page_count: page_count,
             free_ranges,
             allocated_ranges: [None; N],
         })
@@ -243,6 +247,14 @@ impl<const N: usize> VirtualSpaceAllocator<N> {
     }
 
     #[must_use]
+    pub fn base_page(&self) -> u64 {
+        self.base_page
+    }
+
+    pub fn total_page_count(&self) -> u64 {
+        self.total_page_count
+    }
+
     pub fn free_pages(&self) -> u64 {
         self.free_ranges
             .iter()
