@@ -566,6 +566,7 @@ const SYSCALL_SET_INFORMATION_FILE_SERVICE: u64 = 0x27;
 const SYSCALL_QUERY_DIRECTORY_FILE_SERVICE: u64 = 0x35;
 const SYSCALL_OPEN_PROCESS_TOKEN_SERVICE: u64 = 0x133;
 const SYSCALL_OPEN_PROCESS_TOKEN_EX_SERVICE: u64 = 0x134;
+const SYSCALL_OPEN_THREAD_TOKEN_EX_SERVICE: u64 = 0x2f;
 const SYSCALL_QUERY_INFORMATION_TOKEN_SERVICE: u64 = 0x21;
 const SYSCALL_QUERY_MULTIPLE_VALUE_KEY_SERVICE: u64 = 0x161;
 const SYSCALL_DEVICE_IO_CONTROL_FILE_SERVICE: u64 = 0x7;
@@ -3577,6 +3578,33 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return 0;
+    }
+    if service == SYSCALL_OPEN_THREAD_TOKEN_EX_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let output_pointer = unsafe { syscall_user_stack_argument(root, 4) }.unwrap_or(0);
+        let output_present = output_pointer != 0;
+        if output_present && !unsafe { probe_user_writable_memory(root, output_pointer, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        return match north_core::system_calls::nt_open_thread_token_ex(
+            objects,
+            handles,
+            argument0 as u32,
+            output_present,
+        ) {
+            Ok(()) => 0,
+            Err(status) => {
+                if status == north_core::NtStatus::NO_TOKEN {
+                    serial::print_str(
+                        "NORTH: thread token ex proof ok
+",
+                    );
+                }
+                u64::from(status.0)
+            }
+        };
     }
     if service == SYSCALL_OPEN_PROCESS_TOKEN_EX_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -13823,6 +13851,40 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus key compression was not rejected
+        0x49, 0xc7, 0xc2, 0xfe, 0xff, 0xff, 0xff, // mov r10, -2 (pseudo thread)
+        0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, TOKEN_QUERY
+        0x4d, 0x31, 0xc0, // xor r8, r8 (open as self false)
+        0x4d, 0x31, 0xc9, // xor r9, r9 (no handle attributes)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x18, 0x2a, 0x00,
+        0x00, // mov qword [rsp + 0x28], token ex output cell low
+        0x48, 0xc7, 0x44, 0x24, 0x2c, 0x00, 0x01, 0x00,
+        0x00, // mov qword [rsp + 0x2c], token ex output cell high
+        0xb8, 0x2f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_OPEN_THREAD_TOKEN_EX_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x7c, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_NO_TOKEN / jz past ud2 / ud2 if thread token ex was not no-token
+        0x41, 0xba, 0xad, 0xde, 0x00, 0x00, // mov r10d, 0xdead
+        0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, TOKEN_QUERY
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x18, 0x2a, 0x00,
+        0x00, // mov qword [rsp + 0x28], token ex output cell low
+        0x48, 0xc7, 0x44, 0x24, 0x2c, 0x00, 0x01, 0x00,
+        0x00, // mov qword [rsp + 0x2c], token ex output cell high
+        0xb8, 0x2f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_OPEN_THREAD_TOKEN_EX_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus thread token ex was not rejected
+        0x49, 0xc7, 0xc2, 0xfe, 0xff, 0xff, 0xff, // mov r10, -2 (pseudo thread)
+        0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, TOKEN_QUERY
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (null output)
+        0xb8, 0x2f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_OPEN_THREAD_TOKEN_EX_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-out thread token ex was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

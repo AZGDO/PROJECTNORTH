@@ -6288,6 +6288,28 @@ pub fn nt_compress_key<const N: usize, const H: usize>(
     }
     Err(NtStatus::ACCESS_DENIED)
 }
+/// Narrow NtOpenThreadTokenEx: impersonation tokens are never assigned in
+/// this implementation, so valid threads are STATUS_NO_TOKEN as probed.
+pub fn nt_open_thread_token_ex<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    thread_handle: u32,
+    output_present: bool,
+) -> Result<(), NtStatus> {
+    let _ = objects;
+    if !output_present {
+        return Err(NtStatus::ACCESS_VIOLATION);
+    }
+    if thread_handle != u32::MAX - 1 {
+        let (_, object_type, _) = handles
+            .inspect(thread_handle)
+            .map_err(|_| NtStatus::INVALID_HANDLE)?;
+        if object_type != ObjectTypeTag::Thread {
+            return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+        }
+    }
+    Err(NtStatus::NO_TOKEN)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11529,6 +11551,24 @@ mod tests {
         );
         assert_eq!(
             nt_compress_key(&objects, &handles, 0xdead),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+    }
+
+    #[test]
+    fn open_thread_token_ex_validation() {
+        let objects = ObjectTable::<4>::new();
+        let handles = HandleTable::<4>::new();
+        assert_eq!(
+            nt_open_thread_token_ex(&objects, &handles, u32::MAX - 1, true),
+            Err(NtStatus::NO_TOKEN)
+        );
+        assert_eq!(
+            nt_open_thread_token_ex(&objects, &handles, u32::MAX - 1, false),
+            Err(NtStatus::ACCESS_VIOLATION)
+        );
+        assert_eq!(
+            nt_open_thread_token_ex(&objects, &handles, 0xdead, true),
             Err(NtStatus::INVALID_HANDLE)
         );
     }

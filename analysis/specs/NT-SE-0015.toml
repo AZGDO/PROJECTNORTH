@@ -1,0 +1,28 @@
+id = "NT-SE-0015"
+title = "NtOpenThreadTokenEx narrow validation semantics"
+state = "specified"
+owner = "se"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-SE-0015-blackbox-openthreadtokenex.json: Windows build 20348 thread token probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered thread token validation",
+]
+
+[behavior]
+summary = "NtOpenThreadTokenEx returns STATUS_NO_TOKEN for a thread without an impersonation token, STATUS_INVALID_HANDLE for bogus thread handles, STATUS_ACCESS_VIOLATION for a null output pointer, and STATUS_OBJECT_TYPE_MISMATCH for non-thread handles."
+preconditions = ["current pseudo thread without impersonation"]
+requirements = [
+    "thread without impersonation is STATUS_NO_TOKEN",
+    "bogus thread handles are STATUS_INVALID_HANDLE",
+    "null output is STATUS_ACCESS_VIOLATION",
+    "non-thread handles are STATUS_OBJECT_TYPE_MISMATCH",
+]
+uncertainty = [
+    "impersonation token opening, open-as-self semantics, and handle attribute propagation are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "No-token status, null-output rejection, and handle validation probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
