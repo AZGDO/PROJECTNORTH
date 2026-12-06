@@ -1,0 +1,15 @@
+{
+  "spec": "NT-OB-0017",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "create_named": "0x0",
+    "create_dup_sametype": "0xc0000035",
+    "create_dup_reprobe": "0xc0000035",
+    "create_mutant_collide": "0xc0000024",
+    "open_uppercase_noflag": "0xc000003a",
+    "open_uppercase_caseflag40": "0x0",
+    "open_mutant_onevent": "0xc0000024",
+    "create_baddir": "0xc000003a"
+  }
+}

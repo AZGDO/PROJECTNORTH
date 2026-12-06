@@ -212,6 +212,7 @@ fn namespace_status(error: NamespaceError) -> NtStatus {
     match error {
         NamespaceError::InvalidName | NamespaceError::NameTooLong => NtStatus::OBJECT_NAME_INVALID,
         NamespaceError::DuplicateName => NtStatus::OBJECT_NAME_COLLISION,
+        NamespaceError::TypeMismatch => NtStatus::OBJECT_TYPE_MISMATCH,
         NamespaceError::DirectoryFull => NtStatus::INSUFFICIENT_RESOURCES,
         NamespaceError::NotFound => NtStatus::OBJECT_NAME_NOT_FOUND,
         NamespaceError::InvalidObject => NtStatus::UNSUCCESSFUL,

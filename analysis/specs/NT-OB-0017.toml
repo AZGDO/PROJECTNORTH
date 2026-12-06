@@ -1,18 +1,18 @@
 id = "NT-OB-0017"
-title = "IR timer, lowbox token, auxiliary counter, and cross-vm object validation"
+title = "Named object creation collision statuses by type and namespace case sensitivity"
 state = "specified"
 owner = "ob"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "black-box"
 confidence = "low"
-implementation = "crates/north-boot/src/lib.rs"
-tests = ["analysis/evidence/NT-OB-0017-blackbox-irtimer.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
+implementation = "crates/north-core/src/object_namespace.rs"
+tests = ["analysis/evidence/NT-OB-0017-blackbox-namespace.json: Windows build 20348 behavioral probes"]
 
 [behavior]
-summary = "NtCreateIRTimer, NtCreateLowBoxToken, NtQueryAuxiliaryCounterFrequency, NtConvertBetweenAuxiliaryCounterAndPerformanceCounter, and NtCreateCrossVmEvent probe output pointers first as STATUS_ACCESS_VIOLATION, while NtCreateSectionEx validates null arguments as STATUS_INVALID_PARAMETER_5."
+summary = "Creating a named object whose name already exists with the same object type yields STATUS_OBJECT_NAME_COLLISION, while a colliding name of a different object type yields STATUS_OBJECT_TYPE_MISMATCH; namespace lookups are case-sensitive by default and case-insensitive only with OBJ_CASE_INSENSITIVE, and creation beneath a missing directory yields STATUS_OBJECT_PATH_NOT_FOUND."
 preconditions = ["user caller"]
-requirements = ["null creation outputs fault before other validation", "null section-ex arguments are rejected with the probed parameter ordinal"]
-uncertainty = ["real IR timers, lowbox tokens, auxiliary counters, cross-vm objects, and extended sections are unimplemented; probe build is not a declared target build"]
+requirements = ["same-type duplicate creation yields OBJECT_NAME_COLLISION", "cross-type duplicate creation yields OBJECT_TYPE_MISMATCH", "open of a wrong-type named object yields OBJECT_TYPE_MISMATCH", "case-insensitive open of an uppercase variant succeeds only with OBJ_CASE_INSENSITIVE", "creation in a missing directory path yields OBJECT_PATH_NOT_FOUND"]
+uncertainty = ["probe build is not a declared target build", "symbolic-link interaction with collision statuses is unprobed", "case-sensitivity of the create-time dedup comparison is unprobed"]
 
 [provenance]
-notes = "Validation return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
+notes = "Namespace collision and case behaviors probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

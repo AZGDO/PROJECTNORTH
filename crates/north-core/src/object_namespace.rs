@@ -11,6 +11,7 @@ pub enum NamespaceError {
     InvalidName,
     NameTooLong,
     DuplicateName,
+    TypeMismatch,
     DirectoryFull,
     InvalidObject,
     NotFound,
@@ -62,8 +63,14 @@ impl<const ENTRIES: usize> ObjectDirectory<ENTRIES> {
         objects
             .reference(object, type_tag)
             .map_err(|_| NamespaceError::InvalidObject)?;
-        if self.find_entry(name, case_insensitive).is_some() {
+        // Probe-corrected NT-OB-0017: a name colliding with a different
+        // object type is STATUS_OBJECT_TYPE_MISMATCH; same-type collisions
+        // are OBJECT_NAME_COLLISION.
+        if let Some(existing) = self.find_entry(name, case_insensitive) {
             let _ = objects.dereference(object, type_tag);
+            if existing.type_tag != type_tag {
+                return Err(NamespaceError::TypeMismatch);
+            }
             return Err(NamespaceError::DuplicateName);
         }
         let Some(slot) = self.entries.iter_mut().find(|slot| slot.is_none()) else {
