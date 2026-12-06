@@ -1,0 +1,25 @@
+{
+  "spec": "NT-IO-0033",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "create_ioc": "0x0",
+    "create_neg_concurrency": "0x0",
+    "post": "0x0",
+    "remove_roundtrip": "0x0 key 0x1111",
+    "remove_empty": "0x102",
+    "remove_nullkey": "0xc0000005",
+    "post_event": "0xc0000024",
+    "queryioc_l4": "0x0",
+    "queryioc_l8": "0xc0000004",
+    "removeex_empty": "0x102 cnt0",
+    "file_basic_len40_noaccess": "0xc0000022",
+    "file_basic_len39": "0xc0000004",
+    "file_std_len24": "0x0",
+    "file_std_len23": "0xc0000004",
+    "file_name_class1": "0xc0000003",
+    "file_class99": "0xc0000003",
+    "file_pos_len8": "0x0",
+    "file_pos_len4": "0xc0000004"
+  }
+}

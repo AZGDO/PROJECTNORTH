@@ -1,0 +1,18 @@
+id = "NT-IO-0033"
+title = "Io completion and file information validation probe matrices"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-IO-0033-blackbox-iocfile.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Io completion creation accepts negative concurrency; posted entries round-trip key and status; empty removals time out with zero count; null key output faults; wrong-type posts are STATUS_OBJECT_TYPE_MISMATCH; io completion queries require exactly 4 bytes. File information queries validate length before access; standard information requires exactly 24 bytes and position information exactly 8; directory-enumeration classes are invalid for plain queries."
+preconditions = ["user caller"]
+requirements = ["negative concurrency io completion creation succeeds", "empty removal with zero timeout is STATUS_TIMEOUT", "null key output is an access violation", "wrong-type completion posts are STATUS_OBJECT_TYPE_MISMATCH", "io completion basic query requires exactly 4 bytes", "file standard information requires exactly 24 bytes", "file position information requires exactly 8 bytes", "query class 1 is STATUS_INVALID_INFO_CLASS for plain queries"]
+uncertainty = ["probe build is not a declared target build", "basic information access requirements are only partially probed", "removeEx batch copy semantics are unprobed"]
+
+[provenance]
+notes = "Io completion and file information behaviors probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

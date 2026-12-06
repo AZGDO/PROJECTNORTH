@@ -1,0 +1,17 @@
+{
+  "spec": "NT-KE-0073",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "set_notif": "0x0 prev0",
+    "set_again": "0x0 prev1",
+    "reset": "0x0 prev1",
+    "reset_again": "0x0 prev0",
+    "clear": "0x0",
+    "pulse_notif": "0x0 prev0",
+    "pulse_sync": "0x0 prev0",
+    "pulse_bogus": "0xc0000008",
+    "set_sem": "0xc0000024",
+    "set_signaled": "0x0 prev1"
+  }
+}

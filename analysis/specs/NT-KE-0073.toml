@@ -1,0 +1,18 @@
+id = "NT-KE-0073"
+title = "Event operation previous-state and validation probe matrix"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-KE-0073-blackbox-eventops.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Event set, reset, and pulse report the previous signaled state; setting an already-signaled event reports TRUE; resetting a nonsignaled event reports FALSE; wrong-type operations are STATUS_OBJECT_TYPE_MISMATCH and bogus handles STATUS_INVALID_HANDLE."
+preconditions = ["user caller"]
+requirements = ["set on nonsignaled reports previous FALSE", "set on signaled reports previous TRUE", "reset after set reports previous TRUE", "reset on nonsignaled reports previous FALSE", "pulse reports previous state", "wrong-type set is STATUS_OBJECT_TYPE_MISMATCH", "bogus pulse is STATUS_INVALID_HANDLE"]
+uncertainty = ["probe build is not a declared target build", "pulse waiter-release semantics are unprobed in this matrix"]
+
+[provenance]
+notes = "Event operation behaviors probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
