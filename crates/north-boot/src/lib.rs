@@ -936,6 +936,67 @@ unsafe fn copy_object_attributes_name(
     }))
 }
 
+/// Resolve symbolic links in the flat proof namespace: when `name` resolves
+/// to a symbolic link object, substitute the link target (single component,
+/// leading backslash stripped) and repeat, up to four reparse steps. Returns
+/// the final component bytes and length, or the input unchanged when it does
+/// not name a link. Deep rooted-path reparse points are not yet implemented.
+unsafe fn resolve_namespace_symlinks(
+    storage: &[u8],
+    len: usize,
+) -> (
+    [u8; north_core::object_namespace::MAX_COMPONENT_BYTES],
+    usize,
+) {
+    let mut current = [0u8; north_core::object_namespace::MAX_COMPONENT_BYTES];
+    let mut current_len = len.min(north_core::object_namespace::MAX_COMPONENT_BYTES);
+    current[..current_len].copy_from_slice(&storage[..current_len]);
+    let directory = unsafe { &*core::ptr::addr_of!(PROOF_OBJECT_DIRECTORY) };
+    let objects = unsafe { &*core::ptr::addr_of!(PROOF_OBJECTS) };
+    let symlinks = unsafe { &*core::ptr::addr_of!(PROOF_SYMLINKS) };
+    for _ in 0..4 {
+        let Ok(text) = core::str::from_utf8(&current[..current_len]) else {
+            break;
+        };
+        let Ok((object, type_tag)) = directory.lookup_with_mode(text, true) else {
+            break;
+        };
+        if type_tag != north_core::object::ObjectTypeTag::SymbolicLink {
+            break;
+        }
+        if objects
+            .metadata(object, north_core::object::ObjectTypeTag::SymbolicLink)
+            .is_err()
+        {
+            break;
+        }
+        let Some((target, target_len)) = symlinks.target_for_object(object) else {
+            break;
+        };
+        // Decode ASCII-fast UTF-16LE target bytes, stripping one leading backslash.
+        let mut next = [0u8; north_core::object_namespace::MAX_COMPONENT_BYTES];
+        let mut next_len = 0usize;
+        let mut index = 0usize;
+        while index + 1 < target_len {
+            let unit = u16::from_le_bytes([target[index], target[index + 1]]);
+            if unit == 0 || unit > 0x7f {
+                break;
+            }
+            if (next_len != 0 || unit != 0x5c) && next_len < next.len() {
+                next[next_len] = unit as u8;
+                next_len += 1;
+            }
+            index += 2;
+        }
+        if next_len == 0 {
+            break;
+        }
+        current = next;
+        current_len = next_len;
+    }
+    (current, current_len)
+}
+
 fn vm_page_permissions(protection: u32) -> PagePermissions {
     match protection {
         PAGE_NOACCESS => PagePermissions {
@@ -2003,6 +2064,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             Ok(directory) => directory,
             Err(status) => return u64::from(status.0),
         };
+        let (resolved_storage, resolved_len) =
+            unsafe { resolve_namespace_symlinks(&parsed_name.storage, parsed_name.len) };
+        let name = core::str::from_utf8(&resolved_storage[..resolved_len]).unwrap_or(name);
         let opened = north_core::system_calls::nt_open_named_directory(
             objects,
             handles,
@@ -2178,6 +2242,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             Ok(directory) => directory,
             Err(status) => return u64::from(status.0),
         };
+        let (resolved_storage, resolved_len) =
+            unsafe { resolve_namespace_symlinks(&parsed_name.storage, parsed_name.len) };
+        let name = core::str::from_utf8(&resolved_storage[..resolved_len]).unwrap_or(name);
         let opened = nt_open_named_event(
             objects,
             handles,
@@ -2442,6 +2509,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             Ok(directory) => directory,
             Err(status) => return u64::from(status.0),
         };
+        let (resolved_storage, resolved_len) =
+            unsafe { resolve_namespace_symlinks(&parsed_name.storage, parsed_name.len) };
+        let name = core::str::from_utf8(&resolved_storage[..resolved_len]).unwrap_or(name);
         let opened = nt_open_named_timer(
             objects,
             handles,
@@ -3027,6 +3097,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             Ok(directory) => directory,
             Err(status) => return u64::from(status.0),
         };
+        let (resolved_storage, resolved_len) =
+            unsafe { resolve_namespace_symlinks(&parsed_name.storage, parsed_name.len) };
+        let name = core::str::from_utf8(&resolved_storage[..resolved_len]).unwrap_or(name);
         let opened = nt_open_named_semaphore(
             objects,
             handles,
@@ -3298,6 +3371,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             Ok(directory) => directory,
             Err(status) => return u64::from(status.0),
         };
+        let (resolved_storage, resolved_len) =
+            unsafe { resolve_namespace_symlinks(&parsed_name.storage, parsed_name.len) };
+        let name = core::str::from_utf8(&resolved_storage[..resolved_len]).unwrap_or(name);
         let opened = nt_open_named_mutant(
             objects,
             handles,
@@ -6468,6 +6544,45 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, // test eax, eax
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if symlink creation failed
+        0x48, 0xb8, 0x74, 0x00, 0x72, 0x00, 0x67, 0x00, 0x00, 0x00, // mov rax, UTF16 "trg"
+        0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 760], rax (rename object to trg)
+        0x49, 0xba, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 168 (link target event handle)
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (notification event)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 0 (initially nonsignaled)
+        0xb8, 0x48, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if link target event creation failed
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (link target event handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xb8, 0x6e, 0x00, 0x72, 0x00, 0x6c, 0x00, 0x00, 0x00, // mov rax, UTF16 "nrl"
+        0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 760], rax (restore link name)
+        0x49, 0xba, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 168 (resolved event handle)
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES naming nrl)
+        0xb8, 0x40, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_OPEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if symlink-resolved event open failed
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (resolved event handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
         0x49, 0xba, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, USER_STACK_TOP - 728 (duplicate handle output)
         0xba, 0x01, 0x00, 0x0f, 0x00, // mov edx, SYMBOLIC_LINK_ALL_ACCESS

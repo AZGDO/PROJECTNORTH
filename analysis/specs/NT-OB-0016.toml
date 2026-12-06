@@ -1,0 +1,27 @@
+id = "NT-OB-0016"
+title = "Symbolic link resolution during named object opens"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = [
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 open of an event through a symbolic link name succeeds (symlink-resolved event open)",
+]
+
+[behavior]
+summary = "When a named open for a non-symbolic-link object type resolves the final component to a symbolic link object, the open substitutes the link target and reparses, up to four reparse steps; NtOpenSymbolicLinkObject itself opens the link object without resolution."
+preconditions = ["flat single-component proof namespace"]
+requirements = [
+    "opening an event through a link whose target names that event succeeds",
+    "opening the link object itself through NtOpenSymbolicLinkObject does not resolve",
+    "reparse is bounded at four steps to break link cycles",
+]
+uncertainty = [
+    "rooted multi-component path resolution, cross-directory links, OBJECT_OPEN_LINK-style suppression flags, access checks on the link itself, and maximum reparse count are approximated or unverified",
+    "this behavior is inferred from the documented object-manager model rather than directly black-box probed on the host",
+]
+
+[provenance]
+notes = "Design inferred from the documented NT object manager reparse model; validated through the ring3 resolution proof."
