@@ -1,0 +1,11 @@
+{
+  "spec": "NT-EX-0014",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "perfcount": "0x0 freq 0x989680",
+    "timerres": "0x0 max 0x2625a min 0x1388 cur 0x14c08",
+    "settimerres": "0x0 prev 0x1388",
+    "yield": "0x40000024"
+  }
+}

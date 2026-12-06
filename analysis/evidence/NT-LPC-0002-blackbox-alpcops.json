@@ -1,0 +1,12 @@
+{
+  "spec": "NT-LPC-0002",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "alpc_create": "0x0",
+    "alpc_send_malformed": "0xc000000d",
+    "alpc_send_badflag": "0xc00000f0",
+    "alpc_create_nulloa": "0x0",
+    "alpcdisc_bogus": "0xc0000008"
+  }
+}
