@@ -1,30 +1,18 @@
 id = "NT-OB-0018"
-title = "Global atom table add/find/delete with reference counting"
+title = "OBJECT_ATTRIBUTES attribute, SQoS, and permanence validation"
 state = "specified"
-owner = "object-manager"
+owner = "ob"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "black-box"
 confidence = "low"
-implementation = "crates/north-core/src/system_calls.rs"
-tests = [
-    "analysis/evidence/NT-OB-0018-blackbox-atoms.json: Windows build 20348 atom table probes",
-    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered atom add/find/delete",
-]
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-OB-0018-blackbox-oa.json: Windows build 20348 behavioral probes"]
 
 [behavior]
-summary = "NtAddAtom deduplicates case-insensitive string names into atoms starting at 0xc000 with reference counting; NtFindAtom resolves without referencing; NtDeleteAtom decrements the reference count and only retires the atom at zero."
-preconditions = ["fixed-capacity global atom table", "ASCII narrow names"]
-requirements = [
-    "adding the same string twice returns the same atom and the atom survives a single delete",
-    "lookup is case-insensitive",
-    "deleting an unknown atom is STATUS_INVALID_HANDLE",
-    "finding a retired atom is STATUS_OBJECT_NAME_NOT_FOUND",
-    "a null name is STATUS_INVALID_PARAMETER",
-]
-uncertainty = [
-    "integer atoms, pin semantics, per-session versus global tables, and Unicode case folding beyond ASCII are unimplemented",
-    "atom exhaustion status, maximum name length 255, and cross-build differences are unverified",
-]
+summary = "Unknown attribute bits yield STATUS_INVALID_PARAMETER; a valid aligned security quality-of-service pointer is accepted while a misaligned one yields STATUS_DATATYPE_MISALIGNMENT; OBJ_PERMANENT creation without the privilege yields STATUS_PRIVILEGE_NOT_HELD; odd-length unicode object names yield STATUS_OBJECT_NAME_INVALID; a zero-length unicode name is treated as an unnamed object."
+preconditions = ["user caller"]
+requirements = ["unsupported attribute bits are STATUS_INVALID_PARAMETER", "aligned SQoS pointers are accepted", "misaligned SQoS pointers are STATUS_DATATYPE_MISALIGNMENT", "unprivileged OBJ_PERMANENT creation is STATUS_PRIVILEGE_NOT_HELD", "odd-length unicode names are STATUS_OBJECT_NAME_INVALID", "zero-length unicode names create unnamed objects"]
+uncertainty = ["probe build is not a declared target build", "SQoS content validation beyond alignment is unprobed", "OBJ_PERMANENT on open rather than create is unprobed", "privileged permanence behavior is unprobed"]
 
 [provenance]
-notes = "Deduplication, case-insensitivity, reference-count survival, and error statuses probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
+notes = "OBJECT_ATTRIBUTES validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

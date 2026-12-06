@@ -1501,8 +1501,20 @@ unsafe fn copy_object_attributes_name(
     }
     attributes.validate()?;
     let supported = OBJ_INHERIT | OBJ_CASE_INSENSITIVE | OBJ_OPENIF | OBJ_PERMANENT;
-    if attributes.security_quality_of_service != 0 || attributes.attributes & !supported != 0 {
+    if attributes.attributes & !supported != 0 {
         return Err(north_core::NtStatus::INVALID_PARAMETER);
+    }
+    // Probe-corrected NT-OB-0018: a security quality-of-service pointer is
+    // accepted; a misaligned one faults with STATUS_DATATYPE_MISALIGNMENT.
+    if attributes.security_quality_of_service != 0
+        && attributes.security_quality_of_service as u64 & 3 != 0
+    {
+        return Err(north_core::NtStatus::DATATYPE_MISALIGNMENT);
+    }
+    // Probe-corrected NT-OB-0018: permanent object creation requires a
+    // privilege the narrow proof caller does not hold.
+    if attributes.attributes & OBJ_PERMANENT != 0 {
+        return Err(north_core::NtStatus::PRIVILEGE_NOT_HELD);
     }
     let security_descriptor = if attributes.security_descriptor == 0 {
         None
@@ -12806,8 +12818,8 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov [USER_STACK_TOP - 672], rax (null security descriptor)
         0x48, 0xa3, 0x68, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 664], rax (null security quality of service)
-        0x48, 0xb8, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, // mov rax, OBJ_INHERIT | OBJ_PERMANENT
+        0x48, 0xb8, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, OBJ_INHERIT (creation-time OBJ_PERMANENT rejected unprivileged per NT-OB-0018; permanence proven through NtMakePermanentObject)
         0x48, 0xa3, 0x58, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 680], rax (attributes)
         0x49, 0xba, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,

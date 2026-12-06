@@ -1,0 +1,16 @@
+{
+  "spec": "NT-OB-0018",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "baseline": "0x0",
+    "badattrbits": "0xc000000d",
+    "permanent": "0xc0000061",
+    "permanent_alone": "0xc0000061",
+    "exclusive": "0x0",
+    "badsqos_misaligned": "0x80000002",
+    "valid_sqos": "0x0",
+    "oddlen": "0xc0000033",
+    "emptyname": "0x0"
+  }
+}
