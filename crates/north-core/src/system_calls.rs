@@ -6188,6 +6188,22 @@ pub fn nt_adjust_groups_token<const N: usize, const H: usize>(
     }
     Ok(())
 }
+/// Narrow NtExtendSection: sections in this implementation are never
+/// extensible, so valid handles are STATUS_ACCESS_DENIED exactly as probed.
+pub fn nt_extend_section<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> Result<(), NtStatus> {
+    let _ = objects;
+    let (_, object_type, _) = handles
+        .inspect(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if object_type != ObjectTypeTag::Section {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    Err(NtStatus::ACCESS_DENIED)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11339,6 +11355,24 @@ mod tests {
         assert_eq!(
             nt_adjust_groups_token(&objects, &handles, event_handle, true, 0),
             Err(NtStatus::OBJECT_TYPE_MISMATCH)
+        );
+    }
+
+    #[test]
+    fn extend_section_validation() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let object = objects.create(ObjectTypeTag::Section).unwrap();
+        let handle = handles
+            .open(&mut objects, object, ObjectTypeTag::Section, 0x1f000f)
+            .unwrap();
+        assert_eq!(
+            nt_extend_section(&objects, &handles, handle),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            nt_extend_section(&objects, &handles, 0xdead),
+            Err(NtStatus::INVALID_HANDLE)
         );
     }
 }

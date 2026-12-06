@@ -1,0 +1,12 @@
+{
+  "id": "NT-MM-0008",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "extend_valid_section": "0xc0000022",
+    "shrink_valid_section": "0xc0000022",
+    "null_size_pointer": "0xc0000005",
+    "bogus_handle": "0xc0000008",
+    "event_as_section": "0xc0000024"
+  }
+}

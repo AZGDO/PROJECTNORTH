@@ -591,6 +591,7 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_EXTEND_SECTION_SERVICE: u64 = 0xeb;
 const SYSCALL_ADJUST_GROUPS_TOKEN_SERVICE: u64 = 0x6c;
 const SYSCALL_QUERY_SECTION_SERVICE: u64 = 0x51;
 const SYSCALL_OPEN_SECTION_SERVICE: u64 = 0x37;
@@ -3083,6 +3084,30 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 0
             }
             Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_EXTEND_SECTION_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument1 == 0 {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if !unsafe { probe_user_memory(root, argument1, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        return match north_core::system_calls::nt_extend_section(objects, handles, argument0 as u32)
+        {
+            Ok(()) => 0,
+            Err(status) => {
+                if status == north_core::NtStatus::ACCESS_DENIED {
+                    serial::print_str(
+                        "NORTH: section extend proof ok
+",
+                    );
+                }
+                u64::from(status.0)
+            }
         };
     }
     if service == SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE {
@@ -13520,6 +13545,48 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if null-state groups adjust was not rejected
+        0x48, 0xb8, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rax, 4096
+        0x48, 0xa3, 0x10, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [section size cell], rax
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x40, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 0x40 (PAGE_READWRITE)
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp + 0x30], rax
+        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, extend section handle output
+        0xba, 0x0f, 0x00, 0x1f, 0x00, // mov edx, SECTION_ALL_ACCESS
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x49, 0xb9, 0x10, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, section size cell
+        0xb8, 0x4a, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_SECTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if extend probe section creation failed
+        0xa1, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [extend section handle output]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x10, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, section size cell
+        0xb8, 0xeb, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EXTEND_SECTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x22, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_DENIED / jz past ud2 / ud2 if section extend was not denied
+        0xa1, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [extend section handle output]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx (null size pointer)
+        0xb8, 0xeb, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EXTEND_SECTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-size extend was not rejected
+        0x41, 0xba, 0xad, 0xde, 0x00, 0x00, // mov r10d, 0xdead
+        0x48, 0xba, 0x10, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, section size cell
+        0xb8, 0xeb, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EXTEND_SECTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus extend was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell
