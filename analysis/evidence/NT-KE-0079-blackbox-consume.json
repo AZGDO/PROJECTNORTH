@@ -1,0 +1,13 @@
+{
+  "spec": "NT-KE-0079",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "manual_wait_twice": "0x0/0x0",
+    "auto_wait_twice": "0x0/0x102",
+    "sem_count2_waits": "0x0/0x0/0x102",
+    "mutant_recursive": "0x0/0x0",
+    "mutant_count_after_one_release_of_two": 0,
+    "release_unowned": "0xc0000046"
+  }
+}

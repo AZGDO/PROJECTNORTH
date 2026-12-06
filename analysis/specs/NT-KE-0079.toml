@@ -1,0 +1,18 @@
+id = "NT-KE-0079"
+title = "Wait consumption and mutant recursion semantics probes"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/executive_sync.rs"
+tests = ["analysis/evidence/NT-KE-0079-blackbox-consume.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Manual-reset events are non-consuming while auto-reset events consume one signal per wait; semaphores consume counts; mutants support recursive same-thread acquisition requiring one release per acquisition; releasing an unowned mutant is STATUS_MUTANT_NOT_OWNED."
+preconditions = ["user caller"]
+requirements = ["manual-reset event waits do not consume the signal", "auto-reset event waits consume the signal", "semaphore waits consume counts", "recursive mutant acquisition succeeds on the owning thread", "mutant requires as many releases as acquisitions", "releasing an unowned mutant is STATUS_MUTANT_NOT_OWNED"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Wait consumption semantics probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

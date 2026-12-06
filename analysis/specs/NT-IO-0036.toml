@@ -1,0 +1,18 @@
+id = "NT-IO-0036"
+title = "File information class inventory probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-IO-0036-blackbox-fileclasses.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "File information classes produce a mixed matrix: many classes succeed with a 2048-byte buffer, several are invalid, several return STATUS_INVALID_PARAMETER, and EA-related classes report object not found on files without extended attributes."
+preconditions = ["user caller", "regular file handle"]
+requirements = ["known classes succeed with adequate buffers", "invalid classes are STATUS_INVALID_INFO_CLASS", "some classes are STATUS_INVALID_PARAMETER for regular files", "EA classes report STATUS_OBJECT_NAME_NOT_FOUND without extended attributes"]
+uncertainty = ["probe build is not a declared target build", "per-class length requirements unprobed"]
+
+[provenance]
+notes = "File information classes probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
