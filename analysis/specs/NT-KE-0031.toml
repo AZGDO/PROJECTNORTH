@@ -1,0 +1,25 @@
+id = "NT-KE-0031"
+title = "NtAlertThread narrow validation semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0031-blackbox.json: Windows build 20348 probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation",
+]
+
+[behavior]
+summary = "NtAlertThread validates thread handles: valid thread handles succeed, bogus handles are STATUS_INVALID_HANDLE, and non-thread handles are STATUS_OBJECT_TYPE_MISMATCH. Alert delivery semantics are not implemented."
+preconditions = ["single proof thread"]
+requirements = [
+    "valid thread alert STATUS_SUCCESS; bogus INVALID_HANDLE; non-thread OBJECT_TYPE_MISMATCH",
+]
+uncertainty = [
+    "full scheduler alert/APC delivery semantics are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Return status matrix probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

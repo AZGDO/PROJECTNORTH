@@ -591,6 +591,9 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_YIELD_EXECUTION_SERVICE: u64 = 0x46;
+const SYSCALL_ALERT_THREAD_SERVICE: u64 = 0x70;
+const SYSCALL_TEST_ALERT_SERVICE: u64 = 0x1d3;
 const SYSCALL_QUERY_INFORMATION_ATOM_SERVICE: u64 = 0x152;
 const SYSCALL_DUPLICATE_TOKEN_SERVICE: u64 = 0x42;
 const SYSCALL_SET_INFORMATION_KEY_SERVICE: u64 = 0x1aa;
@@ -2928,6 +2931,34 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 } else {
                     u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
                 }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_YIELD_EXECUTION_SERVICE {
+        serial::print_str(
+            "NORTH: yield proof ok
+",
+        );
+        return u64::from(north_core::system_calls::nt_yield_execution().0);
+    }
+    if service == SYSCALL_TEST_ALERT_SERVICE {
+        serial::print_str(
+            "NORTH: test alert proof ok
+",
+        );
+        return u64::from(north_core::system_calls::nt_test_alert().0);
+    }
+    if service == SYSCALL_ALERT_THREAD_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        return match north_core::system_calls::nt_alert_thread(objects, handles, argument0 as u32) {
+            Ok(()) => {
+                serial::print_str(
+                    "NORTH: alert thread proof ok
+",
+                );
+                0
             }
             Err(status) => u64::from(status.0),
         };
@@ -13151,6 +13182,42 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus atom query was not rejected
+        0xb8, 0x46, 0x00, 0x00, 0x00, // mov eax, SYSCALL_YIELD_EXECUTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x00, 0x00, 0x40, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_NO_YIELD_PERFORMED / jz past ud2 / ud2 if yield status was wrong
+        0xb8, 0xd3, 0x01, 0x00, 0x00, // mov eax, SYSCALL_TEST_ALERT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if test alert failed
+        0x31, 0xc0, 0x48, 0xa3, 0x48, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // xor eax, eax / mov [client id process], rax
+        0x48, 0xb8, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, 8 (proof thread id)
+        0x48, 0xa3, 0x50, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [client id thread], rax
+        0x49, 0xba, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, alert thread handle output
+        0xba, 0xff, 0x03, 0x1f, 0x00, // mov edx, THREAD_ALL_ACCESS
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, readable object attributes
+        0x49, 0xb9, 0x48, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r9, client id cell
+        0xb8, 0x39, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_THREAD_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if alert proof thread open failed
+        0xa1, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [alert thread handle output]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x70, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALERT_THREAD_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if alert thread failed
+        0x41, 0xba, 0xad, 0xde, 0x00, 0x00, // mov r10d, 0xdead
+        0xb8, 0x70, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALERT_THREAD_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus alert was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

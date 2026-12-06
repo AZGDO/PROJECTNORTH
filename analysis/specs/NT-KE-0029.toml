@@ -1,0 +1,25 @@
+id = "NT-KE-0029"
+title = "NtYieldExecution narrow no-yield semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0029-blackbox.json: Windows build 20348 probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation",
+]
+
+[behavior]
+summary = "NtYieldExecution returns STATUS_NO_YIELD_PERFORMED when no other runnable thread exists at the current priority, as is always the case for the single proof thread."
+preconditions = ["single proof thread"]
+requirements = [
+    "yield always STATUS_NO_YIELD_PERFORMED for the single-thread proof kernel",
+]
+uncertainty = [
+    "full scheduler alert/APC delivery semantics are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Return status matrix probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

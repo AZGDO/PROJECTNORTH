@@ -6019,6 +6019,34 @@ pub fn nt_query_information_atom<const ATOMS: usize>(
     }
     Ok(result)
 }
+/// Narrow NtYieldExecution: the single-threaded proof kernel never has a
+/// runnable peer, so yield always reports no yield performed.
+pub fn nt_yield_execution() -> NtStatus {
+    NtStatus::NO_YIELD_PERFORMED
+}
+
+/// Narrow NtTestAlert: no user APCs exist in the proof kernel, so the check
+/// always succeeds.
+pub fn nt_test_alert() -> NtStatus {
+    NtStatus::SUCCESS
+}
+
+/// Narrow NtAlertThread: validates the thread handle exactly as probed;
+/// alert delivery is not implemented.
+pub fn nt_alert_thread<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> Result<(), NtStatus> {
+    let _ = objects;
+    let (_, object_type, _) = handles
+        .inspect(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if object_type != ObjectTypeTag::Thread {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    Ok(())
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11026,6 +11054,31 @@ mod tests {
         assert_eq!(
             nt_query_information_atom(&atoms, 0xdead, 0, 64),
             Err(NtStatus::INVALID_HANDLE)
+        );
+    }
+
+    #[test]
+    fn yield_alert_validation() {
+        assert_eq!(nt_yield_execution(), NtStatus::NO_YIELD_PERFORMED);
+        assert_eq!(nt_test_alert(), NtStatus::SUCCESS);
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let thread_object = objects.create(ObjectTypeTag::Thread).unwrap();
+        let thread_handle = handles
+            .open(&mut objects, thread_object, ObjectTypeTag::Thread, 0x1f0003)
+            .unwrap();
+        assert!(nt_alert_thread(&objects, &handles, thread_handle).is_ok());
+        assert_eq!(
+            nt_alert_thread(&objects, &handles, 0xdead),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+        let event_object = objects.create(ObjectTypeTag::Event).unwrap();
+        let event_handle = handles
+            .open(&mut objects, event_object, ObjectTypeTag::Event, 0x1f0003)
+            .unwrap();
+        assert_eq!(
+            nt_alert_thread(&objects, &handles, event_handle),
+            Err(NtStatus::OBJECT_TYPE_MISMATCH)
         );
     }
 }

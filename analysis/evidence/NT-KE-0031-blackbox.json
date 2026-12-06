@@ -1,0 +1,12 @@
+{
+  "id": "NT-KE-0031",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "yield": "0x40000024",
+    "test_alert": "0x0",
+    "alert_pseudo_thread": "0x0",
+    "alert_bogus": "0xc0000008",
+    "alert_event_as_thread": "0xc0000024"
+  }
+}
