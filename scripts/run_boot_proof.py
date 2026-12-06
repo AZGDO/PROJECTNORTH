@@ -94,6 +94,8 @@ PROOF_MARKERS = [
     "NORTH: mailslot create proof ok",
     "NORTH: named pipe create proof ok",
     "NORTH: registry initialize proof ok",
+    "NORTH: blocking wait timeout proof ok",
+    "NORTH: blocking wait proof ok",
     "NORTH: license value proof ok",
     "NORTH: debug continue proof ok",
     "NORTH: ui language commit proof ok",

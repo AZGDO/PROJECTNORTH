@@ -6242,6 +6242,13 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         } else {
             0
         };
+        let due_ticks = if due_time < 0 {
+            let now_ticks =
+                unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS)) };
+            now_ticks.saturating_add(due_ticks)
+        } else {
+            due_ticks
+        };
         if argument2 != 0 || argument3 != 0 {
             return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
         }
@@ -6481,7 +6488,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let semaphores = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SEMAPHORES) };
         let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
         let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
-        let status = match timeout_value {
+        let entry_ticks =
+            unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS)) };
+        let mut finite_deadline = None;
+        let mut status = match timeout_value {
             NtWaitTimeoutValue::Infinite => nt_wait_core_dispatcher_object(
                 objects,
                 handles,
@@ -6513,10 +6523,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 else {
                     return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
                 };
-                // The proof tick domain starts at zero and does not yet advance
-                // while the ring3 thread is blocked, so the deadline is the
-                // relative tick count itself. Immediate acquisition is exact;
-                // queued waits carry the deadline for the expiry tick path.
+                // Hardware ticks now advance while the ring3 thread is
+                // blocked, so the deadline is anchored at the entry tick.
+                let deadline = entry_ticks.saturating_add(delta_ticks);
+                finite_deadline = Some(deadline);
                 nt_wait_core_dispatcher_object_timeout(
                     objects,
                     handles,
@@ -6528,20 +6538,22 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     },
                     scheduler,
                     argument0 as u32,
-                    delta_ticks,
-                    0,
+                    deadline,
+                    entry_ticks,
                 )
             }
             NtWaitTimeoutValue::Absolute100ns(due) => {
                 const PROOF_WAIT_TICK_PERIOD_100NS: u64 = 10_000;
-                const PROOF_SYSTEM_TIME_100NS: u64 = 0;
+                let system_time_100ns = entry_ticks.saturating_mul(10_000);
                 let Some(delta_ticks) = absolute_100ns_to_ticks_rounding_up(
-                    PROOF_SYSTEM_TIME_100NS,
+                    system_time_100ns,
                     due,
                     PROOF_WAIT_TICK_PERIOD_100NS,
                 ) else {
                     return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
                 };
+                let deadline = entry_ticks.saturating_add(delta_ticks);
+                finite_deadline = Some(deadline);
                 nt_wait_core_dispatcher_object_timeout(
                     objects,
                     handles,
@@ -6553,11 +6565,99 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     },
                     scheduler,
                     argument0 as u32,
-                    delta_ticks,
-                    0,
+                    deadline,
+                    entry_ticks,
                 )
             }
         };
+        if status == north_core::NtStatus::PENDING {
+            // Honest blocking integration: the ring3 thread is now queued in
+            // the dispatcher tables and marked waiting in the scheduler. Do
+            // not return to user mode; idle in the kernel with interrupts
+            // enabled so real LAPIC ticks drive timer expiry, wait deadline
+            // expiry, and signal wakes until the thread leaves the waiting
+            // state, then re-evaluate the acquisition exactly like a resumed
+            // NT waiter.
+            unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
+            let mut spins = 0u64;
+            loop {
+                let now_ticks =
+                    unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS)) };
+                let _ = nt_expire_due_timers(objects, timers, scheduler, now_ticks);
+                let _ = expire_core_dispatcher_waits(
+                    &mut CoreDispatcherTables {
+                        events,
+                        semaphores,
+                        mutants,
+                        timers,
+                    },
+                    scheduler,
+                    now_ticks,
+                );
+                let still_waiting = scheduler.thread(0).is_ok_and(|thread| {
+                    thread.state == north_core::scheduler::ThreadState::Waiting
+                });
+                if !still_waiting {
+                    // The woken thread is ready but not yet selected: with a
+                    // single proof thread the scheduler has no current thread
+                    // after the blocking transition, so select it again before
+                    // the resumed acquisition is re-evaluated.
+                    let _ = scheduler.schedule_next();
+                    break;
+                }
+                unsafe { core::arch::asm!("hlt", options(nomem, nostack)) };
+                spins = spins.saturating_add(1);
+                if spins > 4_000_000 {
+                    break;
+                }
+            }
+            unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
+            let _ = scheduler.schedule_next();
+            let now_ticks =
+                unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS)) };
+            let blocked_ticks = now_ticks.saturating_sub(entry_ticks);
+            status = if let Some(deadline) = finite_deadline {
+                nt_wait_core_dispatcher_object_timeout(
+                    objects,
+                    handles,
+                    &mut CoreDispatcherTables {
+                        events,
+                        semaphores,
+                        mutants,
+                        timers,
+                    },
+                    scheduler,
+                    argument0 as u32,
+                    deadline,
+                    now_ticks,
+                )
+            } else {
+                nt_wait_core_dispatcher_object_zero_timeout(
+                    objects,
+                    handles,
+                    &mut CoreDispatcherTables {
+                        events,
+                        semaphores,
+                        mutants,
+                        timers,
+                    },
+                    scheduler,
+                    argument0 as u32,
+                )
+            };
+            if status == north_core::NtStatus::SUCCESS && blocked_ticks > 0 {
+                serial::print_str(
+                    "NORTH: blocking wait proof ok
+",
+                );
+            }
+            if status == north_core::NtStatus::TIMEOUT && blocked_ticks > 0 {
+                serial::print_str(
+                    "NORTH: blocking wait timeout proof ok
+",
+                );
+            }
+        }
         serial::print_fmt(format_args!(
             "NORTH: object syscall wait status {:#x} handle {:#x}
 ",
@@ -14673,6 +14773,68 @@ unsafe fn enter_syscall_user_mode_proof(
         0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov eax, [return length cell]
         0x3d, 0x80, 0x01, 0x00, 0x00, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, 384 / jz past ud2 / ud2 if processor performance length was wrong
+        0x49, 0xba, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, shared handle output cell
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, TIMER_ALL_ACCESS
+        0x45, 0x31, 0xc0, // xor r8d, r8d (null object attributes)
+        0x41, 0xb9, 0x01, 0x00, 0x00, 0x00, // mov r9d, 1 (synchronization timer)
+        0xb8, 0xcb, 0x00, 0x00, 0x00, // mov eax, SYSCALL_TIMER_CREATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if blocking timer creation failed
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [shared handle output cell]
+        0x48, 0xa3, 0x50, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [blocking timer preservation cell], rax
+        0x48, 0xb8, 0xe0, 0x5e, 0xf8, 0xff, 0xff, 0xff, 0xff, 0xff,
+        // mov rax, -500000 relative due time above
+        0x48, 0xa3, 0x40, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [blocking due time cell], rax
+        0xa1, 0x50, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [blocking timer preservation cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x40, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, blocking due time cell
+        0x45, 0x31, 0xc0, // xor r8d, r8d (null apc routine)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (null timer context)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp+0x28], 0 (do not resume)
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp+0x30], 0 (no period)
+        0x48, 0xc7, 0x44, 0x24, 0x38, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp+0x38], 0 (null previous state)
+        0xb8, 0x62, 0x00, 0x00, 0x00, // mov eax, SYSCALL_TIMER_SET_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if blocking timer set failed
+        0x48, 0xb8, 0xc0, 0xf2, 0xfc, 0xff, 0xff, 0xff, 0xff, 0xff,
+        // mov rax, -200000 finite timeout above
+        0x48, 0xa3, 0x48, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [blocking finite timeout cell], rax
+        0xa1, 0x50, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [blocking timer preservation cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx (not alertable)
+        0x49, 0xb8, 0x48, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, blocking finite timeout cell
+        0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x02, 0x01, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_TIMEOUT / jz past ud2 / ud2 if blocking finite wait did not time out
+        0xa1, 0x50, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [blocking timer preservation cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx (not alertable)
+        0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout)
+        0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if blocking infinite wait did not complete
+        0xa1, 0x50, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [blocking timer preservation cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

@@ -1,0 +1,26 @@
+id = "NT-KE-0050"
+title = "Honest ring3 blocking wait integration"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "independent-reference"
+confidence = "medium"
+implementation = "crates/north-boot/src/lib.rs"
+tests = [
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 hardware-tick blocking wait proof",
+]
+
+[behavior]
+summary = "NtWaitForSingleObject waits that cannot complete immediately no longer return STATUS_PENDING to user mode: the kernel idles with interrupts enabled while hardware LAPIC ticks drive timer expiry and wait-deadline expiry, and the acquisition is re-evaluated exactly like a resumed NT waiter before success or timeout is returned."
+preconditions = ["single-processor proof environment with LAPIC timer interrupts"]
+requirements = [
+    "an infinite wait on a timer due in the future blocks in the kernel and completes successfully when hardware ticks expire the timer",
+    "a finite-timeout wait on an unsignaled object blocks in the kernel and returns STATUS_TIMEOUT after its deadline in real ticks",
+    "relative wait deadlines and relative timer due times are anchored at the hardware tick count read at syscall entry",
+]
+uncertainty = [
+    "alertable waits, APC interruption, multiprocessor wake racing, user-thread context switching while blocked, and wait-completion priority boosting are unimplemented; the idle loop is proof-environment blocking, not a production scheduler idle",
+]
+
+[provenance]
+notes = "NT blocking semantics from public documentation of dispatcher object waits; implementation is clean-room Rust against the existing scheduler and dispatcher tables."
