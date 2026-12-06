@@ -1,0 +1,28 @@
+id = "NT-CM-0005"
+title = "Registry key query syscall foundation"
+state = "specified"
+owner = "registry"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-CM-0005-blackbox-querykey.json: Windows build 20348 query key probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered key query with name round trip and error paths (registry syscall query key proof marker)",
+]
+
+[behavior]
+summary = "NtQueryKey KeyBasicInformation writes a last-write-time/title-index/name-length header followed by the UTF-16 key name at offset 16, always reporting the required length; short buffers are STATUS_BUFFER_TOO_SMALL and unsupported classes are STATUS_INVALID_PARAMETER."
+preconditions = ["fixed-capacity hive and proof tables"]
+requirements = [
+    "the key name round-trips with length 16 + 2 * name bytes",
+    "short buffers are STATUS_BUFFER_TOO_SMALL with the required length still reported",
+    "unsupported information classes are STATUS_INVALID_PARAMETER",
+]
+uncertainty = [
+    "real keys carry last-write-time values; the fixed-capacity hive has no time source and reports zero",
+    "KeyNodeInformation/KeyFullInformation/KeyCachedInformation classes, access checks, and cross-build differences remain unverified",
+]
+
+[provenance]
+notes = "Layout, length-reporting, and class rejection probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

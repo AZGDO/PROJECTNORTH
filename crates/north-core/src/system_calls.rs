@@ -4249,6 +4249,43 @@ pub fn nt_enumerate_key<const N: usize, const H: usize, const KEYS: usize, const
     NtStatus::SUCCESS
 }
 
+/// Narrow NtQueryKey foundation: KeyBasicInformation name serialization.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_query_key<const N: usize, const H: usize, const KEYS: usize, const VALUES: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    hive: &north_cm::RegistryHive<KEYS, VALUES>,
+    handle: u32,
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+) -> NtStatus {
+    if information_class != KEY_BASIC_INFORMATION_CLASS {
+        return NtStatus::INVALID_PARAMETER;
+    }
+    let key_index = match registry_key_index(objects, handles, handle) {
+        Ok(index) => index,
+        Err(status) => return status,
+    };
+    let name = match hive.key_name_bytes(key_index) {
+        Ok(name) => name,
+        Err(_) => return NtStatus::INVALID_HANDLE,
+    };
+    let utf16_len = name.len() * 2;
+    let required = 16 + utf16_len;
+    *return_length = required;
+    if output.len() < required {
+        return NtStatus::BUFFER_TOO_SMALL;
+    }
+    output[..16].fill(0);
+    output[12..16].copy_from_slice(&(utf16_len as u32).to_le_bytes());
+    for (position, byte) in name.iter().enumerate() {
+        output[16 + position * 2] = *byte;
+        output[16 + position * 2 + 1] = 0;
+    }
+    NtStatus::SUCCESS
+}
+
 pub const KEY_VALUE_BASIC_INFORMATION_CLASS: u32 = 0;
 
 /// Narrow NtEnumerateValueKey foundation: enumerate value names with KeyValueBasicInformation layout.
@@ -7145,6 +7182,56 @@ mod tests {
                 &mut out[..4]
             ),
             Ok(2)
+        );
+    }
+
+    #[test]
+    fn registry_query_key_basic_information() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut hive = north_cm::RegistryHive::<8, 8>::new(true);
+        let (parent, _) =
+            nt_create_key(&mut objects, &mut handles, &mut hive, "\\qk", 0x20006).expect("create");
+        let mut output = [0u8; 64];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_key(
+                &objects,
+                &handles,
+                &hive,
+                parent,
+                KEY_BASIC_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 20);
+        assert_eq!(output[16], b'q');
+        assert_eq!(
+            nt_query_key(
+                &objects,
+                &handles,
+                &hive,
+                parent,
+                KEY_BASIC_INFORMATION_CLASS,
+                &mut output[..4],
+                &mut return_length
+            ),
+            NtStatus::BUFFER_TOO_SMALL
+        );
+        assert_eq!(return_length, 20);
+        assert_eq!(
+            nt_query_key(
+                &objects,
+                &handles,
+                &hive,
+                parent,
+                99,
+                &mut output,
+                &mut return_length
+            ),
+            NtStatus::INVALID_PARAMETER
         );
     }
 

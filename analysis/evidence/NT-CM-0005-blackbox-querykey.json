@@ -1,0 +1,14 @@
+{
+ "probe": "windows build 20348 live ctypes/ntdll query key",
+ "results": {
+  "create": "0x0",
+  "querykey_basic": "0x0",
+  "basic_len": 38,
+  "basic_raw": "68215a9b3885dd0100000000160000004e006f00720074006800500072006f006200650051000000",
+  "querykey_full": "0x0",
+  "full_len": 44,
+  "basic_short": "-0x3fffffdd",
+  "basic_short_len": 38,
+  "bogus": "-0x3ffffff3"
+ }
+}
