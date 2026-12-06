@@ -1,0 +1,11 @@
+{
+  "spec": "NT-IO-0044",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "scatter_nullsegs": "0xc000000d",
+    "scatter_bogus": "0xc0000008",
+    "gather_bogus": "0xc0000008",
+    "gather_rofile_nullsegs": "0xc000000d"
+  }
+}

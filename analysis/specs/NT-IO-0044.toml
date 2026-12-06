@@ -1,0 +1,18 @@
+id = "NT-IO-0044"
+title = "Scatter gather validation probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/file.rs"
+tests = ["analysis/evidence/NT-IO-0044-blackbox-scattergather.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Scatter reads with null segment arrays are STATUS_INVALID_PARAMETER; bogus file handles are STATUS_INVALID_HANDLE; writes on read-only file handles fail with STATUS_INVALID_PARAMETER for null segments before access checks."
+preconditions = ["user caller", "file handle"]
+requirements = ["null segment arrays are STATUS_INVALID_PARAMETER", "bogus file handles are STATUS_INVALID_HANDLE", "parameter validation precedes access validation"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Scatter gather validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
