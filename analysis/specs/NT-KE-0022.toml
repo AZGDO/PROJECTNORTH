@@ -10,6 +10,7 @@ tests = [
     "cargo test --workspace: finite-timeout event wait pending/expiry/dequeue/success tests",
     "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 finite relative-timeout wait on a signaled event returns success",
     "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: hardware LAPIC tick expiry dequeues and wakes a kernel thread waiting with a finite deadline (finite timeout expiry proof ok true)",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 finite-timeout wait-any multi-object wait on a signaled event returns success (multiwait timeout proof ok)",
 ]
 
 [behavior]
@@ -25,7 +26,7 @@ requirements = [
 ]
 uncertainty = [
     "delivery of the final STATUS_TIMEOUT to a resumed thread awaits blocking syscall integration; the deterministic model reports STATUS_PENDING when queuing",
-    "absolute-timeout waits in the boot syscall path remain NOT_IMPLEMENTED; only relative finite timeouts are marshaled, and only for event handles",
+    "finite multi-object waits are marshaled only for wait-any; wait-all finite waits remain NOT_IMPLEMENTED, and timer objects are not yet timeout-wired in the type-dispatched single wait",
     "ring3 evidence covers immediate acquisition only; hardware-tick expiry is proven for kernel threads but ring3 threads do not yet block inside wait syscalls",
     "multiprocessor wake racing, alertable waits, APC interruption, exact NT timeout rounding against the real clock interrupt, and timeout ordering across contending waiters remain unimplemented",
 ]

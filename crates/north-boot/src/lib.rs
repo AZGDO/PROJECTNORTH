@@ -153,6 +153,8 @@ static mut WAIT_HANDLES: HandleTable<1> = HandleTable::new();
 static mut WAIT_EVENTS: EventObjectTable<1, 1> = EventObjectTable::new();
 static mut PROOF_TIMEOUT_EVENTS: EventObjectTable<1, 2> = EventObjectTable::new();
 static mut PROOF_TIMEOUT_SCHEDULER: Scheduler<2> = Scheduler::new();
+static mut PROOF_MULTIWAITS: north_core::multiwait::MultiWaitTable<2> =
+    north_core::multiwait::MultiWaitTable::new();
 static mut WAIT_EVENT_HANDLE: u32 = u32::MAX;
 static mut WAIT_THREAD_RESUMED: u8 = 0;
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
@@ -3183,12 +3185,36 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
             decode_nt_wait_timeout(Some(raw_timeout as i64))
         };
-        if matches!(
-            timeout_value,
-            NtWaitTimeoutValue::Relative100ns(_) | NtWaitTimeoutValue::Absolute100ns(_)
-        ) {
-            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
-        }
+        let finite_timeout = match timeout_value {
+            NtWaitTimeoutValue::Infinite | NtWaitTimeoutValue::Zero => None,
+            NtWaitTimeoutValue::Relative100ns(interval) => {
+                const PROOF_WAIT_TICK_PERIOD_100NS: u64 = 10_000;
+                let Some(ticks) =
+                    relative_100ns_to_ticks_rounding_up(interval, PROOF_WAIT_TICK_PERIOD_100NS)
+                else {
+                    return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+                };
+                Some(north_core::multiwait::MultiWaitTimeout {
+                    relative_ticks: ticks,
+                    current_ticks: 0,
+                })
+            }
+            NtWaitTimeoutValue::Absolute100ns(due) => {
+                const PROOF_WAIT_TICK_PERIOD_100NS: u64 = 10_000;
+                const PROOF_SYSTEM_TIME_100NS: u64 = 0;
+                let Some(ticks) = absolute_100ns_to_ticks_rounding_up(
+                    PROOF_SYSTEM_TIME_100NS,
+                    due,
+                    PROOF_WAIT_TICK_PERIOD_100NS,
+                ) else {
+                    return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+                };
+                Some(north_core::multiwait::MultiWaitTimeout {
+                    relative_ticks: ticks,
+                    current_ticks: 0,
+                })
+            }
+        };
         let mut wait_handles = [0u32; 8];
         for (index, bytes) in raw_handles
             .chunks_exact(8)
@@ -3208,19 +3234,40 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
         let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
         let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
-        let status = nt_wait_multiple_core_dispatcher_objects_zero_timeout(
-            objects,
-            handles,
-            &mut CoreDispatcherTables {
-                events,
-                semaphores,
-                mutants,
-                timers,
-            },
-            scheduler,
-            &wait_handles[..argument0 as usize],
-            argument2 != 0,
-        );
+        let status = if finite_timeout.is_some() {
+            if argument2 == 0 {
+                return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+            }
+            let multiwaits = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MULTIWAITS) };
+            north_core::multiwait::nt_wait_multiple_core_dispatcher_objects_wait_any(
+                objects,
+                handles,
+                &mut CoreDispatcherTables {
+                    events,
+                    semaphores,
+                    mutants,
+                    timers,
+                },
+                scheduler,
+                multiwaits,
+                finite_timeout,
+                &wait_handles[..argument0 as usize],
+            )
+        } else {
+            nt_wait_multiple_core_dispatcher_objects_zero_timeout(
+                objects,
+                handles,
+                &mut CoreDispatcherTables {
+                    events,
+                    semaphores,
+                    mutants,
+                    timers,
+                },
+                scheduler,
+                &wait_handles[..argument0 as usize],
+                argument2 != 0,
+            )
+        };
         serial::print_fmt(format_args!(
             "NORTH: object syscall multiwait status {:#x}\n",
             status.0
@@ -5726,7 +5773,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov r10, USER_STACK_TOP - 112 (event handle output)
         0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS
         0x45, 0x31, 0xc0, // xor r8d, r8d (null object attributes)
-        0x41, 0xb9, 0x01, 0x00, 0x00, 0x00, // mov r9d, 1 (synchronization event)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (notification event)
         0x48, 0xc7, 0x44, 0x24, 0x28, 0x01, 0x00, 0x00,
         0x00, // mov qword [rsp + 0x28], 1 (initially signaled)
         0xb8, 0x48, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
@@ -5749,6 +5796,23 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, // test eax, eax
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if finite-timeout wait on a signaled event was not successful
+        0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 112] (event handle)
+        0x48, 0xa3, 0x60, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 96], rax (multiwait handle array)
+        0x48, 0xb8, 0xb0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 848 (finite timeout pointer)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (fifth argument)
+        0x41, 0xba, 0x01, 0x00, 0x00, 0x00, // mov r10d, 1 handle
+        0x48, 0xba, 0x60, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 96 (handle array)
+        0x41, 0xb8, 0x01, 0x00, 0x00, 0x00, // mov r8d, 1 (WaitAny)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (not alertable)
+        0xb8, 0x5b, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_MULTIPLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if finite-timeout wait-any on a signaled event was not successful
         0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 112] (event handle)
         0x41, 0x89, 0xc2, // mov r10d, eax

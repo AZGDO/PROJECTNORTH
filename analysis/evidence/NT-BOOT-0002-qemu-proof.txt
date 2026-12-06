@@ -6,30 +6,30 @@ NORTH boot proof 0.1
 NORTH: ExitBootServices ok
 NORTH: cpu tables loaded int3_count 1
 NORTH: cpu int3 handled
-NORTH: paging identity 1GiB cr3 0x5d69000
+NORTH: paging identity 1GiB cr3 0x5d71000
 NORTH: paging cr3 active
-NORTH: memory map bytes 6048 descriptor_size 48 descriptors 126
-NORTH: usable frames 19912 span 0x1000..0x7e77000
+NORTH: memory map bytes 6240 descriptor_size 48 descriptors 130
+NORTH: usable frames 19924 span 0x1000..0x7e77000
 NORTH: acpi rsdp rev2 xsdt 0x777d0e8
 NORTH: acpi xsdt entries 6 apic1 facp1 hpet1
 NORTH: madt lapic 0xfee00000 cpus1/1 x2apic0/0 ioapic1 iso5
-NORTH: apic timer lapic1 isa1 spins11414
-NORTH: hpet lapic_hz 1046481816 period_fs 10000000 ticks 100009
+NORTH: apic timer lapic1 isa1 spins11463
+NORTH: hpet lapic_hz 1026513034 period_fs 10000000 ticks 104492
 NORTH: finite timeout expiry proof expired 1 queued 0 state Ready ok true
-NORTH: irq dispatcher timer base 5 observed 9 expired1 wake1 spins38286
+NORTH: irq dispatcher timer base 5 observed 9 expired1 wake1 spins38822
 NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
 NORTH: paging memory probe ok1 frame 0x1000
-NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19911->19912
+NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19923->19924
 NORTH: proof complete
 NORTH: kernel context before
 NORTH: kernel context entered
 NORTH: kernel context roundtrip seen1 selected1
 NORTH: kernel wait thread resumed
 NORTH: kernel wait wakeup ok1 waiting1 terminated1
-NORTH: preemptive context switches a1 b1 switches6 spins10965
-NORTH: demand fault resolved cr2 0xc0200000 rip 0x5d3bc1d
+NORTH: preemptive context switches a1 b1 switches6 spins11336
+NORTH: demand fault resolved cr2 0xc0200000 rip 0x5d4354d
 NORTH: demand paging read ok1
-NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5d3c012
+NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5d43942
 NORTH: write protect fault ok1
 NORTH: process address teardown ok1 root 0x8000
 NORTH: process address space isolated1 root 0x4000
@@ -155,6 +155,8 @@ NORTH: object security descriptor marshaling proof ok
 NORTH: object syscall named event status 0xc0000035
 NORTH: object syscall create handle 0xc0002
 NORTH: object syscall wait status 0x0 handle 0xc0002
+NORTH: object syscall multiwait status 0x0
+NORTH: object syscall multiwait timeout proof ok
 NORTH: memory syscall allocate proof ok
 NORTH: memory syscall query proof ok
 NORTH: memory syscall free proof ok
@@ -166,5 +168,5 @@ NORTH: memory syscall free proof ok
 NORTH: memory syscall allocate proof ok
 NORTH: memory syscall allocate proof ok
 NORTH: memory syscall free proof ok
-NORTH: exception vector 0 error 0x0 rip 0x10000001758
+NORTH: exception vector 0 error 0x0 rip 0x1000000179d
 NORTH: controlled bugcheck exception
