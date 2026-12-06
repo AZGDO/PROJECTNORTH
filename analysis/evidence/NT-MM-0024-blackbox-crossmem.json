@@ -1,0 +1,12 @@
+{
+  "spec": "NT-MM-0024",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "read_null": "0x8000000d",
+    "read_bogus_process": "0xc0000008",
+    "write_self_valid": "0x0 num 8",
+    "write_null": "0x8000000d",
+    "read_zero_len": "0x0"
+  }
+}

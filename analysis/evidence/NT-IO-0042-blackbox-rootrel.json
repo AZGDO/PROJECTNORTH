@@ -1,0 +1,13 @@
+{
+  "spec": "NT-IO-0042",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "ads_create": "0x0 info 2",
+    "ads_open_after": "0x0",
+    "opendir_list_access": "0x0",
+    "rel_open": "0x0",
+    "abs_with_root": "0xc000000d",
+    "empty_name_root": "0xc0000043"
+  }
+}

@@ -1,0 +1,18 @@
+id = "NT-IO-0042"
+title = "File stream and root-relative open probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/file.rs"
+tests = ["analysis/evidence/NT-IO-0042-blackbox-rootrel.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Alternate data streams create and reopen as named colon suffixes; root-directory-relative opens resolve; absolute names combined with a root directory are STATUS_INVALID_PARAMETER; empty names with a root directory are STATUS_SHARING_VIOLATION."
+preconditions = ["user caller", "host file system"]
+requirements = ["streams create with FILE_CREATED information", "streams reopen with FILE_OPEN", "relative names resolve under root handles", "absolute names with root handles are STATUS_INVALID_PARAMETER", "empty names with root handles are STATUS_SHARING_VIOLATION"]
+uncertainty = ["probe build is not a declared target build", "host file system is NTFS-specific"]
+
+[provenance]
+notes = "Stream and root-relative opens probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
