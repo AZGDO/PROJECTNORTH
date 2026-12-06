@@ -1,0 +1,18 @@
+id = "NT-PS-0046"
+title = "Token information class inventory probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0046-blackbox-tokenclasses.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Token information classes use minimum-length semantics for most classes with an 8192-byte buffer succeeding broadly; classes 19 and 20 are exact-length; class 0 and various higher classes are invalid; class 7 is access denied with TOKEN_QUERY while class 16 requires privilege."
+preconditions = ["user caller", "process token with TOKEN_QUERY"]
+requirements = ["most token classes succeed with adequate buffers", "classes 19 and 20 are exact-length", "invalid classes are STATUS_INVALID_INFO_CLASS", "class 7 requires access beyond TOKEN_QUERY", "class 16 requires privilege"]
+uncertainty = ["probe build is not a declared target build", "class-specific access masks are partially unprobed"]
+
+[provenance]
+notes = "Token information classes probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
