@@ -1,28 +1,18 @@
 id = "NT-OB-0016"
-title = "Reserve object creation, job set rejection, and session open validation"
+title = "Handle duplication access semantics"
 state = "specified"
 owner = "ob"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "black-box"
 confidence = "low"
 implementation = "crates/north-core/src/system_calls.rs"
-tests = [
-    "analysis/evidence/NT-OB-0016-blackbox-reserve.json: Windows build 20348 reserve object probes",
-    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered reserve object proof",
-]
+tests = ["analysis/evidence/NT-OB-0016-blackbox-dupaccess.json: Windows build 20348 behavioral probes"]
 
 [behavior]
-summary = "NtAllocateReserveObject validates the reserve object type value (zero or one create successfully, larger values are STATUS_INVALID_PARAMETER) and writes an object handle, NtCreateJobSet is STATUS_NOT_SUPPORTED, and NtOpenSession validates the output pointer before argument validation."
-preconditions = ["unprivileged caller"]
-requirements = [
-    "reserve object types zero and one succeed and produce closeable object handles",
-    "reserve object types greater than one are STATUS_INVALID_PARAMETER",
-    "NtCreateJobSet is STATUS_NOT_SUPPORTED",
-    "null session output pointers are STATUS_ACCESS_VIOLATION",
-]
-uncertainty = [
-    "real memory-reserve accounting behavior, object subtype distinctions, attribute parsing, and session semantics are unimplemented; probe build is not a declared target build",
-]
+summary = "NtDuplicateObject with an explicit desired access re-validates against the object security descriptor rather than clamping to the source handle's granted access: a modify-state-only event handle duplicates successfully with full access and the result can query. DUPLICATE_SAME_ACCESS preserves the restricted mask, and operations outside it are STATUS_ACCESS_DENIED. Bogus process and source handles are STATUS_INVALID_HANDLE."
+preconditions = ["user caller"]
+requirements = ["explicit-access duplication re-validates against the object security descriptor", "same-access duplication preserves the original granted mask", "bogus handles are STATUS_INVALID_HANDLE"]
+uncertainty = ["probe build is not a declared target build", "DUPLICATE_CLOSE_SOURCE did not invalidate the source handle in same-process probes and needs target-build reprobing", "null target-handle pointer success is unverified", "access expansion may depend on ownership of the object security descriptor"]
 
 [provenance]
-notes = "Type validation, success, and failure return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
+notes = "Duplication access semantics probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
