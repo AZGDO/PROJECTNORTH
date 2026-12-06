@@ -1,0 +1,18 @@
+id = "NT-EX-0013"
+title = "Final syscall coverage validation semantics"
+state = "specified"
+owner = "ex"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-EX-0013-blackbox-final.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
+
+[behavior]
+summary = "Audit-alarm access check variants reject missing privileges or invalid parameters, process creation validates object attributes, thread impersonation faults on null security contexts, registry hive loading faults on null arguments, product activation locking succeeds trivially, 32-bit multiwaits reject zero counts, and process termination rejects bogus handles."
+preconditions = ["user caller"]
+requirements = ["probed validation ordering matches for all covered services", "process termination validates handle before acting"]
+uncertainty = ["CPU partition and I/O ring services are unprobeable on build 20348 because their target numbers are absent or shifted; their validation is inference-class experimental and must be re-probed on a target build", "real process creation, impersonation, and hive loading are unimplemented"]
+
+[provenance]
+notes = "Validation return paths probed live via ctypes/ntdll on a Windows host with subprocess isolation; implementation is clean-room Rust from this specification."

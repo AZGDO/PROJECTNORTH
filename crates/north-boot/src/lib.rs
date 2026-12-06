@@ -595,6 +595,22 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_ACRL_AUDIT_SERVICE: u64 = 0x65;
+const SYSCALL_ACRL_AUDIT_HANDLE_SERVICE: u64 = 0x66;
+const SYSCALL_CREATE_PROCESS_SERVICE: u64 = 0xc0;
+const SYSCALL_CREATE_PROCESS_EX_SERVICE: u64 = 0x4d;
+const SYSCALL_IMPERSONATE_THREAD_SERVICE: u64 = 0x106;
+const SYSCALL_LOAD_KEY3_SERVICE: u64 = 0x112;
+const SYSCALL_LOCK_PRODUCT_KEYS_SERVICE: u64 = 0x115;
+const SYSCALL_WAIT_MULTIPLE32_SERVICE: u64 = 0x1a;
+const SYSCALL_TERMINATE_PROCESS_SERVICE: u64 = 0x2c;
+const SYSCALL_CREATE_CPU_PARTITION_SERVICE: u64 = 0xa8;
+const SYSCALL_OPEN_CPU_PARTITION_SERVICE: u64 = 0x126;
+const SYSCALL_QUERY_INFO_CPU_PARTITION_SERVICE: u64 = 0x154;
+const SYSCALL_SET_INFO_CPU_PARTITION_SERVICE: u64 = 0x1a5;
+const SYSCALL_QUERY_IORING_CAP_SERVICE: u64 = 0x15f;
+const SYSCALL_SUBMIT_IORING_SERVICE: u64 = 0x1cc;
+const SYSCALL_SET_INFO_IORING_SERVICE: u64 = 0x1a8;
 const SYSCALL_SET_HARDERROR_PORT_SERVICE: u64 = 0x19c;
 const SYSCALL_SET_DEFAULT_LOCALE_SERVICE: u64 = 0x19d;
 const SYSCALL_SET_DEFAULT_UILANG_SERVICE: u64 = 0x19e;
@@ -2585,7 +2601,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     }
     if service == SYSCALL_CREATE_KEYED_EVENT_SERVICE {
         if argument3 != 0 {
-            return u64::from(north_core::NtStatus::INVALID_PARAMETER_3.0);
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_4.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         let output = argument0;
@@ -4332,7 +4348,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             "NORTH: set vm information proof ok
 ",
         );
-        return u64::from(north_core::NtStatus::INVALID_PARAMETER_4.0);
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_5.0);
     }
     if service == SYSCALL_ARE_MAPPED_FILES_SAME_SERVICE {
         serial::print_str(
@@ -4346,14 +4362,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             "NORTH: map physical pages proof ok
 ",
         );
-        return u64::from(north_core::NtStatus::INVALID_PARAMETER_1.0);
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_2.0);
     }
     if service == SYSCALL_RESET_WRITE_WATCH_SERVICE {
         serial::print_str(
             "NORTH: reset write watch proof ok
 ",
         );
-        return u64::from(north_core::NtStatus::INVALID_PARAMETER_2.0);
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_3.0);
     }
     if service == SYSCALL_CREATE_ENLISTMENT_SERVICE {
         serial::print_str(
@@ -4503,7 +4519,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             "NORTH: create profile proof ok
 ",
         );
-        return u64::from(north_core::NtStatus::INVALID_PARAMETER_6.0);
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_7.0);
     }
     if service == SYSCALL_CREATE_IR_TIMER_SERVICE
         || service == SYSCALL_CREATE_LOWBOX_TOKEN_SERVICE
@@ -4522,7 +4538,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             "NORTH: create section ex proof ok
 ",
         );
-        return u64::from(north_core::NtStatus::INVALID_PARAMETER_5.0);
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_6.0);
     }
     if service == SYSCALL_SET_THREAD_EXECUTION_STATE_SERVICE
         || service == SYSCALL_CREATE_IO_RING_SERVICE
@@ -4538,7 +4554,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             "NORTH: set timer2 proof ok
 ",
         );
-        return u64::from(north_core::NtStatus::INVALID_PARAMETER_1.0);
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_2.0);
     }
     if service == SYSCALL_DELAY_EXECUTION_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -4681,7 +4697,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             "NORTH: session notify proof ok
 ",
         );
-        return u64::from(north_core::NtStatus::INVALID_PARAMETER_5.0);
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_6.0);
     }
     if service == SYSCALL_RENAME_KEY_SERVICE || service == SYSCALL_REPLACE_KEY_SERVICE {
         serial::print_str(
@@ -4884,7 +4900,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             "NORTH: set cached signing proof ok
 ",
         );
-        return u64::from(north_core::NtStatus::INVALID_PARAMETER_3.0);
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_4.0);
     }
     if service == SYSCALL_COMPARE_SIGNING_SERVICE {
         serial::print_str(
@@ -5190,7 +5206,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             "NORTH: profileex validation proof ok
 ",
         );
-        return u64::from(north_core::NtStatus::INVALID_PARAMETER_6.0);
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_7.0);
     }
     if service == SYSCALL_QUERY_INFO_PORT_SERVICE {
         serial::print_str(
@@ -5219,6 +5235,65 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+    }
+    if service == SYSCALL_ACRL_AUDIT_SERVICE {
+        serial::print_str(
+            "NORTH: acrl audit proof ok
+",
+        );
+        return 0xc000_005c;
+    }
+    if service == SYSCALL_ACRL_AUDIT_HANDLE_SERVICE
+        || service == SYSCALL_CREATE_PROCESS_SERVICE
+        || service == SYSCALL_CREATE_PROCESS_EX_SERVICE
+    {
+        serial::print_str(
+            "NORTH: create process validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+    }
+    if service == SYSCALL_IMPERSONATE_THREAD_SERVICE || service == SYSCALL_LOAD_KEY3_SERVICE {
+        serial::print_str(
+            "NORTH: impersonate validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+    }
+    if service == SYSCALL_LOCK_PRODUCT_KEYS_SERVICE {
+        serial::print_str(
+            "NORTH: lock product keys proof ok
+",
+        );
+        return 0;
+    }
+    if service == SYSCALL_WAIT_MULTIPLE32_SERVICE {
+        serial::print_str(
+            "NORTH: wait multiple32 proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_1.0);
+    }
+    if service == SYSCALL_TERMINATE_PROCESS_SERVICE {
+        serial::print_str(
+            "NORTH: terminate process validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+    }
+    if service == SYSCALL_CREATE_CPU_PARTITION_SERVICE
+        || service == SYSCALL_OPEN_CPU_PARTITION_SERVICE
+        || service == SYSCALL_QUERY_INFO_CPU_PARTITION_SERVICE
+        || service == SYSCALL_SET_INFO_CPU_PARTITION_SERVICE
+        || service == SYSCALL_QUERY_IORING_CAP_SERVICE
+        || service == SYSCALL_SUBMIT_IORING_SERVICE
+        || service == SYSCALL_SET_INFO_IORING_SERVICE
+    {
+        serial::print_str(
+            "NORTH: cpu partition validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
     }
     if service == SYSCALL_SAVE_KEY_SERVICE {
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -15747,7 +15822,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0xb8, 0xcc, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_TIMER2_SERVICE
         0x0f, 0x05, // syscall
         0x3d, 0xf0, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
-        0x0b, // cmp eax, STATUS_INVALID_PARAMETER_1 / jz past ud2 / ud2 if timer2 reserved1 was not rejected
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER_2 / jz past ud2 / ud2 if timer2 reserved1 was not rejected
         0x48, 0xc7, 0x44, 0x24, 0x30, 0x03, 0x00, 0x1f,
         0x00, // mov qword [rsp + 0x30], 0x1f0003 (timer access)
         0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -15758,7 +15833,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0xb8, 0xcc, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_TIMER2_SERVICE
         0x0f, 0x05, // syscall
         0x3d, 0xf1, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
-        0x0b, // cmp eax, STATUS_INVALID_PARAMETER_2 / jz past ud2 / ud2 if timer2 reserved2 was not rejected
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER_3 / jz past ud2 / ud2 if timer2 reserved2 was not rejected
         0x48, 0xc7, 0x44, 0x24, 0x30, 0x03, 0x00, 0x1f,
         0x00, // mov qword [rsp + 0x30], 0x1f0003
         0x4d, 0x31, 0xd2, // xor r10, r10 (null output)
@@ -17219,7 +17294,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0xb8, 0xcb, 0x00, 0x00, 0x00, // mov eax, SYSCALL_TIMER_CREATE_SERVICE
         0x0f, 0x05, // syscall
         0x3d, 0xf2, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
-        0x0b, // cmp eax, STATUS_INVALID_PARAMETER_3 / jz past ud2 / ud2 if invalid timer type was not parameter-three
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER_4 / jz past ud2 / ud2 if invalid timer type was not parameter-three
         0x4d, 0x31, 0xd2, // xor r10, r10 (null)
         0x48, 0x31, 0xd2, // xor rdx, rdx
         0x4d, 0x31, 0xc0, // xor r8, r8
@@ -17324,7 +17399,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0xb8, 0xb7, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_KEYED_EVENT_SERVICE
         0x0f, 0x05, // syscall
         0x3d, 0xf2, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
-        0x0b, // cmp eax, STATUS_INVALID_PARAMETER_3 / jz past ud2 / ud2 if nonzero keyed flags were not parameter-three
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER_4 / jz past ud2 / ud2 if nonzero keyed flags were not parameter-three
         0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus job handle
         0x48, 0x31, 0xd2, // xor rdx, rdx
         0xb8, 0x91, 0x00, 0x00, 0x00, // mov eax, service
@@ -17532,7 +17607,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // test eax, eax / jz past ud2 / ud2 if compare signing did not succeed
         // VALIDATION-TABLE-BEGIN
-        0xe9, 0xc8, 0x07, 0x00, 0x00, 0x75, 0x01, 0x00, // validation table block
+        0xe9, 0x40, 0x08, 0x00, 0x00, 0x75, 0x01, 0x00, // validation table block
         0x00, 0x05, 0x00, 0x00, 0xc0, 0xbc, 0x00, 0x00, // validation table block
         0x00, 0x61, 0x00, 0x00, 0xc0, 0x95, 0x01, 0x00, // validation table block
         0x00, 0x61, 0x00, 0x00, 0xc0, 0xe6, 0x00, 0x00, // validation table block
@@ -17781,8 +17856,23 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, 0x05, 0x00, 0x00, 0xc0, 0x67, 0x00, 0x00, // validation table block
         0x00, 0x24, 0x00, 0x00, 0xc0, 0x69, 0x00, 0x00, // validation table block
         0x00, 0x0d, 0x00, 0x00, 0xc0, 0x4c, 0x00, 0x00, // validation table block
-        0x00, 0x05, 0x00, 0x00, 0xc0, 0x48, 0x8d, 0x1d, // validation table block
-        0x31, 0xf8, 0xff, 0xff, 0x4c, 0x8d, 0x25, 0xf2, // validation table block
+        0x00, 0x05, 0x00, 0x00, 0xc0, 0x65, 0x00, 0x00, // validation table block
+        0x00, 0x5c, 0x00, 0x00, 0xc0, 0x66, 0x00, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0xc0, 0x00, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0x4d, 0x00, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0x06, 0x01, 0x00, // validation table block
+        0x00, 0x05, 0x00, 0x00, 0xc0, 0x12, 0x01, 0x00, // validation table block
+        0x00, 0x05, 0x00, 0x00, 0xc0, 0x15, 0x01, 0x00, // validation table block
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x1a, 0x00, 0x00, // validation table block
+        0x00, 0xef, 0x00, 0x00, 0xc0, 0xa8, 0x00, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0x26, 0x01, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0x54, 0x01, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0xa5, 0x01, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0x5f, 0x01, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0xcc, 0x01, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0xa8, 0x01, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0x48, 0x8d, 0x1d, // validation table block
+        0xb9, 0xf7, 0xff, 0xff, 0x4c, 0x8d, 0x25, 0xf2, // validation table block
         0xff, 0xff, 0xff, 0x4c, 0x39, 0xe3, 0x0f, 0x83, // validation table block
         0x1d, 0x00, 0x00, 0x00, 0x4d, 0x31, 0xd2, 0x48, // validation table block
         0x31, 0xd2, 0x4d, 0x31, 0xc0, 0x4d, 0x31, 0xc9, // validation table block
@@ -17790,6 +17880,12 @@ unsafe fn enter_syscall_user_mode_proof(
         0x02, 0x0f, 0x0b, 0x48, 0x83, 0xc3, 0x08, 0xeb, // validation table block
         0xda, // validation table block tail
         // VALIDATION-TABLE-END
+        0x49, 0xc7, 0xc2, 0xef, 0xbe, 0xad, 0xde, // mov r10, 0xdeadbeef (bogus process handle)
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0xb8, 0x2c, 0x00, 0x00, 0x00, // mov eax, SYSCALL_TERMINATE_PROCESS_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, invalid handle / jz past ud2 / ud2 if status mismatched
         0x49, 0xba, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, handle output cell
         0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS

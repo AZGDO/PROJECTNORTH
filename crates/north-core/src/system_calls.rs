@@ -2748,7 +2748,7 @@ pub fn nt_create_timer<
     timer_type: u32,
 ) -> Result<(u32, usize), NtStatus> {
     let Some(timer_type) = timer_type_from_raw(timer_type) else {
-        return Err(NtStatus::INVALID_PARAMETER_3);
+        return Err(NtStatus::INVALID_PARAMETER_4);
     };
     let object = objects
         .create(ObjectTypeTag::Timer)
@@ -2808,7 +2808,7 @@ pub fn nt_create_named_timer<
     request: NamedTimerCreateRequest<'_>,
 ) -> Result<NamedTimerCreate, NtStatus> {
     let Some(decoded_type) = timer_type_from_raw(request.timer_type) else {
-        return Err(NtStatus::INVALID_PARAMETER_3);
+        return Err(NtStatus::INVALID_PARAMETER_4);
     };
     match directory.lookup_with_mode(request.name, request.case_insensitive) {
         Ok((existing, ObjectTypeTag::Timer)) => {
@@ -6719,13 +6719,13 @@ pub fn nt_create_timer2<
     desired_access: u32,
 ) -> Result<u32, NtStatus> {
     if reserved1 != 0 {
-        return Err(NtStatus::INVALID_PARAMETER_1);
-    }
-    if reserved2 != 0 {
         return Err(NtStatus::INVALID_PARAMETER_2);
     }
-    if attributes != 0 {
+    if reserved2 != 0 {
         return Err(NtStatus::INVALID_PARAMETER_3);
+    }
+    if attributes != 0 {
+        return Err(NtStatus::INVALID_PARAMETER_4);
     }
     nt_create_timer(objects, handles, timer_objects, desired_access, 0).map(|(handle, _)| handle)
 }
@@ -9309,7 +9309,7 @@ mod tests {
         let mut timers = TimerObjectTable::<1, 2>::new();
         assert_eq!(
             nt_create_timer(&mut objects, &mut handles, &mut timers, TIMER_ALL_ACCESS, 2,),
-            Err(NtStatus::INVALID_PARAMETER_3)
+            Err(NtStatus::INVALID_PARAMETER_4)
         );
         assert_eq!(objects.live_object_count(), 0);
         let (first_handle, _) =
@@ -11641,11 +11641,11 @@ mod tests {
         );
         assert_eq!(
             nt_create_timer2(&mut objects, &mut handles, &mut timers, 1, 0, 0, 0x1f0003),
-            Err(NtStatus::INVALID_PARAMETER_1)
+            Err(NtStatus::INVALID_PARAMETER_2)
         );
         assert_eq!(
             nt_create_timer2(&mut objects, &mut handles, &mut timers, 0, 1, 0, 0x1f0003),
-            Err(NtStatus::INVALID_PARAMETER_2)
+            Err(NtStatus::INVALID_PARAMETER_3)
         );
     }
 
