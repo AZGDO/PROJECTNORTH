@@ -4011,6 +4011,33 @@ pub fn nt_open_file<const N: usize, const H: usize, const FILES: usize>(
     )
 }
 
+/// Narrow NtQueryFullAttributesFile foundation: 56-byte network-open information by path.
+pub fn nt_query_full_attributes_file<const FILES: usize>(
+    store: &crate::file::FileStore<FILES>,
+    path: &str,
+    output: &mut [u8],
+) -> NtStatus {
+    if output.len() < 56 {
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    let Some(index) = store.find_index(path) else {
+        return NtStatus::OBJECT_NAME_NOT_FOUND;
+    };
+    for byte in output[..56].iter_mut() {
+        *byte = 0;
+    }
+    let (created, changed) = store.times(index).unwrap_or((0, 0));
+    output[..8].copy_from_slice(&created.to_le_bytes());
+    output[8..16].copy_from_slice(&created.to_le_bytes());
+    output[16..24].copy_from_slice(&changed.to_le_bytes());
+    output[24..32].copy_from_slice(&changed.to_le_bytes());
+    output[32..36].copy_from_slice(&0x8u32.to_le_bytes());
+    let length = store.content_length(index).unwrap_or(0) as u64;
+    output[40..48].copy_from_slice(&length.to_le_bytes());
+    output[48..56].copy_from_slice(&length.to_le_bytes());
+    NtStatus::SUCCESS
+}
+
 /// Narrow NtFlushBuffersFile foundation: the in-memory store is fully synchronous,
 /// so a valid file handle flushes as a no-op success.
 pub fn nt_flush_buffers_file<const N: usize, const H: usize, const FILES: usize>(

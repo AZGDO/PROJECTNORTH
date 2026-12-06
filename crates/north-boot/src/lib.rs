@@ -543,6 +543,7 @@ const SYSCALL_READ_FILE_SERVICE: u64 = 0x06;
 const SYSCALL_WRITE_FILE_SERVICE: u64 = 0x08;
 const SYSCALL_QUERY_INFORMATION_FILE_SERVICE: u64 = 0x11;
 const SYSCALL_QUERY_ATTRIBUTES_FILE_SERVICE: u64 = 0x3d;
+const SYSCALL_QUERY_FULL_ATTRIBUTES_FILE_SERVICE: u64 = 0x151;
 const SYSCALL_FLUSH_BUFFERS_FILE_SERVICE: u64 = 0x4b;
 const SYSCALL_SET_INFORMATION_FILE_SERVICE: u64 = 0x27;
 const SYSCALL_OPEN_FILE_SERVICE: u64 = 0x33;
@@ -1685,6 +1686,45 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if status == north_core::NtStatus::SUCCESS {
             serial::print_str(
                 "NORTH: flush buffers file proof ok
+",
+            );
+        }
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_QUERY_FULL_ATTRIBUTES_FILE_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let mut oa_header = [0u8; 48];
+        if argument0 == 0
+            || !unsafe { copy_user_memory(root, argument0, oa_header.as_mut_ptr(), 48) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let name_ptr = u64::from_le_bytes(oa_header[16..24].try_into().unwrap_or([0; 8]));
+        if name_ptr == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let mut path_storage = [0u8; 128];
+        let Some(path_len) =
+            (unsafe { copy_user_unicode_ascii(root, name_ptr, &mut path_storage) })
+        else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let Ok(path) = core::str::from_utf8(&path_storage[..path_len]) else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        if argument1 == 0 || !unsafe { probe_user_writable_memory(root, argument1, 56) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let store = unsafe { &*core::ptr::addr_of!(PROOF_FILE_STORE) };
+        let mut output = [0u8; 56];
+        let status =
+            north_core::system_calls::nt_query_full_attributes_file(store, path, &mut output);
+        if status == north_core::NtStatus::SUCCESS {
+            unsafe {
+                write_user_memory(root, argument1, output.as_ptr(), 56);
+            }
+            serial::print_str(
+                "NORTH: query full attributes file proof ok
 ",
             );
         }
@@ -9221,6 +9261,20 @@ unsafe fn enter_syscall_user_mode_proof(
         0x3d, 0x08, 0x00, 0x00, 0xc0, // cmp eax, STATUS_INVALID_HANDLE
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if invalid flush handle was not rejected
+        0x49, 0xba, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES still live)
+        0x48, 0xba, 0xa0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 1120 (full attributes output)
+        0xb8, 0x51, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_FULL_ATTRIBUTES_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if full attributes query failed
+        0x48, 0xa1, 0xc0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 1088] (attributes at +32)
+        0x83, 0xf8, 0x08, // cmp eax, 0x8 (probed network-open attributes)
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if full attributes mismatched
         0x48, 0xb8, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, // mov rax, "ABCDEFGH"
         0x48, 0xa3, 0x18, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 1000], rax (write bytes)
