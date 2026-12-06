@@ -86,6 +86,7 @@ PROOF_MARKERS = [
     "NORTH: query performance counter proof ok",
     "NORTH: read virtual memory proof ok",
     "NORTH: write virtual memory proof ok",
+    "NORTH: query attributes file proof ok",
     "NORTH: perf syscall cycles",
     "NORTH: object syscall permanence proof ok",
     "NORTH: object syscall set previous proof ok",

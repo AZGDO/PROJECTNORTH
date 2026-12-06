@@ -1,0 +1,17 @@
+{
+ "query_existing": "0xc000003b",
+ "times": [
+  134410053709746773,
+  134410053709756795,
+  134410053709756795,
+  134410053709756795
+ ],
+ "attrs": "0x20",
+ "missing": "0xc000003b",
+ "layout_probe": "first 40 bytes read",
+ "status": "0x0",
+ "bytes_written_max": 40,
+ "eof": 12297829382473034410,
+ "alloc": 12297829382473034410,
+ "note": "first attempt 0xc000003b was a probe harness bug (uninitialized UNICODE_STRING); corrected values here"
+}

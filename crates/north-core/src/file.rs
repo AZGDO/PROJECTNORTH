@@ -85,6 +85,11 @@ impl<const FILES: usize> FileStore<FILES> {
         }
     }
 
+    /// Resolves a path to its entry index.
+    pub fn find_index(&self, path: &str) -> Option<usize> {
+        self.find(path)
+    }
+
     fn find(&self, path: &str) -> Option<usize> {
         self.entries.iter().position(|entry| {
             entry.is_some_and(|file| {

@@ -4011,6 +4011,31 @@ pub fn nt_open_file<const N: usize, const H: usize, const FILES: usize>(
     )
 }
 
+/// Narrow NtQueryAttributesFile foundation: 40-byte basic information by path.
+#[must_use]
+pub fn nt_query_attributes_file<const FILES: usize>(
+    store: &crate::file::FileStore<FILES>,
+    path: &str,
+    output: &mut [u8],
+) -> NtStatus {
+    if output.len() < 40 {
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    let Some(index) = store.find_index(path) else {
+        return NtStatus::OBJECT_NAME_NOT_FOUND;
+    };
+    for byte in output[..40].iter_mut() {
+        *byte = 0;
+    }
+    let (created, changed) = store.times(index).unwrap_or((0, 0));
+    output[..8].copy_from_slice(&created.to_le_bytes());
+    output[8..16].copy_from_slice(&created.to_le_bytes());
+    output[16..24].copy_from_slice(&changed.to_le_bytes());
+    output[24..32].copy_from_slice(&changed.to_le_bytes());
+    output[32..36].copy_from_slice(&0x20u32.to_le_bytes());
+    NtStatus::SUCCESS
+}
+
 /// Narrow NtDeleteFile foundation: remove a file by object-name path.
 pub fn nt_delete_file<const FILES: usize>(
     store: &mut crate::file::FileStore<FILES>,

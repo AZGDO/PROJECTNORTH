@@ -1,0 +1,28 @@
+id = "NT-IO-0009"
+title = "NtQueryAttributesFile path-based attribute query foundation"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-IO-0009-blackbox-qattr.json: Windows build 20348 path-based attribute query probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered attributes query with nonzero creation time and archive attributes",
+]
+
+[behavior]
+summary = "NtQueryAttributesFile resolves an OBJECT_ATTRIBUTES path without opening a handle and writes exactly 40 bytes of basic information: creation/access/write/change times and file attributes; missing paths are OBJECT_NAME_NOT_FOUND."
+preconditions = ["fixed-capacity file store with boot-relative times"]
+requirements = [
+    "exactly 40 bytes are written on success",
+    "attributes are FILE_ATTRIBUTE_ARCHIVE for proof files",
+    "missing paths are OBJECT_NAME_NOT_FOUND",
+]
+uncertainty = [
+    "exactly-40-byte output shape verified by 0xAA prefill probe; root-relative resolution, reparse, access checks, and cross-build differences remain unverified",
+    "missing-path status is inferred, not yet black-box verified with a corrected harness",
+]
+
+[provenance]
+notes = "Success status, 40-byte write extent, real times, and archive attributes probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
