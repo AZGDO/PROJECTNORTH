@@ -612,6 +612,7 @@ const SYSCALL_QUERY_VOLUME_INFORMATION_SERVICE: u64 = 0x49;
 const SYSCALL_OPEN_THREAD_SERVICE: u64 = 0x139;
 const SYSCALL_CREATE_DEBUG_OBJECT_SERVICE: u64 = 0xab;
 const SYSCALL_DEBUG_ACTIVE_PROCESS_SERVICE: u64 = 0xd6;
+const SYSCALL_REMOVE_PROCESS_DEBUG_SERVICE: u64 = 0x180;
 const SYSCALL_CREATE_JOB_SERVICE: u64 = 0xb4;
 const SYSCALL_OPEN_JOB_SERVICE: u64 = 0x12a;
 const SYSCALL_ADD_ATOM_SERVICE: u64 = 0x47;
@@ -2629,6 +2630,27 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 }
             }
             Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_REMOVE_PROCESS_DEBUG_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        return match north_core::system_calls::nt_remove_process_debug(
+            objects,
+            handles,
+            argument0 as u32,
+            argument1 as u32,
+        ) {
+            Ok(()) => 0,
+            Err(status) => {
+                if status == north_core::NtStatus::DEBUGGER_INACTIVE {
+                    serial::print_str(
+                        "NORTH: debug removal proof ok
+",
+                    );
+                }
+                u64::from(status.0)
+            }
         };
     }
     if service == SYSCALL_DEBUG_ACTIVE_PROCESS_SERVICE {
@@ -13984,6 +14006,31 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus debug attachment was not rejected
+        0x49, 0xba, 0x30, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, removal debug handle output cell
+        0xba, 0x0f, 0x00, 0x1f, 0x00, // mov edx, DEBUG_ALL_ACCESS
+        0x4d, 0x31, 0xc0, // xor r8, r8 (no object attributes)
+        0x49, 0xc7, 0xc1, 0x00, 0x00, 0x00, 0x00, // mov r9, 0
+        0xb8, 0xab, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_DEBUG_OBJECT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if removal-probe debug creation failed
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, -1 (pseudo process)
+        0xa1, 0x30, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [removal debug handle output cell]
+        0x89, 0xc2, // mov edx, eax
+        0xb8, 0x80, 0x01, 0x00, 0x00, // mov eax, SYSCALL_REMOVE_PROCESS_DEBUG_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x53, 0x03, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, 0xc0000353 / jz past ud2 / ud2 if debug removal status was wrong
+        0x41, 0xba, 0xad, 0xde, 0x00, 0x00, // mov r10d, 0xdead
+        0xa1, 0x30, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [removal debug handle output cell]
+        0x89, 0xc2, // mov edx, eax
+        0xb8, 0x80, 0x01, 0x00, 0x00, // mov eax, SYSCALL_REMOVE_PROCESS_DEBUG_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus debug removal was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

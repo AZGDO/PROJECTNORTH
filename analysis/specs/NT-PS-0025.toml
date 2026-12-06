@@ -1,0 +1,27 @@
+id = "NT-PS-0025"
+title = "NtRemoveProcessDebug narrow validation semantics"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-PS-0025-blackbox-removedebug.json: Windows build 20348 debug removal probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered debug removal validation",
+]
+
+[behavior]
+summary = "NtRemoveProcessDebug reports 0xc0000353 for a valid process that is not being debugged, STATUS_INVALID_HANDLE for bogus process handles, and STATUS_INVALID_HANDLE for bogus debug object handles once the process is valid."
+preconditions = ["process not being debugged"]
+requirements = [
+    "valid non-debugged process removal is 0xc0000353",
+    "bogus process handles are STATUS_INVALID_HANDLE",
+    "bogus debug handles with a valid process are STATUS_INVALID_HANDLE",
+]
+uncertainty = [
+    "actual debug detachment semantics, the exact meaning of 0xc0000353, and process-vs-debug validation ordering beyond the probed matrix are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Removal rejection status and handle validation probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

@@ -6360,6 +6360,31 @@ pub fn nt_debug_active_process<const N: usize, const H: usize>(
     }
     Err(NtStatus::NOT_IMPLEMENTED)
 }
+/// Narrow NtRemoveProcessDebug: nothing is ever debugged in this
+/// implementation, so valid processes are 0xc0000353 as probed.
+pub fn nt_remove_process_debug<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    process_handle: u32,
+    debug_handle: u32,
+) -> Result<(), NtStatus> {
+    let _ = objects;
+    if process_handle != u32::MAX {
+        let (_, process_type, _) = handles
+            .inspect(process_handle)
+            .map_err(|_| NtStatus::INVALID_HANDLE)?;
+        if process_type != ObjectTypeTag::Process {
+            return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+        }
+    }
+    let (_, debug_type, _) = handles
+        .inspect(debug_handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if debug_type != ObjectTypeTag::DebugObject {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    Err(NtStatus::DEBUGGER_INACTIVE)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11665,6 +11690,33 @@ mod tests {
         );
         assert_eq!(
             nt_debug_active_process(&objects, &handles, 0xdead, 0xdead),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+    }
+
+    #[test]
+    fn remove_process_debug_validation() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let debug_object = objects.create(ObjectTypeTag::DebugObject).unwrap();
+        let debug_handle = handles
+            .open(
+                &mut objects,
+                debug_object,
+                ObjectTypeTag::DebugObject,
+                0x1f000f,
+            )
+            .unwrap();
+        assert_eq!(
+            nt_remove_process_debug(&objects, &handles, u32::MAX, debug_handle),
+            Err(NtStatus::DEBUGGER_INACTIVE)
+        );
+        assert_eq!(
+            nt_remove_process_debug(&objects, &handles, 0xdead, debug_handle),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+        assert_eq!(
+            nt_remove_process_debug(&objects, &handles, u32::MAX, 0xdead),
             Err(NtStatus::INVALID_HANDLE)
         );
     }

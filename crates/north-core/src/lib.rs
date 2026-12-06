@@ -43,6 +43,7 @@ impl NtStatus {
     pub const PROCESS_IN_JOB: Self = Self(0x123);
     pub const PROCESS_NOT_IN_JOB: Self = Self(0x124);
     pub const PRIVILEGE_NOT_HELD: Self = Self(0xC000_0061);
+    pub const DEBUGGER_INACTIVE: Self = Self(0xC000_0353);
     pub const INVALID_PARAMETER_1: Self = Self(0xC000_00F0);
     pub const INVALID_PARAMETER_2: Self = Self(0xC000_00F1);
     pub const INVALID_PARAMETER_3: Self = Self(0xC000_00F2);
