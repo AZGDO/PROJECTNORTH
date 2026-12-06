@@ -1,0 +1,18 @@
+id = "NT-IO-0049"
+title = "File create options validation probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/file.rs"
+tests = ["analysis/evidence/NT-IO-0049-blackbox-createoptions.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Unknown high create-option bits are STATUS_INVALID_PARAMETER; non-directory flags on files succeed; delete-on-close without delete access in the desired mask is STATUS_INVALID_PARAMETER."
+preconditions = ["user caller", "file system"]
+requirements = ["high option bits are STATUS_INVALID_PARAMETER", "nondirectory flags succeed on files", "delete-on-close needs delete access"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Create options probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

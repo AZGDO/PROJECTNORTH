@@ -1,0 +1,10 @@
+{
+  "spec": "NT-IO-0049",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "file_with_nondirflag": "0x0",
+    "opt_highbit": "0xc000000d",
+    "delete_on_close_no_delete_access": "0xc000000d"
+  }
+}
