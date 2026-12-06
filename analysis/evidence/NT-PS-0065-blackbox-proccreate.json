@@ -1,0 +1,10 @@
+{
+  "spec": "NT-PS-0065",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "createproc_nullsection": "0x0",
+    "createprocex_nullsection": "0x0",
+    "openproc_pid0": "0xc000000b"
+  }
+}

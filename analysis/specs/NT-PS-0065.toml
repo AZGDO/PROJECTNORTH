@@ -1,0 +1,18 @@
+id = "NT-PS-0065"
+title = "Process creation null section probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0065-blackbox-proccreate.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtCreateProcess and NtCreateProcessEx accept null section handles creating minimal process objects; process id zero is STATUS_INVALID_CID on open."
+preconditions = ["user caller"]
+requirements = ["null section processes create", "pid zero is STATUS_INVALID_CID"]
+uncertainty = ["probe build is not a declared target build", "minimal process object usability is unprobed"]
+
+[provenance]
+notes = "Process creation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
