@@ -154,6 +154,30 @@ impl<const FILES: usize> FileStore<FILES> {
         }
     }
 
+    /// Sets the content length, zero-filling extensions and discarding truncated tails.
+    pub fn set_content_length(
+        &mut self,
+        index: usize,
+        length: u64,
+        now_100ns: u64,
+    ) -> Result<(), FileStoreError> {
+        if length as usize > MAX_FILE_CONTENT_BYTES {
+            return Err(FileStoreError::ContentTooLarge);
+        }
+        let Some(file) = self.entries.get_mut(index).and_then(Option::as_mut) else {
+            return Err(FileStoreError::InvalidFile);
+        };
+        let new_len = length as u16;
+        if new_len < file.content_len {
+            for byte in file.content[new_len as usize..file.content_len as usize].iter_mut() {
+                *byte = 0;
+            }
+        }
+        file.content_len = new_len;
+        file.changed_100ns = now_100ns;
+        Ok(())
+    }
+
     /// Applies nonzero creation/change times in 100-nanosecond units.
     pub fn set_times(
         &mut self,
@@ -338,5 +362,17 @@ mod tests {
         assert_eq!(store.times(index), Some((5, 5)));
         store.set_times(index, Some(9), None).expect("set");
         assert_eq!(store.times(index), Some((9, 5)));
+    }
+
+    #[test]
+    fn content_length_extend_and_truncate() {
+        let mut store = FileStore::<2>::new(false);
+        let (index, _) = store.create_file("\\zz", FILE_CREATE, 0).expect("create");
+        store.write_file(index, None, b"abcd", 0).expect("write");
+        store.set_content_length(index, 8, 1).expect("extend");
+        assert_eq!(store.content_length(index), Some(8));
+        store.set_content_length(index, 2, 1).expect("truncate");
+        assert_eq!(store.content_length(index), Some(2));
+        assert!(store.set_content_length(index, u64::MAX, 1).is_err());
     }
 }

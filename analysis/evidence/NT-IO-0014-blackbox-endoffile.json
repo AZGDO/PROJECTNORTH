@@ -1,0 +1,7 @@
+{
+ "truncate": "0x0",
+ "eof_after": 4,
+ "extend": "0x0",
+ "eof_after_extend": 20,
+ "short": "0xc0000004"
+}

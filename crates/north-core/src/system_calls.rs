@@ -4106,6 +4106,7 @@ pub fn nt_delete_file<const FILES: usize>(
 
 pub const FILE_BASIC_INFORMATION_CLASS: u32 = 4;
 const FILE_NETWORK_OPEN_INFORMATION_CLASS: u32 = 34;
+const FILE_END_OF_FILE_INFORMATION_CLASS: u32 = 20;
 const FILE_STANDARD_INFORMATION_CLASS: u32 = 5;
 pub const FILE_POSITION_INFORMATION_CLASS: u32 = 14;
 
@@ -4191,12 +4192,23 @@ pub fn nt_set_information_file<const N: usize, const H: usize, const FILES: usiz
     handle: u32,
     information_class: u32,
     input: &[u8],
+    now_100ns: u64,
 ) -> NtStatus {
     let index = match file_index(objects, handles, handle) {
         Ok(index) => index,
         Err(status) => return status,
     };
     match information_class {
+        FILE_END_OF_FILE_INFORMATION_CLASS => {
+            if input.len() < 8 {
+                return NtStatus::INFO_LENGTH_MISMATCH;
+            }
+            let length = u64::from_le_bytes(input[..8].try_into().unwrap_or([0; 8]));
+            match store.set_content_length(index, length, now_100ns) {
+                Ok(()) => NtStatus::SUCCESS,
+                Err(_) => NtStatus::INVALID_HANDLE,
+            }
+        }
         FILE_BASIC_INFORMATION_CLASS => {
             if input.len() < 40 {
                 return NtStatus::INFO_LENGTH_MISMATCH;
@@ -7333,7 +7345,8 @@ mod tests {
                 &mut store,
                 handle,
                 FILE_POSITION_INFORMATION_CLASS,
-                &2u64.to_le_bytes()
+                &2u64.to_le_bytes(),
+                0
             ),
             NtStatus::SUCCESS
         );

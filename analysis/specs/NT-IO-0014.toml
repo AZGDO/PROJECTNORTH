@@ -1,0 +1,27 @@
+id = "NT-IO-0014"
+title = "FileEndOfFileInformation truncate and extend"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-IO-0014-blackbox-endoffile.json: Windows build 20348 end-of-file set probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered extend and truncate round trip",
+]
+
+[behavior]
+summary = "NtSetInformationFile FileEndOfFileInformation (class 20) requires at least 8 input bytes and sets the content length, zero-filling extensions and discarding truncated tails; lengths beyond store capacity fail."
+preconditions = ["fixed-capacity file store"]
+requirements = [
+    "inputs shorter than 8 bytes are STATUS_INFO_LENGTH_MISMATCH",
+    "truncate and extend both succeed within capacity and round trip through query",
+    "truncated tails are zeroed in the store",
+]
+uncertainty = [
+    "allocation semantics for sparse extensions, write-access enforcement, position clamping after truncation, and cross-build differences remain unverified",
+]
+
+[provenance]
+notes = "Truncate success, extend success, exact end-of-file outcomes, and short-input rejection probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
