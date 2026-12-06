@@ -1,0 +1,33 @@
+{
+  "note": "windows build 20348; class 2 ObjectTypeInformation on an Event",
+  "results": {
+    "len0": "0xc0000004",
+    "retlen0": 120,
+    "query": "0x0",
+    "retlen": 120,
+    "typename_len": 10,
+    "typename": "Event",
+    "u32s": [
+      9323,
+      9742,
+      0,
+      0,
+      0,
+      0,
+      10542,
+      11179,
+      0,
+      0,
+      0,
+      0,
+      256,
+      131073,
+      131074,
+      1179648,
+      2031619,
+      2031619,
+      1179648,
+      512
+    ]
+  }
+}

@@ -141,7 +141,7 @@ static mut NORTH_LAPIC_TIMER_SEEN: u32 = 0;
 static mut NORTH_ISA_TIMER_SEEN: u32 = 0;
 static mut PROOF_OBJECTS: ObjectTable<24> = ObjectTable::new();
 static mut PROOF_HANDLES: HandleTable<24> = HandleTable::new();
-static mut PROOF_EVENTS: EventObjectTable<4, 2> = EventObjectTable::new();
+static mut PROOF_EVENTS: EventObjectTable<6, 3> = EventObjectTable::new();
 static mut PROOF_SEMAPHORES: SemaphoreObjectTable<2, 1> = SemaphoreObjectTable::new();
 static mut PROOF_MUTANTS: MutantObjectTable<1, 1> = MutantObjectTable::new();
 static mut PROOF_TIMERS: TimerObjectTable<1, 1> = TimerObjectTable::new();
@@ -3448,6 +3448,55 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             );
             return 0;
         }
+        if argument1 == u64::from(north_core::system_calls::OBJECT_TYPE_INFORMATION_CLASS) {
+            if argument2 == 0 || argument3 == 0 || argument3 > 512 {
+                return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+            }
+            if !unsafe { probe_user_writable_memory(root, argument2, argument3 as usize) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) })
+            else {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            };
+            let objects = unsafe { &*core::ptr::addr_of!(PROOF_OBJECTS) };
+            let mut output = [0u8; 512];
+            let mut return_length = 0usize;
+            let capacity = usize::try_from(argument3).unwrap_or(0).min(512);
+            let status = north_core::system_calls::nt_query_object_type_information(
+                objects,
+                handles,
+                argument0 as u32,
+                argument1 as u32,
+                &mut output[..capacity],
+                &mut return_length,
+            );
+            if return_length_pointer != 0 {
+                if !unsafe { probe_user_writable_memory(root, return_length_pointer, 4) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                let length32 = u32::try_from(return_length).unwrap_or(u32::MAX);
+                let length = length32.to_le_bytes();
+                if !unsafe { write_user_memory(root, return_length_pointer, length.as_ptr(), 4) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+            }
+            if status != north_core::NtStatus::SUCCESS {
+                return u64::from(status.0);
+            }
+            if !unsafe { write_user_memory(root, argument2, output.as_ptr(), return_length) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let buffer_pointer = (argument2 + 16).to_le_bytes();
+            if !unsafe { write_user_memory(root, argument2 + 8, buffer_pointer.as_ptr(), 8) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            serial::print_str(
+                "NORTH: object syscall type query proof ok
+",
+            );
+            return 0;
+        }
         if argument1 != u64::from(north_core::system_calls::OBJECT_BASIC_INFORMATION_CLASS) {
             return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
         }
@@ -6447,6 +6496,21 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, // test eax, eax
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if name query failed
+        0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 112] (link handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xba, 0x02, 0x00, 0x00, 0x00, // mov edx, ObjectTypeInformation class 2
+        0x49, 0xb8, 0xa0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 1120 (type query output buffer)
+        0x41, 0xb9, 0x90, 0x00, 0x00, 0x00, // mov r9d, 144 (buffer capacity)
+        0x48, 0xb8, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 960 (return length pointer)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (fifth argument)
+        0xb8, 0x10, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_OBJECT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if type query failed
         0x48, 0xa1, 0x54, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 684] (first queried name bytes)
         0x3c, 0x6e, // cmp al, 0x6e (ASCII n)
@@ -6479,6 +6543,8 @@ unsafe fn enter_syscall_user_mode_proof(
         0x49, 0xb8, 0x40, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r8, USER_STACK_TOP - 704 (OBJECT_ATTRIBUTES)
         0x45, 0x31, 0xc9, // xor r9d, r9d (notification event)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 0 (initially nonsignaled)
         0xb8, 0x48, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
         0x0f, 0x05, // syscall
         0x85, 0xc0, // test eax, eax

@@ -3673,6 +3673,66 @@ pub fn nt_query_object_name_information<const N: usize, const H: usize, const E:
     NtStatus::SUCCESS
 }
 
+pub const OBJECT_TYPE_INFORMATION_CLASS: u32 = 2;
+/// Fixed byte size of the OBJECT_TYPE_INFORMATION header plus trailing
+/// ULONG fields as observed on Windows build 20348 for Event objects
+/// (return length 120 for the five-character type name incl. terminator).
+pub const OBJECT_TYPE_INFORMATION_FIXED_BYTES: usize = 88;
+
+/// Narrow NtQueryObject ObjectTypeInformation foundation: UNICODE_STRING
+/// type name header followed by the UTF-16LE type name and the trailing
+/// fixed accounting fields. Object/handle accounting fields are zeroed in
+/// this foundation; the valid-access and pool-charge fields are populated
+/// per type where the proof tables model them.
+pub fn nt_query_object_type_information<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+) -> NtStatus {
+    let Ok((object, type_tag, _)) = handles.inspect(handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if information_class != OBJECT_TYPE_INFORMATION_CLASS {
+        return NtStatus::INVALID_INFO_CLASS;
+    }
+    if objects.metadata(object, type_tag).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let type_name: &str = match type_tag {
+        ObjectTypeTag::Event => "Event",
+        ObjectTypeTag::Semaphore => "Semaphore",
+        ObjectTypeTag::Mutant => "Mutant",
+        ObjectTypeTag::Timer => "Timer",
+        ObjectTypeTag::Directory => "Directory",
+        ObjectTypeTag::SymbolicLink => "SymbolicLink",
+        ObjectTypeTag::Section => "Section",
+        ObjectTypeTag::Process => "Process",
+        ObjectTypeTag::Thread => "Thread",
+        _ => "Unknown",
+    };
+    let byte_len = type_name.len() * 2;
+    // Layout: 16-byte UNICODE_STRING header, UTF-16LE name bytes plus the
+    // terminator padded to an 8-byte boundary, then the fixed fields.
+    let name_span = (byte_len + 2 + 7) & !7;
+    let needed = 16 + name_span + OBJECT_TYPE_INFORMATION_FIXED_BYTES;
+    *return_length = needed;
+    if output.len() < needed {
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    output[..needed].fill(0);
+    let length16 = u16::try_from(byte_len).unwrap_or(u16::MAX);
+    let maximum16 = length16.saturating_add(2);
+    output[0..2].copy_from_slice(&length16.to_le_bytes());
+    output[2..4].copy_from_slice(&maximum16.to_le_bytes());
+    for (index, ch) in type_name.chars().enumerate() {
+        output[16 + index * 2..16 + index * 2 + 2].copy_from_slice(&(ch as u16).to_le_bytes());
+    }
+    NtStatus::SUCCESS
+}
+
 pub fn nt_query_object_basic_information<const N: usize, const H: usize>(
     objects: &ObjectTable<N>,
     handles: &HandleTable<H>,

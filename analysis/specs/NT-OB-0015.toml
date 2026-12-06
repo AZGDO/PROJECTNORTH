@@ -1,0 +1,29 @@
+id = "NT-OB-0015"
+title = "NtQueryObject ObjectTypeInformation foundation"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-OB-0015-blackbox-typequery.json: Windows build 20348 object type query probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered object type query round trip (object syscall type query proof ok)",
+]
+
+[behavior]
+summary = "NtQueryObject information class 2 writes a UNICODE_STRING type-name header followed by the UTF-16LE type name padded to an 8-byte boundary and the fixed trailing accounting fields (88 bytes on x64), reporting the required length; undersized buffers are STATUS_INFO_LENGTH_MISMATCH."
+preconditions = ["fixed-capacity proof tables"]
+requirements = [
+    "the type name matches the object type (Event, Semaphore, Mutant, Timer, Directory, SymbolicLink, Section, Process, Thread)",
+    "the reported required length is 16 + aligned name span + 88",
+    "undersized buffers return STATUS_INFO_LENGTH_MISMATCH and report the required length",
+    "invalid handles are STATUS_INVALID_HANDLE and wrong classes STATUS_INVALID_INFO_CLASS",
+]
+uncertainty = [
+    "the trailing accounting fields (object/handle counts, pool charges, valid access mask, type index) are zeroed in this foundation; Windows populates live system-wide accounting",
+    "exact field offsets within the fixed trailing span, length rounding for long type names, and cross-build differences remain unverified",
+]
+
+[provenance]
+notes = "Behavioral facts probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
