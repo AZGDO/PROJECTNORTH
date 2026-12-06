@@ -548,6 +548,7 @@ const SYSCALL_QUERY_ATTRIBUTES_FILE_SERVICE: u64 = 0x3d;
 const SYSCALL_QUERY_FULL_ATTRIBUTES_FILE_SERVICE: u64 = 0x151;
 const SYSCALL_FLUSH_BUFFERS_FILE_SERVICE: u64 = 0x4b;
 const SYSCALL_SET_INFORMATION_FILE_SERVICE: u64 = 0x27;
+const SYSCALL_QUERY_DIRECTORY_FILE_SERVICE: u64 = 0x35;
 const SYSCALL_OPEN_FILE_SERVICE: u64 = 0x33;
 const SYSCALL_DELETE_FILE_SERVICE: u64 = 0xdb;
 const SYSCALL_QUERY_KEY_SERVICE: u64 = 0x16;
@@ -1581,6 +1582,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let Some(create_disposition) = (unsafe { syscall_user_stack_argument(root, 7) }) else {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         };
+        let create_options = unsafe { syscall_user_stack_argument(root, 8) }.unwrap_or(0);
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let store = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_FILE_STORE) };
@@ -1591,6 +1593,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             path,
             argument1 as u32,
             create_disposition as u32,
+            create_options as u32,
             north_boot_now_100ns(),
         );
         return match created {
@@ -1845,6 +1848,68 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
         }
         serial::print_str("NORTH: file syscall query information proof ok\n");
+        return 0;
+    }
+    if service == SYSCALL_QUERY_DIRECTORY_FILE_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let Some(buffer_pointer) = (unsafe { syscall_user_stack_argument(root, 5) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(length) = (unsafe { syscall_user_stack_argument(root, 6) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(information_class) = (unsafe { syscall_user_stack_argument(root, 7) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(single_entry) = (unsafe { syscall_user_stack_argument(root, 8) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(restart_scan) = (unsafe { syscall_user_stack_argument(root, 10) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if length == 0 || length > 512 {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+        }
+        let capacity = usize::try_from(length).unwrap_or(0).min(512);
+        if !unsafe { probe_user_writable_memory(root, buffer_pointer, capacity) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let store = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_FILE_STORE) };
+        let mut output = [0u8; 512];
+        let status = north_core::system_calls::nt_query_directory_file(
+            objects,
+            handles,
+            store,
+            argument0 as u32,
+            information_class as u32,
+            &mut output[..capacity],
+            single_entry != 0,
+            restart_scan != 0,
+        );
+        if status != north_core::NtStatus::SUCCESS {
+            return u64::from(status.0);
+        }
+        if !unsafe { write_user_memory(root, buffer_pointer, output.as_ptr(), capacity) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(iosb_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if iosb_pointer != 0 {
+            if !unsafe { probe_user_writable_memory(root, iosb_pointer, 16) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let zero = 0u32.to_le_bytes();
+            if !unsafe { write_user_memory(root, iosb_pointer, zero.as_ptr(), 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
+        serial::print_str(
+            "NORTH: file syscall query directory proof ok
+",
+        );
         return 0;
     }
     if service == SYSCALL_SET_INFORMATION_FILE_SERVICE {
@@ -10007,6 +10072,137 @@ unsafe fn enter_syscall_user_mode_proof(
         0x3d, 0x08, 0x00, 0x00, 0xc0, // cmp eax, STATUS_INVALID_HANDLE
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if invalid handle was not rejected
+        0x48, 0xb8, 0x5c, 0x00, 0x6e, 0x00, 0x64, 0x00, 0x00,
+        0x00, // mov rax, UTF16 directory path first qword
+        0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 760], rax (directory path bytes)
+        0x48, 0xb8, 0x06, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 8 shifted) length 6
+        0x48, 0xa3, 0xf0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 784], rax (path header)
+        0x48, 0xb8, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 760
+        0x48, 0xa3, 0xf8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 776], rax (buffer pointer)
+        0x48, 0xb8, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rax, 48
+        0x48, 0xa3, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 840], rax (OBJECT_ATTRIBUTES length)
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0xc0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 832], rax (null root)
+        0x48, 0xa3, 0xd8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 808], rax (null security descriptor)
+        0x48, 0xa3, 0xe0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 800], rax (null security qos)
+        0x48, 0xb8, 0xf0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 784
+        0x48, 0xa3, 0xc8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 824], rax (ObjectName pointer)
+        0x48, 0xb8, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, OBJ_CASE_INSENSITIVE
+        0x48, 0xa3, 0xd0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 816], rax (attributes)
+        0x48, 0xc7, 0x44, 0x24, 0x40, 0x03, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x40], 3 (FILE_OPEN_IF disposition)
+        0x48, 0xc7, 0x44, 0x24, 0x48, 0x01, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x48], 1 (FILE_DIRECTORY_FILE option)
+        0x49, 0xba, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 168 (directory handle output)
+        0xba, 0xff, 0x01, 0x1f, 0x00, // mov edx, FILE_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES)
+        0x49, 0xb9, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 960 (io status block)
+        0xb8, 0x55, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if directory creation failed
+        0x48, 0xb8, 0x5c, 0x00, 0x6e, 0x00, 0x64, 0x00, 0x5c,
+        0x00, // mov rax, UTF16 child path first qword
+        0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 760], rax (child path bytes low)
+        0x48, 0xb8, 0x66, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, UTF16 f plus null terminator
+        0x48, 0xa3, 0x10, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 752], rax (child path bytes high)
+        0x48, 0xb8, 0x0a, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 12 shifted) length 10
+        0x48, 0xa3, 0xf0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 784], rax (path header)
+        0x48, 0xc7, 0x44, 0x24, 0x40, 0x03, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x40], 3 (FILE_OPEN_IF disposition)
+        0x48, 0xc7, 0x44, 0x24, 0x48, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x48], 0 (no directory option)
+        0x49, 0xba, 0x60, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 160 (child handle output)
+        0xba, 0xff, 0x01, 0x1f, 0x00, // mov edx, FILE_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840
+        0x49, 0xb9, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 960
+        0xb8, 0x55, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if child creation failed
+        0x48, 0xb8, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 960 (iosb stack argument)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax
+        0x48, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 1120 (enumeration buffer)
+        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp + 0x30], rax
+        0x48, 0xc7, 0x44, 0x24, 0x38, 0x00, 0x02, 0x00,
+        0x00, // mov qword [rsp + 0x38], 512 (buffer length)
+        0x48, 0xc7, 0x44, 0x24, 0x40, 0x01, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x40], 1 (FileDirectoryInformation)
+        0x48, 0xc7, 0x44, 0x24, 0x48, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x48], 0 (scan all entries)
+        0x48, 0xc7, 0x44, 0x24, 0x50, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x50], 0 (no wildcard)
+        0x48, 0xc7, 0x44, 0x24, 0x58, 0x01, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x58], 1 (restart scan)
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (directory handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx (no event)
+        0x45, 0x31, 0xc0, // xor r8d, r8d (no apc routine)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (no apc context)
+        0xb8, 0x35, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_DIRECTORY_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if directory enumeration failed
+        0xa1, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 1120] (first entry next offset)
+        0x85, 0xc0, 0x75, 0x02, 0x0f,
+        0x0b, // test eax, eax / jnz past ud2 / ud2 if entries were not chained
+        0xa1, 0x3c, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 1120 + 60] (first entry name length)
+        0x83, 0xf8, 0x02, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, 2 / jz past ud2 / ud2 if dot name length mismatched
+        0xa1, 0x40, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 1120 + 64] (first entry name chars)
+        0x3c, 0x2e, 0x74, 0x02, 0x0f,
+        0x0b, // cmp al, dot / jz past ud2 / ud2 if dot entry mismatched
+        0x48, 0xc7, 0x44, 0x24, 0x48, 0x01, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x48], 1 (single entry)
+        0x48, 0xc7, 0x44, 0x24, 0x58, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x58], 0 (continue scan)
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (directory handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x35, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_DIRECTORY_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x06, 0x00, 0x00, 0x80, // cmp eax, STATUS_NO_MORE_FILES
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if enumeration end was not reported
+        0x48, 0xc7, 0x44, 0x24, 0x58, 0x01, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x58], 1 (restart scan)
+        0xa1, 0x60, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 160] (child file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x35, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_DIRECTORY_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if non-directory was not rejected
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof

@@ -44,6 +44,7 @@ impl NtStatus {
     pub const PARTIAL_COPY: Self = Self(0x8000_000D);
     pub const INVALID_HANDLE: Self = Self(0xC000_0008);
     pub const INVALID_PARAMETER: Self = Self(0xC000_000D);
+    pub const NO_MORE_FILES: Self = Self(0x8000_0006);
     pub const NO_MEMORY: Self = Self(0xC000_0017);
     pub const CONFLICTING_ADDRESSES: Self = Self(0xC000_0018);
     pub const MEMORY_NOT_ALLOCATED: Self = Self(0xC000_00A0);

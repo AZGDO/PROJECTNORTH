@@ -75,6 +75,7 @@ PROOF_MARKERS = [
     "NORTH: registry syscall enumerate value proof ok",
     "NORTH: registry syscall delete value proof ok",
     "NORTH: file syscall create proof ok",
+    "NORTH: file syscall query directory proof ok",
     "NORTH: file syscall write proof ok",
     "NORTH: file syscall read proof ok",
     "NORTH: file syscall query information proof ok",

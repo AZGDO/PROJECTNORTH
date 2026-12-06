@@ -1,0 +1,10 @@
+{
+ "file_as_directory_status": "0xc000000d",
+ "scan_all_status": "0x0",
+ "scan_all_names": [
+  ".",
+  "..",
+  "f.bin"
+ ],
+ "notes": "build 20348 black-box; non-directory handle returns STATUS_INVALID_PARAMETER; scan-all chains entries via NextEntryOffset"
+}

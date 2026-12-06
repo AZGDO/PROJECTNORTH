@@ -4008,6 +4008,7 @@ pub fn nt_open_file<const N: usize, const H: usize, const FILES: usize>(
         path,
         desired_access,
         crate::file::FILE_OPEN,
+        0,
         now_100ns,
     )
 }
@@ -4184,6 +4185,70 @@ pub fn nt_query_information_file<const N: usize, const H: usize, const FILES: us
     }
 }
 
+/// Narrow NtQueryDirectoryFile foundation: FileDirectoryInformation enumeration
+/// with dot/dot-dot synthesis, single-entry and scan-all chaining.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_query_directory_file<const N: usize, const H: usize, const FILES: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    store: &mut crate::file::FileStore<FILES>,
+    handle: u32,
+    information_class: u32,
+    output: &mut [u8],
+    single_entry: bool,
+    restart_scan: bool,
+) -> NtStatus {
+    if information_class != 1 {
+        return NtStatus::INVALID_INFO_CLASS;
+    }
+    let index = match file_index(objects, handles, handle) {
+        Ok(index) => index,
+        Err(status) => return status,
+    };
+    if !store.is_directory(index) {
+        return NtStatus::INVALID_PARAMETER;
+    }
+    if restart_scan {
+        store.reset_scan(index);
+    }
+    let mut written = 0usize;
+    let mut entries = 0usize;
+    let mut previous: Option<usize> = None;
+    loop {
+        let mut name = [0u8; 128];
+        let Some(name_len) = store.scan_directory(index, &mut name) else {
+            break;
+        };
+        if output.len() - written < 64 + name_len * 2 {
+            break;
+        }
+        for byte in output[written..written + 64].iter_mut() {
+            *byte = 0;
+        }
+        let name_bytes = (name_len * 2) as u32;
+        output[written + 60..written + 64].copy_from_slice(&name_bytes.to_le_bytes());
+        for position in 0..name_len {
+            let wide = u16::from(name[position]);
+            output[written + 64 + position * 2..written + 66 + position * 2]
+                .copy_from_slice(&wide.to_le_bytes());
+        }
+        if let Some(prev) = previous {
+            let relative = (written - prev) as u32;
+            output[prev..prev + 4].copy_from_slice(&relative.to_le_bytes());
+        }
+        previous = Some(written);
+        written = (written + 64 + name_len * 2 + 7) & !7;
+        entries += 1;
+        if single_entry {
+            break;
+        }
+    }
+    if entries == 0 {
+        return NtStatus::NO_MORE_FILES;
+    }
+    NtStatus::SUCCESS
+}
+
 /// Narrow NtSetInformationFile foundation: FilePositionInformation updates.
 pub fn nt_set_information_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &ObjectTable<N>,
@@ -4258,6 +4323,7 @@ fn file_index<const N: usize, const H: usize>(
 
 /// Narrow NtCreateFile foundation: fixed-capacity in-memory file creation/open with
 /// NT creation dispositions and IoStatusBlock information values.
+#[allow(clippy::too_many_arguments)]
 pub fn nt_create_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &mut ObjectTable<N>,
     handles: &mut HandleTable<H>,
@@ -4265,25 +4331,25 @@ pub fn nt_create_file<const N: usize, const H: usize, const FILES: usize>(
     path: &str,
     desired_access: u32,
     create_disposition: u32,
+    create_options: u32,
     now_100ns: u64,
 ) -> Result<(u32, u32), NtStatus> {
-    let (file_index_value, information) =
-        match store.create_file(path, create_disposition, now_100ns) {
-            Ok(result) => result,
-            Err(crate::file::FileStoreError::NotFound) => {
-                return Err(NtStatus::OBJECT_NAME_NOT_FOUND)
-            }
-            Err(crate::file::FileStoreError::Collision) => {
-                return Err(NtStatus::OBJECT_NAME_COLLISION)
-            }
-            Err(crate::file::FileStoreError::InvalidName) => {
-                return Err(NtStatus::OBJECT_NAME_INVALID)
-            }
-            Err(crate::file::FileStoreError::TableFull) => {
-                return Err(NtStatus::INSUFFICIENT_RESOURCES)
-            }
-            Err(_) => return Err(NtStatus::UNSUCCESSFUL),
-        };
+    let directory = create_options & 1 != 0;
+    let created = if directory {
+        store.create_directory(path, create_disposition, now_100ns)
+    } else {
+        store.create_file(path, create_disposition, now_100ns)
+    };
+    let (file_index_value, information) = match created {
+        Ok(result) => result,
+        Err(crate::file::FileStoreError::NotFound) => return Err(NtStatus::OBJECT_NAME_NOT_FOUND),
+        Err(crate::file::FileStoreError::Collision) => return Err(NtStatus::OBJECT_NAME_COLLISION),
+        Err(crate::file::FileStoreError::InvalidName) => return Err(NtStatus::OBJECT_NAME_INVALID),
+        Err(crate::file::FileStoreError::TableFull) => {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES)
+        }
+        Err(_) => return Err(NtStatus::UNSUCCESSFUL),
+    };
     let object = objects
         .create_with_security(crate::object::ObjectTypeTag::File, None)
         .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
@@ -7272,6 +7338,7 @@ mod tests {
             0x1f01ff,
             crate::file::FILE_CREATE,
             0,
+            0,
         )
         .expect("create");
         let (_, info) = nt_open_file(
@@ -7303,6 +7370,7 @@ mod tests {
             "\\fi",
             0x1f01ff,
             crate::file::FILE_CREATE,
+            0,
             0,
         )
         .expect("create");
@@ -7378,6 +7446,7 @@ mod tests {
             0x1f01ff,
             crate::file::FILE_CREATE,
             0,
+            0,
         )
         .expect("create");
         assert_eq!(info, crate::file::FILE_CREATED_INFO);
@@ -7389,6 +7458,7 @@ mod tests {
             0x1f01ff,
             crate::file::FILE_CREATE,
             0,
+            0,
         )
         .is_err());
         assert!(nt_create_file(
@@ -7398,6 +7468,7 @@ mod tests {
             "\\missing",
             0x1f01ff,
             crate::file::FILE_OPEN,
+            0,
             0,
         )
         .is_err());
@@ -8061,5 +8132,96 @@ mod tests {
         output[32..36].copy_from_slice(&0x20u32.to_le_bytes());
         assert_eq!(u32::from_le_bytes(output[32..36].try_into().unwrap()), 0x20);
         assert!(output[..32].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn query_directory_file_enumerates_entries() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut store = crate::file::FileStore::<8>::new(true);
+        store
+            .create_directory("\\nd", crate::file::FILE_CREATE, 1)
+            .expect("directory");
+        store
+            .create_file("\\nd\\f", crate::file::FILE_CREATE, 1)
+            .expect("child");
+        let (handle, _) = nt_open_file(&mut objects, &mut handles, &mut store, "\\nd", 0x1f01ff, 1)
+            .expect("open");
+        let mut output = [0u8; 512];
+        assert_eq!(
+            nt_query_directory_file(
+                &objects,
+                &handles,
+                &mut store,
+                handle,
+                1,
+                &mut output,
+                false,
+                true
+            ),
+            NtStatus::SUCCESS
+        );
+        let first_len = u32::from_le_bytes(output[60..64].try_into().unwrap());
+        assert_eq!(first_len, 2);
+        assert_eq!(output[64], b'.');
+        assert_ne!(u32::from_le_bytes(output[0..4].try_into().unwrap()), 0);
+        // scan exhausted after all entries: continuing without restart ends
+        let _ = nt_query_directory_file(
+            &objects,
+            &handles,
+            &mut store,
+            handle,
+            1,
+            &mut output,
+            true,
+            false,
+        );
+        assert_eq!(
+            nt_query_directory_file(
+                &objects,
+                &handles,
+                &mut store,
+                handle,
+                1,
+                &mut output,
+                true,
+                false
+            ),
+            NtStatus::NO_MORE_FILES
+        );
+        // restart returns the dot entry again
+        assert_eq!(
+            nt_query_directory_file(
+                &objects,
+                &handles,
+                &mut store,
+                handle,
+                1,
+                &mut output,
+                true,
+                true
+            ),
+            NtStatus::SUCCESS
+        );
+        // non-directory handle rejected
+        store
+            .create_file("\\nf", crate::file::FILE_CREATE, 1)
+            .expect("file");
+        let (file_handle, _) =
+            nt_open_file(&mut objects, &mut handles, &mut store, "\\nf", 0x1f01ff, 1)
+                .expect("open file");
+        assert_eq!(
+            nt_query_directory_file(
+                &objects,
+                &handles,
+                &mut store,
+                file_handle,
+                1,
+                &mut output,
+                false,
+                true
+            ),
+            NtStatus::INVALID_PARAMETER
+        );
     }
 }
