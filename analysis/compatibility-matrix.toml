@@ -149,7 +149,7 @@ id = "cm"
 name = "Configuration manager"
 owner = "registry"
 state = "partial"
-specs = ["NT-CM-0001"]
+specs = ["NT-CM-0001", "NT-CM-0002"]
 notes = "Fixed-capacity normalized registry key/value tree infrastructure is implemented with host tests; hive files, security, callbacks, transactions, volatile keys, notifications, object integration, and exact semantics remain missing"
 
 [[component]]

@@ -1,0 +1,30 @@
+id = "NT-CM-0002"
+title = "Registry key and value syscall foundation"
+state = "specified"
+owner = "registry"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-CM-0002-blackbox-keys.json: Windows build 20348 registry key/value probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered key create/open/value set/query round trip and missing-key rejection (registry syscall proof markers)",
+]
+
+[behavior]
+summary = "NtCreateKey resolves the object-name path component by component in the hive creating missing keys and reports disposition 1 (created) or 2 (opened existing); NtOpenKey resolves without creating and fails missing paths with STATUS_OBJECT_NAME_NOT_FOUND; NtSetValueKey stores typed fixed-size values; NtQueryValueKey KeyValuePartialInformation writes the title/type/data-length header followed by the value bytes."
+preconditions = ["fixed-capacity hive and proof tables", "ASCII-compatible names"]
+requirements = [
+    "first creation reports disposition 1, repeated creation disposition 2",
+    "opening a missing key path is STATUS_OBJECT_NAME_NOT_FOUND",
+    "set-then-query round trips type and data bytes",
+    "query reports the required length and undersized buffers are STATUS_BUFFER_TOO_SMALL",
+]
+uncertainty = [
+    "hive backing is the fixed-capacity in-memory tree, not NT hive files; volatile storage only",
+    "access-mask enforcement, security descriptors on keys, key object lifetime semantics, symlink keys, notifications, transactions, exact validation order, and cross-build differences remain unverified",
+    "key handles are independent object-table entries rather than references to shared key objects with proper lifetime semantics",
+]
+
+[provenance]
+notes = "Disposition and missing-key behavior probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

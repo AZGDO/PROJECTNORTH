@@ -88,7 +88,7 @@ pub struct RegistryHive<const KEYS: usize, const VALUES: usize> {
 
 impl<const KEYS: usize, const VALUES: usize> RegistryHive<KEYS, VALUES> {
     #[must_use]
-    pub fn new(case_insensitive: bool) -> Self {
+    pub const fn new(case_insensitive: bool) -> Self {
         let mut hive = Self {
             keys: [None; KEYS],
             values: [None; VALUES],

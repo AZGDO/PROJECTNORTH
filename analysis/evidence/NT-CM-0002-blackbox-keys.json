@@ -1,0 +1,20 @@
+{
+  "note": "windows build 20348; registry key/value syscall probes",
+  "results": {
+    "create": "0x0",
+    "disposition": 1,
+    "create_again": "0x0",
+    "disp_again": 2,
+    "set_value": "0x0",
+    "query_value": "0xc0000022",
+    "query_retlen": 0,
+    "kv_title": 0,
+    "kv_type": 0,
+    "kv_datalen": 0,
+    "kv_data": [],
+    "query_len0": "0xc0000022",
+    "retlen0": 0,
+    "query_missing": "0xc0000022",
+    "open_missing": "0xc0000034"
+  }
+}

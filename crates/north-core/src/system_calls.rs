@@ -3886,6 +3886,171 @@ pub fn nt_query_process_basic_information(
     NtStatus::SUCCESS
 }
 
+pub const REGISTRY_KEY_ALL_ACCESS: u32 = 0x000f_003f;
+pub const KEY_VALUE_PARTIAL_INFORMATION_CLASS: u32 = 1;
+
+/// Narrow NtCreateKey foundation: resolve the full object-name path inside
+/// the fixed hive, creating missing components, and open a handle to the
+/// final key object. Disposition 1 = created, 2 = opened existing, matching
+/// the observed build 20348 contract.
+pub fn nt_create_key<const N: usize, const H: usize, const KEYS: usize, const VALUES: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    hive: &mut north_cm::RegistryHive<KEYS, VALUES>,
+    path: &str,
+    desired_access: u32,
+) -> Result<(u32, u32), NtStatus> {
+    let existed_before = hive.open_key(path).is_ok();
+    let mut current = 0usize;
+    if path.is_empty() || !path.starts_with('\\') {
+        return Err(NtStatus::OBJECT_PATH_SYNTAX_BAD);
+    }
+    for component in path[1..].split('\\').filter(|part| !part.is_empty()) {
+        match hive.create_key(current, component) {
+            Ok(index) => current = index,
+            Err(_) => return Err(NtStatus::OBJECT_NAME_INVALID),
+        }
+    }
+    let created_any = !existed_before;
+    let object = objects
+        .create_with_security(crate::object::ObjectTypeTag::Key, None)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    if objects
+        .set_metadata(
+            object,
+            crate::object::ObjectTypeTag::Key,
+            current as u64 + 1,
+        )
+        .is_err()
+    {
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    let handle = handles
+        .open(
+            objects,
+            object,
+            crate::object::ObjectTypeTag::Key,
+            desired_access,
+        )
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    Ok((handle, if created_any { 1 } else { 2 }))
+}
+
+/// Narrow NtOpenKey foundation: resolve an existing key path without
+/// creating components; missing paths are STATUS_OBJECT_NAME_NOT_FOUND.
+pub fn nt_open_key<const N: usize, const H: usize, const KEYS: usize, const VALUES: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    hive: &north_cm::RegistryHive<KEYS, VALUES>,
+    path: &str,
+    desired_access: u32,
+) -> Result<u32, NtStatus> {
+    let key_index = hive
+        .open_key(path)
+        .map_err(|_| NtStatus::OBJECT_NAME_NOT_FOUND)?;
+    let object = objects
+        .create_with_security(crate::object::ObjectTypeTag::Key, None)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    if objects
+        .set_metadata(
+            object,
+            crate::object::ObjectTypeTag::Key,
+            key_index as u64 + 1,
+        )
+        .is_err()
+    {
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    handles
+        .open(
+            objects,
+            object,
+            crate::object::ObjectTypeTag::Key,
+            desired_access,
+        )
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)
+}
+
+fn registry_key_index<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> Result<usize, NtStatus> {
+    let (object, type_tag, _) = handles
+        .inspect(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if type_tag != crate::object::ObjectTypeTag::Key {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    let metadata = objects
+        .metadata(object, crate::object::ObjectTypeTag::Key)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if metadata == 0 {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    Ok((metadata - 1) as usize)
+}
+
+/// Narrow NtSetValueKey foundation: store a typed fixed-size value on a key.
+pub fn nt_set_value_key<const N: usize, const H: usize, const KEYS: usize, const VALUES: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    hive: &mut north_cm::RegistryHive<KEYS, VALUES>,
+    handle: u32,
+    value_name: &str,
+    value_type: u32,
+    data: &[u8],
+) -> NtStatus {
+    let Ok(key_index) = registry_key_index(objects, handles, handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    match hive.set_value(key_index, value_name, value_type, data) {
+        Ok(()) => NtStatus::SUCCESS,
+        Err(_) => NtStatus::INVALID_PARAMETER,
+    }
+}
+
+/// Narrow NtQueryValueKey KeyValuePartialInformation foundation: write the
+/// title/type/data-length header followed by the raw value bytes.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_query_value_key<
+    const N: usize,
+    const H: usize,
+    const KEYS: usize,
+    const VALUES: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    hive: &north_cm::RegistryHive<KEYS, VALUES>,
+    handle: u32,
+    value_name: &str,
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+) -> NtStatus {
+    let Ok(key_index) = registry_key_index(objects, handles, handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if information_class != KEY_VALUE_PARTIAL_INFORMATION_CLASS {
+        return NtStatus::INVALID_INFO_CLASS;
+    }
+    let Ok(value) = hive.query_value(key_index, value_name) else {
+        return NtStatus::OBJECT_NAME_NOT_FOUND;
+    };
+    let data = value.data();
+    let needed = 12 + data.len();
+    *return_length = needed;
+    if output.len() < needed {
+        return NtStatus::BUFFER_TOO_SMALL;
+    }
+    output[..needed].fill(0);
+    output[0..4].copy_from_slice(&0u32.to_le_bytes());
+    output[4..8].copy_from_slice(&value.value_type.to_le_bytes());
+    output[8..12].copy_from_slice(&(data.len() as u32).to_le_bytes());
+    output[12..12 + data.len()].copy_from_slice(data);
+    NtStatus::SUCCESS
+}
+
 pub fn nt_query_object_basic_information<const N: usize, const H: usize>(
     objects: &ObjectTable<N>,
     handles: &HandleTable<H>,
@@ -6464,6 +6629,62 @@ mod tests {
             nt_query_process_basic_information(0xffff, &mut output, &mut return_length),
             NtStatus::INVALID_INFO_CLASS
         );
+    }
+
+    #[test]
+    fn registry_key_create_open_set_query_round_trip() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut hive = north_cm::RegistryHive::<8, 8>::new(true);
+        let (handle, disposition) = nt_create_key(
+            &mut objects,
+            &mut handles,
+            &mut hive,
+            "\\alpha\\beta",
+            0x20006,
+        )
+        .expect("create");
+        assert_eq!(disposition, 1);
+        let (_, disposition2) = nt_create_key(
+            &mut objects,
+            &mut handles,
+            &mut hive,
+            "\\alpha\\beta",
+            0x20006,
+        )
+        .expect("create again");
+        assert_eq!(disposition2, 2);
+        assert_eq!(
+            nt_set_value_key(
+                &objects,
+                &handles,
+                &mut hive,
+                handle,
+                "val",
+                4,
+                &[1, 2, 3, 4]
+            ),
+            NtStatus::SUCCESS
+        );
+        let mut output = [0u8; 64];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_value_key(
+                &objects,
+                &handles,
+                &hive,
+                handle,
+                "val",
+                KEY_VALUE_PARTIAL_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 16);
+        assert_eq!(u32::from_le_bytes(output[4..8].try_into().unwrap()), 4);
+        assert_eq!(&output[12..16], &[1, 2, 3, 4]);
+        assert!(nt_open_key(&mut objects, &mut handles, &hive, "\\missing", 0x20006).is_err());
     }
 
     #[test]

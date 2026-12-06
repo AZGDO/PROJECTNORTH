@@ -22,6 +22,7 @@ pub enum ObjectTypeTag {
     Section,
     File,
     SymbolicLink,
+    Key,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

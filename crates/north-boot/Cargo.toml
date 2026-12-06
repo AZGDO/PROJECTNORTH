@@ -17,6 +17,7 @@ uefi-boot = []
 
 [dependencies]
 north-core = { path = "../north-core" }
+north-cm = { path = "../north-cm" }
 north-hal-x64 = { path = "../north-hal-x64" }
 north-mm = { path = "../north-mm" }
 north-kernel = { path = "../north-kernel" }

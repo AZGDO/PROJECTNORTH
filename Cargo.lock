@@ -10,6 +10,7 @@ version = "0.1.0"
 name = "north-boot"
 version = "0.1.0"
 dependencies = [
+ "north-cm",
  "north-core",
  "north-hal-x64",
  "north-kernel",
@@ -23,6 +24,9 @@ version = "0.1.0"
 [[package]]
 name = "north-core"
 version = "0.1.0"
+dependencies = [
+ "north-cm",
+]
 
 [[package]]
 name = "north-hal-x64"

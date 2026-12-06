@@ -7,3 +7,4 @@ rust-version.workspace = true
 description = "Shared no_std NT scalar types and target-independent core primitives"
 
 [dependencies]
+north-cm = { path = "../north-cm" }
