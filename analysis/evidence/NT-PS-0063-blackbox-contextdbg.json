@@ -1,0 +1,12 @@
+{
+  "spec": "NT-PS-0063",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "getctx_self_running": "0x0",
+    "getctx_bogus": "0xc0000008",
+    "setctx_bogus": "0xc0000008",
+    "dbgcreate": "0x0",
+    "dbgremove_bogus": "0xc0000008"
+  }
+}

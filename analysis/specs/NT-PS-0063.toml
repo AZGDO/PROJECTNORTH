@@ -1,0 +1,18 @@
+id = "NT-PS-0063"
+title = "Thread context and debug object validation probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0063-blackbox-contextdbg.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtGetContextThread succeeds even on a running self pseudo handle; bogus threads are STATUS_INVALID_HANDLE for get and set; debug objects create with kill-on-exit flags; removing debug from bogus processes is STATUS_INVALID_HANDLE."
+preconditions = ["user caller"]
+requirements = ["context gets succeed on pseudo handles", "bogus threads are STATUS_INVALID_HANDLE", "debug objects create", "bogus debug removal is STATUS_INVALID_HANDLE"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Context and debug validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
