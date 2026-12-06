@@ -1424,6 +1424,76 @@ pub fn nt_wait_semaphore<
     }
 }
 
+/// Timeout-aware semaphore wait in the continuation-less deterministic
+/// model. Acquisition is attempted first; when the wait queues and blocks,
+/// the absolute tick deadline is armed on the thread before blocking so the
+/// expiry scan can time it out. Immediate acquisition disarms the deadline.
+/// Already-expired deadlines degrade to zero-timeout semantics.
+pub fn nt_wait_semaphore_timeout<
+    const N: usize,
+    const H: usize,
+    const SEMAPHORES: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    semaphore_objects: &mut SemaphoreObjectTable<SEMAPHORES, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+    deadline_tick: u64,
+    current_tick: u64,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Semaphore, EVENT_SYNCHRONIZE) {
+        Ok(object) => object,
+        Err(error) => return event_status_error(error),
+    };
+    if objects.metadata(object, ObjectTypeTag::Semaphore).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let Some(thread) = scheduler.current_thread() else {
+        return NtStatus::UNSUCCESSFUL;
+    };
+    let Some(semaphore) = semaphore_objects.semaphore_mut_for_object(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if deadline_tick <= current_tick {
+        if semaphore.count() == 0 {
+            return NtStatus::TIMEOUT;
+        }
+    } else if scheduler.arm_current_deadline(deadline_tick).is_err() {
+        return NtStatus::UNSUCCESSFUL;
+    }
+    if objects.reference(object, ObjectTypeTag::Semaphore).is_err() {
+        let _ = scheduler.clear_current_deadline();
+        return NtStatus::UNSUCCESSFUL;
+    }
+    let expired = deadline_tick <= current_tick;
+    match semaphore.wait(scheduler) {
+        Ok(AcquireOutcome::Acquired) | Ok(AcquireOutcome::AcquiredAbandoned) => {
+            let _ = scheduler.clear_current_deadline();
+            let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
+            NtStatus::SUCCESS
+        }
+        Ok(AcquireOutcome::Queued) => {
+            if expired {
+                // Zero-timeout degradation: undo the queuing and the block.
+                let _ = semaphore.remove_waiter(thread);
+                let _ = scheduler.clear_current_deadline();
+                let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
+                NtStatus::TIMEOUT
+            } else {
+                NtStatus::PENDING
+            }
+        }
+        Ok(AcquireOutcome::AlreadyOwned) | Err(_) => {
+            let _ = scheduler.clear_current_deadline();
+            let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
+            NtStatus::UNSUCCESSFUL
+        }
+    }
+}
+
 /// Query narrow semaphore count/limit state. This is the state behind
 /// `NtQuerySemaphore` basic information, not full information-class
 /// serialization or validation order.
@@ -1990,6 +2060,71 @@ pub fn nt_wait_mutant<
         }
         Ok(AcquireOutcome::Queued) => NtStatus::PENDING,
         Err(_) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Mutant);
+            NtStatus::UNSUCCESSFUL
+        }
+    }
+}
+
+/// Timeout-aware mutant wait in the continuation-less deterministic model.
+/// Unowned or self-owned acquisition succeeds immediately; a wait owned by
+/// another thread queues with the armed deadline and reports STATUS_PENDING.
+/// Already-expired deadlines degrade to zero-timeout semantics without ever
+/// blocking. Abandoned acquisition preserves its one-shot status.
+pub fn nt_wait_mutant_timeout<
+    const N: usize,
+    const H: usize,
+    const MUTANTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    mutant_objects: &mut MutantObjectTable<MUTANTS, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+    deadline_tick: u64,
+    current_tick: u64,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Mutant, EVENT_SYNCHRONIZE) {
+        Ok(object) => object,
+        Err(error) => return event_status_error(error),
+    };
+    if objects.metadata(object, ObjectTypeTag::Mutant).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let Some(thread) = scheduler.current_thread() else {
+        return NtStatus::UNSUCCESSFUL;
+    };
+    let Some(mutant) = mutant_objects.mutant_mut_for_object(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    let expired = deadline_tick <= current_tick;
+    if expired {
+        if mutant.owner().is_some_and(|owner| owner != thread) {
+            return NtStatus::TIMEOUT;
+        }
+    } else if scheduler.arm_current_deadline(deadline_tick).is_err() {
+        return NtStatus::UNSUCCESSFUL;
+    }
+    if objects.reference(object, ObjectTypeTag::Mutant).is_err() {
+        let _ = scheduler.clear_current_deadline();
+        return NtStatus::UNSUCCESSFUL;
+    }
+    match mutant.wait(scheduler) {
+        Ok(AcquireOutcome::Acquired) | Ok(AcquireOutcome::AlreadyOwned) => {
+            let _ = scheduler.clear_current_deadline();
+            let _ = objects.dereference(object, ObjectTypeTag::Mutant);
+            NtStatus::SUCCESS
+        }
+        Ok(AcquireOutcome::AcquiredAbandoned) => {
+            let _ = scheduler.clear_current_deadline();
+            let _ = objects.dereference(object, ObjectTypeTag::Mutant);
+            NtStatus::ABANDONED_WAIT_0
+        }
+        Ok(AcquireOutcome::Queued) => NtStatus::PENDING,
+        Err(_) => {
+            let _ = scheduler.clear_current_deadline();
             let _ = objects.dereference(object, ObjectTypeTag::Mutant);
             NtStatus::UNSUCCESSFUL
         }
@@ -2878,6 +3013,76 @@ pub fn expire_core_dispatcher_waits<
         let _ = scheduler.wake(index);
     }
     count
+}
+
+/// Type-dispatched finite-timeout wait over one core dispatcher handle.
+/// Events, semaphores, and mutants use their timeout-aware wait primitives;
+/// timers and other types are not yet timeout-wired and report
+/// STATUS_NOT_IMPLEMENTED without consuming or queueing anything.
+pub fn nt_wait_core_dispatcher_object_timeout<
+    const N: usize,
+    const H: usize,
+    const EVENTS: usize,
+    const EVENT_WAITERS: usize,
+    const SEMAPHORES: usize,
+    const SEMAPHORE_WAITERS: usize,
+    const MUTANTS: usize,
+    const MUTANT_WAITERS: usize,
+    const TIMERS: usize,
+    const TIMER_WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    tables: &mut CoreDispatcherTables<
+        '_,
+        EVENTS,
+        EVENT_WAITERS,
+        SEMAPHORES,
+        SEMAPHORE_WAITERS,
+        MUTANTS,
+        MUTANT_WAITERS,
+        TIMERS,
+        TIMER_WAITERS,
+    >,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+    deadline_tick: u64,
+    current_tick: u64,
+) -> NtStatus {
+    let Ok((_, type_tag, _)) = handles.inspect(handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    match type_tag {
+        ObjectTypeTag::Event => nt_wait_event_timeout(
+            objects,
+            handles,
+            tables.events,
+            scheduler,
+            handle,
+            deadline_tick,
+            current_tick,
+        ),
+        ObjectTypeTag::Semaphore => nt_wait_semaphore_timeout(
+            objects,
+            handles,
+            tables.semaphores,
+            scheduler,
+            handle,
+            deadline_tick,
+            current_tick,
+        ),
+        ObjectTypeTag::Mutant => nt_wait_mutant_timeout(
+            objects,
+            handles,
+            tables.mutants,
+            scheduler,
+            handle,
+            deadline_tick,
+            current_tick,
+        ),
+        _ => NtStatus::NOT_IMPLEMENTED,
+    }
 }
 
 /// Marshaled form of an NT wait timeout pointer's large-integer value. Null
@@ -5030,6 +5235,119 @@ mod tests {
         assert_eq!(
             decode_nt_wait_timeout(Some(99)),
             NtWaitTimeoutValue::Absolute100ns(99)
+        );
+    }
+
+    #[test]
+    fn finite_timeout_semaphore_wait_states() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut semaphores = SemaphoreObjectTable::<1, 2>::new();
+        let mut scheduler = Scheduler::<2>::new();
+        scheduler.spawn(8, 4).unwrap();
+        scheduler.schedule_next().unwrap();
+        let (handle, object) = nt_create_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            EVENT_ALL_ACCESS,
+            1,
+            1,
+        )
+        .unwrap();
+        // Immediate count acquisition succeeds and leaves no deadline armed.
+        assert_eq!(
+            nt_wait_semaphore_timeout(
+                &mut objects,
+                &handles,
+                &mut semaphores,
+                &mut scheduler,
+                handle,
+                100,
+                10,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert!(!scheduler.has_pending_deadline(0, 10));
+        // Drained semaphore queues with deadline and pends.
+        assert_eq!(
+            nt_wait_semaphore_timeout(
+                &mut objects,
+                &handles,
+                &mut semaphores,
+                &mut scheduler,
+                handle,
+                50,
+                10,
+            ),
+            NtStatus::PENDING
+        );
+        assert!(scheduler.has_pending_deadline(0, 10));
+        assert_eq!(
+            semaphores
+                .semaphore_for_object(object)
+                .unwrap()
+                .waiter_count(),
+            1
+        );
+    }
+
+    #[test]
+    fn finite_timeout_mutant_wait_states() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut mutants = MutantObjectTable::<1, 2>::new();
+        let mut scheduler = Scheduler::<2>::new();
+        scheduler.spawn(8, 4).unwrap();
+        scheduler.schedule_next().unwrap();
+        let (handle, _object) = nt_create_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            &scheduler,
+            EVENT_ALL_ACCESS,
+            false,
+        )
+        .unwrap();
+        // Unowned mutant acquisition succeeds immediately.
+        assert_eq!(
+            nt_wait_mutant_timeout(
+                &mut objects,
+                &handles,
+                &mut mutants,
+                &mut scheduler,
+                handle,
+                100,
+                10,
+            ),
+            NtStatus::SUCCESS
+        );
+        // Recursive reacquisition by the owner also succeeds immediately.
+        assert_eq!(
+            nt_wait_mutant_timeout(
+                &mut objects,
+                &handles,
+                &mut mutants,
+                &mut scheduler,
+                handle,
+                100,
+                10,
+            ),
+            NtStatus::SUCCESS
+        );
+        // Already-expired deadline on a self-owned mutant still acquires
+        // recursively; zero-timeout semantics never block the owner.
+        assert_eq!(
+            nt_wait_mutant_timeout(
+                &mut objects,
+                &handles,
+                &mut mutants,
+                &mut scheduler,
+                handle,
+                10,
+                10,
+            ),
+            NtStatus::SUCCESS
         );
     }
 

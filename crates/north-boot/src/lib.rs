@@ -26,8 +26,9 @@ use north_core::system_calls::{
     nt_query_security_object, nt_query_semaphore_state, nt_query_timer, nt_release_mutant,
     nt_release_semaphore, nt_reset_event, nt_set_event, nt_set_object_handle_flags,
     nt_set_security_object, nt_set_timer, nt_signal_and_wait_core_dispatcher_object,
-    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
-    nt_wait_event_timeout, nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer,
+    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_timeout,
+    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event, nt_wait_event_timeout,
+    nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer,
     relative_100ns_to_ticks_rounding_up, CoreDispatcherTables, EventObjectTable, MutantObjectTable,
     NamedCreateDisposition, NamedEventCreateRequest, NamedMutantCreateRequest,
     NamedSemaphoreCreateRequest, NamedTimerCreateRequest, NtWaitTimeoutValue, SemaphoreObjectTable,
@@ -2299,27 +2300,50 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 else {
                     return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
                 };
-                let Ok((_, type_tag, _)) = handles.inspect(argument0 as u32) else {
-                    return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
-                };
-                if type_tag != north_core::object::ObjectTypeTag::Event {
-                    return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
-                }
                 // The proof tick domain starts at zero and does not yet advance
                 // while the ring3 thread is blocked, so the deadline is the
                 // relative tick count itself. Immediate acquisition is exact;
                 // queued waits carry the deadline for the expiry tick path.
-                nt_wait_event_timeout(
+                nt_wait_core_dispatcher_object_timeout(
                     objects,
                     handles,
-                    events,
+                    &mut CoreDispatcherTables {
+                        events,
+                        semaphores,
+                        mutants,
+                        timers,
+                    },
                     scheduler,
                     argument0 as u32,
                     delta_ticks,
                     0,
                 )
             }
-            NtWaitTimeoutValue::Absolute100ns(_) => north_core::NtStatus::NOT_IMPLEMENTED,
+            NtWaitTimeoutValue::Absolute100ns(due) => {
+                const PROOF_WAIT_TICK_PERIOD_100NS: u64 = 10_000;
+                const PROOF_SYSTEM_TIME_100NS: u64 = 0;
+                let Some(delta_ticks) = absolute_100ns_to_ticks_rounding_up(
+                    PROOF_SYSTEM_TIME_100NS,
+                    due,
+                    PROOF_WAIT_TICK_PERIOD_100NS,
+                ) else {
+                    return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+                };
+                nt_wait_core_dispatcher_object_timeout(
+                    objects,
+                    handles,
+                    &mut CoreDispatcherTables {
+                        events,
+                        semaphores,
+                        mutants,
+                        timers,
+                    },
+                    scheduler,
+                    argument0 as u32,
+                    delta_ticks,
+                    0,
+                )
+            }
         };
         serial::print_fmt(format_args!(
             "NORTH: object syscall wait status {:#x} handle {:#x}

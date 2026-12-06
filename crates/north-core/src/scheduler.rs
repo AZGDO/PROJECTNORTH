@@ -246,6 +246,30 @@ impl<const N: usize> Scheduler<N> {
         woken
     }
 
+    /// Arm a wake deadline on the currently running thread without blocking
+    /// it. A later `block_current` transition preserves the deadline; explicit
+    /// wake or `clear_current_deadline` removes it. Wait implementations use
+    /// this when the blocking transition happens inside a shared primitive.
+    pub fn arm_current_deadline(&mut self, deadline_tick: u64) -> Result<(), SchedulerError> {
+        let Some(current) = self.current else {
+            return Err(SchedulerError::InvalidState);
+        };
+        self.thread_mut(current)?.wake_deadline = Some(deadline_tick);
+        Ok(())
+    }
+
+    /// Clear the currently running thread's wake deadline, returning whether
+    /// one was armed.
+    pub fn clear_current_deadline(&mut self) -> bool {
+        let Some(current) = self.current else {
+            return false;
+        };
+        let Ok(thread) = self.thread_mut(current) else {
+            return false;
+        };
+        thread.wake_deadline.take().is_some()
+    }
+
     /// Report whether the thread is waiting with an unexpired deadline.
     pub fn has_pending_deadline(&self, index: usize, current_tick: u64) -> bool {
         self.threads[index].is_some_and(|thread| {
