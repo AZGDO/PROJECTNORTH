@@ -1,0 +1,18 @@
+id = "NT-MM-0022"
+title = "Section creation protection and attribute probes"
+state = "specified"
+owner = "mm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-MM-0022-blackbox-secprot.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Section creation validates page protection constants with STATUS_INVALID_PAGE_PROTECTION and requires a commit or reserve allocation disposition with positional STATUS_INVALID_PARAMETER_6 otherwise."
+preconditions = ["user caller"]
+requirements = ["protections 2, 4, 8, 0x10, 0x20, 0x40, 0x80 succeed", "other protections are STATUS_INVALID_PAGE_PROTECTION", "attributes without commit or reserve are STATUS_INVALID_PARAMETER_6"]
+uncertainty = ["probe build is not a declared target build", "additional attribute bit validation is unprobed"]
+
+[provenance]
+notes = "Section creation validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

@@ -7396,6 +7396,22 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if maximum_size == 0 {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER_4.0);
         }
+        // Probe-corrected NT-MM-0022: section page protection must be one of
+        // the valid page constants and allocation attributes must include a
+        // commit or reserve disposition; failures are positional.
+        let Some(protection) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        const VALID_SECTION_PROTECTIONS: [u64; 7] = [0x2, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80];
+        if !VALID_SECTION_PROTECTIONS.contains(&protection) {
+            return u64::from(north_core::NtStatus::INVALID_PAGE_PROTECTION.0);
+        }
+        let Some(allocation_attributes) = (unsafe { syscall_user_stack_argument(root, 5) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if allocation_attributes & 0xC000000 == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_6.0);
+        }
         let Some(protection) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         };
@@ -16365,7 +16381,8 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xc7, 0x44, 0x24, 0x28, 0x40, 0x00, 0x00,
         0x00, // mov qword [rsp + 0x28], 0x40 (PAGE_READWRITE)
         0x31, 0xc0, // xor eax, eax
-        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp + 0x30], rax (zero attributes)
+        0x48, 0x89, 0x44, 0x24, 0x30, 0xc7, 0x44, 0x24, 0x30, 0x0, 0x0, 0x0,
+        0x8, // mov [rsp + 0x30], rax (zero attributes)
         0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (null file handle)
         0x48, 0x89, 0x44, 0x24, 0x40, // mov [rsp + 0x40], rax (zero extra slot)
         0x49, 0xba, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -16407,7 +16424,8 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xc7, 0x44, 0x24, 0x28, 0x40, 0x00, 0x00,
         0x00, // mov qword [rsp + 0x28], 0x40 (PAGE_READWRITE)
         0x31, 0xc0, // xor eax, eax
-        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp + 0x30], rax (zero attributes)
+        0x48, 0x89, 0x44, 0x24, 0x30, 0xc7, 0x44, 0x24, 0x30, 0x0, 0x0, 0x0,
+        0x8, // mov [rsp + 0x30], rax (zero attributes)
         0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (null file handle)
         0x49, 0xba, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, query section handle output
@@ -16482,7 +16500,8 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xc7, 0x44, 0x24, 0x28, 0x40, 0x00, 0x00,
         0x00, // mov qword [rsp + 0x28], 0x40 (PAGE_READWRITE)
         0x31, 0xc0, // xor eax, eax
-        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp + 0x30], rax
+        0x48, 0x89, 0x44, 0x24, 0x30, 0xc7, 0x44, 0x24, 0x30, 0x0, 0x0, 0x0,
+        0x8, // mov [rsp + 0x30], rax
         0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax
         0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, extend section handle output
