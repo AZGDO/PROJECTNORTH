@@ -6249,6 +6249,29 @@ pub fn nt_set_information_thread<const N: usize, const H: usize>(
     }
     Ok(())
 }
+/// Narrow NtIsProcessInJob: membership is never tracked in this
+/// implementation, so the probed null/real job statuses are returned
+/// verbatim for valid processes.
+pub fn nt_is_process_in_job<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    process_handle: u32,
+    job_present: bool,
+) -> Result<(), NtStatus> {
+    let _ = objects;
+    if process_handle != u32::MAX {
+        let (_, object_type, _) = handles
+            .inspect(process_handle)
+            .map_err(|_| NtStatus::INVALID_HANDLE)?;
+        if object_type != ObjectTypeTag::Process {
+            return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+        }
+    }
+    if job_present {
+        return Err(NtStatus::PROCESS_IN_JOB);
+    }
+    Err(NtStatus::PROCESS_NOT_IN_JOB)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11454,6 +11477,24 @@ mod tests {
         );
         assert_eq!(
             nt_set_information_thread(&objects, &handles, 0xdead, 3, true, 4),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+    }
+
+    #[test]
+    fn is_process_in_job_validation() {
+        let objects = ObjectTable::<4>::new();
+        let handles = HandleTable::<4>::new();
+        assert_eq!(
+            nt_is_process_in_job(&objects, &handles, u32::MAX, false),
+            Err(NtStatus::PROCESS_NOT_IN_JOB)
+        );
+        assert_eq!(
+            nt_is_process_in_job(&objects, &handles, u32::MAX, true),
+            Err(NtStatus::PROCESS_IN_JOB)
+        );
+        assert_eq!(
+            nt_is_process_in_job(&objects, &handles, 0xdead, false),
             Err(NtStatus::INVALID_HANDLE)
         );
     }

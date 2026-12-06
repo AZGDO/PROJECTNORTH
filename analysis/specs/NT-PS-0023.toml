@@ -1,0 +1,28 @@
+id = "NT-PS-0023"
+title = "NtIsProcessInJob narrow validation semantics"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-PS-0023-blackbox-isprocessinjob.json: Windows build 20348 job membership probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered job membership validation",
+]
+
+[behavior]
+summary = "NtIsProcessInJob reports STATUS_PROCESS_NOT_IN_JOB for a null job handle when the process is in no job, STATUS_PROCESS_IN_JOB when a real job handle is queried for a process that is not a member, STATUS_INVALID_HANDLE for bogus processes, and STATUS_OBJECT_TYPE_MISMATCH for non-process handles."
+preconditions = ["current pseudo process"]
+requirements = [
+    "null job handle with no membership is STATUS_PROCESS_NOT_IN_JOB",
+    "real job handle without membership is STATUS_PROCESS_IN_JOB as probed",
+    "bogus process handles are STATUS_INVALID_HANDLE",
+    "non-process handles are STATUS_OBJECT_TYPE_MISMATCH",
+]
+uncertainty = [
+    "actual job membership tracking, job assignment, and the exact semantic polarity of the two informational statuses are unimplemented; the probed real-job result is suspicious and recorded verbatim; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Membership status polarity and handle validation probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

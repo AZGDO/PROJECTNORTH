@@ -1,0 +1,11 @@
+{
+  "id": "NT-PS-0023",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "self_null_job": "0x124",
+    "self_real_job_not_member": "0x123",
+    "bogus_process": "0xc0000008",
+    "event_as_process": "0xc0000024"
+  }
+}

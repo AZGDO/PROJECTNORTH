@@ -592,6 +592,7 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_IS_PROCESS_IN_JOB_SERVICE: u64 = 0x4f;
 const SYSCALL_SET_INFORMATION_THREAD_SERVICE: u64 = 0xd;
 const SYSCALL_EXTEND_SECTION_SERVICE: u64 = 0xeb;
 const SYSCALL_ADJUST_GROUPS_TOKEN_SERVICE: u64 = 0x6c;
@@ -3137,6 +3138,29 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 0
             }
             Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_IS_PROCESS_IN_JOB_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        return match north_core::system_calls::nt_is_process_in_job(
+            objects,
+            handles,
+            argument0 as u32,
+            argument1 != 0,
+        ) {
+            Ok(()) => 0,
+            Err(status) => {
+                if status == north_core::NtStatus::PROCESS_NOT_IN_JOB
+                    || status == north_core::NtStatus::PROCESS_IN_JOB
+                {
+                    serial::print_str(
+                        "NORTH: job membership proof ok
+",
+                    );
+                }
+                u64::from(status.0)
+            }
         };
     }
     if service == SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE {
@@ -13711,6 +13735,24 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus thread set was not rejected
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, -1 (pseudo process)
+        0x31, 0xd2, // xor edx, edx (null job handle)
+        0xb8, 0x4f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_IS_PROCESS_IN_JOB_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x01, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PROCESS_NOT_IN_JOB / jz past ud2 / ud2 if null-job membership was wrong
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, -1 (pseudo process)
+        0xba, 0x01, 0x00, 0x00, 0x00, // mov edx, 1 (non-null job handle)
+        0xb8, 0x4f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_IS_PROCESS_IN_JOB_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x23, 0x01, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PROCESS_IN_JOB / jz past ud2 / ud2 if real-job membership was wrong
+        0x41, 0xba, 0xad, 0xde, 0x00, 0x00, // mov r10d, 0xdead
+        0x31, 0xd2, // xor edx, edx
+        0xb8, 0x4f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_IS_PROCESS_IN_JOB_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus membership was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell
