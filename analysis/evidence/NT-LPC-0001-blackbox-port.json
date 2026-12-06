@@ -1,0 +1,22 @@
+{
+  "spec": "NT-LPC-0001",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "createport_nulloa": "0x0",
+    "createport_unnamed": "0x0",
+    "createport_hugesize": "0xc000000d",
+    "msglen_0x288": "0x0",
+    "msglen_0x290": "0xc000000d",
+    "msglen_0x1000": "0xc000000d",
+    "connlen_0x300_msglen_0x100": "0x0",
+    "connlen_0_msglen_0": "0x0",
+    "listen_bogus": "0xc0000005",
+    "accept_bogus": "0xc0000005",
+    "reply_bogus": "0xc0000008",
+    "replywait_bogus": "0xc0000008",
+    "connect_missing": "0xc0000034",
+    "connect_empty": "0xc0000033",
+    "connect_null": "0xc0000033"
+  }
+}

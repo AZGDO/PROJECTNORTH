@@ -1,0 +1,18 @@
+id = "NT-LPC-0001"
+title = "Port creation size validation and LPC operation validation ordering"
+state = "specified"
+owner = "lpc"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-LPC-0001-blackbox-port.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtCreatePort bounds the maximum message length (0x288 passes and 0x290 fails on the probe host) while leaving the connection-info length unbounded in the same range; null object attributes create unnamed ports; NtConnectPort with an empty or null port name yields STATUS_OBJECT_NAME_INVALID and a missing name yields STATUS_OBJECT_NAME_NOT_FOUND; NtListenPort and NtAcceptConnectPort fault on the message buffer before handle validation while NtReplyPort and NtReplyWaitReplyPort validate the handle first."
+preconditions = ["user caller"]
+requirements = ["maximum message length above the bound is STATUS_INVALID_PARAMETER", "oversized connection-info length with valid message length succeeds", "null object attributes create unnamed ports", "empty or null connect names are STATUS_OBJECT_NAME_INVALID", "missing connect names are STATUS_OBJECT_NAME_NOT_FOUND", "listen and accept fault on a bogus message buffer before invalid-handle validation", "reply operations on a bogus handle are STATUS_INVALID_HANDLE"]
+uncertainty = ["probe build is not a declared target build", "the exact maximum message length boundary between 0x288 and 0x290 is unprobed", "whether the bound varies with connection-info length is unprobed", "message-content validation ordering inside listen/accept is unprobed"]
+
+[provenance]
+notes = "Port validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

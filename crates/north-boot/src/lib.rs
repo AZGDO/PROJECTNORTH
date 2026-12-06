@@ -4955,6 +4955,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
+        // Probe-corrected NT-LPC-0001: the maximum message length is bounded
+        // (0x288 passes, 0x290 fails on the probe host); the connection-info
+        // length is not separately bounded in this range.
+        if argument3 > 0x288 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let created =
@@ -18121,6 +18127,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov r10, port output cell
         0x48, 0x31, 0xd2, // xor rdx, rdx
         0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9 (valid zero message length per NT-LPC-0001)
         0xb8, 0x7d, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALPC_CREATE_PORT_SERVICE
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
