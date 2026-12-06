@@ -1,0 +1,18 @@
+id = "NT-IO-0053"
+title = "Wait completion packet association probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-IO-0053-blackbox-wcpassoc.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Associating a wait completion packet with an io completion port and event causes signaling the event to post the registered key and apc contexts into the port; bogus packets are STATUS_INVALID_HANDLE."
+preconditions = ["user caller", "completion packet and port"]
+requirements = ["associations post packets on object signals", "key contexts round trip", "bogus packets are STATUS_INVALID_HANDLE"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Wait completion association probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

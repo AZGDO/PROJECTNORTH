@@ -1,0 +1,10 @@
+{
+  "spec": "NT-IO-0053",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "associate_event": "0x0",
+    "signal_posts_packet": "key 0x111 removed",
+    "associate_bogus": "0xc0000008"
+  }
+}
