@@ -1,0 +1,39 @@
+{
+  "windows_version": "sys.getwindowsversion(major=10, minor=0, build=20348, platform=2, service_pack='')",
+  "initial_layout": {
+    "status": "0x00000000",
+    "length": 80,
+    "control": "0x8004",
+    "owner_offset": 20,
+    "group_offset": 36,
+    "sacl_offset": 0,
+    "dacl_offset": 52
+  },
+  "set_owner_group_dacl": "0x00000000",
+  "after_owner_group_dacl": {
+    "status": "0x00000000",
+    "length": 72,
+    "control": "0x8004",
+    "owner_offset": 20,
+    "group_offset": 32,
+    "sacl_offset": 0,
+    "dacl_offset": 44
+  },
+  "set_zero_information": "0x00000000",
+  "zero_information_unchanged": true,
+  "null_descriptor": "0xc0000005",
+  "malformed_revision": "0xc0000058",
+  "invalid_handle": "0xc0000008",
+  "missing_owner_update": "0xc0000079",
+  "missing_group_update": "0xc0000079",
+  "empty_dacl_update": "0x00000000",
+  "after_empty_dacl": {
+    "status": "0x00000000",
+    "length": 52,
+    "control": "0x8004",
+    "owner_offset": 20,
+    "group_offset": 36,
+    "sacl_offset": 0,
+    "dacl_offset": 0
+  }
+}

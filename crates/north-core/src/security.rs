@@ -260,6 +260,180 @@ pub enum SecurityDescriptorQueryError {
     OutputTooSmall { required: usize },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SecurityDescriptorSetError {
+    InvalidInformation,
+    MalformedSecurityDescriptor,
+    MissingSecurityComponent,
+    OutputTooSmall { required: usize },
+}
+
+fn acl_component<'a>(
+    control: u16,
+    present_bit: u16,
+    acl: Option<AclView<'a>>,
+) -> (bool, Option<AclView<'a>>) {
+    if control & present_bit == 0 {
+        (false, None)
+    } else {
+        (true, acl)
+    }
+}
+
+/// Merge a security-descriptor update into an existing self-relative
+/// descriptor for the narrow OWNER/GROUP/DACL/SACL information classes.
+/// Selected owner/group components must be present in the update. Selecting a
+/// DACL/SACL whose update has no present ACL produces a NULL ACL, matching the
+/// externally visible Windows distinction between absent and NULL ACLs.
+/// Unselected components and their relevant defaulted/inheritance/protection
+/// control bits are preserved. Components are relaid out canonically in
+/// owner/group/SACL/DACL order.
+pub fn write_set_security_descriptor<'a>(
+    existing: &'a [u8],
+    update: &'a [u8],
+    security_information: u32,
+    output: &mut [u8],
+) -> Result<usize, SecurityDescriptorSetError> {
+    if security_information & !QUERY_SECURITY_INFORMATION_MASK != 0 {
+        return Err(SecurityDescriptorSetError::InvalidInformation);
+    }
+    let existing = SecurityDescriptorView::parse(existing)
+        .map_err(|_| SecurityDescriptorSetError::MalformedSecurityDescriptor)?;
+    let update = SecurityDescriptorView::parse(update)
+        .map_err(|_| SecurityDescriptorSetError::MalformedSecurityDescriptor)?;
+    let existing_owner = existing
+        .owner()
+        .map_err(|_| SecurityDescriptorSetError::MalformedSecurityDescriptor)?;
+    let existing_group = existing
+        .group()
+        .map_err(|_| SecurityDescriptorSetError::MalformedSecurityDescriptor)?;
+    let update_owner = update
+        .owner()
+        .map_err(|_| SecurityDescriptorSetError::MalformedSecurityDescriptor)?;
+    let update_group = update
+        .group()
+        .map_err(|_| SecurityDescriptorSetError::MalformedSecurityDescriptor)?;
+    let existing_dacl = existing
+        .dacl()
+        .map_err(|_| SecurityDescriptorSetError::MalformedSecurityDescriptor)?;
+    let existing_sacl = existing
+        .sacl()
+        .map_err(|_| SecurityDescriptorSetError::MalformedSecurityDescriptor)?;
+    let update_dacl = update
+        .dacl()
+        .map_err(|_| SecurityDescriptorSetError::MalformedSecurityDescriptor)?;
+    let update_sacl = update
+        .sacl()
+        .map_err(|_| SecurityDescriptorSetError::MalformedSecurityDescriptor)?;
+
+    let owner_selected = security_information & OWNER_SECURITY_INFORMATION != 0;
+    let group_selected = security_information & GROUP_SECURITY_INFORMATION != 0;
+    let dacl_selected = security_information & DACL_SECURITY_INFORMATION != 0;
+    let sacl_selected = security_information & SACL_SECURITY_INFORMATION != 0;
+    if owner_selected && update_owner.is_none() {
+        return Err(SecurityDescriptorSetError::MissingSecurityComponent);
+    }
+    if group_selected && update_group.is_none() {
+        return Err(SecurityDescriptorSetError::MissingSecurityComponent);
+    }
+    let owner = if owner_selected {
+        update_owner
+    } else {
+        existing_owner
+    };
+    let group = if group_selected {
+        update_group
+    } else {
+        existing_group
+    };
+    let (existing_dacl_present, existing_dacl) =
+        acl_component(existing.control(), SE_DACL_PRESENT, existing_dacl);
+    let (update_dacl_present, update_dacl) =
+        acl_component(update.control(), SE_DACL_PRESENT, update_dacl);
+    let (existing_sacl_present, existing_sacl) =
+        acl_component(existing.control(), SE_SACL_PRESENT, existing_sacl);
+    let (update_sacl_present, update_sacl) =
+        acl_component(update.control(), SE_SACL_PRESENT, update_sacl);
+    let (dacl_present, dacl) = if dacl_selected {
+        (true, update_dacl.filter(|_| update_dacl_present))
+    } else {
+        (existing_dacl_present, existing_dacl)
+    };
+    let (sacl_present, sacl) = if sacl_selected {
+        (true, update_sacl.filter(|_| update_sacl_present))
+    } else {
+        (existing_sacl_present, existing_sacl)
+    };
+
+    let owner_len = owner.map(|(_, len)| len).unwrap_or(0);
+    let group_len = group.map(|(_, len)| len).unwrap_or(0);
+    let sacl_len = sacl.map(AclView::len).unwrap_or(0);
+    let dacl_len = dacl.map(AclView::len).unwrap_or(0);
+    let required = SECURITY_DESCRIPTOR_HEADER_BYTES + owner_len + group_len + sacl_len + dacl_len;
+    if output.len() < required {
+        return Err(SecurityDescriptorSetError::OutputTooSmall { required });
+    }
+
+    output[..required].fill(0);
+    output[0] = SECURITY_DESCRIPTOR_REVISION;
+    let owner_control = if owner_selected {
+        update.control()
+    } else {
+        existing.control()
+    };
+    let group_control = if group_selected {
+        update.control()
+    } else {
+        existing.control()
+    };
+    let dacl_control = if dacl_selected {
+        update.control()
+    } else {
+        existing.control()
+    };
+    let sacl_control = if sacl_selected {
+        update.control()
+    } else {
+        existing.control()
+    };
+    let mut control = SE_SELF_RELATIVE;
+    control |= owner_control & SE_OWNER_DEFAULTED;
+    control |= group_control & SE_GROUP_DEFAULTED;
+    control |= dacl_control & (SE_DACL_DEFAULTED | SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED);
+    control |= sacl_control & (SE_SACL_DEFAULTED | SE_SACL_AUTO_INHERITED | SE_SACL_PROTECTED);
+    if dacl_present {
+        control |= SE_DACL_PRESENT;
+    }
+    if sacl_present {
+        control |= SE_SACL_PRESENT;
+    }
+    output[2..4].copy_from_slice(&control.to_le_bytes());
+
+    let mut cursor = SECURITY_DESCRIPTOR_HEADER_BYTES;
+    if let Some((sid, len)) = owner {
+        output[4..8].copy_from_slice(&(cursor as u32).to_le_bytes());
+        sid.encode_into(&mut output[cursor..cursor + len])
+            .map_err(|_| SecurityDescriptorSetError::MalformedSecurityDescriptor)?;
+        cursor += len;
+    }
+    if let Some((sid, len)) = group {
+        output[8..12].copy_from_slice(&(cursor as u32).to_le_bytes());
+        sid.encode_into(&mut output[cursor..cursor + len])
+            .map_err(|_| SecurityDescriptorSetError::MalformedSecurityDescriptor)?;
+        cursor += len;
+    }
+    if let Some(acl) = sacl {
+        output[12..16].copy_from_slice(&(cursor as u32).to_le_bytes());
+        output[cursor..cursor + acl.len()].copy_from_slice(acl.bytes());
+        cursor += acl.len();
+    }
+    if let Some(acl) = dacl {
+        output[16..20].copy_from_slice(&(cursor as u32).to_le_bytes());
+        output[cursor..cursor + acl.len()].copy_from_slice(acl.bytes());
+    }
+    Ok(required)
+}
+
 /// Construct the self-relative security-descriptor subset selected by the
 /// public OWNER/GROUP/DACL/SACL security-information bits. Components are
 /// relaid out in owner, group, SACL, DACL order with fresh little-endian
@@ -898,6 +1072,58 @@ mod tests {
             write_query_security_descriptor(&source, 0x10, &mut output),
             Err(SecurityDescriptorQueryError::InvalidInformation)
         );
+    }
+
+    fn empty_security_descriptor() -> std::vec::Vec<u8> {
+        let mut bytes = std::vec::Vec::new();
+        bytes.push(SECURITY_DESCRIPTOR_REVISION);
+        bytes.push(0);
+        bytes.extend_from_slice(&SE_SELF_RELATIVE.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn set_security_descriptor_nulls_selected_dacl_and_preserves_owner_group() {
+        let source = descriptor_fixture();
+        let update = empty_security_descriptor();
+        let mut output = [0u8; 128];
+        let len =
+            write_set_security_descriptor(&source, &update, DACL_SECURITY_INFORMATION, &mut output)
+                .unwrap();
+        assert_eq!(len, 52);
+        let merged = SecurityDescriptorView::parse(&output[..len]).unwrap();
+        assert_eq!(merged.owner().unwrap().unwrap().0, subject());
+        assert_eq!(merged.group().unwrap().unwrap().0, subject());
+        assert!(matches!(
+            merged.dacl_presence().unwrap(),
+            DaclPresence::Null
+        ));
+    }
+
+    #[test]
+    fn set_security_descriptor_requires_selected_owner_and_validates_information() {
+        let source = descriptor_fixture();
+        let update = empty_security_descriptor();
+        let mut output = [0u8; 128];
+        assert_eq!(
+            write_set_security_descriptor(
+                &source,
+                &update,
+                OWNER_SECURITY_INFORMATION,
+                &mut output,
+            ),
+            Err(SecurityDescriptorSetError::MissingSecurityComponent)
+        );
+        assert_eq!(
+            write_set_security_descriptor(&source, &update, 0x10, &mut output),
+            Err(SecurityDescriptorSetError::InvalidInformation)
+        );
+        let len = write_set_security_descriptor(&source, &update, 0, &mut output).unwrap();
+        assert_eq!(&output[..len], source.as_slice());
     }
 
     fn token_subject(index: u32) -> Sid {

@@ -12,7 +12,8 @@ use crate::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
 use crate::object_namespace::{NamespaceError, ObjectDirectory};
 use crate::scheduler::Scheduler;
 use crate::security::{
-    write_query_security_descriptor, AccessToken, SecurityDescriptorQueryError,
+    write_query_security_descriptor, write_set_security_descriptor, AccessToken,
+    SecurityDescriptorQueryError, SecurityDescriptorSetError, SecurityDescriptorView,
     DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
     SACL_SECURITY_INFORMATION,
 };
@@ -2620,6 +2621,70 @@ pub fn nt_query_security_object<const N: usize, const H: usize>(
     }
 }
 
+/// Replace selected owner/group/DACL/SACL components of a stored object
+/// security descriptor. This narrow foundation checks only handle access bits;
+/// production token privileges, object-type-specific security methods,
+/// mandatory-label policy, inheritance, canonicalization ordering, and exact
+/// validation order are not yet modeled.
+pub fn nt_set_security_object<const N: usize, const H: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+    security_information: u32,
+    update: &[u8],
+) -> NtStatus {
+    let Ok((object, type_tag, granted_access)) = handles.inspect(handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if security_information & !crate::security::QUERY_SECURITY_INFORMATION_MASK != 0 {
+        return NtStatus::INVALID_PARAMETER;
+    }
+    if SecurityDescriptorView::parse(update).is_err() {
+        return NtStatus::INVALID_SECURITY_DESCR;
+    }
+    let mut required_access = 0u32;
+    if security_information & (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION) != 0 {
+        required_access |= crate::access::WRITE_OWNER;
+    }
+    if security_information & DACL_SECURITY_INFORMATION != 0 {
+        required_access |= crate::access::WRITE_DAC;
+    }
+    if security_information & SACL_SECURITY_INFORMATION != 0 {
+        required_access |= crate::access::ACCESS_SYSTEM_SECURITY;
+    }
+    if granted_access & required_access != required_access {
+        return NtStatus::ACCESS_DENIED;
+    }
+    if security_information == 0 {
+        return NtStatus::SUCCESS;
+    }
+    let existing = match objects.security_descriptor(object, type_tag) {
+        Ok(Some(descriptor)) => descriptor,
+        Ok(None) => return NtStatus::NOT_IMPLEMENTED,
+        Err(_) => return NtStatus::INVALID_HANDLE,
+    };
+    let mut merged = [0u8; crate::object::OBJECT_SECURITY_DESCRIPTOR_CAPACITY];
+    let len =
+        match write_set_security_descriptor(existing, update, security_information, &mut merged) {
+            Ok(len) => len,
+            Err(SecurityDescriptorSetError::InvalidInformation) => {
+                return NtStatus::INVALID_PARAMETER
+            }
+            Err(SecurityDescriptorSetError::MalformedSecurityDescriptor)
+            | Err(SecurityDescriptorSetError::MissingSecurityComponent) => {
+                return NtStatus::INVALID_SECURITY_DESCR
+            }
+            Err(SecurityDescriptorSetError::OutputTooSmall { .. }) => {
+                return NtStatus::INSUFFICIENT_RESOURCES
+            }
+        };
+    match objects.assign_security(object, type_tag, Some(&merged[..len])) {
+        Ok(()) => NtStatus::SUCCESS,
+        Err(ObjectError::SecurityDescriptorTooLarge) => NtStatus::INSUFFICIENT_RESOURCES,
+        Err(_) => NtStatus::UNSUCCESSFUL,
+    }
+}
+
 pub const CORE_DISPATCHER_MULTI_WAIT_MAX_HANDLES: usize = 8;
 
 /// Nonblocking type-dispatched wait over multiple core dispatcher handles.
@@ -4478,6 +4543,69 @@ mod tests {
         assert_eq!(
             decode_nt_wait_timeout(Some(99)),
             NtWaitTimeoutValue::Absolute100ns(99)
+        );
+    }
+
+    #[test]
+    fn set_security_object_nulls_dacl_and_enforces_write_access() {
+        let sid = security_subject();
+        let descriptor = security_descriptor_with_allow(sid, EVENT_QUERY_STATE);
+        let mut empty_descriptor = std::vec::Vec::new();
+        empty_descriptor.push(crate::security::SECURITY_DESCRIPTOR_REVISION);
+        empty_descriptor.push(0);
+        empty_descriptor.extend_from_slice(&crate::security::SE_SELF_RELATIVE.to_le_bytes());
+        empty_descriptor.extend_from_slice(&[0; 16]);
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<2>::new();
+        let object = objects
+            .create_with_security(ObjectTypeTag::Event, Some(&descriptor))
+            .unwrap();
+        let handle = handles
+            .open(&mut objects, object, ObjectTypeTag::Event, EVENT_ALL_ACCESS)
+            .unwrap();
+        assert_eq!(
+            nt_set_security_object(
+                &mut objects,
+                &handles,
+                handle,
+                DACL_SECURITY_INFORMATION,
+                &empty_descriptor,
+            ),
+            NtStatus::SUCCESS
+        );
+        let stored = objects
+            .security_descriptor(object, ObjectTypeTag::Event)
+            .unwrap()
+            .unwrap();
+        let stored = crate::security::SecurityDescriptorView::parse(stored).unwrap();
+        assert!(matches!(
+            stored.dacl_presence().unwrap(),
+            crate::security::DaclPresence::Null
+        ));
+        assert_eq!(stored.owner().unwrap().unwrap().0, sid);
+        assert_eq!(stored.group().unwrap().unwrap().0, sid);
+
+        let restricted = handles
+            .open(
+                &mut objects,
+                object,
+                ObjectTypeTag::Event,
+                EVENT_QUERY_STATE,
+            )
+            .unwrap();
+        assert_eq!(
+            nt_set_security_object(
+                &mut objects,
+                &handles,
+                restricted,
+                DACL_SECURITY_INFORMATION,
+                &empty_descriptor,
+            ),
+            NtStatus::ACCESS_DENIED
+        );
+        assert_eq!(
+            nt_set_security_object(&mut objects, &handles, restricted, 0, &empty_descriptor),
+            NtStatus::SUCCESS
         );
     }
 

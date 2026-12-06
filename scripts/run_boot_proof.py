@@ -80,6 +80,7 @@ PROOF_MARKERS = [
     "NORTH: object syscall invalid handle proof ok",
     "NORTH: object syscall close proof ok",
     "NORTH: object syscall security query proof ok",
+    "NORTH: object syscall security set proof ok",
     "NORTH: object security descriptor marshaling proof ok",
     "NORTH: exception vector 0 error 0x0 rip 0x",
     "NORTH: controlled bugcheck exception",

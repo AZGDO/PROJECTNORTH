@@ -1,0 +1,29 @@
+id = "NT-SE-0006"
+title = "Self-relative security descriptor update merge foundation"
+state = "specified"
+owner = "security"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/security.rs"
+tests = ["cargo test --workspace: north-core security-descriptor update merge and object access tests", "scripts/run_boot_proof.py: ring3 target-numbered NtSetSecurityObject NULL-DACL mutation evidence", "analysis/evidence/NT-SE-0006-blackbox-set-security.json: Windows black-box update ordering and component-removal facts"]
+
+[behavior]
+summary = "The security foundation can merge a self-relative security-descriptor update into an existing descriptor for the documented OWNER_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, DACL_SECURITY_INFORMATION, and SACL_SECURITY_INFORMATION bits. Unselected owner/group/SACL/DACL components are preserved. Selected owner/group components must be present in the update. Selecting a DACL or SACL whose update has no present ACL produces a NULL ACL rather than deleting the present control bit. Components are relaid out canonically in owner/group/SACL/DACL order and the fixed-capacity object store is updated only after the complete merged descriptor is constructed."
+preconditions = ["input and existing descriptors are validated self-relative security descriptors", "label, attribute, scope, process-trust, conditional ACE, and other non-owner/group/SACL/DACL information classes are outside this narrow foundation", "the narrow syscall proof requires WRITE_OWNER for owner/group selection, WRITE_DAC for DACL selection, and ACCESS_SYSTEM_SECURITY for SACL selection using handle access bits only", "the proof object store has a fixed 128-byte descriptor capacity"]
+requirements = [
+  "zero security-information bits still require a readable structurally valid descriptor pointer but produce no object-security mutation",
+  "unsupported nonzero information bits are explicit invalid-information errors in this narrow foundation",
+  "selected absent owner or group components produce an invalid-security-descriptor error without mutation",
+  "selected absent or NULL DACL/SACL components produce a NULL ACL with the corresponding present control bit set",
+  "unselected components and relevant defaulted/inheritance/protection control bits are preserved",
+  "merged descriptors are fully constructed before object storage mutation so failures are transactional",
+]
+uncertainty = [
+  "This is structural update merging only and is not complete NtSetSecurityObject semantics",
+  "the black-box observations were recorded on Windows build 20348, which is not one of the target builds; target-version confirmation remains open",
+  "complete token privilege policy, SeSecurityPrivilege auditing behavior, object-type-specific security methods, mandatory labels, resource attributes, central policy, conditional/object ACE transformations, inheritance, canonicalization rules, absolute descriptors, exact control-bit filtering, exact NTSTATUS validation order, cross-type object coverage, user-memory alignment faults, and concurrency semantics remain unimplemented",
+]
+
+[provenance]
+notes = "Uses the documented public security-information bit meanings and self-relative security-descriptor layout plus controlled black-box observations recorded in analysis/evidence/NT-SE-0006-blackbox-set-security.json. No Microsoft implementation code or decompiler pseudocode is used."
