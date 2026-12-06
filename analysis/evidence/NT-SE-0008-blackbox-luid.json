@@ -1,0 +1,8 @@
+{
+ "target": "windows build 20348 (non-target host; low confidence)",
+ "success": "0x0",
+ "first_value": "0xacce0",
+ "second_delta": 1,
+ "null_output": "0xc0000005",
+ "method": "ctypes/ntdll probe allocating two consecutive LUIDs"
+}

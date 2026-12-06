@@ -163,6 +163,8 @@ static mut PROOF_SECTION_VIEWS: [Option<(u64, u64)>; 4] = [None; 4];
 static mut PROOF_SYMLINKS: north_core::system_calls::SymbolicLinkObjectTable<2> =
     north_core::system_calls::SymbolicLinkObjectTable::new();
 static mut PROOF_HIVE: north_cm::RegistryHive<24, 24> = north_cm::RegistryHive::new(true);
+static mut PROOF_LUID_ALLOCATOR: north_core::system_calls::LuidAllocator =
+    north_core::system_calls::LuidAllocator::new();
 static mut PROOF_FILE_STORE: north_core::file::FileStore<4> =
     north_core::file::FileStore::new(true);
 static mut WAIT_EVENT_HANDLE: u32 = u32::MAX;
@@ -554,6 +556,7 @@ const SYSCALL_QUERY_INFORMATION_TOKEN_SERVICE: u64 = 0x21;
 const SYSCALL_QUERY_MULTIPLE_VALUE_KEY_SERVICE: u64 = 0x161;
 const SYSCALL_DEVICE_IO_CONTROL_FILE_SERVICE: u64 = 0x7;
 const SYSCALL_FS_CONTROL_FILE_SERVICE: u64 = 0x39;
+const SYSCALL_ALLOCATE_LOCALLY_UNIQUE_ID_SERVICE: u64 = 0x73;
 const SYSCALL_OPEN_FILE_SERVICE: u64 = 0x33;
 const SYSCALL_DELETE_FILE_SERVICE: u64 = 0xdb;
 const SYSCALL_QUERY_KEY_SERVICE: u64 = 0x16;
@@ -1853,6 +1856,30 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
         }
         serial::print_str("NORTH: file syscall query information proof ok\n");
+        return 0;
+    }
+    if service == SYSCALL_ALLOCATE_LOCALLY_UNIQUE_ID_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if !unsafe { probe_user_writable_memory(root, argument0, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let allocator = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_LUID_ALLOCATOR) };
+        let mut output = [0u8; 8];
+        let status =
+            north_core::system_calls::nt_allocate_locally_unique_id(allocator, &mut output);
+        if status != north_core::NtStatus::SUCCESS {
+            return u64::from(status.0);
+        }
+        if !unsafe { write_user_memory(root, argument0, output.as_ptr(), 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        serial::print_str(
+            "NORTH: luid allocate proof ok
+",
+        );
         return 0;
     }
     if service == SYSCALL_FS_CONTROL_FILE_SERVICE {
@@ -9977,6 +10004,32 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0xe2, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_FILE_SYSTEM_CONTROL_REJECTED / jz past ud2 / ud2 if fs control was not rejected
+        0x49, 0xba, 0x50, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 928 (luid output)
+        0xb8, 0x73, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALLOCATE_LOCALLY_UNIQUE_ID_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if first luid allocation failed
+        0xa1, 0x50, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 928] (first luid low)
+        0x3d, 0x00, 0x10, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, 0x1000 / jz past ud2 / ud2 if first luid mismatched
+        0x49, 0xba, 0x58, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 920 (second luid output)
+        0xb8, 0x73, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALLOCATE_LOCALLY_UNIQUE_ID_SERVICE
+        0x0f, 0x05, // syscall
+        0xa1, 0x58, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 920] (second luid low)
+        0x3d, 0x01, 0x10, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, 0x1001 / jz past ud2 / ud2 if second luid not incremented
+        0x31, 0xd2, // xor edx, edx
+        0x49, 0xba, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov r10, 0 (null output)
+        0xb8, 0x73, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALLOCATE_LOCALLY_UNIQUE_ID_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null luid output was not rejected
         0x48, 0xc7, 0x44, 0x24, 0x28, 0x04, 0x00, 0x00,
         0x00, // mov qword [rsp + 0x28], 4 (FileBasicInformation short buffer)
         0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,

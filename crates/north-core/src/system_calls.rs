@@ -4344,6 +4344,43 @@ pub fn nt_query_information_token<const N: usize, const H: usize, const SUBJECTS
     }
 }
 
+/// Fixed-capacity-free monotonically increasing locally unique identifier allocator.
+#[derive(Clone, Copy, Debug)]
+pub struct LuidAllocator {
+    next: u64,
+}
+
+impl LuidAllocator {
+    /// Creates an allocator whose first identifier is `0x1000`, matching the
+    /// documented low range of locally unique identifiers being reserved.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { next: 0x1000 }
+    }
+
+    /// Allocates the next identifier, advancing by one per call.
+    pub fn allocate(&mut self) -> u64 {
+        let value = self.next;
+        self.next = self.next.wrapping_add(1);
+        value
+    }
+}
+
+impl Default for LuidAllocator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Narrow NtAllocateLocallyUniqueId foundation: monotonic identifier output.
+pub fn nt_allocate_locally_unique_id(allocator: &mut LuidAllocator, output: &mut [u8]) -> NtStatus {
+    if output.len() < 8 {
+        return NtStatus::BUFFER_TOO_SMALL;
+    }
+    output[..8].copy_from_slice(&allocator.allocate().to_le_bytes());
+    NtStatus::SUCCESS
+}
+
 /// Narrow NtFsControlFile foundation: validates the file handle and reports
 /// rejection semantics for a file store without filesystem-control support.
 pub fn nt_fs_control_file<const N: usize, const H: usize, const FILES: usize>(
@@ -7791,6 +7828,26 @@ mod tests {
         assert_eq!(
             nt_delete_value_key(&objects, &handles, &mut hive, parent, "nm"),
             NtStatus::OBJECT_NAME_NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn allocate_locally_unique_id_increments() {
+        let mut allocator = LuidAllocator::new();
+        let mut output = [0u8; 8];
+        assert_eq!(
+            nt_allocate_locally_unique_id(&mut allocator, &mut output),
+            NtStatus::SUCCESS
+        );
+        let first = u64::from_le_bytes(output);
+        assert_eq!(
+            nt_allocate_locally_unique_id(&mut allocator, &mut output),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u64::from_le_bytes(output), first + 1);
+        assert_eq!(
+            nt_allocate_locally_unique_id(&mut allocator, &mut output[..4]),
+            NtStatus::BUFFER_TOO_SMALL
         );
     }
 

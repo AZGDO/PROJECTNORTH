@@ -81,6 +81,7 @@ PROOF_MARKERS = [
     "NORTH: registry syscall query multiple value proof ok",
     "NORTH: file syscall device io control proof ok",
     "NORTH: file syscall fs control proof ok",
+    "NORTH: luid allocate proof ok",
     "NORTH: file syscall write proof ok",
     "NORTH: file syscall read proof ok",
     "NORTH: file syscall query information proof ok",

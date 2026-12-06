@@ -125,7 +125,7 @@ id = "se"
 name = "Security reference monitor"
 owner = "security"
 state = "partial"
-specs = ["NT-SE-0001", "NT-SE-0002", "NT-SE-0003", "NT-SE-0004", "NT-SE-0005", "NT-SE-0006", "NT-SE-0007"]
+specs = ["NT-SE-0001", "NT-SE-0002", "NT-SE-0003", "NT-SE-0004", "NT-SE-0005", "NT-SE-0006", "NT-SE-0007", "NT-SE-0008"]
 notes = "NT SID/ACL binary parsing, self-relative security-descriptor structural parsing including NULL DACL distinctions, ordered core DACL evaluation, fixed-capacity object security checked-handle integration, and narrow owner/group/SACL/DACL query-descriptor construction and target-numbered NtQuerySecurityObject marshaling with black-box-informed zero-information and LengthNeeded ordering plus narrow owner/group/SACL/DACL update merging and target-numbered NtSetSecurityObject NULL-DACL mutation are implemented with host tests; tokens, owner/generic/MAXIMUM_ALLOWED policy, privileges, auditing, impersonation, integrity levels, and complete object security semantics remain missing"
 
 [[component]]

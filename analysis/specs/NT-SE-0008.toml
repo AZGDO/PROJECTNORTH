@@ -1,0 +1,28 @@
+id = "NT-SE-0008"
+title = "NtAllocateLocallyUniqueId monotonic identifier allocation"
+state = "specified"
+owner = "security"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-SE-0008-blackbox-luid.json: Windows build 20348 locally unique identifier probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered locally unique identifier allocation",
+]
+
+[behavior]
+summary = "NtAllocateLocallyUniqueId writes an eight-byte locally unique identifier that increases monotonically by one per call within a boot lifetime."
+preconditions = ["single boot-time allocator"]
+requirements = [
+    "each successful call writes eight bytes strictly greater than the previous allocation",
+    "consecutive allocations observed on Windows increase by exactly one",
+    "a null output pointer is STATUS_ACCESS_VIOLATION",
+]
+uncertainty = [
+    "the initial identifier value is system-dependent; the proof allocator starts at 0x1000 rather than matching any particular boot",
+    "high-part sign semantics, wrap behavior, and cross-processor concurrency ordering are unverified",
+]
+
+[provenance]
+notes = "Increment-by-one behavior and null-output access violation probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
