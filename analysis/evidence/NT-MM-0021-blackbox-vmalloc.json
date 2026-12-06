@@ -1,0 +1,16 @@
+{
+  "spec": "NT-MM-0021",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "commit_only_base0": "0x0",
+    "explicit_commit_free": "0xc0000018",
+    "commit_oversize": "0xc0000018",
+    "type_zero": "0xc000000d",
+    "type_badbit": "0xc000000d",
+    "size_zero": "0xc000000d",
+    "bad_protect": "0xc0000045",
+    "zerobits21": "0xc000000d",
+    "zerobits64": "0xc000000d"
+  }
+}

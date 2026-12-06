@@ -1,0 +1,18 @@
+id = "NT-MM-0021"
+title = "Virtual memory allocation commit and zerobits probes"
+state = "specified"
+owner = "mm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-mm/src/virtual_memory.rs"
+tests = ["analysis/evidence/NT-MM-0021-blackbox-vmalloc.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Commit-only allocation at a zero base auto-reserves and succeeds, while explicit-base commit on free memory is STATUS_CONFLICTING_ADDRESSES; committing beyond a reservation is STATUS_CONFLICTING_ADDRESSES; zero-size or missing type bits are STATUS_INVALID_PARAMETER; invalid protections are STATUS_INVALID_PAGE_PROTECTION; nonzero zero-bits are STATUS_INVALID_PARAMETER on this host."
+preconditions = ["user caller"]
+requirements = ["commit-only at base zero auto-reserves", "explicit-base commit on free memory is STATUS_CONFLICTING_ADDRESSES", "oversize commits are STATUS_CONFLICTING_ADDRESSES", "invalid types and sizes are STATUS_INVALID_PARAMETER", "invalid protections are STATUS_INVALID_PAGE_PROTECTION"]
+uncertainty = ["probe build is not a declared target build", "valid zero-bits ranges are host-dependent"]
+
+[provenance]
+notes = "Virtual memory allocation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
