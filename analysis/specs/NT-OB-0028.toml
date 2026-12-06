@@ -1,0 +1,18 @@
+id = "NT-OB-0028"
+title = "Object open name validation probes"
+state = "specified"
+owner = "ob"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/object.rs"
+tests = ["analysis/evidence/NT-OB-0028-blackbox-openname.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Named object opens validate object-attributes length with STATUS_INVALID_PARAMETER for short lengths, report missing objects as STATUS_OBJECT_NAME_NOT_FOUND, empty names as 0xC000003B, and odd-length unicode names as STATUS_OBJECT_NAME_INVALID."
+preconditions = ["user caller"]
+requirements = ["short object attributes are STATUS_INVALID_PARAMETER", "missing names are STATUS_OBJECT_NAME_NOT_FOUND", "empty names are 0xC000003B", "odd unicode lengths are STATUS_OBJECT_NAME_INVALID"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Object name validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

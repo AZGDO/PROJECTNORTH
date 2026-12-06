@@ -1,0 +1,11 @@
+{
+  "spec": "NT-OB-0028",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "open_missing": "0xc0000034",
+    "oa_len24": "0xc000000d",
+    "oa_nullname": "0xc000003b",
+    "oa_oddlen": "0xc0000033"
+  }
+}
