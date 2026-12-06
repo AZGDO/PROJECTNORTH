@@ -7834,8 +7834,6 @@ pub fn nt_wait_multiple_core_dispatcher_objects_zero_timeout<
 pub const DUPLICATE_CLOSE_SOURCE: u32 = 0x0000_0001;
 pub const DUPLICATE_SAME_ATTRIBUTES: u32 = 0x0000_0002;
 pub const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0004;
-const DUPLICATE_KNOWN_OPTIONS: u32 =
-    DUPLICATE_CLOSE_SOURCE | DUPLICATE_SAME_ATTRIBUTES | DUPLICATE_SAME_ACCESS;
 
 /// Duplicate a handle inside one fixed process handle table. This internal
 /// foundation models same-process duplication only: requested access must be a
@@ -7849,9 +7847,8 @@ pub fn nt_duplicate_handle<const N: usize, const H: usize>(
     desired_access: u32,
     options: u32,
 ) -> Result<u32, NtStatus> {
-    if options & !DUPLICATE_KNOWN_OPTIONS != 0 {
-        return Err(NtStatus::INVALID_PARAMETER);
-    }
+    // Probe-corrected NT-OB-0025: unknown duplication option bits are ignored
+    // on the probe host rather than rejected.
     let (object, type_tag, source_access) = match handles.inspect(source_handle) {
         Ok(inspected) => inspected,
         Err(_) => return Err(NtStatus::INVALID_HANDLE),
@@ -8942,10 +8939,12 @@ mod tests {
             Ok(object)
         );
         let _ = handles.close(&mut objects, expanded);
-        assert_eq!(
-            nt_duplicate_handle(&mut objects, &mut handles, source, 0, 0x8000_0000),
-            Err(NtStatus::INVALID_PARAMETER)
-        );
+        // Probe-corrected NT-OB-0025: unknown duplication option bits are
+        // ignored on the probe host rather than rejected.
+        let unknown_options =
+            nt_duplicate_handle(&mut objects, &mut handles, source, 0, 0x8000_0000)
+                .expect("unknown option bits are ignored");
+        let _ = handles.close(&mut objects, unknown_options);
         // Probe-corrected NT-OB-0019: same-access combined with nonzero
         // desired access succeeds with the source mask.
         let combined =

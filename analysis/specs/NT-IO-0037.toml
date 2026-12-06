@@ -1,0 +1,18 @@
+id = "NT-IO-0037"
+title = "Io completion post and remove ordering probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-IO-0037-blackbox-iocorder.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Io completion posts queue FIFO: posts are removed in posting order with their key and context pairs; removing from an empty port times out; bogus handles are STATUS_INVALID_HANDLE."
+preconditions = ["user caller"]
+requirements = ["posts succeed", "removals are FIFO ordered", "empty removals time out", "bogus handles are STATUS_INVALID_HANDLE"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Io completion ordering probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

@@ -1,0 +1,13 @@
+{
+  "spec": "NT-OB-0025",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "dup_opt0": "0x0",
+    "dup_same_access": "0x0",
+    "dup_close_source": "0x0",
+    "dup_bit2": "0x0",
+    "dup_ones": "0x0",
+    "dup_zero_access": "0x0"
+  }
+}

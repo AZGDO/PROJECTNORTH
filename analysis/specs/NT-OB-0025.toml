@@ -1,0 +1,18 @@
+id = "NT-OB-0025"
+title = "Duplication options validation probes"
+state = "specified"
+owner = "ob"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-OB-0025-blackbox-dupopts.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Handle duplication accepts arbitrary option bits including unknown ones; zero desired access without DUPLICATE_SAME_ACCESS also succeeds; close-source closes the source handle."
+preconditions = ["user caller", "source and target process handles"]
+requirements = ["unknown option bits are ignored", "zero desired access duplication succeeds", "close-source invalidates the source handle"]
+uncertainty = ["probe build is not a declared target build", "usability of zero-access duplicates is unprobed"]
+
+[provenance]
+notes = "Duplication validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

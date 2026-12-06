@@ -1,0 +1,11 @@
+{
+  "spec": "NT-IO-0037",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "post": "0x0",
+    "fifo_order": "keys removed in post order 11 then 55",
+    "remove_empty": "0x102",
+    "remove_bogus": "0xc0000008"
+  }
+}
