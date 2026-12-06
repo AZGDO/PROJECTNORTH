@@ -437,19 +437,20 @@ impl<const WAITERS: usize> Timer<WAITERS> {
     }
 
     /// Program a one-shot or periodic relative expiration. A zero period is
-    /// one-shot. Reprogramming replaces the previous due time and does not
-    /// alter current signal state or already queued waiters.
+    /// one-shot. Reprogramming replaces the previous due time and rearms the
+    /// timer to the nonsignaled state without altering already queued waiters.
     pub fn set_relative(
         &mut self,
         now: u64,
         due_in_ticks: u64,
         period_ticks: u64,
     ) -> Result<(), TimerError> {
-        self.due_tick = Some(
-            now.checked_add(due_in_ticks)
-                .ok_or(TimerError::InvalidDueTime)?,
-        );
+        let due_tick = now
+            .checked_add(due_in_ticks)
+            .ok_or(TimerError::InvalidDueTime)?;
+        self.due_tick = Some(due_tick);
         self.period_ticks = period_ticks;
+        self.signaled = false;
         Ok(())
     }
 
@@ -744,6 +745,18 @@ mod tests {
             scheduler.thread(thread).unwrap().state,
             ThreadState::Waiting
         );
+    }
+
+    #[test]
+    fn timer_rearm_clears_signal_without_changing_queued_waiters() {
+        let mut scheduler = Scheduler::<1>::new();
+        let mut timer = Timer::<1>::new(TimerType::Notification);
+        timer.set_relative(10, 2, 0).unwrap();
+        assert_eq!(timer.expire_due(12, &mut scheduler), Ok(true));
+        assert!(timer.signaled());
+        timer.set_relative(12, 5, 0).unwrap();
+        assert!(!timer.signaled());
+        assert_eq!(timer.due_tick(), Some(17));
     }
 
     #[test]

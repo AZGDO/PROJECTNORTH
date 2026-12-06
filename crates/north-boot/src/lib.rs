@@ -1250,17 +1250,68 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(status.0);
     }
     if service == SYSCALL_TIMER_SET_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument1 == 0 {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut due_time = 0u64;
+        if !unsafe {
+            copy_user_memory(
+                root,
+                argument1,
+                core::ptr::from_mut(&mut due_time).cast::<u8>(),
+                core::mem::size_of::<u64>(),
+            )
+        } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if due_time != 0 {
+            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+        }
+        if argument2 != 0 || argument3 != 0 {
+            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+        }
+        let Some(resume_timer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(period) = (unsafe { syscall_user_stack_argument(root, 5) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(previous_state_pointer) = (unsafe { syscall_user_stack_argument(root, 6) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if resume_timer != 0 || period != 0 {
+            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+        }
+        if previous_state_pointer != 0
+            && !unsafe { probe_user_writable_memory(root, previous_state_pointer, 1) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
         let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
+        let previous_state = handles
+            .inspect(argument0 as u32)
+            .ok()
+            .and_then(|(object, _, _)| timers.timer_for_object(object))
+            .is_some_and(|timer| timer.signaled());
         let status = nt_set_timer(objects, handles, timers, argument0 as u32, 0, 0, 0);
         if status == north_core::NtStatus::SUCCESS {
+            if previous_state_pointer != 0 {
+                let byte = u8::from(previous_state);
+                if !unsafe {
+                    write_user_memory(root, previous_state_pointer, core::ptr::from_ref(&byte), 1)
+                } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str("NORTH: object syscall timer set state proof ok\n");
+            }
             let _ = nt_expire_due_timers(objects, timers, scheduler, 0);
         }
         serial::print_fmt(format_args!(
-            "NORTH: object syscall timer set status {:#x}
-",
+            "NORTH: object syscall timer set status {:#x}\n",
             status.0
         ));
         return u64::from(status.0);
@@ -3594,8 +3645,55 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xa1, 0xb8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 72]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0x48, 0xba, 0x98, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 104 (already-due zero LARGE_INTEGER)
+        0x45, 0x31, 0xc0, // xor r8d, r8d (null APC routine)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (null timer context)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 0 (fifth argument: do not resume)
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], 0 (sixth argument: nonperiodic)
+        0x48, 0xb8, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 80 (previous-state output)
+        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (seventh argument)
         0xb8, 0x62, 0x00, 0x00, 0x00, // mov eax, SYSCALL_TIMER_SET_SERVICE
         0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if timer set failed
+        0xa0, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov al, [USER_STACK_TOP - 80] (previous timer state)
+        0x84, 0xc0, // test al, al
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if new timer previous state was not clear
+        0x48, 0xa1, 0xb8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 72]
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x48, 0xba, 0x98, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 104 (already-due zero LARGE_INTEGER)
+        0x45, 0x31, 0xc0, // xor r8d, r8d (null APC routine)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (null timer context)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 0 (fifth argument: do not resume)
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], 0 (sixth argument: nonperiodic)
+        0x48, 0xb8, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 80 (previous-state output)
+        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (seventh argument)
+        0xb8, 0x62, 0x00, 0x00, 0x00, // mov eax, SYSCALL_TIMER_SET_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if timer rearm failed
+        0xa0, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov al, [USER_STACK_TOP - 80] (previous timer state)
+        0x3c, 0x01, // cmp al, 1
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if rearmed timer previous state was not signaled
         0x48, 0xa1, 0xb8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 72]
         0x49, 0x89, 0xc2, // mov r10, rax
@@ -4115,12 +4213,29 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 120]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0x48, 0xba, 0x98, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 104 (already-due zero LARGE_INTEGER)
+        0x45, 0x31, 0xc0, // xor r8d, r8d (null APC routine)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (null timer context)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 0 (fifth argument: do not resume)
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], 0 (sixth argument: nonperiodic)
+        0x48, 0xb8, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 80 (previous-state output)
+        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (seventh argument)
         0xb8, 0x62, 0x00, 0x00, 0x00, // mov eax, SYSCALL_TIMER_SET_SERVICE
         0x0f, 0x05, // syscall
         0x85, 0xc0, // test eax, eax
         0x75, 0x02, // jne ud2
         0xeb, 0x02, // jmp past ud2
         0x0f, 0x0b, // ud2 if opened timer set failed
+        0xa0, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov al, [USER_STACK_TOP - 80] (previous timer state)
+        0x84, 0xc0, // test al, al
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if opened timer previous state was not clear
         0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 120]
         0x49, 0x89, 0xc2, // mov r10, rax
