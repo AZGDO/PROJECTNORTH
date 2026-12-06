@@ -1690,6 +1690,147 @@ unsafe fn resolve_namespace_symlinks(
     (current, current_len)
 }
 
+fn proof_wait_multiple_common(
+    count: u64,
+    wait_handles: &[u32],
+    argument2: u64,
+    timeout_pointer: u64,
+) -> u64 {
+    let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+    let argument0 = count;
+    let timeout_value = if timeout_pointer == 0 {
+        NtWaitTimeoutValue::Infinite
+    } else {
+        let mut raw_timeout = 0u64;
+        let timeout_copied = unsafe {
+            copy_user_memory(
+                root,
+                timeout_pointer,
+                core::ptr::from_mut(&mut raw_timeout).cast::<u8>(),
+                core::mem::size_of::<u64>(),
+            )
+        };
+        if !timeout_copied {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        decode_nt_wait_timeout(Some(raw_timeout as i64))
+    };
+    let finite_timeout = match timeout_value {
+        NtWaitTimeoutValue::Infinite | NtWaitTimeoutValue::Zero => None,
+        NtWaitTimeoutValue::Relative100ns(interval) => {
+            const PROOF_WAIT_TICK_PERIOD_100NS: u64 = 10_000;
+            let Some(ticks) =
+                relative_100ns_to_ticks_rounding_up(interval, PROOF_WAIT_TICK_PERIOD_100NS)
+            else {
+                return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            };
+            Some(north_core::multiwait::MultiWaitTimeout {
+                relative_ticks: ticks,
+                current_ticks: unsafe {
+                    core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS))
+                },
+            })
+        }
+        NtWaitTimeoutValue::Absolute100ns(due) => {
+            const PROOF_WAIT_TICK_PERIOD_100NS: u64 = 10_000;
+            const PROOF_SYSTEM_TIME_100NS: u64 = 0;
+            let Some(ticks) = absolute_100ns_to_ticks_rounding_up(
+                PROOF_SYSTEM_TIME_100NS,
+                due,
+                PROOF_WAIT_TICK_PERIOD_100NS,
+            ) else {
+                return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            };
+            Some(north_core::multiwait::MultiWaitTimeout {
+                relative_ticks: ticks,
+                current_ticks: unsafe {
+                    core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS))
+                },
+            })
+        }
+    };
+    let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+    let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+    let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
+    let semaphores = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SEMAPHORES) };
+    let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
+    let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
+    let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
+    let mut status = if matches!(timeout_value, NtWaitTimeoutValue::Zero) {
+        nt_wait_multiple_core_dispatcher_objects_zero_timeout(
+            objects,
+            handles,
+            &mut CoreDispatcherTables {
+                events,
+                semaphores,
+                mutants,
+                timers,
+            },
+            scheduler,
+            &wait_handles[..argument0 as usize],
+            argument2 != 0,
+        )
+    } else {
+        if argument2 == 0 {
+            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+        }
+        let multiwaits = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MULTIWAITS) };
+        north_core::multiwait::nt_wait_multiple_core_dispatcher_objects_wait_any(
+            objects,
+            handles,
+            &mut CoreDispatcherTables {
+                events,
+                semaphores,
+                mutants,
+                timers,
+            },
+            scheduler,
+            multiwaits,
+            finite_timeout,
+            &wait_handles[..argument0 as usize],
+        )
+    };
+    if status == north_core::NtStatus::PENDING {
+        let entry_ticks =
+            unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS)) };
+        let _elapsed = unsafe { proof_idle_until_woken(entry_ticks) };
+        let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
+        let semaphores = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SEMAPHORES) };
+        let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
+        let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
+        status = nt_wait_multiple_core_dispatcher_objects_zero_timeout(
+            objects,
+            handles,
+            &mut CoreDispatcherTables {
+                events,
+                semaphores,
+                mutants,
+                timers,
+            },
+            scheduler,
+            &wait_handles[..argument0 as usize],
+            true,
+        );
+    }
+    serial::print_fmt(format_args!(
+        "NORTH: object syscall multiwait status {:#x}\n",
+        status.0
+    ));
+    if argument0 == 2 && argument2 == 0 && status == north_core::NtStatus::SUCCESS {
+        serial::print_str("NORTH: object syscall multiwait proof ok\n");
+    }
+    if timeout_pointer != 0 && status == north_core::NtStatus::SUCCESS {
+        serial::print_str("NORTH: object syscall multiwait timeout proof ok\n");
+    }
+    if timeout_pointer != 0 && status == north_core::NtStatus::TIMEOUT {
+        serial::print_str("NORTH: object syscall multiwait block timeout proof ok\n");
+    }
+    if timeout_pointer == 0 && argument2 == 1 && status == north_core::NtStatus::SUCCESS {
+        serial::print_str("NORTH: object syscall multiwait wake proof ok\n");
+    }
+    u64::from(status.0)
+}
+
 fn vm_page_permissions(protection: u32) -> PagePermissions {
     match protection {
         PAGE_NOACCESS => PagePermissions {
@@ -5268,11 +5409,42 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return 0;
     }
     if service == SYSCALL_WAIT_MULTIPLE32_SERVICE {
+        if argument0 == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_1.0);
+        }
+        if argument0 > north_core::system_calls::CORE_DISPATCHER_MULTI_WAIT_MAX_HANDLES as u64
+            || argument2 > 1
+            || argument3 != 0
+        {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let byte_len = match (argument0 as usize).checked_mul(core::mem::size_of::<u32>()) {
+            Some(len) => len,
+            None => return u64::from(north_core::NtStatus::INVALID_PARAMETER.0),
+        };
+        let mut raw_handles = [0u8; 32];
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let copied =
+            unsafe { copy_user_memory(root, argument1, raw_handles.as_mut_ptr(), byte_len) };
+        if !copied {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(timeout_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let mut wait_handles = [0u32; 8];
+        for (index, bytes) in raw_handles
+            .chunks_exact(4)
+            .take(argument0 as usize)
+            .enumerate()
+        {
+            wait_handles[index] = u32::from_le_bytes(bytes.try_into().unwrap_or([0; 4]));
+        }
         serial::print_str(
             "NORTH: wait multiple32 proof ok
 ",
         );
-        return u64::from(north_core::NtStatus::INVALID_PARAMETER_1.0);
+        return proof_wait_multiple_common(argument0, &wait_handles, argument2, timeout_pointer);
     }
     if service == SYSCALL_TERMINATE_PROCESS_SERVICE {
         serial::print_str(
@@ -9611,57 +9783,6 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let Some(timeout_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         };
-        let timeout_value = if timeout_pointer == 0 {
-            NtWaitTimeoutValue::Infinite
-        } else {
-            let mut raw_timeout = 0u64;
-            let timeout_copied = unsafe {
-                copy_user_memory(
-                    root,
-                    timeout_pointer,
-                    core::ptr::from_mut(&mut raw_timeout).cast::<u8>(),
-                    core::mem::size_of::<u64>(),
-                )
-            };
-            if !timeout_copied {
-                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
-            }
-            decode_nt_wait_timeout(Some(raw_timeout as i64))
-        };
-        let finite_timeout = match timeout_value {
-            NtWaitTimeoutValue::Infinite | NtWaitTimeoutValue::Zero => None,
-            NtWaitTimeoutValue::Relative100ns(interval) => {
-                const PROOF_WAIT_TICK_PERIOD_100NS: u64 = 10_000;
-                let Some(ticks) =
-                    relative_100ns_to_ticks_rounding_up(interval, PROOF_WAIT_TICK_PERIOD_100NS)
-                else {
-                    return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
-                };
-                Some(north_core::multiwait::MultiWaitTimeout {
-                    relative_ticks: ticks,
-                    current_ticks: unsafe {
-                        core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS))
-                    },
-                })
-            }
-            NtWaitTimeoutValue::Absolute100ns(due) => {
-                const PROOF_WAIT_TICK_PERIOD_100NS: u64 = 10_000;
-                const PROOF_SYSTEM_TIME_100NS: u64 = 0;
-                let Some(ticks) = absolute_100ns_to_ticks_rounding_up(
-                    PROOF_SYSTEM_TIME_100NS,
-                    due,
-                    PROOF_WAIT_TICK_PERIOD_100NS,
-                ) else {
-                    return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
-                };
-                Some(north_core::multiwait::MultiWaitTimeout {
-                    relative_ticks: ticks,
-                    current_ticks: unsafe {
-                        core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS))
-                    },
-                })
-            }
-        };
         let mut wait_handles = [0u32; 8];
         for (index, bytes) in raw_handles
             .chunks_exact(8)
@@ -9674,86 +9795,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
             wait_handles[index] = raw as u32;
         }
-        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
-        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
-        let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
-        let semaphores = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SEMAPHORES) };
-        let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
-        let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
-        let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
-        let mut status = if matches!(timeout_value, NtWaitTimeoutValue::Zero) {
-            nt_wait_multiple_core_dispatcher_objects_zero_timeout(
-                objects,
-                handles,
-                &mut CoreDispatcherTables {
-                    events,
-                    semaphores,
-                    mutants,
-                    timers,
-                },
-                scheduler,
-                &wait_handles[..argument0 as usize],
-                argument2 != 0,
-            )
-        } else {
-            if argument2 == 0 {
-                return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
-            }
-            let multiwaits = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MULTIWAITS) };
-            north_core::multiwait::nt_wait_multiple_core_dispatcher_objects_wait_any(
-                objects,
-                handles,
-                &mut CoreDispatcherTables {
-                    events,
-                    semaphores,
-                    mutants,
-                    timers,
-                },
-                scheduler,
-                multiwaits,
-                finite_timeout,
-                &wait_handles[..argument0 as usize],
-            )
-        };
-        if status == north_core::NtStatus::PENDING {
-            let entry_ticks =
-                unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS)) };
-            let _elapsed = unsafe { proof_idle_until_woken(entry_ticks) };
-            let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
-            let semaphores = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SEMAPHORES) };
-            let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
-            let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
-            status = nt_wait_multiple_core_dispatcher_objects_zero_timeout(
-                objects,
-                handles,
-                &mut CoreDispatcherTables {
-                    events,
-                    semaphores,
-                    mutants,
-                    timers,
-                },
-                scheduler,
-                &wait_handles[..argument0 as usize],
-                true,
-            );
-        }
-        serial::print_fmt(format_args!(
-            "NORTH: object syscall multiwait status {:#x}\n",
-            status.0
-        ));
-        if argument0 == 2 && argument2 == 0 && status == north_core::NtStatus::SUCCESS {
-            serial::print_str("NORTH: object syscall multiwait proof ok\n");
-        }
-        if timeout_pointer != 0 && status == north_core::NtStatus::SUCCESS {
-            serial::print_str("NORTH: object syscall multiwait timeout proof ok\n");
-        }
-        if timeout_pointer != 0 && status == north_core::NtStatus::TIMEOUT {
-            serial::print_str("NORTH: object syscall multiwait block timeout proof ok\n");
-        }
-        if timeout_pointer == 0 && argument2 == 1 && status == north_core::NtStatus::SUCCESS {
-            serial::print_str("NORTH: object syscall multiwait wake proof ok\n");
-        }
-        return u64::from(status.0);
+        return proof_wait_multiple_common(argument0, &wait_handles, argument2, timeout_pointer);
     }
     if service == SYSCALL_EVENT_QUERY_SERVICE {
         if argument1 != 0 {

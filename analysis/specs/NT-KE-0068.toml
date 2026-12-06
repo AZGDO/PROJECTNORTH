@@ -1,0 +1,18 @@
+id = "NT-KE-0068"
+title = "NtWaitForMultipleObjects32 real implementation"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-KE-0068-blackbox-wm32.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
+
+[behavior]
+summary = "NtWaitForMultipleObjects32 shares the full blocking multi-object wait implementation with the 64-bit variant but marshals the handle array as 32-bit entries and rejects zero counts as STATUS_INVALID_PARAMETER_1 matching target probes."
+preconditions = ["user caller"]
+requirements = ["zero count is STATUS_INVALID_PARAMETER_1", "handle array entries are 32-bit", "timeout marshaling, blocking, wake, and expiry semantics match the 64-bit variant", "bogus handles in the array are rejected as STATUS_INVALID_HANDLE"]
+uncertainty = ["alertable waits and wait-all blocking remain unimplemented as in the 64-bit variant; probe build is not a declared target build"]
+
+[provenance]
+notes = "Zero-count validation probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust sharing the proven 64-bit wait path."
