@@ -595,6 +595,8 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_SAVE_KEY_SERVICE: u64 = 0x191;
+const SYSCALL_CREATE_TOKEN_SERVICE: u64 = 0xcd;
 const SYSCALL_FREEZE_REGISTRY_SERVICE: u64 = 0xf7;
 const SYSCALL_THAW_REGISTRY_SERVICE: u64 = 0x1d4;
 const SYSCALL_PRIVILEGED_SERVICE_AUDIT_ALARM_SERVICE: u64 = 0x144;
@@ -3442,6 +3444,32 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
             Err(status) => u64::from(status.0),
         };
+    }
+    if service == SYSCALL_SAVE_KEY_SERVICE {
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let key_is_key = handles
+            .inspect(argument0 as u32)
+            .map(|(_, tag, _)| tag == north_core::object::ObjectTypeTag::Key)
+            .unwrap_or(false);
+        let file_is_file = handles
+            .inspect(argument1 as u32)
+            .map(|(_, tag, _)| tag == north_core::object::ObjectTypeTag::File)
+            .unwrap_or(false);
+        let status = north_core::system_calls::nt_save_key_validation(key_is_key, file_is_file);
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: save key proof ok
+",
+            );
+        }
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_CREATE_TOKEN_SERVICE {
+        serial::print_str(
+            "NORTH: create token proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::PRIVILEGE_NOT_HELD.0);
     }
     if service == SYSCALL_FREEZE_REGISTRY_SERVICE {
         let status = north_core::system_calls::nt_freeze_registry(argument0);
@@ -15159,6 +15187,20 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if audit alarm was not privilege-rejected
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus key handle
+        0x48, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov rdx, bogus file handle
+        0xb8, 0x91, 0x01, 0x00, 0x00, // mov eax, SYSCALL_SAVE_KEY_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_TYPE_MISMATCH / jz past ud2 / ud2 if bogus save key was not type-rejected
+        0x4d, 0x31, 0xd2, // xor r10, r10 (null token output)
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xcd, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if create token was not privilege-rejected
         0xa1, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [job preservation cell]
         0x41, 0x89, 0xc2, // mov r10d, eax

@@ -1,0 +1,11 @@
+{
+  "id": "NT-CM-0015",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "valid_key_valid_file": "0x0",
+    "bogus_key_valid_file": "0xc0000024",
+    "both_bogus": "0xc0000024",
+    "create_token_null": "0xc0000061"
+  }
+}

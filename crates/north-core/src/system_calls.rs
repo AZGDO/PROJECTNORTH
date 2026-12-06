@@ -6564,6 +6564,16 @@ pub fn nt_set_system_time(new_time_present: bool) -> Result<(), NtStatus> {
     }
     Err(NtStatus::PRIVILEGE_NOT_HELD)
 }
+/// Narrow NtSaveKey validation: key and file handle type mismatches are
+/// reported before any save operation; correct-type pairs succeed in the
+/// proof environment without hive serialization.
+pub fn nt_save_key_validation(key_is_key: bool, file_is_file: bool) -> NtStatus {
+    if !key_is_key || !file_is_file {
+        return NtStatus::OBJECT_TYPE_MISMATCH;
+    }
+    NtStatus::SUCCESS
+}
+
 /// Narrow NtFreezeRegistry validation: small freeze intervals succeed and
 /// very large intervals are invalid in the probe environment.
 pub fn nt_freeze_registry(interval_seconds: u64) -> NtStatus {
@@ -12229,5 +12239,18 @@ mod tests {
         assert_eq!(nt_freeze_registry(0), NtStatus::SUCCESS);
         assert_eq!(nt_freeze_registry(0xffff_ffff), NtStatus::INVALID_PARAMETER);
         assert_eq!(nt_thaw_registry(), NtStatus::SUCCESS);
+    }
+
+    #[test]
+    fn save_key_validation() {
+        assert_eq!(nt_save_key_validation(true, true), NtStatus::SUCCESS);
+        assert_eq!(
+            nt_save_key_validation(false, true),
+            NtStatus::OBJECT_TYPE_MISMATCH
+        );
+        assert_eq!(
+            nt_save_key_validation(true, false),
+            NtStatus::OBJECT_TYPE_MISMATCH
+        );
     }
 }

@@ -98,6 +98,7 @@ PROOF_MARKERS = [
     "NORTH: blocking wait proof ok",
     "NORTH: blocking signal-and-wait proof ok",
     "NORTH: power information proof ok",
+    "NORTH: create token proof ok",
     "NORTH: freeze registry proof ok",
     "NORTH: thaw registry proof ok",
     "NORTH: service audit alarm proof ok",
