@@ -6,11 +6,11 @@ target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "inference"
 confidence = "low"
 implementation = "crates/north-core/src/system_calls.rs"
-tests = ["cargo test --workspace: north-core duplicate-handle same-access, subset-access, close-source, and denied-access rollback tests", "scripts/run_boot_proof.py: ring3 target-numbered duplicate proof waits through an EVENT_SYNCHRONIZE-only duplicate and receives ACCESS_DENIED when using it for NtSetEvent"]
+tests = ["cargo test --workspace: north-core duplicate-handle same-access, subset-access, close-source, and denied-access rollback tests", "scripts/run_boot_proof.py: ring3 target-numbered duplicate argument/output-marshaling proof waits through an EVENT_SYNCHRONIZE-only duplicate and receives ACCESS_DENIED when using it for NtSetEvent"]
 
 [behavior]
 summary = "The internal object foundation duplicates a generation-valid handle within one fixed process handle table. It can copy the source access exactly with DUPLICATE_SAME_ACCESS, otherwise it requires the requested access to be a subset of source access. The destination handle is allocated before an optional close-source operation, so allocation failure leaves the source handle and object reference unchanged. Unknown option bits and contradictory same-access input are explicit invalid-parameter errors."
-preconditions = ["single-process duplication only", "handle attribute semantics are not modeled", "callers use the narrow internal handle representation rather than NT user handle values"]
+preconditions = ["same-current-process duplication through the sign-extended -1 pseudo process handles only", "nonzero handle attribute semantics are not modeled", "object handles remain the narrow fixed-table representation even though syscall arguments and outputs are marshaled through user memory"]
 requirements = [
   "stale or invalid source handles fail before object-reference mutation",
   "DUPLICATE_SAME_ACCESS copies the source access exactly and rejects a nonzero requested mask",
@@ -18,11 +18,11 @@ requirements = [
   "destination allocation failure preserves the source handle and object reference count",
   "DUPLICATE_CLOSE_SOURCE invalidates only the source after destination creation and leaves the duplicate valid",
   "unknown option bits return INVALID_PARAMETER",
-  "the QEMU proof duplicates an event handle with only SYNCHRONIZE access, successfully waits through it after the original handle is closed, and observes ACCESS_DENIED for modify-state use",
+  "the target-numbered proof reads source/target process pseudo handles, source handle, target output pointer, and DesiredAccess/HandleAttributes/Options from the x64 register/stack layout, writes the duplicate handle through the probed user output, returns NTSTATUS rather than the handle value, and duplicates an event handle with only SYNCHRONIZE access, successfully waits through it after the original handle is closed, and observes ACCESS_DENIED for modify-state use",
 ]
 uncertainty = [
   "This is not exact NtDuplicateObject behavior",
-  "cross-process duplication, source-process handle-table access, DUPLICATE_SAME_ATTRIBUTES behavior, handle inheritance/protection/audit attributes, access-transform rules, token/impersonation capture, exact NTSTATUS validation order, kernel/user handle distinctions, races with concurrent close, and object-specific duplication callbacks remain unimplemented",
+  "cross-process duplication through real process objects, source-process handle-table access, DUPLICATE_SAME_ATTRIBUTES behavior, handle inheritance/protection/audit attributes, access-transform rules, token/impersonation capture, exact NTSTATUS validation order, kernel/user handle distinctions, races with concurrent close, and object-specific duplication callbacks remain unimplemented",
 ]
 
 [provenance]

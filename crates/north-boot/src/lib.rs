@@ -2024,27 +2024,61 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(status.0);
     }
     if service == SYSCALL_DUPLICATE_OBJECT_SERVICE {
+        const CURRENT_PROCESS_PSEUDO_HANDLE: u64 = u64::MAX;
+        if argument0 != CURRENT_PROCESS_PSEUDO_HANDLE || argument2 != CURRENT_PROCESS_PSEUDO_HANDLE
+        {
+            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+        }
+        if argument1 > u64::from(u32::MAX) {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument3 == 0 || !unsafe { probe_user_writable_memory(root, argument3, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(desired_access) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(handle_attributes) = (unsafe { syscall_user_stack_argument(root, 5) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(options) = (unsafe { syscall_user_stack_argument(root, 6) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if handle_attributes != 0 {
+            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+        }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let duplicated = nt_duplicate_handle(
             objects,
             handles,
-            argument0 as u32,
             argument1 as u32,
-            argument2 as u32,
+            desired_access as u32,
+            options as u32,
         );
-        if let Ok(handle) = duplicated {
-            unsafe {
-                core::ptr::write_volatile(core::ptr::addr_of_mut!(PROOF_DUPLICATE_HANDLE), handle)
-            };
-        }
+        let status = match duplicated {
+            Ok(handle) => {
+                if !unsafe { write_user_memory(root, argument3, handle.to_le_bytes().as_ptr(), 4) }
+                {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                unsafe {
+                    core::ptr::write_volatile(
+                        core::ptr::addr_of_mut!(PROOF_DUPLICATE_HANDLE),
+                        handle,
+                    )
+                };
+                serial::print_str("NORTH: object syscall duplicate marshal proof ok\n");
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
+        };
         serial::print_fmt(format_args!(
-            "NORTH: object syscall duplicate access{} handle {:#x}
-",
-            duplicated.is_ok() as u8,
-            duplicated.unwrap_or(u32::MAX)
+            "NORTH: object syscall duplicate status {:#x}\n",
+            status.0
         ));
-        return duplicated.map_or(u64::MAX, u64::from);
+        return u64::from(status.0);
     }
     if service == SYSCALL_WAIT_MULTIPLE_SERVICE {
         if argument0 == 0
@@ -3331,13 +3365,27 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov [USER_STACK_TOP - 24], rax (event handle)
         0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 24]
-        0x49, 0x89, 0xc2, // mov r10, rax
-        0xba, 0x00, 0x00, 0x10, 0x00, // mov edx, EVENT_SYNCHRONIZE
-        0x45, 0x31, 0xc0, // xor r8d, r8d (no duplicate options)
+        0x48, 0x89, 0xc2, // mov rdx, rax (source handle)
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff,
+        0xff, // mov r10, -1 (current process pseudo handle)
+        0x49, 0xc7, 0xc0, 0xff, 0xff, 0xff,
+        0xff, // mov r8, -1 (target current process pseudo handle)
+        0x49, 0xb9, 0xc8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 56 (duplicate handle output)
+        0xb8, 0x00, 0x00, 0x10, 0x00, // mov eax, EVENT_SYNCHRONIZE
+        0x48, 0x89, 0x44, 0x24,
+        0x28, // mov [rsp + 0x28], rax (fifth argument: desired access)
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0x89, 0x44, 0x24,
+        0x30, // mov [rsp + 0x30], rax (sixth argument: no handle attributes)
+        0x48, 0x89, 0x44, 0x24,
+        0x38, // mov [rsp + 0x38], rax (seventh argument: no duplicate options)
         0xb8, 0x3c, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DUPLICATE_OBJECT_SERVICE
         0x0f, 0x05, // syscall
-        0x48, 0xa3, 0xc8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
-        0x00, // mov [USER_STACK_TOP - 56], rax (restricted duplicate handle)
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if handle duplication failed
         0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 24]
         0x49, 0x89, 0xc2, // mov r10, rax
