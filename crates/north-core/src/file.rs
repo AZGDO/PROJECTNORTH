@@ -64,6 +64,34 @@ impl FileEntry {
     }
 }
 
+/// DOS-style wildcard matching: `*` matches any sequence and `?` any single
+/// character, case-insensitively in the narrow foundation. DOS_STAR/DOS_QM
+/// quirks are not modeled.
+pub fn wildcard_matches(pattern: &[u8], name: &[u8]) -> bool {
+    fn inner(pattern: &[u8], name: &[u8]) -> bool {
+        if pattern.is_empty() {
+            return name.is_empty();
+        }
+        match pattern[0] {
+            b'*' => {
+                for skip in 0..=name.len() {
+                    if inner(&pattern[1..], &name[skip..]) {
+                        return true;
+                    }
+                }
+                false
+            }
+            b'?' => !name.is_empty() && inner(&pattern[1..], &name[1..]),
+            literal => {
+                !name.is_empty()
+                    && name[0].eq_ignore_ascii_case(&literal)
+                    && inner(&pattern[1..], &name[1..])
+            }
+        }
+    }
+    inner(pattern, name)
+}
+
 /// Fixed-capacity path-keyed in-memory file store.
 pub struct FileStore<const FILES: usize> {
     entries: [Option<FileEntry>; FILES],
@@ -247,73 +275,89 @@ impl<const FILES: usize> FileStore<FILES> {
     /// the `.` and `..` entries; later positions yield direct children in store order.
     ///
     /// Returns `None` when the scan is exhausted.
-    pub fn scan_directory(&mut self, dir_index: usize, output: &mut [u8]) -> Option<usize> {
-        let dir = self.entries.get(dir_index).and_then(Option::as_ref)?;
-        if !dir.is_directory {
-            return None;
-        }
-        let scan = dir.scan_index as usize;
-        let prefix_len = dir.name_len as usize;
-        let mut result = None;
-        let mut next_scan = scan + 1;
-        if scan == 0 {
-            result = Some(&b"."[..]);
-        } else if scan == 1 {
-            result = Some(&b".."[..]);
-        } else {
-            let mut ordinal = scan - 2;
-            let mut found: Option<usize> = None;
-            for (index, entry) in self.entries.iter().enumerate() {
-                let Some(file) = entry.as_ref() else { continue };
-                if index == dir_index {
-                    continue;
-                }
-                let name = &file.name[..file.name_len as usize];
-                let dir_name = &dir.name[..prefix_len];
-                let child = if prefix_len == 1 && dir_name[0] == b'\\' {
-                    &name[1..]
-                } else if name.len() > prefix_len + 1
-                    && self.names_equal(&name[..prefix_len], dir_name)
-                    && name[prefix_len] == b'\\'
-                {
-                    &name[prefix_len + 1..]
-                } else {
-                    continue;
-                };
-                if child.is_empty() || child.contains(&b'\\') {
-                    continue;
-                }
-                if ordinal == 0 {
-                    found = Some(index);
-                    break;
-                }
-                ordinal -= 1;
+    pub fn scan_directory(
+        &mut self,
+        dir_index: usize,
+        output: &mut [u8],
+        filter: Option<&[u8]>,
+    ) -> Option<usize> {
+        loop {
+            let dir = self.entries.get(dir_index).and_then(Option::as_ref)?;
+            if !dir.is_directory {
+                return None;
             }
-            if let Some(index) = found {
-                let file = self.entries[index].as_ref()?;
-                let name = &file.name[..file.name_len as usize];
-                let start = if prefix_len == 1 && dir.name[0] == b'\\' {
-                    1
-                } else {
-                    prefix_len + 1
-                };
-                result = Some(&name[start..]);
+            let scan = dir.scan_index as usize;
+            let prefix_len = dir.name_len as usize;
+            let mut result = None;
+            let mut next_scan = scan + 1;
+            if scan == 0 {
+                result = Some(&b"."[..]);
+            } else if scan == 1 {
+                result = Some(&b".."[..]);
             } else {
-                next_scan = scan;
+                let mut ordinal = scan - 2;
+                let mut found: Option<usize> = None;
+                for (index, entry) in self.entries.iter().enumerate() {
+                    let Some(file) = entry.as_ref() else { continue };
+                    if index == dir_index {
+                        continue;
+                    }
+                    let name = &file.name[..file.name_len as usize];
+                    let dir_name = &dir.name[..prefix_len];
+                    let child = if prefix_len == 1 && dir_name[0] == b'\\' {
+                        &name[1..]
+                    } else if name.len() > prefix_len + 1
+                        && self.names_equal(&name[..prefix_len], dir_name)
+                        && name[prefix_len] == b'\\'
+                    {
+                        &name[prefix_len + 1..]
+                    } else {
+                        continue;
+                    };
+                    if child.is_empty() || child.contains(&b'\\') {
+                        continue;
+                    }
+                    if ordinal == 0 {
+                        found = Some(index);
+                        break;
+                    }
+                    ordinal -= 1;
+                }
+                if let Some(index) = found {
+                    let file = self.entries[index].as_ref()?;
+                    let name = &file.name[..file.name_len as usize];
+                    let start = if prefix_len == 1 && dir.name[0] == b'\\' {
+                        1
+                    } else {
+                        prefix_len + 1
+                    };
+                    result = Some(&name[start..]);
+                } else {
+                    next_scan = scan;
+                }
+            }
+            let bytes = result?;
+            let length = bytes.len();
+            if length > output.len() || length > MAX_FILE_NAME_BYTES {
+                return None;
+            }
+            let mut copy = [0u8; MAX_FILE_NAME_BYTES];
+            copy[..length].copy_from_slice(bytes);
+            if let Some(file) = self.entries.get_mut(dir_index).and_then(Option::as_mut) {
+                file.scan_index = next_scan.min(255) as u8;
+            }
+            let visible = match filter {
+                Some(pattern) => wildcard_matches(pattern, &copy[..length]),
+                None => true,
+            };
+            if visible {
+                output[..length].copy_from_slice(&copy[..length]);
+                return Some(length);
+            }
+            if next_scan == scan {
+                return None;
             }
         }
-        let bytes = result?;
-        let length = bytes.len();
-        if length > output.len() || length > MAX_FILE_NAME_BYTES {
-            return None;
-        }
-        let mut copy = [0u8; MAX_FILE_NAME_BYTES];
-        copy[..length].copy_from_slice(bytes);
-        if let Some(file) = self.entries.get_mut(dir_index).and_then(Option::as_mut) {
-            file.scan_index = next_scan.min(255) as u8;
-        }
-        output[..length].copy_from_slice(&copy[..length]);
-        Some(length)
     }
 
     fn allocate(&mut self, path: &str, now_100ns: u64) -> Result<usize, FileStoreError> {

@@ -4198,6 +4198,7 @@ pub fn nt_query_directory_file<const N: usize, const H: usize, const FILES: usiz
     output: &mut [u8],
     single_entry: bool,
     restart_scan: bool,
+    filter: Option<&[u8]>,
 ) -> NtStatus {
     if information_class != 1 {
         return NtStatus::INVALID_INFO_CLASS;
@@ -4217,7 +4218,7 @@ pub fn nt_query_directory_file<const N: usize, const H: usize, const FILES: usiz
     let mut previous: Option<usize> = None;
     loop {
         let mut name = [0u8; 128];
-        let Some(name_len) = store.scan_directory(index, &mut name) else {
+        let Some(name_len) = store.scan_directory(index, &mut name, filter) else {
             break;
         };
         if output.len() - written < 64 + name_len * 2 {
@@ -8251,13 +8252,15 @@ mod tests {
                 1,
                 &mut output,
                 false,
-                true
+                true,
+                None
             ),
             NtStatus::SUCCESS
         );
         let first_len = u32::from_le_bytes(output[60..64].try_into().unwrap());
         assert_eq!(first_len, 2);
         assert_eq!(output[64], b'.');
+
         assert_ne!(u32::from_le_bytes(output[0..4].try_into().unwrap()), 0);
         // scan exhausted after all entries: continuing without restart ends
         let _ = nt_query_directory_file(
@@ -8269,6 +8272,7 @@ mod tests {
             &mut output,
             true,
             false,
+            None,
         );
         assert_eq!(
             nt_query_directory_file(
@@ -8279,7 +8283,8 @@ mod tests {
                 1,
                 &mut output,
                 true,
-                false
+                false,
+                None
             ),
             NtStatus::NO_MORE_FILES
         );
@@ -8293,10 +8298,44 @@ mod tests {
                 1,
                 &mut output,
                 true,
-                true
+                true,
+                None
             ),
             NtStatus::SUCCESS
         );
+        // filtered enumeration: pattern f matches only the child, dots excluded
+        assert_eq!(
+            nt_query_directory_file(
+                &objects,
+                &handles,
+                &mut store,
+                handle,
+                1,
+                &mut output,
+                false,
+                true,
+                Some(b"f")
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u32::from_le_bytes(output[0..4].try_into().unwrap()), 0);
+        assert_eq!(output[64], b'f');
+        // non-matching filter exhausts immediately
+        assert_eq!(
+            nt_query_directory_file(
+                &objects,
+                &handles,
+                &mut store,
+                handle,
+                1,
+                &mut output,
+                false,
+                true,
+                Some(b"zz")
+            ),
+            NtStatus::NO_MORE_FILES
+        );
+
         // non-directory handle rejected
         store
             .create_file("\\nf", crate::file::FILE_CREATE, 1)
@@ -8313,7 +8352,8 @@ mod tests {
                 1,
                 &mut output,
                 false,
-                true
+                true,
+                None
             ),
             NtStatus::INVALID_PARAMETER
         );

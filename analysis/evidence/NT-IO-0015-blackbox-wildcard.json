@@ -1,0 +1,23 @@
+{
+ "unfiltered": [
+  ".",
+  "..",
+  "alpha.bin",
+  "alphabet.bin",
+  "beta.txt"
+ ],
+ "star": [
+  ".",
+  "..",
+  "alpha.bin",
+  "alphabet.bin",
+  "beta.txt"
+ ],
+ "alpha_star": [
+  "alpha.bin",
+  "alphabet.bin"
+ ],
+ "question_pattern_status": "0x80000006",
+ "nomatch_status": "0x80000006",
+ "notes": "build 20348 black-box; wildcard filter applies to dot entries too; no-match is NO_MORE_FILES"
+}

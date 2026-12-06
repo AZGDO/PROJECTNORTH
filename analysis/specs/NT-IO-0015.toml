@@ -16,13 +16,14 @@ tests = [
 summary = "NtQueryDirectoryFile FileDirectoryInformation (class 1) enumerates entries as 64-byte-header records with FileNameLength at +60 and the UTF-16LE name at +64; scan positions zero and one synthesize dot and dot-dot, later positions yield direct children in store order; scan-all mode chains entries through NextEntryOffset, exhaustion is STATUS_NO_MORE_FILES, and non-directory handles are STATUS_INVALID_PARAMETER."
 preconditions = ["fixed-capacity file store", "directory entries created through create_directory"]
 requirements = [
+    "DOS-style wildcard filters (* and ?) apply to all entries including dot entries; non-matching scans end in STATUS_NO_MORE_FILES",
     "classes other than FileDirectoryInformation are STATUS_INVALID_INFO_CLASS",
     "handles not opened on directories are STATUS_INVALID_PARAMETER",
     "single-entry mode returns one entry per call and scan-all chains entries by NextEntryOffset",
     "exhaustion returns STATUS_NO_MORE_FILES (0x80000006) and restart scan resets to position zero",
 ]
 uncertainty = [
-    "scan position is stored per file entry rather than per file object; wildcard filtering, file index values, time and attribute serialization fidelity, and cross-build differences remain unverified",
+    "scan position is stored per file entry rather than per file object; DOS_STAR/DOS_QM wildcard quirks, file index values, time and attribute serialization fidelity, and cross-build differences remain unverified",
 ]
 
 [provenance]

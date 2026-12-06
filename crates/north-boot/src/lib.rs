@@ -1988,6 +1988,22 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let store = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_FILE_STORE) };
+        let mut filter_storage = [0u8; 128];
+        let mut filter_len = 0usize;
+        let filename_pointer = unsafe { syscall_user_stack_argument(root, 9) }.unwrap_or(0);
+        if filename_pointer != 0 {
+            let Some(length) =
+                (unsafe { copy_user_unicode_ascii(root, filename_pointer, &mut filter_storage) })
+            else {
+                return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+            };
+            filter_len = length;
+        }
+        let filter = if filename_pointer != 0 {
+            Some(&filter_storage[..filter_len])
+        } else {
+            None
+        };
         let mut output = [0u8; 512];
         let status = north_core::system_calls::nt_query_directory_file(
             objects,
@@ -1998,6 +2014,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             &mut output[..capacity],
             single_entry != 0,
             restart_scan != 0,
+            filter,
         );
         if status != north_core::NtStatus::SUCCESS {
             return u64::from(status.0);
@@ -10314,6 +10331,43 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if non-directory was not rejected
+        0x48, 0xb8, 0x66, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, UTF16 wildcard pattern f
+        0x48, 0xa3, 0x70, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [wildcard pattern storage], rax
+        0x48, 0xb8, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 4 shifted) length 2
+        0x48, 0xa3, 0x60, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [wildcard unicode header], rax
+        0x48, 0xb8, 0x70, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, wildcard pattern address
+        0x48, 0xa3, 0x68, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [wildcard unicode buffer pointer], rax
+        0x48, 0xb8, 0x60, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, wildcard unicode string address
+        0x48, 0x89, 0x44, 0x24, 0x50, // mov [rsp + 0x50], rax (filename argument)
+        0x48, 0xc7, 0x44, 0x24, 0x48, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x48], 0 (scan all entries)
+        0x48, 0xc7, 0x44, 0x24, 0x58, 0x01, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x58], 1 (restart scan)
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (directory handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx
+        0x45, 0x31, 0xc0, // xor r8d, r8d
+        0x45, 0x31, 0xc9, // xor r9d, r9d
+        0xb8, 0x35, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_DIRECTORY_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if filtered enumeration failed
+        0xa1, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [enumeration buffer] (first entry next offset)
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if filtered entries were chained
+        0xa1, 0x40, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [enumeration buffer + 64] (first entry name chars)
+        0x3c, 0x66, 0x74, 0x02, 0x0f,
+        0x0b, // cmp al, f / jz past ud2 / ud2 if filtered entry mismatched
         0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff,
         0xff, // mov r10, -1 (current process pseudo handle)
         0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, 8 (TOKEN_QUERY)
