@@ -1,0 +1,17 @@
+{
+  "spec": "NT-CM-0016",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "createkey": "0x0 disposition 1",
+    "set_dword": "0x0",
+    "query_dword": "0x0 neededlen 0x10 type 0x4 dlen 0x4",
+    "set_dword_len3": "0x0",
+    "set_type99": "0x0",
+    "set_type0": "0x0",
+    "query_tinybuf": "0xc0000023 neededlen 0x10",
+    "query_missing": "0xc0000034",
+    "delval": "0x0",
+    "delval_twice": "0xc0000034"
+  }
+}
