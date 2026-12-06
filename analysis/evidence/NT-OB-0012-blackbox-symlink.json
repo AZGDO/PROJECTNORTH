@@ -1,0 +1,28 @@
+{
+ "windows_version": "sys.getwindowsversion(major=10, minor=0, build=20348, platform=2, service_pack='')",
+ "create_dir": {
+  "status": "0x00000000"
+ },
+ "create_link": {
+  "status": "0x00000000",
+  "handle": "0x1a8"
+ },
+ "create_duplicate": {
+  "status": "0xc0000035"
+ },
+ "open_existing": {
+  "status": "0x00000000"
+ },
+ "open_missing": {
+  "status": "0xc0000034"
+ },
+ "query": {
+  "status": "0x00000000",
+  "target": "\\DevinProbeDir",
+  "len": 28,
+  "retlen": 30
+ },
+ "query_bad_handle": {
+  "status": "0xc0000008"
+ }
+}

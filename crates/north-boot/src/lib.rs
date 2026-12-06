@@ -158,6 +158,8 @@ static mut PROOF_MULTIWAITS: north_core::multiwait::MultiWaitTable<2> =
 static mut PROOF_SECTIONS: north_core::system_calls::SectionObjectTable<2> =
     north_core::system_calls::SectionObjectTable::new();
 static mut PROOF_SECTION_VIEWS: [Option<(u64, u64)>; 4] = [None; 4];
+static mut PROOF_SYMLINKS: north_core::system_calls::SymbolicLinkObjectTable<2> =
+    north_core::system_calls::SymbolicLinkObjectTable::new();
 static mut WAIT_EVENT_HANDLE: u32 = u32::MAX;
 static mut WAIT_THREAD_RESUMED: u8 = 0;
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
@@ -487,6 +489,9 @@ const SYSCALL_PROTECT_VIRTUAL_MEMORY_SERVICE: u64 = 0x50;
 const SYSCALL_QUERY_VIRTUAL_MEMORY_SERVICE: u64 = 0x23;
 const SYSCALL_CREATE_DIRECTORY_SERVICE: u64 = 0xac;
 const SYSCALL_CREATE_SECTION_SERVICE: u64 = 0x4a;
+const SYSCALL_CREATE_SYMLINK_SERVICE: u64 = 0xc8;
+const SYSCALL_OPEN_SYMLINK_SERVICE: u64 = 0x138;
+const SYSCALL_QUERY_SYMLINK_SERVICE: u64 = 0x16b;
 const SYSCALL_MAP_VIEW_SERVICE: u64 = 0x28;
 const SYSCALL_UNMAP_VIEW_SERVICE: u64 = 0x2a;
 const SYSCALL_OPEN_DIRECTORY_SERVICE: u64 = 0x58;
@@ -1073,6 +1078,184 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     argument2: u64,
     argument3: u64,
 ) -> u64 {
+    if service == SYSCALL_CREATE_SYMLINK_SERVICE {
+        if argument1 > u64::from(u32::MAX) || argument2 == 0 || argument3 == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let parsed_name = match unsafe { copy_object_attributes_name(root, argument2) } {
+            Ok(Some(name)) => name,
+            Ok(None) => return u64::from(north_core::NtStatus::INVALID_PARAMETER.0),
+            Err(status) => return u64::from(status.0),
+        };
+        // Copy the target UNICODE_STRING header and bytes from user memory.
+        let mut header = [0u8; 16];
+        if !unsafe { copy_user_memory(root, argument3, header.as_mut_ptr(), 16) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let target_len = u16::from_le_bytes([header[0], header[1]]) as usize;
+        let target_ptr = u64::from_le_bytes(header[8..16].try_into().unwrap_or([0; 8]));
+        if target_len == 0
+            || target_len % 2 != 0
+            || target_len > north_core::system_calls::SYMBOLIC_LINK_TARGET_CAPACITY
+        {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let mut target = [0u8; north_core::system_calls::SYMBOLIC_LINK_TARGET_CAPACITY];
+        if !unsafe { copy_user_memory(root, target_ptr, target.as_mut_ptr(), target_len) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(name) = core::str::from_utf8(&parsed_name.storage[..parsed_name.len]).ok() else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let symlinks = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SYMLINKS) };
+        let directory = match unsafe { resolve_parent_directory(parsed_name.root_directory) } {
+            Ok(directory) => directory,
+            Err(status) => return u64::from(status.0),
+        };
+        let created = north_core::system_calls::nt_create_named_symlink(
+            objects,
+            handles,
+            symlinks,
+            directory,
+            north_core::system_calls::NamedSymbolicLinkCreateRequest {
+                name,
+                desired_access: argument1 as u32,
+                open_if: parsed_name.open_if,
+                case_insensitive: parsed_name.case_insensitive,
+                target: &target[..target_len],
+                security_descriptor: parsed_name
+                    .security_descriptor
+                    .as_ref()
+                    .map(|descriptor| &descriptor.bytes[..descriptor.len]),
+            },
+        );
+        let status = match created {
+            Ok(created) => {
+                if parsed_name.handle_attributes != 0 {
+                    let _ = handles.set_attributes(created.handle, parsed_name.handle_attributes);
+                }
+                let bytes = created.handle.to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str("NORTH: object syscall symlink create proof ok\n");
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
+        };
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_OPEN_SYMLINK_SERVICE {
+        if argument1 > u64::from(u32::MAX) || argument2 == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let parsed_name = match unsafe { copy_object_attributes_name(root, argument2) } {
+            Ok(Some(name)) => name,
+            Ok(None) => return u64::from(north_core::NtStatus::INVALID_PARAMETER.0),
+            Err(status) => return u64::from(status.0),
+        };
+        let Some(name) = core::str::from_utf8(&parsed_name.storage[..parsed_name.len]).ok() else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let directory = match unsafe { resolve_parent_directory(parsed_name.root_directory) } {
+            Ok(directory) => directory,
+            Err(status) => return u64::from(status.0),
+        };
+        let opened = north_core::system_calls::nt_open_named_symlink(
+            objects,
+            handles,
+            directory,
+            name,
+            argument1 as u32,
+            parsed_name.case_insensitive,
+        );
+        let status = match opened {
+            Ok((handle, _)) => {
+                if parsed_name.handle_attributes != 0 {
+                    let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
+                }
+                let bytes = handle.to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str("NORTH: object syscall symlink open proof ok\n");
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
+        };
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_QUERY_SYMLINK_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument1 == 0 || !unsafe { probe_user_writable_memory(root, argument1, 16) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let symlinks = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SYMLINKS) };
+        let Ok((object, type_tag, _)) = handles.inspect(argument0 as u32) else {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        };
+        if type_tag != north_core::object::ObjectTypeTag::SymbolicLink {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        if objects
+            .metadata(object, north_core::object::ObjectTypeTag::SymbolicLink)
+            .is_err()
+        {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        let Some((target, target_len)) = symlinks.target_for_object(object) else {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        };
+        let target_len = target_len as u16;
+        let mut header = [0u8; 16];
+        if !unsafe { copy_user_memory(root, argument1, header.as_mut_ptr(), 16) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let maximum = u16::from_le_bytes([header[2], header[3]]);
+        let buffer_ptr = u64::from_le_bytes(header[8..16].try_into().unwrap_or([0; 8]));
+        let needed = target_len + 2;
+        if argument2 != 0 {
+            if !unsafe { probe_user_writable_memory(root, argument2, 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let needed_bytes = (needed as u32).to_le_bytes();
+            if !unsafe { write_user_memory(root, argument2, needed_bytes.as_ptr(), 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
+        if maximum < needed || buffer_ptr == 0 {
+            return u64::from(north_core::NtStatus::BUFFER_TOO_SMALL.0);
+        }
+        if !unsafe { probe_user_writable_memory(root, buffer_ptr, needed as usize) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if !unsafe { write_user_memory(root, buffer_ptr, target.as_ptr(), target_len as usize) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut written_header = [0u8; 16];
+        written_header[0..2].copy_from_slice(&target_len.to_le_bytes());
+        written_header[2..4].copy_from_slice(&maximum.to_le_bytes());
+        written_header[8..16].copy_from_slice(&buffer_ptr.to_le_bytes());
+        if !unsafe { write_user_memory(root, argument1, written_header.as_ptr(), 16) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        serial::print_str("NORTH: object syscall symlink query proof ok\n");
+        return 0;
+    }
     if service == SYSCALL_CREATE_SECTION_SERVICE {
         if argument1 > u64::from(u32::MAX) {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
@@ -6029,6 +6212,118 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x0b, // ud2 if finite-timeout wait-any on a signaled event was not successful
         0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 112] (event handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xb8, 0x6e, 0x00, 0x72, 0x00, 0x6c, 0x00, 0x00,
+        0x00, // mov rax, UTF16 "nrl"
+        0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 760], rax
+        0x48, 0xb8, 0x06, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 8 << 16) | length 6
+        0x48, 0xa3, 0xf0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 784], rax (name UNICODE_STRING header)
+        0x48, 0xb8, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 760
+        0x48, 0xa3, 0xf8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 776], rax (name buffer pointer)
+        0x48, 0xb8, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, 48 (OBJECT_ATTRIBUTES length)
+        0x48, 0xa3, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 840], rax
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0xc0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 832], rax (null root)
+        0x48, 0xa3, 0xd8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 808], rax (null security descriptor)
+        0x48, 0xa3, 0xe0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 800], rax (null security QoS)
+        0x48, 0xb8, 0xf0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 784 (name header)
+        0x48, 0xa3, 0xc8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 824], rax (ObjectName pointer)
+        0x48, 0xb8, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, OBJ_CASE_INSENSITIVE
+        0x48, 0xa3, 0xd0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 816], rax (attributes)
+        0x48, 0xb8, 0x74, 0x00, 0x72, 0x00, 0x67, 0x00, 0x00,
+        0x00, // mov rax, UTF16 "trg"
+        0x48, 0xa3, 0x90, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 880], rax (link target bytes)
+        0x48, 0xb8, 0x06, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 8 << 16) | length 6
+        0x48, 0xa3, 0x70, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 912], rax (target UNICODE_STRING header)
+        0x48, 0xb8, 0x90, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 880
+        0x48, 0xa3, 0x78, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 904], rax (target buffer pointer)
+        0x49, 0xba, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 112 (link handle output)
+        0xba, 0x01, 0x00, 0x0f, 0x00, // mov edx, SYMBOLIC_LINK_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES)
+        0x49, 0xb9, 0x70, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 912 (target UNICODE_STRING)
+        0xb8, 0xc8, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_SYMLINK_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if symlink creation failed
+        0x49, 0xba, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 728 (duplicate handle output)
+        0xba, 0x01, 0x00, 0x0f, 0x00, // mov edx, SYMBOLIC_LINK_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840
+        0x49, 0xb9, 0x70, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 912
+        0xb8, 0xc8, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_SYMLINK_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x35, 0x00, 0x00, 0xc0, // cmp eax, STATUS_OBJECT_NAME_COLLISION
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if duplicate symlink did not collide
+        0x49, 0xba, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 728 (opened handle output)
+        0xba, 0x01, 0x00, 0x0f, 0x00, // mov edx, SYMBOLIC_LINK_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840
+        0xb8, 0x38, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_SYMLINK_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if symlink open failed
+        0xa1, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 728] (opened handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xb8, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 16 << 16) | length 0
+        0x48, 0xa3, 0x50, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 944], rax (query UNICODE_STRING header)
+        0x48, 0xb8, 0x90, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 880 (query output buffer)
+        0x48, 0xa3, 0x58, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 936], rax (query buffer pointer)
+        0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 112] (link handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x50, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 944 (query UNICODE_STRING)
+        0x49, 0xb8, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 960 (return length)
+        0xb8, 0x6b, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_SYMLINK_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if symlink query failed
+        0x48, 0xa1, 0x90, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 880] (queried bytes)
+        0x3c, 0x74, // cmp al, 0x74 (ASCII t)
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if queried target does not start with t
+        0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 112] (link handle)
         0x41, 0x89, 0xc2, // mov r10d, eax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall

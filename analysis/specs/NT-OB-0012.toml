@@ -1,0 +1,31 @@
+id = "NT-OB-0012"
+title = "Symbolic link object creation, open, and target query foundation"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-OB-0012-blackbox-symlink.json: Windows build 20348 symlink create/open/query probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered symlink create/open/query and duplicate-name collision (object syscall symlink create/open/query proof ok)",
+]
+
+[behavior]
+summary = "NtCreateSymbolicLinkObject stores a raw UTF-16 target string on a named object-table object; duplicate names collide, NtOpenSymbolicLinkObject opens existing links or reports OBJECT_NAME_NOT_FOUND, and NtQuerySymbolicLinkObject copies the target bytes into the caller's UNICODE_STRING reporting the required length including the terminator."
+preconditions = ["fixed-capacity proof tables", "names are single components in the proof namespace"]
+requirements = [
+    "duplicate link creation without OPENIF is STATUS_OBJECT_NAME_COLLISION",
+    "opening a missing link is STATUS_OBJECT_NAME_NOT_FOUND",
+    "query reports the target byte length and required length including terminator",
+    "query through an invalid handle is STATUS_INVALID_HANDLE",
+    "query with an undersized buffer is STATUS_BUFFER_TOO_SMALL",
+]
+uncertainty = [
+    "link target resolution during object open is not yet implemented; targets are stored and queried verbatim",
+    "exact validation order, access masks, OPENIF semantics verification, long target behavior, and cross-build differences remain unverified",
+    "evidence was recorded on Windows build 20348 rather than a declared target build",
+]
+
+[provenance]
+notes = "Behavioral facts probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

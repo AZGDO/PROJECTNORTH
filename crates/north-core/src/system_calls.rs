@@ -231,6 +231,202 @@ fn object_open_status(error: ObjectError) -> NtStatus {
 /// rollback. `open_if` controls whether an existing compatible object may be
 /// opened or must report a name collision. This is internal object-manager
 /// infrastructure, not exact NtCreateEvent object-attributes semantics.
+pub const SYMBOLIC_LINK_ALL_ACCESS: u32 = 0x000f_0001;
+pub const SYMBOLIC_LINK_TARGET_CAPACITY: usize = 128;
+
+#[derive(Clone, Copy, Debug)]
+struct SymbolicLinkObjectEntry {
+    object_index: usize,
+    target_len: usize,
+    target: [u8; SYMBOLIC_LINK_TARGET_CAPACITY],
+}
+
+/// Fixed-capacity association between symbolic link object indexes and their
+/// link target strings. Narrow foundation: targets are raw UTF-16LE bytes as
+/// marshaled; resolution during object open is not yet implemented.
+#[derive(Clone, Copy, Debug)]
+pub struct SymbolicLinkObjectTable<const LINKS: usize> {
+    entries: [Option<SymbolicLinkObjectEntry>; LINKS],
+}
+
+impl<const LINKS: usize> SymbolicLinkObjectTable<LINKS> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: [None; LINKS],
+        }
+    }
+
+    pub fn create(&mut self, object_index: usize, target: &[u8]) -> Result<(), NtStatus> {
+        if target.len() > SYMBOLIC_LINK_TARGET_CAPACITY {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        if self
+            .entries
+            .iter()
+            .flatten()
+            .any(|entry| entry.object_index == object_index)
+        {
+            return Err(NtStatus::UNSUCCESSFUL);
+        }
+        let Some(index) = self.entries.iter().position(Option::is_none) else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+        let mut storage = [0u8; SYMBOLIC_LINK_TARGET_CAPACITY];
+        storage[..target.len()].copy_from_slice(target);
+        self.entries[index] = Some(SymbolicLinkObjectEntry {
+            object_index,
+            target_len: target.len(),
+            target: storage,
+        });
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn target_for_object(&self, object_index: usize) -> Option<(&[u8], usize)> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|entry| entry.object_index == object_index)
+            .map(|entry| (&entry.target[..entry.target_len], entry.target_len))
+    }
+
+    pub fn remove_for_object(&mut self, object_index: usize) -> bool {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
+        else {
+            return false;
+        };
+        self.entries[index] = None;
+        true
+    }
+}
+
+impl<const LINKS: usize> Default for SymbolicLinkObjectTable<LINKS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub struct NamedSymbolicLinkCreateRequest<'a> {
+    pub name: &'a str,
+    pub desired_access: u32,
+    pub open_if: bool,
+    pub case_insensitive: bool,
+    pub target: &'a [u8],
+    pub security_descriptor: Option<&'a [u8]>,
+}
+
+/// Create or open a named symbolic link object inside a parent namespace,
+/// storing its raw target bytes. Transactional rollback mirrors the named
+/// directory object foundation.
+pub fn nt_create_named_symlink<
+    const N: usize,
+    const H: usize,
+    const LINKS: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    symlinks: &mut SymbolicLinkObjectTable<LINKS>,
+    parent: &mut ObjectDirectory<ENTRIES>,
+    request: NamedSymbolicLinkCreateRequest<'_>,
+) -> Result<NamedEventCreate, NtStatus> {
+    match parent.lookup_with_mode(request.name, request.case_insensitive) {
+        Ok((existing, ObjectTypeTag::SymbolicLink)) => {
+            if !request.open_if {
+                return Err(NtStatus::OBJECT_NAME_COLLISION);
+            }
+            let handle = handles
+                .open(
+                    objects,
+                    existing,
+                    ObjectTypeTag::SymbolicLink,
+                    request.desired_access,
+                )
+                .map_err(object_open_status)?;
+            return Ok(NamedEventCreate {
+                handle,
+                object: existing,
+                disposition: NamedCreateDisposition::OpenedExisting,
+            });
+        }
+        Ok(_) => return Err(NtStatus::OBJECT_TYPE_MISMATCH),
+        Err(NamespaceError::NotFound) => {}
+        Err(error) => return Err(namespace_status(error)),
+    }
+
+    let object = objects
+        .create_with_security(ObjectTypeTag::SymbolicLink, request.security_descriptor)
+        .map_err(|error| match error {
+            ObjectError::TableFull => NtStatus::INSUFFICIENT_RESOURCES,
+            ObjectError::Security(_) | ObjectError::SecurityDescriptorTooLarge => {
+                NtStatus::INVALID_PARAMETER
+            }
+            _ => NtStatus::UNSUCCESSFUL,
+        })?;
+    if symlinks.create(object, request.target).is_err() {
+        let _ = objects.dereference(object, ObjectTypeTag::SymbolicLink);
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    if let Err(error) = parent.insert_with_mode(
+        objects,
+        request.name,
+        object,
+        ObjectTypeTag::SymbolicLink,
+        request.case_insensitive,
+    ) {
+        symlinks.remove_for_object(object);
+        let _ = objects.dereference(object, ObjectTypeTag::SymbolicLink);
+        return Err(namespace_status(error));
+    }
+    match handles.open(
+        objects,
+        object,
+        ObjectTypeTag::SymbolicLink,
+        request.desired_access,
+    ) {
+        Ok(handle) => {
+            let _ = objects.dereference(object, ObjectTypeTag::SymbolicLink);
+            Ok(NamedEventCreate {
+                handle,
+                object,
+                disposition: NamedCreateDisposition::Created,
+            })
+        }
+        Err(error) => {
+            let _ = parent.remove_with_mode(objects, request.name, request.case_insensitive);
+            symlinks.remove_for_object(object);
+            let _ = objects.dereference(object, ObjectTypeTag::SymbolicLink);
+            Err(object_open_status(error))
+        }
+    }
+}
+
+/// Open an existing named symbolic link object through a parent namespace.
+pub fn nt_open_named_symlink<const N: usize, const H: usize, const ENTRIES: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    parent: &ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    case_insensitive: bool,
+) -> Result<(u32, usize), NtStatus> {
+    let (object, type_tag) = match parent.lookup_with_mode(name, case_insensitive) {
+        Ok(found) => found,
+        Err(error) => return Err(namespace_status(error)),
+    };
+    if type_tag != ObjectTypeTag::SymbolicLink {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    let handle = handles
+        .open(objects, object, ObjectTypeTag::SymbolicLink, desired_access)
+        .map_err(object_open_status)?;
+    Ok((handle, object))
+}
+
 pub const SECTION_ALL_ACCESS: u32 = 0x000f_001f;
 pub const SECTION_QUERY: u32 = 0x0001;
 pub const SECTION_MAP_WRITE: u32 = 0x0002;
