@@ -1,0 +1,10 @@
+{
+  "spec": "NT-EX-0017",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "addatom_hash4321": "0x0 atom 0x10e1 numeric value",
+    "addatom_dedupe": "same atom 0xc0bf",
+    "delete": "0x0"
+  }
+}

@@ -1,0 +1,18 @@
+id = "NT-EX-0017"
+title = "Integer atom probes"
+state = "specified"
+owner = "ex"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-EX-0017-blackbox-intatom.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Hash-prefixed decimal strings create integer atoms directly at their numeric value; ordinary atom names share the same atom regardless of byte or character length parameter encoding."
+preconditions = ["user caller"]
+requirements = ["hash-decimal strings create integer atoms", "atom names deduplicate"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Integer atoms probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
