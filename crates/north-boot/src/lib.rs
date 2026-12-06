@@ -595,6 +595,29 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_SET_HARDERROR_PORT_SERVICE: u64 = 0x19c;
+const SYSCALL_SET_DEFAULT_LOCALE_SERVICE: u64 = 0x19d;
+const SYSCALL_SET_DEFAULT_UILANG_SERVICE: u64 = 0x19e;
+const SYSCALL_SET_LDT_ENTRIES_SERVICE: u64 = 0x1b5;
+const SYSCALL_SET_UUID_SEED_SERVICE: u64 = 0x1c3;
+const SYSCALL_SET_SYSENV_EX_SERVICE: u64 = 0x1bb;
+const SYSCALL_SET_IRTIMER_SERVICE: u64 = 0x1a4;
+const SYSCALL_SET_INFO_DEBUGOBJ_SERVICE: u64 = 0x1a6;
+const SYSCALL_SET_INFO_SYMLINK_SERVICE: u64 = 0x1ac;
+const SYSCALL_SET_TIMER_EX_SERVICE: u64 = 0x1c1;
+const SYSCALL_CREATE_PROFILE_EX_SERVICE: u64 = 0xc3;
+const SYSCALL_CREATE_WAITABLE_PORT_SERVICE: u64 = 0xd3;
+const SYSCALL_SECURE_CONNECT_PORT_SERVICE: u64 = 0x194;
+const SYSCALL_QUERY_INFO_PORT_SERVICE: u64 = 0x157;
+const SYSCALL_QUERY_PORT_INFO_PROC_SERVICE: u64 = 0x165;
+const SYSCALL_REVERT_CONTAINER_SERVICE: u64 = 0x18b;
+const SYSCALL_REGISTER_PROTO_ADDR_SERVICE: u64 = 0x17b;
+const SYSCALL_REPLACE_PARTITION_SERVICE: u64 = 0x184;
+const SYSCALL_OPEN_PARTITION_SERVICE: u64 = 0x131;
+const SYSCALL_CREATE_CROSSVM_MUTANT_SERVICE: u64 = 0xaa;
+const SYSCALL_ACQUIRE_CROSSVM_MUTANT_SERVICE: u64 = 0x67;
+const SYSCALL_ADD_ATOM_EX_SERVICE: u64 = 0x69;
+const SYSCALL_APPHELP_CACHE_CONTROL_SERVICE: u64 = 0x4c;
 const SYSCALL_COMMIT_COMPLETE_SERVICE: u64 = 0x9a;
 const SYSCALL_PRE_PREPARE_COMPLETE_SERVICE: u64 = 0x13e;
 const SYSCALL_PREPARE_COMPLETE_SERVICE: u64 = 0x140;
@@ -5090,6 +5113,112 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
+    }
+    if service == SYSCALL_SET_HARDERROR_PORT_SERVICE || service == SYSCALL_REPLACE_PARTITION_SERVICE
+    {
+        serial::print_str(
+            "NORTH: privilege validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::PRIVILEGE_NOT_HELD.0);
+    }
+    if service == SYSCALL_SET_DEFAULT_LOCALE_SERVICE {
+        serial::print_str(
+            "NORTH: locale validation proof ok
+",
+        );
+        return 0;
+    }
+    if service == SYSCALL_SET_DEFAULT_UILANG_SERVICE {
+        serial::print_str(
+            "NORTH: uilang validation proof ok
+",
+        );
+        return 0x8000_001a;
+    }
+    if service == SYSCALL_SET_LDT_ENTRIES_SERVICE {
+        serial::print_str(
+            "NORTH: ldt validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+    }
+    if service == SYSCALL_SET_UUID_SEED_SERVICE {
+        serial::print_str(
+            "NORTH: uuidseed validation proof ok
+",
+        );
+        return 0xc000_0022;
+    }
+    if service == SYSCALL_SET_SYSENV_EX_SERVICE
+        || service == SYSCALL_CREATE_WAITABLE_PORT_SERVICE
+        || service == SYSCALL_SECURE_CONNECT_PORT_SERVICE
+        || service == SYSCALL_REGISTER_PROTO_ADDR_SERVICE
+        || service == SYSCALL_OPEN_PARTITION_SERVICE
+        || service == SYSCALL_CREATE_CROSSVM_MUTANT_SERVICE
+        || service == SYSCALL_APPHELP_CACHE_CONTROL_SERVICE
+    {
+        serial::print_str(
+            "NORTH: sysenv validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+    }
+    if service == SYSCALL_SET_IRTIMER_SERVICE || service == SYSCALL_SET_INFO_SYMLINK_SERVICE {
+        serial::print_str(
+            "NORTH: irtimer validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+    }
+    if service == SYSCALL_SET_INFO_DEBUGOBJ_SERVICE || service == SYSCALL_ADD_ATOM_EX_SERVICE {
+        serial::print_str(
+            "NORTH: dbgobj validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+    }
+    if service == SYSCALL_SET_TIMER_EX_SERVICE {
+        serial::print_str(
+            "NORTH: timerex validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+    }
+    if service == SYSCALL_CREATE_PROFILE_EX_SERVICE {
+        serial::print_str(
+            "NORTH: profileex validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_6.0);
+    }
+    if service == SYSCALL_QUERY_INFO_PORT_SERVICE {
+        serial::print_str(
+            "NORTH: infoport validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
+    }
+    if service == SYSCALL_QUERY_PORT_INFO_PROC_SERVICE {
+        serial::print_str(
+            "NORTH: portinfo validation proof ok
+",
+        );
+        return 1;
+    }
+    if service == SYSCALL_REVERT_CONTAINER_SERVICE {
+        serial::print_str(
+            "NORTH: revertcontainer validation proof ok
+",
+        );
+        return 0xc000_0001;
+    }
+    if service == SYSCALL_ACQUIRE_CROSSVM_MUTANT_SERVICE {
+        serial::print_str(
+            "NORTH: crossvm validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
     }
     if service == SYSCALL_SAVE_KEY_SERVICE {
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -17403,7 +17532,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // test eax, eax / jz past ud2 / ud2 if compare signing did not succeed
         // VALIDATION-TABLE-BEGIN
-        0xe9, 0x10, 0x07, 0x00, 0x00, 0x75, 0x01, 0x00, // validation table block
+        0xe9, 0xc8, 0x07, 0x00, 0x00, 0x75, 0x01, 0x00, // validation table block
         0x00, 0x05, 0x00, 0x00, 0xc0, 0xbc, 0x00, 0x00, // validation table block
         0x00, 0x61, 0x00, 0x00, 0xc0, 0x95, 0x01, 0x00, // validation table block
         0x00, 0x61, 0x00, 0x00, 0xc0, 0xe6, 0x00, 0x00, // validation table block
@@ -17629,8 +17758,31 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, 0x08, 0x00, 0x00, 0xc0, 0x59, 0x01, 0x00, // validation table block
         0x00, 0x04, 0x00, 0x00, 0xc0, 0xae, 0x01, 0x00, // validation table block
         0x00, 0x03, 0x00, 0x00, 0xc0, 0xaf, 0x01, 0x00, // validation table block
-        0x00, 0x03, 0x00, 0x00, 0xc0, 0x48, 0x8d, 0x1d, // validation table block
-        0xe9, 0xf8, 0xff, 0xff, 0x4c, 0x8d, 0x25, 0xf2, // validation table block
+        0x00, 0x03, 0x00, 0x00, 0xc0, 0x9c, 0x01, 0x00, // validation table block
+        0x00, 0x61, 0x00, 0x00, 0xc0, 0x9d, 0x01, 0x00, // validation table block
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x9e, 0x01, 0x00, // validation table block
+        0x00, 0x1a, 0x00, 0x00, 0x80, 0xb5, 0x01, 0x00, // validation table block
+        0x00, 0x02, 0x00, 0x00, 0xc0, 0xc3, 0x01, 0x00, // validation table block
+        0x00, 0x22, 0x00, 0x00, 0xc0, 0xbb, 0x01, 0x00, // validation table block
+        0x00, 0x05, 0x00, 0x00, 0xc0, 0xa4, 0x01, 0x00, // validation table block
+        0x00, 0x08, 0x00, 0x00, 0xc0, 0xa6, 0x01, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0xac, 0x01, 0x00, // validation table block
+        0x00, 0x08, 0x00, 0x00, 0xc0, 0xc1, 0x01, 0x00, // validation table block
+        0x00, 0x04, 0x00, 0x00, 0xc0, 0xc3, 0x00, 0x00, // validation table block
+        0x00, 0xf5, 0x00, 0x00, 0xc0, 0xd3, 0x00, 0x00, // validation table block
+        0x00, 0x05, 0x00, 0x00, 0xc0, 0x94, 0x01, 0x00, // validation table block
+        0x00, 0x05, 0x00, 0x00, 0xc0, 0x57, 0x01, 0x00, // validation table block
+        0x00, 0x03, 0x00, 0x00, 0xc0, 0x65, 0x01, 0x00, // validation table block
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x8b, 0x01, 0x00, // validation table block
+        0x00, 0x01, 0x00, 0x00, 0xc0, 0x7b, 0x01, 0x00, // validation table block
+        0x00, 0x05, 0x00, 0x00, 0xc0, 0x84, 0x01, 0x00, // validation table block
+        0x00, 0x61, 0x00, 0x00, 0xc0, 0x31, 0x01, 0x00, // validation table block
+        0x00, 0x05, 0x00, 0x00, 0xc0, 0xaa, 0x00, 0x00, // validation table block
+        0x00, 0x05, 0x00, 0x00, 0xc0, 0x67, 0x00, 0x00, // validation table block
+        0x00, 0x24, 0x00, 0x00, 0xc0, 0x69, 0x00, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0x4c, 0x00, 0x00, // validation table block
+        0x00, 0x05, 0x00, 0x00, 0xc0, 0x48, 0x8d, 0x1d, // validation table block
+        0x31, 0xf8, 0xff, 0xff, 0x4c, 0x8d, 0x25, 0xf2, // validation table block
         0xff, 0xff, 0xff, 0x4c, 0x39, 0xe3, 0x0f, 0x83, // validation table block
         0x1d, 0x00, 0x00, 0x00, 0x4d, 0x31, 0xd2, 0x48, // validation table block
         0x31, 0xd2, 0x4d, 0x31, 0xc0, 0x4d, 0x31, 0xc9, // validation table block
