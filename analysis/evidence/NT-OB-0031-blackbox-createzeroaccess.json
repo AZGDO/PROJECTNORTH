@@ -1,0 +1,9 @@
+{
+  "spec": "NT-OB-0031",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "createev_zeroaccess": "0x0",
+    "createev_init1": "0x0 signaled"
+  }
+}

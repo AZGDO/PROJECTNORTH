@@ -1,0 +1,18 @@
+id = "NT-OB-0031"
+title = "Object creation zero access probes"
+state = "specified"
+owner = "ob"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/object.rs"
+tests = ["analysis/evidence/NT-OB-0031-blackbox-createzeroaccess.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Creating unnamed objects with a zero access mask succeeds, contrasting with opens which reject zero access; initial event states echo through query."
+preconditions = ["user caller"]
+requirements = ["zero access creation succeeds", "initial states echo"]
+uncertainty = ["probe build is not a declared target build", "whether the zero-access handle is usable is unprobed"]
+
+[provenance]
+notes = "Creation access validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

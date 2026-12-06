@@ -1,0 +1,11 @@
+{
+  "spec": "NT-OB-0032",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "set_zeroaccess": "0xc0000022",
+    "wait_zeroaccess": "0xc0000022",
+    "query_zeroaccess": "0xc0000022",
+    "close_zeroaccess": "0x0"
+  }
+}

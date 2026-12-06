@@ -1,0 +1,18 @@
+id = "NT-OB-0032"
+title = "Zero access handle usability probes"
+state = "specified"
+owner = "ob"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/object.rs"
+tests = ["analysis/evidence/NT-OB-0032-blackbox-zeroaccessuse.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Zero-access handles close successfully but every operation — set, wait, query — fails with STATUS_ACCESS_DENIED."
+preconditions = ["user caller", "zero-access handle"]
+requirements = ["operations on zero-access handles are STATUS_ACCESS_DENIED", "closing zero-access handles succeeds"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Zero-access usability probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
