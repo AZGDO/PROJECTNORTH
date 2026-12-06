@@ -1,0 +1,13 @@
+{
+  "spec": "NT-KE-0089",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "waitany_only_idx2_signaled": "0x2",
+    "waitany_all_signaled": "0x0 lowest index wins",
+    "waitall_all_signaled": "0x0",
+    "count0": "0xc00000ef",
+    "count65": "0xc00000ef",
+    "waittype2": "0xc00000f1"
+  }
+}
