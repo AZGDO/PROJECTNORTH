@@ -119,6 +119,7 @@ PROOF_MARKERS = [
     "NORTH: next process proof ok",
     "NORTH: transaction manager query proof ok",
     "NORTH: next thread proof ok",
+    "NORTH: job assignment proof ok",
     "NORTH: create token proof ok",
     "NORTH: freeze registry proof ok",
     "NORTH: thaw registry proof ok",

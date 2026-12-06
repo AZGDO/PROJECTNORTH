@@ -1,0 +1,18 @@
+id = "NT-PS-0029"
+title = "Job assignment and termination handle type validation semantics"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-PS-0029-blackbox-jobassign.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
+
+[behavior]
+summary = "NtAssignProcessToJobObject and NtTerminateJobObject report non-job handles as STATUS_OBJECT_TYPE_MISMATCH before deeper validation."
+preconditions = ["user caller"]
+requirements = ["non-job job handles are STATUS_OBJECT_TYPE_MISMATCH"]
+uncertainty = ["real job assignment membership, termination rundown, and process-job association are unimplemented; probe build is not a declared target build"]
+
+[provenance]
+notes = "Validation return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

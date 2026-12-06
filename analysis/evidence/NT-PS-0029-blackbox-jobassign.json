@@ -1,0 +1,1 @@
+{"id":"NT-PS-0029","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"assign_process_to_job_bogus":"0xc0000024","terminate_job_bogus":"0xc0000024"}}
