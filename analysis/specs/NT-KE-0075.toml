@@ -1,0 +1,18 @@
+id = "NT-KE-0075"
+title = "Keyed event key alignment and pairing validation probes"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-KE-0075-blackbox-keyed.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Keyed event waits and releases with misaligned keys are rejected with STATUS_INVALID_PARAMETER_1; null keys are valid; unmatched waits and releases time out; wrong-type handles are STATUS_OBJECT_TYPE_MISMATCH."
+preconditions = ["user caller"]
+requirements = ["misaligned key 3 is STATUS_INVALID_PARAMETER_1", "null key wait times out normally", "unmatched release times out", "wrong-type wait is STATUS_OBJECT_TYPE_MISMATCH"]
+uncertainty = ["probe build is not a declared target build", "the exact alignment modulus is at most 4 (key 0x1234 accepted, key 3 rejected); implementation uses 4", "cross-key pairing semantics are unprobed"]
+
+[provenance]
+notes = "Keyed event behaviors probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

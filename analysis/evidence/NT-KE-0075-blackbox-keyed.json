@@ -1,0 +1,13 @@
+{
+  "spec": "NT-KE-0075",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "createkeyed": "0x0",
+    "wait_timeout": "0x102",
+    "release_nowaiter": "0x102",
+    "wait_nullkey": "0x102",
+    "wait_misalignedkey": "0xc00000ef",
+    "wait_event": "0xc0000024"
+  }
+}

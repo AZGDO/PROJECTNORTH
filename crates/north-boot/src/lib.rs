@@ -2872,6 +2872,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     }
     if service == SYSCALL_WAIT_KEYED_EVENT_SERVICE || service == SYSCALL_RELEASE_KEYED_EVENT_SERVICE
     {
+        // Probe-corrected NT-KE-0075: misaligned keyed-event keys are
+        // rejected with STATUS_INVALID_PARAMETER_1.
+        if argument1 & 3 != 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_1.0);
+        }
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_KEYED_EVENTS) };
         let status = if service == SYSCALL_WAIT_KEYED_EVENT_SERVICE {
@@ -14597,7 +14602,8 @@ unsafe fn enter_syscall_user_mode_proof(
         0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [io completion handle cell]
         0x41, 0x89, 0xc2, // mov r10d, eax
-        0x48, 0xba, 0x77, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rdx, 0x77 key
+        0x48, 0xba, 0x78, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rdx, 0x78 key (aligned per NT-KE-0075)
         0x49, 0xb8, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov r8, 0x88 context
         0x4d, 0x31, 0xc9, // xor r9, r9
         0xb8, 0xb3, 0x01, 0x00, 0x00, // mov eax, SYSCALL_SET_IO_COMPLETION_SERVICE
