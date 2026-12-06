@@ -13,10 +13,10 @@ NORTH: usable frames 19836 span 0x1000..0x7e77000
 NORTH: acpi rsdp rev2 xsdt 0x777d0e8
 NORTH: acpi xsdt entries 6 apic1 facp1 hpet1
 NORTH: madt lapic 0xfee00000 cpus1/1 x2apic0/0 ioapic1 iso5
-NORTH: apic timer lapic1 isa1 spins11264
-NORTH: hpet lapic_hz 1027715745 period_fs 10000000 ticks 100037
+NORTH: apic timer lapic1 isa1 spins10383
+NORTH: hpet lapic_hz 1021105045 period_fs 10000000 ticks 100014
 NORTH: finite timeout expiry proof expired 1 queued 0 state Ready ok true
-NORTH: irq dispatcher timer base 5 observed 9 expired1 wake1 spins39761
+NORTH: irq dispatcher timer base 5 observed 9 expired1 wake1 spins39018
 NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
 NORTH: paging memory probe ok1 frame 0x1000
 NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19835->19836
@@ -26,10 +26,10 @@ NORTH: kernel context entered
 NORTH: kernel context roundtrip seen1 selected1
 NORTH: kernel wait thread resumed
 NORTH: kernel wait wakeup ok1 waiting1 terminated1
-NORTH: preemptive context switches a1 b1 switches6 spins11123
-NORTH: demand fault resolved cr2 0xc0200000 rip 0x5cae42d
+NORTH: preemptive context switches a1 b1 switches6 spins9986
+NORTH: demand fault resolved cr2 0xc0200000 rip 0x5cae4ad
 NORTH: demand paging read ok1
-NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5cae822
+NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5cae8a2
 NORTH: write protect fault ok1
 NORTH: process address teardown ok1 root 0xe000
 NORTH: process address space isolated1 root 0xa000
@@ -792,6 +792,19 @@ NORTH: alpc handle validation proof ok
 NORTH: alpc parameter validation proof ok
 NORTH: thaw transactions proof ok
 NORTH: alpc parameter validation proof ok
+NORTH: apc validation proof ok
+NORTH: apc validation proof ok
+NORTH: apc validation proof ok
+NORTH: alert thread proof ok
+NORTH: apc validation proof ok
+NORTH: apc validation proof ok
+NORTH: wait alert proof ok
+NORTH: apc validation proof ok
+NORTH: remove io completion ex proof ok
+NORTH: apc validation proof ok
+NORTH: apc validation proof ok
+NORTH: apc validation proof ok
+NORTH: apc validation proof ok
 NORTH: object syscall create handle 0x1002b
 NORTH: object syscall multiwait status 0x102
 NORTH: object syscall multiwait block timeout proof ok
@@ -803,6 +816,6 @@ NORTH: keyed event open proof ok
 NORTH: registry syscall create key proof ok
 NORTH: registry syscall set value proof ok
 NORTH: registry syscall query multiple value proof ok
-NORTH: exception vector 0 error 0x0 rip 0x10000008ce2
-NORTH: perf syscall cycles 0xf5616a
+NORTH: exception vector 0 error 0x0 rip 0x10000008e4e
+NORTH: perf syscall cycles 0xf5265a
 NORTH: controlled bugcheck exception
