@@ -1,0 +1,10 @@
+{
+  "spec": "NT-KE-0098",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "set_periodic_5ms": "0x0",
+    "wait1": "0x0 at expiry",
+    "wait2": "0x0 again after rearms"
+  }
+}
