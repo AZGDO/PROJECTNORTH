@@ -1,0 +1,18 @@
+id = "NT-PS-0055"
+title = "APC queue and yield probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0055-blackbox-apcyield.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "APC queue requests validate the thread handle before reserved flags; bogus threads are STATUS_INVALID_HANDLE for both NtQueueApcThread and NtQueueApcThreadEx; NtYieldExecution returns STATUS_NO_YIELD_PERFORMED when no peer yields; self-queued user APCs deliver on alertable test paths."
+preconditions = ["user caller"]
+requirements = ["bogus thread handles are STATUS_INVALID_HANDLE before reserved validation", "self-queued user APCs execute their routines when delivered", "yield returns STATUS_NO_YIELD_PERFORMED without yielding peers"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "APC and yield behavior probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

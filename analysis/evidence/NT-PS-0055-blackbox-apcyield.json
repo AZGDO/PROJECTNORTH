@@ -1,0 +1,13 @@
+{
+  "spec": "NT-PS-0055",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "queueapc_bogus": "0xc0000008",
+    "queueapc_self_valid_delivered": "routine executed at alertable point",
+    "apcex_bogus": "0xc0000008",
+    "apcex_reserved7_bogus": "0xc0000008 handle first",
+    "yield": "0x40000024",
+    "testalert_clean": "0x0"
+  }
+}
