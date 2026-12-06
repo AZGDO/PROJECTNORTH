@@ -1455,10 +1455,17 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 argument3 as u32,
                 initial_state != 0,
             )
-            .map(|(handle, _)| {
+            .map(|(handle, object)| {
                 if let Some(parsed) = parsed_name.as_ref() {
                     if parsed.handle_attributes != 0 {
                         let _ = handles.set_attributes(handle, parsed.handle_attributes);
+                    }
+                    if let Some(descriptor) = parsed.security_descriptor.as_ref() {
+                        let _ = objects.assign_security(
+                            object,
+                            north_core::object::ObjectTypeTag::Event,
+                            Some(&descriptor.bytes[..descriptor.len]),
+                        );
                     }
                 }
                 (handle, None)
@@ -1703,10 +1710,17 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             })
         } else {
             nt_create_timer(objects, handles, timers, argument1 as u32, argument3 as u32).map(
-                |(handle, _)| {
+                |(handle, object)| {
                     if let Some(parsed) = parsed_name.as_ref() {
                         if parsed.handle_attributes != 0 {
                             let _ = handles.set_attributes(handle, parsed.handle_attributes);
+                        }
+                        if let Some(descriptor) = parsed.security_descriptor.as_ref() {
+                            let _ = objects.assign_security(
+                                object,
+                                north_core::object::ObjectTypeTag::Timer,
+                                Some(&descriptor.bytes[..descriptor.len]),
+                            );
                         }
                     }
                     (handle, None)
@@ -2223,10 +2237,17 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 argument3 as u32,
                 maximum_count as u32,
             )
-            .map(|(handle, _)| {
+            .map(|(handle, object)| {
                 if let Some(parsed) = parsed_name.as_ref() {
                     if parsed.handle_attributes != 0 {
                         let _ = handles.set_attributes(handle, parsed.handle_attributes);
+                    }
+                    if let Some(descriptor) = parsed.security_descriptor.as_ref() {
+                        let _ = objects.assign_security(
+                            object,
+                            north_core::object::ObjectTypeTag::Semaphore,
+                            Some(&descriptor.bytes[..descriptor.len]),
+                        );
                     }
                 }
                 (handle, None)
@@ -2476,10 +2497,17 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 argument1 as u32,
                 argument3 != 0,
             )
-            .map(|(handle, _)| {
+            .map(|(handle, object)| {
                 if let Some(parsed) = parsed_name.as_ref() {
                     if parsed.handle_attributes != 0 {
                         let _ = handles.set_attributes(handle, parsed.handle_attributes);
+                    }
+                    if let Some(descriptor) = parsed.security_descriptor.as_ref() {
+                        let _ = objects.assign_security(
+                            object,
+                            north_core::object::ObjectTypeTag::Mutant,
+                            Some(&descriptor.bytes[..descriptor.len]),
+                        );
                     }
                 }
                 (handle, None)
