@@ -1,0 +1,27 @@
+id = "NT-PS-0020"
+title = "NtOpenProcess narrow validation semantics"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-PS-0020-blackbox-openprocess.json: Windows build 20348 open-process probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered open-process validation",
+]
+
+[behavior]
+summary = "NtOpenProcess validates the client id and object attributes; a null client id pointer is 0xc0000030, unreadable object attributes or output are STATUS_ACCESS_VIOLATION, a zero or nonexistent process id or a nonzero thread id is STATUS_INVALID_CID, and a valid process id opens a handle."
+preconditions = ["process identity is a single fixed proof process; no real process enumeration exists"]
+requirements = [
+    "null client id pointer is 0xc0000030",
+    "zero process id, nonexistent process id, or nonzero thread id is STATUS_INVALID_CID",
+    "valid process id opens a process handle",
+]
+uncertainty = [
+    "access checks against the target process security descriptor, session isolation, protected process validation, and real multi-process identity are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Open-self, invalid-cid matrix, and null-pointer validation probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

@@ -93,6 +93,7 @@ PROOF_MARKERS = [
     "NORTH: cancel io file proof ok",
     "NORTH: mailslot create proof ok",
     "NORTH: named pipe create proof ok",
+    "NORTH: process open proof ok",
     "NORTH: debug object create proof ok",
     "NORTH: job create proof ok",
     "NORTH: job open proof ok",

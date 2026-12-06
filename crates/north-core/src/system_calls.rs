@@ -5844,6 +5844,32 @@ pub fn nt_create_debug_object<const OBJS: usize, const H: usize>(
         Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
     }
 }
+/// Narrow NtOpenProcess: validates the client id exactly as probed and opens
+/// a handle to the single identified process object. Process identity is the
+/// caller-supplied object index/pid pair because multi-process identity is
+/// not implemented.
+pub fn nt_open_process<const OBJS: usize, const H: usize>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    process_object: usize,
+    process_id: u64,
+    client_process: u64,
+    client_thread: u64,
+    desired_access: u32,
+) -> Result<u32, NtStatus> {
+    if client_thread != 0 || client_process == 0 || client_process != process_id {
+        return Err(NtStatus::INVALID_CID);
+    }
+    match handles.open(
+        objects,
+        process_object,
+        crate::object::ObjectTypeTag::Process,
+        desired_access,
+    ) {
+        Ok(handle) => Ok(handle),
+        Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
+    }
+}
 
 pub fn nt_lock_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &ObjectTable<N>,
@@ -10656,6 +10682,28 @@ mod tests {
         assert_eq!(
             nt_create_debug_object(&mut objects, &mut handles, 0x1f000f, 0xfffffff0),
             Err(NtStatus::INVALID_PARAMETER)
+        );
+    }
+
+    #[test]
+    fn open_process_validation() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let process = objects
+            .create(crate::object::ObjectTypeTag::Process)
+            .expect("process object");
+        assert!(nt_open_process(&mut objects, &mut handles, process, 4, 4, 0, 0x1f0fff).is_ok());
+        assert_eq!(
+            nt_open_process(&mut objects, &mut handles, process, 4, 0xdead, 0, 0x1f0fff),
+            Err(NtStatus::INVALID_CID)
+        );
+        assert_eq!(
+            nt_open_process(&mut objects, &mut handles, process, 4, 0, 0, 0x1f0fff),
+            Err(NtStatus::INVALID_CID)
+        );
+        assert_eq!(
+            nt_open_process(&mut objects, &mut handles, process, 4, 4, 4, 0x1f0fff),
+            Err(NtStatus::INVALID_CID)
         );
     }
 }
