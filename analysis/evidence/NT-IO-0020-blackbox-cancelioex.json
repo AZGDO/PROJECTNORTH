@@ -1,0 +1,12 @@
+{
+  "id": "NT-IO-0020",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "cancel_ex_nothing_pending": "0xc0000225 (STATUS_NOT_FOUND), iosb.status written 0xc0000225, iosb.information 0",
+    "cancel_ex_bogus_handle": "0xc0000008",
+    "cancel_ex_null_input_iosb": "0xc0000225 (tolerated)",
+    "cancel_ex_null_result_iosb": "0xc0000005"
+  },
+  "notes": "NtCancelIoFileEx differs from NtCancelIoFile: nothing-pending is NOT_FOUND rather than success"
+}

@@ -33,6 +33,7 @@ impl NtStatus {
     pub const OBJECT_TYPE_MISMATCH: Self = Self(0xC000_0024);
     pub const OBJECT_NAME_INVALID: Self = Self(0xC000_0033);
     pub const OBJECT_NAME_NOT_FOUND: Self = Self(0xC000_0034);
+    pub const NOT_FOUND: Self = Self(0xC000_0225);
     pub const OBJECT_NAME_COLLISION: Self = Self(0xC000_0035);
     pub const OBJECT_PATH_NOT_FOUND: Self = Self(0xC000_003A);
     pub const OBJECT_PATH_SYNTAX_BAD: Self = Self(0xC000_003B);

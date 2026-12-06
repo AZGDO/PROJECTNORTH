@@ -5612,6 +5612,24 @@ pub fn nt_cancel_io_file<const N: usize, const H: usize>(
     let _ = objects;
     NtStatus::SUCCESS
 }
+/// Narrow NtCancelIoFileEx: a valid file handle with nothing pending is
+/// STATUS_NOT_FOUND rather than success; the input I/O status block pointer
+/// does not alter validation in this foundation.
+pub fn nt_cancel_io_file_ex<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> NtStatus {
+    let (_, type_tag, _) = match handles.inspect(handle) {
+        Ok(entry) => entry,
+        Err(_) => return NtStatus::INVALID_HANDLE,
+    };
+    if type_tag != crate::object::ObjectTypeTag::File {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let _ = objects;
+    NtStatus::NOT_FOUND
+}
 
 pub fn nt_lock_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &ObjectTable<N>,
@@ -10178,5 +10196,31 @@ mod tests {
             nt_query_information_token(&objects, &handles, &token, handle, 10, &mut output, 0x1000)
                 .expect("statistics");
         assert_eq!(stats, 56);
+    }
+
+    #[test]
+    fn cancel_io_file_ex_validation() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut store = crate::file::FileStore::<4>::default();
+        let (file, _) = nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\cx",
+            0x1f01ff,
+            crate::file::FILE_CREATE,
+            0,
+            0,
+        )
+        .expect("create");
+        assert_eq!(
+            nt_cancel_io_file_ex(&objects, &handles, file),
+            NtStatus::NOT_FOUND
+        );
+        assert_eq!(
+            nt_cancel_io_file_ex(&objects, &handles, 0xbaadf00d),
+            NtStatus::INVALID_HANDLE
+        );
     }
 }
