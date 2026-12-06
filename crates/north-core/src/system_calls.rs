@@ -6272,6 +6272,22 @@ pub fn nt_is_process_in_job<const N: usize, const H: usize>(
     }
     Err(NtStatus::PROCESS_NOT_IN_JOB)
 }
+/// Narrow NtCompressKey: compression is unsupported, so valid keys are
+/// STATUS_ACCESS_DENIED exactly as probed for read-only opens.
+pub fn nt_compress_key<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> Result<(), NtStatus> {
+    let _ = objects;
+    let (_, object_type, _) = handles
+        .inspect(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if object_type != ObjectTypeTag::Key {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    Err(NtStatus::ACCESS_DENIED)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11495,6 +11511,24 @@ mod tests {
         );
         assert_eq!(
             nt_is_process_in_job(&objects, &handles, 0xdead, false),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+    }
+
+    #[test]
+    fn compress_key_validation() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let object = objects.create(ObjectTypeTag::Key).unwrap();
+        let handle = handles
+            .open(&mut objects, object, ObjectTypeTag::Key, 0x20019)
+            .unwrap();
+        assert_eq!(
+            nt_compress_key(&objects, &handles, handle),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            nt_compress_key(&objects, &handles, 0xdead),
             Err(NtStatus::INVALID_HANDLE)
         );
     }

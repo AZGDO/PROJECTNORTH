@@ -1,0 +1,10 @@
+{
+  "id": "NT-CM-0012",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "valid_read_only_key": "0xc0000022",
+    "bogus_handle": "0xc0000008",
+    "event_as_key": "0xc0000024"
+  }
+}
