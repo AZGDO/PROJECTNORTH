@@ -26,7 +26,7 @@ use north_core::system_calls::{
     nt_query_timer, nt_release_mutant, nt_release_semaphore, nt_reset_event, nt_set_event,
     nt_set_object_handle_flags, nt_set_security_object, nt_set_timer,
     nt_signal_and_wait_core_dispatcher_object, nt_wait_core_dispatcher_object,
-    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
+    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event, nt_wait_event_timeout,
     nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer,
     relative_100ns_to_ticks_rounding_up, CoreDispatcherTables, EventObjectTable, MutantObjectTable,
     NamedCreateDisposition, NamedEventCreateRequest, NamedMutantCreateRequest,
@@ -136,9 +136,9 @@ static mut NORTH_INT3_SEEN: u8 = 0;
 static mut NORTH_LAPIC_TIMER_SEEN: u32 = 0;
 #[no_mangle]
 static mut NORTH_ISA_TIMER_SEEN: u32 = 0;
-static mut PROOF_OBJECTS: ObjectTable<16> = ObjectTable::new();
-static mut PROOF_HANDLES: HandleTable<16> = HandleTable::new();
-static mut PROOF_EVENTS: EventObjectTable<2, 2> = EventObjectTable::new();
+static mut PROOF_OBJECTS: ObjectTable<24> = ObjectTable::new();
+static mut PROOF_HANDLES: HandleTable<24> = HandleTable::new();
+static mut PROOF_EVENTS: EventObjectTable<4, 2> = EventObjectTable::new();
 static mut PROOF_SEMAPHORES: SemaphoreObjectTable<2, 1> = SemaphoreObjectTable::new();
 static mut PROOF_MUTANTS: MutantObjectTable<1, 1> = MutantObjectTable::new();
 static mut PROOF_TIMERS: TimerObjectTable<1, 1> = TimerObjectTable::new();
@@ -2290,9 +2290,34 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 scheduler,
                 argument0 as u32,
             ),
-            NtWaitTimeoutValue::Relative100ns(_) | NtWaitTimeoutValue::Absolute100ns(_) => {
-                north_core::NtStatus::NOT_IMPLEMENTED
+            NtWaitTimeoutValue::Relative100ns(interval) => {
+                const PROOF_WAIT_TICK_PERIOD_100NS: u64 = 10_000;
+                let Some(delta_ticks) =
+                    relative_100ns_to_ticks_rounding_up(interval, PROOF_WAIT_TICK_PERIOD_100NS)
+                else {
+                    return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+                };
+                let Ok((_, type_tag, _)) = handles.inspect(argument0 as u32) else {
+                    return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+                };
+                if type_tag != north_core::object::ObjectTypeTag::Event {
+                    return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+                }
+                // The proof tick domain starts at zero and does not yet advance
+                // while the ring3 thread is blocked, so the deadline is the
+                // relative tick count itself. Immediate acquisition is exact;
+                // queued waits carry the deadline for the expiry tick path.
+                nt_wait_event_timeout(
+                    objects,
+                    handles,
+                    events,
+                    scheduler,
+                    argument0 as u32,
+                    delta_ticks,
+                    0,
+                )
             }
+            NtWaitTimeoutValue::Absolute100ns(_) => north_core::NtStatus::NOT_IMPLEMENTED,
         };
         serial::print_fmt(format_args!(
             "NORTH: object syscall wait status {:#x} handle {:#x}
@@ -5580,6 +5605,38 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov [USER_STACK_TOP - 168], rax (clear root directory field)
         0xa1, 0x30, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 720] (directory handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x49, 0xba, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 112 (event handle output)
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS
+        0x45, 0x31, 0xc0, // xor r8d, r8d (null object attributes)
+        0x41, 0xb9, 0x01, 0x00, 0x00, 0x00, // mov r9d, 1 (synchronization event)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x01, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 1 (initially signaled)
+        0xb8, 0x48, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if signaled event creation failed
+        0x48, 0xb8, 0xd0, 0x8a, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, // mov rax, -30000 (relative 3 ms finite timeout)
+        0x48, 0xa3, 0xb0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 848], rax
+        0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 112] (event handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx (non-alertable)
+        0x49, 0xb8, 0xb0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 848 (timeout pointer)
+        0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if finite-timeout wait on a signaled event was not successful
+        0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 112] (event handle)
         0x41, 0x89, 0xc2, // mov r10d, eax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall

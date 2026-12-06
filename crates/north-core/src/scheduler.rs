@@ -23,6 +23,9 @@ pub struct ThreadControlBlock {
     pub total_ticks: u64,
     /// Narrow deterministic suspension count. Zero permits scheduling.
     pub suspend_count: u32,
+    /// Absolute tick at which a finite-timeout wait expires. `None` means the
+    /// thread is not waiting with a deadline. Cleared on explicit wake.
+    pub wake_deadline: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -88,6 +91,7 @@ impl<const N: usize> Scheduler<N> {
             base_quantum_ticks: quantum_ticks,
             total_ticks: 0,
             suspend_count,
+            wake_deadline: None,
         });
         Ok(index)
     }
@@ -198,10 +202,65 @@ impl<const N: usize> Scheduler<N> {
         }
     }
 
+    /// Block the running thread until an explicit wake or the absolute tick
+    /// deadline, whichever comes first. The deadline is recorded in the
+    /// thread control block; `wake_expired` performs the actual timeout wake.
+    pub fn block_current_with_deadline(
+        &mut self,
+        deadline_tick: u64,
+    ) -> Result<Option<usize>, SchedulerError> {
+        let Some(current) = self.current else {
+            return Err(SchedulerError::InvalidState);
+        };
+        if self.thread(current)?.state != ThreadState::Running {
+            return Err(SchedulerError::InvalidState);
+        }
+        self.thread_mut(current)?.wake_deadline = Some(deadline_tick);
+        self.set_thread_state(current, ThreadState::Waiting)?;
+        self.current = None;
+        match self.schedule_next() {
+            Ok(next) => Ok(Some(next)),
+            Err(SchedulerError::NoReadyThread) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Wake every waiting thread whose recorded deadline is at or before
+    /// `current_tick`, clearing each deadline. Returns the number of threads
+    /// woken. Threads woken this way must re-validate the condition they
+    /// waited on; timeout expiry does not consume any dispatcher signal.
+    pub fn wake_expired(&mut self, current_tick: u64) -> usize {
+        let mut woken = 0usize;
+        for thread in self.threads.iter_mut().flatten() {
+            let expired = thread.state == ThreadState::Waiting
+                && thread
+                    .wake_deadline
+                    .is_some_and(|deadline| deadline <= current_tick);
+            if expired {
+                thread.wake_deadline = None;
+                thread.state = ThreadState::Ready;
+                thread.quantum_ticks = thread.base_quantum_ticks;
+                woken += 1;
+            }
+        }
+        woken
+    }
+
+    /// Report whether the thread is waiting with an unexpired deadline.
+    pub fn has_pending_deadline(&self, index: usize, current_tick: u64) -> bool {
+        self.threads[index].is_some_and(|thread| {
+            thread.state == ThreadState::Waiting
+                && thread
+                    .wake_deadline
+                    .is_some_and(|deadline| deadline > current_tick)
+        })
+    }
+
     pub fn wake(&mut self, index: usize) -> Result<(), SchedulerError> {
         if self.thread(index)?.state != ThreadState::Waiting {
             return Err(SchedulerError::InvalidState);
         }
+        self.thread_mut(index)?.wake_deadline = None;
         self.reset_quantum(index)?;
         self.set_thread_state(index, ThreadState::Ready)
     }

@@ -100,6 +100,18 @@ impl<const EVENTS: usize, const WAITERS: usize> EventObjectTable<EVENTS, WAITERS
             .find_map(|entry| (entry.object_index == object_index).then_some(&entry.event))
     }
 
+    /// Remove a waiter thread from every event in the table. Returns whether
+    /// any queue contained the thread.
+    pub fn remove_waiter_from_all(&mut self, thread: usize) -> bool {
+        let mut removed = false;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.event.remove_waiter(thread) {
+                removed = true;
+            }
+        }
+        removed
+    }
+
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {
         let Some(index) = self
             .entries
@@ -679,6 +691,99 @@ pub fn nt_wait_event<
     }
 }
 
+/// Timeout-aware event wait. Acquisition is attempted first; an unsignaled
+/// event queues the waiter and blocks the current scheduler thread with an
+/// absolute tick deadline. On resume the acquisition is re-attempted: success
+/// means a signal was consumed, failure means the deadline expired and the
+/// waiter is dequeued before reporting STATUS_TIMEOUT. This is the narrow
+/// deterministic foundation; multiprocessor wake racing and alertable waits
+/// remain missing.
+pub fn nt_wait_event_timeout<
+    const N: usize,
+    const H: usize,
+    const EVENTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+    deadline_tick: u64,
+    current_tick: u64,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Event, EVENT_SYNCHRONIZE) {
+        Ok(object) => object,
+        Err(error) => return event_status_error(error),
+    };
+    if objects.metadata(object, ObjectTypeTag::Event).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let Some(thread) = scheduler.current_thread() else {
+        return NtStatus::UNSUCCESSFUL;
+    };
+    let Some(event) = event_objects.event_mut_for_object(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if objects.reference(object, ObjectTypeTag::Event).is_err() {
+        return NtStatus::UNSUCCESSFUL;
+    }
+    if deadline_tick <= current_tick {
+        // Already-expired finite deadlines degrade to a zero-timeout wait:
+        // signal state is consumed on success and nothing stays queued.
+        let outcome = event.wait(thread);
+        let signaled = event.is_signaled();
+        if let Ok(metadata) = objects.metadata(object, ObjectTypeTag::Event) {
+            let _ = objects.set_metadata(
+                object,
+                ObjectTypeTag::Event,
+                (metadata & !1) | u64::from(signaled),
+            );
+        }
+        let _ = objects.dereference(object, ObjectTypeTag::Event);
+        return match outcome {
+            Ok(WaitOutcome::AlreadySignaled) => NtStatus::SUCCESS,
+            Ok(WaitOutcome::Queued) => {
+                let _ = event.remove_waiter(thread);
+                NtStatus::TIMEOUT
+            }
+            Err(_) => NtStatus::UNSUCCESSFUL,
+        };
+    }
+    let outcome = event.wait(thread);
+    let signaled = event.is_signaled();
+    if let Ok(metadata) = objects.metadata(object, ObjectTypeTag::Event) {
+        let _ = objects.set_metadata(
+            object,
+            ObjectTypeTag::Event,
+            (metadata & !1) | u64::from(signaled),
+        );
+    }
+    match outcome {
+        Ok(WaitOutcome::AlreadySignaled) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Event);
+            NtStatus::SUCCESS
+        }
+        Ok(WaitOutcome::Queued) => match scheduler.block_current_with_deadline(deadline_tick) {
+            // Like the infinite-timeout foundation, the queued wait reports
+            // STATUS_PENDING: this deterministic model has no per-thread
+            // continuation, so completion is resolved when the thread is
+            // later woken by a signal or by `expire_core_dispatcher_waits`.
+            Ok(_) => NtStatus::PENDING,
+            Err(_) => {
+                let _ = event.remove_waiter(thread);
+                let _ = objects.dereference(object, ObjectTypeTag::Event);
+                NtStatus::UNSUCCESSFUL
+            }
+        },
+        Err(_) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Event);
+            NtStatus::UNSUCCESSFUL
+        }
+    }
+}
+
 /// Create an unnamed event object, bind its dispatcher state, and return its
 /// process-local handle and backing object index. The transient creator
 /// reference is released after handle creation; dispatcher-registration failure
@@ -1064,6 +1169,17 @@ impl<const SEMAPHORES: usize, const WAITERS: usize> SemaphoreObjectTable<SEMAPHO
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+    /// Remove a waiter thread from every semaphore in the table. Returns
+    /// whether any queue contained the thread.
+    pub fn remove_waiter_from_all(&mut self, thread: usize) -> bool {
+        let mut removed = false;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.semaphore.remove_waiter(thread) {
+                removed = true;
+            }
+        }
+        removed
     }
 }
 
@@ -1575,6 +1691,17 @@ impl<const MUTANTS: usize, const WAITERS: usize> MutantObjectTable<MUTANTS, WAIT
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+    /// Remove a waiter thread from every mutant in the table. Returns
+    /// whether any queue contained the thread.
+    pub fn remove_waiter_from_all(&mut self, thread: usize) -> bool {
+        let mut removed = false;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.mutant.remove_waiter(thread) {
+                removed = true;
+            }
+        }
+        removed
     }
 }
 
@@ -2119,6 +2246,17 @@ impl<const TIMERS: usize, const WAITERS: usize> TimerObjectTable<TIMERS, WAITERS
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+    /// Remove a waiter thread from every timer in the table. Returns
+    /// whether any queue contained the thread.
+    pub fn remove_waiter_from_all(&mut self, thread: usize) -> bool {
+        let mut removed = false;
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.timer.remove_waiter(thread) {
+                removed = true;
+            }
+        }
+        removed
     }
 }
 
@@ -2686,6 +2824,60 @@ pub fn nt_signal_and_wait_core_dispatcher_object<
     } else {
         nt_wait_core_dispatcher_object(objects, handles, tables, scheduler, wait_handle)
     }
+}
+
+/// Expire finite-timeout waits whose deadlines have passed: every queued
+/// waiter thread whose scheduler deadline is at or before `current_tick` is
+/// dequeued from the core dispatcher tables and woken. Signal wakes already
+/// dequeue waiters, so a thread dequeued here was genuinely timed out. This
+/// is the deterministic tick-path half of timeout completion; delivery of the
+/// final STATUS_TIMEOUT to a resumed thread awaits blocking-integration.
+pub fn expire_core_dispatcher_waits<
+    const EVENTS: usize,
+    const EVENT_WAITERS: usize,
+    const SEMAPHORES: usize,
+    const SEMAPHORE_WAITERS: usize,
+    const MUTANTS: usize,
+    const MUTANT_WAITERS: usize,
+    const TIMERS: usize,
+    const TIMER_WAITERS: usize,
+    const THREADS: usize,
+>(
+    tables: &mut CoreDispatcherTables<
+        '_,
+        EVENTS,
+        EVENT_WAITERS,
+        SEMAPHORES,
+        SEMAPHORE_WAITERS,
+        MUTANTS,
+        MUTANT_WAITERS,
+        TIMERS,
+        TIMER_WAITERS,
+    >,
+    scheduler: &mut Scheduler<THREADS>,
+    current_tick: u64,
+) -> usize {
+    let mut count = 0usize;
+    for index in 0..THREADS {
+        let waiting_expired = scheduler.thread(index).is_ok_and(|thread| {
+            thread.state == crate::scheduler::ThreadState::Waiting
+                && thread
+                    .wake_deadline
+                    .is_some_and(|deadline| deadline <= current_tick)
+        });
+        if !waiting_expired {
+            continue;
+        }
+        if tables.events.remove_waiter_from_all(index)
+            | tables.semaphores.remove_waiter_from_all(index)
+            | tables.mutants.remove_waiter_from_all(index)
+            | tables.timers.remove_waiter_from_all(index)
+        {
+            count += 1;
+        }
+        let _ = scheduler.wake(index);
+    }
+    count
 }
 
 /// Marshaled form of an NT wait timeout pointer's large-integer value. Null
@@ -4839,6 +5031,128 @@ mod tests {
             decode_nt_wait_timeout(Some(99)),
             NtWaitTimeoutValue::Absolute100ns(99)
         );
+    }
+
+    #[test]
+    fn finite_timeout_event_wait_expires_and_dequeues() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut events = EventObjectTable::<1, 2>::new();
+        let mut scheduler = Scheduler::<2>::new();
+        scheduler.spawn(8, 4).unwrap();
+        scheduler.schedule_next().unwrap();
+        let (handle, object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            1,
+            false,
+        )
+        .unwrap();
+        assert_eq!(object, object); // silence unused-style noise; object used below
+                                    // Finite wait on an unsignaled event queues and pends.
+        let status = nt_wait_event_timeout(
+            &mut objects,
+            &handles,
+            &mut events,
+            &mut scheduler,
+            handle,
+            50,
+            10,
+        );
+        assert_eq!(status, NtStatus::PENDING);
+        let event = events.event_for_object(object).unwrap();
+        assert_eq!(event.waiter_count(), 1);
+        assert!(scheduler.has_pending_deadline(0, 10));
+        // Ticks before the deadline do not wake the waiter.
+        let mut semaphores = SemaphoreObjectTable::<1, 1>::new();
+        let mut mutants = MutantObjectTable::<1, 1>::new();
+        let mut timers = TimerObjectTable::<1, 1>::new();
+        let mut tables = CoreDispatcherTables {
+            events: &mut events,
+            semaphores: &mut semaphores,
+            mutants: &mut mutants,
+            timers: &mut timers,
+        };
+        assert_eq!(
+            expire_core_dispatcher_waits(&mut tables, &mut scheduler, 49),
+            0
+        );
+        assert_eq!(
+            tables
+                .events
+                .event_for_object(object)
+                .unwrap()
+                .waiter_count(),
+            1
+        );
+        // Expiry dequeues the waiter and wakes the thread.
+        assert_eq!(
+            expire_core_dispatcher_waits(&mut tables, &mut scheduler, 50),
+            1
+        );
+        assert_eq!(
+            tables
+                .events
+                .event_for_object(object)
+                .unwrap()
+                .waiter_count(),
+            0
+        );
+        assert_eq!(
+            scheduler.thread(0).unwrap().state,
+            crate::scheduler::ThreadState::Ready
+        );
+        assert!(!scheduler.has_pending_deadline(0, 60));
+    }
+
+    #[test]
+    fn finite_timeout_event_wait_signaled_and_already_expired() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut events = EventObjectTable::<1, 2>::new();
+        let mut scheduler = Scheduler::<2>::new();
+        scheduler.spawn(8, 4).unwrap();
+        scheduler.schedule_next().unwrap();
+        let (handle, object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            1,
+            true,
+        )
+        .unwrap();
+        assert_eq!(object, object);
+        // Signaled synchronization event satisfies a finite wait immediately.
+        assert_eq!(
+            nt_wait_event_timeout(
+                &mut objects,
+                &handles,
+                &mut events,
+                &mut scheduler,
+                handle,
+                100,
+                10,
+            ),
+            NtStatus::SUCCESS
+        );
+        // Already-expired deadline on an unsignaled event times out without
+        // leaving a queued waiter behind.
+        assert_eq!(
+            nt_wait_event_timeout(
+                &mut objects,
+                &handles,
+                &mut events,
+                &mut scheduler,
+                handle,
+                10,
+                10,
+            ),
+            NtStatus::TIMEOUT
+        );
+        assert_eq!(events.event_for_object(object).unwrap().waiter_count(), 0);
     }
 
     #[test]

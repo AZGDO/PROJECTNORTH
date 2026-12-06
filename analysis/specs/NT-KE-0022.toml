@@ -1,0 +1,33 @@
+id = "NT-KE-0022"
+title = "Finite-timeout dispatcher wait deadline machinery"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "cargo test --workspace: finite-timeout event wait pending/expiry/dequeue/success tests",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 finite relative-timeout wait on a signaled event returns success",
+]
+
+[behavior]
+summary = "Scheduler threads carry an optional absolute-tick wake deadline. Finite-timeout waits attempt acquisition first, queue with a deadline and block through the scheduler when unsignaled, and report STATUS_PENDING in this continuation-less deterministic model. The tick-path expiry scan dequeues waiters whose deadlines passed and wakes their threads; signal wakes already dequeue waiters, so queue presence after wake distinguishes timeout from acquisition. Already-expired deadlines degrade to zero-timeout semantics: signal state is consumed on success and nothing stays queued."
+preconditions = ["single-threaded or externally synchronized proof use", "caller supplies monotonically advancing logical ticks", "fixed wait capacity is selected statically"]
+requirements = [
+    "a finite wait on a signaled object succeeds immediately with correct consumption",
+    "a finite wait on an unsignaled object queues once, blocks with the deadline recorded, and reports STATUS_PENDING",
+    "deadline expiry dequeues the waiter from every core dispatcher table and wakes the thread without consuming signal state",
+    "expiry before the deadline leaves the waiter queued and waiting",
+    "an already-expired deadline never leaves a queued waiter behind",
+    "explicit signal wake clears the recorded deadline",
+]
+uncertainty = [
+    "delivery of the final STATUS_TIMEOUT to a resumed thread awaits blocking syscall integration; the deterministic model reports STATUS_PENDING when queuing",
+    "absolute-timeout waits in the boot syscall path remain NOT_IMPLEMENTED; only relative finite timeouts are marshaled, and only for event handles",
+    "the proof tick domain does not yet advance while the ring3 thread is blocked, so ring3 evidence covers immediate acquisition only",
+    "multiprocessor wake racing, alertable waits, APC interruption, exact NT timeout rounding against the real clock interrupt, and timeout ordering across contending waiters remain unimplemented",
+]
+
+[provenance]
+notes = "Implemented from documented NT wait timeout concepts; exact Microsoft internal algorithms are not asserted."
