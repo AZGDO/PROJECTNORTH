@@ -4340,6 +4340,70 @@ pub fn nt_query_information_token<const N: usize, const H: usize, const SUBJECTS
             output[48..52].copy_from_slice(&1u32.to_le_bytes());
             Ok(needed)
         }
+        3 => {
+            let assigned: u32 = (0..64).filter(|bit| token.privilege_assigned(*bit)).count() as u32;
+            let needed = 4 + assigned as usize * 12;
+            if output.len() < needed {
+                return Err(NtStatus::BUFFER_TOO_SMALL);
+            }
+            for byte in output[..needed].iter_mut() {
+                *byte = 0;
+            }
+            output[..4].copy_from_slice(&assigned.to_le_bytes());
+            let mut cursor = 4;
+            for bit in 0..64u32 {
+                if !token.privilege_assigned(bit) {
+                    continue;
+                }
+                output[cursor..cursor + 8].copy_from_slice(&u64::from(bit).to_le_bytes());
+                let attributes = if token.privilege_enabled(bit) {
+                    2u32
+                } else {
+                    0
+                };
+                output[cursor + 8..cursor + 12].copy_from_slice(&attributes.to_le_bytes());
+                cursor += 12;
+            }
+            Ok(needed)
+        }
+        2 => {
+            let subjects = token.subject_sids();
+            let count = subjects.len();
+            let array_bytes = count * 16;
+            let mut sid_bytes_total = 0usize;
+            for sid in subjects {
+                sid_bytes_total += 8 + sid.subauthority_count as usize * 4;
+            }
+            let needed = 4 + array_bytes + sid_bytes_total;
+            if output.len() < needed {
+                return Err(NtStatus::BUFFER_TOO_SMALL);
+            }
+            for byte in output[..needed].iter_mut() {
+                *byte = 0;
+            }
+            output[..4].copy_from_slice(&(count as u32).to_le_bytes());
+            let mut sid_cursor = 4 + array_bytes;
+            for (index, sid) in subjects.iter().enumerate() {
+                let entry = 4 + index * 16;
+                let sid_pointer = user_base + sid_cursor as u64;
+                output[entry..entry + 8].copy_from_slice(&sid_pointer.to_le_bytes());
+                let sid_len = 8 + sid.subauthority_count as usize * 4;
+                output[sid_cursor] = sid.revision;
+                output[sid_cursor + 1] = sid.subauthority_count;
+                output[sid_cursor + 2..sid_cursor + 8].copy_from_slice(&sid.identifier_authority);
+                for (subindex, subauthority) in sid
+                    .subauthorities
+                    .iter()
+                    .take(sid.subauthority_count as usize)
+                    .enumerate()
+                {
+                    let offset = sid_cursor + 8 + subindex * 4;
+                    output[offset..offset + 4].copy_from_slice(&subauthority.to_le_bytes());
+                }
+                sid_cursor += sid_len;
+            }
+            Ok(needed)
+        }
         _ => Err(NtStatus::INVALID_INFO_CLASS),
     }
 }
@@ -7964,6 +8028,59 @@ mod tests {
             nt_delete_value_key(&objects, &handles, &mut hive, parent, "nm"),
             NtStatus::OBJECT_NAME_NOT_FOUND
         );
+    }
+
+    #[test]
+    fn token_query_groups_and_privileges_classes() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let token_handle =
+            nt_open_process_token(&mut objects, &mut handles, u32::MAX, 0x8).expect("open");
+        let mut subauthorities = [0u32; 15];
+        subauthorities[0] = 21;
+        let user = crate::security::Sid {
+            revision: 1,
+            identifier_authority: [0, 0, 0, 0, 0, 5],
+            subauthority_count: 1,
+            subauthorities,
+        };
+        let mut token = crate::security::AccessToken::<4>::new(
+            0x3e7,
+            user,
+            crate::security::TokenType::Primary,
+        )
+        .expect("token");
+        token
+            .add_group(crate::security::everyone_sid())
+            .expect("group");
+        token.assign_privilege(19, true).expect("assign");
+        let mut output = [0u8; 256];
+        let needed = nt_query_information_token(
+            &objects,
+            &handles,
+            &token,
+            token_handle,
+            3,
+            &mut output,
+            0x1000,
+        )
+        .expect("privileges");
+        assert_eq!(needed, 16);
+        assert_eq!(u32::from_le_bytes(output[..4].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(output[4..8].try_into().unwrap()), 19);
+        assert_eq!(u32::from_le_bytes(output[12..16].try_into().unwrap()), 2);
+        let needed = nt_query_information_token(
+            &objects,
+            &handles,
+            &token,
+            token_handle,
+            2,
+            &mut output,
+            0x1000,
+        )
+        .expect("groups");
+        assert_eq!(u32::from_le_bytes(output[..4].try_into().unwrap()), 2);
+        assert_eq!(needed, 4 + 32 + (8 + 4) + (8 + 4));
     }
 
     #[test]

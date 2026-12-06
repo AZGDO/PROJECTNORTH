@@ -1,0 +1,15 @@
+{
+ "target": "windows build 20348 (non-target host; low confidence)",
+ "token_groups": {
+  "length": 480,
+  "count": 15,
+  "layout": "count u32 then 16-byte sid-pointer+attributes entries"
+ },
+ "token_privileges": {
+  "length": 292,
+  "count": 24,
+  "layout": "count u32 then 12-byte luid+attributes entries"
+ },
+ "short_buffer": "0xc0000023 with required length reported",
+ "method": "ctypes/ntdll probe querying classes 2 and 3 with short and full buffers"
+}
