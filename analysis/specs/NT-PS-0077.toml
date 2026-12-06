@@ -1,0 +1,18 @@
+id = "NT-PS-0077"
+title = "Thread set class inventory probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0077-blackbox-threadsetinv.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Thread set classes 5, 19, 22, and 39 succeed with narrow inputs; class 15 is unimplemented; most others length-validate or reject."
+preconditions = ["user caller", "thread pseudo handle"]
+requirements = ["classes 5, 19, 22, 39 succeed narrowly", "class 15 is STATUS_NOT_IMPLEMENTED", "other classes length-validate or reject"]
+uncertainty = ["probe build is not a declared target build", "eight-byte probes only"]
+
+[provenance]
+notes = "Thread set inventory probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

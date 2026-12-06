@@ -1,0 +1,18 @@
+id = "NT-MM-0032"
+title = "Image section validation probes"
+state = "specified"
+owner = "mm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-mm/src/section.rs"
+tests = ["analysis/evidence/NT-MM-0032-blackbox-imagesec.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "SEC_IMAGE sections require execute-access file opens; valid PEs map with STATUS_IMAGE_NOT_AT_BASE when relocated; non-PE files are STATUS_INVALID_IMAGE_NOT_MZ."
+preconditions = ["user caller", "execute-opened file"]
+requirements = ["image sections need execute access", "relocation returns STATUS_IMAGE_NOT_AT_BASE", "non-images are STATUS_INVALID_IMAGE_NOT_MZ"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Image sections probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

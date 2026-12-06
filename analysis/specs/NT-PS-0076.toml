@@ -1,0 +1,18 @@
+id = "NT-PS-0076"
+title = "Process set class inventory probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0076-blackbox-procsetinv.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Process information set classes split into invalid, length-validated, privilege-gated, and subsystem-specific statuses."
+preconditions = ["user caller", "process pseudo handle"]
+requirements = ["invalid classes are STATUS_INVALID_INFO_CLASS", "valid classes length validate", "class 68 is privilege gated"]
+uncertainty = ["probe build is not a declared target build", "eight-byte probes only"]
+
+[provenance]
+notes = "Process set inventory probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

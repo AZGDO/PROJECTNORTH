@@ -1,0 +1,11 @@
+{
+  "spec": "NT-MM-0032",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "sec_image_noexec_access": "0xc0000022",
+    "sec_image_exec": "0x0",
+    "map_valid_pe": "0x40000003",
+    "sec_image_nonpe": "0xc000012f"
+  }
+}
