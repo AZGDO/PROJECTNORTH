@@ -1,0 +1,10 @@
+{
+  "spec": "NT-PS-0074",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "term_0x99": "0x0",
+    "exit_code": "0x99",
+    "term_again": "0xc000010a"
+  }
+}

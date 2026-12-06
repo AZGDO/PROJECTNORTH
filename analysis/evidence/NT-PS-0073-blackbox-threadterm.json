@@ -1,0 +1,10 @@
+{
+  "spec": "NT-PS-0073",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "term_0x42": "0x0",
+    "exit_code": "0x42",
+    "term_again": "0x0"
+  }
+}

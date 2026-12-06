@@ -1,0 +1,18 @@
+id = "NT-PS-0073"
+title = "Thread termination status probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0073-blackbox-threadterm.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Thread termination propagates exit codes to waiters; repeated termination of an already-terminated thread succeeds trivially unlike process termination."
+preconditions = ["user caller", "thread handle"]
+requirements = ["exit codes propagate", "repeat termination succeeds"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Thread termination probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

@@ -1,0 +1,18 @@
+id = "NT-PS-0074"
+title = "Process termination status depth probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0074-blackbox-proctermdepth.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Process termination propagates exit codes; repeated termination of a terminated process is STATUS_PROCESS_IS_TERMINATING unlike thread termination which succeeds trivially."
+preconditions = ["user caller", "process handle"]
+requirements = ["exit codes propagate", "repeat termination is STATUS_PROCESS_IS_TERMINATING"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Process termination probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
