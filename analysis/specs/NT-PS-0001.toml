@@ -1,27 +1,28 @@
 id = "NT-PS-0001"
-title = "Fixed-capacity process table foundation"
+title = "NtQueryInformationThread/NtQueryInformationProcess basic information foundation"
 state = "specified"
 owner = "process"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
-evidence_class = "inference"
+evidence_class = "black-box"
 confidence = "low"
-implementation = "crates/north-ps/src/lib.rs"
-tests = ["cargo test --workspace: north-ps process and object-handle integration unit tests"]
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-PS-0001-blackbox-threadprocquery.json: Windows build 20348 thread/process query probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered thread/process basic queries and wrong-length rejection (syscall thread process query proof ok)",
+]
 
 [behavior]
-summary = "The internal process foundation creates fixed-capacity process records with ordered initializing/active/terminating/terminated states, optional live-parent validation, independent per-process virtual page-range allocators over the same user span, process-local generation-protected handle tables, and stable exit status recording."
-preconditions = ["process table access is externally synchronized before multiprocessor use", "each process uses the same architectural user address span but independent virtual allocation state"]
+summary = "NtQueryInformationThread/NtQueryInformationProcess class 0 require exactly 48-byte buffers and write the basic information layout; unknown classes are STATUS_INVALID_INFO_CLASS and wrong lengths STATUS_INFO_LENGTH_MISMATCH."
+preconditions = ["single proof process/thread; pseudo handles -1/-2 only"]
 requirements = [
-  "creation validates a supplied parent refers to a live process and fails explicitly on table or address-space capacity errors",
-  "activation is valid only from initializing, termination begins only from active, and final termination is valid only from terminating",
-  "final termination records exactly one exit status and makes the process non-live for parent validation",
-  "two processes may reserve the same virtual page range independently because their address-space state is separate",
-  "handles opened through a process-local table validate object type/access and hold shared object references",
+    "class 0 with exactly 48 bytes succeeds for the current-thread and current-process pseudo handles",
+    "other buffer sizes are STATUS_INFO_LENGTH_MISMATCH",
+    "unknown classes are STATUS_INVALID_INFO_CLASS",
+    "non-pseudo handles are STATUS_INVALID_HANDLE in this foundation",
 ]
 uncertainty = [
-  "This is internal process infrastructure only and is not NT process/thread manager compatibility",
-  "process object identity, threads, context and address-space activation, creation APIs, sections/images, security tokens, handle inheritance, jobs, lifecycle notifications, exact NTSTATUS validation order, teardown ordering, and multiprocessor synchronization remain unimplemented",
+    "populated values are proof constants (STATUS_PENDING exit status, fixed proof ids, zero TEB/PEB); real thread/process object handles, additional information classes, field-level semantics, and cross-build differences remain unverified",
 ]
 
 [provenance]
-notes = "The process model is PROJECTNORTH infrastructure inferred from required kernel functionality; exact Microsoft behavior and structure layout are not asserted."
+notes = "Behavioral facts probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

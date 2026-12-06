@@ -1,0 +1,27 @@
+{
+  "note": "windows build 20348; thread/process basic information",
+  "results": {
+    "thread_basic": "0x0",
+    "retlen": 48,
+    "u64s": [
+      "0x103",
+      "0x111440a000",
+      "0x1678",
+      "0x2178",
+      "0xff",
+      "0x7"
+    ],
+    "thread_short": "0xc0000004",
+    "thread_bogus": "0xc0000003",
+    "proc_basic": "0xc0000004",
+    "proc_retlen": 48,
+    "proc_u64s": [
+      "0x103",
+      "0x111440a000",
+      "0x1678",
+      "0x2178",
+      "0xff"
+    ],
+    "proc_short": "0xc0000004"
+  }
+}

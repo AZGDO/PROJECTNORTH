@@ -3836,6 +3836,56 @@ pub fn nt_query_directory_object_entries<const ENTRIES: usize>(
     0
 }
 
+pub const THREAD_BASIC_INFORMATION_CLASS: u32 = 0;
+pub const THREAD_BASIC_INFORMATION_BYTES: usize = 48;
+pub const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
+pub const PROCESS_BASIC_INFORMATION_BYTES: usize = 48;
+
+/// Narrow NtQueryInformationThread ThreadBasicInformation foundation for the
+/// current-thread pseudo handle: exact-length 48-byte layout with
+/// proof-world values (exit status STILL_ACTIVE, zero TEB, fixed proof
+/// client ids, affinity mask 1, priority zero).
+pub fn nt_query_thread_basic_information(
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+) -> NtStatus {
+    if information_class != THREAD_BASIC_INFORMATION_CLASS {
+        return NtStatus::INVALID_INFO_CLASS;
+    }
+    *return_length = THREAD_BASIC_INFORMATION_BYTES;
+    if output.len() != THREAD_BASIC_INFORMATION_BYTES {
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    output.fill(0);
+    output[0..4].copy_from_slice(&0x103u32.to_le_bytes());
+    output[16..24].copy_from_slice(&4u64.to_le_bytes());
+    output[24..32].copy_from_slice(&2u64.to_le_bytes());
+    output[32..40].copy_from_slice(&1u64.to_le_bytes());
+    NtStatus::SUCCESS
+}
+
+/// Narrow NtQueryInformationProcess ProcessBasicInformation foundation for
+/// the current-process pseudo handle: exact-length 48-byte layout with
+/// proof-world values (no PEB, fixed proof process id, priority class zero).
+pub fn nt_query_process_basic_information(
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+) -> NtStatus {
+    if information_class != PROCESS_BASIC_INFORMATION_CLASS {
+        return NtStatus::INVALID_INFO_CLASS;
+    }
+    *return_length = PROCESS_BASIC_INFORMATION_BYTES;
+    if output.len() != PROCESS_BASIC_INFORMATION_BYTES {
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    output.fill(0);
+    output[0..4].copy_from_slice(&0u32.to_le_bytes());
+    output[32..40].copy_from_slice(&4u64.to_le_bytes());
+    NtStatus::SUCCESS
+}
+
 pub fn nt_query_object_basic_information<const N: usize, const H: usize>(
     objects: &ObjectTable<N>,
     handles: &HandleTable<H>,
@@ -6389,6 +6439,31 @@ mod tests {
         );
         assert_eq!(status, STATUS_NO_MORE_ENTRIES_VALUE);
         assert!(scan_len > 0);
+    }
+
+    #[test]
+    fn query_thread_and_process_basic_information_require_exact_length() {
+        let mut output = [0u8; 48];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_thread_basic_information(0, &mut output, &mut return_length),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 48);
+        assert_eq!(u32::from_le_bytes(output[0..4].try_into().unwrap()), 0x103);
+        assert_eq!(
+            nt_query_process_basic_information(0, &mut output, &mut return_length),
+            NtStatus::SUCCESS
+        );
+        let mut short = [0u8; 32];
+        assert_eq!(
+            nt_query_thread_basic_information(0, &mut short, &mut return_length),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(
+            nt_query_process_basic_information(0xffff, &mut output, &mut return_length),
+            NtStatus::INVALID_INFO_CLASS
+        );
     }
 
     #[test]
