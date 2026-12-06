@@ -1,0 +1,28 @@
+id = "NT-IO-0005"
+title = "File information query and set syscall foundation"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-IO-0005-blackbox-fileinfo.json: Windows build 20348 file information probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered standard/position query and position update (file syscall query/set information proof markers)",
+]
+
+[behavior]
+summary = "NtQueryInformationFile FileStandardInformation serializes exactly 24 bytes (allocation size, end-of-file, links, delete-pending, directory flags) and FilePositionInformation exactly 8 bytes with exact-length validation (short buffers are STATUS_INFO_LENGTH_MISMATCH, unknown classes STATUS_INVALID_INFO_CLASS); NtSetInformationFile FilePositionInformation replaces the current file position observable in later queries."
+preconditions = ["fixed-capacity in-memory file store"]
+requirements = [
+    "standard information requires exactly 24 bytes and reports end-of-file at offset 8",
+    "position round-trips through set-then-query at exactly 8 bytes",
+    "unknown information classes are STATUS_INVALID_INFO_CLASS",
+]
+uncertainty = [
+    "real NTFS reports allocation size rounded to allocation granularity (probe: 8 for a 6-byte file); the in-memory store reports content length for both fields",
+    "dozens of other information classes, access checks, io-status information field nuances, and cross-build differences remain unverified",
+]
+
+[provenance]
+notes = "Layout, exact-length validation, and class rejection probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

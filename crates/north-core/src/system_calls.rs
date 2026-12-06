@@ -3991,6 +3991,78 @@ fn registry_key_index<const N: usize, const H: usize>(
     Ok((metadata - 1) as usize)
 }
 
+pub const FILE_STANDARD_INFORMATION_CLASS: u32 = 5;
+pub const FILE_POSITION_INFORMATION_CLASS: u32 = 14;
+
+/// Narrow NtQueryInformationFile foundation: FileStandardInformation and
+/// FilePositionInformation serialization with exact-length validation.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_query_information_file<const N: usize, const H: usize, const FILES: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    store: &crate::file::FileStore<FILES>,
+    handle: u32,
+    information_class: u32,
+    output: &mut [u8],
+) -> NtStatus {
+    let index = match file_index(objects, handles, handle) {
+        Ok(index) => index,
+        Err(status) => return status,
+    };
+    match information_class {
+        FILE_STANDARD_INFORMATION_CLASS => {
+            if output.len() != 24 {
+                return NtStatus::INFO_LENGTH_MISMATCH;
+            }
+            let length = store.content_length(index).unwrap_or(0) as u64;
+            output[..8].copy_from_slice(&length.to_le_bytes());
+            output[8..16].copy_from_slice(&length.to_le_bytes());
+            output[16..20].copy_from_slice(&1u32.to_le_bytes());
+            output[20] = 0;
+            output[21] = 0;
+            output[22..24].fill(0);
+            NtStatus::SUCCESS
+        }
+        FILE_POSITION_INFORMATION_CLASS => {
+            if output.len() != 8 {
+                return NtStatus::INFO_LENGTH_MISMATCH;
+            }
+            let position = store.position(index).unwrap_or(0);
+            output[..8].copy_from_slice(&position.to_le_bytes());
+            NtStatus::SUCCESS
+        }
+        _ => NtStatus::INVALID_INFO_CLASS,
+    }
+}
+
+/// Narrow NtSetInformationFile foundation: FilePositionInformation updates.
+pub fn nt_set_information_file<const N: usize, const H: usize, const FILES: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    store: &mut crate::file::FileStore<FILES>,
+    handle: u32,
+    information_class: u32,
+    input: &[u8],
+) -> NtStatus {
+    let index = match file_index(objects, handles, handle) {
+        Ok(index) => index,
+        Err(status) => return status,
+    };
+    match information_class {
+        FILE_POSITION_INFORMATION_CLASS => {
+            if input.len() != 8 {
+                return NtStatus::INFO_LENGTH_MISMATCH;
+            }
+            let position = u64::from_le_bytes(input[..8].try_into().unwrap_or([0; 8]));
+            match store.set_position(index, position) {
+                Ok(()) => NtStatus::SUCCESS,
+                Err(_) => NtStatus::INVALID_HANDLE,
+            }
+        }
+        _ => NtStatus::INVALID_INFO_CLASS,
+    }
+}
+
 fn file_index<const N: usize, const H: usize>(
     objects: &ObjectTable<N>,
     handles: &HandleTable<H>,
@@ -6873,6 +6945,78 @@ mod tests {
             nt_query_process_basic_information(0xffff, &mut output, &mut return_length),
             NtStatus::INVALID_INFO_CLASS
         );
+    }
+
+    #[test]
+    fn file_information_query_and_position_update() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut store = crate::file::FileStore::<4>::default();
+        let (handle, _) = nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\fi",
+            0x1f01ff,
+            crate::file::FILE_CREATE,
+        )
+        .expect("create");
+        assert_eq!(
+            nt_write_file(&objects, &handles, &mut store, handle, None, b"abcdef"),
+            Ok(6)
+        );
+        let mut out = [0u8; 24];
+        assert_eq!(
+            nt_query_information_file(
+                &objects,
+                &handles,
+                &store,
+                handle,
+                FILE_STANDARD_INFORMATION_CLASS,
+                &mut out
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u64::from_le_bytes(out[8..16].try_into().unwrap()), 6);
+        assert_eq!(
+            nt_query_information_file(
+                &objects,
+                &handles,
+                &store,
+                handle,
+                FILE_STANDARD_INFORMATION_CLASS,
+                &mut out[..8]
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(
+            nt_query_information_file(&objects, &handles, &store, handle, 999, &mut out),
+            NtStatus::INVALID_INFO_CLASS
+        );
+        assert_eq!(
+            nt_set_information_file(
+                &objects,
+                &handles,
+                &mut store,
+                handle,
+                FILE_POSITION_INFORMATION_CLASS,
+                &2u64.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+        let mut pos = [0u8; 8];
+        assert_eq!(
+            nt_query_information_file(
+                &objects,
+                &handles,
+                &store,
+                handle,
+                FILE_POSITION_INFORMATION_CLASS,
+                &mut pos
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u64::from_le_bytes(pos), 2);
     }
 
     #[test]

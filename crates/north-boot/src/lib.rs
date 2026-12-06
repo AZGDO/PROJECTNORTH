@@ -514,6 +514,8 @@ const SYSCALL_DELETE_VALUE_KEY_SERVICE: u64 = 0xdf;
 const SYSCALL_CREATE_FILE_SERVICE: u64 = 0x55;
 const SYSCALL_READ_FILE_SERVICE: u64 = 0x06;
 const SYSCALL_WRITE_FILE_SERVICE: u64 = 0x08;
+const SYSCALL_QUERY_INFORMATION_FILE_SERVICE: u64 = 0x11;
+const SYSCALL_SET_INFORMATION_FILE_SERVICE: u64 = 0x27;
 const SYSCALL_MAP_VIEW_SERVICE: u64 = 0x28;
 const SYSCALL_UNMAP_VIEW_SERVICE: u64 = 0x2a;
 const SYSCALL_OPEN_DIRECTORY_SERVICE: u64 = 0x58;
@@ -1525,6 +1527,96 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
             Err(status) => u64::from(status.0),
         };
+    }
+    if service == SYSCALL_QUERY_INFORMATION_FILE_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let Some(information_class) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if argument2 == 0 || argument3 > 512 {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+        }
+        let capacity = usize::try_from(argument3).unwrap_or(0).min(512);
+        if !unsafe { probe_user_writable_memory(root, argument2, capacity.max(1)) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let store = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_FILE_STORE) };
+        let mut output = [0u8; 512];
+        let status = north_core::system_calls::nt_query_information_file(
+            objects,
+            handles,
+            store,
+            argument0 as u32,
+            information_class as u32,
+            &mut output[..capacity],
+        );
+        if status != north_core::NtStatus::SUCCESS {
+            return u64::from(status.0);
+        }
+        if !unsafe { write_user_memory(root, argument2, output.as_ptr(), capacity) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if argument1 != 0 {
+            if !unsafe { probe_user_writable_memory(root, argument1, 16) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let zero = 0u32.to_le_bytes();
+            if !unsafe { write_user_memory(root, argument1, zero.as_ptr(), 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let info = (capacity as u64).to_le_bytes();
+            if !unsafe { write_user_memory(root, argument1 + 8, info.as_ptr(), 8) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
+        serial::print_str("NORTH: file syscall query information proof ok\n");
+        return 0;
+    }
+    if service == SYSCALL_SET_INFORMATION_FILE_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let Some(information_class) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if argument2 == 0 || argument3 > 512 {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+        }
+        let capacity = usize::try_from(argument3).unwrap_or(0).min(512);
+        if !unsafe { probe_user_memory(root, argument2, capacity.max(1)) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut input = [0u8; 512];
+        if capacity != 0
+            && !unsafe { copy_user_memory(root, argument2, input.as_mut_ptr(), capacity) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let store = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_FILE_STORE) };
+        let status = north_core::system_calls::nt_set_information_file(
+            objects,
+            handles,
+            store,
+            argument0 as u32,
+            information_class as u32,
+            &input[..capacity],
+        );
+        if status != north_core::NtStatus::SUCCESS {
+            return u64::from(status.0);
+        }
+        if argument1 != 0 {
+            if !unsafe { probe_user_writable_memory(root, argument1, 16) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let zero = 0u32.to_le_bytes();
+            if !unsafe { write_user_memory(root, argument1, zero.as_ptr(), 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
+        serial::print_str("NORTH: file syscall set information proof ok\n");
+        return 0;
     }
     if service == SYSCALL_READ_FILE_SERVICE || service == SYSCALL_WRITE_FILE_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -8818,6 +8910,94 @@ unsafe fn enter_syscall_user_mode_proof(
         0x3d, 0x34, 0x00, 0x00, 0xc0, // cmp eax, STATUS_OBJECT_NAME_NOT_FOUND
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if missing file open was not rejected
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x05, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 5 (FileStandardInformation)
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 960 (io status block)
+        0x49, 0xb8, 0xa0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 1120 (output buffer)
+        0x41, 0xb9, 0x18, 0x00, 0x00, 0x00, // mov r9d, 24 (exact length)
+        0xb8, 0x11, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_INFORMATION_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if standard information query failed
+        0x48, 0xa1, 0xa8, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 1112] (end-of-file field)
+        0x83, 0xf8, 0x08, // cmp eax, 8 (content length)
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if end-of-file length mismatched
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x05, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 5 (class five, short buffer next)
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 960
+        0x49, 0xb8, 0xa0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 1120
+        0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, // mov r9d, 8 (too short for class five)
+        0xb8, 0x11, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_INFORMATION_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x04, 0x00, 0x00, 0xc0, // cmp eax, STATUS_INFO_LENGTH_MISMATCH
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if short standard query was not rejected
+        0x48, 0xc7, 0xc0, 0x02, 0x00, 0x00, 0x00, // mov rax, 2
+        0x48, 0xa3, 0x38, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 968], rax (new position value)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x0e, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 14 (FilePositionInformation)
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 960
+        0x49, 0xb8, 0x38, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 968 (position input)
+        0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, // mov r9d, 8 (exact length)
+        0xb8, 0x27, 0x00, 0x00, 0x00, // mov eax, SYSCALL_SET_INFORMATION_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if position set failed
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x0e, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 14 (FilePositionInformation)
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 960
+        0x49, 0xb8, 0xa0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 1120 (output buffer)
+        0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, // mov r9d, 8 (exact length)
+        0xb8, 0x11, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_INFORMATION_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if position query failed
+        0x48, 0xa1, 0xa0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 1120] (position value)
+        0x83, 0xf8, 0x02, // cmp eax, 2
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if position value mismatched
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0xe7, 0x03, 0x00,
+        0x00, // mov qword [rsp + 0x28], 999 (bogus information class)
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 960
+        0x49, 0xb8, 0xa0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 1120
+        0x41, 0xb9, 0x18, 0x00, 0x00, 0x00, // mov r9d, 24
+        0xb8, 0x11, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_INFORMATION_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x03, 0x00, 0x00, 0xc0, // cmp eax, STATUS_INVALID_INFO_CLASS
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if bogus class was not rejected
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof

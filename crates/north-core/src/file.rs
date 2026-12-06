@@ -202,6 +202,27 @@ impl<const FILES: usize> FileStore<FILES> {
         Ok(length)
     }
 
+    /// Returns the current file-object position.
+    #[must_use]
+    pub fn position(&self, index: usize) -> Option<u64> {
+        self.entries
+            .get(index)
+            .and_then(Option::as_ref)
+            .map(|file| file.position)
+    }
+
+    /// Sets the current file-object position.
+    ///
+    /// # Errors
+    /// Returns [`FileStoreError::InvalidFile`] for an invalid index.
+    pub fn set_position(&mut self, index: usize, position: u64) -> Result<(), FileStoreError> {
+        let Some(file) = self.entries.get_mut(index).and_then(Option::as_mut) else {
+            return Err(FileStoreError::InvalidFile);
+        };
+        file.position = position;
+        Ok(())
+    }
+
     /// Returns the current content length of a file.
     #[must_use]
     pub fn content_length(&self, index: usize) -> Option<usize> {

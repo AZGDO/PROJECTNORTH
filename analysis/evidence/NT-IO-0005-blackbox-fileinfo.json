@@ -1,0 +1,16 @@
+{
+ "probe": "windows build 20348 live ctypes/ntdll file info",
+ "results": {
+  "create": "0x0",
+  "query_standard": "0x0",
+  "query_standard_len_field": 24,
+  "standard_raw": "080000000000000006000000000000000100000000000000",
+  "query_standard_exact24": "0x0",
+  "query_standard_short": "-0x3ffffffc",
+  "query_position": "0x0",
+  "position_val": 6,
+  "query_bogus": "-0x3ffffffd",
+  "set_position": "0x0",
+  "position_after": 2
+ }
+}
