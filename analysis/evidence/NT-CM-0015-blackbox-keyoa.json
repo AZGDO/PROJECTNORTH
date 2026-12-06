@@ -1,0 +1,10 @@
+{
+ "id": "NT-CM-0015",
+ "evidence_class": "black-box",
+ "host": "windows build 20348 (non-target host; low confidence)",
+ "facts": {
+  "create_badlen_oa": "0xc000000d",
+  "create_null_oa": "0xc0000005",
+  "open_missing_key": "0xc0000034"
+ }
+}

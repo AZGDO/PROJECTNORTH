@@ -1996,6 +1996,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
+        let oa_length = u32::from_le_bytes(oa_header[0..4].try_into().unwrap_or([0; 4]));
+        if oa_length != 48 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
         let name_ptr = u64::from_le_bytes(oa_header[16..24].try_into().unwrap_or([0; 8]));
         if name_ptr == 0 {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
