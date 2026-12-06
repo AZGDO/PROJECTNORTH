@@ -1756,6 +1756,16 @@ fn proof_wait_multiple_common(
     let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
     let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
     let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
+    // Probe-corrected NT-KE-0071: WaitAll rejects duplicate handles with
+    // STATUS_INVALID_PARAMETER_MIX.
+    if argument2 == 0 {
+        let slice = &wait_handles[..argument0 as usize];
+        for (index, handle) in slice.iter().enumerate() {
+            if slice[index + 1..].contains(handle) {
+                return u64::from(north_core::NtStatus::INVALID_PARAMETER_MIX.0);
+            }
+        }
+    }
     let mut status = if matches!(timeout_value, NtWaitTimeoutValue::Zero) {
         nt_wait_multiple_core_dispatcher_objects_zero_timeout(
             objects,
@@ -5534,11 +5544,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if argument0 == 0 {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER_1.0);
         }
-        if argument0 > north_core::system_calls::CORE_DISPATCHER_MULTI_WAIT_MAX_HANDLES as u64
-            || argument2 > 1
-            || argument3 != 0
-        {
-            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        if argument0 > north_core::system_calls::CORE_DISPATCHER_MULTI_WAIT_MAX_HANDLES as u64 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_1.0);
+        }
+        if argument2 > 1 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_3.0);
+        }
+        if argument3 > 1 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_4.0);
         }
         let byte_len = match (argument0 as usize).checked_mul(core::mem::size_of::<u32>()) {
             Some(len) => len,
@@ -9884,12 +9897,17 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(status.0);
     }
     if service == SYSCALL_WAIT_MULTIPLE_SERVICE {
+        // Probe-corrected NT-KE-0071 positional validation.
         if argument0 == 0
             || argument0 > north_core::system_calls::CORE_DISPATCHER_MULTI_WAIT_MAX_HANDLES as u64
-            || argument2 > 1
-            || argument3 != 0
         {
-            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_1.0);
+        }
+        if argument2 > 1 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_3.0);
+        }
+        if argument3 > 1 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_4.0);
         }
         let byte_len = match (argument0 as usize).checked_mul(core::mem::size_of::<u64>()) {
             Some(len) => len,

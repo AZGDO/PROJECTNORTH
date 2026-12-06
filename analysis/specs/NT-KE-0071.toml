@@ -1,0 +1,18 @@
+id = "NT-KE-0071"
+title = "NtWaitForMultipleObjects positional parameter validation and duplicate-handle rejection"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-KE-0071-blackbox-waitvalidation.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Count validation failures return STATUS_INVALID_PARAMETER_1; invalid wait type returns STATUS_INVALID_PARAMETER_3; alertable must be boolean (invalid values return STATUS_INVALID_PARAMETER_4) but TRUE is accepted; duplicate handles in a WaitAll are rejected with STATUS_INVALID_PARAMETER_MIX."
+preconditions = ["user caller"]
+requirements = ["count 0 or greater than 64 yields STATUS_INVALID_PARAMETER_1", "wait type other than WaitAll/WaitAny yields STATUS_INVALID_PARAMETER_3", "alertable values above 1 yield STATUS_INVALID_PARAMETER_4 while TRUE is accepted", "the same handle twice in a WaitAll yields STATUS_INVALID_PARAMETER_MIX", "WaitAny with one signaled object succeeds while WaitAll times out"]
+uncertainty = ["probe build is not a declared target build", "combined-error validation ordering is unprobed beyond positional numbering", "duplicate-handle rejection for WaitAny is unprobed"]
+
+[provenance]
+notes = "Wait validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

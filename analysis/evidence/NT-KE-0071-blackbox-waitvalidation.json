@@ -1,0 +1,16 @@
+{
+  "spec": "NT-KE-0071",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "waitany_onesig": "0x0",
+    "waitall_onesig": "0x102",
+    "waittype5": "0xc00000f1",
+    "waitcount0": "0xc00000ef",
+    "waitcount65": "0xc00000ef",
+    "waitnullarr": "0xc0000005",
+    "waitall_duphandle": "0xc0000030",
+    "waitany_1ms_timeout": "0x102",
+    "wait_alertable_timeout": "0x102"
+  }
+}
