@@ -24,8 +24,9 @@ use north_core::system_calls::{
     nt_open_named_timer, nt_pulse_event, nt_query_event_state, nt_query_mutant,
     nt_query_object_basic_information, nt_query_security_object, nt_query_semaphore_state,
     nt_query_timer, nt_release_mutant, nt_release_semaphore, nt_reset_event, nt_set_event,
-    nt_set_security_object, nt_set_timer, nt_signal_and_wait_core_dispatcher_object,
-    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
+    nt_set_object_handle_flags, nt_set_security_object, nt_set_timer,
+    nt_signal_and_wait_core_dispatcher_object, nt_wait_core_dispatcher_object,
+    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
     nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer,
     relative_100ns_to_ticks_rounding_up, CoreDispatcherTables, EventObjectTable, MutantObjectTable,
     NamedCreateDisposition, NamedEventCreateRequest, NamedMutantCreateRequest,
@@ -459,6 +460,7 @@ const SYSCALL_EVENT_CREATE_SERVICE: u64 = 0x48;
 const SYSCALL_EVENT_OPEN_SERVICE: u64 = 0x40;
 const SYSCALL_EVENT_CLOSE_SERVICE: u64 = 0x0f;
 const SYSCALL_QUERY_OBJECT_SERVICE: u64 = 0x10;
+const SYSCALL_SET_INFORMATION_OBJECT_SERVICE: u64 = 0x5c;
 const SYSCALL_QUERY_SECURITY_OBJECT_SERVICE: u64 = 0x168;
 const SYSCALL_SET_SECURITY_OBJECT_SERVICE: u64 = 0x1b9;
 const SYSCALL_DUPLICATE_OBJECT_SERVICE: u64 = 0x3c;
@@ -2070,6 +2072,32 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
             status.0
         ));
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_SET_INFORMATION_OBJECT_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        if handles.inspect(argument0 as u32).is_err() {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        if argument1 != u64::from(north_core::system_calls::OBJECT_HANDLE_FLAG_INFORMATION_CLASS) {
+            return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
+        }
+        if argument3 != 2 {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+        }
+        let mut flags = [0u8; 2];
+        if argument2 == 0 || !unsafe { copy_user_memory(root, argument2, flags.as_mut_ptr(), 2) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let status =
+            nt_set_object_handle_flags(handles, argument0 as u32, flags[0] != 0, flags[1] != 0);
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: object syscall handle flags proof ok
+",
+            );
+        }
         return u64::from(status.0);
     }
     if service == SYSCALL_QUERY_OBJECT_SERVICE {
@@ -4105,6 +4133,45 @@ unsafe fn enter_syscall_user_mode_proof(
         0x3d, 0x03, 0x00, 0x1f, 0x00, // cmp eax, EVENT_ALL_ACCESS
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if object basic query access differed
+        0x48, 0xb8, 0x0c, 0x2e, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 500 (handle-flag input)
+        0xc7, 0x00, 0x01, 0x01, 0x00, 0x00, // mov dword [rax], inherit|protect-from-close
+        0xa1, 0x88, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 120]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xba, 0x04, 0x00, 0x00, 0x00, // mov edx, ObjectHandleFlagInformation
+        0x49, 0xb8, 0x0c, 0x2e, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 500
+        0x41, 0xb9, 0x02, 0x00, 0x00, 0x00, // mov r9d, 2
+        0xb8, 0x5c, 0x00, 0x00, 0x00, // mov eax, SYSCALL_SET_INFORMATION_OBJECT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if handle-flag set failed
+        0xa1, 0x88, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 120]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x35, 0x02, 0x00, 0xc0, // cmp eax, STATUS_HANDLE_NOT_CLOSABLE
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if protected handle closed or returned wrong status
+        0x48, 0xb8, 0x0c, 0x2e, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 500
+        0xc7, 0x00, 0x01, 0x00, 0x00,
+        0x00, // mov dword [rax], inherit without protect-from-close
+        0xa1, 0x88, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 120]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xba, 0x04, 0x00, 0x00, 0x00, // mov edx, ObjectHandleFlagInformation
+        0x49, 0xb8, 0x0c, 0x2e, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 500
+        0x41, 0xb9, 0x02, 0x00, 0x00, 0x00, // mov r9d, 2
+        0xb8, 0x5c, 0x00, 0x00, 0x00, // mov eax, SYSCALL_SET_INFORMATION_OBJECT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if handle-flag unprotect failed
         0x48, 0xb8, 0x6e, 0x00, 0x6f, 0x00, 0x72, 0x00, 0x74, 0x00, // mov rax, UTF16 "nort"
         0x48, 0xa3, 0x00, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 256], rax

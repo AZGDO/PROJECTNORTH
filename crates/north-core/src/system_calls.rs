@@ -363,6 +363,12 @@ pub fn nt_close_event<const N: usize, const H: usize, const EVENTS: usize, const
     event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
     handle: u32,
 ) -> NtStatus {
+    if handles
+        .attributes(handle)
+        .is_ok_and(|attributes| attributes & HANDLE_FLAG_PROTECT_FROM_CLOSE != 0)
+    {
+        return NtStatus::HANDLE_NOT_CLOSABLE;
+    }
     let object = match handles.resolve(handle, ObjectTypeTag::Event, 0) {
         Ok(object) => object,
         Err(_) => return NtStatus::INVALID_HANDLE,
@@ -531,6 +537,12 @@ pub fn nt_close<const N: usize, const H: usize>(
     handles: &mut HandleTable<H>,
     handle: u32,
 ) -> NtStatus {
+    if handles
+        .attributes(handle)
+        .is_ok_and(|attributes| attributes & HANDLE_FLAG_PROTECT_FROM_CLOSE != 0)
+    {
+        return NtStatus::HANDLE_NOT_CLOSABLE;
+    }
     match handles.close(objects, handle) {
         Ok(_) => NtStatus::SUCCESS,
         Err(
@@ -2566,6 +2578,26 @@ pub fn nt_wait_core_dispatcher_object_zero_timeout<
 
 pub const OBJECT_BASIC_INFORMATION_BYTES: usize = 56;
 pub const OBJECT_BASIC_INFORMATION_CLASS: u32 = 0;
+pub const OBJECT_HANDLE_FLAG_INFORMATION_CLASS: u32 = 4;
+pub const HANDLE_FLAG_INHERIT: u32 = 1;
+pub const HANDLE_FLAG_PROTECT_FROM_CLOSE: u32 = 2;
+
+/// Set narrow user-visible handle flags. Attribute changes are transactional
+/// bit replacement in the fixed handle table; inheritance is metadata until
+/// process creation inheritance is implemented, while protect-from-close is
+/// enforced by the close syscall foundations.
+pub fn nt_set_object_handle_flags<const H: usize>(
+    handles: &mut HandleTable<H>,
+    handle: u32,
+    inherit: bool,
+    protect_from_close: bool,
+) -> NtStatus {
+    let attributes = u32::from(inherit) | (u32::from(protect_from_close) << 1);
+    match handles.set_attributes(handle, attributes) {
+        Ok(()) => NtStatus::SUCCESS,
+        Err(_) => NtStatus::INVALID_HANDLE,
+    }
+}
 
 /// Serialize the narrow fixed-layout ObjectBasicInformation query for a core
 /// object handle. Counts and charges are derived from the fixed proof object
@@ -2590,6 +2622,7 @@ pub fn nt_query_object_basic_information<const N: usize, const H: usize>(
     }
     let references = objects.references(object, type_tag).unwrap_or(0);
     let handle_count = handles.handle_count_for_object(object, type_tag);
+    let attributes = handles.attributes(handle).unwrap_or(0);
     let security_descriptor_size = objects
         .security_descriptor(object, type_tag)
         .ok()
@@ -2604,7 +2637,7 @@ pub fn nt_query_object_basic_information<const N: usize, const H: usize>(
     let mut write32 = |offset: usize, value: u32| {
         output[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     };
-    write32(0, 0);
+    write32(0, attributes);
     write32(4, granted_access);
     write32(8, handle_count as u32);
     write32(12, references);
@@ -4597,6 +4630,34 @@ mod tests {
         assert_eq!(
             decode_nt_wait_timeout(Some(99)),
             NtWaitTimeoutValue::Absolute100ns(99)
+        );
+    }
+
+    #[test]
+    fn handle_flags_are_reported_and_protect_close() {
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let object = objects.create(ObjectTypeTag::Event).unwrap();
+        let handle = handles
+            .open(&mut objects, object, ObjectTypeTag::Event, EVENT_ALL_ACCESS)
+            .unwrap();
+        assert_eq!(
+            nt_set_object_handle_flags(&mut handles, handle, true, true),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(handles.attributes(handle), Ok(3));
+        assert_eq!(
+            nt_close(&mut objects, &mut handles, handle),
+            NtStatus::HANDLE_NOT_CLOSABLE
+        );
+        assert!(handles.inspect(handle).is_ok());
+        assert_eq!(
+            nt_set_object_handle_flags(&mut handles, handle, true, false),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_close(&mut objects, &mut handles, handle),
+            NtStatus::SUCCESS
         );
     }
 

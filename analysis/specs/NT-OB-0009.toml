@@ -1,0 +1,29 @@
+id = "NT-OB-0009"
+title = "Object handle flag information foundation"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["cargo test --workspace: north-core handle-flag reporting and protected-close tests", "scripts/run_boot_proof.py: ring3 target-numbered NtSetInformationObject and protected-close evidence", "analysis/evidence/NT-OB-0009-blackbox-handle-flags.json: Windows black-box length, attribute, error, and close facts"]
+
+[behavior]
+summary = "The object foundation stores the user-visible HANDLE_FLAG_INHERIT and HANDLE_FLAG_PROTECT_FROM_CLOSE bits for fixed-table handles. ObjectHandleFlagInformation requires exactly two input bytes, treats nonzero BOOLEAN bytes as true, replaces both flags atomically, reports the resulting bits through ObjectBasicInformation Attributes, and makes protected handles fail close with STATUS_HANDLE_NOT_CLOSABLE until protection is cleared."
+preconditions = ["only information class ObjectHandleFlagInformation four is implemented", "inheritance is metadata because cross-process creation inheritance is not yet implemented", "the proof covers the fixed single-process handle table"]
+requirements = [
+  "input lengths other than exactly two bytes return INFO_LENGTH_MISMATCH",
+  "unsupported information classes return INVALID_INFO_CLASS",
+  "invalid or stale handles return INVALID_HANDLE before mutation",
+  "attribute values one and two are reflected exactly in ObjectBasicInformation Attributes",
+  "closing a protected handle returns HANDLE_NOT_CLOSABLE without invalidating it",
+  "clearing protection restores normal close behavior",
+]
+uncertainty = [
+  "This is not complete NtSetInformationObject or handle-inheritance semantics",
+  "black-box observations were recorded on Windows build 20348 rather than a target build",
+  "BOOLEAN validation of noncanonical byte values, exact validation ordering outside probed cases, audit/inherit propagation into child processes, kernel handle distinctions, races, and object-specific behavior remain unresolved",
+]
+
+[provenance]
+notes = "Uses controlled black-box observations in analysis/evidence/NT-OB-0009-blackbox-handle-flags.json; no Microsoft implementation code or decompiler pseudocode is used."

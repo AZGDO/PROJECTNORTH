@@ -260,6 +260,7 @@ struct HandleEntry {
     object: usize,
     type_tag: ObjectTypeTag,
     access: u32,
+    attributes: u32,
     generation: u16,
 }
 
@@ -295,6 +296,7 @@ impl<const H: usize> HandleTable<H> {
             object,
             type_tag,
             access,
+            attributes: 0,
             generation,
         });
         Ok(Self::encode(index, generation))
@@ -324,6 +326,37 @@ impl<const H: usize> HandleTable<H> {
             .flatten()
             .filter(|entry| entry.object == object && entry.type_tag == type_tag)
             .count()
+    }
+
+    pub fn attributes(&self, handle: HandleValue) -> Result<u32, ObjectError> {
+        let (index, generation) = Self::decode(handle);
+        let entry = self
+            .entries
+            .get(index)
+            .and_then(Option::as_ref)
+            .ok_or(ObjectError::InvalidHandle)?;
+        if entry.generation != generation {
+            return Err(ObjectError::InvalidHandle);
+        }
+        Ok(entry.attributes)
+    }
+
+    pub fn set_attributes(
+        &mut self,
+        handle: HandleValue,
+        attributes: u32,
+    ) -> Result<(), ObjectError> {
+        let (index, generation) = Self::decode(handle);
+        let entry = self
+            .entries
+            .get_mut(index)
+            .and_then(Option::as_mut)
+            .ok_or(ObjectError::InvalidHandle)?;
+        if entry.generation != generation {
+            return Err(ObjectError::InvalidHandle);
+        }
+        entry.attributes = attributes;
+        Ok(())
     }
 
     pub fn close<const N: usize>(
