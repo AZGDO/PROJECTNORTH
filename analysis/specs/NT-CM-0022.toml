@@ -1,0 +1,18 @@
+id = "NT-CM-0022"
+title = "Registry key query class depth probes"
+state = "specified"
+owner = "cm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-cm/src/lib.rs"
+tests = ["analysis/evidence/NT-CM-0022-blackbox-keyquerydepth.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Key full-information queries are minimum-length with undersized buffers reporting STATUS_BUFFER_TOO_SMALL; name, handle-count, cached, and virtualization query classes 4 through 7 succeed with fixed result lengths."
+preconditions = ["user caller", "key handle"]
+requirements = ["class 2 is minimum-length", "undersized class 2 buffers are STATUS_BUFFER_TOO_SMALL", "classes 4 through 7 succeed"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Key query depth probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

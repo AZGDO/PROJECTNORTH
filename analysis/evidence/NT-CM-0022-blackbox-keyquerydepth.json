@@ -1,0 +1,13 @@
+{
+  "spec": "NT-CM-0022",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "queryfull": "0x0 rl 0x2c",
+    "queryfull_undersize": "0xc0000023",
+    "queryname4": "0x0 rl 0x28",
+    "querycls5": "0x0 rl 0xc",
+    "querycls6": "0x0 rl 0x4",
+    "querycls7": "0x0 rl 0x4"
+  }
+}
