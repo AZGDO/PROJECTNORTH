@@ -1,0 +1,12 @@
+{
+  "spec": "NT-IO-0045",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "queryname": "0x0 volume-rooted path",
+    "queryname_short": "0x80000005 partial info",
+    "querystd": "0x0 size correct",
+    "querymode16": "0x0 mode 0x20",
+    "queryclass99": "0xc0000003"
+  }
+}

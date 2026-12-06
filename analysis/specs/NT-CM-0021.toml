@@ -1,0 +1,18 @@
+id = "NT-CM-0021"
+title = "Registry key rename probes"
+state = "specified"
+owner = "cm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-cm/src/lib.rs"
+tests = ["analysis/evidence/NT-CM-0021-blackbox-rename.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtRenameKey succeeds for new names, rejects same-name renames with 0xC0000121, empty names with STATUS_INVALID_PARAMETER, and bogus handles with STATUS_INVALID_HANDLE; renamed keys open under the new name."
+preconditions = ["user caller", "key handle"]
+requirements = ["new names rename successfully", "same-name renames are 0xC0000121", "empty names are STATUS_INVALID_PARAMETER", "renamed keys open under the new path"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Key rename probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

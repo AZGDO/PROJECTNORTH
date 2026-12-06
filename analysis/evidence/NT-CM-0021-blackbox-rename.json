@@ -1,0 +1,12 @@
+{
+  "spec": "NT-CM-0021",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "rename": "0x0",
+    "rename_same": "0xc0000121",
+    "rename_empty": "0xc000000d",
+    "open_renamed": "0x0",
+    "rename_bogus": "0xc0000008"
+  }
+}
