@@ -5321,17 +5321,19 @@ unsafe fn finite_timeout_expiry_proof() -> bool {
 }
 
 unsafe fn enter_syscall_user_mode_proof(
-    code_frame: u64,
-    code_frame_tail: u64,
+    code_frames: [u64; 4],
     stack_frame: u64,
     process_root_frame: u64,
     table_frame0: u64,
     table_frame1: u64,
     table_frame2: u64,
 ) -> bool {
+    let [code_frame, code_frame_tail, code_frame_ext1, code_frame_ext2] = code_frames;
     if [
         code_frame,
         code_frame_tail,
+        code_frame_ext1,
+        code_frame_ext2,
         stack_frame,
         process_root_frame,
         table_frame0,
@@ -7296,26 +7298,456 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, // test eax, eax
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if reservation release failed
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0xe9, 0x00, 0x10, 0x00, 0x00, // jmp +0x1000 to extended proof code page
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof
     ];
-    if code.len() > 8192 {
+    if code.len() > 16384 {
         serial::print_str(
-            "NORTH: syscall proof code exceeds two pages
+            "NORTH: syscall proof code exceeds four pages
 ",
         );
         return false;
     }
     unsafe {
-        let first_len = code.len().min(4096);
-        core::ptr::copy_nonoverlapping(code.as_ptr(), code_frame as *mut u8, first_len);
-        if code.len() > first_len {
-            core::ptr::copy_nonoverlapping(
-                code.as_ptr().add(first_len),
-                code_frame_tail as *mut u8,
-                code.len() - first_len,
-            );
+        let frames = [
+            code_frame,
+            code_frame_tail,
+            code_frame_ext1,
+            code_frame_ext2,
+        ];
+        let mut offset = 0usize;
+        for frame in frames {
+            if offset >= code.len() {
+                break;
+            }
+            let chunk = (code.len() - offset).min(4096);
+            core::ptr::copy_nonoverlapping(code.as_ptr().add(offset), frame as *mut u8, chunk);
+            offset += chunk;
         }
         core::ptr::write_unaligned(
             (stack_frame + 4096 - 16) as *mut u64,
@@ -7342,7 +7774,7 @@ unsafe fn enter_syscall_user_mode_proof(
         frame
     };
     let mut user_space =
-        match AddressSpace::<2, 3>::new(USER_ADDRESS_SPACE_BASE / north_mm::PAGE_SIZE, 3) {
+        match AddressSpace::<3, 5>::new(USER_ADDRESS_SPACE_BASE / north_mm::PAGE_SIZE, 5) {
             Ok(space) => space,
             Err(_) => return false,
         };
@@ -7377,6 +7809,23 @@ unsafe fn enter_syscall_user_mode_proof(
                 USER_STACK_VIRTUAL,
                 &[stack_frame / north_mm::PAGE_SIZE],
                 stack_permissions,
+                &mut allocate_table,
+            )
+        })
+        .and_then(|_| {
+            user_space
+                .reserve_at_pages(USER_ADDRESS_SPACE_BASE + 0x3000, 2)
+                .map(|_| ())
+        })
+        .and_then(|()| unsafe {
+            user_space.map_reserved_pages_hardware_identity(
+                process_root_frame,
+                USER_ADDRESS_SPACE_BASE + 0x3000,
+                &[
+                    code_frame_ext1 / north_mm::PAGE_SIZE,
+                    code_frame_ext2 / north_mm::PAGE_SIZE,
+                ],
+                code_permissions,
                 &mut allocate_table,
             )
         });
@@ -7658,6 +8107,8 @@ pub unsafe fn boot_proof(
     let (
         Ok(code_frame),
         Ok(code_frame_tail),
+        Ok(code_frame_ext1),
+        Ok(code_frame_ext2),
         Ok(stack_frame),
         Ok(process_root_frame),
         Ok(table_frame0),
@@ -7672,6 +8123,8 @@ pub unsafe fn boot_proof(
         Ok(demand_table_frame),
         Ok(protect_data_frame),
     ) = (
+        allocator.allocate(1, 1),
+        allocator.allocate(1, 1),
         allocator.allocate(1, 1),
         allocator.allocate(1, 1),
         allocator.allocate(1, 1),
@@ -7732,8 +8185,12 @@ pub unsafe fn boot_proof(
     }
     if !unsafe {
         enter_syscall_user_mode_proof(
-            code_frame,
-            code_frame_tail,
+            [
+                code_frame,
+                code_frame_tail,
+                code_frame_ext1,
+                code_frame_ext2,
+            ],
             stack_frame,
             process_root_frame,
             table_frame0,
