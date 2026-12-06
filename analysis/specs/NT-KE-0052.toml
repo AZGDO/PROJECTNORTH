@@ -1,0 +1,27 @@
+id = "NT-KE-0052"
+title = "Dispatcher object query exact-length semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = [
+    "analysis/evidence/NT-KE-0052-blackbox-exactlength.json: Windows build 20348 exact-length probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 exact-length rejection proof",
+]
+
+[behavior]
+summary = "NtQueryEvent, NtQueryMutant, and NtQuerySemaphore class zero require exactly 8 output bytes and NtQueryTimer class zero requires exactly 16; any other length is STATUS_INFO_LENGTH_MISMATCH with the required length written back, and the length validation precedes handle validation."
+preconditions = ["class zero basic information queries"]
+requirements = [
+    "exact-length buffers succeed with the required length reported",
+    "longer or shorter buffers are STATUS_INFO_LENGTH_MISMATCH even for valid handles",
+    "undersized or oversized buffers with invalid handles still report the length error first",
+]
+uncertainty = [
+    "content field semantics beyond the existing narrow event/mutant/semaphore/timer state serialization are unchanged; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Exact-length and validation-ordering facts probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

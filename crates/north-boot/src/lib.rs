@@ -6404,7 +6404,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if argument1 != 0 {
             return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
         }
-        if argument3 < 16 {
+        if argument3 != 16 {
             return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -7014,7 +7014,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if argument1 != 0 {
             return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
         }
-        if argument3 < 8 {
+        if argument3 != 8 {
             return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -7242,7 +7242,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if argument1 != 0 {
             return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
         }
-        if argument3 < 8 {
+        if argument3 != 8 {
             return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -7784,7 +7784,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if argument1 != 0 {
             return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
         }
-        if argument3 < 8 {
+        if argument3 != 8 {
             return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -14996,6 +14996,49 @@ unsafe fn enter_syscall_user_mode_proof(
         0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov eax, [return length cell]
         0x3d, 0x86, 0x00, 0x00, 0x00, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, 134 / jz past ud2 / ud2 if process cookie length was wrong
+        0x49, 0xba, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, shared handle output cell
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS
+        0x45, 0x31, 0xc0, // xor r8d, r8d
+        0x45, 0x31, 0xc9, // xor r9d, r9d
+        0xb8, 0x48, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if exact-length event creation failed
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [shared handle output cell]
+        0x48, 0xa3, 0x60, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [exact length event preservation cell], rax
+        0xa1, 0x60, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [exact length event preservation cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx (class zero)
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, query output buffer
+        0x49, 0xc7, 0xc1, 0x0c, 0x00, 0x00, 0x00, // mov r9, 12 oversized length
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp+0x28], 0 (null return length)
+        0xb8, 0x56, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_QUERY_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x04, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INFO_LENGTH_MISMATCH / jz past ud2 / ud2 if oversized event query was not rejected
+        0xa1, 0x60, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [exact length event preservation cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, query output buffer
+        0x49, 0xc7, 0xc1, 0x08, 0x00, 0x00, 0x00, // mov r9, 8 exact length
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00, 0x00, // mov qword [rsp+0x28], 0
+        0xb8, 0x56, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_QUERY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if exact-length event query failed
+        0xa1, 0x60, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [exact length event preservation cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
         0xa1, 0x50, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [signal timer preservation cell]
         0x41, 0x89, 0xc2, // mov r10d, eax
