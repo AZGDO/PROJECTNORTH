@@ -1,0 +1,12 @@
+{
+  "id": "NT-MM-0009",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "create_partition": "0xc0000061",
+    "create_enclave": "0xc00000bb",
+    "set_interval_profile": "0xc0000061",
+    "query_boot_options_null": "0xc0000005",
+    "trace_control_invalid_function": "0xc000000d"
+  }
+}

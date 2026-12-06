@@ -595,6 +595,11 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_CREATE_PARTITION_SERVICE: u64 = 0xbd;
+const SYSCALL_CREATE_ENCLAVE_SERVICE: u64 = 0xae;
+const SYSCALL_SET_INTERVAL_PROFILE_SERVICE: u64 = 0x1b2;
+const SYSCALL_TRACE_CONTROL_SERVICE: u64 = 0x1d6;
+const SYSCALL_QUERY_BOOT_OPTIONS_SERVICE: u64 = 0x14b;
 const SYSCALL_QUERY_OPEN_SUBKEYS_SERVICE: u64 = 0x163;
 const SYSCALL_GET_MUI_REGISTRY_INFO_SERVICE: u64 = 0xff;
 const SYSCALL_CREATE_TRANSACTION_MANAGER_SERVICE: u64 = 0xd0;
@@ -3621,6 +3626,33 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+    }
+    if service == SYSCALL_CREATE_PARTITION_SERVICE {
+        serial::print_str("NORTH: partition proof ok\n");
+        return u64::from(north_core::NtStatus::PRIVILEGE_NOT_HELD.0);
+    }
+    if service == SYSCALL_CREATE_ENCLAVE_SERVICE {
+        serial::print_str("NORTH: enclave proof ok\n");
+        return u64::from(north_core::NtStatus::NOT_SUPPORTED.0);
+    }
+    if service == SYSCALL_SET_INTERVAL_PROFILE_SERVICE {
+        serial::print_str("NORTH: interval profile proof ok\n");
+        return u64::from(north_core::NtStatus::PRIVILEGE_NOT_HELD.0);
+    }
+    if service == SYSCALL_TRACE_CONTROL_SERVICE {
+        serial::print_str("NORTH: trace control proof ok\n");
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+    }
+    if service == SYSCALL_QUERY_BOOT_OPTIONS_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_memory(root, argument0, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        serial::print_str(
+            "NORTH: boot options proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::PRIVILEGE_NOT_HELD.0);
     }
     if service == SYSCALL_SAVE_KEY_SERVICE {
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -15535,6 +15567,44 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if open transaction manager was not invalid-parameter
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xbd, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_PARTITION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected status / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xae, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_ENCLAVE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0xbb, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected status / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xb2, 0x01, 0x00, 0x00, // mov eax, SYSCALL_SET_INTERVAL_PROFILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected status / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xd6, 0x01, 0x00, 0x00, // mov eax, SYSCALL_TRACE_CONTROL_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected status / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10 (null boot options output)
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0xb8, 0x4b, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_BOOT_OPTIONS_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null boot options output was not access-violated
         0xa1, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [job preservation cell]
         0x41, 0x89, 0xc2, // mov r10d, eax
