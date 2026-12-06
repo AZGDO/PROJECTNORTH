@@ -1,0 +1,11 @@
+{
+  "id": "NT-KE-0046",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "query_filter_zero": "0x1",
+    "query_filter_max": "0x1",
+    "set_filter": "0x0",
+    "is_ui_language_comitted": "0x0"
+  }
+}

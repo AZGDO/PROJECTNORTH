@@ -1,0 +1,27 @@
+id = "NT-KE-0046"
+title = "Debug filter state and UI language commit narrow return semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0046-blackbox-filter.json: Windows build 20348 filter and language probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered filter proof",
+]
+
+[behavior]
+summary = "NtQueryDebugFilterState returns the raw value one for all component/level combinations in the probe environment, NtSetDebugFilterState returns success, and NtIsUILanguageComitted returns FALSE in the proof environment."
+preconditions = ["unprivileged caller without a debug object attached"]
+requirements = [
+    "debug filter queries return the raw value 1 for arbitrary component and level",
+    "debug filter sets return 0",
+    "UI language commit queries return FALSE",
+]
+uncertainty = [
+    "filter-state persistence, process-wide semantics, component validity ranges, and real UI language commit checks are unimplemented; return values are raw non-NTSTATUS observations; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Raw return values probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

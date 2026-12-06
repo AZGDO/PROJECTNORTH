@@ -595,6 +595,9 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_IS_UI_LANGUAGE_COMITTED_SERVICE: u64 = 0x10c;
+const SYSCALL_QUERY_DEBUG_FILTER_STATE_SERVICE: u64 = 0x14c;
+const SYSCALL_SET_DEBUG_FILTER_STATE_SERVICE: u64 = 0x19b;
 const SYSCALL_CREATE_PAGING_FILE_SERVICE: u64 = 0xbc;
 const SYSCALL_SERIALIZE_BOOT_SERVICE: u64 = 0x195;
 const SYSCALL_ENABLE_LAST_KNOWN_GOOD_SERVICE: u64 = 0xe6;
@@ -3378,6 +3381,27 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
             Err(status) => u64::from(status.0),
         };
+    }
+    if service == SYSCALL_IS_UI_LANGUAGE_COMITTED_SERVICE {
+        serial::print_str(
+            "NORTH: ui language commit proof ok
+",
+        );
+        return north_core::system_calls::nt_is_ui_language_comitted();
+    }
+    if service == SYSCALL_QUERY_DEBUG_FILTER_STATE_SERVICE {
+        serial::print_str(
+            "NORTH: debug filter query proof ok
+",
+        );
+        return north_core::system_calls::nt_query_debug_filter_state();
+    }
+    if service == SYSCALL_SET_DEBUG_FILTER_STATE_SERVICE {
+        serial::print_str(
+            "NORTH: debug filter set proof ok
+",
+        );
+        return north_core::system_calls::nt_set_debug_filter_state();
     }
     if service == SYSCALL_CREATE_PAGING_FILE_SERVICE {
         serial::print_str(
@@ -14549,6 +14573,23 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if last known good disable was not privilege-rejected
+        0xb8, 0x0c, 0x01, 0x00, 0x00, // mov eax, SYSCALL_IS_UI_LANGUAGE_COMITTED_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if ui language commit was not FALSE
+        0x4d, 0x31, 0xd2, // xor r10, r10 (component zero)
+        0x48, 0x31, 0xd2, // xor rdx, rdx (level zero)
+        0xb8, 0x4c, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_DEBUG_FILTER_STATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x01, 0x00, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, 1 / jz past ud2 / ud2 if debug filter query was not one
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8 (state false)
+        0xb8, 0x9b, 0x01, 0x00, 0x00, // mov eax, SYSCALL_SET_DEBUG_FILTER_STATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if debug filter set failed
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

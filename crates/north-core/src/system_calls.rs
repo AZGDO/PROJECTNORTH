@@ -6521,6 +6521,25 @@ pub fn nt_compact_keys(count: u32, array_present: bool) -> Result<(), NtStatus> 
     }
     Ok(())
 }
+/// Narrow NtQueryDebugFilterState semantics: the raw return is one for all
+/// probed component/level combinations in the unattached environment.
+/// This is a raw syscall return, not an NTSTATUS interpretation.
+pub fn nt_query_debug_filter_state() -> u64 {
+    1
+}
+
+/// Narrow NtSetDebugFilterState semantics: success in the probe
+/// environment.
+pub fn nt_set_debug_filter_state() -> u64 {
+    0
+}
+
+/// Narrow NtIsUILanguageComitted semantics: FALSE in the proof
+/// environment.
+pub fn nt_is_ui_language_comitted() -> u64 {
+    0
+}
+
 /// Narrow shared rejection for privileged maintenance syscalls in the
 /// proof environment: privilege failure precedes argument interpretation.
 pub fn nt_validate_privileged_maintenance() -> NtStatus {
@@ -12008,5 +12027,12 @@ mod tests {
             nt_validate_privileged_maintenance(),
             NtStatus::PRIVILEGE_NOT_HELD
         );
+    }
+
+    #[test]
+    fn debug_filter_and_language_commit_validation() {
+        assert_eq!(nt_query_debug_filter_state(), 1);
+        assert_eq!(nt_set_debug_filter_state(), 0);
+        assert_eq!(nt_is_ui_language_comitted(), 0);
     }
 }
