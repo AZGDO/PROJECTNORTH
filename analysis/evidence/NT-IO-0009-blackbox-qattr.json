@@ -13,5 +13,6 @@
  "bytes_written_max": 40,
  "eof": 12297829382473034410,
  "alloc": 12297829382473034410,
- "note": "first attempt 0xc000003b was a probe harness bug (uninitialized UNICODE_STRING); corrected values here"
+ "note": "first attempt 0xc000003b was a probe harness bug (uninitialized UNICODE_STRING); corrected values here",
+ "missing_corrected": "0xc0000034"
 }

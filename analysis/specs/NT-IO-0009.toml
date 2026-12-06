@@ -21,7 +21,6 @@ requirements = [
 ]
 uncertainty = [
     "exactly-40-byte output shape verified by 0xAA prefill probe; root-relative resolution, reparse, access checks, and cross-build differences remain unverified",
-    "missing-path status is inferred, not yet black-box verified with a corrected harness",
 ]
 
 [provenance]
