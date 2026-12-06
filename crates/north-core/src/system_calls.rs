@@ -2368,6 +2368,101 @@ pub fn nt_wait_core_dispatcher_object<
     }
 }
 
+/// Signal one event/semaphore/mutant handle and then wait on another core
+/// dispatcher object. Both handle types and the wait handle's SYNCHRONIZE
+/// access are validated before the signal is performed. This narrow
+/// single-threaded foundation does not provide multiprocessor atomic handoff,
+/// alertability, APC interaction, or rollback after a completed signal.
+pub fn nt_signal_and_wait_core_dispatcher_object<
+    const N: usize,
+    const H: usize,
+    const EVENTS: usize,
+    const EVENT_WAITERS: usize,
+    const SEMAPHORES: usize,
+    const SEMAPHORE_WAITERS: usize,
+    const MUTANTS: usize,
+    const MUTANT_WAITERS: usize,
+    const TIMERS: usize,
+    const TIMER_WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    tables: &mut CoreDispatcherTables<
+        '_,
+        EVENTS,
+        EVENT_WAITERS,
+        SEMAPHORES,
+        SEMAPHORE_WAITERS,
+        MUTANTS,
+        MUTANT_WAITERS,
+        TIMERS,
+        TIMER_WAITERS,
+    >,
+    scheduler: &mut Scheduler<THREADS>,
+    signal_handle: u32,
+    wait_handle: u32,
+    zero_timeout: bool,
+) -> NtStatus {
+    let Ok((_, signal_type, _)) = handles.inspect(signal_handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if !matches!(
+        signal_type,
+        ObjectTypeTag::Event | ObjectTypeTag::Semaphore | ObjectTypeTag::Mutant
+    ) {
+        return NtStatus::OBJECT_TYPE_MISMATCH;
+    }
+    let Ok((_, wait_type, _)) = handles.inspect(wait_handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if !matches!(
+        wait_type,
+        ObjectTypeTag::Event
+            | ObjectTypeTag::Semaphore
+            | ObjectTypeTag::Mutant
+            | ObjectTypeTag::Timer
+    ) {
+        return NtStatus::INVALID_HANDLE;
+    }
+    if let Err(error) = handles.resolve(wait_handle, wait_type, EVENT_SYNCHRONIZE) {
+        return event_status_error(error);
+    }
+    let signal_status = match signal_type {
+        ObjectTypeTag::Event => {
+            nt_set_event(objects, handles, tables.events, scheduler, signal_handle)
+        }
+        ObjectTypeTag::Semaphore => nt_release_semaphore(
+            objects,
+            handles,
+            tables.semaphores,
+            scheduler,
+            signal_handle,
+            1,
+        )
+        .map(|_| NtStatus::SUCCESS)
+        .unwrap_or_else(|status| status),
+        ObjectTypeTag::Mutant => {
+            nt_release_mutant(objects, handles, tables.mutants, scheduler, signal_handle)
+        }
+        _ => unreachable!(),
+    };
+    if signal_status != NtStatus::SUCCESS {
+        return signal_status;
+    }
+    if zero_timeout {
+        nt_wait_core_dispatcher_object_zero_timeout(
+            objects,
+            handles,
+            tables,
+            scheduler,
+            wait_handle,
+        )
+    } else {
+        nt_wait_core_dispatcher_object(objects, handles, tables, scheduler, wait_handle)
+    }
+}
+
 /// Marshaled form of an NT wait timeout pointer's large-integer value. Null
 /// timeout pointers are represented as `Infinite` by the caller before using
 /// this enum. Negative NT timeout values are relative 100 ns durations;
@@ -3736,6 +3831,110 @@ mod tests {
         );
         assert!(mutants.is_empty());
         assert_eq!(objects.live_object_count(), 0);
+    }
+
+    #[test]
+    fn signal_and_wait_validates_handles_then_signals_before_waiting() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut events = EventObjectTable::<2, 1>::new();
+        let mut semaphores = SemaphoreObjectTable::<1, 1>::new();
+        let mut mutants = MutantObjectTable::<1, 1>::new();
+        let mut timers = TimerObjectTable::<1, 1>::new();
+        let mut scheduler = Scheduler::<1>::new();
+        let thread = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let (signal_handle, signal_object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_MODIFY_STATE,
+            0,
+            false,
+        )
+        .unwrap();
+        let (wait_handle, _) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_SYNCHRONIZE,
+            0,
+            true,
+        )
+        .unwrap();
+        let mut tables = CoreDispatcherTables {
+            events: &mut events,
+            semaphores: &mut semaphores,
+            mutants: &mut mutants,
+            timers: &mut timers,
+        };
+        assert_eq!(
+            nt_signal_and_wait_core_dispatcher_object(
+                &mut objects,
+                &handles,
+                &mut tables,
+                &mut scheduler,
+                signal_handle,
+                wait_handle,
+                false,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert!(tables
+            .events
+            .event_for_object(signal_object)
+            .unwrap()
+            .is_signaled());
+    }
+
+    #[test]
+    fn signal_and_wait_supports_semaphore_signal_and_timer_wait() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut events = EventObjectTable::<1, 1>::new();
+        let mut semaphores = SemaphoreObjectTable::<1, 1>::new();
+        let mut mutants = MutantObjectTable::<1, 1>::new();
+        let mut timers = TimerObjectTable::<1, 1>::new();
+        let mut scheduler = Scheduler::<1>::new();
+        let thread = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let (signal_handle, _) = nt_create_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            SEMAPHORE_ALL_ACCESS,
+            0,
+            2,
+        )
+        .unwrap();
+        let (wait_handle, _) =
+            nt_create_timer(&mut objects, &mut handles, &mut timers, TIMER_ALL_ACCESS, 1).unwrap();
+        assert_eq!(
+            nt_set_timer(&objects, &handles, &mut timers, wait_handle, 0, 0, 0),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_expire_due_timers(&mut objects, &mut timers, &mut scheduler, 0),
+            Ok(1)
+        );
+        let mut tables = CoreDispatcherTables {
+            events: &mut events,
+            semaphores: &mut semaphores,
+            mutants: &mut mutants,
+            timers: &mut timers,
+        };
+        assert_eq!(
+            nt_signal_and_wait_core_dispatcher_object(
+                &mut objects,
+                &handles,
+                &mut tables,
+                &mut scheduler,
+                signal_handle,
+                wait_handle,
+                false,
+            ),
+            NtStatus::SUCCESS
+        );
     }
 
     #[test]

@@ -1,0 +1,31 @@
+id = "NT-KE-0021"
+title = "Signal-and-wait dispatcher composition foundation"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "independent-reference"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "cargo test --workspace: north-core signal-and-wait prevalidation/signaling/wait test",
+  "scripts/run_boot_proof.py: ring3 target-numbered NtSignalAndWaitForSingleObject semaphore-signal plus timer-wait evidence",
+]
+
+[behavior]
+summary = "The internal foundation composes signaling one event, semaphore, or mutant with waiting on one core dispatcher object. It validates both handle types and the wait handle's synchronization access before performing the signal; the target-numbered ring3 proof marshals the null infinite-timeout form and proves that the combined operation both waits on the timer and leaves the semaphore signaled for a subsequent zero-timeout acquisition."
+preconditions = ["single-threaded or externally synchronized proof use", "only event, semaphore, mutant, and timer core objects are in scope", "finite relative/absolute timeout conversion remains outside the validated path"]
+requirements = [
+  "signal handles must name an event, semaphore, or mutant; other object types fail before signaling",
+  "wait handles must name a supported waitable core object and carry synchronization access before signaling",
+  "event signaling sets the event, semaphore signaling releases one count, and mutant signaling releases one acquisition through existing narrow object operations",
+  "a failed signal prevents the wait",
+  "after a successful signal, zero-timeout waits use the transactional nonblocking composition while infinite waits use the normal narrow core wait",
+  "timeout or wait failure does not roll back a completed signal",
+]
+uncertainty = [
+  "This is not exact NtSignalAndWaitForSingleObject semantics",
+  "multiprocessor atomic handoff, alertability, user APC interruption, finite timeout conversion, mutant ownership/access quirks, abandoned-wait disambiguation, process/thread wait objects, exact NTSTATUS validation order, and concurrency/SMP behavior remain unimplemented",
+]
+
+[provenance]
+notes = "Argument shape and broad signal-then-wait contract use the independent System Informer phnt reference at https://github.com/winsiderss/phnt/blob/master/ntobapi.h; implementation and validation-order details remain PROJECTNORTH inferences and are not asserted as exact Microsoft behavior."

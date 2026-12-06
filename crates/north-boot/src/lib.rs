@@ -23,8 +23,8 @@ use north_core::system_calls::{
     nt_expire_due_timers, nt_open_named_event, nt_open_named_mutant, nt_open_named_semaphore,
     nt_open_named_timer, nt_pulse_event, nt_query_event_state, nt_query_mutant,
     nt_query_semaphore_state, nt_query_timer, nt_release_mutant, nt_release_semaphore,
-    nt_reset_event, nt_set_event, nt_set_timer, nt_wait_core_dispatcher_object,
-    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
+    nt_reset_event, nt_set_event, nt_set_timer, nt_signal_and_wait_core_dispatcher_object,
+    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
     nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer, CoreDispatcherTables,
     EventObjectTable, MutantObjectTable, NamedCreateDisposition, NamedEventCreateRequest,
     NamedMutantCreateRequest, NamedSemaphoreCreateRequest, NamedTimerCreateRequest,
@@ -127,10 +127,10 @@ static mut NORTH_INT3_SEEN: u8 = 0;
 static mut NORTH_LAPIC_TIMER_SEEN: u32 = 0;
 #[no_mangle]
 static mut NORTH_ISA_TIMER_SEEN: u32 = 0;
-static mut PROOF_OBJECTS: ObjectTable<4> = ObjectTable::new();
-static mut PROOF_HANDLES: HandleTable<4> = HandleTable::new();
+static mut PROOF_OBJECTS: ObjectTable<5> = ObjectTable::new();
+static mut PROOF_HANDLES: HandleTable<5> = HandleTable::new();
 static mut PROOF_EVENTS: EventObjectTable<2, 2> = EventObjectTable::new();
-static mut PROOF_SEMAPHORES: SemaphoreObjectTable<1, 1> = SemaphoreObjectTable::new();
+static mut PROOF_SEMAPHORES: SemaphoreObjectTable<2, 1> = SemaphoreObjectTable::new();
 static mut PROOF_MUTANTS: MutantObjectTable<1, 1> = MutantObjectTable::new();
 static mut PROOF_TIMERS: TimerObjectTable<1, 1> = TimerObjectTable::new();
 static mut PROOF_OBJECT_DIRECTORY: ObjectDirectory<4> = ObjectDirectory::new(true);
@@ -472,6 +472,7 @@ const SYSCALL_EVENT_QUERY_SERVICE: u64 = 0x56;
 const SYSCALL_EVENT_RESET_SERVICE: u64 = 0x187;
 const SYSCALL_EVENT_PULSE_SERVICE: u64 = 0x148;
 const SYSCALL_WAIT_MULTIPLE_SERVICE: u64 = 0x5b;
+const SYSCALL_SIGNAL_AND_WAIT_SERVICE: u64 = 0x1c8;
 const SYSCALL_TIMER_CREATE_SERVICE: u64 = 0xcb;
 const SYSCALL_TIMER_OPEN_SERVICE: u64 = 0x13a;
 const SYSCALL_TIMER_SET_SERVICE: u64 = 0x62;
@@ -1319,6 +1320,67 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if status == north_core::NtStatus::SUCCESS {
             serial::print_str(
                 "NORTH: object syscall timer cancel proof ok
+",
+            );
+        }
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_SIGNAL_AND_WAIT_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let timeout_value = if argument3 == 0 {
+            NtWaitTimeoutValue::Infinite
+        } else {
+            let mut raw_timeout = 0u64;
+            let copied = unsafe {
+                copy_user_memory(
+                    root,
+                    argument3,
+                    core::ptr::from_mut(&mut raw_timeout).cast::<u8>(),
+                    core::mem::size_of::<u64>(),
+                )
+            };
+            if !copied {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            decode_nt_wait_timeout(Some(i64::from_le_bytes(raw_timeout.to_le_bytes())))
+        };
+        let zero_timeout = match timeout_value {
+            NtWaitTimeoutValue::Infinite => false,
+            NtWaitTimeoutValue::Zero => true,
+            NtWaitTimeoutValue::Relative100ns(_) | NtWaitTimeoutValue::Absolute100ns(_) => {
+                return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+            }
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
+        let semaphores = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SEMAPHORES) };
+        let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
+        let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
+        let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
+        let mut tables = CoreDispatcherTables {
+            events,
+            semaphores,
+            mutants,
+            timers,
+        };
+        let status = nt_signal_and_wait_core_dispatcher_object(
+            objects,
+            handles,
+            &mut tables,
+            scheduler,
+            argument0 as u32,
+            argument1 as u32,
+            zero_timeout,
+        );
+        serial::print_fmt(format_args!(
+            "NORTH: object syscall signal-and-wait status {:#x} signal {:#x} wait {:#x}
+",
+            status.0, argument0, argument1
+        ));
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: object syscall signal-and-wait proof ok
 ",
             );
         }
@@ -3429,11 +3491,6 @@ unsafe fn enter_syscall_user_mode_proof(
         0x75, 0x02, // jne ud2
         0xeb, 0x02, // jmp past ud2
         0x0f, 0x0b, // ud2 if semaphore limit is wrong
-        0x48, 0xa1, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
-        0x00, // mov rax, [USER_STACK_TOP - 32]
-        0x49, 0x89, 0xc2, // mov r10, rax
-        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
-        0x0f, 0x05, // syscall
         0x49, 0xba, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, USER_STACK_TOP - 120 (handle output)
         0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, MUTANT_ALL_ACCESS
@@ -4061,16 +4118,34 @@ unsafe fn enter_syscall_user_mode_proof(
         0x75, 0x02, // jne ud2
         0xeb, 0x02, // jmp past ud2
         0x0f, 0x0b, // ud2 if timer query return length was not 16
-        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
-        0x00, // mov rax, [USER_STACK_TOP - 120]
+        0x48, 0xa1, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 32] (semaphore signal handle)
         0x49, 0x89, 0xc2, // mov r10, rax
-        0x45, 0x31, 0xc0, // xor r8d, r8d (infinite timeout)
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120] (timer wait handle)
+        0x48, 0x89, 0xc2, // mov rdx, rax
+        0x45, 0x31, 0xc0, // xor r8d, r8d (not alertable)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (infinite timeout)
+        0xb8, 0xc8, 0x01, 0x00, 0x00, // mov eax, SYSCALL_SIGNAL_AND_WAIT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if signal-and-wait failed
+        0x48, 0xa1, 0xe0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 32] (signaled semaphore)
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x31, 0xd2, // xor edx, edx (not alertable)
+        0x49, 0xb8, 0x98, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 104 (zero timeout)
         0xb8, 0x04, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WAIT_SINGLE_SERVICE
         0x0f, 0x05, // syscall
         0x85, 0xc0, // test eax, eax
         0x75, 0x02, // jne ud2
         0xeb, 0x02, // jmp past ud2
-        0x0f, 0x0b, // ud2 if opened timer wait failed
+        0x0f, 0x0b, // ud2 if signal-and-wait did not signal the semaphore
+        0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 120]
         0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 120]
         0x49, 0x89, 0xc2, // mov r10, rax

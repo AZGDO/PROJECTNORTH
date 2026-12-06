@@ -69,6 +69,7 @@ PROOF_MARKERS = [
     "NORTH: object syscall open timer proof ok",
     "NORTH: object syscall timer wait proof ok",
     "NORTH: object syscall timer query proof ok",
+    "NORTH: object syscall signal-and-wait proof ok",
     "NORTH: object syscall timer cancel proof ok",
     "NORTH: object syscall wait timeout proof ok",
     "NORTH: object syscall invalid handle proof ok",
