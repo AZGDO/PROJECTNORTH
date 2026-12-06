@@ -1,0 +1,10 @@
+{
+  "spec": "NT-MM-0031",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "getww_no_watch_flag": "0xc00000ef",
+    "getww_flags8": "0xc00000f0",
+    "resetww_no_watch": "0xc00000ef"
+  }
+}
