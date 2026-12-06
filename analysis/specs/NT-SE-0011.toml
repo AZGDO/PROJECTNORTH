@@ -1,0 +1,28 @@
+id = "NT-SE-0011"
+title = "NtOpenThreadToken impersonation token semantics"
+state = "specified"
+owner = "security"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-SE-0011-blackbox-threadtoken.json: Windows build 20348 thread token probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered thread token validation",
+]
+
+[behavior]
+summary = "NtOpenThreadToken opens the impersonation token of a thread. A thread that is not impersonating fails with STATUS_NO_TOKEN; invalid thread handles are STATUS_INVALID_HANDLE; null token output is STATUS_ACCESS_VIOLATION. When a thread impersonates, opening returns a new handle to the impersonation token."
+preconditions = ["narrow pseudo-handle-only thread validation"]
+requirements = [
+    "unimpersonated threads are STATUS_NO_TOKEN",
+    "invalid handles are STATUS_INVALID_HANDLE",
+    "an impersonating thread yields a handle to its impersonation token",
+    "removing impersonation restores STATUS_NO_TOKEN",
+]
+uncertainty = [
+    "OpenAsSelf effective-semantics differences, impersonation levels, real thread handles, access check against the thread, and NtOpenThreadTokenEx flags are unimplemented",
+]
+
+[provenance]
+notes = "NO_TOKEN for unimpersonated threads, invalid-handle rejection, and null-output access violation probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

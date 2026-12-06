@@ -1,0 +1,8 @@
+{
+ "target": "windows build 20348 (non-target host; low confidence)",
+ "cancel_nothing_pending": "0x0",
+ "iosb_status_after_cancel": "0x0 info 0",
+ "invalid_handle": "0xc0000008",
+ "null_iosb": "0xc0000005",
+ "method": "ctypes/ntdll probe of NtCancelIoFile on a synchronous file handle with no pending I/O"
+}

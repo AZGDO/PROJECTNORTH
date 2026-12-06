@@ -1,5 +1,5 @@
 id = "NT-KE-0023"
-title = "NtQuerySystemInformation SystemBasicInformation foundation"
+title = "NtQuerySystemInformation SystemBasicInformation and SystemTimeOfDayInformation foundations"
 state = "specified"
 owner = "kernel"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
@@ -15,6 +15,7 @@ tests = [
 summary = "NtQuerySystemInformation class 0 requires an exactly 64-byte output buffer and writes SYSTEM_BASIC_INFORMATION machine values; unknown classes are STATUS_INVALID_INFO_CLASS and wrong lengths STATUS_INFO_LENGTH_MISMATCH with the required length reported."
 preconditions = ["single-processor proof machine"]
 requirements = [
+    "SystemTimeOfDayInformation rejects buffers larger than 48 bytes with STATUS_INFO_LENGTH_MISMATCH while exact or shorter buffers succeed with the copied length (probe-verified inverted length semantics)",
     "class 0 with exactly 64 bytes succeeds",
     "oversized or undersized buffers are STATUS_INFO_LENGTH_MISMATCH",
     "unknown information classes are STATUS_INVALID_INFO_CLASS",

@@ -1,0 +1,8 @@
+{
+ "target": "windows build 20348 (non-target host; low confidence)",
+ "tod_oversized_buffer": "0xc0000004 STATUS_INFO_LENGTH_MISMATCH retlen 48 (length inversion)",
+ "tod_exact_48": "0x0 retlen 48",
+ "tod_length_47": "0x0 retlen 47",
+ "invalid_class_999": "0xc0000003",
+ "method": "ctypes/ntdll probe of NtQuerySystemInformation class 3 with varying buffer lengths"
+}

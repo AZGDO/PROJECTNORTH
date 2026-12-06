@@ -15,6 +15,7 @@ tests = [
 summary = "NtCreateKeyedEvent creates a keyed event object. NtWaitForKeyedEvent and NtReleaseKeyedEvent pair same-key waiters and releases; with a zero timeout and no pairing partner both return STATUS_TIMEOUT. Null keys are permitted. Wrong-type handles are STATUS_OBJECT_TYPE_MISMATCH and invalid handles are STATUS_INVALID_HANDLE."
 preconditions = ["fixed-capacity keyed event table"]
 requirements = [
+    "named creation inserts into the object namespace and NtOpenKeyedEvent opens existing named keyed events",
     "zero-timeout wait without a pending same-key release is STATUS_TIMEOUT",
     "zero-timeout release without a same-key waiter is STATUS_TIMEOUT",
     "null key values are accepted",

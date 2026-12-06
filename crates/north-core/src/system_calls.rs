@@ -3769,6 +3769,35 @@ pub fn nt_query_system_basic_information(
     NtStatus::SUCCESS
 }
 
+pub const SYSTEM_TIMEOFDAY_INFORMATION_CLASS: u32 = 3;
+pub const SYSTEM_TIMEOFDAY_INFORMATION_BYTES: usize = 48;
+
+/// Narrow NtQuerySystemInformation SystemTimeOfDayInformation: probe-verified
+/// inverted length semantics — buffers LARGER than the 48-byte structure are
+/// rejected while exact or shorter buffers succeed, returning the copied
+/// length. Times derive from the proof tick domain.
+pub fn nt_query_system_time_of_day_information(
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+    elapsed_ticks: u64,
+) -> NtStatus {
+    if information_class != SYSTEM_TIMEOFDAY_INFORMATION_CLASS {
+        return NtStatus::INVALID_INFO_CLASS;
+    }
+    if output.len() > SYSTEM_TIMEOFDAY_INFORMATION_BYTES {
+        *return_length = SYSTEM_TIMEOFDAY_INFORMATION_BYTES;
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    *return_length = output.len();
+    let mut full = [0u8; SYSTEM_TIMEOFDAY_INFORMATION_BYTES];
+    let now = encode_system_time_100ns(elapsed_ticks);
+    full[..8].copy_from_slice(&0u64.to_le_bytes());
+    full[8..16].copy_from_slice(&now.to_le_bytes());
+    output.copy_from_slice(&full[..output.len()]);
+    NtStatus::SUCCESS
+}
+
 pub const STATUS_NO_MORE_ENTRIES_VALUE: u32 = 0x0000_0105;
 
 /// Narrow NtQueryDirectoryObject foundation: enumerate the flat proof
@@ -4274,6 +4303,98 @@ pub fn nt_open_process_token<const N: usize, const H: usize>(
         )
         .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
     Ok(handle)
+}
+
+/// Fixed-capacity table of thread impersonation tokens by thread object index.
+pub struct ImpersonationTable<const N: usize> {
+    threads: [usize; N],
+    tokens: [usize; N],
+}
+
+impl<const N: usize> ImpersonationTable<N> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            threads: [usize::MAX; N],
+            tokens: [usize::MAX; N],
+        }
+    }
+
+    /// Install an impersonation token object for a thread object.
+    pub fn impersonate(&mut self, thread: usize, token: usize) -> bool {
+        if let Some(index) = self
+            .threads
+            .iter()
+            .position(|candidate| *candidate == thread)
+        {
+            self.tokens[index] = token;
+            return true;
+        }
+        let Some(index) = self
+            .threads
+            .iter()
+            .position(|candidate| *candidate == usize::MAX)
+        else {
+            return false;
+        };
+        self.threads[index] = thread;
+        self.tokens[index] = token;
+        true
+    }
+
+    pub fn remove(&mut self, thread: usize) {
+        if let Some(index) = self
+            .threads
+            .iter()
+            .position(|candidate| *candidate == thread)
+        {
+            self.threads[index] = usize::MAX;
+            self.tokens[index] = usize::MAX;
+        }
+    }
+
+    #[must_use]
+    pub fn token_for(&self, thread: usize) -> Option<usize> {
+        self.threads
+            .iter()
+            .position(|candidate| *candidate == thread)
+            .map(|index| self.tokens[index])
+    }
+}
+
+impl<const N: usize> Default for ImpersonationTable<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Narrow NtOpenThreadToken: opens the calling thread impersonation token.
+/// Threads without an impersonation token fail with STATUS_NO_TOKEN.
+pub fn nt_open_thread_token<const N: usize, const H: usize, const IMP: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    impersonations: &ImpersonationTable<IMP>,
+    thread_handle: u32,
+    thread_object: Option<usize>,
+    desired_access: u32,
+) -> Result<u32, NtStatus> {
+    if thread_handle != 0xffff_fffe {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    let Some(thread) = thread_object else {
+        return Err(NtStatus::NO_TOKEN);
+    };
+    let Some(token) = impersonations.token_for(thread) else {
+        return Err(NtStatus::NO_TOKEN);
+    };
+    handles
+        .open(
+            objects,
+            token,
+            crate::object::ObjectTypeTag::Token,
+            desired_access,
+        )
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)
 }
 
 /// Narrow NtQueryInformationToken foundation: TokenUser and TokenStatistics
@@ -4784,6 +4905,171 @@ pub fn nt_remove_io_completion<const H: usize, const N: usize, const PACKETS: us
         .ok_or(NtStatus::TIMEOUT)
 }
 
+/// Narrow NtQueryIoCompletion class 0: returns the queued packet depth.
+pub fn nt_query_io_completion<const H: usize, const N: usize, const PACKETS: usize>(
+    handles: &crate::object::HandleTable<H>,
+    table: &IoCompletionTable<N, PACKETS>,
+    handle: u32,
+    class: u32,
+) -> Result<usize, NtStatus> {
+    if class != 0 {
+        return Err(NtStatus::INVALID_INFO_CLASS);
+    }
+    let object = io_completion_object(handles, handle)?;
+    let Some(index) = table
+        .objects
+        .iter()
+        .position(|candidate| *candidate == object)
+    else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    let Some(queue) = table.entries[index].as_ref() else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    Ok(queue.depth())
+}
+
+/// Narrow named NtCreateIoCompletion: namespace insertion with collision
+/// semantics; there is no open-if-create disposition flag on this syscall,
+/// so an existing object is always a name collision.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_create_named_io_completion<
+    const OBJS: usize,
+    const H: usize,
+    const N: usize,
+    const PACKETS: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    table: &mut IoCompletionTable<N, PACKETS>,
+    directory: &mut crate::object_namespace::ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    max_concurrency: i32,
+    case_insensitive: bool,
+) -> Result<u32, NtStatus> {
+    match directory.lookup_with_mode(name, case_insensitive) {
+        Ok(_) => return Err(NtStatus::OBJECT_NAME_COLLISION),
+        Err(crate::object_namespace::NamespaceError::NotFound) => {}
+        Err(error) => return Err(namespace_status(error)),
+    }
+    let handle = nt_create_io_completion(objects, handles, table, desired_access, max_concurrency)?;
+    let (_, object, _) = match handles.inspect(handle) {
+        Ok((object, _, access)) => ((), object, access),
+        Err(_) => return Err(NtStatus::INVALID_HANDLE),
+    };
+    if directory
+        .insert_with_mode(
+            objects,
+            name,
+            object,
+            crate::object::ObjectTypeTag::IoCompletion,
+            case_insensitive,
+        )
+        .is_err()
+    {
+        let _ = handles.close(objects, handle);
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    Ok(handle)
+}
+
+/// Narrow NtOpenIoCompletion: opens a named completion object.
+pub fn nt_open_named_io_completion<const OBJS: usize, const H: usize, const ENTRIES: usize>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    directory: &crate::object_namespace::ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    case_insensitive: bool,
+) -> Result<u32, NtStatus> {
+    let (object, type_tag) = match directory.lookup_with_mode(name, case_insensitive) {
+        Ok(found) => found,
+        Err(error) => return Err(namespace_status(error)),
+    };
+    if type_tag != crate::object::ObjectTypeTag::IoCompletion {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    handles
+        .open(
+            objects,
+            object,
+            crate::object::ObjectTypeTag::IoCompletion,
+            desired_access,
+        )
+        .map_err(object_open_status)
+}
+
+/// Narrow named NtCreateKeyedEvent with namespace collision semantics.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_create_named_keyed_event<
+    const OBJS: usize,
+    const H: usize,
+    const N: usize,
+    const KEYS: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    table: &mut KeyedEventTable<N, KEYS>,
+    directory: &mut crate::object_namespace::ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    case_insensitive: bool,
+) -> Result<u32, NtStatus> {
+    match directory.lookup_with_mode(name, case_insensitive) {
+        Ok(_) => return Err(NtStatus::OBJECT_NAME_COLLISION),
+        Err(crate::object_namespace::NamespaceError::NotFound) => {}
+        Err(error) => return Err(namespace_status(error)),
+    }
+    let handle = nt_create_keyed_event(objects, handles, table, desired_access)?;
+    let object = match handles.inspect(handle) {
+        Ok((object, _, _)) => object,
+        Err(_) => return Err(NtStatus::INVALID_HANDLE),
+    };
+    if directory
+        .insert_with_mode(
+            objects,
+            name,
+            object,
+            crate::object::ObjectTypeTag::KeyedEvent,
+            case_insensitive,
+        )
+        .is_err()
+    {
+        let _ = handles.close(objects, handle);
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    Ok(handle)
+}
+
+/// Narrow NtOpenKeyedEvent: opens a named keyed event object.
+pub fn nt_open_named_keyed_event<const OBJS: usize, const H: usize, const ENTRIES: usize>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    directory: &crate::object_namespace::ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    case_insensitive: bool,
+) -> Result<u32, NtStatus> {
+    let (object, type_tag) = match directory.lookup_with_mode(name, case_insensitive) {
+        Ok(found) => found,
+        Err(error) => return Err(namespace_status(error)),
+    };
+    if type_tag != crate::object::ObjectTypeTag::KeyedEvent {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    handles
+        .open(
+            objects,
+            object,
+            crate::object::ObjectTypeTag::KeyedEvent,
+            desired_access,
+        )
+        .map_err(object_open_status)
+}
+
 #[cfg(test)]
 mod io_completion_tests {
     use super::*;
@@ -4855,6 +5141,31 @@ mod io_completion_tests {
         );
         assert_eq!(
             nt_remove_io_completion(&handles, &mut table, 0xdead),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+        // query depth transitions
+        assert_eq!(nt_query_io_completion(&handles, &table, handle, 0), Ok(0));
+        assert_eq!(
+            nt_set_io_completion(
+                &handles,
+                &mut table,
+                handle,
+                IoCompletionPacket {
+                    key: 9,
+                    context: 9,
+                    status: 0,
+                    information: 0
+                }
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(nt_query_io_completion(&handles, &table, handle, 0), Ok(1));
+        assert_eq!(
+            nt_query_io_completion(&handles, &table, handle, 1),
+            Err(NtStatus::INVALID_INFO_CLASS)
+        );
+        assert_eq!(
+            nt_query_io_completion(&handles, &table, 0xdead, 0),
             Err(NtStatus::INVALID_HANDLE)
         );
     }
@@ -5071,6 +5382,180 @@ pub fn nt_release_keyed_event<const H: usize, const N: usize, const KEYS: usize>
 }
 
 #[cfg(test)]
+mod named_completion_keyed_tests {
+    use super::*;
+
+    #[test]
+    fn named_io_completion_create_collision_open() {
+        let mut objects = crate::object::ObjectTable::<8>::new();
+        let mut handles = crate::object::HandleTable::<8>::new();
+        let mut table = IoCompletionTable::<4, 4>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<8>::new(true);
+        let handle = nt_create_named_io_completion(
+            &mut objects,
+            &mut handles,
+            &mut table,
+            &mut directory,
+            "ioc-test",
+            0x1f0003,
+            0,
+            true,
+        )
+        .expect("create named");
+        assert_eq!(
+            nt_create_named_io_completion(
+                &mut objects,
+                &mut handles,
+                &mut table,
+                &mut directory,
+                "IOC-TEST",
+                0x1f0003,
+                0,
+                true,
+            ),
+            Err(NtStatus::OBJECT_NAME_COLLISION)
+        );
+        let opened = nt_open_named_io_completion(
+            &mut objects,
+            &mut handles,
+            &directory,
+            "Ioc-Test",
+            0x1f0003,
+            true,
+        )
+        .expect("open named");
+        assert_ne!(opened, handle);
+        assert_eq!(
+            nt_open_named_io_completion(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "missing",
+                0x1f0003,
+                true,
+            ),
+            Err(NtStatus::OBJECT_NAME_NOT_FOUND)
+        );
+    }
+
+    #[test]
+    fn named_keyed_event_create_open() {
+        let mut objects = crate::object::ObjectTable::<8>::new();
+        let mut handles = crate::object::HandleTable::<8>::new();
+        let mut table = KeyedEventTable::<4, 8>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<8>::new(true);
+        nt_create_named_keyed_event(
+            &mut objects,
+            &mut handles,
+            &mut table,
+            &mut directory,
+            "ke-test",
+            0x1f0003,
+            true,
+        )
+        .expect("create named");
+        nt_open_named_keyed_event(
+            &mut objects,
+            &mut handles,
+            &directory,
+            "KE-TEST",
+            0x1f0003,
+            true,
+        )
+        .expect("open named");
+        // wrong-type object with same lookup path is a type mismatch
+        let mut events_table = IoCompletionTable::<4, 4>::new();
+        nt_create_named_io_completion(
+            &mut objects,
+            &mut handles,
+            &mut events_table,
+            &mut directory,
+            "typed",
+            0x1f0003,
+            0,
+            true,
+        )
+        .expect("create ioc");
+        assert_eq!(
+            nt_open_named_keyed_event(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "typed",
+                0x1f0003,
+                true
+            ),
+            Err(NtStatus::OBJECT_TYPE_MISMATCH)
+        );
+    }
+}
+
+#[cfg(test)]
+mod thread_token_tests {
+    use super::*;
+
+    #[test]
+    fn open_thread_token_no_token_and_impersonation() {
+        let mut objects = crate::object::ObjectTable::<8>::new();
+        let mut handles = crate::object::HandleTable::<8>::new();
+        let mut impersonations = ImpersonationTable::<4>::new();
+        // bogus handle rejected
+        assert_eq!(
+            nt_open_thread_token(
+                &mut objects,
+                &mut handles,
+                &impersonations,
+                0xdead,
+                Some(0),
+                0x8
+            ),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+        // valid thread without impersonation is STATUS_NO_TOKEN
+        assert_eq!(
+            nt_open_thread_token(
+                &mut objects,
+                &mut handles,
+                &impersonations,
+                0xffff_fffe,
+                Some(0),
+                0x8
+            ),
+            Err(NtStatus::NO_TOKEN)
+        );
+        // impersonated thread opens its token
+        let token = objects
+            .create(crate::object::ObjectTypeTag::Token)
+            .expect("token object");
+        assert!(impersonations.impersonate(0, token));
+        let handle = nt_open_thread_token(
+            &mut objects,
+            &mut handles,
+            &impersonations,
+            0xffff_fffe,
+            Some(0),
+            0x8,
+        )
+        .expect("open impersonation token");
+        let (_, tag, _) = handles.inspect(handle).expect("handle");
+        assert_eq!(tag, crate::object::ObjectTypeTag::Token);
+        // removing impersonation restores NO_TOKEN
+        impersonations.remove(0);
+        assert_eq!(
+            nt_open_thread_token(
+                &mut objects,
+                &mut handles,
+                &impersonations,
+                0xffff_fffe,
+                Some(0),
+                0x8
+            ),
+            Err(NtStatus::NO_TOKEN)
+        );
+    }
+}
+
+#[cfg(test)]
 mod keyed_event_tests {
     use super::*;
 
@@ -5108,6 +5593,24 @@ mod keyed_event_tests {
         event.consume_waiter(0x1234);
         assert!(!event.release_pairs(0x1234));
     }
+}
+
+/// Narrow NtCancelIoFile: with no asynchronous I/O implementation there is
+/// never anything to cancel, matching the synchronous-handle success result.
+pub fn nt_cancel_io_file<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> NtStatus {
+    let (_, type_tag, _) = match handles.inspect(handle) {
+        Ok(entry) => entry,
+        Err(_) => return NtStatus::INVALID_HANDLE,
+    };
+    if type_tag != crate::object::ObjectTypeTag::File {
+        return NtStatus::INVALID_HANDLE;
+    }
+    let _ = objects;
+    NtStatus::SUCCESS
 }
 
 pub fn nt_lock_file<const N: usize, const H: usize, const FILES: usize>(
@@ -8220,6 +8723,41 @@ mod tests {
     }
 
     #[test]
+    fn query_system_time_of_day_inverted_length() {
+        let mut output = [0u8; 64];
+        let mut return_length = 0usize;
+        // oversized buffers are rejected (probe-verified inversion)
+        assert_eq!(
+            nt_query_system_time_of_day_information(3, &mut output, &mut return_length, 5),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(return_length, 48);
+        // exact length succeeds
+        let mut exact = [0u8; 48];
+        assert_eq!(
+            nt_query_system_time_of_day_information(3, &mut exact, &mut return_length, 5),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 48);
+        assert_eq!(
+            u64::from_le_bytes(exact[8..16].try_into().expect("time")),
+            50_000
+        );
+        // shorter buffers succeed with the copied length
+        let mut short = [0u8; 47];
+        assert_eq!(
+            nt_query_system_time_of_day_information(3, &mut short, &mut return_length, 5),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 47);
+        // wrong class
+        assert_eq!(
+            nt_query_system_time_of_day_information(0, &mut exact, &mut return_length, 5),
+            NtStatus::INVALID_INFO_CLASS
+        );
+    }
+
+    #[test]
     fn query_system_basic_information_requires_exact_length() {
         let mut output = [0u8; SYSTEM_BASIC_INFORMATION_BYTES];
         let mut return_length = 0usize;
@@ -8777,6 +9315,32 @@ mod tests {
         // invalid handle
         assert_eq!(
             nt_lock_file(&objects, &handles, &mut store, 0xdead, 0, 10, true),
+            NtStatus::INVALID_HANDLE
+        );
+    }
+
+    #[test]
+    fn cancel_io_file_validation() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut store = crate::file::FileStore::<4>::default();
+        let (handle, _) = nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\ci",
+            0x1f01ff,
+            crate::file::FILE_CREATE,
+            0,
+            0,
+        )
+        .expect("create");
+        assert_eq!(
+            nt_cancel_io_file(&objects, &handles, handle),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_cancel_io_file(&objects, &handles, 0xdead),
             NtStatus::INVALID_HANDLE
         );
     }

@@ -125,7 +125,7 @@ id = "se"
 name = "Security reference monitor"
 owner = "security"
 state = "partial"
-specs = ["NT-SE-0001", "NT-SE-0002", "NT-SE-0003", "NT-SE-0004", "NT-SE-0005", "NT-SE-0006", "NT-SE-0007", "NT-SE-0008", "NT-SE-0009", "NT-SE-0010"]
+specs = ["NT-SE-0001", "NT-SE-0002", "NT-SE-0003", "NT-SE-0004", "NT-SE-0005", "NT-SE-0006", "NT-SE-0007", "NT-SE-0008", "NT-SE-0009", "NT-SE-0010", "NT-SE-0011"]
 notes = "NT SID/ACL binary parsing, self-relative security-descriptor structural parsing including NULL DACL distinctions, ordered core DACL evaluation, fixed-capacity object security checked-handle integration, and narrow owner/group/SACL/DACL query-descriptor construction and target-numbered NtQuerySecurityObject marshaling with black-box-informed zero-information and LengthNeeded ordering plus narrow owner/group/SACL/DACL update merging and target-numbered NtSetSecurityObject NULL-DACL mutation are implemented with host tests; tokens, owner/generic/MAXIMUM_ALLOWED policy, privileges, auditing, impersonation, integrity levels, and complete object security semantics remain missing"
 
 [[component]]
@@ -133,7 +133,7 @@ id = "io"
 name = "I/O manager"
 owner = "io"
 state = "partial"
-specs = ["NT-IO-0001", "NT-IO-0002", "NT-IO-0003", "NT-IO-0004", "NT-IO-0005", "NT-IO-0006", "NT-IO-0007", "NT-IO-0008", "NT-IO-0009", "NT-IO-0010", "NT-IO-0011", "NT-IO-0013", "NT-IO-0014", "NT-IO-0015", "NT-IO-0016", "NT-IO-0017", "NT-IO-0018"]
+specs = ["NT-IO-0001", "NT-IO-0002", "NT-IO-0003", "NT-IO-0004", "NT-IO-0005", "NT-IO-0006", "NT-IO-0007", "NT-IO-0008", "NT-IO-0009", "NT-IO-0010", "NT-IO-0011", "NT-IO-0013", "NT-IO-0014", "NT-IO-0015", "NT-IO-0016", "NT-IO-0017", "NT-IO-0018", "NT-IO-0019"]
 notes = "Fixed-capacity IRP state, top-down device-stack dispatch, and major-function driver dispatch tables, and pending/completion queue infrastructure with dispatcher-event completion signaling are implemented with host tests; drivers, files, buffering/MDLs, completion routines, cancellation, queues, power/PNP, exact IRQL and asynchronous semantics remain missing"
 
 [[component]]

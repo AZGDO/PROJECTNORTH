@@ -7,5 +7,8 @@
  "wait_wrong_type": "0xc0000024",
  "wait_null_key": "0x102",
  "release_null_key": "0x102",
- "method": "ctypes/ntdll probe of keyed event creation and zero-timeout wait/release pairing failure"
+ "create_named": "0x0",
+ "open_named": "0xc0000022 with mask 0x1f0003 (access mask dependent)",
+ "open_missing": "0xc0000034",
+ "method": "ctypes/ntdll probe of keyed event creation, zero-timeout pairing failure, and named open semantics"
 }

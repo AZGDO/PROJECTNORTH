@@ -6,5 +6,14 @@
  "set": "0x0",
  "remove_after_post": "0x0 with completion key and context round trip",
  "remove_invalid_handle": "0xc0000008",
- "method": "ctypes/ntdll probe posting one packet with a distinct key and context, then removing it"
+ "method": "ctypes/ntdll probe posting one packet with a distinct key and context, then removing it",
+ "query_class0_empty": "0x0 depth 0 retlen 4",
+ "query_class0_after_post": "0x0 depth 1",
+ "query_short_buffer": "0xc0000004 STATUS_INFO_LENGTH_MISMATCH retlen 4",
+ "query_invalid_class": "0xc0000003",
+ "query_invalid_handle": "0xc0000008",
+ "query_null_buffer": "0xc0000005",
+ "create_named": "0x0",
+ "open_named": "0x0",
+ "open_missing": "0xc0000034"
 }

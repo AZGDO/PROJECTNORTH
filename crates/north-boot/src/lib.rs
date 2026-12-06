@@ -145,8 +145,8 @@ static mut PROOF_EVENTS: EventObjectTable<6, 3> = EventObjectTable::new();
 static mut PROOF_SEMAPHORES: SemaphoreObjectTable<2, 1> = SemaphoreObjectTable::new();
 static mut PROOF_MUTANTS: MutantObjectTable<1, 1> = MutantObjectTable::new();
 static mut PROOF_TIMERS: TimerObjectTable<1, 1> = TimerObjectTable::new();
-static mut PROOF_OBJECT_DIRECTORY: ObjectDirectory<8> = ObjectDirectory::new(true);
-static mut PROOF_DIRECTORIES: north_core::system_calls::DirectoryObjectTable<2, 8> =
+static mut PROOF_OBJECT_DIRECTORY: ObjectDirectory<16> = ObjectDirectory::new(true);
+static mut PROOF_DIRECTORIES: north_core::system_calls::DirectoryObjectTable<2, 16> =
     north_core::system_calls::DirectoryObjectTable::new();
 static mut PROOF_TIMER_SCHEDULER: Scheduler<1> = Scheduler::new();
 static mut PROOF_EVENT_SCHEDULER: Scheduler<1> = Scheduler::new();
@@ -174,6 +174,8 @@ static mut PROOF_IO_COMPLETIONS: north_core::system_calls::IoCompletionTable<4, 
     north_core::system_calls::IoCompletionTable::new();
 static mut PROOF_KEYED_EVENTS: north_core::system_calls::KeyedEventTable<2, 8> =
     north_core::system_calls::KeyedEventTable::new();
+static mut PROOF_IMPERSONATIONS: north_core::system_calls::ImpersonationTable<4> =
+    north_core::system_calls::ImpersonationTable::new();
 static mut WAIT_EVENT_HANDLE: u32 = u32::MAX;
 static mut WAIT_THREAD_RESUMED: u8 = 0;
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
@@ -558,7 +560,7 @@ const SYSCALL_QUERY_FULL_ATTRIBUTES_FILE_SERVICE: u64 = 0x151;
 const SYSCALL_FLUSH_BUFFERS_FILE_SERVICE: u64 = 0x4b;
 const SYSCALL_SET_INFORMATION_FILE_SERVICE: u64 = 0x27;
 const SYSCALL_QUERY_DIRECTORY_FILE_SERVICE: u64 = 0x35;
-const SYSCALL_OPEN_PROCESS_TOKEN_SERVICE: u64 = 0x12e;
+const SYSCALL_OPEN_PROCESS_TOKEN_SERVICE: u64 = 0x133;
 const SYSCALL_QUERY_INFORMATION_TOKEN_SERVICE: u64 = 0x21;
 const SYSCALL_QUERY_MULTIPLE_VALUE_KEY_SERVICE: u64 = 0x161;
 const SYSCALL_DEVICE_IO_CONTROL_FILE_SERVICE: u64 = 0x7;
@@ -574,6 +576,11 @@ const SYSCALL_SET_IO_COMPLETION_SERVICE: u64 = 0x1b3;
 const SYSCALL_CREATE_KEYED_EVENT_SERVICE: u64 = 0xb7;
 const SYSCALL_WAIT_KEYED_EVENT_SERVICE: u64 = 0x1e5;
 const SYSCALL_RELEASE_KEYED_EVENT_SERVICE: u64 = 0x17d;
+const SYSCALL_OPEN_IO_COMPLETION_SERVICE: u64 = 0x129;
+const SYSCALL_OPEN_KEYED_EVENT_SERVICE: u64 = 0x12e;
+const SYSCALL_QUERY_IO_COMPLETION_SERVICE: u64 = 0x15e;
+const SYSCALL_OPEN_THREAD_TOKEN_SERVICE: u64 = 0x24;
+const SYSCALL_CANCEL_IO_FILE_SERVICE: u64 = 0x5d;
 const SYSCALL_ADD_ATOM_SERVICE: u64 = 0x47;
 const SYSCALL_FIND_ATOM_SERVICE: u64 = 0x14;
 const SYSCALL_DELETE_ATOM_SERVICE: u64 = 0xd8;
@@ -1322,7 +1329,7 @@ unsafe fn vm_unback_range(base: u64, size: u64) {
 /// object referenced through a root-directory handle.
 unsafe fn resolve_parent_directory<'a>(
     root_directory: u64,
-) -> Result<&'a mut ObjectDirectory<8>, north_core::NtStatus> {
+) -> Result<&'a mut ObjectDirectory<16>, north_core::NtStatus> {
     if root_directory == 0 {
         return Ok(unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) });
     }
@@ -1951,24 +1958,91 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
+        let parsed_name = if argument2 == 0 {
+            None
+        } else {
+            match unsafe { copy_object_attributes_name(root, argument2) } {
+                Ok(name) => name,
+                Err(status) => return u64::from(status.0),
+            }
+        };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_IO_COMPLETIONS) };
-        return match north_core::system_calls::nt_create_io_completion(
+        let created = if let Some(parsed) = parsed_name.as_ref().filter(|p| p.named) {
+            let directory = match unsafe { resolve_parent_directory(parsed.root_directory) } {
+                Ok(directory) => directory,
+                Err(status) => return u64::from(status.0),
+            };
+            let Some(name) = core::str::from_utf8(&parsed.storage[..parsed.len]).ok() else {
+                return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+            };
+            north_core::system_calls::nt_create_named_io_completion(
+                objects,
+                handles,
+                table,
+                directory,
+                name,
+                argument1 as u32,
+                argument3 as i32,
+                parsed.case_insensitive,
+            )
+        } else {
+            north_core::system_calls::nt_create_io_completion(
+                objects,
+                handles,
+                table,
+                argument1 as u32,
+                argument3 as i32,
+            )
+        };
+        return match created {
+            Ok(handle) => {
+                let mut bytes = [0u8; 8];
+                bytes[..4].copy_from_slice(&handle.to_le_bytes());
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                    serial::print_str("NORTH: io completion create proof ok\n");
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_OPEN_IO_COMPLETION_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let output = argument0;
+        if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let parsed = match unsafe { copy_object_attributes_name(root, argument2) } {
+            Ok(Some(name)) => name,
+            Ok(None) => return u64::from(north_core::NtStatus::INVALID_PARAMETER.0),
+            Err(status) => return u64::from(status.0),
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let directory = match unsafe { resolve_parent_directory(parsed.root_directory) } {
+            Ok(directory) => directory,
+            Err(status) => return u64::from(status.0),
+        };
+        let Some(name) = core::str::from_utf8(&parsed.storage[..parsed.len]).ok() else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        return match north_core::system_calls::nt_open_named_io_completion(
             objects,
             handles,
-            table,
+            directory,
+            name,
             argument1 as u32,
-            argument3 as i32,
+            parsed.case_insensitive,
         ) {
             Ok(handle) => {
                 let mut bytes = [0u8; 8];
                 bytes[..4].copy_from_slice(&handle.to_le_bytes());
                 if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
-                    serial::print_str(
-                        "NORTH: io completion create proof ok
-",
-                    );
+                    serial::print_str("NORTH: io completion open proof ok\n");
                     0
                 } else {
                     u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
@@ -2048,23 +2122,89 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
+        let parsed_name = if argument2 == 0 {
+            None
+        } else {
+            match unsafe { copy_object_attributes_name(root, argument2) } {
+                Ok(name) => name,
+                Err(status) => return u64::from(status.0),
+            }
+        };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_KEYED_EVENTS) };
-        return match north_core::system_calls::nt_create_keyed_event(
+        let created = if let Some(parsed) = parsed_name.as_ref().filter(|p| p.named) {
+            let directory = match unsafe { resolve_parent_directory(parsed.root_directory) } {
+                Ok(directory) => directory,
+                Err(status) => return u64::from(status.0),
+            };
+            let Some(name) = core::str::from_utf8(&parsed.storage[..parsed.len]).ok() else {
+                return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+            };
+            north_core::system_calls::nt_create_named_keyed_event(
+                objects,
+                handles,
+                table,
+                directory,
+                name,
+                argument1 as u32,
+                parsed.case_insensitive,
+            )
+        } else {
+            north_core::system_calls::nt_create_keyed_event(
+                objects,
+                handles,
+                table,
+                argument1 as u32,
+            )
+        };
+        return match created {
+            Ok(handle) => {
+                let mut bytes = [0u8; 8];
+                bytes[..4].copy_from_slice(&handle.to_le_bytes());
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                    serial::print_str("NORTH: keyed event create proof ok\n");
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_OPEN_KEYED_EVENT_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let output = argument0;
+        if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let parsed = match unsafe { copy_object_attributes_name(root, argument2) } {
+            Ok(Some(name)) => name,
+            Ok(None) => return u64::from(north_core::NtStatus::INVALID_PARAMETER.0),
+            Err(status) => return u64::from(status.0),
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let directory = match unsafe { resolve_parent_directory(parsed.root_directory) } {
+            Ok(directory) => directory,
+            Err(status) => return u64::from(status.0),
+        };
+        let Some(name) = core::str::from_utf8(&parsed.storage[..parsed.len]).ok() else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        return match north_core::system_calls::nt_open_named_keyed_event(
             objects,
             handles,
-            table,
+            directory,
+            name,
             argument1 as u32,
+            parsed.case_insensitive,
         ) {
             Ok(handle) => {
                 let mut bytes = [0u8; 8];
                 bytes[..4].copy_from_slice(&handle.to_le_bytes());
                 if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
-                    serial::print_str(
-                        "NORTH: keyed event create proof ok
-",
-                    );
+                    serial::print_str("NORTH: keyed event open proof ok\n");
                     0
                 } else {
                     u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
@@ -2104,6 +2244,110 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 "NORTH: keyed event release timeout proof ok
 ",
             );
+        }
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_QUERY_IO_COMPLETION_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let buffer = argument2;
+        let length = argument3;
+        let retlen_pointer = (unsafe { syscall_user_stack_argument(root, 4) }).unwrap_or(0);
+        let retlen_status =
+            if retlen_pointer != 0 && unsafe { probe_user_memory(root, retlen_pointer, 4) } {
+                let four = 4u32.to_le_bytes();
+                unsafe { write_user_memory(root, retlen_pointer, four.as_ptr(), 4) }
+            } else {
+                false
+            };
+        if buffer == 0 {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if length < 4 {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+        }
+        if !unsafe { probe_user_memory(root, buffer, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let _ = retlen_status;
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_IO_COMPLETIONS) };
+        return match north_core::system_calls::nt_query_io_completion(
+            handles,
+            table,
+            argument0 as u32,
+            argument1 as u32,
+        ) {
+            Ok(depth) => {
+                let depth_bytes = (depth as u32).to_le_bytes();
+                if unsafe { write_user_memory(root, buffer, depth_bytes.as_ptr(), 4) } {
+                    serial::print_str(
+                        "NORTH: io completion query proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_OPEN_THREAD_TOKEN_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let output = argument3;
+        if output == 0 {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if !unsafe { probe_user_memory(root, output, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let impersonations = unsafe { &*core::ptr::addr_of!(PROOF_IMPERSONATIONS) };
+        return match north_core::system_calls::nt_open_thread_token(
+            objects,
+            handles,
+            impersonations,
+            argument0 as u32,
+            None,
+            argument1 as u32,
+        ) {
+            Ok(handle) => {
+                let bytes = handle.to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                    serial::print_str(
+                        "NORTH: thread token open proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_CANCEL_IO_FILE_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let iosb = argument1;
+        if iosb == 0 {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if !unsafe { probe_user_memory(root, iosb, 16) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let status =
+            north_core::system_calls::nt_cancel_io_file(objects, handles, argument0 as u32);
+        if status == north_core::NtStatus::SUCCESS {
+            let zero = [0u8; 16];
+            if unsafe { write_user_memory(root, iosb, zero.as_ptr(), 16) } {
+                serial::print_str(
+                    "NORTH: cancel io file proof ok
+",
+                );
+            }
         }
         return u64::from(status.0);
     }
@@ -3231,11 +3475,21 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let mut output = [0u8; 512];
         let mut return_length = 0usize;
         let capacity = usize::try_from(argument2).unwrap_or(0).min(512);
-        let status = north_core::system_calls::nt_query_system_basic_information(
-            argument0 as u32,
-            &mut output[..capacity],
-            &mut return_length,
-        );
+        let ticks = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS)) };
+        let status = if argument0 as u32 == 3 {
+            north_core::system_calls::nt_query_system_time_of_day_information(
+                argument0 as u32,
+                &mut output[..capacity],
+                &mut return_length,
+                ticks,
+            )
+        } else {
+            north_core::system_calls::nt_query_system_basic_information(
+                argument0 as u32,
+                &mut output[..capacity],
+                &mut return_length,
+            )
+        };
         if argument3 != 0 {
             if !unsafe { probe_user_writable_memory(root, argument3, 4) } {
                 return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
@@ -10204,6 +10458,10 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x0b, // ud2 if queried attributes mismatched
         0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
+        0xa3, 0x40, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [preserved file handle cell], eax
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
         0x41, 0x89, 0xc2, // mov r10d, eax
         0x48, 0xba, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, USER_STACK_TOP - 960 (io status block)
@@ -10536,6 +10794,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov r10, io completion handle cell
         0x48, 0xba, 0x03, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x00,
         0x00, // mov rdx, IO_COMPLETION_ALL_ACCESS
+        0x4d, 0x31, 0xc0, // xor r8, r8 (no object attributes)
         0x4d, 0x31, 0xc9, // xor r9, r9
         0xb8, 0xb2, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_IO_COMPLETION_SERVICE
         0x0f, 0x05, // syscall
@@ -10596,6 +10855,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov r10, keyed event handle cell
         0x48, 0xba, 0x03, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x00,
         0x00, // mov rdx, KEYEDEVENT_ALL_ACCESS
+        0x4d, 0x31, 0xc0, // xor r8, r8 (no object attributes)
         0xb8, 0xb7, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_KEYED_EVENT_SERVICE
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
@@ -10623,6 +10883,82 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus keyed wait was not rejected
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0x00, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [query output cell], rax
+        0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [io completion handle cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x49, 0xb8, 0x00, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, query output cell
+        0x49, 0xb9, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov r9, query length
+        0x48, 0xb8, 0x10, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, return length cell
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (return length pointer)
+        0x48, 0x31, 0xd2, // xor rdx, rdx (class 0)
+        0xb8, 0x5e, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_IO_COMPLETION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if io completion query failed
+        0xa1, 0x00, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x3d, 0x00, 0x00, 0x00, 0x00, 0x74,
+        0x02, 0x0f,
+        0x0b, // mov eax, [query output] / cmp eax, 0 / jz past ud2 / ud2 if depth was not zero
+        0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [io completion handle cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x77, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rdx, 0x77 key
+        0x49, 0xb8, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov r8, 0x88 context
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xb3, 0x01, 0x00, 0x00, // mov eax, SYSCALL_SET_IO_COMPLETION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if io completion repost failed
+        0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [io completion handle cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x49, 0xb8, 0x00, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, query output cell
+        0x49, 0xb9, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov r9, query length
+        0x48, 0xb8, 0x10, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, return length cell
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (return length pointer)
+        0x48, 0x31, 0xd2, // xor rdx, rdx (class 0)
+        0xb8, 0x5e, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_IO_COMPLETION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if io completion requery failed
+        0xa1, 0x00, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x3d, 0x01, 0x00, 0x00, 0x00, 0x74,
+        0x02, 0x0f,
+        0x0b, // mov eax, [query output] / cmp eax, 1 / jz past ud2 / ud2 if depth was not one
+        0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [io completion handle cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x49, 0xb8, 0x00, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, query output cell
+        0x49, 0xb9, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov r9, query length
+        0x48, 0xb8, 0x10, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, return length cell
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (return length pointer)
+        0x48, 0x31, 0xd2, // xor rdx, rdx (class 0)
+        0xb8, 0x5e, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_IO_COMPLETION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x04, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_BUFFER_TOO_SMALL / jz past ud2 / ud2 if short query was not rejected
+        0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [io completion handle cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x49, 0xb8, 0x00, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, query output cell
+        0x49, 0xb9, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov r9, query length
+        0x48, 0xb8, 0x10, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, return length cell
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (return length pointer)
+        0x48, 0xba, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rdx, 1 (invalid class)
+        0xb8, 0x5e, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_IO_COMPLETION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x03, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_INFO_CLASS / jz past ud2 / ud2 if invalid class was not rejected
         0x49, 0xba, 0x50, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, USER_STACK_TOP - 928 (luid output)
         0xb8, 0x73, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALLOCATE_LOCALLY_UNIQUE_ID_SERVICE
@@ -10750,7 +11086,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0xff, // mov r10, -1 (current process pseudo handle)
         0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, 8 (TOKEN_QUERY)
         0x49, 0xb8, 0x70, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r8, token output
-        0xb8, 0x2e, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_PROCESS_TOKEN_SERVICE
+        0xb8, 0x33, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_PROCESS_TOKEN_SERVICE
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // test eax, eax / jz past ud2 / ud2 if access-check token open failed
@@ -11454,7 +11790,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, 8 (TOKEN_QUERY)
         0x49, 0xb8, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r8, USER_STACK_TOP - 168 (token handle output)
-        0xb8, 0x2e, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_PROCESS_TOKEN_SERVICE
+        0xb8, 0x33, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_PROCESS_TOKEN_SERVICE
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // test eax, eax / jz past ud2 / ud2 if token open failed
@@ -11463,7 +11799,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, 8
         0x49, 0xb8, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r8, USER_STACK_TOP - 168
-        0xb8, 0x2e, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_PROCESS_TOKEN_SERVICE
+        0xb8, 0x33, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_PROCESS_TOKEN_SERVICE
         0x0f, 0x05, // syscall
         0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus process was not rejected
@@ -11511,6 +11847,198 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x03, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_INFO_CLASS / jz past ud2 / ud2 if invalid class was not rejected
+        0x49, 0xc7, 0xc2, 0xfe, 0xff, 0xff,
+        0xff, // mov r10, -2 (current thread pseudo handle)
+        0x48, 0xba, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rdx, TOKEN_QUERY access
+        0x49, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov r8, 1 (open as self)
+        0x49, 0xb9, 0x20, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, token output cell
+        0xb8, 0x24, 0x00, 0x00, 0x00, // mov eax, SYSCALL_OPEN_THREAD_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x7c, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_NO_TOKEN / jz past ud2 / ud2 if unimpersonated thread open was not NO_TOKEN
+        0x49, 0xba, 0xad, 0xde, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov r10, 0xdead (bogus handle)
+        0x48, 0xba, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rdx, TOKEN_QUERY access
+        0x49, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov r8, 1 (open as self)
+        0x49, 0xb9, 0x20, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, token output cell
+        0xb8, 0x24, 0x00, 0x00, 0x00, // mov eax, SYSCALL_OPEN_THREAD_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus thread token open was not rejected
+        0x49, 0xc7, 0xc2, 0xfe, 0xff, 0xff,
+        0xff, // mov r10, -2 (current thread pseudo handle)
+        0x48, 0xba, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rdx, TOKEN_QUERY access
+        0x49, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov r8, 1 (open as self)
+        0x4d, 0x31, 0xc9, // xor r9, r9 (null output)
+        0xb8, 0x24, 0x00, 0x00, 0x00, // mov eax, SYSCALL_OPEN_THREAD_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null token output was not rejected
+        0xa1, 0x40, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (preserved file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x28, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, cancel io status block cell
+        0xb8, 0x5d, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CANCEL_IO_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if cancel io file failed
+        0x49, 0xba, 0xad, 0xde, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov r10, 0xdead (bogus handle)
+        0x48, 0xba, 0x28, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, cancel io status block cell
+        0xb8, 0x5d, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CANCEL_IO_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus cancel was not rejected
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0x31, 0xd2, // xor rdx, rdx (null io status block)
+        0xb8, 0x5d, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CANCEL_IO_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null iosb cancel was not rejected
+        0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
+        0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, time of day output cell
+        0x49, 0xb8, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov r8, 48 (exact length)
+        0x49, 0xb9, 0x60, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, time of day return length cell
+        0xb8, 0x36, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_SYSTEM_INFORMATION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if time of day query failed
+        0xa1, 0x60, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [time of day return length cell]
+        0x3d, 0x30, 0x00, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, 48 / jz past ud2 / ud2 if time of day return length was not exact
+        0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
+        0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, time of day output cell
+        0x49, 0xb8, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov r8, 64 (oversized length)
+        0x49, 0xb9, 0x60, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, time of day return length cell
+        0xb8, 0x36, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_SYSTEM_INFORMATION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x04, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_BUFFER_TOO_SMALL / jz past ud2 / ud2 if oversized time of day query was not rejected
+        0x49, 0xc7, 0xc2, 0xe7, 0x03, 0x00, 0x00, // mov r10, 999 (invalid class)
+        0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, time of day output cell
+        0x49, 0xb8, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov r8, 48 (exact length)
+        0x49, 0xb9, 0x60, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, time of day return length cell
+        0xb8, 0x36, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_SYSTEM_INFORMATION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x03, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_INFO_CLASS / jz past ud2 / ud2 if invalid system class was not rejected
+        0x48, 0xb8, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0xa3, 0x00, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, 48 / mov [named object attributes length], rax
+        0x31, 0xc0, 0x48, 0xa3, 0x08, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // xor eax, eax / mov [named object attributes root], rax
+        0x48, 0xb8, 0x50, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0xa3, 0x10, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, unicode header / mov [named object attributes name pointer], rax
+        0x48, 0xb8, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0xa3, 0x18, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, OBJ_CASE_INSENSITIVE / mov [named object attributes flags], rax
+        0x31, 0xc0, 0x48, 0xa3, 0x20, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // xor eax, eax / mov [named object attributes security], rax
+        0x31, 0xc0, 0x48, 0xa3, 0x28, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // xor eax, eax / mov [named object attributes qos], rax
+        0x48, 0xb8, 0x10, 0x00, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0xa3, 0x50, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, packed unicode lengths / mov [unicode header lengths], rax
+        0x48, 0xb8, 0x80, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0xa3, 0x58, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, name buffer / mov [unicode header buffer], rax
+        0x48, 0xb8, 0x4e, 0x00, 0x6f, 0x00, 0x72, 0x00, 0x74, 0x00, 0x48, 0xa3, 0x80, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x00, // mov rax, utf16 name chunk / mov [name buffer], rax
+        0x48, 0xb8, 0x68, 0x00, 0x49, 0x00, 0x6f, 0x00, 0x63, 0x00, 0x48, 0xa3, 0x88, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x00, // mov rax, utf16 name chunk / mov [name buffer], rax
+        0x49, 0xba, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, named ioc handle output
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, IO_COMPLETION_ALL_ACCESS
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, named object attributes
+        0x4d, 0x31, 0xc9, // xor r9, r9 (unlimited concurrency)
+        0xb8, 0xb2, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_IO_COMPLETION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if named io completion create failed
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, second handle output
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, IO_COMPLETION_ALL_ACCESS
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, named object attributes
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xb2, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_IO_COMPLETION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x35, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_NAME_COLLISION / jz past ud2 / ud2 if duplicate ioc create was not a collision
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, opened ioc handle output
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, IO_COMPLETION_ALL_ACCESS
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, named object attributes
+        0xb8, 0x29, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_IO_COMPLETION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if named io completion open failed
+        0x48, 0xb8, 0x58, 0x00, 0x6f, 0x00, 0x72, 0x00, 0x74, 0x00, 0x48, 0xa3, 0x80, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, utf16 corrupted name chunk / mov [name buffer], rax
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, opened ioc handle output
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, IO_COMPLETION_ALL_ACCESS
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, named object attributes
+        0xb8, 0x29, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_IO_COMPLETION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x34, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_NAME_NOT_FOUND / jz past ud2 / ud2 if missing ioc open was not not-found
+        0x48, 0xb8, 0x10, 0x00, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0xa3, 0x50, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, packed unicode lengths / mov [unicode header lengths], rax
+        0x48, 0xb8, 0x80, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0xa3, 0x58, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, name buffer / mov [unicode header buffer], rax
+        0x48, 0xb8, 0x4e, 0x00, 0x6f, 0x00, 0x72, 0x00, 0x74, 0x00, 0x48, 0xa3, 0x80, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x00, // mov rax, utf16 name chunk / mov [name buffer], rax
+        0x48, 0xb8, 0x68, 0x00, 0x4b, 0x00, 0x65, 0x00, 0x79, 0x00, 0x48, 0xa3, 0x88, 0x29, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x00, // mov rax, utf16 name chunk / mov [name buffer], rax
+        0x49, 0xba, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, named keyed handle output
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, KEYEDEVENT access mask
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, named object attributes
+        0x4d, 0x31, 0xc9, // xor r9, r9 (no flags)
+        0xb8, 0xb7, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_KEYED_EVENT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if named keyed event create failed
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, opened keyed handle output
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, KEYEDEVENT access mask
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, named object attributes
+        0xb8, 0x2e, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_KEYED_EVENT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if named keyed event open failed
         0x48, 0xb8, 0x5c, 0x00, 0x71, 0x00, 0x6b, 0x00, 0x00,
         0x00, // mov rax, UTF16 key path qk
         0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,

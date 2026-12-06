@@ -1,0 +1,8 @@
+{
+ "target": "windows build 20348 (non-target host; low confidence)",
+ "open_unimpersonated": "0xc000007c",
+ "open_as_self_false": "0xc000007c",
+ "invalid_thread_handle": "0xc0000008",
+ "null_output": "0xc0000005",
+ "method": "ctypes/ntdll probe of NtOpenThreadToken on the current thread without impersonation"
+}

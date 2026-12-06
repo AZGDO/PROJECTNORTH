@@ -1,5 +1,5 @@
 id = "NT-KE-0024"
-title = "NtCreateIoCompletion, NtSetIoCompletion, and NtRemoveIoCompletion queue foundations"
+title = "NtCreateIoCompletion, NtSetIoCompletion, NtRemoveIoCompletion, and NtQueryIoCompletion queue foundations"
 state = "specified"
 owner = "kernel-executive"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
@@ -15,7 +15,12 @@ tests = [
 summary = "NtCreateIoCompletion creates a completion object; NtSetIoCompletion queues one completion packet FIFO; NtRemoveIoCompletion dequeues the oldest packet, returning its completion key and context, and returns STATUS_TIMEOUT when the queue is empty and the timeout does not permit waiting. Invalid handles are STATUS_INVALID_HANDLE."
 preconditions = ["fixed-capacity object table and completion packet storage"]
 requirements = [
+    "named creation inserts into the object namespace and duplicate names are STATUS_OBJECT_NAME_COLLISION",
+    "NtOpenIoCompletion opens existing named completion objects and missing names are STATUS_OBJECT_NAME_NOT_FOUND",
     "packets dequeue FIFO with completion key and context preserved",
+    "NtQueryIoCompletion class zero returns the queued packet depth as a u32",
+    "query buffers shorter than four bytes are STATUS_INFO_LENGTH_MISMATCH",
+    "unsupported query classes are STATUS_INVALID_INFO_CLASS",
     "an empty nonblocking remove is STATUS_TIMEOUT",
     "invalid or wrong-type handles are STATUS_INVALID_HANDLE",
 ]
