@@ -1,0 +1,1 @@
+{"id":"NT-IO-0027","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"reply_port_bogus":"0xc0000024","request_port_bogus":"0xc0000024","reply_wait_reply_port_bogus":"0xc0000024","connect_port_badname":"0xc0000033","alpc_connect_port_badname":"0xc0000033"}}
