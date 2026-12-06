@@ -93,6 +93,8 @@ PROOF_MARKERS = [
     "NORTH: cancel io file proof ok",
     "NORTH: mailslot create proof ok",
     "NORTH: named pipe create proof ok",
+    "NORTH: named section create proof ok",
+    "NORTH: section open proof ok",
     "NORTH: yield proof ok",
     "NORTH: test alert proof ok",
     "NORTH: alert thread proof ok",

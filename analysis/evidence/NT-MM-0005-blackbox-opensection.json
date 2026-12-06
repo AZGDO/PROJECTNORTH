@@ -1,0 +1,12 @@
+{
+  "id": "NT-MM-0005",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "open_existing_grantable_access": "0x0",
+    "open_full_access_on_readonly": "0xc0000022",
+    "open_missing": "0xc0000034",
+    "open_null_object_attributes": "0xc000000d",
+    "open_null_output": "0xc0000005"
+  }
+}

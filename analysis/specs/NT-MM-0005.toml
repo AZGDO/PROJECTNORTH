@@ -1,27 +1,30 @@
 id = "NT-MM-0005"
-title = "Fixed-capacity byte-range kernel pool allocator"
+title = "Named section creation and NtOpenSection narrow namespace semantics"
 state = "specified"
-owner = "memory"
+owner = "mm"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
-evidence_class = "inference"
+evidence_class = "black-box"
 confidence = "low"
-implementation = "crates/north-mm/src/pool.rs"
-tests = ["cargo test --workspace: north-mm pool unit tests"]
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-MM-0005-blackbox-opensection.json: Windows build 20348 section open probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered named section validation",
+]
 
 [behavior]
-summary = "The internal kernel-pool foundation allocates aligned variable-size byte ranges from inline backing storage using fixed-capacity block metadata, splits free fragments, validates exact pointer/size pairs on free, coalesces adjacent free blocks, and exposes free-byte, largest-free-block, and allocation-count inventory."
-preconditions = ["the backing storage remains owned by the allocator", "allocation pointers are not used after deallocation", "access is externally synchronized before multiprocessor use"]
+summary = "Named sections enter the object manager namespace at creation and NtOpenSection resolves them by name: opening an existing section succeeds for grantable access masks, a missing name is STATUS_OBJECT_NAME_NOT_FOUND, a null object attributes pointer is STATUS_INVALID_PARAMETER, and a null output pointer is STATUS_ACCESS_VIOLATION."
+preconditions = ["paging section created with a namespace name"]
 requirements = [
-  "allocation sizes must be nonzero and no larger than the backing store; alignment must be a nonzero power of two",
-  "allocation honors absolute address alignment and fails explicitly on space or fixed-metadata exhaustion",
-  "deallocation requires the exact live allocation pointer and requested size, rejecting double frees and foreign or partial ranges",
-  "successful deallocation coalesces adjacent free blocks iteratively",
-  "failure before allocation must not corrupt existing allocation inventory",
+    "named creation inserts the section into the object namespace",
+    "duplicate named creation without open-if is STATUS_OBJECT_NAME_COLLISION",
+    "opening an existing named section succeeds for grantable access",
+    "opening a missing name is STATUS_OBJECT_NAME_NOT_FOUND",
+    "null object attributes on open is STATUS_INVALID_PARAMETER",
+    "null output is STATUS_ACCESS_VIOLATION",
 ]
 uncertainty = [
-  "This is internal allocation infrastructure only and is not NT pool compatibility",
-  "paged/nonpaged distinctions, pool tags, quotas, lookaside lists, NX pool policy, backing by virtual memory, metadata hardening, redzones, exact NTSTATUS behavior, concurrency, and performance policy remain unimplemented",
+    "access-mask filtering against section protection (full-access open on a read-only section probed ACCESS_DENIED), file-backed sections, and image sections are unimplemented; probe build is not a declared target build",
 ]
 
 [provenance]
-notes = "The allocator design is PROJECTNORTH infrastructure inferred from required kernel functionality; no Microsoft behavior or performance claim is made."
+notes = "Open access matrix, missing-name, and null-argument results probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

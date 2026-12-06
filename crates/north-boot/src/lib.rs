@@ -591,6 +591,7 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_OPEN_SECTION_SERVICE: u64 = 0x37;
 const SYSCALL_YIELD_EXECUTION_SERVICE: u64 = 0x46;
 const SYSCALL_ALERT_THREAD_SERVICE: u64 = 0x70;
 const SYSCALL_TEST_ALERT_SERVICE: u64 = 0x1d3;
@@ -2963,6 +2964,50 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             Err(status) => u64::from(status.0),
         };
     }
+    if service == SYSCALL_OPEN_SECTION_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let output = argument0;
+        if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if argument2 == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        if !unsafe { probe_user_memory(root, argument2, 48) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let parsed = match unsafe { copy_object_attributes_name(root, argument2) } {
+            Ok(Some(parsed)) => parsed,
+            Ok(None) => return u64::from(north_core::NtStatus::OBJECT_PATH_SYNTAX_INVALID.0),
+            Err(status) => return u64::from(status.0),
+        };
+        let name = core::str::from_utf8(&parsed.storage[..parsed.len]).unwrap_or("");
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) };
+        return match north_core::system_calls::nt_open_named_section(
+            objects,
+            handles,
+            directory,
+            name,
+            argument1 as u32,
+            parsed.case_insensitive,
+        ) {
+            Ok(handle) => {
+                let bytes = handle.to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                    serial::print_str(
+                        "NORTH: section open proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
     if service == SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -4369,18 +4414,50 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         } else {
             match unsafe { copy_object_attributes_name(root, argument2) } {
                 Ok(name) => name,
-                Err(status) => return u64::from(status.0),
+                Err(status) => {
+                    return u64::from(status.0);
+                }
             }
         };
-        if parsed_name.as_ref().is_some_and(|parsed| parsed.named) {
-            return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
-        }
         let security = parsed_name
             .as_ref()
             .and_then(|parsed| parsed.security_descriptor.as_ref());
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let sections = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SECTIONS) };
+        if let Some(parsed) = parsed_name.as_ref().filter(|parsed| parsed.named) {
+            let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) };
+            let name = core::str::from_utf8(&parsed.storage[..parsed.len]).unwrap_or("");
+            let named = north_core::system_calls::nt_create_named_section(
+                objects,
+                handles,
+                sections,
+                directory,
+                north_core::system_calls::NamedSectionCreateRequest {
+                    name,
+                    open_if: parsed.open_if,
+                    case_insensitive: parsed.case_insensitive,
+                    desired_access: argument1 as u32,
+                    size: maximum_size,
+                    protection: protection as u32,
+                },
+            );
+            let status = match named {
+                Ok(handle) => {
+                    let bytes = handle.to_le_bytes();
+                    if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                    serial::print_str(
+                        "NORTH: named section create proof ok
+",
+                    );
+                    north_core::NtStatus::SUCCESS
+                }
+                Err(status) => status,
+            };
+            return u64::from(status.0);
+        }
         let created = north_core::system_calls::nt_create_section(
             objects,
             handles,
@@ -13218,6 +13295,79 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus alert was not rejected
+        0x48, 0xb8, 0x73, 0x00, 0x63, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, UTF16 section probe name
+        0x48, 0xa3, 0x80, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [section name scratch], rax
+        0x48, 0xb8, 0x04, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 6 << 16) | length 4
+        0x48, 0xa3, 0x50, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [section name header], rax
+        0x48, 0xb8, 0x80, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, section name scratch
+        0x48, 0xa3, 0x58, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [section name buffer pointer], rax
+        0x48, 0xc7, 0xc0, 0x30, 0x00, 0x00, 0x00, // mov rax, 48
+        0x48, 0xa3, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [section object attributes], rax (length)
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0x08, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [section object attributes root], rax (null root)
+        0x48, 0xb8, 0x50, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, section name header
+        0x48, 0xa3, 0x10, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [section object attributes name pointer], rax
+        0x48, 0xb8, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, OBJ_CASE_INSENSITIVE
+        0x48, 0xa3, 0x18, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [section object attributes attributes], rax
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0x20, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [section object attributes security], rax
+        0x48, 0xa3, 0x28, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [section object attributes qos], rax
+        0x48, 0xb8, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rax, 4096
+        0x48, 0xa3, 0x10, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [section size cell], rax
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x40, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 0x40 (PAGE_READWRITE)
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp + 0x30], rax (zero attributes)
+        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (null file handle)
+        0x48, 0x89, 0x44, 0x24, 0x40, // mov [rsp + 0x40], rax (zero extra slot)
+        0x49, 0xba, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, section handle output
+        0xba, 0x0f, 0x00, 0x1f, 0x00, // mov edx, SECTION_ALL_ACCESS
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, section object attributes
+        0x49, 0xb9, 0x10, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, section size cell
+        0xb8, 0x4a, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_SECTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if named section creation failed
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, opened section handle output
+        0xba, 0x0f, 0x00, 0x1f, 0x00, // mov edx, SECTION_ALL_ACCESS
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, section object attributes
+        0xb8, 0x37, 0x00, 0x00, 0x00, // mov eax, SYSCALL_OPEN_SECTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if section open failed
+        0x48, 0xb8, 0x73, 0x00, 0x6d, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, UTF16 missing section name
+        0x48, 0xa3, 0x80, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [section name scratch], rax
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, opened section handle output
+        0xba, 0x0f, 0x00, 0x1f, 0x00, // mov edx, SECTION_ALL_ACCESS
+        0x49, 0xb8, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, section object attributes
+        0xb8, 0x37, 0x00, 0x00, 0x00, // mov eax, SYSCALL_OPEN_SECTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x34, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_NAME_NOT_FOUND / jz past ud2 / ud2 if missing section open was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

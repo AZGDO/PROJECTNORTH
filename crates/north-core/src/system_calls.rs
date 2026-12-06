@@ -6047,6 +6047,94 @@ pub fn nt_alert_thread<const N: usize, const H: usize>(
     }
     Ok(())
 }
+/// Named section creation parameters.
+pub struct NamedSectionCreateRequest<'a> {
+    pub name: &'a str,
+    pub open_if: bool,
+    pub case_insensitive: bool,
+    pub desired_access: u32,
+    pub size: u64,
+    pub protection: u32,
+}
+
+/// Narrow named section creation: creates the paging section then inserts it
+/// into the object namespace. Existing names are collisions unless open-if.
+pub fn nt_create_named_section<
+    const N: usize,
+    const H: usize,
+    const SECTIONS: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    section_objects: &mut SectionObjectTable<SECTIONS>,
+    directory: &mut ObjectDirectory<ENTRIES>,
+    request: NamedSectionCreateRequest<'_>,
+) -> Result<u32, NtStatus> {
+    match directory.lookup_with_mode(request.name, request.case_insensitive) {
+        Ok((existing, ObjectTypeTag::Section)) => {
+            if !request.open_if {
+                return Err(NtStatus::OBJECT_NAME_COLLISION);
+            }
+            return handles
+                .open(
+                    objects,
+                    existing,
+                    ObjectTypeTag::Section,
+                    request.desired_access,
+                )
+                .map_err(object_open_status);
+        }
+        Ok(_) => return Err(NtStatus::OBJECT_TYPE_MISMATCH),
+        Err(NamespaceError::NotFound) => {}
+        Err(error) => return Err(namespace_status(error)),
+    }
+    let (handle, object) = nt_create_section(
+        objects,
+        handles,
+        section_objects,
+        request.desired_access,
+        request.size,
+        request.protection,
+        None,
+    )?;
+    if directory
+        .insert_with_mode(
+            objects,
+            request.name,
+            object,
+            ObjectTypeTag::Section,
+            request.case_insensitive,
+        )
+        .is_err()
+    {
+        let _ = handles.close(objects, handle);
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    Ok(handle)
+}
+
+/// Narrow NtOpenSection: resolves a named section through the object
+/// namespace and opens a handle.
+pub fn nt_open_named_section<const N: usize, const H: usize, const ENTRIES: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    directory: &ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    case_insensitive: bool,
+) -> Result<u32, NtStatus> {
+    let (object, type_tag) = match directory.lookup_with_mode(name, case_insensitive) {
+        Ok(found) => found,
+        Err(error) => return Err(namespace_status(error)),
+    };
+    if type_tag != ObjectTypeTag::Section {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    handles
+        .open(objects, object, ObjectTypeTag::Section, desired_access)
+        .map_err(object_open_status)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11079,6 +11167,67 @@ mod tests {
         assert_eq!(
             nt_alert_thread(&objects, &handles, event_handle),
             Err(NtStatus::OBJECT_TYPE_MISMATCH)
+        );
+    }
+
+    #[test]
+    fn named_section_create_open_validation() {
+        let mut objects = ObjectTable::<16>::new();
+        let mut handles = HandleTable::<16>::new();
+        let mut sections = SectionObjectTable::<4>::new();
+        let mut directory = ObjectDirectory::<8>::new(true);
+        let handle = nt_create_named_section(
+            &mut objects,
+            &mut handles,
+            &mut sections,
+            &mut directory,
+            NamedSectionCreateRequest {
+                name: "sec",
+                open_if: false,
+                case_insensitive: true,
+                desired_access: 0x1f000f,
+                size: 4096,
+                protection: 0x40,
+            },
+        )
+        .unwrap();
+        assert!(handle != 0);
+        assert_eq!(
+            nt_create_named_section(
+                &mut objects,
+                &mut handles,
+                &mut sections,
+                &mut directory,
+                NamedSectionCreateRequest {
+                    name: "sec",
+                    open_if: false,
+                    case_insensitive: true,
+                    desired_access: 0x1f000f,
+                    size: 4096,
+                    protection: 0x40,
+                },
+            ),
+            Err(NtStatus::OBJECT_NAME_COLLISION)
+        );
+        assert!(nt_open_named_section(
+            &mut objects,
+            &mut handles,
+            &directory,
+            "sec",
+            0x1f000f,
+            true
+        )
+        .is_ok());
+        assert_eq!(
+            nt_open_named_section(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "missing",
+                0x1f000f,
+                true
+            ),
+            Err(NtStatus::OBJECT_NAME_NOT_FOUND)
         );
     }
 }
