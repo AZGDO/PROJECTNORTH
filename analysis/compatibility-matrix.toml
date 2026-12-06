@@ -93,7 +93,7 @@ id = "ob"
 name = "Object manager"
 owner = "object"
 state = "partial"
-specs = ["NT-OB-0001", "NT-OB-0002", "NT-OB-0003", "NT-OB-0004", "NT-OB-0005", "NT-OB-0006", "NT-OB-0007", "NT-OB-0008", "NT-OB-0009", "NT-OB-0010", "NT-OB-0011", "NT-OB-0012", "NT-OB-0013", "NT-OB-0014", "NT-OB-0015", "NT-OB-0016"]
+specs = ["NT-OB-0001", "NT-OB-0002", "NT-OB-0003", "NT-OB-0004", "NT-OB-0005", "NT-OB-0006", "NT-OB-0007", "NT-OB-0008", "NT-OB-0009", "NT-OB-0010", "NT-OB-0011", "NT-OB-0012", "NT-OB-0013", "NT-OB-0014", "NT-OB-0015", "NT-OB-0016", "NT-OB-0017"]
 notes = "Fixed-capacity type-tagged object lifetime and generation-protected handle-table and fixed-capacity namespace-directory infrastructure and narrow target-numbered event create/open/set/clear/reset/pulse/query/close syscall semantics with fifth-stack-argument, output-handle, and optional previous-state marshaling, exact object ABI structures and optional query return-length marshaling, transactional named-event creation, checked named-event open, target-numbered NtOpenEvent, and ring3 OBJECT_ATTRIBUTES/UTF-16 open-if named-event marshaling, and per-open ASCII case-sensitivity control, ring3 self-relative object security-descriptor marshaling, and same-process handle duplication with narrow target-numbered argument/output marshaling, and narrow target-numbered NtQueryObject ObjectBasicInformation serialization and ObjectHandleFlagInformation/protected-close behavior are implemented with host and QEMU tests; object types, namespaces, security validation integration, callbacks, exact handle semantics, quotas, and concurrency remain missing"
 
 [[component]]

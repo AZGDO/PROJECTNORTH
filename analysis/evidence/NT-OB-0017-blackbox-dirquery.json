@@ -1,0 +1,17 @@
+{
+  "note": "windows build 20348; NtQueryDirectoryObject on root",
+  "results": {
+    "open_root": "0x0",
+    "first_single": "0x0",
+    "retlen": 130,
+    "context": 1,
+    "name_len_first2bytes": 22,
+    "first_name": "UnionfsPort",
+    "first_type": "FilterConnectionPort",
+    "scan_all": "0x105",
+    "scan_retlen": 4034,
+    "scan_context": 51,
+    "after_end": "0x0",
+    "bad_handle": "0xc0000008"
+  }
+}

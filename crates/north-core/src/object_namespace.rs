@@ -153,6 +153,35 @@ impl<const ENTRIES: usize> ObjectDirectory<ENTRIES> {
             .map(|entry| (entry.name, entry.len))
     }
 
+    /// Number of live entries in insertion scan order for enumeration.
+    #[must_use]
+    pub fn entry_count_snapshot(&self) -> usize {
+        self.entries.iter().flatten().count()
+    }
+
+    /// Name bytes and type-name string for the `index`-th live entry in scan
+    /// order. Names are returned as their stored UTF-8 bytes to avoid alloc.
+    #[must_use]
+    pub fn entry_name_type(
+        &self,
+        index: usize,
+    ) -> Option<([u8; MAX_COMPONENT_BYTES], u8, &'static str)> {
+        let entry = self.entries.iter().flatten().nth(index)?;
+        let type_name = match entry.type_tag {
+            ObjectTypeTag::Event => "Event",
+            ObjectTypeTag::Semaphore => "Semaphore",
+            ObjectTypeTag::Mutant => "Mutant",
+            ObjectTypeTag::Timer => "Timer",
+            ObjectTypeTag::Directory => "Directory",
+            ObjectTypeTag::SymbolicLink => "SymbolicLink",
+            ObjectTypeTag::Section => "Section",
+            ObjectTypeTag::Process => "Process",
+            ObjectTypeTag::Thread => "Thread",
+            _ => "Unknown",
+        };
+        Some((entry.name, entry.len, type_name))
+    }
+
     fn find_entry(&self, name: &[u8], case_insensitive: bool) -> Option<NamespaceEntry> {
         self.entries
             .iter()

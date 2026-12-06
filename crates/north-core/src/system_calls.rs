@@ -3768,6 +3768,74 @@ pub fn nt_query_system_basic_information(
     NtStatus::SUCCESS
 }
 
+pub const STATUS_NO_MORE_ENTRIES_VALUE: u32 = 0x0000_0105;
+
+/// Narrow NtQueryDirectoryObject foundation: enumerate the flat proof
+/// namespace as OBJECT_DIRECTORY_INFORMATION entries (UNICODE_STRING name,
+/// UNICODE_STRING type name, 32 bytes per header) with the UTF-16LE strings
+/// packed immediately after their headers. `context` carries the scan index;
+/// completion is reported with the informational status 0x105 observed on
+/// Windows build 20348.
+pub fn nt_query_directory_object_entries<const ENTRIES: usize>(
+    namespace: &crate::object_namespace::ObjectDirectory<ENTRIES>,
+    output: &mut [u8],
+    single_entry: bool,
+    restart_scan: bool,
+    context: &mut u32,
+    return_length: &mut usize,
+) -> u32 {
+    if restart_scan {
+        *context = 0;
+    }
+    let mut written = 0usize;
+    let mut index = usize::try_from(*context).unwrap_or(0);
+    let count = namespace.entry_count_snapshot();
+    while index < count {
+        let Some((name_storage, name_len, type_name)) = namespace.entry_name_type(index) else {
+            index += 1;
+            continue;
+        };
+        let name = &name_storage[..usize::from(name_len)];
+        let name_bytes = name.len() * 2;
+        let type_bytes = type_name.len() * 2;
+        let needed = 32 + name_bytes + 2 + type_bytes + 2;
+        if written + needed > output.len() {
+            break;
+        }
+        let base = written;
+        output[base..base + needed].fill(0);
+        let name_len16 = u16::try_from(name_bytes).unwrap_or(u16::MAX);
+        let type_len16 = u16::try_from(type_bytes).unwrap_or(u16::MAX);
+        output[base..base + 2].copy_from_slice(&name_len16.to_le_bytes());
+        output[base + 2..base + 4].copy_from_slice(&name_len16.saturating_add(2).to_le_bytes());
+        output[base + 16..base + 18].copy_from_slice(&type_len16.to_le_bytes());
+        output[base + 18..base + 20].copy_from_slice(&type_len16.saturating_add(2).to_le_bytes());
+        let mut cursor = base + 32;
+        for (i, byte) in name.iter().enumerate() {
+            output[cursor + i * 2..cursor + i * 2 + 2]
+                .copy_from_slice(&u16::from(*byte).to_le_bytes());
+        }
+        cursor += name_bytes + 2;
+        for (i, ch) in type_name.chars().enumerate() {
+            output[cursor + i * 2..cursor + i * 2 + 2].copy_from_slice(&(ch as u16).to_le_bytes());
+        }
+        written += needed;
+        index += 1;
+        *context = u32::try_from(index).unwrap_or(u32::MAX);
+        if single_entry {
+            break;
+        }
+    }
+    *return_length = written;
+    if written == 0 {
+        return STATUS_NO_MORE_ENTRIES_VALUE;
+    }
+    if index >= count && !single_entry {
+        return STATUS_NO_MORE_ENTRIES_VALUE;
+    }
+    0
+}
+
 pub fn nt_query_object_basic_information<const N: usize, const H: usize>(
     objects: &ObjectTable<N>,
     handles: &HandleTable<H>,
@@ -6282,6 +6350,45 @@ mod tests {
             nt_query_system_basic_information(0xffff, &mut output, &mut return_length),
             NtStatus::INVALID_INFO_CLASS
         );
+    }
+
+    #[test]
+    fn query_directory_object_enumerates_entries_and_reports_completion() {
+        use crate::object_namespace::ObjectDirectory;
+        let mut objects = ObjectTable::<8>::new();
+        let mut namespace = ObjectDirectory::<4>::new(true);
+        let object = objects.create(ObjectTypeTag::Event).expect("create");
+        namespace
+            .insert(&mut objects, "evt", object, ObjectTypeTag::Event)
+            .expect("insert");
+        let mut output = [0u8; 1024];
+        let mut context = 0u32;
+        let mut return_length = 0usize;
+        let status = nt_query_directory_object_entries(
+            &namespace,
+            &mut output,
+            true,
+            true,
+            &mut context,
+            &mut return_length,
+        );
+        assert_eq!(status, 0);
+        assert_eq!(context, 1);
+        assert!(return_length >= 32 + 6 + 2 + 10 + 2);
+        assert_eq!(u16::from_le_bytes(output[0..2].try_into().unwrap()), 6);
+        assert_eq!(&output[32..38], b"e v t ");
+        let mut scan_len = 0usize;
+        let mut scan_context = 0u32;
+        let status = nt_query_directory_object_entries(
+            &namespace,
+            &mut output,
+            false,
+            true,
+            &mut scan_context,
+            &mut scan_len,
+        );
+        assert_eq!(status, STATUS_NO_MORE_ENTRIES_VALUE);
+        assert!(scan_len > 0);
     }
 
     #[test]

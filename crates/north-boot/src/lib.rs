@@ -497,6 +497,7 @@ const SYSCALL_QUERY_SYMLINK_SERVICE: u64 = 0x16b;
 const SYSCALL_MAKE_PERMANENT_SERVICE: u64 = 0x118;
 const SYSCALL_MAKE_TEMPORARY_SERVICE: u64 = 0x119;
 const SYSCALL_QUERY_SYSTEM_INFORMATION_SERVICE: u64 = 0x36;
+const SYSCALL_QUERY_DIRECTORY_SERVICE: u64 = 0x14e;
 const SYSCALL_MAP_VIEW_SERVICE: u64 = 0x28;
 const SYSCALL_UNMAP_VIEW_SERVICE: u64 = 0x2a;
 const SYSCALL_OPEN_DIRECTORY_SERVICE: u64 = 0x58;
@@ -1148,6 +1149,81 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     argument2: u64,
     argument3: u64,
 ) -> u64 {
+    if service == SYSCALL_QUERY_DIRECTORY_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let Ok((object, type_tag, _)) = handles.inspect(argument0 as u32) else {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        };
+        if type_tag != north_core::object::ObjectTypeTag::Directory
+            || objects
+                .metadata(object, north_core::object::ObjectTypeTag::Directory)
+                .is_err()
+        {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        if argument1 == 0 || argument2 == 0 || argument2 > 1024 {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+        }
+        if !unsafe { probe_user_writable_memory(root, argument1, argument2 as usize) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(context_pointer) = (unsafe { syscall_user_stack_argument(root, 5) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 6) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if context_pointer == 0 || !unsafe { probe_user_writable_memory(root, context_pointer, 4) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let restart_scan = (unsafe { syscall_user_stack_argument(root, 4) }).unwrap_or(0) != 0;
+        let mut context_bytes = [0u8; 4];
+        if !restart_scan
+            && !unsafe { copy_user_memory(root, context_pointer, context_bytes.as_mut_ptr(), 4) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut context = u32::from_le_bytes(context_bytes);
+        let mut output = [0u8; 1024];
+        let mut return_length = 0usize;
+        let capacity = usize::try_from(argument2).unwrap_or(0).min(1024);
+        let namespace = unsafe { &*core::ptr::addr_of!(PROOF_OBJECT_DIRECTORY) };
+        let status = north_core::system_calls::nt_query_directory_object_entries(
+            namespace,
+            &mut output[..capacity],
+            argument3 != 0,
+            restart_scan,
+            &mut context,
+            &mut return_length,
+        );
+        let context_out = context.to_le_bytes();
+        if !unsafe { write_user_memory(root, context_pointer, context_out.as_ptr(), 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if return_length_pointer != 0 {
+            if !unsafe { probe_user_writable_memory(root, return_length_pointer, 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let length32 = u32::try_from(return_length).unwrap_or(u32::MAX);
+            let length = length32.to_le_bytes();
+            if !unsafe { write_user_memory(root, return_length_pointer, length.as_ptr(), 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
+        if return_length != 0
+            && !unsafe { write_user_memory(root, argument1, output.as_ptr(), return_length) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        serial::print_str(
+            "NORTH: object syscall directory query proof ok
+",
+        );
+        return u64::from(status);
+    }
     if service == SYSCALL_QUERY_SYSTEM_INFORMATION_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         if argument1 == 0 || argument2 > 512 {
@@ -6583,6 +6659,48 @@ unsafe fn enter_syscall_user_mode_proof(
         0x41, 0x89, 0xc2, // mov r10d, eax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
+        0x48, 0xb8, 0x65, 0x00, 0x6e, 0x00, 0x71, 0x00, 0x00, 0x00, // mov rax, UTF16 "enq"
+        0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 760], rax (directory name bytes)
+        0x49, 0xba, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 168 (directory handle output)
+        0xba, 0x03, 0x00, 0x00, 0x00, // mov edx, 3 (query plus enumerate access)
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES)
+        0xb8, 0xac, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_DIRECTORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if enumeration directory creation failed
+        0x48, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, 1 (restart scan)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax
+        0x48, 0xb8, 0x30, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 976 (context pointer)
+        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp + 0x30], rax
+        0x48, 0xb8, 0x28, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 984 (return length pointer)
+        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (directory handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0xa0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 1120 (enumeration buffer)
+        0x41, 0xb8, 0x80, 0x00, 0x00, 0x00, // mov r8d, 128 (buffer length)
+        0x41, 0xb9, 0x01, 0x00, 0x00, 0x00, // mov r9d, 1 (single entry)
+        0xb8, 0x4e, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_DIRECTORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if single-entry directory query failed
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (directory handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xb8, 0x6e, 0x00, 0x72, 0x00, 0x6c, 0x00, 0x00, 0x00, // mov rax, UTF16 "nrl"
+        0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 760], rax (restore link name bytes)
         0x49, 0xba, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, USER_STACK_TOP - 728 (duplicate handle output)
         0xba, 0x01, 0x00, 0x0f, 0x00, // mov edx, SYMBOLIC_LINK_ALL_ACCESS
