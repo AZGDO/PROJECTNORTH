@@ -1,0 +1,11 @@
+{
+  "spec": "NT-MM-0023",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "sec_file_nullsize": "0x0",
+    "map_file_content": "0x0 correct bytes",
+    "sec_writecopy": "0x0",
+    "sec_rw_rofile": "0xc0000022"
+  }
+}

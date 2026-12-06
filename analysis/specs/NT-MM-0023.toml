@@ -1,0 +1,18 @@
+id = "NT-MM-0023"
+title = "File-backed section probes"
+state = "specified"
+owner = "mm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-mm/src/section.rs"
+tests = ["analysis/evidence/NT-MM-0023-blackbox-filesec.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "File-backed sections with a null maximum size adopt the file length; mapped views expose file content; writecopy protection succeeds on read-only files while readwrite is STATUS_ACCESS_DENIED."
+preconditions = ["user caller", "file-backed section"]
+requirements = ["null maximum size adopts file length", "views expose file content", "writecopy succeeds on read-only files", "readwrite sections on read-only files are STATUS_ACCESS_DENIED"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "File-backed sections probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
