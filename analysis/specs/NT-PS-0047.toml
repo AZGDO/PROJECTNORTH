@@ -1,0 +1,18 @@
+id = "NT-PS-0047"
+title = "Job object information class inventory probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0047-blackbox-jobclasses.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Job information classes are mostly exact-length; classes 3 and 5 succeed with a 4096-byte buffer; classes 11 and 14 are STATUS_INVALID_PARAMETER; class 31 is STATUS_NOT_IMPLEMENTED; class 37 yields 0xC0000509 on this build."
+preconditions = ["user caller", "job object with full access"]
+requirements = ["exact-length classes mismatch wrong sizes", "classes 3 and 5 succeed with large buffers", "invalid or unsupported classes produce their documented statuses"]
+uncertainty = ["probe build is not a declared target build", "exact per-class sizes are unprobed"]
+
+[provenance]
+notes = "Job information classes probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

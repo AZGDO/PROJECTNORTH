@@ -1,0 +1,14 @@
+{
+  "spec": "NT-MM-0020",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "map_zero_size_zero_off": "0x0 size 0x10000",
+    "map_explicit_4k": "0x0",
+    "map_off_zero_size": "0xc0000220",
+    "map_unaligned_off": "0xc0000220",
+    "map_beyond_end": "0xc0000220",
+    "map_disp3": "0xc000000d",
+    "map_disp0": "0xc000000d"
+  }
+}
