@@ -1,0 +1,11 @@
+{
+  "id": "NT-KE-0045",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "create_paging_file": "0xc0000061",
+    "serialize_boot": "0xc0000061",
+    "enable_last_known_good": "0xc0000061",
+    "disable_last_known_good": "0xc0000061"
+  }
+}

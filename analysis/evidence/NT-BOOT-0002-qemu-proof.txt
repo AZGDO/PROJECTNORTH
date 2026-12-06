@@ -13,10 +13,10 @@ NORTH: usable frames 19831 span 0x1000..0x7e77000
 NORTH: acpi rsdp rev2 xsdt 0x777d0e8
 NORTH: acpi xsdt entries 6 apic1 facp1 hpet1
 NORTH: madt lapic 0xfee00000 cpus1/1 x2apic0/0 ioapic1 iso5
-NORTH: apic timer lapic1 isa1 spins11472
-NORTH: hpet lapic_hz 1028997710 period_fs 10000000 ticks 100001
+NORTH: apic timer lapic1 isa1 spins8319
+NORTH: hpet lapic_hz 1022602089 period_fs 10000000 ticks 100035
 NORTH: finite timeout expiry proof expired 1 queued 0 state Ready ok true
-NORTH: irq dispatcher timer base 5 observed 9 expired1 wake1 spins32058
+NORTH: irq dispatcher timer base 5 observed 9 expired1 wake1 spins38219
 NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
 NORTH: paging memory probe ok1 frame 0x1000
 NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19830->19831
@@ -26,10 +26,10 @@ NORTH: kernel context entered
 NORTH: kernel context roundtrip seen1 selected1
 NORTH: kernel wait thread resumed
 NORTH: kernel wait wakeup ok1 waiting1 terminated1
-NORTH: preemptive context switches a1 b1 switches6 spins20078
-NORTH: demand fault resolved cr2 0xc0200000 rip 0x5cb333d
+NORTH: preemptive context switches a1 b1 switches6 spins11092
+NORTH: demand fault resolved cr2 0xc0200000 rip 0x5cb338d
 NORTH: demand paging read ok1
-NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5cb3732
+NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5cb3782
 NORTH: write protect fault ok1
 NORTH: process address teardown ok1 root 0xe000
 NORTH: process address space isolated1 root 0xa000
@@ -583,6 +583,10 @@ NORTH: boot entry order proof ok
 NORTH: boot entries enumeration proof ok
 NORTH: flush write buffer proof ok
 NORTH: hard error proof ok
+NORTH: paging file proof ok
+NORTH: serialize boot proof ok
+NORTH: enable last known good proof ok
+NORTH: disable last known good proof ok
 NORTH: syscall system information query proof ok
 NORTH: io completion create proof ok
 NORTH: io completion open proof ok
@@ -591,6 +595,6 @@ NORTH: keyed event open proof ok
 NORTH: registry syscall create key proof ok
 NORTH: registry syscall set value proof ok
 NORTH: registry syscall query multiple value proof ok
-NORTH: exception vector 0 error 0x0 rip 0x10000006f0f
-NORTH: perf syscall cycles 0xfe9726
+NORTH: exception vector 0 error 0x0 rip 0x10000006f7f
+NORTH: perf syscall cycles 0x11ce202
 NORTH: controlled bugcheck exception

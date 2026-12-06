@@ -595,6 +595,10 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_CREATE_PAGING_FILE_SERVICE: u64 = 0xbc;
+const SYSCALL_SERIALIZE_BOOT_SERVICE: u64 = 0x195;
+const SYSCALL_ENABLE_LAST_KNOWN_GOOD_SERVICE: u64 = 0xe6;
+const SYSCALL_DISABLE_LAST_KNOWN_GOOD_SERVICE: u64 = 0xe3;
 const SYSCALL_FLUSH_WRITE_BUFFER_SERVICE: u64 = 0xf5;
 const SYSCALL_RAISE_HARD_ERROR_SERVICE: u64 = 0x175;
 const SYSCALL_ENUMERATE_SYSTEM_ENVIRONMENT_VALUES_EX_SERVICE: u64 = 0xe9;
@@ -3374,6 +3378,34 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
             Err(status) => u64::from(status.0),
         };
+    }
+    if service == SYSCALL_CREATE_PAGING_FILE_SERVICE {
+        serial::print_str(
+            "NORTH: paging file proof ok
+",
+        );
+        return u64::from(north_core::system_calls::nt_validate_privileged_maintenance().0);
+    }
+    if service == SYSCALL_SERIALIZE_BOOT_SERVICE {
+        serial::print_str(
+            "NORTH: serialize boot proof ok
+",
+        );
+        return u64::from(north_core::system_calls::nt_validate_privileged_maintenance().0);
+    }
+    if service == SYSCALL_ENABLE_LAST_KNOWN_GOOD_SERVICE {
+        serial::print_str(
+            "NORTH: enable last known good proof ok
+",
+        );
+        return u64::from(north_core::system_calls::nt_validate_privileged_maintenance().0);
+    }
+    if service == SYSCALL_DISABLE_LAST_KNOWN_GOOD_SERVICE {
+        serial::print_str(
+            "NORTH: disable last known good proof ok
+",
+        );
+        return u64::from(north_core::system_calls::nt_validate_privileged_maintenance().0);
     }
     if service == SYSCALL_FLUSH_WRITE_BUFFER_SERVICE {
         serial::print_str(
@@ -14485,6 +14517,38 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-output hard error was not rejected
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xbc, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_PAGING_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if paging file creation was not privilege-rejected
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0x95, 0x01, 0x00, 0x00, // mov eax, SYSCALL_SERIALIZE_BOOT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if boot serialization was not privilege-rejected
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xe6, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ENABLE_LAST_KNOWN_GOOD_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if last known good enable was not privilege-rejected
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xe3, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DISABLE_LAST_KNOWN_GOOD_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if last known good disable was not privilege-rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

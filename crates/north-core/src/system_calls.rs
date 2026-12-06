@@ -6521,6 +6521,12 @@ pub fn nt_compact_keys(count: u32, array_present: bool) -> Result<(), NtStatus> 
     }
     Ok(())
 }
+/// Narrow shared rejection for privileged maintenance syscalls in the
+/// proof environment: privilege failure precedes argument interpretation.
+pub fn nt_validate_privileged_maintenance() -> NtStatus {
+    NtStatus::PRIVILEGE_NOT_HELD
+}
+
 /// Narrow NtFlushWriteBuffer semantics in the proof environment: success
 /// without observable output.
 pub fn nt_flush_write_buffer() -> NtStatus {
@@ -11994,5 +12000,13 @@ mod tests {
         assert_eq!(nt_flush_write_buffer(), NtStatus::SUCCESS);
         assert_eq!(nt_raise_hard_error(true), NtStatus::SUCCESS);
         assert_eq!(nt_raise_hard_error(false), NtStatus::ACCESS_VIOLATION);
+    }
+
+    #[test]
+    fn privileged_maintenance_validation() {
+        assert_eq!(
+            nt_validate_privileged_maintenance(),
+            NtStatus::PRIVILEGE_NOT_HELD
+        );
     }
 }
