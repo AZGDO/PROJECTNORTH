@@ -1,0 +1,18 @@
+id = "NT-PS-0068"
+title = "Process query type and fixed class probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0068-blackbox-procquerytype.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Process information queries reject wrong object types as STATUS_OBJECT_TYPE_MISMATCH and bogus handles as STATUS_INVALID_HANDLE; handle count queries report live counts."
+preconditions = ["user caller"]
+requirements = ["wrong object types are STATUS_OBJECT_TYPE_MISMATCH", "bogus handles are STATUS_INVALID_HANDLE", "handle counts report live values"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Process query validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

@@ -7617,10 +7617,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let views = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SECTION_VIEWS) };
         // Probe-corrected NT-MM-0028: any address inside a mapped view
         // unmaps the entire view, not only the exact view base.
-        let Some(index) = views
-            .iter()
-            .position(|slot| slot.is_some_and(|(base, size)| base <= argument1 && argument1 < base + size))
-        else {
+        let Some(index) = views.iter().position(|slot| {
+            slot.is_some_and(|(base, size)| base <= argument1 && argument1 < base + size)
+        }) else {
             return u64::from(north_core::NtStatus::NOT_MAPPED_VIEW.0);
         };
         let Some((base, size)) = views[index] else {

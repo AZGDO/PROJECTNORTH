@@ -1,0 +1,12 @@
+{
+  "spec": "NT-PS-0068",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "qproc20_handlecount": "0x0 count 110",
+    "qproc28": "0x0",
+    "qproc25": "0xc0000003",
+    "qproc_bogus": "0xc0000008",
+    "qproc_event_handle": "0xc0000024"
+  }
+}
