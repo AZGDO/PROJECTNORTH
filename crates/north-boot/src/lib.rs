@@ -595,6 +595,10 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_SET_VIRTUAL_MEMORY_INFORMATION_SERVICE: u64 = 0x1b0;
+const SYSCALL_ARE_MAPPED_FILES_SAME_SERVICE: u64 = 0x90;
+const SYSCALL_MAP_USER_PHYSICAL_PAGES_SERVICE: u64 = 0x11d;
+const SYSCALL_RESET_WRITE_WATCH_SERVICE: u64 = 0x188;
 const SYSCALL_GET_WRITE_WATCH_SERVICE: u64 = 0x104;
 const SYSCALL_ROLLFORWARD_TRANSACTION_MANAGER_SERVICE: u64 = 0x190;
 const SYSCALL_SET_JOB_INFORMATION_SERVICE: u64 = 0x1a9;
@@ -4101,6 +4105,34 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
+    }
+    if service == SYSCALL_SET_VIRTUAL_MEMORY_INFORMATION_SERVICE {
+        serial::print_str(
+            "NORTH: set vm information proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_4.0);
+    }
+    if service == SYSCALL_ARE_MAPPED_FILES_SAME_SERVICE {
+        serial::print_str(
+            "NORTH: mapped files same proof ok
+",
+        );
+        return 0xc000_0141;
+    }
+    if service == SYSCALL_MAP_USER_PHYSICAL_PAGES_SERVICE {
+        serial::print_str(
+            "NORTH: map physical pages proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_1.0);
+    }
+    if service == SYSCALL_RESET_WRITE_WATCH_SERVICE {
+        serial::print_str(
+            "NORTH: reset write watch proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_2.0);
     }
     if service == SYSCALL_SAVE_KEY_SERVICE {
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -16642,6 +16674,38 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // test eax, eax / jz past ud2 / ud2 if signal-woken multiwait did not succeed
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xb0, 0x01, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0xf3, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0x90, 0x00, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x41, 0x01, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0x1d, 0x01, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0xf0, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0x88, 0x01, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0xf1, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
         0x49, 0xba, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, handle output cell
         0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS

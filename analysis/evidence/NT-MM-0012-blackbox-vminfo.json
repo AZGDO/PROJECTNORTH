@@ -1,0 +1,1 @@
+{"id":"NT-MM-0012","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"set_information_vm_nulls":"0xc00000f3","are_mapped_same_nulls":"0xc0000141","map_physical_nulls":"0xc00000f0","reset_write_watch_nulls":"0xc00000f1"}}

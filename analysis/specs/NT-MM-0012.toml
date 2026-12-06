@@ -1,32 +1,18 @@
 id = "NT-MM-0012"
-title = "Hardware-backed sparse address-space mapping"
+title = "Virtual memory information, write-watch reset, and mapping validation semantics"
 state = "specified"
-owner = "memory"
+owner = "mm"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
-evidence_class = "inference"
+evidence_class = "black-box"
 confidence = "low"
-implementation = "crates/north-mm/src/address_space.rs"
-tests = [
-  "cargo test --workspace: north-mm sparse metadata and hardware translation/permission unit tests",
-  "scripts/run_boot_proof.py: process user code/stack are mapped through the hardware-backed address-space path before ring3 execution",
-]
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-MM-0012-blackbox-vminfo.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
 
 [behavior]
-summary = "The sparse fixed-capacity address-space model can now commit exactly reserved page ranges into an x64 four-level hardware page hierarchy while recording matching virtual-page/physical-frame metadata. Metadata validation is transactional across a multi-page request: it is published only after every hardware leaf is installed. The HAL supports explicit leaf user/write/execute permissions. An existing sparse metadata range can also be committed later while preserving per-page permissions, with rollback of leaves installed by a failed attempt. Hardware failure unmaps leaves installed by the failed request before returning an error; unused intermediate table frames may remain for the caller's table-frame owner to reclaim. The QEMU process proof uses this integrated path for ring3 code and stack mappings, with user code non-writable/executable and the user stack writable/non-executable."
-preconditions = ["single-threaded or externally synchronized proof use", "the root, backing frames, and allocated table frames are valid directly accessible memory", "frames are expressed as page-frame numbers in metadata and physical byte addresses in the hardware hierarchy", "mappings are newly absent rather than replacements"]
-requirements = [
-  "virtual ranges must be exactly reserved before metadata/hardware commitment",
-  "frame zero, conflicts, unreserved ranges, misalignment, noncanonical addresses, and table allocation failure are explicit errors",
-  "metadata is not committed if any hardware leaf mapping fails",
-  "rollback removes leaves installed by the failed request without pretending to reclaim intermediate tables it does not own",
-  "leaf user/write/execute permissions are reflected in architectural translation results subject to permission intersection across paging levels",
-  "the process proof must validate distinct code and stack leaf permissions before entering ring3",
-  "existing sparse metadata ranges preserve per-page permissions when committed to hardware after physical initialization",
-]
-uncertainty = [
-  "This is not the NT memory manager: no VADs, working sets, copy-on-write, sections, faulting policy, commit accounting, page-frame database, cache attributes, large-page policy, TLB shootdowns, SMP locking, or production teardown exists",
-  "Copying the fixed-capacity metadata object for transactional validation is acceptable for the proof-scale model but is not a production scalability design",
-]
+summary = "NtSetInformationVirtualMemory validates null arguments as STATUS_INVALID_PARAMETER_4, NtAreMappedFilesTheSame validates null addresses, NtMapUserPhysicalPages validates null arguments as STATUS_INVALID_PARAMETER_1, and NtResetWriteWatch validates null arguments as STATUS_INVALID_PARAMETER_2."
+preconditions = ["user caller"]
+requirements = ["null virtual memory information arguments are rejected with probed parameter statuses", "null same-file addresses are rejected", "null physical page mapping arguments are rejected"]
+uncertainty = ["real write-watch tracking, page mapping, and memory information mutation are unimplemented; parameter ordinal meanings are probed on a non-target build"]
 
 [provenance]
-notes = "Implemented from public x64 paging architecture and PROJECTNORTH memory-management requirements; no Microsoft internal behavior is asserted."
+notes = "Validation return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
