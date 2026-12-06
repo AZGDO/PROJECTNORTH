@@ -5,7 +5,7 @@ owner = "ps"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "black-box"
 confidence = "low"
-implementation = "crates/north-core/src/token.rs"
+implementation = "crates/north-core/src/security.rs"
 tests = ["analysis/evidence/NT-PS-0054-blackbox-tokdup.json: Windows build 20348 behavioral probes"]
 
 [behavior]
