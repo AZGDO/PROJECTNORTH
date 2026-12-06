@@ -1,0 +1,18 @@
+id = "NT-EX-0011"
+title = "Driver power and miscellaneous system validation semantics"
+state = "specified"
+owner = "ex"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-EX-0011-blackbox-drvpw.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
+
+[behavior]
+summary = "Driver loading rejects invalid parameters, driver unload and plug-play control require privileges, enclave operations reject invalid handles, power state and NLS operations validate arguments, process write-buffer flushing succeeds trivially, VDM and direct graphics calls are not implemented, and callback return reports the probed status."
+preconditions = ["user caller"]
+requirements = ["driver load validation order matches probes", "enclave handle validation matches probes", "write-buffer flush succeeds", "unimplemented subsystems report STATUS_NOT_IMPLEMENTED"]
+uncertainty = ["real driver loading, power management, enclave operations, and NLS support are unimplemented; probe build is not a declared target build"]
+
+[provenance]
+notes = "Validation return paths probed live via ctypes/ntdll on a Windows host with subprocess isolation; implementation is clean-room Rust from this specification."

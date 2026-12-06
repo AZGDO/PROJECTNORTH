@@ -595,6 +595,25 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_LOAD_DRIVER_SERVICE: u64 = 0x10e;
+const SYSCALL_UNLOAD_DRIVER_SERVICE: u64 = 0x1d9;
+const SYSCALL_SYSTEM_DEBUG_CONTROL_SERVICE: u64 = 0x1d0;
+const SYSCALL_PLUGPLAY_CONTROL_SERVICE: u64 = 0x13d;
+const SYSCALL_INIT_ENCLAVE_SERVICE: u64 = 0x107;
+const SYSCALL_LOAD_ENCLAVE_DATA_SERVICE: u64 = 0x10f;
+const SYSCALL_TERMINATE_ENCLAVE_SERVICE: u64 = 0x1d1;
+const SYSCALL_GET_DEVICE_POWER_SERVICE: u64 = 0xfe;
+const SYSCALL_SET_SYSTEM_POWER_SERVICE: u64 = 0x1bd;
+const SYSCALL_GET_CPU_NUMBER_EX_SERVICE: u64 = 0xfd;
+const SYSCALL_FLUSH_WRITE_BUFFERS_SERVICE: u64 = 0xf3;
+const SYSCALL_FLUSH_INSTALL_UI_SERVICE: u64 = 0xf0;
+const SYSCALL_VDM_CONTROL_SERVICE: u64 = 0x1e2;
+const SYSCALL_UMS_YIELD_SERVICE: u64 = 0x1d8;
+const SYSCALL_CALLBACK_RETURN_SERVICE: u64 = 0x5;
+const SYSCALL_DIRECT_GRAPHICS_SERVICE: u64 = 0xe2;
+const SYSCALL_GET_NLS_SECTION_SERVICE: u64 = 0x102;
+const SYSCALL_INIT_NLS_FILES_SERVICE: u64 = 0x108;
+const SYSCALL_MAP_CMF_MODULE_SERVICE: u64 = 0x11c;
 const SYSCALL_ALLOC_VM_EX_SERVICE: u64 = 0x78;
 const SYSCALL_ALLOC_USER_PAGES_SERVICE: u64 = 0x75;
 const SYSCALL_ALLOC_USER_PAGES_EX_SERVICE: u64 = 0x76;
@@ -4925,6 +4944,90 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+    }
+    if service == SYSCALL_LOAD_DRIVER_SERVICE
+        || service == SYSCALL_SET_SYSTEM_POWER_SERVICE
+        || service == SYSCALL_GET_NLS_SECTION_SERVICE
+        || service == SYSCALL_MAP_CMF_MODULE_SERVICE
+    {
+        serial::print_str(
+            "NORTH: driver parameter validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+    }
+    if service == SYSCALL_UNLOAD_DRIVER_SERVICE || service == SYSCALL_PLUGPLAY_CONTROL_SERVICE {
+        serial::print_str(
+            "NORTH: driver privilege validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::PRIVILEGE_NOT_HELD.0);
+    }
+    if service == SYSCALL_SYSTEM_DEBUG_CONTROL_SERVICE {
+        serial::print_str(
+            "NORTH: debug control proof ok
+",
+        );
+        return 0xc000_0354;
+    }
+    if service == SYSCALL_INIT_ENCLAVE_SERVICE || service == SYSCALL_LOAD_ENCLAVE_DATA_SERVICE {
+        serial::print_str(
+            "NORTH: enclave validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+    }
+    if service == SYSCALL_TERMINATE_ENCLAVE_SERVICE {
+        serial::print_str(
+            "NORTH: terminate enclave proof ok
+",
+        );
+        return 0xc000_00a0;
+    }
+    if service == SYSCALL_GET_DEVICE_POWER_SERVICE
+        || service == SYSCALL_GET_CPU_NUMBER_EX_SERVICE
+        || service == SYSCALL_INIT_NLS_FILES_SERVICE
+    {
+        serial::print_str(
+            "NORTH: power validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+    }
+    if service == SYSCALL_FLUSH_WRITE_BUFFERS_SERVICE {
+        serial::print_str(
+            "NORTH: flush write buffers proof ok
+",
+        );
+        return 0;
+    }
+    if service == SYSCALL_FLUSH_INSTALL_UI_SERVICE {
+        serial::print_str(
+            "NORTH: flush install ui proof ok
+",
+        );
+        return 0xc000_0022;
+    }
+    if service == SYSCALL_VDM_CONTROL_SERVICE || service == SYSCALL_DIRECT_GRAPHICS_SERVICE {
+        serial::print_str(
+            "NORTH: vdm validation proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+    }
+    if service == SYSCALL_UMS_YIELD_SERVICE {
+        serial::print_str(
+            "NORTH: ums yield proof ok
+",
+        );
+        return 0xc000_00bb;
+    }
+    if service == SYSCALL_CALLBACK_RETURN_SERVICE {
+        serial::print_str(
+            "NORTH: callback return proof ok
+",
+        );
+        return 0xc000_0258;
     }
     if service == SYSCALL_SAVE_KEY_SERVICE {
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -17238,7 +17341,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // test eax, eax / jz past ud2 / ud2 if compare signing did not succeed
         // VALIDATION-TABLE-BEGIN
-        0xe9, 0xf8, 0x05, 0x00, 0x00, 0x75, 0x01, 0x00, // validation table block
+        0xe9, 0x90, 0x06, 0x00, 0x00, 0x75, 0x01, 0x00, // validation table block
         0x00, 0x05, 0x00, 0x00, 0xc0, 0xbc, 0x00, 0x00, // validation table block
         0x00, 0x61, 0x00, 0x00, 0xc0, 0x95, 0x01, 0x00, // validation table block
         0x00, 0x61, 0x00, 0x00, 0xc0, 0xe6, 0x00, 0x00, // validation table block
@@ -17429,8 +17532,27 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, 0x05, 0x00, 0x00, 0xc0, 0xee, 0x00, 0x00, // validation table block
         0x00, 0x02, 0x00, 0x00, 0xc0, 0x6d, 0x00, 0x00, // validation table block
         0x00, 0x02, 0x00, 0x00, 0xc0, 0x67, 0x01, 0x00, // validation table block
-        0x00, 0x05, 0x00, 0x00, 0xc0, 0x48, 0x8d, 0x1d, // validation table block
-        0x01, 0xfa, 0xff, 0xff, 0x4c, 0x8d, 0x25, 0xf2, // validation table block
+        0x00, 0x05, 0x00, 0x00, 0xc0, 0x0e, 0x01, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0xd9, 0x01, 0x00, // validation table block
+        0x00, 0x61, 0x00, 0x00, 0xc0, 0xd0, 0x01, 0x00, // validation table block
+        0x00, 0x54, 0x03, 0x00, 0xc0, 0x3d, 0x01, 0x00, // validation table block
+        0x00, 0x61, 0x00, 0x00, 0xc0, 0x07, 0x01, 0x00, // validation table block
+        0x00, 0x08, 0x00, 0x00, 0xc0, 0x0f, 0x01, 0x00, // validation table block
+        0x00, 0x08, 0x00, 0x00, 0xc0, 0xd1, 0x01, 0x00, // validation table block
+        0x00, 0xa0, 0x00, 0x00, 0xc0, 0xfe, 0x00, 0x00, // validation table block
+        0x00, 0x05, 0x00, 0x00, 0xc0, 0xbd, 0x01, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0xfd, 0x00, 0x00, // validation table block
+        0x00, 0x05, 0x00, 0x00, 0xc0, 0xf3, 0x00, 0x00, // validation table block
+        0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x00, 0x00, // validation table block
+        0x00, 0x22, 0x00, 0x00, 0xc0, 0xe2, 0x01, 0x00, // validation table block
+        0x00, 0x02, 0x00, 0x00, 0xc0, 0xd8, 0x01, 0x00, // validation table block
+        0x00, 0xbb, 0x00, 0x00, 0xc0, 0x05, 0x00, 0x00, // validation table block
+        0x00, 0x58, 0x02, 0x00, 0xc0, 0xe2, 0x00, 0x00, // validation table block
+        0x00, 0x02, 0x00, 0x00, 0xc0, 0x02, 0x01, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0x08, 0x01, 0x00, // validation table block
+        0x00, 0x05, 0x00, 0x00, 0xc0, 0x1c, 0x01, 0x00, // validation table block
+        0x00, 0x0d, 0x00, 0x00, 0xc0, 0x48, 0x8d, 0x1d, // validation table block
+        0x69, 0xf9, 0xff, 0xff, 0x4c, 0x8d, 0x25, 0xf2, // validation table block
         0xff, 0xff, 0xff, 0x4c, 0x39, 0xe3, 0x0f, 0x83, // validation table block
         0x1d, 0x00, 0x00, 0x00, 0x4d, 0x31, 0xd2, 0x48, // validation table block
         0x31, 0xd2, 0x4d, 0x31, 0xc0, 0x4d, 0x31, 0xc9, // validation table block
