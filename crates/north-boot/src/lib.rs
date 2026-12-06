@@ -25,10 +25,11 @@ use north_core::system_calls::{
     nt_query_semaphore_state, nt_query_timer, nt_release_mutant, nt_release_semaphore,
     nt_reset_event, nt_set_event, nt_set_timer, nt_signal_and_wait_core_dispatcher_object,
     nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event,
-    nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer, CoreDispatcherTables,
-    EventObjectTable, MutantObjectTable, NamedCreateDisposition, NamedEventCreateRequest,
-    NamedMutantCreateRequest, NamedSemaphoreCreateRequest, NamedTimerCreateRequest,
-    NtWaitTimeoutValue, SemaphoreObjectTable, TimerObjectTable, EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
+    nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer,
+    relative_100ns_to_ticks_rounding_up, CoreDispatcherTables, EventObjectTable, MutantObjectTable,
+    NamedCreateDisposition, NamedEventCreateRequest, NamedMutantCreateRequest,
+    NamedSemaphoreCreateRequest, NamedTimerCreateRequest, NtWaitTimeoutValue, SemaphoreObjectTable,
+    TimerObjectTable, EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
 use north_core::{ObjectAttributes, UnicodeString, OBJ_CASE_INSENSITIVE, OBJ_OPENIF};
 use north_hal_x64::acpi::{
@@ -1265,9 +1266,22 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
-        if due_time != 0 {
+        let due_time = i64::from_le_bytes(due_time.to_le_bytes());
+        if due_time > 0 {
             return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
         }
+        const PROOF_TIMER_TICK_PERIOD_100NS: u64 = 10_000;
+        let due_ticks = if due_time < 0 {
+            let Some(ticks) = relative_100ns_to_ticks_rounding_up(
+                due_time.unsigned_abs(),
+                PROOF_TIMER_TICK_PERIOD_100NS,
+            ) else {
+                return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            };
+            ticks
+        } else {
+            0
+        };
         if argument2 != 0 || argument3 != 0 {
             return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
         }
@@ -1297,7 +1311,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             .ok()
             .and_then(|(object, _, _)| timers.timer_for_object(object))
             .is_some_and(|timer| timer.signaled());
-        let status = nt_set_timer(objects, handles, timers, argument0 as u32, 0, 0, 0);
+        let status = nt_set_timer(objects, handles, timers, argument0 as u32, 0, due_ticks, 0);
         if status == north_core::NtStatus::SUCCESS {
             if previous_state_pointer != 0 {
                 let byte = u8::from(previous_state);

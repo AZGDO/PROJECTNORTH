@@ -2485,6 +2485,23 @@ pub fn decode_nt_wait_timeout(timeout: Option<i64>) -> NtWaitTimeoutValue {
     }
 }
 
+/// Convert a positive 100 ns interval into an explicit kernel tick domain,
+/// rounding up so a nonzero duration never becomes a zero-length wait. The
+/// tick period is caller-supplied because productive clock conversion depends
+/// on the machine's configured interrupt cadence rather than a universal NT
+/// constant. This internal conversion helper does not by itself assert exact
+/// Windows timeout-rounding behavior.
+#[must_use]
+pub fn relative_100ns_to_ticks_rounding_up(
+    interval_100ns: u64,
+    tick_period_100ns: u64,
+) -> Option<u64> {
+    if tick_period_100ns == 0 {
+        return None;
+    }
+    Some(interval_100ns.div_ceil(tick_period_100ns))
+}
+
 /// Nonblocking type-dispatched wait over one core dispatcher handle. This is
 /// the exact single-object composition of the transactional multi-object
 /// zero-timeout wait and therefore consumes no signal state on timeout.
@@ -4386,6 +4403,19 @@ mod tests {
             decode_nt_wait_timeout(Some(99)),
             NtWaitTimeoutValue::Absolute100ns(99)
         );
+    }
+
+    #[test]
+    fn relative_timeout_conversion_rounds_up_and_rejects_zero_tick_period() {
+        assert_eq!(relative_100ns_to_ticks_rounding_up(0, 10_000), Some(0));
+        assert_eq!(relative_100ns_to_ticks_rounding_up(1, 10_000), Some(1));
+        assert_eq!(relative_100ns_to_ticks_rounding_up(10_000, 10_000), Some(1));
+        assert_eq!(relative_100ns_to_ticks_rounding_up(10_001, 10_000), Some(2));
+        assert_eq!(
+            relative_100ns_to_ticks_rounding_up(u64::MAX, 10_000),
+            Some(u64::MAX / 10_000 + 1)
+        );
+        assert_eq!(relative_100ns_to_ticks_rounding_up(1, 0), None);
     }
 
     #[test]
