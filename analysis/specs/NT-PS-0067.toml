@@ -1,0 +1,18 @@
+id = "NT-PS-0067"
+title = "Process image query class probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0067-blackbox-procimage.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Process image file name queries return device-form unicode paths; command-line queries report large needed sizes for short buffers; smaller fixed classes are length validated."
+preconditions = ["user caller", "process pseudo handle"]
+requirements = ["image names are device-form unicode strings", "command lines report needed lengths", "fixed classes are length validated"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Process image queries probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
