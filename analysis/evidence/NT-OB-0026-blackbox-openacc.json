@@ -1,0 +1,11 @@
+{
+  "spec": "NT-OB-0026",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "openev_zero": "0xc0000022",
+    "openev_valid": "0x0",
+    "openev_ones": "0xc0000022",
+    "openev_maxallowed": "0x0"
+  }
+}

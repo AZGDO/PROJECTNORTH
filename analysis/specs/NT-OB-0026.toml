@@ -1,0 +1,18 @@
+id = "NT-OB-0026"
+title = "Object open access mask probes"
+state = "specified"
+owner = "ob"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/object.rs"
+tests = ["analysis/evidence/NT-OB-0026-blackbox-openacc.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Opening objects validates the desired access mask: zero is STATUS_ACCESS_DENIED, valid type-specific and standard bits succeed, MAXIMUM_ALLOWED succeeds, and masks with invalid high bits are STATUS_ACCESS_DENIED."
+preconditions = ["user caller", "existing named object"]
+requirements = ["zero desired access is STATUS_ACCESS_DENIED", "valid masks succeed", "MAXIMUM_ALLOWED succeeds", "invalid high bits are STATUS_ACCESS_DENIED"]
+uncertainty = ["probe build is not a declared target build", "exact valid bit sets are type-specific"]
+
+[provenance]
+notes = "Open access validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

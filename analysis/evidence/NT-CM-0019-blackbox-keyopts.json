@@ -1,0 +1,11 @@
+{
+  "spec": "NT-CM-0019",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "opt0_to_0x10": "0x0",
+    "opt0x20": "0xc000000d",
+    "opt_ones": "0xc000000d",
+    "title5": "0x0"
+  }
+}

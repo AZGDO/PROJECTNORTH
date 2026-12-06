@@ -1,0 +1,18 @@
+id = "NT-CM-0019"
+title = "Registry key creation options probes"
+state = "specified"
+owner = "cm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-CM-0019-blackbox-keyopts.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Registry key creation accepts option bits through 0x10 while bits 0x20 and above are STATUS_INVALID_PARAMETER; nonzero title indexes are accepted."
+preconditions = ["user caller"]
+requirements = ["option bits 0 through 0x10 are accepted", "bits 0x20 and above are STATUS_INVALID_PARAMETER", "nonzero title indexes succeed"]
+uncertainty = ["probe build is not a declared target build", "exact valid bit mask is partially probed"]
+
+[provenance]
+notes = "Registry key options probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
