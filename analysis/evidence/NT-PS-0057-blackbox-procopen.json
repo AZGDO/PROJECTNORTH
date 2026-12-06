@@ -1,0 +1,12 @@
+{
+  "spec": "NT-PS-0057",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "openproc_valid": "0x0",
+    "openproc_zeroaccess": "0xc0000022",
+    "queryproc_real": "0x0",
+    "openproc_boguspid": "0xc000000b",
+    "openproc_nullcid": "0xc0000030"
+  }
+}

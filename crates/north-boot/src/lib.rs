@@ -1710,6 +1710,15 @@ fn proof_wait_multiple_common(
 ) -> u64 {
     let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
     let argument0 = count;
+    // Probe-corrected NT-KE-0089: counts outside one through 64 are
+    // STATUS_INVALID_PARAMETER_1 and wait types above one are
+    // STATUS_INVALID_PARAMETER_3 before any other validation.
+    if argument0 == 0 || argument0 > 64 {
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_1.0);
+    }
+    if argument2 > 1 {
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER_3.0);
+    }
     let timeout_value = if timeout_pointer == 0 {
         NtWaitTimeoutValue::Infinite
     } else {

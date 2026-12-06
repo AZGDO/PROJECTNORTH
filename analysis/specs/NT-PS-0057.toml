@@ -1,0 +1,18 @@
+id = "NT-PS-0057"
+title = "Process open validation probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/process.rs"
+tests = ["analysis/evidence/NT-PS-0057-blackbox-procopen.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtOpenProcess validates access masks with zero access yielding STATUS_ACCESS_DENIED; nonexistent process ids are STATUS_INVALID_CID; null client-id pointers are STATUS_INVALID_PARAMETER_MIX."
+preconditions = ["user caller"]
+requirements = ["valid process ids open", "zero access is STATUS_ACCESS_DENIED", "nonexistent ids are STATUS_INVALID_CID", "null client ids are STATUS_INVALID_PARAMETER_MIX"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Process open validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

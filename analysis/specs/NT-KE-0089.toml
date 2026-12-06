@@ -5,7 +5,7 @@ owner = "ke"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "black-box"
 confidence = "low"
-implementation = "crates/north-core/src/multiwait.rs"
+implementation = "crates/north-boot/src/lib.rs"
 tests = ["analysis/evidence/NT-KE-0089-blackbox-multiindex.json: Windows build 20348 behavioral probes"]
 
 [behavior]
