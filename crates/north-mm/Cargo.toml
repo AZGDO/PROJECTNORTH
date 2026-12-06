@@ -6,4 +6,5 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+north-core = { path = "../north-core" }
 north-hal-x64 = { path = "../north-hal-x64" }

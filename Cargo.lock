@@ -50,6 +50,7 @@ dependencies = [
 name = "north-mm"
 version = "0.1.0"
 dependencies = [
+ "north-core",
  "north-hal-x64",
 ]
 

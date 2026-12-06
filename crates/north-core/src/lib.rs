@@ -42,6 +42,9 @@ impl NtStatus {
     pub const INVALID_HANDLE: Self = Self(0xC000_0008);
     pub const INVALID_PARAMETER: Self = Self(0xC000_000D);
     pub const NO_MEMORY: Self = Self(0xC000_0017);
+    pub const CONFLICTING_ADDRESSES: Self = Self(0xC000_0018);
+    pub const MEMORY_NOT_ALLOCATED: Self = Self(0xC000_00A0);
+    pub const NOT_SUPPORTED: Self = Self(0xC000_00BB);
     pub const ACCESS_DENIED: Self = Self(0xC000_0022);
     pub const UNKNOWN_REVISION: Self = Self(0xC000_0058);
     pub const INVALID_SECURITY_DESCR: Self = Self(0xC000_0079);

@@ -1,0 +1,495 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Fixed-capacity NtAllocateVirtualMemory/NtFreeVirtualMemory region state.
+//!
+//! This module implements the core bookkeeping state machine for private
+//! virtual memory described by NT-MM-0013. It deliberately does not manage
+//! physical frames or hardware page tables: callers commit those resources
+//! only after the virtual state transition succeeds.
+
+use crate::virtual_space::VirtualSpaceAllocator;
+use crate::PAGE_SIZE;
+use north_core::NtStatus;
+
+pub const MEM_COMMIT: u32 = 0x1000;
+pub const MEM_RESERVE: u32 = 0x2000;
+pub const MEM_DECOMMIT: u32 = 0x4000;
+pub const MEM_RELEASE: u32 = 0x8000;
+pub const MEM_FREE: u32 = 0x10000;
+pub const MEM_PRIVATE: u32 = 0x20000;
+
+pub const PAGE_NOACCESS: u32 = 0x01;
+pub const PAGE_READONLY: u32 = 0x02;
+pub const PAGE_READWRITE: u32 = 0x04;
+pub const PAGE_EXECUTE: u32 = 0x10;
+pub const PAGE_EXECUTE_READ: u32 = 0x20;
+pub const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+
+/// Windows x64 allocation granularity: zero-base allocations are 64k aligned.
+pub const ALLOCATION_GRANULARITY: u64 = 0x10000;
+const GRANULE_PAGES: u64 = ALLOCATION_GRANULARITY / PAGE_SIZE;
+
+const SUPPORTED_PROTECTIONS: [u32; 6] = [
+    PAGE_NOACCESS,
+    PAGE_READONLY,
+    PAGE_READWRITE,
+    PAGE_EXECUTE,
+    PAGE_EXECUTE_READ,
+    PAGE_EXECUTE_READWRITE,
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VirtualMemoryAllocation {
+    pub base: u64,
+    pub size: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct VirtualMemoryRegion {
+    base_page: u64,
+    page_count: u64,
+    protection: u32,
+    committed: u64,
+}
+
+/// Fixed-capacity private-memory region table. `REGIONS` bounds distinct
+/// allocations and `PAGES_PER_REGION` bounds pages per allocation; the
+/// per-region commit bitmap requires `PAGES_PER_REGION <= 64`.
+pub struct VirtualMemoryTable<const REGIONS: usize, const PAGES_PER_REGION: usize> {
+    regions: [Option<VirtualMemoryRegion>; REGIONS],
+}
+
+impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
+    VirtualMemoryTable<REGIONS, PAGES_PER_REGION>
+{
+    pub fn new() -> Self {
+        assert!(PAGES_PER_REGION > 0 && PAGES_PER_REGION <= 64);
+        Self {
+            regions: [None; REGIONS],
+        }
+    }
+
+    fn validate_type(allocation_type: u32) -> Result<(), NtStatus> {
+        if allocation_type & (MEM_RELEASE | MEM_DECOMMIT) != 0
+            || allocation_type & (MEM_COMMIT | MEM_RESERVE) == 0
+        {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        Ok(())
+    }
+
+    fn validate_protection(protection: u32) -> Result<(), NtStatus> {
+        if SUPPORTED_PROTECTIONS.contains(&protection) {
+            Ok(())
+        } else {
+            Err(NtStatus::NOT_SUPPORTED)
+        }
+    }
+
+    fn find_region(&self, page: u64) -> Option<usize> {
+        self.regions.iter().position(|region| {
+            matches!(region, Some(region) if page >= region.base_page
+                && page < region.base_page + region.page_count)
+        })
+    }
+
+    fn insert(&mut self, region: VirtualMemoryRegion) -> Result<(), NtStatus> {
+        let Some(slot) = self.regions.iter_mut().find(|slot| slot.is_none()) else {
+            return Err(NtStatus::NO_MEMORY);
+        };
+        *slot = Some(region);
+        Ok(())
+    }
+
+    /// Reserve and/or commit a private region. `base` is the requested byte
+    /// address; zero lets the allocator choose a 64k-aligned range. Commit
+    /// bases inside an existing reservation round down to a page boundary and
+    /// commit sizes round up so the whole touched span is covered. Returns
+    /// the resulting byte base and size as Windows reports them.
+    pub fn allocate<const FREE: usize>(
+        &mut self,
+        space: &mut VirtualSpaceAllocator<FREE>,
+        base: u64,
+        size: u64,
+        allocation_type: u32,
+        protection: u32,
+    ) -> Result<VirtualMemoryAllocation, NtStatus> {
+        Self::validate_type(allocation_type)?;
+        Self::validate_protection(protection)?;
+        if size == 0 {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+
+        if base == 0 {
+            let page_count = size.wrapping_add(PAGE_SIZE - 1) / PAGE_SIZE;
+            if page_count == 0 || page_count > PAGES_PER_REGION as u64 {
+                return Err(NtStatus::NO_MEMORY);
+            }
+            let base_page = match space.allocate(page_count, GRANULE_PAGES) {
+                Ok(base_page) => base_page,
+                Err(_) => return Err(NtStatus::NO_MEMORY),
+            };
+            let committed = if allocation_type & MEM_COMMIT != 0 {
+                (1u64 << page_count) - 1
+            } else {
+                0
+            };
+            let region = VirtualMemoryRegion {
+                base_page,
+                page_count,
+                protection,
+                committed,
+            };
+            if self.insert(region).is_err() {
+                let _ = space.free(base_page, page_count);
+                return Err(NtStatus::NO_MEMORY);
+            }
+            return Ok(VirtualMemoryAllocation {
+                base: base_page * PAGE_SIZE,
+                size: page_count * PAGE_SIZE,
+            });
+        }
+
+        let first_page = base / PAGE_SIZE;
+        let end = base.checked_add(size).ok_or(NtStatus::INVALID_PARAMETER)?;
+        let end_page = end.wrapping_add(PAGE_SIZE - 1) / PAGE_SIZE;
+        if end_page <= first_page {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        let page_count = end_page - first_page;
+
+        if allocation_type & MEM_RESERVE != 0 {
+            if self.regions.iter().flatten().any(|region| {
+                first_page < region.base_page + region.page_count && end_page > region.base_page
+            }) {
+                return Err(NtStatus::CONFLICTING_ADDRESSES);
+            }
+            if page_count > PAGES_PER_REGION as u64 {
+                return Err(NtStatus::NO_MEMORY);
+            }
+            if space.allocate_at(first_page, page_count).is_err() {
+                return Err(NtStatus::CONFLICTING_ADDRESSES);
+            }
+            let committed = if allocation_type & MEM_COMMIT != 0 {
+                (1u64 << page_count) - 1
+            } else {
+                0
+            };
+            let region = VirtualMemoryRegion {
+                base_page: first_page,
+                page_count,
+                protection,
+                committed,
+            };
+            if self.insert(region).is_err() {
+                let _ = space.free(first_page, page_count);
+                return Err(NtStatus::NO_MEMORY);
+            }
+            return Ok(VirtualMemoryAllocation {
+                base: first_page * PAGE_SIZE,
+                size: page_count * PAGE_SIZE,
+            });
+        }
+
+        // MEM_COMMIT inside an existing reservation or over free memory.
+        match self.find_region(first_page) {
+            Some(index) => {
+                let region = self.regions[index].expect("indexed region");
+                if end_page > region.base_page + region.page_count {
+                    return Err(NtStatus::CONFLICTING_ADDRESSES);
+                }
+                let start_bit = first_page - region.base_page;
+                let bits = if page_count >= 64 {
+                    u64::MAX
+                } else {
+                    ((1u64 << page_count) - 1) << start_bit
+                };
+                let existing = self.regions[index].expect("indexed region").committed;
+                self.regions[index]
+                    .as_mut()
+                    .expect("indexed region")
+                    .committed = existing | bits;
+                Ok(VirtualMemoryAllocation {
+                    base: first_page * PAGE_SIZE,
+                    size: page_count * PAGE_SIZE,
+                })
+            }
+            None => {
+                // Windows commits free memory by implicitly reserving it.
+                if page_count > PAGES_PER_REGION as u64 {
+                    return Err(NtStatus::NO_MEMORY);
+                }
+                if space.allocate_at(first_page, page_count).is_err() {
+                    return Err(NtStatus::CONFLICTING_ADDRESSES);
+                }
+                let region = VirtualMemoryRegion {
+                    base_page: first_page,
+                    page_count,
+                    protection,
+                    committed: (1u64 << page_count) - 1,
+                };
+                if self.insert(region).is_err() {
+                    let _ = space.free(first_page, page_count);
+                    return Err(NtStatus::NO_MEMORY);
+                }
+                Ok(VirtualMemoryAllocation {
+                    base: first_page * PAGE_SIZE,
+                    size: page_count * PAGE_SIZE,
+                })
+            }
+        }
+    }
+
+    /// Release or decommit memory. `free_type` must be MEM_RELEASE or
+    /// MEM_DECOMMIT. Release removes the entire region containing the page
+    /// that holds `base`, matching the observed Windows behavior for
+    /// unaligned bases inside an allocation. Decommit clears commit bits for
+    /// the page-rounded range inside its region. Returns the region byte
+    /// base and size released or decommitted.
+    pub fn free<const FREE: usize>(
+        &mut self,
+        space: &mut VirtualSpaceAllocator<FREE>,
+        base: u64,
+        size: u64,
+        free_type: u32,
+    ) -> Result<VirtualMemoryAllocation, NtStatus> {
+        if free_type & !(MEM_RELEASE | MEM_DECOMMIT) != 0 || free_type == 0 {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        let page = base / PAGE_SIZE;
+        let Some(index) = self.find_region(page) else {
+            return Err(NtStatus::MEMORY_NOT_ALLOCATED);
+        };
+        let region = self.regions[index].expect("indexed region");
+
+        if free_type & MEM_RELEASE != 0 {
+            if size != 0 && size != region.page_count * PAGE_SIZE {
+                return Err(NtStatus::INVALID_PARAMETER);
+            }
+            self.regions[index] = None;
+            let _ = space.free(region.base_page, region.page_count);
+            return Ok(VirtualMemoryAllocation {
+                base: region.base_page * PAGE_SIZE,
+                size: region.page_count * PAGE_SIZE,
+            });
+        }
+
+        // MEM_DECOMMIT
+        let end = base.checked_add(size).ok_or(NtStatus::INVALID_PARAMETER)?;
+        let end_page = end.wrapping_add(PAGE_SIZE - 1) / PAGE_SIZE;
+        if end_page <= page || end_page > region.base_page + region.page_count {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        let page_count = end_page - page;
+        let start_bit = page - region.base_page;
+        let bits = ((1u64 << page_count) - 1) << start_bit;
+        let entry = self.regions[index].as_mut().expect("indexed region");
+        if entry.committed & bits != bits {
+            return Err(NtStatus::MEMORY_NOT_ALLOCATED);
+        }
+        entry.committed &= !bits;
+        Ok(VirtualMemoryAllocation {
+            base: page * PAGE_SIZE,
+            size: page_count * PAGE_SIZE,
+        })
+    }
+
+    pub fn is_committed(&self, byte_address: u64) -> bool {
+        let page = byte_address / PAGE_SIZE;
+        match self.find_region(page) {
+            Some(index) => {
+                let region = self.regions[index].expect("indexed region");
+                region.committed & (1u64 << (page - region.base_page)) != 0
+            }
+            None => false,
+        }
+    }
+
+    pub fn region_for_page(&self, byte_address: u64) -> Option<(u64, u64, u32)> {
+        let page = byte_address / PAGE_SIZE;
+        self.find_region(page).map(|index| {
+            let region = self.regions[index].expect("indexed region");
+            (
+                region.base_page * PAGE_SIZE,
+                region.page_count * PAGE_SIZE,
+                region.protection,
+            )
+        })
+    }
+}
+
+impl<const REGIONS: usize, const PAGES_PER_REGION: usize> Default
+    for VirtualMemoryTable<REGIONS, PAGES_PER_REGION>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn space() -> VirtualSpaceAllocator<16> {
+        VirtualSpaceAllocator::new(0x1000, 0x10000).unwrap()
+    }
+
+    #[test]
+    fn zero_base_allocate_is_granularity_aligned_and_committed() {
+        let mut table = VirtualMemoryTable::<8, 64>::new();
+        let mut space = space();
+        let allocation = table
+            .allocate(
+                &mut space,
+                0,
+                0x1000,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+            .unwrap();
+        assert_eq!(allocation.base % ALLOCATION_GRANULARITY, 0);
+        assert_eq!(allocation.size, 0x1000);
+        assert!(table.is_committed(allocation.base));
+    }
+
+    #[test]
+    fn zero_size_and_bad_type_are_invalid_parameter() {
+        let mut table = VirtualMemoryTable::<8, 64>::new();
+        let mut space = space();
+        assert_eq!(
+            table.allocate(&mut space, 0, 0, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            table.allocate(&mut space, 0, 0x1000, 0, PAGE_READWRITE),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            table.allocate(&mut space, 0, 0x1000, MEM_RELEASE, PAGE_READWRITE),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+    }
+
+    #[test]
+    fn unsupported_protection_is_not_supported() {
+        let mut table = VirtualMemoryTable::<8, 64>::new();
+        let mut space = space();
+        assert_eq!(
+            table.allocate(&mut space, 0, 0x1000, MEM_RESERVE | MEM_COMMIT, 0x999),
+            Err(NtStatus::NOT_SUPPORTED)
+        );
+    }
+
+    #[test]
+    fn commit_only_on_free_memory_implicitly_reserves() {
+        let mut table = VirtualMemoryTable::<8, 64>::new();
+        let mut space = space();
+        let base = 0x1000u64 * PAGE_SIZE;
+        let allocation = table
+            .allocate(&mut space, base, 0x1000, MEM_COMMIT, PAGE_READWRITE)
+            .unwrap();
+        assert_eq!(allocation.base, base);
+        assert!(table.is_committed(base));
+    }
+
+    #[test]
+    fn commit_inside_reservation_rounds_and_is_idempotent() {
+        let mut table = VirtualMemoryTable::<8, 64>::new();
+        let mut space = space();
+        let reserved = table
+            .allocate(&mut space, 0, 0x8000, MEM_RESERVE, PAGE_READWRITE)
+            .unwrap();
+        assert!(!table.is_committed(reserved.base));
+        let committed = table
+            .allocate(
+                &mut space,
+                reserved.base + 0x1123,
+                0x2345,
+                MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+            .unwrap();
+        assert_eq!(committed.base, reserved.base + 0x1000);
+        assert_eq!(committed.size, 0x3000);
+        assert!(table.is_committed(reserved.base + 0x1000));
+        assert!(!table.is_committed(reserved.base));
+        // Committing again over the same range succeeds idempotently.
+        assert!(table
+            .allocate(
+                &mut space,
+                reserved.base + 0x1000,
+                0x1000,
+                MEM_COMMIT,
+                PAGE_READWRITE
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn reserve_over_reserved_conflicts() {
+        let mut table = VirtualMemoryTable::<8, 64>::new();
+        let mut space = space();
+        let reserved = table
+            .allocate(&mut space, 0, 0x4000, MEM_RESERVE, PAGE_READWRITE)
+            .unwrap();
+        assert_eq!(
+            table.allocate(
+                &mut space,
+                reserved.base,
+                0x1000,
+                MEM_RESERVE,
+                PAGE_READWRITE
+            ),
+            Err(NtStatus::CONFLICTING_ADDRESSES)
+        );
+    }
+
+    #[test]
+    fn release_inside_region_releases_whole_region() {
+        let mut table = VirtualMemoryTable::<8, 64>::new();
+        let mut space = space();
+        let allocation = table
+            .allocate(
+                &mut space,
+                0,
+                0x2000,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+            .unwrap();
+        let released = table
+            .free(&mut space, allocation.base + 0x111, 0, MEM_RELEASE)
+            .unwrap();
+        assert_eq!(released.base, allocation.base);
+        assert_eq!(released.size, 0x2000);
+        assert!(!table.is_committed(allocation.base));
+        assert_eq!(
+            table.free(&mut space, allocation.base, 0, MEM_RELEASE),
+            Err(NtStatus::MEMORY_NOT_ALLOCATED)
+        );
+    }
+
+    #[test]
+    fn decommit_clears_commit_state_but_keeps_region() {
+        let mut table = VirtualMemoryTable::<8, 64>::new();
+        let mut space = space();
+        let allocation = table
+            .allocate(
+                &mut space,
+                0,
+                0x2000,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+            .unwrap();
+        assert!(table.is_committed(allocation.base));
+        table
+            .free(&mut space, allocation.base, 0x1000, MEM_DECOMMIT)
+            .unwrap();
+        assert!(!table.is_committed(allocation.base));
+        assert!(table.is_committed(allocation.base + 0x1000));
+        // The region still exists: releasing it succeeds.
+        assert!(table
+            .free(&mut space, allocation.base, 0, MEM_RELEASE)
+            .is_ok());
+    }
+}

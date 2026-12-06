@@ -1,0 +1,105 @@
+{
+  "windows_version": "sys.getwindowsversion(major=10, minor=0, build=20348, platform=2, service_pack='')",
+  "reserve_commit_zero_base": {
+    "status": "0x00000000",
+    "base": "0x2df0bb20000",
+    "size": "0x1000"
+  },
+  "base_64k_aligned": true,
+  "base_page_aligned": true,
+  "zero_size": {
+    "status": "0xc000000d",
+    "base": "0x0",
+    "size": "0x0"
+  },
+  "commit_only_free_memory": {
+    "status": "0x00000000",
+    "base": "0x2df0bb30000",
+    "size": "0x1000"
+  },
+  "readonly_protect": {
+    "status": "0x00000000",
+    "base": "0x2df0db40000",
+    "size": "0x1000"
+  },
+  "execute_readwrite_protect": {
+    "status": "0x00000000",
+    "base": "0x2df0db50000",
+    "size": "0x1000"
+  },
+  "bad_protect": {
+    "status": "0xc00000bb",
+    "base": "0x0",
+    "size": "0x1000"
+  },
+  "release_type_on_allocate": {
+    "status": "0xc000000d",
+    "base": "0x0",
+    "size": "0x1000"
+  },
+  "no_type_bits": {
+    "status": "0xc000000d",
+    "base": "0x0",
+    "size": "0x1000"
+  },
+  "reserve_only": {
+    "status": "0x00000000",
+    "base": "0x2df0db60000",
+    "size": "0x20000"
+  },
+  "commit_inside_unaligned_base": {
+    "status": "0x00000000",
+    "base": "0x2df0db61000",
+    "size": "0x3000"
+  },
+  "commit_over_committed": {
+    "status": "0x00000000",
+    "base": "0x2df0db60000",
+    "size": "0x1000"
+  },
+  "reserve_over_reserved": {
+    "status": "0xc0000018",
+    "base": "0x2df0db60000",
+    "size": "0x1000"
+  },
+  "free_release_exact": {
+    "status": "0x00000000",
+    "base": "0x2df0db60000",
+    "size": "0x20000"
+  },
+  "free_release_again": {
+    "status": "0xc00000a0",
+    "base": "0x2df0db60000",
+    "size": "0x0"
+  },
+  "free_unaligned_base": {
+    "status": "0x00000000",
+    "base": "0x2df0bb20000",
+    "size": "0x1000"
+  },
+  "free_decommit_partial": {
+    "status": "0xc00000a0",
+    "base": "0x2df0bb20000",
+    "size": "0x800"
+  },
+  "free_release_after_decommit": {
+    "status": "0xc00000a0",
+    "base": "0x2df0bb20000",
+    "size": "0x0"
+  },
+  "free_release_with_nonzero_size": {
+    "status": "0x00000000",
+    "base": "0x2df0bb30000",
+    "size": "0x1000"
+  },
+  "free_release_ro": {
+    "status": "0x00000000",
+    "base": "0x2df0db40000",
+    "size": "0x1000"
+  },
+  "free_release_xrw": {
+    "status": "0x00000000",
+    "base": "0x2df0db50000",
+    "size": "0x1000"
+  }
+}
