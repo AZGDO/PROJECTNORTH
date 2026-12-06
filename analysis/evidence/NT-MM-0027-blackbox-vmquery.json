@@ -1,0 +1,11 @@
+{
+  "spec": "NT-MM-0027",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "qvm_basic": "0x0 rl 0x30",
+    "qvm_cls99": "0xc0000003",
+    "qvm_null_addr": "0x0",
+    "alloc_zero_size": "0xc000000d"
+  }
+}

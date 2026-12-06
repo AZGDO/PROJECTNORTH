@@ -1,0 +1,18 @@
+id = "NT-MM-0027"
+title = "Virtual memory query validation probes"
+state = "specified"
+owner = "mm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-mm/src/virtual_memory.rs"
+tests = ["analysis/evidence/NT-MM-0027-blackbox-vmquery.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Virtual memory basic queries succeed for valid addresses including address zero, invalid classes are STATUS_INVALID_INFO_CLASS, and zero-length allocations are STATUS_INVALID_PARAMETER."
+preconditions = ["user caller"]
+requirements = ["basic queries report 48 bytes", "invalid classes are STATUS_INVALID_INFO_CLASS", "zero-length allocations are STATUS_INVALID_PARAMETER"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Virtual memory query validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
