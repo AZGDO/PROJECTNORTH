@@ -1,0 +1,18 @@
+id = "NT-PS-0071"
+title = "Process query class extended inventory"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0071-blackbox-procqueryext.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Process query classes 0 through 89 split into variable-length successes at 27, 43, 47, 50, 58, 60, 61, 64, 76, 82, 87, and 88, exact-length classes, invalid classes, and scattered statuses including 0xC0000001, 0xC0000002, 0xC000000D, 0xC0000022, 0xC0000024, and 0x80000005."
+preconditions = ["user caller", "process pseudo handle", "4 KiB buffer"]
+requirements = ["variable classes succeed with generous buffers", "exact-length classes reject oversized buffers", "invalid classes are STATUS_INVALID_INFO_CLASS"]
+uncertainty = ["probe build is not a declared target build", "pseudo-handle semantics diverge from real process handles for some classes"]
+
+[provenance]
+notes = "Process query inventory probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

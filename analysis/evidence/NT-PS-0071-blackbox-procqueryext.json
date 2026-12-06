@@ -1,0 +1,15 @@
+{
+  "spec": "NT-PS-0071",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "success_4096": [27, 43, 47, 50, 58, 60, 61, 64, 76, 82, 87, 88],
+    "not_implemented": [10],
+    "unsuccessful": [15, 42],
+    "invalid_parameter": [32],
+    "access_denied": [81],
+    "object_type_mismatch": [72],
+    "buffer_overflow": [85],
+    "invalid_info_class": [5, 6, 8, 9, 11, 13, 16, 17, 25, 35, 40, 41, 48, 53, 56, 57, 62, 63, 68, 78, 80, 83, 86]
+  }
+}
