@@ -1,0 +1,13 @@
+{
+  "spec": "NT-MM-0034",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "map_badprot": "0xc0000045",
+    "map_viewtype3": "0xc000000d",
+    "map_rw": "0x0",
+    "viewsize_exact": "0x2000",
+    "map_ro": "0x0",
+    "map_exec_over_rw": "0x0"
+  }
+}

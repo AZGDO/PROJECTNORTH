@@ -1,0 +1,18 @@
+id = "NT-MM-0034"
+title = "Map view validation probes"
+state = "specified"
+owner = "mm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-mm/src/section.rs"
+tests = ["analysis/evidence/NT-MM-0034-blackbox-mapvalid.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Invalid win32 protections are STATUS_INVALID_PAGE_PROTECTION; view types above two are STATUS_INVALID_PARAMETER; view sizes report exact section sizes; execute mappings over read-write sections are permitted."
+preconditions = ["user caller", "pagefile section"]
+requirements = ["invalid protections are STATUS_INVALID_PAGE_PROTECTION", "invalid view types are STATUS_INVALID_PARAMETER", "view size equals section size", "exec maps allowed over RW sections"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Map validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
