@@ -1,0 +1,27 @@
+id = "NT-IO-0017"
+title = "NtFsControlFile validation and rejection semantics"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-IO-0017-blackbox-fsctl.json: Windows build 20348 filesystem control probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered filesystem control rejection",
+]
+
+[behavior]
+summary = "NtFsControlFile validates the handle; filesystem control codes against handles without a supporting filesystem driver are rejected, observed status 0xc00000e2 for a regular file handle and STATUS_INVALID_DEVICE_REQUEST for the NUL device."
+preconditions = ["in-memory file store implements no filesystem control codes"]
+requirements = [
+    "invalid handles are STATUS_INVALID_HANDLE",
+    "filesystem control codes against in-memory regular files are rejected with the observed 0xc00000e2 status",
+]
+uncertainty = [
+    "the exact identity and version variance of status 0xc00000e2 is unverified beyond the probe build",
+    "no filesystem driver model exists yet, so control-code dispatch, reparse, and buffering semantics are unimplemented",
+]
+
+[provenance]
+notes = "Statuses probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

@@ -1,0 +1,7 @@
+{
+ "target": "windows build 20348 (non-target host; low confidence)",
+ "fsctl_on_file_handle": "0xc00000e2",
+ "fsctl_on_nul_device": "0xc0000010",
+ "invalid_handle": "0xc0000008",
+ "method": "ctypes/ntdll probe with FSCTL code 0x90000"
+}
