@@ -1,0 +1,18 @@
+id = "NT-PS-0036"
+title = "ALPC creation and transacted registry validation semantics"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-PS-0036-blackbox-alpc.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
+
+[behavior]
+summary = "ALPC port creation, acceptance, cancellation, connection, and section/reserve/view creation probe null arguments as STATUS_ACCESS_VIOLATION; deletion and security revocation reject invalid handles; transacted registry creation faults on null output while commit and rollback reject invalid handles; freeze rejects null arguments and thaw reports transaction-manager-specific status."
+preconditions = ["user caller"]
+requirements = ["null ALPC creation and data transfer arguments fault", "ALPC deletion and revocation reject bogus handles", "transacted registry operations validate handles and arguments in probed order"]
+uncertainty = ["real ALPC port objects, message queues, sections, and transacted registry operations are unimplemented; probe build is not a declared target build"]
+
+[provenance]
+notes = "Validation return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
