@@ -1,0 +1,1 @@
+{"id":"NT-IO-0026","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"query_ea_file_null":"0xc0000005","set_ea_file_null":"0xc0000005","query_quota_null":"0xc0000005","set_quota_null":"0xc0000005","read_file_scatter_bogus":"0xc0000024","write_file_gather_bogus":"0xc0000024"}}
