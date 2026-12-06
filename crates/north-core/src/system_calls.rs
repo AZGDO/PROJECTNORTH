@@ -6310,6 +6310,18 @@ pub fn nt_open_thread_token_ex<const N: usize, const H: usize>(
     }
     Err(NtStatus::NO_TOKEN)
 }
+/// Narrow NtQuerySystemEnvironmentValue: the proof context holds no
+/// system environment privilege, so well-formed queries are
+/// STATUS_PRIVILEGE_NOT_HELD after null-buffer validation as probed.
+pub fn nt_query_system_environment_value(
+    name_present: bool,
+    buffer_present: bool,
+) -> Result<(), NtStatus> {
+    if !name_present || !buffer_present {
+        return Err(NtStatus::ACCESS_VIOLATION);
+    }
+    Err(NtStatus::PRIVILEGE_NOT_HELD)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11570,6 +11582,22 @@ mod tests {
         assert_eq!(
             nt_open_thread_token_ex(&objects, &handles, 0xdead, true),
             Err(NtStatus::INVALID_HANDLE)
+        );
+    }
+
+    #[test]
+    fn query_system_environment_value_validation() {
+        assert_eq!(
+            nt_query_system_environment_value(true, true),
+            Err(NtStatus::PRIVILEGE_NOT_HELD)
+        );
+        assert_eq!(
+            nt_query_system_environment_value(false, true),
+            Err(NtStatus::ACCESS_VIOLATION)
+        );
+        assert_eq!(
+            nt_query_system_environment_value(true, false),
+            Err(NtStatus::ACCESS_VIOLATION)
         );
     }
 }
