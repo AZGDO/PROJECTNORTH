@@ -1,0 +1,18 @@
+id = "NT-KE-0076"
+title = "SystemBasicInformation exact-length probe confirmation"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-KE-0076-blackbox-sysinfo.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "SystemBasicInformation requires exactly 64 bytes with the needed length reported on mismatch; out-of-range classes are STATUS_INVALID_INFO_CLASS while class 99 succeeds on the probe host; null buffers fault."
+preconditions = ["user caller"]
+requirements = ["basic information requires exactly 64 bytes", "needed length is reported on mismatch", "out-of-range class is STATUS_INVALID_INFO_CLASS", "null buffer is an access violation"]
+uncertainty = ["probe build is not a declared target build", "class 99 semantics are unprobed beyond success"]
+
+[provenance]
+notes = "System information length validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

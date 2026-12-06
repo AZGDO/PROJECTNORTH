@@ -1,0 +1,15 @@
+{
+  "spec": "NT-KE-0076",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "sysinfo_c0_len256": "0xc0000004 neededlen 0x40",
+    "sysinfo_c0_len72": "0xc0000004",
+    "sysinfo_c0_len71": "0xc0000004",
+    "sysinfo_c0_len73": "0xc0000004",
+    "sysinfo_len0": "0xc0000004",
+    "sysinfo_c99": "0x0",
+    "sysinfo_cneg": "0xc0000003",
+    "sysinfo_nullbuf": "0xc0000005"
+  }
+}
