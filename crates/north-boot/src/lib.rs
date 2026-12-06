@@ -6713,19 +6713,24 @@ unsafe fn finite_timeout_expiry_proof() -> bool {
 }
 
 unsafe fn enter_syscall_user_mode_proof(
-    code_frames: [u64; 4],
+    code_frames: [u64; 8],
     stack_frame: u64,
     process_root_frame: u64,
     table_frame0: u64,
     table_frame1: u64,
     table_frame2: u64,
 ) -> bool {
-    let [code_frame, code_frame_tail, code_frame_ext1, code_frame_ext2] = code_frames;
+    let [code_frame, code_frame_tail, code_frame_ext1, code_frame_ext2, code_frame_ext3, code_frame_ext4, code_frame_ext5, code_frame_ext6] =
+        code_frames;
     if [
         code_frame,
         code_frame_tail,
         code_frame_ext1,
         code_frame_ext2,
+        code_frame_ext3,
+        code_frame_ext4,
+        code_frame_ext5,
+        code_frame_ext6,
         stack_frame,
         process_root_frame,
         table_frame0,
@@ -10683,9 +10688,9 @@ unsafe fn enter_syscall_user_mode_proof(
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof
     ];
-    if code.len() > 16384 {
+    if code.len() > 32768 {
         serial::print_str(
-            "NORTH: syscall proof code exceeds four pages
+            "NORTH: syscall proof code exceeds eight pages
 ",
         );
         return false;
@@ -10696,6 +10701,10 @@ unsafe fn enter_syscall_user_mode_proof(
             code_frame_tail,
             code_frame_ext1,
             code_frame_ext2,
+            code_frame_ext3,
+            code_frame_ext4,
+            code_frame_ext5,
+            code_frame_ext6,
         ];
         let mut offset = 0usize;
         for frame in frames {
@@ -10731,7 +10740,7 @@ unsafe fn enter_syscall_user_mode_proof(
         frame
     };
     let mut user_space =
-        match AddressSpace::<3, 5>::new(USER_ADDRESS_SPACE_BASE / north_mm::PAGE_SIZE, 5) {
+        match AddressSpace::<3, 9>::new(USER_ADDRESS_SPACE_BASE / north_mm::PAGE_SIZE, 9) {
             Ok(space) => space,
             Err(_) => return false,
         };
@@ -10771,7 +10780,7 @@ unsafe fn enter_syscall_user_mode_proof(
         })
         .and_then(|_| {
             user_space
-                .reserve_at_pages(USER_ADDRESS_SPACE_BASE + 0x3000, 2)
+                .reserve_at_pages(USER_ADDRESS_SPACE_BASE + 0x3000, 6)
                 .map(|_| ())
         })
         .and_then(|()| unsafe {
@@ -10781,6 +10790,10 @@ unsafe fn enter_syscall_user_mode_proof(
                 &[
                     code_frame_ext1 / north_mm::PAGE_SIZE,
                     code_frame_ext2 / north_mm::PAGE_SIZE,
+                    code_frame_ext3 / north_mm::PAGE_SIZE,
+                    code_frame_ext4 / north_mm::PAGE_SIZE,
+                    code_frame_ext5 / north_mm::PAGE_SIZE,
+                    code_frame_ext6 / north_mm::PAGE_SIZE,
                 ],
                 code_permissions,
                 &mut allocate_table,
@@ -11066,6 +11079,10 @@ pub unsafe fn boot_proof(
         Ok(code_frame_tail),
         Ok(code_frame_ext1),
         Ok(code_frame_ext2),
+        Ok(code_frame_ext3),
+        Ok(code_frame_ext4),
+        Ok(code_frame_ext5),
+        Ok(code_frame_ext6),
         Ok(stack_frame),
         Ok(process_root_frame),
         Ok(table_frame0),
@@ -11080,6 +11097,10 @@ pub unsafe fn boot_proof(
         Ok(demand_table_frame),
         Ok(protect_data_frame),
     ) = (
+        allocator.allocate(1, 1),
+        allocator.allocate(1, 1),
+        allocator.allocate(1, 1),
+        allocator.allocate(1, 1),
         allocator.allocate(1, 1),
         allocator.allocate(1, 1),
         allocator.allocate(1, 1),
@@ -11147,6 +11168,10 @@ pub unsafe fn boot_proof(
                 code_frame_tail,
                 code_frame_ext1,
                 code_frame_ext2,
+                code_frame_ext3,
+                code_frame_ext4,
+                code_frame_ext5,
+                code_frame_ext6,
             ],
             stack_frame,
             process_root_frame,
