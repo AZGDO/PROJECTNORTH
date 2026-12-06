@@ -6135,6 +6135,34 @@ pub fn nt_open_named_section<const N: usize, const H: usize, const ENTRIES: usiz
         .open(objects, object, ObjectTypeTag::Section, desired_access)
         .map_err(object_open_status)
 }
+/// Narrow NtQuerySection: class zero serializes base zero, SEC_COMMIT
+/// attributes, and the section size into 24 bytes.
+pub fn nt_query_section<const N: usize, const H: usize, const SECTIONS: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    section_objects: &SectionObjectTable<SECTIONS>,
+    handle: u32,
+    information_class: u32,
+    buffer_length: u64,
+) -> Result<[u8; 24], NtStatus> {
+    let _ = objects;
+    let (object_index, object_type, _) = handles
+        .inspect(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if object_type != ObjectTypeTag::Section {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    if information_class != 0 || buffer_length < 24 {
+        return Err(NtStatus::INFO_LENGTH_MISMATCH);
+    }
+    let Some((size, _)) = section_objects.state_for_object(object_index) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    let mut bytes = [0u8; 24];
+    bytes[8..12].copy_from_slice(&0x0800_0000u32.to_le_bytes());
+    bytes[16..24].copy_from_slice(&size.to_le_bytes());
+    Ok(bytes)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11228,6 +11256,37 @@ mod tests {
                 true
             ),
             Err(NtStatus::OBJECT_NAME_NOT_FOUND)
+        );
+    }
+
+    #[test]
+    fn query_section_validation() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut sections = SectionObjectTable::<2>::new();
+        let (handle, _) = nt_create_section(
+            &mut objects,
+            &mut handles,
+            &mut sections,
+            0x1f000f,
+            8192,
+            0x40,
+            None,
+        )
+        .unwrap();
+        let bytes = nt_query_section(&objects, &handles, &sections, handle, 0, 24).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+            0x0800_0000
+        );
+        assert_eq!(u64::from_le_bytes(bytes[16..24].try_into().unwrap()), 8192);
+        assert_eq!(
+            nt_query_section(&objects, &handles, &sections, handle, 0, 8),
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        );
+        assert_eq!(
+            nt_query_section(&objects, &handles, &sections, 0xdead, 0, 24),
+            Err(NtStatus::INVALID_HANDLE)
         );
     }
 }

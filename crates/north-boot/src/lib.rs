@@ -161,7 +161,7 @@ static mut PROOF_TIMEOUT_EVENTS: EventObjectTable<1, 2> = EventObjectTable::new(
 static mut PROOF_TIMEOUT_SCHEDULER: Scheduler<2> = Scheduler::new();
 static mut PROOF_MULTIWAITS: north_core::multiwait::MultiWaitTable<2> =
     north_core::multiwait::MultiWaitTable::new();
-static mut PROOF_SECTIONS: north_core::system_calls::SectionObjectTable<2> =
+static mut PROOF_SECTIONS: north_core::system_calls::SectionObjectTable<4> =
     north_core::system_calls::SectionObjectTable::new();
 static mut PROOF_SECTION_VIEWS: [Option<(u64, u64)>; 4] = [None; 4];
 static mut PROOF_SYMLINKS: north_core::system_calls::SymbolicLinkObjectTable<2> =
@@ -591,6 +591,7 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_QUERY_SECTION_SERVICE: u64 = 0x51;
 const SYSCALL_OPEN_SECTION_SERVICE: u64 = 0x37;
 const SYSCALL_YIELD_EXECUTION_SERVICE: u64 = 0x46;
 const SYSCALL_ALERT_THREAD_SERVICE: u64 = 0x70;
@@ -2998,6 +2999,44 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
                     serial::print_str(
                         "NORTH: section open proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_QUERY_SECTION_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument2 == 0 {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if !unsafe { probe_user_memory(root, argument2, argument3 as usize) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let sections = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SECTIONS) };
+        return match north_core::system_calls::nt_query_section(
+            objects,
+            handles,
+            sections,
+            argument0 as u32,
+            argument1 as u32,
+            argument3,
+        ) {
+            Ok(bytes) => {
+                if unsafe { write_user_memory(root, argument2, bytes.as_ptr(), 24) } {
+                    let retlen = (unsafe { syscall_user_stack_argument(root, 4) }).unwrap_or(0);
+                    if retlen != 0 {
+                        let length = 24u32.to_le_bytes();
+                        let _ = unsafe { write_user_memory(root, retlen, length.as_ptr(), 4) };
+                    }
+                    serial::print_str(
+                        "NORTH: section query proof ok
 ",
                     );
                     0
@@ -13368,6 +13407,58 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x34, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_OBJECT_NAME_NOT_FOUND / jz past ud2 / ud2 if missing section open was not rejected
+        0x48, 0xb8, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rax, 8192
+        0x48, 0xa3, 0x10, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [section size cell], rax
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x40, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 0x40 (PAGE_READWRITE)
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp + 0x30], rax (zero attributes)
+        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (null file handle)
+        0x49, 0xba, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, query section handle output
+        0xba, 0x0f, 0x00, 0x1f, 0x00, // mov edx, SECTION_ALL_ACCESS
+        0x4d, 0x31, 0xc0, // xor r8, r8 (null object attributes)
+        0x49, 0xb9, 0x10, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, section size cell
+        0xb8, 0x4a, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_SECTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if query probe section creation failed
+        0x48, 0xb8, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, section query return length cell
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (fifth argument)
+        0xa1, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [query section handle output]
+        0x41, 0x89, 0xc2, // mov r10d, eax (valid section query)
+        0xba, 0x00, 0x00, 0x00, 0x00, // mov edx, 0 (section info class)
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, section query output
+        0x49, 0xc7, 0xc1, 0x18, 0x00, 0x00, 0x00, // mov r9, 24 (buffer length)
+        0xb8, 0x51, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_SECTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if section query failed
+        0x48, 0xb8, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rax, 8192
+        0x49, 0xbb, 0x10, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r11, section query output + 16
+        0x49, 0x8b, 0x0b, // mov rcx, [r11]
+        0x48, 0x39, 0xc1, 0x74, 0x02, 0x0f,
+        0x0b, // cmp rcx, rax / jz past ud2 / ud2 if section size mismatch
+        0x48, 0xb8, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, section query return length cell
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (fifth argument)
+        0xa1, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [query section handle output]
+        0x41, 0x89, 0xc2, // mov r10d, eax (short section query)
+        0xba, 0x00, 0x00, 0x00, 0x00, // mov edx, 0 (section info class)
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, section query output
+        0x49, 0xc7, 0xc1, 0x08, 0x00, 0x00, 0x00, // mov r9, 8 (buffer length)
+        0xb8, 0x51, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_SECTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x04, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INFO_LENGTH_MISMATCH / jz past ud2 / ud2 if short section query was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

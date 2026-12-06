@@ -1,0 +1,13 @@
+{
+  "id": "NT-MM-0006",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "class0_len24_or_32": "0x0 len 24 with base 0, attributes SEC_COMMIT, size",
+    "short_buffer": "0xc0000004",
+    "class1_len32": "0xc0000004",
+    "null_buffer": "0xc0000005",
+    "bogus_handle": "0xc0000008",
+    "event_as_section": "0xc0000024"
+  }
+}

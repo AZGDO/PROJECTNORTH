@@ -1,30 +1,28 @@
 id = "NT-MM-0006"
-title = "Controlled demand-page fault resolution proof"
+title = "NtQuerySection narrow basic information semantics"
 state = "specified"
 owner = "mm"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
-evidence_class = "inference"
+evidence_class = "black-box"
 confidence = "low"
-implementation = "crates/north-boot/src/lib.rs"
+implementation = "crates/north-core/src/system_calls.rs"
 tests = [
-  "cargo test --workspace: paging and allocator unit-test regressions",
-  "scripts/run_boot_proof.py: QEMU serial evidence for demand fault resolution and resumed memory read",
+    "analysis/evidence/NT-MM-0006-blackbox-querysection.json: Windows build 20348 section query probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered section query validation",
 ]
 
 [behavior]
-summary = "The controlled proof preserves integer exception state, passes vector/error/RIP/CR2 to the exception dispatcher, recognizes one reserved demand virtual page, installs backing storage and an intermediate page table during the page fault, populates proof bytes, resumes the faulting instruction through IRETQ, and validates the read result."
-preconditions = ["single-processor controlled QEMU proof", "identity-mapped proof page tables", "preallocated exclusively owned data and page-table frames", "only the configured demand virtual page is resolvable"]
+summary = "NtQuerySection class SectionBasicInformation writes a 24-byte base/attributes/size triple; shorter buffers are STATUS_INFO_LENGTH_MISMATCH, other classes are STATUS_INFO_LENGTH_MISMATCH or invalid in this narrow implementation, null output is STATUS_ACCESS_VIOLATION, and non-section handles are STATUS_OBJECT_TYPE_MISMATCH."
+preconditions = ["section object exists with a committed size"]
 requirements = [
-  "an exception return path restores all integer registers preserved by the dispatcher before removing vector/error metadata and executing IRETQ",
-  "an unconfigured CR2 or repeated demand fault is not resolved by this controlled proof",
-  "the resolver maps exactly one small page with supervisor access and returns to the faulting RIP",
-  "the resumed read observes the bytes populated by the resolver and emits explicit serial evidence",
-  "the existing syscall/user-mode and controlled divide-exception proof sequence remains intact",
+    "class zero writes base address zero, SEC_COMMIT attributes, and the section size in 24 bytes",
+    "shorter buffers are STATUS_INFO_LENGTH_MISMATCH",
+    "null output buffer is STATUS_ACCESS_VIOLATION",
+    "non-section handles are STATUS_OBJECT_TYPE_MISMATCH",
 ]
 uncertainty = [
-  "This is a controlled memory-manager proof primitive, not production demand paging or NT memory-manager compatibility",
-  "VADs, section/pagefile backing, working sets, access validation, copy-on-write, protection semantics, locking, asynchronous page-in, fault recursion policy, user exception dispatch, FP/vector state preservation, SMP interactions, and exact bugcheck semantics remain unimplemented",
+    "image section information, attribute bit fidelity beyond SEC_COMMIT, and backed-section base addresses are unimplemented; probe build is not a declared target build",
 ]
 
 [provenance]
-notes = "The mechanism is architectural x64 exception/paging behavior used to validate PROJECTNORTH infrastructure; no Windows implementation layout or exact internal demand-fault algorithm is asserted."
+notes = "Basic information layout, exact-length acceptance, and error paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
