@@ -1,0 +1,13 @@
+{
+  "id": "NT-KE-0043",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "enum_sysenv_ex_valid": "0xc0000061",
+    "enum_sysenv_ex_null_buffer": "0xc0000061",
+    "enum_sysenv_ex_null_length": "0xc0000005",
+    "query_boot_entry_order_valid": "0xc0000061",
+    "query_boot_entry_order_null_length": "0xc0000005",
+    "enumerate_boot_entries_valid": "0xc0000061"
+  }
+}

@@ -1,0 +1,26 @@
+id = "NT-KE-0043"
+title = "Boot entry and system environment enumeration narrow validation semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0043-blackbox-bootenum.json: Windows build 20348 boot enumeration probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered boot enumeration validation",
+]
+
+[behavior]
+summary = "NtEnumerateSystemEnvironmentValuesEx, NtQueryBootEntryOrder, and NtEnumerateBootEntries validate the length pointer first as STATUS_ACCESS_VIOLATION, then reject unprivileged callers as STATUS_PRIVILEGE_NOT_HELD even when the output buffer is null."
+preconditions = ["caller without boot/system environment privileges"]
+requirements = [
+    "null length pointers are STATUS_ACCESS_VIOLATION",
+    "unprivileged enumerations are STATUS_PRIVILEGE_NOT_HELD even with null output buffers",
+]
+uncertainty = [
+    "privileged enumeration contents, output serialization, and per-entry iteration semantics are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Privilege-first ordering and length-pointer validation probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

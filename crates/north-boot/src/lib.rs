@@ -595,6 +595,9 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_ENUMERATE_SYSTEM_ENVIRONMENT_VALUES_EX_SERVICE: u64 = 0xe9;
+const SYSCALL_QUERY_BOOT_ENTRY_ORDER_SERVICE: u64 = 0x14a;
+const SYSCALL_ENUMERATE_BOOT_ENTRIES_SERVICE: u64 = 0xe7;
 const SYSCALL_INITIALIZE_REGISTRY_SERVICE: u64 = 0x109;
 const SYSCALL_COMPACT_KEYS_SERVICE: u64 = 0x9e;
 const SYSCALL_SET_SYSTEM_TIME_SERVICE: u64 = 0x1be;
@@ -3368,6 +3371,48 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 0
             }
             Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_ENUMERATE_SYSTEM_ENVIRONMENT_VALUES_EX_SERVICE {
+        return match north_core::system_calls::nt_validate_boot_enumeration(argument2 != 0) {
+            Ok(()) => 0,
+            Err(status) => {
+                if status == north_core::NtStatus::PRIVILEGE_NOT_HELD {
+                    serial::print_str(
+                        "NORTH: sysenv enumeration proof ok
+",
+                    );
+                }
+                u64::from(status.0)
+            }
+        };
+    }
+    if service == SYSCALL_QUERY_BOOT_ENTRY_ORDER_SERVICE {
+        return match north_core::system_calls::nt_validate_boot_enumeration(argument1 != 0) {
+            Ok(()) => 0,
+            Err(status) => {
+                if status == north_core::NtStatus::PRIVILEGE_NOT_HELD {
+                    serial::print_str(
+                        "NORTH: boot entry order proof ok
+",
+                    );
+                }
+                u64::from(status.0)
+            }
+        };
+    }
+    if service == SYSCALL_ENUMERATE_BOOT_ENTRIES_SERVICE {
+        return match north_core::system_calls::nt_validate_boot_enumeration(argument1 != 0) {
+            Ok(()) => 0,
+            Err(status) => {
+                if status == north_core::NtStatus::PRIVILEGE_NOT_HELD {
+                    serial::print_str(
+                        "NORTH: boot entries enumeration proof ok
+",
+                    );
+                }
+                u64::from(status.0)
+            }
         };
     }
     if service == SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE {
@@ -14351,6 +14396,41 @@ unsafe fn enter_syscall_user_mode_proof(
         0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov eax, [return length cell]
         0x3d, 0x40, 0x00, 0x00, 0x00, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, 64 / jz past ud2 / ud2 if file cache information length was wrong
+        0x4d, 0x31, 0xd2, // xor r10, r10 (enumeration class zero)
+        0x48, 0xba, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, enumeration output buffer
+        0x49, 0xb8, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, enumeration length cell
+        0xb8, 0xe9, 0x00, 0x00,
+        0x00, // mov eax, SYSCALL_ENUMERATE_SYSTEM_ENVIRONMENT_VALUES_EX_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if sysenv enumeration was not privilege-rejected
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0xba, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, enumeration output buffer
+        0x4d, 0x31, 0xc0, // xor r8, r8 (null length)
+        0xb8, 0xe9, 0x00, 0x00,
+        0x00, // mov eax, SYSCALL_ENUMERATE_SYSTEM_ENVIRONMENT_VALUES_EX_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-length sysenv enumeration was not rejected
+        0x49, 0xba, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, boot order output buffer
+        0x48, 0xba, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, boot order length cell
+        0xb8, 0x4a, 0x01, 0x00, 0x00, // mov eax, SYSCALL_QUERY_BOOT_ENTRY_ORDER_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if boot entry order was not privilege-rejected
+        0x49, 0xba, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, boot entries output buffer
+        0x48, 0xba, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, boot entries length cell
+        0xb8, 0xe7, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ENUMERATE_BOOT_ENTRIES_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if boot entries enumeration was not privilege-rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

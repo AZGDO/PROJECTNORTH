@@ -6521,6 +6521,15 @@ pub fn nt_compact_keys(count: u32, array_present: bool) -> Result<(), NtStatus> 
     }
     Ok(())
 }
+/// Narrow shared validation for boot entry and system environment
+/// enumeration syscalls: the length pointer is validated before the
+/// privilege check exactly as probed.
+pub fn nt_validate_boot_enumeration(length_present: bool) -> Result<(), NtStatus> {
+    if !length_present {
+        return Err(NtStatus::ACCESS_VIOLATION);
+    }
+    Err(NtStatus::PRIVILEGE_NOT_HELD)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11949,6 +11958,18 @@ mod tests {
         assert_eq!(
             nt_query_system_file_cache_information(21, &mut output[..4], &mut return_length),
             NtStatus::INFO_LENGTH_MISMATCH
+        );
+    }
+
+    #[test]
+    fn boot_enumeration_validation() {
+        assert_eq!(
+            nt_validate_boot_enumeration(true),
+            Err(NtStatus::PRIVILEGE_NOT_HELD)
+        );
+        assert_eq!(
+            nt_validate_boot_enumeration(false),
+            Err(NtStatus::ACCESS_VIOLATION)
         );
     }
 }
