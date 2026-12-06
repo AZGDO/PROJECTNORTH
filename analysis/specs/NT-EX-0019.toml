@@ -1,0 +1,18 @@
+id = "NT-EX-0019"
+title = "Shutdown and display validation ordering probes"
+state = "specified"
+owner = "ex"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-EX-0019-blackbox-shutdownorder.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtShutdownSystem validates the action before privilege: invalid actions are STATUS_INVALID_PARAMETER while valid unprivileged actions are STATUS_PRIVILEGE_NOT_HELD; NtDisplayString is privilege gated."
+preconditions = ["user caller"]
+requirements = ["invalid shutdown actions are STATUS_INVALID_PARAMETER", "valid actions are STATUS_PRIVILEGE_NOT_HELD", "display strings need privilege"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Shutdown validation ordering probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

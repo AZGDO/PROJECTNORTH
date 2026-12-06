@@ -1,0 +1,11 @@
+{
+  "spec": "NT-EX-0019",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "shutdown_action0": "0xc0000061",
+    "shutdown_action99": "0xc000000d validation first",
+    "displaystring": "0xc0000061",
+    "getsign_null": "0xc000000d"
+  }
+}
