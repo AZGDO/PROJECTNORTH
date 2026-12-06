@@ -1,0 +1,18 @@
+id = "NT-KE-0101"
+title = "Event basic information layout probes"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/executive_sync.rs"
+tests = ["analysis/evidence/NT-KE-0101-blackbox-eventlayout.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Event basic information is exact-length eight with the event type in the first dword and the signal state in the second dword."
+preconditions = ["user caller", "event handle"]
+requirements = ["exact length eight", "type dword precedes state dword", "oversized fails"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Event layout probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

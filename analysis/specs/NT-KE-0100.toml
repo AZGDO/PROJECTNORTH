@@ -1,0 +1,18 @@
+id = "NT-KE-0100"
+title = "Synchronization query exact length corroboration"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/executive_sync.rs"
+tests = ["analysis/evidence/NT-KE-0100-blackbox-synclen.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Timer basic queries are exact-length sixteen, semaphores exact-length eight, and io completion queries exact-length four, all with oversized buffers failing as STATUS_INFO_LENGTH_MISMATCH."
+preconditions = ["user caller", "synchronization object handles"]
+requirements = ["timers are exact-length sixteen", "semaphores are exact-length eight", "io completions are exact-length four", "oversized fails"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Synchronization lengths probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

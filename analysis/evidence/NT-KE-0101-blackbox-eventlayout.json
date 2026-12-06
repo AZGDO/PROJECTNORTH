@@ -1,0 +1,13 @@
+{
+  "spec": "NT-KE-0101",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "len8": "0x0/0x8",
+    "len7": "0xc0000004",
+    "len9": "0xc0000004",
+    "len16": "0xc0000004",
+    "sync_event_type": 0,
+    "nonsignaled_state": 0
+  }
+}
