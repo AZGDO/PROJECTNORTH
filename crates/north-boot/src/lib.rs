@@ -4989,11 +4989,58 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
     }
     if service == SYSCALL_REMOVE_IOC_EX_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument2 == 0 || argument2 > 64 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let byte_len = match (argument2 as usize).checked_mul(32) {
+            Some(len) => len,
+            None => return u64::from(north_core::NtStatus::INVALID_PARAMETER.0),
+        };
+        if argument1 == 0 || !unsafe { probe_user_writable_memory(root, argument1, byte_len) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if argument3 == 0 || !unsafe { probe_user_writable_memory(root, argument3, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_IO_COMPLETIONS) };
+        let mut removed = 0u32;
+        let mut first_status = north_core::NtStatus::TIMEOUT;
+        for index in 0..argument2 {
+            match north_core::system_calls::nt_remove_io_completion(
+                handles,
+                table,
+                argument0 as u32,
+            ) {
+                Ok((key, context, packet_status, information)) => {
+                    let entry = argument1 + index * 32;
+                    let fields = [key, context, u64::from(packet_status), information];
+                    if !unsafe { write_user_memory(root, entry, fields.as_ptr().cast::<u8>(), 32) }
+                    {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                    removed += 1;
+                    first_status = north_core::NtStatus::SUCCESS;
+                }
+                Err(north_core::NtStatus::TIMEOUT) => break,
+                Err(status) => {
+                    if removed == 0 {
+                        return u64::from(status.0);
+                    }
+                    break;
+                }
+            }
+        }
+        let count_bytes = removed.to_le_bytes();
+        if !unsafe { write_user_memory(root, argument3, count_bytes.as_ptr(), 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
         serial::print_str(
             "NORTH: remove io completion ex proof ok
 ",
         );
-        return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        return u64::from(first_status.0);
     }
     if service == SYSCALL_ADD_BOOT_ENTRY_SERVICE
         || service == SYSCALL_ADD_DRIVER_ENTRY_SERVICE

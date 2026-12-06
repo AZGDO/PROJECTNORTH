@@ -1,0 +1,18 @@
+id = "NT-IO-0030"
+title = "NtRemoveIoCompletionEx batched removal"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-IO-0030-blackbox-removeex.json: Windows build 20348 behavioral probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered batch removal proof"]
+
+[behavior]
+summary = "NtRemoveIoCompletionEx dequeues up to the requested count of completion packets in FIFO order, writes 32-byte key/context/status/information entries to the user buffer, reports the removed count, returns success when at least one packet was removed, and returns STATUS_TIMEOUT with zero count when the queue is empty."
+preconditions = ["user caller", "valid io completion handle"]
+requirements = ["packets dequeue in FIFO order", "entries are 32 bytes of key, context, status, information", "partial batches succeed with the available count", "empty queues are STATUS_TIMEOUT with zero written", "bogus handles are STATUS_INVALID_HANDLE"]
+uncertainty = ["blocking removal with nonzero timeouts and alertable waits are unimplemented; probe build is not a declared target build"]
+
+[provenance]
+notes = "FIFO ordering, batch count, empty-queue status, and entry layout probed live with real io completion ports via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

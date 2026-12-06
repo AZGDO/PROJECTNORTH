@@ -1,0 +1,1 @@
+{"id":"NT-IO-0030","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"create_and_post":"0x0","removeex_three_queued":"0x0 num=3 fifo keys 0x1000,0x1001","removeex_empty_zero_timeout":"0x102 num=0","removeex_bogus":"0xc0000008","entry_stride":"32 bytes key/context/status/information"}}
