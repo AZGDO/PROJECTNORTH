@@ -1,0 +1,18 @@
+id = "NT-PS-0032"
+title = "Enlistment validation and lifecycle handle semantics"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-PS-0032-blackbox-enlistment.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
+
+[behavior]
+summary = "NtCreateEnlistment validates null output arguments as STATUS_ACCESS_VIOLATION, NtOpenEnlistment validates null arguments as STATUS_INVALID_PARAMETER, enlistment information queries validate length and class, and enlistment lifecycle operations validate handles as STATUS_INVALID_HANDLE."
+preconditions = ["user caller"]
+requirements = ["null enlistment creation outputs fault", "null open arguments are invalid parameters", "query length mismatches precede handle validation", "bogus lifecycle handles are invalid"]
+uncertainty = ["real KTM enlistment objects and transaction integration are unimplemented; probe build is not a declared target build"]
+
+[provenance]
+notes = "Validation return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
