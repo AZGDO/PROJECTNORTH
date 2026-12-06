@@ -1,0 +1,19 @@
+{
+  "spec": "NT-KE-0081",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "evtype0": "0x0",
+    "evtype1": "0x0",
+    "evtype2": "0xc000000d",
+    "evtype5": "0xc000000d",
+    "evtype_max": "0xc000000d",
+    "evstate5": "0x0",
+    "mutown_any": "0x0 for 0,1,2,max",
+    "tmrtype0": "0x0",
+    "tmrtype1": "0x0",
+    "tmrtype2": "0xc00000f2",
+    "tmrtype3": "0xc00000f2",
+    "evpair": "0xc0000002"
+  }
+}

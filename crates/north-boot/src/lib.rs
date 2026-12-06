@@ -8119,6 +8119,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if argument1 > u64::from(u32::MAX) || argument3 > u64::from(u32::MAX) {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
+        // Probe-corrected NT-KE-0081: event types above synchronization are
+        // STATUS_INVALID_PARAMETER.
+        if argument3 > 1 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
@@ -8404,6 +8409,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     if service == SYSCALL_TIMER_CREATE_SERVICE {
         if argument1 > u64::from(u32::MAX) || argument3 > u64::from(u32::MAX) {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        // Probe-corrected NT-KE-0081: timer types above synchronization are
+        // STATUS_INVALID_PARAMETER_4.
+        if argument3 > 1 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_4.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {

@@ -1,0 +1,18 @@
+id = "NT-KE-0082"
+title = "Release validation semantics probes"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/executive_sync.rs"
+tests = ["analysis/evidence/NT-KE-0082-blackbox-release.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Releasing a semaphore beyond its limit is STATUS_SEMAPHORE_LIMIT_EXCEEDED; a zero release count is STATUS_INVALID_PARAMETER; over-releasing a mutant is STATUS_MUTANT_NOT_OWNED; setting or clearing events repeatedly succeeds with correct previous-state reporting."
+preconditions = ["user caller"]
+requirements = ["semaphore over-release is STATUS_SEMAPHORE_LIMIT_EXCEEDED", "zero release count is STATUS_INVALID_PARAMETER", "mutant over-release is STATUS_MUTANT_NOT_OWNED", "event set and clear are idempotent"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Release semantics probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

@@ -1,0 +1,18 @@
+id = "NT-KE-0081"
+title = "Event and timer creation type validation probes"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-KE-0081-blackbox-createtype.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Event creation types above synchronization are STATUS_INVALID_PARAMETER while timer types above synchronization are STATUS_INVALID_PARAMETER_4; event initial state and mutant initial-owner flags accept any nonzero value as truthy; NtCreateEventPair is STATUS_NOT_IMPLEMENTED on modern builds."
+preconditions = ["user caller"]
+requirements = ["event types 0 and 1 succeed", "event types above 1 are STATUS_INVALID_PARAMETER", "timer types 0 and 1 succeed", "timer types above 1 are STATUS_INVALID_PARAMETER_4", "nonzero initial states and owner flags are truthy", "event pair creation is STATUS_NOT_IMPLEMENTED"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Creation type validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

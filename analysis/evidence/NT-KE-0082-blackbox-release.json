@@ -1,0 +1,14 @@
+{
+  "spec": "NT-KE-0082",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "relsem_full": "0xc0000047",
+    "relsem_zero": "0xc000000d",
+    "relsem_after_drain": "0x0 prev 4",
+    "relsem_huge": "0xc0000047",
+    "mutant_overrelease": "0x0/0xc0000046",
+    "set_twice": "0x0/0x0",
+    "clear_idempotent": "0x0"
+  }
+}
