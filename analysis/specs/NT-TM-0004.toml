@@ -1,0 +1,18 @@
+id = "NT-TM-0004"
+title = "Transaction object creation and commit validation probes"
+state = "specified"
+owner = "tm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-TM-0004-blackbox-transaction.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtCreateTransaction succeeds creating a transaction object; committing a valid transaction succeeds; committing or rolling back bogus handles is STATUS_INVALID_HANDLE."
+preconditions = ["user caller"]
+requirements = ["minimal transaction creation succeeds", "committing a valid transaction succeeds", "bogus commit or rollback handles are STATUS_INVALID_HANDLE"]
+uncertainty = ["probe build is not a declared target build", "transaction manager creation argument validation is unprobed due to marshaling uncertainty", "enlistment lifecycle is unprobed", "commit outcome visibility is unprobed"]
+
+[provenance]
+notes = "Transaction behaviors probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

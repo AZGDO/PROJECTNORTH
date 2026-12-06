@@ -1,0 +1,12 @@
+{
+  "spec": "NT-TM-0004",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "createtx": "0x0",
+    "commit_tx": "0x0",
+    "commit_bogus": "0xc0000008",
+    "rollback_bogus": "0xc0000008",
+    "createenlist_invalidrm": "0xc0000008"
+  }
+}
