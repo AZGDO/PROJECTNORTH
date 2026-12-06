@@ -1,0 +1,18 @@
+id = "NT-CM-0026"
+title = "Key information class lengths probes"
+state = "specified"
+owner = "cm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-cm/src/lib.rs"
+tests = ["analysis/evidence/NT-CM-0026-blackbox-keylen.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Key query classes zero through five serialize fixed headers plus variable names: basic 0x2c, node 0x34, full 0x2c, name 0x80, cached 0x28, flags 0xc minimums for a long-named key."
+preconditions = ["user caller", "key handle"]
+requirements = ["classes zero through five succeed", "lengths include name-dependent tails"]
+uncertainty = ["probe build is not a declared target build", "lengths depend on the probed key name"]
+
+[provenance]
+notes = "Key lengths probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

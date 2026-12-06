@@ -1,0 +1,14 @@
+{
+  "spec": "NT-CM-0026",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "class0_basic": "0x0/0x2c",
+    "class1_node": "0x0/0x34",
+    "class2_full": "0x0/0x2c",
+    "class3_name": "0x0/0x80",
+    "class4_cached": "0x0/0x28",
+    "class5_flags": "0x0/0xc",
+    "note": "lengths include the probed key name tail; CurrentVersion subkeys 92"
+  }
+}
