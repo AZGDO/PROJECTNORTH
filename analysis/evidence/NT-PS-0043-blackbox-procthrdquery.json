@@ -1,0 +1,14 @@
+{
+  "spec": "NT-PS-0043",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "procq_len48": "0x0",
+    "procq_len47": "0xc0000004",
+    "procq_len49": "0xc0000004",
+    "procq_c99": "0xc0000003",
+    "thrdq_len48": "0x0",
+    "thrdq_len47": "0xc0000004",
+    "thrdq_c99": "0xc0000003"
+  }
+}

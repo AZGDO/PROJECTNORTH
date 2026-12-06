@@ -1,0 +1,18 @@
+id = "NT-PS-0043"
+title = "Process and thread basic information exact-length probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-PS-0043-blackbox-procthrdquery.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Process and thread basic information queries require exactly 48 bytes; invalid classes are STATUS_INVALID_INFO_CLASS."
+preconditions = ["user caller"]
+requirements = ["process basic information requires exactly 48 bytes", "thread basic information requires exactly 48 bytes", "invalid classes are STATUS_INVALID_INFO_CLASS"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Process and thread query lengths probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
