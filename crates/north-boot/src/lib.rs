@@ -2245,12 +2245,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let store = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_FILE_STORE) };
+        let share_access = unsafe { syscall_user_stack_argument(root, 6) }.unwrap_or(0);
         let created = north_core::system_calls::nt_create_file(
             objects,
             handles,
             store,
             path,
             argument1 as u32,
+            share_access as u32,
             create_disposition as u32,
             create_options as u32,
             north_boot_now_100ns(),
@@ -2307,12 +2309,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let store = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_FILE_STORE) };
+        let share_access = unsafe { syscall_user_stack_argument(root, 4) }.unwrap_or(0);
         let opened = north_core::system_calls::nt_open_file(
             objects,
             handles,
             store,
             path,
             argument1 as u32,
+            share_access as u32,
             north_boot_now_100ns(),
         );
         return match opened {
@@ -9990,6 +9994,17 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             Ok((_, ObjectTypeTag::Timer, _)) => {
                 nt_close_timer(objects, handles, timers, argument0 as u32)
             }
+            Ok((object, ObjectTypeTag::File, _)) => {
+                let metadata = objects.metadata(object, ObjectTypeTag::File).unwrap_or(0);
+                let status = nt_close(objects, handles, argument0 as u32);
+                if status == north_core::NtStatus::SUCCESS {
+                    let (index, share_delete) =
+                        north_core::system_calls::file_open_counts(metadata);
+                    let store = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_FILE_STORE) };
+                    store.note_close(index, share_delete);
+                }
+                status
+            }
             Ok(_) => nt_close(objects, handles, argument0 as u32),
             Err(_) => north_core::NtStatus::INVALID_HANDLE,
         };
@@ -14033,6 +14048,8 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov rax, OBJ_CASE_INSENSITIVE
         0x48, 0xa3, 0xd0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 816], rax (attributes)
+        0x48, 0xc7, 0x44, 0x24, 0x38, 0x07, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x38], 7 (share access including FILE_SHARE_DELETE)
         0x48, 0xc7, 0x44, 0x24, 0x40, 0x02, 0x00, 0x00,
         0x00, // mov qword [rsp + 0x40], 2 (FILE_CREATE disposition)
         0x49, 0xba, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -14997,6 +15014,8 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov r8, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES)
         0x49, 0xb9, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r9, USER_STACK_TOP - 960 (io status block)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x07, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 7 (share access including FILE_SHARE_DELETE)
         0xb8, 0x33, 0x00, 0x00, 0x00, // mov eax, SYSCALL_OPEN_FILE_SERVICE
         0x0f, 0x05, // syscall
         0x85, 0xc0, // test eax, eax

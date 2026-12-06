@@ -1190,6 +1190,14 @@ pub fn nt_close<const N: usize, const H: usize>(
     }
 }
 
+/// Read the file-store index and share-delete bit encoded in a file object's
+/// metadata, for close-path open-count maintenance. Returns (index, share_delete).
+#[must_use]
+pub fn file_open_counts(object_metadata: u64) -> (usize, bool) {
+    let index = (object_metadata & 0xffff_ffff).saturating_sub(1) as usize;
+    (index, object_metadata & (1 << 32) != 0)
+}
+
 fn event_status_error(error: ObjectError) -> NtStatus {
     match error {
         ObjectError::InvalidHandle | ObjectError::InvalidObject | ObjectError::TypeMismatch => {
@@ -4131,6 +4139,7 @@ pub fn nt_open_file<const N: usize, const H: usize, const FILES: usize>(
     store: &mut crate::file::FileStore<FILES>,
     path: &str,
     desired_access: u32,
+    share_access: u32,
     now_100ns: u64,
 ) -> Result<(u32, u32), NtStatus> {
     nt_create_file(
@@ -4139,6 +4148,7 @@ pub fn nt_open_file<const N: usize, const H: usize, const FILES: usize>(
         store,
         path,
         desired_access,
+        share_access,
         crate::file::FILE_OPEN,
         0,
         now_100ns,
@@ -4233,6 +4243,7 @@ pub fn nt_delete_file<const FILES: usize>(
     match store.delete_file(path) {
         Ok(()) => NtStatus::SUCCESS,
         Err(crate::file::FileStoreError::NotFound) => NtStatus::OBJECT_NAME_NOT_FOUND,
+        Err(crate::file::FileStoreError::SharingViolation) => NtStatus::SHARING_VIOLATION,
         Err(_) => NtStatus::UNSUCCESSFUL,
     }
 }
@@ -7061,7 +7072,8 @@ fn file_index<const N: usize, const H: usize>(
     }
     let metadata = objects
         .metadata(object, crate::object::ObjectTypeTag::File)
-        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+        .map_err(|_| NtStatus::INVALID_HANDLE)?
+        & 0xffff_ffff;
     if metadata == 0 {
         return Err(NtStatus::INVALID_HANDLE);
     }
@@ -7077,6 +7089,7 @@ pub fn nt_create_file<const N: usize, const H: usize, const FILES: usize>(
     store: &mut crate::file::FileStore<FILES>,
     path: &str,
     desired_access: u32,
+    share_access: u32,
     create_disposition: u32,
     create_options: u32,
     now_100ns: u64,
@@ -7097,6 +7110,8 @@ pub fn nt_create_file<const N: usize, const H: usize, const FILES: usize>(
         }
         Err(_) => return Err(NtStatus::UNSUCCESSFUL),
     };
+    let share_delete = share_access & 4 != 0;
+    store.note_open(file_index_value, share_delete);
     let object = objects
         .create_with_security(crate::object::ObjectTypeTag::File, None)
         .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
@@ -7104,7 +7119,7 @@ pub fn nt_create_file<const N: usize, const H: usize, const FILES: usize>(
         .set_metadata(
             object,
             crate::object::ObjectTypeTag::File,
-            file_index_value as u64 + 1,
+            (file_index_value as u64 + 1) | (u64::from(share_delete) << 32),
         )
         .is_err()
     {
@@ -10109,6 +10124,7 @@ mod tests {
             &mut store,
             "\\gone",
             0x1f01ff,
+            7,
             0
         )
         .is_err());
@@ -10118,6 +10134,7 @@ mod tests {
             &mut store,
             "\\here",
             0x1f01ff,
+            7,
             crate::file::FILE_CREATE,
             0,
             0,
@@ -10129,6 +10146,7 @@ mod tests {
             &mut store,
             "\\here",
             0x1f01ff,
+            7,
             0,
         )
         .expect("open");
@@ -10151,6 +10169,7 @@ mod tests {
             &mut store,
             "\\fi",
             0x1f01ff,
+            7,
             crate::file::FILE_CREATE,
             0,
             0,
@@ -10226,6 +10245,7 @@ mod tests {
             &mut store,
             "\\f",
             0x1f01ff,
+            7,
             crate::file::FILE_CREATE,
             0,
             0,
@@ -10238,6 +10258,7 @@ mod tests {
             &mut store,
             "\\f",
             0x1f01ff,
+            7,
             crate::file::FILE_CREATE,
             0,
             0,
@@ -10249,6 +10270,7 @@ mod tests {
             &mut store,
             "\\missing",
             0x1f01ff,
+            7,
             crate::file::FILE_OPEN,
             0,
             0,
@@ -10528,13 +10550,15 @@ mod tests {
             &mut store,
             path,
             0x1f01ff,
+            7,
             crate::file::FILE_CREATE,
             0,
             0,
         )
         .expect("create");
         let (second, _) =
-            nt_open_file(&mut objects, &mut handles, &mut store, path, 0x1f01ff, 1).expect("open");
+            nt_open_file(&mut objects, &mut handles, &mut store, path, 0x1f01ff, 7, 1)
+                .expect("open");
         assert_eq!(
             nt_lock_file(&objects, &handles, &mut store, first, 0, 10, true),
             NtStatus::SUCCESS
@@ -10585,6 +10609,7 @@ mod tests {
             &mut store,
             "\\ci",
             0x1f01ff,
+            7,
             crate::file::FILE_CREATE,
             0,
             0,
@@ -10611,6 +10636,7 @@ mod tests {
             &mut store,
             "\\fsctl",
             0x100000,
+            7,
             crate::file::FILE_CREATE,
             0,
             0,
@@ -10637,6 +10663,7 @@ mod tests {
             &mut store,
             "\\dev-ioctl",
             0x100000,
+            7,
             crate::file::FILE_CREATE,
             0,
             0,
@@ -11248,6 +11275,53 @@ mod tests {
     }
 
     #[test]
+    fn delete_file_respects_share_delete_opens() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut store = crate::file::FileStore::<4>::default();
+        // share-delete open: deletion succeeds while open
+        let (handle, _) = nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\sd",
+            0x1f01ff,
+            7,
+            crate::file::FILE_CREATE,
+            0,
+            0,
+        )
+        .expect("create");
+        assert_eq!(nt_delete_file(&mut store, "\\sd"), NtStatus::SUCCESS);
+        let _ = handle;
+        // non-share-delete open: deletion is a sharing violation
+        let (_handle2, _) = nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\nsd",
+            0x1f01ff,
+            0,
+            crate::file::FILE_CREATE,
+            0,
+            0,
+        )
+        .expect("create");
+        assert_eq!(
+            nt_delete_file(&mut store, "\\nsd"),
+            NtStatus::SHARING_VIOLATION
+        );
+        // after the close hook equivalent (manual count decrement), deletion succeeds
+        let index = store.find_index("\\nsd").expect("present");
+        store.note_close(index, false);
+        assert_eq!(nt_delete_file(&mut store, "\\nsd"), NtStatus::SUCCESS);
+        assert_eq!(
+            nt_delete_file(&mut store, "\\nsd"),
+            NtStatus::OBJECT_NAME_NOT_FOUND
+        );
+    }
+
+    #[test]
     fn query_directory_file_enumerates_entries() {
         let mut objects = ObjectTable::<8>::new();
         let mut handles = HandleTable::<8>::new();
@@ -11258,8 +11332,16 @@ mod tests {
         store
             .create_file("\\nd\\f", crate::file::FILE_CREATE, 1)
             .expect("child");
-        let (handle, _) = nt_open_file(&mut objects, &mut handles, &mut store, "\\nd", 0x1f01ff, 1)
-            .expect("open");
+        let (handle, _) = nt_open_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\nd",
+            0x1f01ff,
+            7,
+            1,
+        )
+        .expect("open");
         let mut output = [0u8; 512];
         assert_eq!(
             nt_query_directory_file(
@@ -11358,9 +11440,16 @@ mod tests {
         store
             .create_file("\\nf", crate::file::FILE_CREATE, 1)
             .expect("file");
-        let (file_handle, _) =
-            nt_open_file(&mut objects, &mut handles, &mut store, "\\nf", 0x1f01ff, 1)
-                .expect("open file");
+        let (file_handle, _) = nt_open_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\nf",
+            0x1f01ff,
+            7,
+            1,
+        )
+        .expect("open file");
         assert_eq!(
             nt_query_directory_file(
                 &objects,
@@ -11446,6 +11535,7 @@ mod tests {
             &mut store,
             "\\cx",
             0x1f01ff,
+            7,
             crate::file::FILE_CREATE,
             0,
             0,
@@ -11472,6 +11562,7 @@ mod tests {
             &mut store,
             "\\cs",
             0x1f01ff,
+            7,
             crate::file::FILE_CREATE,
             0,
             0,

@@ -17,6 +17,8 @@ pub enum FileStoreError {
     TableFull,
     ContentTooLarge,
     InvalidFile,
+    /// Deletion conflicted with an open lacking FILE_SHARE_DELETE.
+    SharingViolation,
 }
 
 /// NtCreateFile creation dispositions.
@@ -61,6 +63,8 @@ struct FileEntry {
     is_directory: bool,
     scan_index: u8,
     locks: [Option<ByteRangeLock>; 2],
+    open_count: u8,
+    share_delete_count: u8,
 }
 
 impl FileEntry {
@@ -76,6 +80,8 @@ impl FileEntry {
             is_directory: false,
             scan_index: 0,
             locks: [None; 2],
+            open_count: 0,
+            share_delete_count: 0,
         }
     }
 }
@@ -448,8 +454,33 @@ impl<const FILES: usize> FileStore<FILES> {
         let Some(index) = self.find(path) else {
             return Err(FileStoreError::NotFound);
         };
+        let entry = self.entries[index].expect("indexed entry");
+        if entry.open_count > entry.share_delete_count {
+            return Err(FileStoreError::SharingViolation);
+        }
         self.entries[index] = None;
         Ok(())
+    }
+
+    /// Record an open of the entry at `index`; `share_delete` marks opens
+    /// granting FILE_SHARE_DELETE. Counts saturate rather than overflowing.
+    pub fn note_open(&mut self, index: usize, share_delete: bool) {
+        if let Some(entry) = self.entries.get_mut(index).and_then(Option::as_mut) {
+            entry.open_count = entry.open_count.saturating_add(1);
+            if share_delete {
+                entry.share_delete_count = entry.share_delete_count.saturating_add(1);
+            }
+        }
+    }
+
+    /// Record a close of one open of the entry at `index`.
+    pub fn note_close(&mut self, index: usize, share_delete: bool) {
+        if let Some(entry) = self.entries.get_mut(index).and_then(Option::as_mut) {
+            entry.open_count = entry.open_count.saturating_sub(1);
+            if share_delete {
+                entry.share_delete_count = entry.share_delete_count.saturating_sub(1);
+            }
+        }
     }
 
     /// Returns the current file-object position.

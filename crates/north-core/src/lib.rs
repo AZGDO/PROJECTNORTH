@@ -70,6 +70,7 @@ impl NtStatus {
     pub const NO_MEMORY: Self = Self(0xC000_0017);
     pub const CONFLICTING_ADDRESSES: Self = Self(0xC000_0018);
     pub const MEMORY_NOT_ALLOCATED: Self = Self(0xC000_00A0);
+    pub const SHARING_VIOLATION: Self = Self(0xC000_0043);
     pub const FREE_VM_NOT_AT_BASE: Self = Self(0xC000_009F);
     pub const UNABLE_TO_FREE_VM: Self = Self(0xC000_001A);
     pub const NOT_COMMITTED: Self = Self(0xC000_002D);
