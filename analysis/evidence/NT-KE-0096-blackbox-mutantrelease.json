@@ -1,0 +1,10 @@
+{
+  "spec": "NT-KE-0096",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "release_unowned": "0xc0000046",
+    "release_once_owned": "0x0",
+    "release_over_depth": "0xc0000046"
+  }
+}

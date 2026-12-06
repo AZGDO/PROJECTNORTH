@@ -1,0 +1,18 @@
+id = "NT-KE-0096"
+title = "Mutant release ownership probes"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/executive_sync.rs"
+tests = ["analysis/evidence/NT-KE-0096-blackbox-mutantrelease.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Releasing an unowned mutant is STATUS_MUTANT_NOT_OWNED and releasing beyond the recursion depth is also STATUS_MUTANT_NOT_OWNED."
+preconditions = ["user caller", "mutant handle"]
+requirements = ["unowned releases are STATUS_MUTANT_NOT_OWNED", "over-releases are STATUS_MUTANT_NOT_OWNED"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Mutant release ownership probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
