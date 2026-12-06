@@ -1,0 +1,18 @@
+id = "NT-PS-0079"
+title = "Process suspend resume depth probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0079-blackbox-suspenddepth.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Repeated process suspends and resumes succeed trivially; bogus handles are STATUS_INVALID_HANDLE and wrong object types are STATUS_OBJECT_TYPE_MISMATCH."
+preconditions = ["user caller", "process handle"]
+requirements = ["repeats succeed trivially", "bogus handles are STATUS_INVALID_HANDLE", "type mismatches are STATUS_OBJECT_TYPE_MISMATCH"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Suspend depth probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

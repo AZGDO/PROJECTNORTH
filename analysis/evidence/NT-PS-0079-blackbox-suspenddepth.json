@@ -1,0 +1,13 @@
+{
+  "spec": "NT-PS-0079",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "suspend": "0x0",
+    "suspend_again": "0x0",
+    "resume": "0x0",
+    "resume_again": "0x0",
+    "suspend_bogus": "0xc0000008",
+    "suspend_wrongtype": "0xc0000024"
+  }
+}
