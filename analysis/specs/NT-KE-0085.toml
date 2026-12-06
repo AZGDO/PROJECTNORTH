@@ -1,0 +1,18 @@
+id = "NT-KE-0085"
+title = "Timer set validation probes"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-KE-0085-blackbox-timerset.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Setting timers validates positional parameters: negative periods are STATUS_INVALID_PARAMETER_6; null due-time pointers fault; setting through non-timer handles is STATUS_OBJECT_TYPE_MISMATCH; absolute due times in the past are accepted; cancellation reports whether the timer was signaled."
+preconditions = ["user caller"]
+requirements = ["negative periods are STATUS_INVALID_PARAMETER_6", "null due-time pointers fault", "non-timer handles are STATUS_OBJECT_TYPE_MISMATCH", "past absolute due times succeed", "cancel reports the signaled state"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Timer set validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

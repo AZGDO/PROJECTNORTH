@@ -1,0 +1,13 @@
+{
+  "spec": "NT-KE-0085",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "set_rel": "0x0",
+    "cancel_unsignaled": "0x0 state 0",
+    "set_negperiod": "0xc00000f4",
+    "set_abs_past": "0x0",
+    "set_on_event": "0xc0000024",
+    "set_nulldue": "0xc0000005"
+  }
+}

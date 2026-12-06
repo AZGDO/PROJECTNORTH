@@ -8637,8 +8637,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
         }
         let period_milliseconds = period as u32 as i32;
+        // Probe-corrected NT-KE-0085: negative periods are positional
+        // STATUS_INVALID_PARAMETER_6.
         if period_milliseconds < 0 {
-            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_6.0);
         }
         let period_ticks = u64::try_from(period_milliseconds)
             .map_err(|_| ())
