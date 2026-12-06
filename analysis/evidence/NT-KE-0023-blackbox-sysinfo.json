@@ -1,0 +1,39 @@
+{
+  "note": "windows build 20348; NtQuerySystemInformation class 0 SystemBasicInformation",
+  "results": {
+    "len0": "0xc0000004",
+    "retlen0": 64,
+    "query0": "0xc0000004",
+    "retlen": 64,
+    "u32s_first12": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "u64s": [
+      "0x0",
+      "0x0",
+      "0x0",
+      "0x0",
+      "0x0",
+      "0x0",
+      "0x0",
+      "0x0",
+      "0x0",
+      "0x0",
+      "0x0",
+      "0x0"
+    ],
+    "bogus_class": "0xc0000003",
+    "len64": "0x0"
+  }
+}

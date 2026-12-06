@@ -1,0 +1,29 @@
+id = "NT-KE-0023"
+title = "NtQuerySystemInformation SystemBasicInformation foundation"
+state = "specified"
+owner = "kernel"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0023-blackbox-sysinfo.json: Windows build 20348 system information query probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered system basic information query success and error paths (syscall system information query proof ok)",
+]
+
+[behavior]
+summary = "NtQuerySystemInformation class 0 requires an exactly 64-byte output buffer and writes SYSTEM_BASIC_INFORMATION machine values; unknown classes are STATUS_INVALID_INFO_CLASS and wrong lengths STATUS_INFO_LENGTH_MISMATCH with the required length reported."
+preconditions = ["single-processor proof machine"]
+requirements = [
+    "class 0 with exactly 64 bytes succeeds",
+    "oversized or undersized buffers are STATUS_INFO_LENGTH_MISMATCH",
+    "unknown information classes are STATUS_INVALID_INFO_CLASS",
+    "the required length of 64 is reported through the return-length output",
+]
+uncertainty = [
+    "populated values are proof-machine constants (page size 4096, allocation granularity 65536, one processor); timer granularity and reserved-field semantics are approximations",
+    "which lengths Windows accepts per class beyond the exact-length observation, field-level contents, and cross-build differences remain unverified",
+]
+
+[provenance]
+notes = "Behavioral facts probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

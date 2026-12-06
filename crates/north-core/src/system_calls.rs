@@ -3733,6 +3733,41 @@ pub fn nt_query_object_type_information<const N: usize, const H: usize>(
     NtStatus::SUCCESS
 }
 
+pub const SYSTEM_BASIC_INFORMATION_CLASS: u32 = 0;
+pub const SYSTEM_BASIC_INFORMATION_BYTES: usize = 64;
+
+/// Narrow NtQuerySystemInformation SystemBasicInformation foundation:
+/// exact-length 64-byte output with proof-world machine values. Reserved
+/// fields are zero. Field layout follows the x64 SYSTEM_BASIC_INFORMATION
+/// contract: reserved u32, timer granularity u32, two reserved u32s, page
+/// size u32, allocation granularity u32, minimum/maximum user addresses,
+/// active processor affinity mask, processor count byte, and zero padding.
+pub fn nt_query_system_basic_information(
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+) -> NtStatus {
+    if information_class != SYSTEM_BASIC_INFORMATION_CLASS {
+        return NtStatus::INVALID_INFO_CLASS;
+    }
+    *return_length = SYSTEM_BASIC_INFORMATION_BYTES;
+    if output.len() != SYSTEM_BASIC_INFORMATION_BYTES {
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    output.fill(0);
+    let mut write32 = |offset: usize, value: u32| {
+        output[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    write32(4, 156250);
+    write32(16, 4096);
+    write32(20, 65536);
+    output[24..32].copy_from_slice(&0x10000u64.to_le_bytes());
+    output[32..40].copy_from_slice(&0x0000_7fff_ffff_efffu64.to_le_bytes());
+    output[40..48].copy_from_slice(&1u64.to_le_bytes());
+    output[48] = 1;
+    NtStatus::SUCCESS
+}
+
 pub fn nt_query_object_basic_information<const N: usize, const H: usize>(
     objects: &ObjectTable<N>,
     handles: &HandleTable<H>,
@@ -6225,6 +6260,28 @@ mod tests {
             NtStatus::INFO_LENGTH_MISMATCH
         );
         assert_eq!(small_len, 28);
+    }
+
+    #[test]
+    fn query_system_basic_information_requires_exact_length() {
+        let mut output = [0u8; SYSTEM_BASIC_INFORMATION_BYTES];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_system_basic_information(0, &mut output, &mut return_length),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 64);
+        assert_eq!(u32::from_le_bytes(output[16..20].try_into().unwrap()), 4096);
+        assert_eq!(output[48], 1);
+        let mut short = [0u8; 32];
+        assert_eq!(
+            nt_query_system_basic_information(0, &mut short, &mut return_length),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(
+            nt_query_system_basic_information(0xffff, &mut output, &mut return_length),
+            NtStatus::INVALID_INFO_CLASS
+        );
     }
 
     #[test]

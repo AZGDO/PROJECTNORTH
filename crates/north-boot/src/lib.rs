@@ -496,6 +496,7 @@ const SYSCALL_OPEN_SYMLINK_SERVICE: u64 = 0x138;
 const SYSCALL_QUERY_SYMLINK_SERVICE: u64 = 0x16b;
 const SYSCALL_MAKE_PERMANENT_SERVICE: u64 = 0x118;
 const SYSCALL_MAKE_TEMPORARY_SERVICE: u64 = 0x119;
+const SYSCALL_QUERY_SYSTEM_INFORMATION_SERVICE: u64 = 0x36;
 const SYSCALL_MAP_VIEW_SERVICE: u64 = 0x28;
 const SYSCALL_UNMAP_VIEW_SERVICE: u64 = 0x2a;
 const SYSCALL_OPEN_DIRECTORY_SERVICE: u64 = 0x58;
@@ -1086,6 +1087,44 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     argument2: u64,
     argument3: u64,
 ) -> u64 {
+    if service == SYSCALL_QUERY_SYSTEM_INFORMATION_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument1 == 0 || argument2 > 512 {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+        }
+        if !unsafe { probe_user_writable_memory(root, argument1, argument2 as usize) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut output = [0u8; 512];
+        let mut return_length = 0usize;
+        let capacity = usize::try_from(argument2).unwrap_or(0).min(512);
+        let status = north_core::system_calls::nt_query_system_basic_information(
+            argument0 as u32,
+            &mut output[..capacity],
+            &mut return_length,
+        );
+        if argument3 != 0 {
+            if !unsafe { probe_user_writable_memory(root, argument3, 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let length32 = u32::try_from(return_length).unwrap_or(u32::MAX);
+            let length = length32.to_le_bytes();
+            if !unsafe { write_user_memory(root, argument3, length.as_ptr(), 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
+        if status != north_core::NtStatus::SUCCESS {
+            return u64::from(status.0);
+        }
+        if !unsafe { write_user_memory(root, argument1, output.as_ptr(), return_length) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        serial::print_str(
+            "NORTH: syscall system information query proof ok
+",
+        );
+        return 0;
+    }
     if service == SYSCALL_MAKE_PERMANENT_SERVICE || service == SYSCALL_MAKE_TEMPORARY_SERVICE {
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -6521,6 +6560,37 @@ unsafe fn enter_syscall_user_mode_proof(
         0x41, 0x89, 0xc2, // mov r10d, eax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
+        0x45, 0x31, 0xd2, // xor r10d, r10d (SystemBasicInformation class 0)
+        0x48, 0xba, 0xa0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 1120 (information buffer)
+        0x41, 0xb8, 0x40, 0x00, 0x00, 0x00, // mov r8d, 64 (exact length)
+        0x49, 0xb9, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 960 (return length)
+        0xb8, 0x36, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_SYSTEM_INFORMATION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if system information query failed
+        0x41, 0xba, 0xff, 0xff, 0x00, 0x00, // mov r10d, 0xffff (bogus class)
+        0x48, 0xba, 0xa0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 1120
+        0x41, 0xb8, 0x40, 0x00, 0x00, 0x00, // mov r8d, 64
+        0x45, 0x31, 0xc9, // xor r9d, r9d (no return length)
+        0xb8, 0x36, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_SYSTEM_INFORMATION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x03, 0x00, 0x00, 0xc0, // cmp eax, STATUS_INVALID_INFO_CLASS
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if bogus class was not rejected
+        0x45, 0x31, 0xd2, // xor r10d, r10d (class 0)
+        0x48, 0xba, 0xa0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 1120
+        0x41, 0xb8, 0x20, 0x00, 0x00, 0x00, // mov r8d, 32 (wrong length)
+        0x45, 0x31, 0xc9, // xor r9d, r9d
+        0xb8, 0x36, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_SYSTEM_INFORMATION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x04, 0x00, 0x00, 0xc0, // cmp eax, STATUS_INFO_LENGTH_MISMATCH
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if wrong length was not rejected
         0x48, 0xc7, 0xc0, 0x30, 0x00, 0x00, 0x00, // mov rax, 48
         0x48, 0xa3, 0x40, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 704], rax (OBJECT_ATTRIBUTES length)
