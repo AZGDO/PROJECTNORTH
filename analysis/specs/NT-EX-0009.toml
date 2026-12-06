@@ -1,0 +1,18 @@
+id = "NT-EX-0009"
+title = "WNF state name validation semantics"
+state = "specified"
+owner = "ex"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-EX-0009-blackbox-wnf.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
+
+[behavior]
+summary = "Windows Notification Facility state queries, updates, creation, deletion, subscription, and meta-queries probe output or buffer arguments first as STATUS_ACCESS_VIOLATION when passed null arguments."
+preconditions = ["user caller"]
+requirements = ["null WNF query, update, create, delete, and subscription arguments fault"]
+uncertainty = ["real WNF state storage, name allocation, and subscription delivery are unimplemented; probe build is not a declared target build"]
+
+[provenance]
+notes = "Validation return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
