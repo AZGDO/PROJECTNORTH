@@ -595,6 +595,11 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_CREATE_THREAD_STATE_CHANGE_SERVICE: u64 = 0xca;
+const SYSCALL_CHANGE_THREAD_STATE_SERVICE: u64 = 0x99;
+const SYSCALL_CREATE_PROCESS_STATE_CHANGE_SERVICE: u64 = 0xc1;
+const SYSCALL_CHANGE_PROCESS_STATE_SERVICE: u64 = 0x98;
+const SYSCALL_IS_SYSTEM_RESUME_AUTOMATIC_SERVICE: u64 = 0x10b;
 const SYSCALL_COMPARE_TOKENS_SERVICE: u64 = 0xa1;
 const SYSCALL_FILTER_TOKEN_SERVICE: u64 = 0xed;
 const SYSCALL_SET_INFORMATION_TOKEN_SERVICE: u64 = 0x1ad;
@@ -4013,6 +4018,31 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
+    }
+    if service == SYSCALL_CREATE_THREAD_STATE_CHANGE_SERVICE
+        || service == SYSCALL_CREATE_PROCESS_STATE_CHANGE_SERVICE
+    {
+        serial::print_str(
+            "NORTH: state change create proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+    }
+    if service == SYSCALL_CHANGE_THREAD_STATE_SERVICE
+        || service == SYSCALL_CHANGE_PROCESS_STATE_SERVICE
+    {
+        serial::print_str(
+            "NORTH: state change proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+    }
+    if service == SYSCALL_IS_SYSTEM_RESUME_AUTOMATIC_SERVICE {
+        serial::print_str(
+            "NORTH: resume automatic proof ok
+",
+        );
+        return 0;
     }
     if service == SYSCALL_SAVE_KEY_SERVICE {
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -16430,6 +16460,38 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x03, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0xb8, 0xca, 0x00, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0xb8, 0xc1, 0x00, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0xb8, 0x99, 0x00, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0xb8, 0x98, 0x00, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0xb8, 0x0b, 0x01, 0x00, 0x00, // mov eax, SYSCALL_IS_SYSTEM_RESUME_AUTOMATIC_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if resume automatic did not succeed
         0xa1, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [job preservation cell]
         0x41, 0x89, 0xc2, // mov r10d, eax

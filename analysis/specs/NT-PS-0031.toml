@@ -1,0 +1,18 @@
+id = "NT-PS-0031"
+title = "Thread and process state change validation and resume automatic semantics"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-PS-0031-blackbox-statechange.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
+
+[behavior]
+summary = "NtCreateThreadStateChange and NtCreateProcessStateChange validate creation arguments as STATUS_INVALID_PARAMETER, NtChangeThreadState and NtChangeProcessState report non-state-change handles as STATUS_OBJECT_TYPE_MISMATCH, and NtIsSystemResumeAutomatic succeeds unconditionally."
+preconditions = ["user caller"]
+requirements = ["null state change creation arguments are STATUS_INVALID_PARAMETER", "bogus state change handles are STATUS_OBJECT_TYPE_MISMATCH", "resume automatic queries succeed"]
+uncertainty = ["real power state change object semantics and thread execution state enforcement are unimplemented; probe build is not a declared target build"]
+
+[provenance]
+notes = "Validation return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
