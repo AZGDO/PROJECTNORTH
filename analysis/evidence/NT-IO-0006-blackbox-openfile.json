@@ -1,0 +1,12 @@
+{
+ "probe": "windows build 20348 live ctypes/ntdll open/delete file",
+ "results": {
+  "open_missing": "-0x3fffffcc",
+  "create": "0x0",
+  "create_iosbinfo": 2,
+  "open_existing": "0x0",
+  "open_iosbinfo": 1,
+  "delete_existing": "0x0",
+  "delete_missing": "-0x3fffffcc"
+ }
+}

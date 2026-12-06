@@ -516,6 +516,8 @@ const SYSCALL_READ_FILE_SERVICE: u64 = 0x06;
 const SYSCALL_WRITE_FILE_SERVICE: u64 = 0x08;
 const SYSCALL_QUERY_INFORMATION_FILE_SERVICE: u64 = 0x11;
 const SYSCALL_SET_INFORMATION_FILE_SERVICE: u64 = 0x27;
+const SYSCALL_OPEN_FILE_SERVICE: u64 = 0x33;
+const SYSCALL_DELETE_FILE_SERVICE: u64 = 0xdb;
 const SYSCALL_MAP_VIEW_SERVICE: u64 = 0x28;
 const SYSCALL_UNMAP_VIEW_SERVICE: u64 = 0x2a;
 const SYSCALL_OPEN_DIRECTORY_SERVICE: u64 = 0x58;
@@ -1527,6 +1529,88 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
             Err(status) => u64::from(status.0),
         };
+    }
+    if service == SYSCALL_OPEN_FILE_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut oa_header = [0u8; 48];
+        if argument2 == 0
+            || !unsafe { copy_user_memory(root, argument2, oa_header.as_mut_ptr(), 48) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let name_ptr = u64::from_le_bytes(oa_header[16..24].try_into().unwrap_or([0; 8]));
+        if name_ptr == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let mut path_storage = [0u8; 128];
+        let Some(path_len) =
+            (unsafe { copy_user_unicode_ascii(root, name_ptr, &mut path_storage) })
+        else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let Ok(path) = core::str::from_utf8(&path_storage[..path_len]) else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let store = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_FILE_STORE) };
+        let opened =
+            north_core::system_calls::nt_open_file(objects, handles, store, path, argument1 as u32);
+        return match opened {
+            Ok((handle, information)) => {
+                let bytes = handle.to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 4) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                if argument3 != 0 {
+                    if !unsafe { probe_user_writable_memory(root, argument3, 16) } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                    let zero = 0u32.to_le_bytes();
+                    if !unsafe { write_user_memory(root, argument3, zero.as_ptr(), 4) } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                    let info = (information as u64).to_le_bytes();
+                    if !unsafe { write_user_memory(root, argument3 + 8, info.as_ptr(), 8) } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                }
+                serial::print_str("NORTH: file syscall open proof ok\n");
+                0
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_DELETE_FILE_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let mut oa_header = [0u8; 48];
+        if argument0 == 0
+            || !unsafe { copy_user_memory(root, argument0, oa_header.as_mut_ptr(), 48) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let name_ptr = u64::from_le_bytes(oa_header[16..24].try_into().unwrap_or([0; 8]));
+        if name_ptr == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let mut path_storage = [0u8; 128];
+        let Some(path_len) =
+            (unsafe { copy_user_unicode_ascii(root, name_ptr, &mut path_storage) })
+        else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let Ok(path) = core::str::from_utf8(&path_storage[..path_len]) else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let store = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_FILE_STORE) };
+        let status = north_core::system_calls::nt_delete_file(store, path);
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str("NORTH: file syscall delete proof ok\n");
+        }
+        return u64::from(status.0);
     }
     if service == SYSCALL_QUERY_INFORMATION_FILE_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -8998,6 +9082,93 @@ unsafe fn enter_syscall_user_mode_proof(
         0x3d, 0x03, 0x00, 0x00, 0xc0, // cmp eax, STATUS_INVALID_INFO_CLASS
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if bogus class was not rejected
+        0x48, 0xb8, 0x5c, 0x00, 0x6e, 0x00, 0x66, 0x00, 0x6c, 0x00, // mov rax, UTF16 "\\nfl"
+        0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 760], rax (file path bytes)
+        0x48, 0xb8, 0x08, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 10 << 16) | length 8
+        0x48, 0xa3, 0xf0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 784], rax (path header)
+        0x48, 0xb8, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 760
+        0x48, 0xa3, 0xf8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 776], rax (buffer pointer)
+        0x48, 0xc7, 0xc0, 0x30, 0x00, 0x00, 0x00, // mov rax, 48
+        0x48, 0xa3, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 840], rax (OBJECT_ATTRIBUTES length)
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0xc0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 832], rax (null root)
+        0x48, 0xa3, 0xd8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 808], rax (null security descriptor)
+        0x48, 0xa3, 0xe0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 800], rax (null security qos)
+        0x48, 0xb8, 0xf0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 784
+        0x48, 0xa3, 0xc8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 824], rax (ObjectName pointer)
+        0x48, 0xb8, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, OBJ_CASE_INSENSITIVE
+        0x48, 0xa3, 0xd0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 816], rax (attributes)
+        0x49, 0xba, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 728 (open handle output)
+        0xba, 0xff, 0x01, 0x1f, 0x00, // mov edx, FILE_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES)
+        0x49, 0xb9, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 960 (io status block)
+        0xb8, 0x33, 0x00, 0x00, 0x00, // mov eax, SYSCALL_OPEN_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if file open failed
+        0x48, 0xa1, 0x48, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 952] (iosb information)
+        0x83, 0xf8, 0x01, // cmp eax, 1 (FILE_OPENED)
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if open information mismatched
+        0x48, 0xb8, 0x5c, 0x00, 0x6e, 0x00, 0x7a, 0x00, 0x7a,
+        0x00, // mov rax, UTF16 "\\nzz" (missing file)
+        0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 760], rax
+        0x49, 0xba, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 728
+        0xba, 0xff, 0x01, 0x1f, 0x00, // mov edx, FILE_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840
+        0x49, 0xb9, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 960
+        0xb8, 0x33, 0x00, 0x00, 0x00, // mov eax, SYSCALL_OPEN_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x34, 0x00, 0x00, 0xc0, // cmp eax, STATUS_OBJECT_NAME_NOT_FOUND
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if missing file open was not rejected
+        0x49, 0xba, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES, still missing path)
+        0xb8, 0xdb, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DELETE_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x34, 0x00, 0x00, 0xc0, // cmp eax, STATUS_OBJECT_NAME_NOT_FOUND
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if missing file delete was not rejected
+        0x48, 0xb8, 0x5c, 0x00, 0x6e, 0x00, 0x66, 0x00, 0x6c,
+        0x00, // mov rax, UTF16 "\\nfl" (existing file)
+        0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 760], rax
+        0x49, 0xba, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES)
+        0xb8, 0xdb, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DELETE_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if existing file delete failed
+        0x49, 0xba, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES)
+        0xb8, 0xdb, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DELETE_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x34, 0x00, 0x00, 0xc0, // cmp eax, STATUS_OBJECT_NAME_NOT_FOUND
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if repeated delete was not rejected
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof

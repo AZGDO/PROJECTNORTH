@@ -202,6 +202,18 @@ impl<const FILES: usize> FileStore<FILES> {
         Ok(length)
     }
 
+    /// Deletes a file by path.
+    ///
+    /// # Errors
+    /// Returns [`FileStoreError::NotFound`] when the path does not exist.
+    pub fn delete_file(&mut self, path: &str) -> Result<(), FileStoreError> {
+        let Some(index) = self.find(path) else {
+            return Err(FileStoreError::NotFound);
+        };
+        self.entries[index] = None;
+        Ok(())
+    }
+
     /// Returns the current file-object position.
     #[must_use]
     pub fn position(&self, index: usize) -> Option<u64> {

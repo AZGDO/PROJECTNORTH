@@ -79,6 +79,8 @@ PROOF_MARKERS = [
     "NORTH: file syscall read proof ok",
     "NORTH: file syscall query information proof ok",
     "NORTH: file syscall set information proof ok",
+    "NORTH: file syscall open proof ok",
+    "NORTH: file syscall delete proof ok",
     "NORTH: object syscall permanence proof ok",
     "NORTH: object syscall set previous proof ok",
     "NORTH: object syscall pulse proof ok",

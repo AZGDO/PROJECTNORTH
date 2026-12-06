@@ -3991,6 +3991,36 @@ fn registry_key_index<const N: usize, const H: usize>(
     Ok((metadata - 1) as usize)
 }
 
+/// Narrow NtOpenFile foundation: open an existing file only.
+pub fn nt_open_file<const N: usize, const H: usize, const FILES: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    store: &mut crate::file::FileStore<FILES>,
+    path: &str,
+    desired_access: u32,
+) -> Result<(u32, u32), NtStatus> {
+    nt_create_file(
+        objects,
+        handles,
+        store,
+        path,
+        desired_access,
+        crate::file::FILE_OPEN,
+    )
+}
+
+/// Narrow NtDeleteFile foundation: remove a file by object-name path.
+pub fn nt_delete_file<const FILES: usize>(
+    store: &mut crate::file::FileStore<FILES>,
+    path: &str,
+) -> NtStatus {
+    match store.delete_file(path) {
+        Ok(()) => NtStatus::SUCCESS,
+        Err(crate::file::FileStoreError::NotFound) => NtStatus::OBJECT_NAME_NOT_FOUND,
+        Err(_) => NtStatus::UNSUCCESSFUL,
+    }
+}
+
 pub const FILE_STANDARD_INFORMATION_CLASS: u32 = 5;
 pub const FILE_POSITION_INFORMATION_CLASS: u32 = 14;
 
@@ -6944,6 +6974,31 @@ mod tests {
         assert_eq!(
             nt_query_process_basic_information(0xffff, &mut output, &mut return_length),
             NtStatus::INVALID_INFO_CLASS
+        );
+    }
+
+    #[test]
+    fn file_open_and_delete_semantics() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut store = crate::file::FileStore::<4>::default();
+        assert!(nt_open_file(&mut objects, &mut handles, &mut store, "\\gone", 0x1f01ff).is_err());
+        nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\here",
+            0x1f01ff,
+            crate::file::FILE_CREATE,
+        )
+        .expect("create");
+        let (_, info) =
+            nt_open_file(&mut objects, &mut handles, &mut store, "\\here", 0x1f01ff).expect("open");
+        assert_eq!(info, crate::file::FILE_OPENED_INFO);
+        assert_eq!(nt_delete_file(&mut store, "\\here"), NtStatus::SUCCESS);
+        assert_eq!(
+            nt_delete_file(&mut store, "\\here"),
+            NtStatus::OBJECT_NAME_NOT_FOUND
         );
     }
 

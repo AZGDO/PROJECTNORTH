@@ -1,0 +1,28 @@
+id = "NT-IO-0006"
+title = "File open and delete syscall foundation"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-IO-0006-blackbox-openfile.json: Windows build 20348 open/delete file probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered open/delete round trip and missing-path rejections (file syscall open/delete proof markers)",
+]
+
+[behavior]
+summary = "NtOpenFile opens only existing files reporting IoStatusBlock information FILE_OPENED (1) and fails missing paths with STATUS_OBJECT_NAME_NOT_FOUND; NtDeleteFile removes the file named by object attributes, succeeding once and reporting STATUS_OBJECT_NAME_NOT_FOUND for missing or already-deleted paths."
+preconditions = ["fixed-capacity in-memory file store"]
+requirements = [
+    "opening a missing path is STATUS_OBJECT_NAME_NOT_FOUND",
+    "opening an existing file reports information 1 (FILE_OPENED)",
+    "delete succeeds once per file and repeated deletion is STATUS_OBJECT_NAME_NOT_FOUND",
+]
+uncertainty = [
+    "real deletion requires DELETE access and interacts with sharing, open handles, and delete-pending semantics; the narrow store removes files unconditionally",
+    "share-access enforcement, open-options validation, case-sensitive namespace behavior, and cross-build differences remain unverified",
+]
+
+[provenance]
+notes = "Open information values and missing-path statuses probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
