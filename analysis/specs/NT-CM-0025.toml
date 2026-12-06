@@ -1,0 +1,18 @@
+id = "NT-CM-0025"
+title = "Open key ex flag validation probes"
+state = "specified"
+owner = "cm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-cm/src/lib.rs"
+tests = ["analysis/evidence/NT-CM-0025-blackbox-openkeyex.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtOpenKeyEx rejects any nonzero open flags as positional STATUS_INVALID_PARAMETER_2 on this build."
+preconditions = ["user caller"]
+requirements = ["nonzero open flags are STATUS_INVALID_PARAMETER_2", "zero flags open normally"]
+uncertainty = ["probe build is not a declared target build", "backup-restore flag combinations unprobed"]
+
+[provenance]
+notes = "Open key ex flags probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

@@ -1,0 +1,10 @@
+{
+  "spec": "NT-CM-0025",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "openkeyex_flags0": "0x0",
+    "openkeyex_flag1": "0xc00000f2",
+    "openkeyex_allflags": "0xc00000f2"
+  }
+}
