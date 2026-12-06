@@ -1,0 +1,10 @@
+{
+  "spec": "NT-PS-0066",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "setaffinity_1": "0x0",
+    "setaffinity_0": "0xc000000d",
+    "setpriority_len4": "0xc0000004"
+  }
+}

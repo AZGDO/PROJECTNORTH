@@ -1,0 +1,18 @@
+id = "NT-PS-0066"
+title = "Thread priority and affinity set probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0066-blackbox-threadprio.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Thread affinity accepts nonzero processor masks and rejects zero masks as STATUS_INVALID_PARAMETER; priority setting requires a larger input structure than 4 bytes."
+preconditions = ["user caller", "thread pseudo handle"]
+requirements = ["zero affinity masks are STATUS_INVALID_PARAMETER", "valid affinity sets succeed", "priority inputs are length validated"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Thread priority affinity probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
