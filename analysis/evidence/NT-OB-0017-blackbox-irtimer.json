@@ -1,0 +1,1 @@
+{"id":"NT-OB-0017","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"create_ir_timer_nulls":"0xc0000005","create_lowbox_token_nulls":"0xc0000005","convert_aux_counter_nulls":"0xc0000005","query_aux_frequency_nulls":"0xc0000005","create_cross_vm_event_nulls":"0xc0000005","create_section_ex_nulls":"0xc00000f4"}}
