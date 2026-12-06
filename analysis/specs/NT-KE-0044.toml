@@ -1,0 +1,27 @@
+id = "NT-KE-0044"
+title = "NtFlushWriteBuffer and NtRaiseHardError narrow validation semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0044-blackbox-harderr.json: Windows build 20348 hard error probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered hard error validation",
+]
+
+[behavior]
+summary = "NtFlushWriteBuffer is a no-op success in the probe environment. NtRaiseHardError validates the response output pointer first as STATUS_ACCESS_VIOLATION and otherwise succeeds for a zero-count bogus hard error in the unprivileged proof environment."
+preconditions = ["unprivileged caller"]
+requirements = [
+    "NtFlushWriteBuffer returns STATUS_SUCCESS",
+    "NtRaiseHardError rejects null response output pointers as STATUS_ACCESS_VIOLATION",
+    "NtRaiseHardError with a zero-count parameter list and valid response output succeeds",
+]
+uncertainty = [
+    "real hard-error box threading, response selection, parameter marshaling, shutdown semantics, and write-ordering for flush are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

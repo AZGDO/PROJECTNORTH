@@ -6521,6 +6521,22 @@ pub fn nt_compact_keys(count: u32, array_present: bool) -> Result<(), NtStatus> 
     }
     Ok(())
 }
+/// Narrow NtFlushWriteBuffer semantics in the proof environment: success
+/// without observable output.
+pub fn nt_flush_write_buffer() -> NtStatus {
+    NtStatus::SUCCESS
+}
+
+/// Narrow NtRaiseHardError validation: the response output pointer is
+/// validated before argument interpretation, then zero-count bogus hard
+/// errors succeed in the unprivileged probe environment.
+pub fn nt_raise_hard_error(response_output_present: bool) -> NtStatus {
+    if !response_output_present {
+        return NtStatus::ACCESS_VIOLATION;
+    }
+    NtStatus::SUCCESS
+}
+
 /// Narrow shared validation for boot entry and system environment
 /// enumeration syscalls: the length pointer is validated before the
 /// privilege check exactly as probed.
@@ -11971,5 +11987,12 @@ mod tests {
             nt_validate_boot_enumeration(false),
             Err(NtStatus::ACCESS_VIOLATION)
         );
+    }
+
+    #[test]
+    fn flush_write_buffer_and_hard_error_validation() {
+        assert_eq!(nt_flush_write_buffer(), NtStatus::SUCCESS);
+        assert_eq!(nt_raise_hard_error(true), NtStatus::SUCCESS);
+        assert_eq!(nt_raise_hard_error(false), NtStatus::ACCESS_VIOLATION);
     }
 }

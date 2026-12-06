@@ -94,6 +94,8 @@ PROOF_MARKERS = [
     "NORTH: mailslot create proof ok",
     "NORTH: named pipe create proof ok",
     "NORTH: registry initialize proof ok",
+    "NORTH: flush write buffer proof ok",
+    "NORTH: hard error proof ok",
     "NORTH: sysenv enumeration proof ok",
     "NORTH: boot entry order proof ok",
     "NORTH: boot entries enumeration proof ok",

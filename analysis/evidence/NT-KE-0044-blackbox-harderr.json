@@ -1,0 +1,10 @@
+{
+  "id": "NT-KE-0044",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "flush_write_buffer": "0x0",
+    "raise_hard_error_zero_count": "0x0",
+    "raise_hard_error_null_output": "0xc0000005"
+  }
+}

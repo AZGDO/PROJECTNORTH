@@ -595,6 +595,8 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_FLUSH_WRITE_BUFFER_SERVICE: u64 = 0xf5;
+const SYSCALL_RAISE_HARD_ERROR_SERVICE: u64 = 0x175;
 const SYSCALL_ENUMERATE_SYSTEM_ENVIRONMENT_VALUES_EX_SERVICE: u64 = 0xe9;
 const SYSCALL_QUERY_BOOT_ENTRY_ORDER_SERVICE: u64 = 0x14a;
 const SYSCALL_ENUMERATE_BOOT_ENTRIES_SERVICE: u64 = 0xe7;
@@ -3372,6 +3374,28 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
             Err(status) => u64::from(status.0),
         };
+    }
+    if service == SYSCALL_FLUSH_WRITE_BUFFER_SERVICE {
+        serial::print_str(
+            "NORTH: flush write buffer proof ok
+",
+        );
+        return u64::from(north_core::system_calls::nt_flush_write_buffer().0);
+    }
+    if service == SYSCALL_RAISE_HARD_ERROR_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let output_present = match unsafe { syscall_user_stack_argument(root, 5) } {
+            Some(output_pointer) => output_pointer != 0,
+            None => false,
+        };
+        let status = north_core::system_calls::nt_raise_hard_error(output_present);
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: hard error proof ok
+",
+            );
+        }
+        return u64::from(status.0);
     }
     if service == SYSCALL_ENUMERATE_SYSTEM_ENVIRONMENT_VALUES_EX_SERVICE {
         return match north_core::system_calls::nt_validate_boot_enumeration(argument2 != 0) {
@@ -14431,6 +14455,36 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if boot entries enumeration was not privilege-rejected
+        0xb8, 0xf5, 0x00, 0x00, 0x00, // mov eax, SYSCALL_FLUSH_WRITE_BUFFER_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if flush write buffer failed
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp+0x28], 0 (response kind)
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0xe0, 0x26, 0x00,
+        0x00, // mov qword [rsp+0x30], low half of hard error output cell
+        0x48, 0xc7, 0x44, 0x24, 0x34, 0x00, 0x01, 0x00,
+        0x00, // mov qword [rsp+0x34], high half of hard error output cell
+        0x4d, 0x31, 0xd2, // xor r10, r10 (hard error status zero)
+        0x48, 0x31, 0xd2, // xor rdx, rdx (zero parameters)
+        0x4d, 0x31, 0xc0, // xor r8, r8 (parameter mask zero)
+        0x4d, 0x31, 0xc9, // xor r9, r9 (null parameter list)
+        0xb8, 0x75, 0x01, 0x00, 0x00, // mov eax, SYSCALL_RAISE_HARD_ERROR_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if hard error failed
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00, 0x00, // mov qword [rsp+0x28], 0
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp+0x30], 0 (null output)
+        0x48, 0xc7, 0x44, 0x24, 0x34, 0x00, 0x00, 0x00, 0x00, // mov qword [rsp+0x34], 0
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0x75, 0x01, 0x00, 0x00, // mov eax, SYSCALL_RAISE_HARD_ERROR_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-output hard error was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell
