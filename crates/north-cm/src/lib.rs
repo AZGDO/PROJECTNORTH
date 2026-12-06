@@ -35,13 +35,10 @@ impl FixedName {
         if name.is_empty() || name.len() > MAX_NAME_BYTES || name.bytes().any(|byte| byte == 0) {
             return Err(RegistryError::InvalidName);
         }
+        let _ = case_insensitive;
         let mut bytes = [0; MAX_NAME_BYTES];
         for (index, byte) in name.bytes().enumerate() {
-            bytes[index] = if case_insensitive {
-                byte.to_ascii_uppercase()
-            } else {
-                byte
-            };
+            bytes[index] = byte;
         }
         Ok(Self {
             bytes,
@@ -126,9 +123,25 @@ impl<const KEYS: usize, const VALUES: usize> RegistryHive<KEYS, VALUES> {
             .ok_or(RegistryError::InvalidKey)
     }
 
+    fn names_equal(case_insensitive: bool, left: FixedName, right: FixedName) -> bool {
+        let (left, right) = (left.as_bytes(), right.as_bytes());
+        if left.len() != right.len() {
+            return false;
+        }
+        if case_insensitive {
+            left.eq_ignore_ascii_case(right)
+        } else {
+            left == right
+        }
+    }
+
     fn child_index(&self, parent: usize, name: FixedName) -> Option<usize> {
         self.keys.iter().enumerate().find_map(|(index, key)| {
-            key.and_then(|node| (node.parent == Some(parent) && node.name == name).then_some(index))
+            key.and_then(|node| {
+                (node.parent == Some(parent)
+                    && Self::names_equal(self.case_insensitive, node.name, name))
+                .then_some(index)
+            })
         })
     }
 
@@ -180,11 +193,10 @@ impl<const KEYS: usize, const VALUES: usize> RegistryHive<KEYS, VALUES> {
             return Err(RegistryError::ValueTooLarge);
         }
         let normalized = self.normalize(name)?;
-        let existing = self
-            .values
-            .iter_mut()
-            .flatten()
-            .find(|value| value.key == key_index && value.name == normalized);
+        let case_insensitive = self.case_insensitive;
+        let existing = self.values.iter_mut().flatten().find(|value| {
+            value.key == key_index && Self::names_equal(case_insensitive, value.name, normalized)
+        });
         if let Some(value) = existing {
             value.value_type = value_type;
             value.data = [0; MAX_VALUE_BYTES];
@@ -215,11 +227,15 @@ impl<const KEYS: usize, const VALUES: usize> RegistryHive<KEYS, VALUES> {
     ) -> Result<RegistryValue, RegistryError> {
         self.key(key_index)?;
         let normalized = self.normalize(name)?;
+        let case_insensitive = self.case_insensitive;
         self.values
             .iter()
             .flatten()
             .copied()
-            .find(|value| value.key == key_index && value.name == normalized)
+            .find(|value| {
+                value.key == key_index
+                    && Self::names_equal(case_insensitive, value.name, normalized)
+            })
             .ok_or(RegistryError::NotFound)
     }
 
@@ -237,14 +253,27 @@ impl<const KEYS: usize, const VALUES: usize> RegistryHive<KEYS, VALUES> {
             return Err(RegistryError::KeyInUse);
         }
         let key = *self.key(key_index)?;
-        if key.child_count != 0 || key.value_count != 0 {
+        if key.child_count != 0 {
             return Err(RegistryError::KeyInUse);
+        }
+        for value in self.values.iter_mut() {
+            if value.is_some_and(|entry| entry.key == key_index) {
+                *value = None;
+            }
         }
         self.keys[key_index] = None;
         if let Some(parent) = key.parent {
             self.key_mut(parent)?.child_count -= 1;
         }
         Ok(())
+    }
+
+    /// Returns the stored ASCII-compatible name bytes of a key.
+    ///
+    /// # Errors
+    /// Returns [`RegistryError::InvalidKey`] when the index does not reference a live key.
+    pub fn key_name_bytes(&self, key_index: usize) -> Result<&[u8], RegistryError> {
+        Ok(self.key(key_index)?.name.as_bytes())
     }
 
     #[must_use]
@@ -309,7 +338,11 @@ mod tests {
         let mut hive = RegistryHive::<8, 8>::default();
         let machine = hive.create_key(0, "Machine").unwrap();
         hive.set_value(machine, "Start", REG_DWORD, &[1]).unwrap();
+        let child = hive.create_key(machine, "Child").unwrap();
         assert_eq!(hive.delete_key(machine), Err(RegistryError::KeyInUse));
+        hive.delete_key(child).unwrap();
+        hive.delete_key(machine).unwrap();
+        assert!(hive.query_value(machine, "Start").is_err());
         assert_eq!(hive.delete_key(0), Err(RegistryError::KeyInUse));
     }
 }

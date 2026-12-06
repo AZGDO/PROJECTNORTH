@@ -54,6 +54,8 @@ impl NtStatus {
     pub const HANDLE_NOT_CLOSABLE: Self = Self(0xC000_0235);
     pub const INSUFFICIENT_RESOURCES: Self = Self(0xC000_009A);
     pub const INVALID_ALIGNMENT: Self = Self(0xC000_0270);
+    pub const NO_MORE_ENTRIES: Self = Self(0x8000_001A);
+    pub const CANNOT_DELETE: Self = Self(0xC000_0121);
 
     #[must_use]
     pub const fn severity(self) -> u32 {

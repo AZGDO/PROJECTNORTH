@@ -1,0 +1,28 @@
+id = "NT-CM-0003"
+title = "Registry key enumeration and deletion syscall foundation"
+state = "specified"
+owner = "registry"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-CM-0003-blackbox-enum.json: Windows build 20348 key enumeration/deletion probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered enumerate/delete round trip (registry syscall enumerate/delete proof markers)",
+]
+
+[behavior]
+summary = "NtEnumerateKey KeyBasicInformation returns a zeroed last-write-time/title-index header with the UTF-16 subkey name at offset 16 for successive child indexes and STATUS_NO_MORE_ENTRIES past the final child; NtDeleteKey removes a key only when it has no subkeys or values, otherwise STATUS_CANNOT_DELETE."
+preconditions = ["fixed-capacity hive and proof tables", "ASCII-compatible names"]
+requirements = [
+    "index zero returns the first child name with length 16 + 2 * name bytes",
+    "the first index beyond the last child is STATUS_NO_MORE_ENTRIES",
+    "deleting a key with children is STATUS_CANNOT_DELETE; deleting emptied keys succeeds",
+]
+uncertainty = [
+    "KeyFullInformation/KeyNodeInformation classes, last-write-time values, deletion semantics for open key handles on real NT (handles keep the key object alive), value-count interaction, access checks, and cross-build differences remain unverified",
+    "enumeration order is creation order in the fixed-capacity hive; real NT ordering may differ",
+]
+
+[provenance]
+notes = "Enumeration layout, no-more-entries status, and cannot-delete status probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
