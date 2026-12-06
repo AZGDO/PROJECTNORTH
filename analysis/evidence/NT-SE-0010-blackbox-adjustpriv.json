@@ -1,0 +1,9 @@
+{
+ "target": "windows build 20348 (non-target host; low confidence)",
+ "enable_assigned": "0x0",
+ "disable_assigned": "0x0",
+ "unassigned_privilege": "0x106",
+ "disable_all": "0x0",
+ "note": "STATUS_NOT_ALL_ASSIGNED is success-class 0x106",
+ "method": "ctypes/ntdll probe toggling SeShutdownPrivilege and a bogus luid"
+}

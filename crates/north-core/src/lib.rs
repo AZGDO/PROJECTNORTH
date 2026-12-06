@@ -42,6 +42,7 @@ impl NtStatus {
     pub const ACCESS_VIOLATION: Self = Self(0xC000_0005);
     pub const DATATYPE_MISALIGNMENT: Self = Self(0x8000_0002);
     pub const PARTIAL_COPY: Self = Self(0x8000_000D);
+    pub const NOT_ALL_ASSIGNED: Self = Self(0x0000_0106);
     pub const INVALID_HANDLE: Self = Self(0xC000_0008);
     pub const INVALID_PARAMETER: Self = Self(0xC000_000D);
     pub const FILE_SYSTEM_CONTROL_REJECTED: Self = Self(0xC000_00E2);

@@ -163,6 +163,7 @@ static mut PROOF_SECTION_VIEWS: [Option<(u64, u64)>; 4] = [None; 4];
 static mut PROOF_SYMLINKS: north_core::system_calls::SymbolicLinkObjectTable<2> =
     north_core::system_calls::SymbolicLinkObjectTable::new();
 static mut PROOF_HIVE: north_cm::RegistryHive<24, 24> = north_cm::RegistryHive::new(true);
+static mut PROOF_ADJUST_TOKEN: Option<north_core::security::AccessToken<4>> = None;
 static mut PROOF_ATOM_TABLE: north_core::system_calls::AtomTable<8> =
     north_core::system_calls::AtomTable::new();
 static mut PROOF_LUID_ALLOCATOR: north_core::system_calls::LuidAllocator =
@@ -560,6 +561,7 @@ const SYSCALL_DEVICE_IO_CONTROL_FILE_SERVICE: u64 = 0x7;
 const SYSCALL_FS_CONTROL_FILE_SERVICE: u64 = 0x39;
 const SYSCALL_ALLOCATE_LOCALLY_UNIQUE_ID_SERVICE: u64 = 0x73;
 const SYSCALL_ACCESS_CHECK_SERVICE: u64 = 0x0;
+const SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE: u64 = 0x41;
 const SYSCALL_ADD_ATOM_SERVICE: u64 = 0x47;
 const SYSCALL_FIND_ATOM_SERVICE: u64 = 0x14;
 const SYSCALL_DELETE_ATOM_SERVICE: u64 = 0xd8;
@@ -1863,6 +1865,88 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         }
         serial::print_str("NORTH: file syscall query information proof ok\n");
         return 0;
+    }
+    if service == SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let _ = objects;
+        let Ok((_, type_tag, _)) = handles.inspect(argument0 as u32) else {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        };
+        if type_tag != north_core::object::ObjectTypeTag::Token {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        let token_slot = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_ADJUST_TOKEN) };
+        if token_slot.is_none() {
+            let mut subauthorities = [0u32; 15];
+            subauthorities[0] = 21;
+            subauthorities[1] = 1001;
+            let user = north_core::security::Sid {
+                revision: 1,
+                identifier_authority: [0, 0, 0, 0, 0, 5],
+                subauthority_count: 2,
+                subauthorities,
+            };
+            let Ok(mut token) = north_core::security::AccessToken::<4>::new(
+                0x3e7,
+                user,
+                north_core::security::TokenType::Primary,
+            ) else {
+                return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+            };
+            let _ = token.assign_privilege(19, false);
+            let _ = token.assign_privilege(20, false);
+            *token_slot = Some(token);
+        }
+        let Some(token) = token_slot.as_mut() else {
+            return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+        };
+        let disable_all = argument1 != 0;
+        let mut requests = [(0u32, 0u32); 8];
+        let mut count = 0usize;
+        if !disable_all && argument2 != 0 {
+            if !unsafe { probe_user_memory(root, argument2, 16) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let mut header = [0u8; 16];
+            if !unsafe { copy_user_memory(root, argument2, header.as_mut_ptr(), 16) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let entries =
+                usize::try_from(u32::from_le_bytes(header[..4].try_into().unwrap_or([0; 4])))
+                    .unwrap_or(0)
+                    .min(8);
+            if entries == 0 {
+                return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            }
+            let body_bytes = entries * 12;
+            if !unsafe { probe_user_memory(root, argument2 + 4, body_bytes + 8) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let mut body = [0u8; 104];
+            if !unsafe { copy_user_memory(root, argument2, body.as_mut_ptr(), body_bytes + 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            for (entry, request) in requests.iter_mut().enumerate().take(entries) {
+                let base = 4 + entry * 12;
+                let luid = u32::from_le_bytes(body[base..base + 4].try_into().unwrap_or([0; 4]));
+                let attributes =
+                    u32::from_le_bytes(body[base + 8..base + 12].try_into().unwrap_or([0; 4]));
+                *request = (luid, attributes);
+            }
+            count = entries;
+        }
+        let status = north_core::system_calls::nt_adjust_privileges_token(
+            token,
+            disable_all,
+            &requests[..count],
+        );
+        serial::print_str(
+            "NORTH: token adjust privileges proof ok
+",
+        );
+        return u64::from(status.0);
     }
     if service == SYSCALL_ACCESS_CHECK_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -10329,6 +10413,47 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov eax, [access status output]
         0x85, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // test eax, eax / jz past ud2 / ud2 if denied access was granted
+        0x48, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00,
+        0x00, // mov rax, privilege count 1 + luid low 19
+        0x48, 0xa3, 0xa0, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [privilege buffer], rax
+        0x48, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00,
+        0x00, // mov rax, luid high zero + attributes enabled
+        0x48, 0xa3, 0xa8, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [privilege buffer + 8], rax
+        0xa1, 0x70, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [token output] (token handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx (not disable all)
+        0x49, 0xb8, 0xa0, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, privilege buffer
+        0xb8, 0x41, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if privilege adjust failed
+        0x48, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xe7, 0x03, 0x00,
+        0x00, // mov rax, privilege count 1 + luid low 999
+        0x48, 0xa3, 0xa0, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [privilege buffer], rax
+        0xa1, 0x70, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [token output] (token handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx (not disable all)
+        0x49, 0xb8, 0xa0, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, privilege buffer
+        0xb8, 0x41, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x06, 0x01, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if unassigned privilege was not reported
+        0x49, 0xba, 0xad, 0xde, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov r10, 0xdead (bogus token handle)
+        0x31, 0xd2, // xor edx, edx
+        0x49, 0xb8, 0xa0, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, privilege buffer
+        0xb8, 0x41, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus token adjust was not rejected
         0x48, 0xc7, 0x44, 0x24, 0x28, 0x04, 0x00, 0x00,
         0x00, // mov qword [rsp + 0x28], 4 (FileBasicInformation short buffer)
         0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,

@@ -4344,6 +4344,36 @@ pub fn nt_query_information_token<const N: usize, const H: usize, const SUBJECTS
     }
 }
 
+/// Narrow NtAdjustPrivilegesToken semantics over an access token: updates
+/// privilege enablement bits, reporting STATUS_NOT_ALL_ASSIGNED when any
+/// requested privilege was never assigned to the token.
+pub fn nt_adjust_privileges_token<const SUBJECTS: usize>(
+    token: &mut crate::security::AccessToken<SUBJECTS>,
+    disable_all: bool,
+    requests: &[(u32, u32)],
+) -> NtStatus {
+    const SE_PRIVILEGE_ENABLED: u32 = 2;
+    if disable_all {
+        for bit in 0..64 {
+            let _ = token.enable_privilege(bit, false);
+        }
+        return NtStatus::SUCCESS;
+    }
+    let mut all_assigned = true;
+    for (luid, attributes) in requests {
+        if *luid >= 64 || !token.privilege_assigned(*luid) {
+            all_assigned = false;
+            continue;
+        }
+        let _ = token.enable_privilege(*luid, attributes & SE_PRIVILEGE_ENABLED != 0);
+    }
+    if all_assigned {
+        NtStatus::SUCCESS
+    } else {
+        NtStatus::NOT_ALL_ASSIGNED
+    }
+}
+
 /// Maximum bytes in a narrow atom name.
 pub const MAX_ATOM_NAME_BYTES: usize = 64;
 
@@ -7934,6 +7964,37 @@ mod tests {
             nt_delete_value_key(&objects, &handles, &mut hive, parent, "nm"),
             NtStatus::OBJECT_NAME_NOT_FOUND
         );
+    }
+
+    #[test]
+    fn adjust_privileges_token_reports_unassigned() {
+        let mut subauthorities = [0u32; 15];
+        subauthorities[0] = 21;
+        let user = crate::security::Sid {
+            revision: 1,
+            identifier_authority: [0, 0, 0, 0, 0, 5],
+            subauthority_count: 1,
+            subauthorities,
+        };
+        let mut token =
+            crate::security::AccessToken::<2>::new(1, user, crate::security::TokenType::Primary)
+                .expect("token");
+        token.assign_privilege(19, false).expect("assign");
+        assert_eq!(
+            nt_adjust_privileges_token(&mut token, false, &[(19, 2)]),
+            NtStatus::SUCCESS
+        );
+        assert!(token.privilege_enabled(19));
+        assert_eq!(
+            nt_adjust_privileges_token(&mut token, false, &[(999, 2)]),
+            NtStatus::NOT_ALL_ASSIGNED
+        );
+        assert!(!token.privilege_enabled(999));
+        assert_eq!(
+            nt_adjust_privileges_token(&mut token, true, &[]),
+            NtStatus::SUCCESS
+        );
+        assert!(!token.privilege_enabled(19));
     }
 
     #[test]
