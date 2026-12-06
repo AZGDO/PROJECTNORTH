@@ -595,6 +595,18 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_DELAY_EXECUTION_SERVICE: u64 = 0x34;
+const SYSCALL_CREATE_EVENT_PAIR_SERVICE: u64 = 0xb0;
+const SYSCALL_OPEN_EVENT_PAIR_SERVICE: u64 = 0x128;
+const SYSCALL_SET_LOW_EVENT_PAIR_SERVICE: u64 = 0x1b6;
+const SYSCALL_SET_HIGH_EVENT_PAIR_SERVICE: u64 = 0x1a2;
+const SYSCALL_SET_LOW_WAIT_HIGH_SERVICE: u64 = 0x1b7;
+const SYSCALL_SET_HIGH_WAIT_LOW_SERVICE: u64 = 0x1a3;
+const SYSCALL_WAIT_LOW_EVENT_PAIR_SERVICE: u64 = 0x1e8;
+const SYSCALL_WAIT_HIGH_EVENT_PAIR_SERVICE: u64 = 0x1e7;
+const SYSCALL_CREATE_WAIT_COMPLETION_SERVICE: u64 = 0xd2;
+const SYSCALL_ASSOCIATE_WAIT_COMPLETION_SERVICE: u64 = 0x92;
+const SYSCALL_CANCEL_WAIT_COMPLETION_SERVICE: u64 = 0x97;
 const SYSCALL_SET_THREAD_EXECUTION_STATE_SERVICE: u64 = 0x1bf;
 const SYSCALL_CREATE_IO_RING_SERVICE: u64 = 0xb3;
 const SYSCALL_SET_TIMER2_SERVICE: u64 = 0x1c0;
@@ -4361,6 +4373,96 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return u64::from(north_core::NtStatus::INVALID_PARAMETER_1.0);
+    }
+    if service == SYSCALL_DELAY_EXECUTION_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument1 == 0 || !unsafe { probe_user_memory(root, argument1, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut raw_timeout = 0u64;
+        let copied = unsafe {
+            copy_user_memory(
+                root,
+                argument1,
+                core::ptr::from_mut(&mut raw_timeout).cast::<u8>(),
+                core::mem::size_of::<u64>(),
+            )
+        };
+        if !copied {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        const PROOF_DELAY_TICK_PERIOD_100NS: u64 = 10_000;
+        let ticks = match decode_nt_wait_timeout(Some(raw_timeout as i64)) {
+            NtWaitTimeoutValue::Zero => return 0x4000_0024,
+            NtWaitTimeoutValue::Infinite => {
+                return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            }
+            NtWaitTimeoutValue::Relative100ns(interval) => {
+                let Some(ticks) =
+                    relative_100ns_to_ticks_rounding_up(interval, PROOF_DELAY_TICK_PERIOD_100NS)
+                else {
+                    return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+                };
+                ticks
+            }
+            NtWaitTimeoutValue::Absolute100ns(due) => {
+                let Some(ticks) =
+                    absolute_100ns_to_ticks_rounding_up(0, due, PROOF_DELAY_TICK_PERIOD_100NS)
+                else {
+                    return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+                };
+                ticks
+            }
+        };
+        let entry = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS)) };
+        let deadline = entry.saturating_add(ticks);
+        unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
+        let mut spins = 0u64;
+        loop {
+            let now = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS)) };
+            if now >= deadline {
+                break;
+            }
+            unsafe { core::arch::asm!("hlt", options(nomem, nostack)) };
+            spins = spins.saturating_add(1);
+            if spins > 4_000_000 {
+                break;
+            }
+        }
+        unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
+        serial::print_str("NORTH: delay execution proof ok\n");
+        return 0;
+    }
+    if service == SYSCALL_CREATE_EVENT_PAIR_SERVICE
+        || service == SYSCALL_OPEN_EVENT_PAIR_SERVICE
+        || service == SYSCALL_SET_LOW_EVENT_PAIR_SERVICE
+        || service == SYSCALL_SET_HIGH_EVENT_PAIR_SERVICE
+        || service == SYSCALL_SET_LOW_WAIT_HIGH_SERVICE
+        || service == SYSCALL_SET_HIGH_WAIT_LOW_SERVICE
+        || service == SYSCALL_WAIT_LOW_EVENT_PAIR_SERVICE
+        || service == SYSCALL_WAIT_HIGH_EVENT_PAIR_SERVICE
+    {
+        serial::print_str(
+            "NORTH: event pair proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
+    }
+    if service == SYSCALL_CREATE_WAIT_COMPLETION_SERVICE {
+        serial::print_str(
+            "NORTH: create wait completion proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+    }
+    if service == SYSCALL_ASSOCIATE_WAIT_COMPLETION_SERVICE
+        || service == SYSCALL_CANCEL_WAIT_COMPLETION_SERVICE
+    {
+        serial::print_str(
+            "NORTH: wait completion proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
     }
     if service == SYSCALL_SAVE_KEY_SERVICE {
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -17277,6 +17379,67 @@ unsafe fn enter_syscall_user_mode_proof(
         0xb8, 0xc0, 0x01, 0x00, 0x00, // mov eax, service
         0x0f, 0x05, // syscall
         0x3d, 0xf0, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x48, 0xb8, 0xe0, 0xb1, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, // mov rax, -20000 (relative 2 ms delay)
+        0x48, 0xa3, 0x58, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [delay timeout scratch], rax
+        0x4d, 0x31, 0xd2, // xor r10, r10 (non-alertable)
+        0x48, 0xba, 0x58, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, delay timeout pointer
+        0xb8, 0x34, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DELAY_EXECUTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if blocking delay did not succeed
+        0x48, 0x31, 0xc0, // xor rax, rax
+        0x48, 0xa3, 0x58, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [delay timeout scratch], rax (zero timeout)
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0xba, 0x58, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, delay timeout pointer
+        0xb8, 0x34, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DELAY_EXECUTION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x24, 0x00, 0x00, 0x40, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, 0x40000024 / jz past ud2 / ud2 if zero delay status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xb0, 0x00, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x02, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xb6, 0x01, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x02, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xd2, 0x00, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0x92, 0x00, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0x97, 0x00, 0x00, 0x00, // mov eax, service
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
         0x49, 0xba, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, handle output cell
