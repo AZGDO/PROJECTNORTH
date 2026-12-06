@@ -3597,6 +3597,24 @@ pub fn nt_set_object_handle_flags<const H: usize>(
 /// object handle. Counts and charges are derived from the fixed proof object
 /// model; namespace name size, object creation time, and complete pool/type
 /// accounting are not production semantics.
+/// Narrow NtMakeTemporaryObject/NtMakePermanentObject foundation: update the
+/// object permanent flag through a validated handle. Privilege gating for
+/// permanent objects is not yet implemented in this proof layer.
+pub fn nt_change_object_permanence<const N: usize, const H: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+    permanent: bool,
+) -> NtStatus {
+    let Ok((object, type_tag, _)) = handles.inspect(handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    match objects.set_permanent(object, type_tag, permanent) {
+        Ok(()) => NtStatus::SUCCESS,
+        Err(_) => NtStatus::INVALID_HANDLE,
+    }
+}
+
 pub fn nt_query_object_basic_information<const N: usize, const H: usize>(
     objects: &ObjectTable<N>,
     handles: &HandleTable<H>,
@@ -3616,7 +3634,10 @@ pub fn nt_query_object_basic_information<const N: usize, const H: usize>(
     }
     let references = objects.references(object, type_tag).unwrap_or(0);
     let handle_count = handles.handle_count_for_object(object, type_tag);
-    let attributes = handles.attributes(handle).unwrap_or(0);
+    let mut attributes = handles.attributes(handle).unwrap_or(0);
+    if objects.is_permanent(object, type_tag).unwrap_or(false) {
+        attributes |= 0x0000_0010;
+    }
     let security_descriptor_size = objects
         .security_descriptor(object, type_tag)
         .ok()
@@ -5996,6 +6017,48 @@ mod tests {
         assert_eq!(
             nt_close(&mut objects, &mut handles, handle),
             NtStatus::SUCCESS
+        );
+    }
+
+    #[test]
+    fn permanence_flag_round_trips_and_reports_in_query_attributes() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let object = objects.create(ObjectTypeTag::Event).expect("create");
+        let handle = handles
+            .open(&mut objects, object, ObjectTypeTag::Event, 0x1f0003)
+            .expect("open");
+        assert!(!objects.is_permanent(object, ObjectTypeTag::Event).unwrap());
+        assert_eq!(
+            nt_change_object_permanence(&mut objects, &handles, handle, true),
+            NtStatus::SUCCESS
+        );
+        assert!(objects.is_permanent(object, ObjectTypeTag::Event).unwrap());
+        let mut output = [0u8; OBJECT_BASIC_INFORMATION_BYTES];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_object_basic_information(
+                &objects,
+                &handles,
+                handle,
+                OBJECT_BASIC_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            u32::from_le_bytes(output[0..4].try_into().unwrap()) & 0x10,
+            0x10
+        );
+        assert_eq!(
+            nt_change_object_permanence(&mut objects, &handles, handle, false),
+            NtStatus::SUCCESS
+        );
+        assert!(!objects.is_permanent(object, ObjectTypeTag::Event).unwrap());
+        assert_eq!(
+            nt_change_object_permanence(&mut objects, &handles, 0xffff_ffff, true),
+            NtStatus::INVALID_HANDLE
         );
     }
 

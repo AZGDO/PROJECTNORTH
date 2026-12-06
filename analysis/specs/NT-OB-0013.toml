@@ -1,0 +1,31 @@
+id = "NT-OB-0013"
+title = "Permanent object flag and NtMakeTemporaryObject/NtMakePermanentObject foundation"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-OB-0013-blackbox-permanent.json: Windows build 20348 permanence probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered permanent-object create and make temporary/permanent round trip (object syscall permanence proof ok)",
+]
+
+[behavior]
+summary = "OBJ_PERMANENT in OBJECT_ATTRIBUTES marks objects permanent; object queries report bit 0x10 in the attributes field for permanent objects; NtMakeTemporaryObject clears and NtMakePermanentObject sets the flag through a valid handle."
+preconditions = ["fixed-capacity proof tables", "privilege model not yet implemented"]
+requirements = [
+    "OBJ_PERMANENT is accepted in object attributes and marks the created object permanent",
+    "NtMakeTemporaryObject succeeds on both temporary and permanent objects",
+    "invalid handles are STATUS_INVALID_HANDLE",
+    "query attributes report bit 0x10 for permanent objects",
+]
+uncertainty = [
+    "on Windows, creation with OBJ_PERMANENT requires SeCreatePermanentPrivilege (observed STATUS_PRIVILEGE_NOT_HELD on build 20348); the proof kernel has no privilege model yet so creation always succeeds",
+    "OBJ_PERMANENT in open (non-create) OBJECT_ATTRIBUTES is also applied in this implementation; Windows applies permanence only at creation",
+    "permanence effects on object lifetime under last-handle-close are not yet implemented",
+    "validation order and cross-build differences remain unverified",
+]
+
+[provenance]
+notes = "Behavioral facts probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

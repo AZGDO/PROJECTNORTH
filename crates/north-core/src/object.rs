@@ -67,6 +67,7 @@ struct ObjectRecord {
     type_tag: ObjectTypeTag,
     references: u32,
     metadata: u64,
+    permanent: bool,
     security: Option<SecurityDescriptorStorage>,
 }
 
@@ -100,6 +101,7 @@ impl<const N: usize> ObjectTable<N> {
             type_tag,
             references: 1,
             metadata: 0,
+            permanent: false,
             security,
         });
         Ok(index)
@@ -158,6 +160,32 @@ impl<const N: usize> ObjectTable<N> {
             DaclPresence::Present(acl) => check_access_mask(&acl, subject_sids, required_access)
                 .map_err(ObjectError::Security),
         }
+    }
+
+    pub fn set_permanent(
+        &mut self,
+        object: usize,
+        type_tag: ObjectTypeTag,
+        permanent: bool,
+    ) -> Result<(), ObjectError> {
+        self.record_mut(object, type_tag)?.permanent = permanent;
+        Ok(())
+    }
+
+    pub fn is_permanent(
+        &self,
+        object: usize,
+        type_tag: ObjectTypeTag,
+    ) -> Result<bool, ObjectError> {
+        let record = self
+            .objects
+            .get(object)
+            .and_then(Option::as_ref)
+            .ok_or(ObjectError::InvalidObject)?;
+        if record.type_tag != type_tag {
+            return Err(ObjectError::TypeMismatch);
+        }
+        Ok(record.permanent)
     }
 
     pub fn reference(&mut self, index: usize, expected: ObjectTypeTag) -> Result<(), ObjectError> {

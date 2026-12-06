@@ -34,7 +34,9 @@ use north_core::system_calls::{
     NamedSemaphoreCreateRequest, NamedTimerCreateRequest, NtWaitTimeoutValue, SemaphoreObjectTable,
     TimerObjectTable, EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
-use north_core::{ObjectAttributes, UnicodeString, OBJ_CASE_INSENSITIVE, OBJ_INHERIT, OBJ_OPENIF};
+use north_core::{
+    ObjectAttributes, UnicodeString, OBJ_CASE_INSENSITIVE, OBJ_INHERIT, OBJ_OPENIF, OBJ_PERMANENT,
+};
 use north_hal_x64::acpi::{
     parse_hpet, parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count,
     ACPI_ADDRESS_SPACE_SYSTEM_MEMORY, FADT_SIGNATURE, HPET_SIGNATURE, MADT_SIGNATURE,
@@ -492,6 +494,8 @@ const SYSCALL_CREATE_SECTION_SERVICE: u64 = 0x4a;
 const SYSCALL_CREATE_SYMLINK_SERVICE: u64 = 0xc8;
 const SYSCALL_OPEN_SYMLINK_SERVICE: u64 = 0x138;
 const SYSCALL_QUERY_SYMLINK_SERVICE: u64 = 0x16b;
+const SYSCALL_MAKE_PERMANENT_SERVICE: u64 = 0x118;
+const SYSCALL_MAKE_TEMPORARY_SERVICE: u64 = 0x119;
 const SYSCALL_MAP_VIEW_SERVICE: u64 = 0x28;
 const SYSCALL_UNMAP_VIEW_SERVICE: u64 = 0x2a;
 const SYSCALL_OPEN_DIRECTORY_SERVICE: u64 = 0x58;
@@ -693,6 +697,7 @@ struct ParsedObjectAttributesName {
     len: usize,
     named: bool,
     open_if: bool,
+    permanent: bool,
     case_insensitive: bool,
     root_directory: u64,
     handle_attributes: u32,
@@ -838,7 +843,7 @@ unsafe fn copy_object_attributes_name(
         return Err(north_core::NtStatus::ACCESS_VIOLATION);
     }
     attributes.validate()?;
-    let supported = OBJ_INHERIT | OBJ_CASE_INSENSITIVE | OBJ_OPENIF;
+    let supported = OBJ_INHERIT | OBJ_CASE_INSENSITIVE | OBJ_OPENIF | OBJ_PERMANENT;
     if attributes.security_quality_of_service != 0 || attributes.attributes & !supported != 0 {
         return Err(north_core::NtStatus::INVALID_PARAMETER);
     }
@@ -864,6 +869,7 @@ unsafe fn copy_object_attributes_name(
             len: 0,
             named: false,
             open_if: attributes.attributes & OBJ_OPENIF != 0,
+            permanent: attributes.attributes & OBJ_PERMANENT != 0,
             case_insensitive: attributes.attributes & OBJ_CASE_INSENSITIVE != 0,
             root_directory: attributes.root_directory as u64,
             handle_attributes: attributes.attributes & OBJ_INHERIT,
@@ -888,6 +894,7 @@ unsafe fn copy_object_attributes_name(
             len: 0,
             named: false,
             open_if: attributes.attributes & OBJ_OPENIF != 0,
+            permanent: attributes.attributes & OBJ_PERMANENT != 0,
             case_insensitive: attributes.attributes & OBJ_CASE_INSENSITIVE != 0,
             root_directory: attributes.root_directory as u64,
             handle_attributes: attributes.attributes & OBJ_INHERIT,
@@ -920,6 +927,7 @@ unsafe fn copy_object_attributes_name(
         len,
         named: true,
         open_if: attributes.attributes & OBJ_OPENIF != 0,
+        permanent: attributes.attributes & OBJ_PERMANENT != 0,
         case_insensitive: attributes.attributes & OBJ_CASE_INSENSITIVE != 0,
         root_directory: attributes.root_directory as u64,
         handle_attributes: attributes.attributes & OBJ_INHERIT,
@@ -1078,6 +1086,24 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     argument2: u64,
     argument3: u64,
 ) -> u64 {
+    if service == SYSCALL_MAKE_PERMANENT_SERVICE || service == SYSCALL_MAKE_TEMPORARY_SERVICE {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let permanent = service == SYSCALL_MAKE_PERMANENT_SERVICE;
+        let status = north_core::system_calls::nt_change_object_permanence(
+            objects,
+            handles,
+            argument0 as u32,
+            permanent,
+        );
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: object syscall permanence proof ok
+",
+            );
+        }
+        return u64::from(status.0);
+    }
     if service == SYSCALL_CREATE_SYMLINK_SERVICE {
         if argument1 > u64::from(u32::MAX) || argument2 == 0 || argument3 == 0 {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
@@ -1137,6 +1163,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         let status = match created {
             Ok(created) => {
+                if parsed_name.permanent {
+                    if let Ok((object, type_tag, _)) = handles.inspect(created.handle) {
+                        let _ = objects.set_permanent(object, type_tag, true);
+                    }
+                }
                 if parsed_name.handle_attributes != 0 {
                     let _ = handles.set_attributes(created.handle, parsed_name.handle_attributes);
                 }
@@ -1183,6 +1214,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         let status = match opened {
             Ok((handle, _)) => {
+                if parsed_name.permanent {
+                    if let Ok((object, type_tag, _)) = handles.inspect(handle) {
+                        let _ = objects.set_permanent(object, type_tag, true);
+                    }
+                }
                 if parsed_name.handle_attributes != 0 {
                     let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
                 }
@@ -1938,6 +1974,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         let status = match opened {
             Ok((handle, _)) => {
+                if parsed_name.permanent {
+                    if let Ok((object, type_tag, _)) = handles.inspect(handle) {
+                        let _ = objects.set_permanent(object, type_tag, true);
+                    }
+                }
                 if parsed_name.handle_attributes != 0 {
                     let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
                 }
@@ -2109,6 +2150,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         let status = match opened {
             Ok((handle, _)) => {
+                if parsed_name.permanent {
+                    if let Ok((object, type_tag, _)) = handles.inspect(handle) {
+                        let _ = objects.set_permanent(object, type_tag, true);
+                    }
+                }
                 if parsed_name.handle_attributes != 0 {
                     let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
                 }
@@ -2368,6 +2414,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         let status = match opened {
             Ok((handle, _)) => {
+                if parsed_name.permanent {
+                    if let Ok((object, type_tag, _)) = handles.inspect(handle) {
+                        let _ = objects.set_permanent(object, type_tag, true);
+                    }
+                }
                 if parsed_name.handle_attributes != 0 {
                     let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
                 }
@@ -2948,6 +2999,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         let status = match opened {
             Ok((handle, _)) => {
+                if parsed_name.permanent {
+                    if let Ok((object, type_tag, _)) = handles.inspect(handle) {
+                        let _ = objects.set_permanent(object, type_tag, true);
+                    }
+                }
                 if parsed_name.handle_attributes != 0 {
                     let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
                 }
@@ -3214,6 +3270,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         let status = match opened {
             Ok((handle, _)) => {
+                if parsed_name.permanent {
+                    if let Ok((object, type_tag, _)) = handles.inspect(handle) {
+                        let _ = objects.set_permanent(object, type_tag, true);
+                    }
+                }
                 if parsed_name.handle_attributes != 0 {
                     let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
                 }
@@ -6215,8 +6276,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x41, 0x89, 0xc2, // mov r10d, eax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
-        0x48, 0xb8, 0x6e, 0x00, 0x72, 0x00, 0x6c, 0x00, 0x00,
-        0x00, // mov rax, UTF16 "nrl"
+        0x48, 0xb8, 0x6e, 0x00, 0x72, 0x00, 0x6c, 0x00, 0x00, 0x00, // mov rax, UTF16 "nrl"
         0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 760], rax
         0x48, 0xb8, 0x06, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00,
@@ -6246,8 +6306,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov rax, OBJ_CASE_INSENSITIVE
         0x48, 0xa3, 0xd0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 816], rax (attributes)
-        0x48, 0xb8, 0x74, 0x00, 0x72, 0x00, 0x67, 0x00, 0x00,
-        0x00, // mov rax, UTF16 "trg"
+        0x48, 0xb8, 0x74, 0x00, 0x72, 0x00, 0x67, 0x00, 0x00, 0x00, // mov rax, UTF16 "trg"
         0x48, 0xa3, 0x90, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 880], rax (link target bytes)
         0x48, 0xb8, 0x06, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00,
@@ -6324,6 +6383,42 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x0b, // ud2 if queried target does not start with t
         0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 112] (link handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xb8, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, OBJ_INHERIT | OBJ_PERMANENT
+        0x48, 0xa3, 0x58, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 680], rax (attributes)
+        0x49, 0xba, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 728 (permanent event handle output)
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS
+        0x49, 0xb8, 0x40, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 704 (OBJECT_ATTRIBUTES)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (notification event)
+        0xb8, 0x48, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if permanent event creation failed
+        0xa1, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 728] (permanent event handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x19, 0x01, 0x00, 0x00, // mov eax, SYSCALL_MAKE_TEMPORARY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if make temporary failed
+        0xa1, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 728]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x18, 0x01, 0x00, 0x00, // mov eax, SYSCALL_MAKE_PERMANENT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if make permanent failed
+        0xa1, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 728]
         0x41, 0x89, 0xc2, // mov r10d, eax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall

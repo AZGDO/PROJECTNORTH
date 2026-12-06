@@ -1,0 +1,9 @@
+{
+  "note": "windows build 20348 probes",
+  "results": {
+    "create_temp": "0x0",
+    "attrs_temp": "0x0",
+    "maketemp_on_temp": "0x0",
+    "create_perm": "0xc0000061"
+  }
+}
