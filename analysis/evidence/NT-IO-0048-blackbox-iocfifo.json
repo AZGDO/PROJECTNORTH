@@ -1,0 +1,11 @@
+{
+  "spec": "NT-IO-0048",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "post_success": "0x0",
+    "remove_fifo_order": "key 0x111 then 0x333 apc correct",
+    "remove_empty_zero_timeout": "0x102",
+    "post_bogus": "0xc0000008"
+  }
+}
