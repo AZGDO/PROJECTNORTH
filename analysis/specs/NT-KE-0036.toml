@@ -1,0 +1,26 @@
+id = "NT-KE-0036"
+title = "NtDisplayString narrow validation semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0036-blackbox-displaystring.json: Windows build 20348 display string probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered display string validation",
+]
+
+[behavior]
+summary = "NtDisplayString rejects a null string pointer as STATUS_INVALID_PARAMETER and unprivileged display attempts as STATUS_PRIVILEGE_NOT_HELD."
+preconditions = ["caller without display privilege"]
+requirements = [
+    "null string is STATUS_INVALID_PARAMETER",
+    "well-formed unprivileged display is STATUS_PRIVILEGE_NOT_HELD",
+]
+uncertainty = [
+    "privileged display output, boot-video integration, and validation ordering for malformed string contents are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Privilege rejection and null-string validation probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

@@ -595,6 +595,7 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_DISPLAY_STRING_SERVICE: u64 = 0xe4;
 const SYSCALL_QUERY_DEFAULT_LOCALE_SERVICE: u64 = 0x15;
 const SYSCALL_QUERY_DEFAULT_UI_LANGUAGE_SERVICE: u64 = 0x44;
 const SYSCALL_QUERY_INSTALL_UI_LANGUAGE_SERVICE: u64 = 0x15c;
@@ -3291,6 +3292,20 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 0
             }
             Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_DISPLAY_STRING_SERVICE {
+        return match north_core::system_calls::nt_display_string(argument0 != 0) {
+            Ok(()) => 0,
+            Err(status) => {
+                if status == north_core::NtStatus::PRIVILEGE_NOT_HELD {
+                    serial::print_str(
+                        "NORTH: display string proof ok
+",
+                    );
+                }
+                u64::from(status.0)
+            }
         };
     }
     if service == SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE {
@@ -14140,6 +14155,17 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-out locale was not rejected
+        0x49, 0xba, 0x00, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, display string scratch
+        0xb8, 0xe4, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DISPLAY_STRING_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PRIVILEGE_NOT_HELD / jz past ud2 / ud2 if display string was not privilege-rejected
+        0x4d, 0x31, 0xd2, // xor r10, r10 (null string)
+        0xb8, 0xe4, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DISPLAY_STRING_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if null display string was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

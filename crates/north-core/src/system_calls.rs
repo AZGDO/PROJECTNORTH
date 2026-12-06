@@ -6412,6 +6412,15 @@ pub fn nt_query_default_locale(user_profile: bool, output_present: bool) -> Resu
     }
     Ok(0x0409)
 }
+/// Narrow NtDisplayString: the proof context holds no display privilege,
+/// so well-formed displays are STATUS_PRIVILEGE_NOT_HELD after null
+/// validation as probed.
+pub fn nt_display_string(string_present: bool) -> Result<(), NtStatus> {
+    if !string_present {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    Err(NtStatus::PRIVILEGE_NOT_HELD)
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11766,5 +11775,11 @@ mod tests {
             nt_query_default_locale(true, false),
             Err(NtStatus::ACCESS_VIOLATION)
         );
+    }
+
+    #[test]
+    fn display_string_validation() {
+        assert_eq!(nt_display_string(true), Err(NtStatus::PRIVILEGE_NOT_HELD));
+        assert_eq!(nt_display_string(false), Err(NtStatus::INVALID_PARAMETER));
     }
 }
