@@ -1,0 +1,11 @@
+{
+  "spec": "NT-PS-0072",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "createwf": "0x0",
+    "query_class7_len64": "0xc0000004",
+    "query_others": "0xc0000003",
+    "shutdownwf": "0x0"
+  }
+}

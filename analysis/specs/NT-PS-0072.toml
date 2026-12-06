@@ -1,0 +1,18 @@
+id = "NT-PS-0072"
+title = "Worker factory operation probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0072-blackbox-workerfactory.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Worker factories create over completion ports; query class 7 is the only length-validated query class among 0 through 11; shutdown succeeds trivially."
+preconditions = ["user caller", "completion port"]
+requirements = ["creation succeeds over valid ports", "most query classes are invalid", "class 7 is length validated", "shutdown succeeds"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Worker factory probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
