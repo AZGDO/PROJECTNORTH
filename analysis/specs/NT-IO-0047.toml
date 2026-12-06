@@ -1,0 +1,18 @@
+id = "NT-IO-0047"
+title = "File set information class inventory depth"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/file.rs"
+tests = ["analysis/evidence/NT-IO-0047-blackbox-filesetclassdepth.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtSetInformationFile classes separate into valid setters (4 basic, 14 position, 19 allocation, 20 end-of-file), access-gated setters (10 rename and 13 disposition need delete access), structurally validated classes (11 link, 16 mode), and invalid classes."
+preconditions = ["user caller", "writable file handle"]
+requirements = ["basic, position, allocation, and eof sets succeed", "rename and disposition are STATUS_ACCESS_DENIED without delete access", "link and mode reject garbage", "unknown classes are STATUS_INVALID_INFO_CLASS"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "File set class inventory probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

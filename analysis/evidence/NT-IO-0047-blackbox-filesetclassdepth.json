@@ -1,0 +1,11 @@
+{
+  "spec": "NT-IO-0047",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "success": [4, 14, 19, 20],
+    "access_denied": [10, 13],
+    "invalid_parameter": [11, 16],
+    "invalid_info_class": [1, 2, 3, 5, 6, 7, 8, 9, 12, 15, 17, 18]
+  }
+}

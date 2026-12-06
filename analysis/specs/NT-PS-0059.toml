@@ -1,0 +1,18 @@
+id = "NT-PS-0059"
+title = "Thread set information class inventory depth"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0059-blackbox-threadsetdepth.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtSetInformationThread classes with 8-byte buffers split into length-validated classes, invalid classes, parameter-validated classes, and immediate-success classes 5, 19, and 22."
+preconditions = ["user caller", "thread handle"]
+requirements = ["classes 5, 19, and 22 accept small valid inputs", "invalid classes are STATUS_INVALID_INFO_CLASS", "length errors precede validation"]
+uncertainty = ["probe build is not a declared target build", "buffer contents were zeroed garbage"]
+
+[provenance]
+notes = "Thread set class inventory probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
