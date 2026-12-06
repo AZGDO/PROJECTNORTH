@@ -1,0 +1,27 @@
+id = "NT-CM-0013"
+title = "NtInitializeRegistry and NtCompactKeys narrow validation semantics"
+state = "specified"
+owner = "cm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-CM-0013-blackbox-registry-misc.json: Windows build 20348 registry maintenance probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered registry maintenance validation",
+]
+
+[behavior]
+summary = "NtInitializeRegistry is STATUS_ACCESS_DENIED for unprivileged callers regardless of the setup flag. NtCompactKeys accepts a zero-key compaction as a successful no-op and rejects a null key array with a nonzero count as STATUS_ACCESS_VIOLATION."
+preconditions = ["caller without registry maintenance privileges"]
+requirements = [
+    "registry initialization is STATUS_ACCESS_DENIED for unprivileged callers",
+    "zero-key compaction succeeds",
+    "null key arrays with nonzero counts are STATUS_ACCESS_VIOLATION",
+]
+uncertainty = [
+    "privileged initialization, real hive compaction, and per-key validation ordering are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Initialization denial and compaction validation probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

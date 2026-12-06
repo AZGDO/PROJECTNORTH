@@ -93,6 +93,8 @@ PROOF_MARKERS = [
     "NORTH: cancel io file proof ok",
     "NORTH: mailslot create proof ok",
     "NORTH: named pipe create proof ok",
+    "NORTH: registry initialize proof ok",
+    "NORTH: keys compact proof ok",
     "NORTH: system time set proof ok",
     "NORTH: instruction cache flush proof ok",
     "NORTH: processor number proof ok",

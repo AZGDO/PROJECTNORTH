@@ -6463,6 +6463,20 @@ pub fn nt_set_system_time(new_time_present: bool) -> Result<(), NtStatus> {
     }
     Err(NtStatus::PRIVILEGE_NOT_HELD)
 }
+/// Narrow NtInitializeRegistry: unprivileged callers are always denied
+/// regardless of the setup flag as probed.
+pub fn nt_initialize_registry() -> NtStatus {
+    NtStatus::ACCESS_DENIED
+}
+
+/// Narrow NtCompactKeys: zero-key compaction is a successful no-op and
+/// null arrays with nonzero counts are access violations as probed.
+pub fn nt_compact_keys(count: u32, array_present: bool) -> Result<(), NtStatus> {
+    if count != 0 && !array_present {
+        return Err(NtStatus::ACCESS_VIOLATION);
+    }
+    Ok(())
+}
 
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
@@ -11855,5 +11869,12 @@ mod tests {
     fn set_system_time_validation() {
         assert_eq!(nt_set_system_time(true), Err(NtStatus::PRIVILEGE_NOT_HELD));
         assert!(nt_set_system_time(false).is_ok());
+    }
+
+    #[test]
+    fn registry_maintenance_validation() {
+        assert_eq!(nt_initialize_registry(), NtStatus::ACCESS_DENIED);
+        assert!(nt_compact_keys(0, false).is_ok());
+        assert_eq!(nt_compact_keys(1, false), Err(NtStatus::ACCESS_VIOLATION));
     }
 }

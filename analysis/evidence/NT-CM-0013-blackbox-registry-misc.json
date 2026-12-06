@@ -1,0 +1,10 @@
+{
+  "id": "NT-CM-0013",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "initialize_registry_any_flag": "0xc0000022",
+    "compact_keys_count0": "0x0",
+    "compact_keys_null_array": "0xc0000005"
+  }
+}

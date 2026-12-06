@@ -595,6 +595,8 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_INITIALIZE_REGISTRY_SERVICE: u64 = 0x109;
+const SYSCALL_COMPACT_KEYS_SERVICE: u64 = 0x9e;
 const SYSCALL_SET_SYSTEM_TIME_SERVICE: u64 = 0x1be;
 const SYSCALL_FLUSH_INSTRUCTION_CACHE_SERVICE: u64 = 0xf1;
 const SYSCALL_GET_CURRENT_PROCESSOR_NUMBER_SERVICE: u64 = 0xfc;
@@ -3341,6 +3343,31 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 }
                 u64::from(status.0)
             }
+        };
+    }
+    if service == SYSCALL_INITIALIZE_REGISTRY_SERVICE {
+        let status = north_core::system_calls::nt_initialize_registry();
+        if status == north_core::NtStatus::ACCESS_DENIED {
+            serial::print_str(
+                "NORTH: registry initialize proof ok
+",
+            );
+        }
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_COMPACT_KEYS_SERVICE {
+        return match north_core::system_calls::nt_compact_keys(
+            u32::try_from(argument0).unwrap_or(u32::MAX),
+            argument1 != 0,
+        ) {
+            Ok(()) => {
+                serial::print_str(
+                    "NORTH: keys compact proof ok
+",
+                );
+                0
+            }
+            Err(status) => u64::from(status.0),
         };
     }
     if service == SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE {
@@ -14258,6 +14285,24 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // test eax, eax / jz past ud2 / ud2 if null system time set failed
+        0x31, 0xd2, // xor edx, edx (setup flag zero)
+        0x49, 0xc7, 0xc2, 0x00, 0x00, 0x00, 0x00, // mov r10, 0
+        0xb8, 0x09, 0x01, 0x00, 0x00, // mov eax, SYSCALL_INITIALIZE_REGISTRY_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x22, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_DENIED / jz past ud2 / ud2 if registry initialize was not denied
+        0x4d, 0x31, 0xd2, // xor r10, r10 (zero key count)
+        0x31, 0xd2, // xor edx, edx (null array tolerated)
+        0xb8, 0x9e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_COMPACT_KEYS_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if zero-key compaction failed
+        0x49, 0xc7, 0xc2, 0x01, 0x00, 0x00, 0x00, // mov r10, 1 (one key)
+        0x31, 0xd2, // xor edx, edx (null array)
+        0xb8, 0x9e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_COMPACT_KEYS_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-array compaction was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell
