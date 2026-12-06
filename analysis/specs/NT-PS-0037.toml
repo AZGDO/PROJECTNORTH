@@ -1,0 +1,18 @@
+id = "NT-PS-0037"
+title = "LPC and ALPC port object creation"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-PS-0037-blackbox-port.json: Windows build 20348 behavioral probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered creation proof"]
+
+[behavior]
+summary = "NtCreatePort and NtAlpcCreatePort probe output arguments first as STATUS_ACCESS_VIOLATION, then create port objects and return real handles when passed valid output pointers."
+preconditions = ["user caller"]
+requirements = ["null output pointers fault", "valid creation succeeds with a nonzero handle"]
+uncertainty = ["port connection, message queues, sections, and data transfer are unimplemented; object attributes parsing is not validated beyond null acceptance; probe build is not a declared target build"]
+
+[provenance]
+notes = "Creation success with valid arguments and null-argument faults probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

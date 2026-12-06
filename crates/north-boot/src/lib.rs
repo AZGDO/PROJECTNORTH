@@ -4895,8 +4895,31 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         return u64::from(north_core::NtStatus::PRIVILEGE_NOT_HELD.0);
     }
-    if service == SYSCALL_CREATE_PORT_SERVICE
-        || service == SYSCALL_LISTEN_PORT_SERVICE
+    if service == SYSCALL_CREATE_PORT_SERVICE || service == SYSCALL_ALPC_CREATE_PORT_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let created =
+            north_core::system_calls::nt_create_port_object(objects, handles, 0x001f_0003);
+        return match created {
+            Ok(handle) => {
+                let bytes = u64::from(handle).to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 8) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str(
+                    "NORTH: create port proof ok
+",
+                );
+                0
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_LISTEN_PORT_SERVICE
         || service == SYSCALL_ACCEPT_CONNECT_PORT_SERVICE
         || service == SYSCALL_REPLY_WAIT_RECEIVE_PORT_SERVICE
         || service == SYSCALL_REPLY_WAIT_RECEIVE_EX_SERVICE
@@ -4932,8 +4955,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
     }
-    if service == SYSCALL_ALPC_CREATE_PORT_SERVICE
-        || service == SYSCALL_ALPC_ACCEPT_CONNECT_SERVICE
+    if service == SYSCALL_ALPC_ACCEPT_CONNECT_SERVICE
         || service == SYSCALL_ALPC_CANCEL_MESSAGE_SERVICE
         || service == SYSCALL_ALPC_CONNECT_EX_SERVICE
         || service == SYSCALL_ALPC_CREATE_PORT_SECTION_SERVICE
@@ -18007,6 +18029,27 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov rax, [wait completion output cell]
         0x48, 0x85, 0xc0, 0x75, 0x02, 0x0f,
         0x0b, // test rax, rax / jnz past ud2 / ud2 if created handle was zero
+        0x49, 0xba, 0x18, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, port output cell
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xbe, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_PORT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if port creation failed
+        0x48, 0xa1, 0x18, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [port output cell]
+        0x48, 0x85, 0xc0, 0x75, 0x02, 0x0f,
+        0x0b, // test rax, rax / jnz past ud2 / ud2 if created port handle was zero
+        0x49, 0xba, 0x18, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, port output cell
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0xb8, 0x7d, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALPC_CREATE_PORT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if alpc port creation failed
         0x49, 0xba, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, handle output cell
         0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS

@@ -1,0 +1,1 @@
+{"id":"NT-PS-0037","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"create_port_valid":"0x0 nonzero handle","alpc_create_port_valid":"0x0 nonzero handle","create_port_nulls":"0xc0000005","alpc_create_port_nulls":"0xc0000005"}}

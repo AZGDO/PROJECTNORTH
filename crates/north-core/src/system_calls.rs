@@ -6803,6 +6803,32 @@ pub fn nt_create_wait_completion_packet<const OBJS: usize, const H: usize>(
     }
 }
 
+/// Narrow NtCreatePort/NtAlpcCreatePort core: creates an unnamed port
+/// object. Connection, message queue, and section semantics are not
+/// implemented.
+pub fn nt_create_port_object<const OBJS: usize, const H: usize>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    desired_access: u32,
+) -> Result<u32, NtStatus> {
+    let object = match objects.create(crate::object::ObjectTypeTag::Port) {
+        Ok(object) => object,
+        Err(_) => return Err(NtStatus::INSUFFICIENT_RESOURCES),
+    };
+    match handles.open(
+        objects,
+        object,
+        crate::object::ObjectTypeTag::Port,
+        desired_access,
+    ) {
+        Ok(handle) => Ok(handle),
+        Err(_) => {
+            let _ = objects.dereference(object, crate::object::ObjectTypeTag::Port);
+            Err(NtStatus::INSUFFICIENT_RESOURCES)
+        }
+    }
+}
+
 pub fn nt_lock_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &ObjectTable<N>,
     handles: &HandleTable<H>,

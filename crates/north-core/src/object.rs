@@ -32,6 +32,7 @@ pub enum ObjectTypeTag {
     DebugObject,
     ReserveObject,
     WaitCompletionPacket,
+    Port,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
