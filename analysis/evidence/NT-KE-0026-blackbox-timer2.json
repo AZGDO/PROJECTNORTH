@@ -1,0 +1,12 @@
+{
+  "id": "NT-KE-0026",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "create_zero_reserved": "0x0",
+    "nonzero_reserved1": "0xc00000f0",
+    "nonzero_reserved2": "0xc00000f1",
+    "nonzero_attributes": "0xc00000f2",
+    "null_output": "0xc0000005"
+  }
+}

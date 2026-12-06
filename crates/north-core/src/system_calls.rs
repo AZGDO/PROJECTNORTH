@@ -5893,6 +5893,34 @@ pub fn nt_open_thread<const OBJS: usize, const H: usize>(
         Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
     }
 }
+/// Narrow NtCreateTimer2: validates the reserved parameters exactly as
+/// probed and otherwise creates a notification timer. Timer2-specific
+/// attributes and high-resolution behavior are not implemented.
+pub fn nt_create_timer2<
+    const N: usize,
+    const H: usize,
+    const TIMERS: usize,
+    const WAITERS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    timer_objects: &mut TimerObjectTable<TIMERS, WAITERS>,
+    reserved1: u64,
+    reserved2: u64,
+    attributes: u64,
+    desired_access: u32,
+) -> Result<u32, NtStatus> {
+    if reserved1 != 0 {
+        return Err(NtStatus::INVALID_PARAMETER_1);
+    }
+    if reserved2 != 0 {
+        return Err(NtStatus::INVALID_PARAMETER_2);
+    }
+    if attributes != 0 {
+        return Err(NtStatus::INVALID_PARAMETER_3);
+    }
+    nt_create_timer(objects, handles, timer_objects, desired_access, 0).map(|(handle, _)| handle)
+}
 
 pub fn nt_lock_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &ObjectTable<N>,
@@ -10745,6 +10773,24 @@ mod tests {
         assert_eq!(
             nt_open_thread(&mut objects, &mut handles, thread, 8, 0, 0x1f03ff),
             Err(NtStatus::INVALID_CID)
+        );
+    }
+
+    #[test]
+    fn create_timer2_validation() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut timers = TimerObjectTable::<2, 2>::new();
+        assert!(
+            nt_create_timer2(&mut objects, &mut handles, &mut timers, 0, 0, 0, 0x1f0003).is_ok()
+        );
+        assert_eq!(
+            nt_create_timer2(&mut objects, &mut handles, &mut timers, 1, 0, 0, 0x1f0003),
+            Err(NtStatus::INVALID_PARAMETER_1)
+        );
+        assert_eq!(
+            nt_create_timer2(&mut objects, &mut handles, &mut timers, 0, 1, 0, 0x1f0003),
+            Err(NtStatus::INVALID_PARAMETER_2)
         );
     }
 }

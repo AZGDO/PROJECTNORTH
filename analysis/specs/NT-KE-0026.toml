@@ -1,0 +1,27 @@
+id = "NT-KE-0026"
+title = "NtCreateTimer2 narrow validation semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0026-blackbox-timer2.json: Windows build 20348 timer2 probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered timer2 validation",
+]
+
+[behavior]
+summary = "NtCreateTimer2 creates timer objects when both reserved parameters are zero; a nonzero first reserved parameter is STATUS_INVALID_PARAMETER_1 and a null output handle pointer is STATUS_ACCESS_VIOLATION."
+preconditions = ["extended timer attributes and timer2-specific programming are unimplemented"]
+requirements = [
+    "creation with zero reserved parameters succeeds",
+    "nonzero first reserved parameter is STATUS_INVALID_PARAMETER_1",
+    "null output handle pointer is STATUS_ACCESS_VIOLATION",
+]
+uncertainty = [
+    "the second reserved parameter validation, attribute bit semantics, high-resolution timer behavior, and differences from NtCreateTimer are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Creation, reserved-parameter validation, and null-output results probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

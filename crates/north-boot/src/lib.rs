@@ -144,7 +144,7 @@ static mut PROOF_HANDLES: HandleTable<128> = HandleTable::new();
 static mut PROOF_EVENTS: EventObjectTable<6, 3> = EventObjectTable::new();
 static mut PROOF_SEMAPHORES: SemaphoreObjectTable<2, 1> = SemaphoreObjectTable::new();
 static mut PROOF_MUTANTS: MutantObjectTable<1, 1> = MutantObjectTable::new();
-static mut PROOF_TIMERS: TimerObjectTable<1, 1> = TimerObjectTable::new();
+static mut PROOF_TIMERS: TimerObjectTable<4, 4> = TimerObjectTable::new();
 static mut PROOF_OBJECT_DIRECTORY: ObjectDirectory<16> = ObjectDirectory::new(true);
 static mut PROOF_MAILSLOT_DIRECTORY: ObjectDirectory<4> = ObjectDirectory::new(true);
 static mut PROOF_PIPE_DIRECTORY: ObjectDirectory<4> = ObjectDirectory::new(true);
@@ -590,6 +590,7 @@ const SYSCALL_CANCEL_SYNCHRONOUS_IO_FILE_SERVICE: u64 = 0x95;
 const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
+const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
 const SYSCALL_OPEN_THREAD_SERVICE: u64 = 0x139;
 const SYSCALL_CREATE_DEBUG_OBJECT_SERVICE: u64 = 0xab;
 const SYSCALL_CREATE_JOB_SERVICE: u64 = 0xb4;
@@ -2758,6 +2759,34 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
                     serial::print_str(
                         "NORTH: thread open proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_CREATE_TIMER2_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let output = argument0;
+        if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let access = (unsafe { syscall_user_stack_argument(root, 5) }).unwrap_or(0) as u32;
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
+        return match north_core::system_calls::nt_create_timer2(
+            objects, handles, timers, argument1, argument2, argument3, access,
+        ) {
+            Ok(handle) => {
+                let bytes = handle.to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                    serial::print_str(
+                        "NORTH: timer2 create proof ok
 ",
                     );
                     0
@@ -12738,6 +12767,49 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x30, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, 0xc0000030 / jz past ud2 / ud2 if null-cid thread open was not rejected
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x03, 0x00, 0x1f,
+        0x00, // mov qword [rsp + 0x30], 0x1f0003 (timer access)
+        0x49, 0xba, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, timer2 handle output (zero reserved)
+        0x31, 0xd2, // xor edx, edx (reserved1 zero)
+        0x4d, 0x31, 0xc0, // xor r8, r8 (reserved2 zero)
+        0x4d, 0x31, 0xc9, // xor r9, r9 (attributes zero)
+        0xb8, 0xcc, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_TIMER2_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if timer2 create failed
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x03, 0x00, 0x1f,
+        0x00, // mov qword [rsp + 0x30], 0x1f0003 (timer access)
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, timer2 handle output (reserved1 nonzero)
+        0xba, 0x01, 0x00, 0x00, 0x00, // mov edx, 1
+        0x4d, 0x31, 0xc0, // xor r8, r8 (reserved2 zero)
+        0x4d, 0x31, 0xc9, // xor r9, r9 (attributes zero)
+        0xb8, 0xcc, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_TIMER2_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0xf0, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER_1 / jz past ud2 / ud2 if timer2 reserved1 was not rejected
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x03, 0x00, 0x1f,
+        0x00, // mov qword [rsp + 0x30], 0x1f0003 (timer access)
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, timer2 handle output (reserved2 nonzero)
+        0x31, 0xd2, // xor edx, edx (reserved1 zero)
+        0x41, 0xb8, 0x01, 0x00, 0x00, 0x00, // mov r8d, 1
+        0x4d, 0x31, 0xc9, // xor r9, r9 (attributes zero)
+        0xb8, 0xcc, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_TIMER2_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0xf1, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER_2 / jz past ud2 / ud2 if timer2 reserved2 was not rejected
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x03, 0x00, 0x1f,
+        0x00, // mov qword [rsp + 0x30], 0x1f0003
+        0x4d, 0x31, 0xd2, // xor r10, r10 (null output)
+        0x31, 0xd2, // xor edx, edx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xcc, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_TIMER2_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-output timer2 create was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

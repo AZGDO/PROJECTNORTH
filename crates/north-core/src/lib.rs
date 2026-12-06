@@ -39,6 +39,9 @@ impl NtStatus {
     pub const OBJECT_PATH_SYNTAX_INVALID: Self = Self(0xC000_003B);
     pub const PIPE_NOT_AVAILABLE: Self = Self(0xC000_00AB);
     pub const INVALID_CID: Self = Self(0xC000_000B);
+    pub const INVALID_PARAMETER_1: Self = Self(0xC000_00F0);
+    pub const INVALID_PARAMETER_2: Self = Self(0xC000_00F1);
+    pub const INVALID_PARAMETER_3: Self = Self(0xC000_00F2);
     pub const INVALID_PARAMETER_MIX: Self = Self(0xC000_0030);
     pub const OBJECT_PATH_SYNTAX_BAD: Self = Self(0xC000_003B);
     pub const UNSUCCESSFUL: Self = Self(0xC000_0001);
