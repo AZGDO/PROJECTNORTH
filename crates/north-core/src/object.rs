@@ -30,6 +30,7 @@ pub enum ObjectTypeTag {
     NamedPipe,
     Job,
     DebugObject,
+    ReserveObject,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

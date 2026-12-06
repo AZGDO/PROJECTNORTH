@@ -6729,6 +6729,35 @@ pub fn nt_create_timer2<
     }
     nt_create_timer(objects, handles, timer_objects, desired_access, 0).map(|(handle, _)| handle)
 }
+/// Narrow NtAllocateReserveObject core: validates the reserve type value
+/// and creates an unnamed reserve object. Reserve accounting semantics are
+/// not implemented.
+pub fn nt_allocate_reserve_object<const OBJS: usize, const H: usize>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    reserve_type: u64,
+    desired_access: u32,
+) -> Result<u32, NtStatus> {
+    if reserve_type > 1 {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    let object = match objects.create(crate::object::ObjectTypeTag::ReserveObject) {
+        Ok(object) => object,
+        Err(_) => return Err(NtStatus::INSUFFICIENT_RESOURCES),
+    };
+    match handles.open(
+        objects,
+        object,
+        crate::object::ObjectTypeTag::ReserveObject,
+        desired_access,
+    ) {
+        Ok(handle) => Ok(handle),
+        Err(_) => {
+            let _ = objects.dereference(object, crate::object::ObjectTypeTag::ReserveObject);
+            Err(NtStatus::INSUFFICIENT_RESOURCES)
+        }
+    }
+}
 
 pub fn nt_lock_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &ObjectTable<N>,
@@ -12271,5 +12300,16 @@ mod tests {
             nt_type_mismatch_validation(false),
             NtStatus::OBJECT_TYPE_MISMATCH
         );
+    }
+
+    #[test]
+    fn reserve_object_validation() {
+        let mut objects = crate::object::ObjectTable::<8>::new();
+        let mut handles = crate::object::HandleTable::<8>::new();
+        assert_eq!(
+            nt_allocate_reserve_object(&mut objects, &mut handles, 2, 0),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert!(nt_allocate_reserve_object(&mut objects, &mut handles, 0, 0).is_ok());
     }
 }

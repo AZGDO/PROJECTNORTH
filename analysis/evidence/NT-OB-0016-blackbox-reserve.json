@@ -1,0 +1,15 @@
+{
+  "id": "NT-OB-0016",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "reserve_type0": "0x0",
+    "reserve_type1": "0x0",
+    "reserve_type2": "0xc000000d",
+    "reserve_type3": "0xc000000d",
+    "reserve_null_output": "0xc0000005",
+    "create_job_set": "0xc00000bb",
+    "open_session_null_output": "0xc0000005",
+    "open_session_null_attrs": "0xc000000d"
+  }
+}

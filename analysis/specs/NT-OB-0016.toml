@@ -1,27 +1,28 @@
 id = "NT-OB-0016"
-title = "Symbolic link resolution during named object opens"
+title = "Reserve object creation, job set rejection, and session open validation"
 state = "specified"
-owner = "object"
+owner = "ob"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
-evidence_class = "inference"
+evidence_class = "black-box"
 confidence = "low"
-implementation = "crates/north-boot/src/lib.rs"
+implementation = "crates/north-core/src/system_calls.rs"
 tests = [
-    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 open of an event through a symbolic link name succeeds (symlink-resolved event open)",
+    "analysis/evidence/NT-OB-0016-blackbox-reserve.json: Windows build 20348 reserve object probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered reserve object proof",
 ]
 
 [behavior]
-summary = "When a named open for a non-symbolic-link object type resolves the final component to a symbolic link object, the open substitutes the link target and reparses, up to four reparse steps; NtOpenSymbolicLinkObject itself opens the link object without resolution."
-preconditions = ["flat single-component proof namespace"]
+summary = "NtAllocateReserveObject validates the reserve object type value (zero or one create successfully, larger values are STATUS_INVALID_PARAMETER) and writes an object handle, NtCreateJobSet is STATUS_NOT_SUPPORTED, and NtOpenSession validates the output pointer before argument validation."
+preconditions = ["unprivileged caller"]
 requirements = [
-    "opening an event through a link whose target names that event succeeds",
-    "opening the link object itself through NtOpenSymbolicLinkObject does not resolve",
-    "reparse is bounded at four steps to break link cycles",
+    "reserve object types zero and one succeed and produce closeable object handles",
+    "reserve object types greater than one are STATUS_INVALID_PARAMETER",
+    "NtCreateJobSet is STATUS_NOT_SUPPORTED",
+    "null session output pointers are STATUS_ACCESS_VIOLATION",
 ]
 uncertainty = [
-    "rooted multi-component path resolution, cross-directory links, OBJECT_OPEN_LINK-style suppression flags, access checks on the link itself, and maximum reparse count are approximated or unverified",
-    "this behavior is inferred from the documented object-manager model rather than directly black-box probed on the host",
+    "real memory-reserve accounting behavior, object subtype distinctions, attribute parsing, and session semantics are unimplemented; probe build is not a declared target build",
 ]
 
 [provenance]
-notes = "Design inferred from the documented NT object manager reparse model; validated through the ring3 resolution proof."
+notes = "Type validation, success, and failure return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

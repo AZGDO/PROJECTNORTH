@@ -595,6 +595,9 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_ALLOCATE_RESERVE_OBJECT_SERVICE: u64 = 0x74;
+const SYSCALL_CREATE_JOB_SET_SERVICE: u64 = 0xb5;
+const SYSCALL_OPEN_SESSION_SERVICE: u64 = 0x137;
 const SYSCALL_PRIVILEGE_CHECK_SERVICE: u64 = 0x142;
 const SYSCALL_IMPERSONATE_ANONYMOUS_TOKEN_SERVICE: u64 = 0x105;
 const SYSCALL_IMPERSONATE_CLIENT_OF_PORT_SERVICE: u64 = 0x1f;
@@ -3476,6 +3479,55 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+    }
+    if service == SYSCALL_ALLOCATE_RESERVE_OBJECT_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if !unsafe { probe_user_memory(root, argument0, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        return match north_core::system_calls::nt_allocate_reserve_object(
+            objects,
+            handles,
+            argument2,
+            argument1 as u32,
+        ) {
+            Ok(handle) => {
+                let bytes = (handle as u64).to_le_bytes();
+                if unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 8) } {
+                    serial::print_str(
+                        "NORTH: reserve object proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_CREATE_JOB_SET_SERVICE {
+        serial::print_str(
+            "NORTH: create job set proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::NOT_SUPPORTED.0);
+    }
+    if service == SYSCALL_OPEN_SESSION_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_memory(root, argument0, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        serial::print_str(
+            "NORTH: open session proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
     }
     if service == SYSCALL_SAVE_KEY_SERVICE {
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -15257,6 +15309,42 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_OBJECT_TYPE_MISMATCH / jz past ud2 / ud2 if bogus handle was not type-rejected
+        0x49, 0xba, 0x20, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, 0x10000002a20 output cell
+        0x48, 0x31, 0xd2, // xor rdx, rdx (access zero)
+        0x4d, 0x31, 0xc0, // xor r8, r8 (type zero)
+        0xb8, 0x74, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALLOCATE_RESERVE_OBJECT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if reserve type zero failed
+        0x48, 0xb8, 0x20, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, 0x10000002a20 output cell
+        0x48, 0x8b, 0x00, // mov rax, [rax]
+        0x85, 0xc0, 0x75, 0x02, 0x0f,
+        0x0b, // test eax, eax / jnz past ud2 / ud2 if reserve handle output stayed zero
+        0x49, 0xba, 0x20, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, 0x10000002a20 output cell
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x49, 0xc7, 0xc0, 0x02, 0x00, 0x00, 0x00, // mov r8, 2 reserve type
+        0xb8, 0x74, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALLOCATE_RESERVE_OBJECT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if reserve type two was not rejected
+        0x4d, 0x31, 0xd2, // xor r10, r10
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0xb8, 0xb5, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_JOB_SET_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0xbb, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_NOT_SUPPORTED / jz past ud2 / ud2 if create job set was not not-supported
+        0x49, 0xba, 0x20, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, 0x10000002a20 output cell
+        0x48, 0x31, 0xd2, // xor rdx, rdx
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0xb8, 0x37, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_SESSION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if open session was not invalid-parameter
         0xa1, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [job preservation cell]
         0x41, 0x89, 0xc2, // mov r10d, eax
