@@ -4249,6 +4249,15 @@ pub fn nt_enumerate_key<const N: usize, const H: usize, const KEYS: usize, const
     NtStatus::SUCCESS
 }
 
+/// Converts elapsed one-millisecond boot ticks into 100-nanosecond units.
+///
+/// Narrow proof-domain time base: ticks are boot-relative LAPIC timer ticks,
+/// not wall-clock FILETIME. Marked in the NT-PERF-0001 uncertainty block.
+#[must_use]
+pub const fn encode_system_time_100ns(elapsed_ticks: u64) -> u64 {
+    elapsed_ticks.wrapping_mul(10_000)
+}
+
 /// Narrow NtQueryKey foundation: KeyBasicInformation name serialization.
 #[allow(clippy::too_many_arguments)]
 pub fn nt_query_key<const N: usize, const H: usize, const KEYS: usize, const VALUES: usize>(
@@ -7782,6 +7791,17 @@ mod tests {
                 .unwrap()
                 .count(),
             0
+        );
+    }
+
+    #[test]
+    fn system_time_encoding_uses_100ns_units() {
+        assert_eq!(encode_system_time_100ns(0), 0);
+        assert_eq!(encode_system_time_100ns(1), 10_000);
+        assert_eq!(encode_system_time_100ns(3), 30_000);
+        assert_eq!(
+            encode_system_time_100ns(u64::MAX),
+            u64::MAX.wrapping_mul(10_000)
         );
     }
 }

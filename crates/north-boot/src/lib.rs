@@ -297,6 +297,19 @@ unsafe extern "sysv64" fn north_exception_report(
     serial::print_fmt(format_args!(
         "NORTH: exception vector {vector} error {error_code:#x} rip {rip:#x}\n"
     ));
+    let perf_root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+    let mut perf: u64 = 0;
+    unsafe {
+        copy_user_memory(
+            perf_root,
+            USER_STACK_TOP - 1000,
+            core::ptr::addr_of_mut!(perf).cast::<u8>(),
+            8,
+        );
+    }
+    if perf != 0 {
+        serial::print_fmt(format_args!("NORTH: perf syscall cycles {perf:#x}\n"));
+    }
     serial::print_str("NORTH: controlled bugcheck exception\n");
     loop {
         unsafe {
@@ -383,7 +396,16 @@ unsafe extern "C" fn breakpoint_handler() {
 }
 
 #[no_mangle]
+static mut NORTH_BOOT_TICKS: u64 = 0;
+
 unsafe extern "sysv64" fn north_lapic_timer_interrupt(frame_rsp: u64) -> u64 {
+    unsafe {
+        let ticks = core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS));
+        core::ptr::write_volatile(
+            core::ptr::addr_of_mut!(NORTH_BOOT_TICKS),
+            ticks.wrapping_add(1),
+        );
+    }
     let count = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_LAPIC_TIMER_SEEN)) };
     unsafe {
         core::ptr::write_volatile(
@@ -519,6 +541,7 @@ const SYSCALL_SET_INFORMATION_FILE_SERVICE: u64 = 0x27;
 const SYSCALL_OPEN_FILE_SERVICE: u64 = 0x33;
 const SYSCALL_DELETE_FILE_SERVICE: u64 = 0xdb;
 const SYSCALL_QUERY_KEY_SERVICE: u64 = 0x16;
+const SYSCALL_QUERY_SYSTEM_TIME_SERVICE: u64 = 0x5a;
 const SYSCALL_MAP_VIEW_SERVICE: u64 = 0x28;
 const SYSCALL_UNMAP_VIEW_SERVICE: u64 = 0x2a;
 const SYSCALL_OPEN_DIRECTORY_SERVICE: u64 = 0x58;
@@ -1803,6 +1826,24 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             serial::print_str("NORTH: file syscall write proof ok\n");
         }
         return 0;
+    }
+    if service == SYSCALL_QUERY_SYSTEM_TIME_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if !unsafe { probe_user_writable_memory(root, argument0, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let ticks = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS)) };
+        let time_100ns = north_core::system_calls::encode_system_time_100ns(ticks);
+        unsafe {
+            write_user_memory(
+                root,
+                argument0,
+                core::ptr::addr_of!(time_100ns).cast::<u8>(),
+                8,
+            );
+        }
+        serial::print_str("NORTH: query system time proof ok\n");
+        return u64::from(north_core::NtStatus::SUCCESS.0);
     }
     if service == SYSCALL_QUERY_KEY_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -9301,6 +9342,28 @@ unsafe fn enter_syscall_user_mode_proof(
         0x3d, 0x0d, 0x00, 0x00, 0xc0, // cmp eax, STATUS_INVALID_PARAMETER
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if bogus key class was not rejected
+        0x49, 0x89, 0xe2, // mov r10, rsp (system time output scratch)
+        0xb8, 0x5a, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_SYSTEM_TIME_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if system time query failed
+        0x0f, 0x31, // rdtsc (measurement start)
+        0x48, 0xc1, 0xe2, 0x20, // shl rdx, 32
+        0x48, 0x09, 0xd0, // or rax, rdx
+        0x48, 0x89, 0xc3, // mov rbx, rax
+        0x41, 0xbc, 0x00, 0x01, 0x00, 0x00, // mov r12d, 256 (iterations)
+        0x49, 0x89, 0xe2, // mov r10, rsp (measurement loop output)
+        0xb8, 0x5a, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_SYSTEM_TIME_SERVICE
+        0x0f, 0x05, // syscall
+        0x41, 0xff, 0xcc, // dec r12d
+        0x75, 0xf1, // jnz measurement loop
+        0x0f, 0x31, // rdtsc (measurement end)
+        0x48, 0xc1, 0xe2, 0x20, // shl rdx, 32
+        0x48, 0x09, 0xd0, // or rax, rdx
+        0x48, 0x29, 0xd8, // sub rax, rbx (total cycles)
+        0x48, 0xa3, 0x18, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 1000], rax (perf measurement output)
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof

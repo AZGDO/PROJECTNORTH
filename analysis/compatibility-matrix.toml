@@ -17,6 +17,14 @@ initial_scope = "ntoskrnl plus hal-facing x64 kernel compatibility"
 win32k_scope = "outside-initial-scope"
 
 [[component]]
+id = "performance"
+name = "Performance measurement infrastructure"
+owner = "performance"
+state = "partial"
+specs = ["NT-PERF-0001"]
+notes = "Syscall latency measurement harness and Windows baseline established; no ratio claim. QEMU timing is emulation-domain."
+
+[[component]]
 id = "boot-handoff"
 name = "Boot handoff"
 owner = "boot"
@@ -207,3 +215,4 @@ owner = "validation"
 state = "missing"
 specs = []
 notes = "Strict validation and fault injection; internal analog can precede full compatibility"
+

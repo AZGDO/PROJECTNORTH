@@ -82,6 +82,8 @@ PROOF_MARKERS = [
     "NORTH: file syscall open proof ok",
     "NORTH: file syscall delete proof ok",
     "NORTH: registry syscall query key proof ok",
+    "NORTH: query system time proof ok",
+    "NORTH: perf syscall cycles",
     "NORTH: object syscall permanence proof ok",
     "NORTH: object syscall set previous proof ok",
     "NORTH: object syscall pulse proof ok",

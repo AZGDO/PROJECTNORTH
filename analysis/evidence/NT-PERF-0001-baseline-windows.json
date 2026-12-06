@@ -1,0 +1,50 @@
+{
+ "probe": "windows build 20348 NtQuerySystemTime syscall latency, rdtsc machine-code harness, 20000 iterations x7 trials",
+ "syscall": "NtQuerySystemTime(0x5a)",
+ "trials": [
+  {
+   "cycles_total": 3520474,
+   "wall_ns_total": 1468600,
+   "cycles_per_syscall": 176.0237,
+   "ns_per_syscall": 73.43
+  },
+  {
+   "cycles_total": 3578264,
+   "wall_ns_total": 1492300,
+   "cycles_per_syscall": 178.9132,
+   "ns_per_syscall": 74.615
+  },
+  {
+   "cycles_total": 3506918,
+   "wall_ns_total": 1462400,
+   "cycles_per_syscall": 175.3459,
+   "ns_per_syscall": 73.12
+  },
+  {
+   "cycles_total": 3428424,
+   "wall_ns_total": 1429200,
+   "cycles_per_syscall": 171.4212,
+   "ns_per_syscall": 71.46
+  },
+  {
+   "cycles_total": 3428640,
+   "wall_ns_total": 1428900,
+   "cycles_per_syscall": 171.432,
+   "ns_per_syscall": 71.445
+  },
+  {
+   "cycles_total": 3428386,
+   "wall_ns_total": 1428800,
+   "cycles_per_syscall": 171.4193,
+   "ns_per_syscall": 71.44
+  },
+  {
+   "cycles_total": 3416682,
+   "wall_ns_total": 1423900,
+   "cycles_per_syscall": 170.8341,
+   "ns_per_syscall": 71.195
+  }
+ ],
+ "median_cycles_per_syscall": 171.432,
+ "median_ns_per_syscall": 71.46
+}

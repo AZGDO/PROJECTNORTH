@@ -1,0 +1,30 @@
+id = "NT-PERF-0001"
+title = "Syscall latency baseline measurement infrastructure"
+state = "specified"
+owner = "performance"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-PERF-0001-baseline-windows.json: Windows build 20348 rdtsc machine-code baseline, median 171.4 cycles per NtQuerySystemTime",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered system time query plus rdtsc measurement output (perf syscall cycles marker)",
+]
+
+[behavior]
+summary = "NtQuerySystemTime writes an 8-byte time value in 100-nanosecond units and serves as the measurement primitive for syscall dispatch latency: Windows baseline measured with an rdtsc machine-code harness, PROJECTNORTH measured in the ring3 machine proof across 256 iterations."
+preconditions = ["boot-relative LAPIC tick time base"]
+requirements = [
+    "the output pointer must be user-writable or the call is ACCESS_VIOLATION",
+    "the written time value is elapsed boot ticks scaled to 100-nanosecond units",
+    "the measurement loop records total rdtsc cycles for 256 syscalls",
+]
+uncertainty = [
+    "QEMU TCG does not provide cycle-accurate timing: PROJECTNORTH cycle counts under QEMU are emulation-domain numbers and must not be compared against bare-metal Windows numbers",
+    "the Windows baseline is host build 20348, not a declared target build",
+    "the time base is boot-relative ticks, not wall-clock FILETIME; no epoch conversion is implemented",
+    "no performance ratio claim is made; this milestone establishes methodology and baselines only",
+]
+
+[provenance]
+notes = "Windows baseline probed live on the development host with a ctypes-generated rdtsc machine-code harness, 20000 iterations x 7 trials; implementation is clean-room Rust from this specification."
