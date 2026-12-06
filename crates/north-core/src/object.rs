@@ -24,6 +24,8 @@ pub enum ObjectTypeTag {
     SymbolicLink,
     Key,
     Token,
+    IoCompletion,
+    KeyedEvent,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1,0 +1,11 @@
+{
+ "target": "windows build 20348 (non-target host; low confidence)",
+ "create": "0x0",
+ "wait_no_release_zero_timeout": "0x102",
+ "release_no_waiter_zero_timeout": "0x102",
+ "wait_invalid_handle": "0xc0000008",
+ "wait_wrong_type": "0xc0000024",
+ "wait_null_key": "0x102",
+ "release_null_key": "0x102",
+ "method": "ctypes/ntdll probe of keyed event creation and zero-timeout wait/release pairing failure"
+}

@@ -1,0 +1,28 @@
+id = "NT-KE-0024"
+title = "NtCreateIoCompletion, NtSetIoCompletion, and NtRemoveIoCompletion queue foundations"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0024-blackbox-iocompletion.json: Windows build 20348 completion queue probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered completion queue round trip",
+]
+
+[behavior]
+summary = "NtCreateIoCompletion creates a completion object; NtSetIoCompletion queues one completion packet FIFO; NtRemoveIoCompletion dequeues the oldest packet, returning its completion key and context, and returns STATUS_TIMEOUT when the queue is empty and the timeout does not permit waiting. Invalid handles are STATUS_INVALID_HANDLE."
+preconditions = ["fixed-capacity object table and completion packet storage"]
+requirements = [
+    "packets dequeue FIFO with completion key and context preserved",
+    "an empty nonblocking remove is STATUS_TIMEOUT",
+    "invalid or wrong-type handles are STATUS_INVALID_HANDLE",
+]
+uncertainty = [
+    "blocking removes, concurrency throttling, packet count limits, file-object association, I/O status block contents, and removal ordering across waiting threads are unimplemented",
+    "real Windows queues are effectively unbounded while this implementation uses fixed capacity and fails posts when full",
+]
+
+[provenance]
+notes = "Create, post, FIFO removal, empty-queue timeout, and invalid-handle errors probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

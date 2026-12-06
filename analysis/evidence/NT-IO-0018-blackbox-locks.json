@@ -1,0 +1,13 @@
+{
+ "target": "windows build 20348 (non-target host; low confidence)",
+ "exclusive_first": "0x0",
+ "exclusive_conflicting_other_handle": "0xc0000055",
+ "shared_conflicting_vs_exclusive": "0xc0000055",
+ "shared_vs_shared_overlap": "0x0",
+ "exclusive_request_vs_existing_shared": "0xc0000055",
+ "same_handle_overlap": "0x0",
+ "unlock": "0x0",
+ "unlock_not_locked": "0x0",
+ "invalid_handle": "0xc0000008",
+ "method": "ctypes/ntdll probe with two handles to one file exercising the conflict matrix"
+}

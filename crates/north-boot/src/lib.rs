@@ -139,8 +139,8 @@ static mut NORTH_INT3_SEEN: u8 = 0;
 static mut NORTH_LAPIC_TIMER_SEEN: u32 = 0;
 #[no_mangle]
 static mut NORTH_ISA_TIMER_SEEN: u32 = 0;
-static mut PROOF_OBJECTS: ObjectTable<64> = ObjectTable::new();
-static mut PROOF_HANDLES: HandleTable<64> = HandleTable::new();
+static mut PROOF_OBJECTS: ObjectTable<128> = ObjectTable::new();
+static mut PROOF_HANDLES: HandleTable<128> = HandleTable::new();
 static mut PROOF_EVENTS: EventObjectTable<6, 3> = EventObjectTable::new();
 static mut PROOF_SEMAPHORES: SemaphoreObjectTable<2, 1> = SemaphoreObjectTable::new();
 static mut PROOF_MUTANTS: MutantObjectTable<1, 1> = MutantObjectTable::new();
@@ -170,6 +170,10 @@ static mut PROOF_LUID_ALLOCATOR: north_core::system_calls::LuidAllocator =
     north_core::system_calls::LuidAllocator::new();
 static mut PROOF_FILE_STORE: north_core::file::FileStore<4> =
     north_core::file::FileStore::new(true);
+static mut PROOF_IO_COMPLETIONS: north_core::system_calls::IoCompletionTable<4, 4> =
+    north_core::system_calls::IoCompletionTable::new();
+static mut PROOF_KEYED_EVENTS: north_core::system_calls::KeyedEventTable<2, 8> =
+    north_core::system_calls::KeyedEventTable::new();
 static mut WAIT_EVENT_HANDLE: u32 = u32::MAX;
 static mut WAIT_THREAD_RESUMED: u8 = 0;
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
@@ -562,6 +566,14 @@ const SYSCALL_FS_CONTROL_FILE_SERVICE: u64 = 0x39;
 const SYSCALL_ALLOCATE_LOCALLY_UNIQUE_ID_SERVICE: u64 = 0x73;
 const SYSCALL_ACCESS_CHECK_SERVICE: u64 = 0x0;
 const SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE: u64 = 0x41;
+const SYSCALL_LOCK_FILE_SERVICE: u64 = 0x114;
+const SYSCALL_UNLOCK_FILE_SERVICE: u64 = 0x1dd;
+const SYSCALL_CREATE_IO_COMPLETION_SERVICE: u64 = 0xb2;
+const SYSCALL_REMOVE_IO_COMPLETION_SERVICE: u64 = 0x9;
+const SYSCALL_SET_IO_COMPLETION_SERVICE: u64 = 0x1b3;
+const SYSCALL_CREATE_KEYED_EVENT_SERVICE: u64 = 0xb7;
+const SYSCALL_WAIT_KEYED_EVENT_SERVICE: u64 = 0x1e5;
+const SYSCALL_RELEASE_KEYED_EVENT_SERVICE: u64 = 0x17d;
 const SYSCALL_ADD_ATOM_SERVICE: u64 = 0x47;
 const SYSCALL_FIND_ATOM_SERVICE: u64 = 0x14;
 const SYSCALL_DELETE_ATOM_SERVICE: u64 = 0xd8;
@@ -1865,6 +1877,235 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         }
         serial::print_str("NORTH: file syscall query information proof ok\n");
         return 0;
+    }
+    if service == SYSCALL_LOCK_FILE_SERVICE || service == SYSCALL_UNLOCK_FILE_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let Some(offset_pointer) = (unsafe { syscall_user_stack_argument(root, 5) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(length_pointer) = (unsafe { syscall_user_stack_argument(root, 6) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if offset_pointer == 0 || length_pointer == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        if !unsafe { probe_user_memory(root, offset_pointer, 8) }
+            || !unsafe { probe_user_memory(root, length_pointer, 8) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut raw = [0u8; 16];
+        if !unsafe { copy_user_memory(root, offset_pointer, raw.as_mut_ptr(), 8) }
+            || !unsafe { copy_user_memory(root, length_pointer, raw[8..].as_mut_ptr(), 8) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let offset = u64::from_le_bytes(raw[..8].try_into().unwrap_or([0; 8]));
+        let length = u64::from_le_bytes(raw[8..].try_into().unwrap_or([0; 8]));
+        let exclusive = if service == SYSCALL_LOCK_FILE_SERVICE {
+            (unsafe { syscall_user_stack_argument(root, 9) }).unwrap_or(0) != 0
+        } else {
+            false
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let store = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_FILE_STORE) };
+        let status = if service == SYSCALL_LOCK_FILE_SERVICE {
+            north_core::system_calls::nt_lock_file(
+                objects,
+                handles,
+                store,
+                argument0 as u32,
+                offset,
+                length,
+                exclusive,
+            )
+        } else {
+            north_core::system_calls::nt_unlock_file(
+                objects,
+                handles,
+                store,
+                argument0 as u32,
+                offset,
+                length,
+            )
+        };
+        if status == north_core::NtStatus::SUCCESS {
+            if service == SYSCALL_LOCK_FILE_SERVICE {
+                serial::print_str(
+                    "NORTH: file syscall lock proof ok
+",
+                );
+            } else {
+                serial::print_str(
+                    "NORTH: file syscall unlock proof ok
+",
+                );
+            }
+        }
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_CREATE_IO_COMPLETION_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let output = argument0;
+        if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_IO_COMPLETIONS) };
+        return match north_core::system_calls::nt_create_io_completion(
+            objects,
+            handles,
+            table,
+            argument1 as u32,
+            argument3 as i32,
+        ) {
+            Ok(handle) => {
+                let mut bytes = [0u8; 8];
+                bytes[..4].copy_from_slice(&handle.to_le_bytes());
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                    serial::print_str(
+                        "NORTH: io completion create proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_SET_IO_COMPLETION_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let information = (unsafe { syscall_user_stack_argument(root, 4) }).unwrap_or(0);
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_IO_COMPLETIONS) };
+        let status = north_core::system_calls::nt_set_io_completion(
+            handles,
+            table,
+            argument0 as u32,
+            north_core::system_calls::IoCompletionPacket {
+                key: argument1,
+                context: argument2,
+                status: argument3 as u32,
+                information,
+            },
+        );
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: io completion set proof ok
+",
+            );
+        }
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_REMOVE_IO_COMPLETION_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let key_pointer = argument1;
+        let context_pointer = argument2;
+        if key_pointer == 0
+            || context_pointer == 0
+            || !unsafe { probe_user_memory(root, key_pointer, 8) }
+            || !unsafe { probe_user_memory(root, context_pointer, 8) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_IO_COMPLETIONS) };
+        return match north_core::system_calls::nt_remove_io_completion(
+            handles,
+            table,
+            argument0 as u32,
+        ) {
+            Ok((key, context, status, information)) => {
+                let key_bytes = key.to_le_bytes();
+                let context_bytes = context.to_le_bytes();
+                let mut iosb = [0u8; 16];
+                iosb[..4].copy_from_slice(&status.to_le_bytes());
+                iosb[8..].copy_from_slice(&information.to_le_bytes());
+                if unsafe { write_user_memory(root, key_pointer, key_bytes.as_ptr(), 8) }
+                    && unsafe {
+                        write_user_memory(root, context_pointer, context_bytes.as_ptr(), 8)
+                    }
+                {
+                    serial::print_str(
+                        "NORTH: io completion remove proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_CREATE_KEYED_EVENT_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let output = argument0;
+        if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_KEYED_EVENTS) };
+        return match north_core::system_calls::nt_create_keyed_event(
+            objects,
+            handles,
+            table,
+            argument1 as u32,
+        ) {
+            Ok(handle) => {
+                let mut bytes = [0u8; 8];
+                bytes[..4].copy_from_slice(&handle.to_le_bytes());
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                    serial::print_str(
+                        "NORTH: keyed event create proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_WAIT_KEYED_EVENT_SERVICE || service == SYSCALL_RELEASE_KEYED_EVENT_SERVICE
+    {
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_KEYED_EVENTS) };
+        let status = if service == SYSCALL_WAIT_KEYED_EVENT_SERVICE {
+            north_core::system_calls::nt_wait_for_keyed_event(
+                handles,
+                table,
+                argument0 as u32,
+                argument1,
+            )
+        } else {
+            north_core::system_calls::nt_release_keyed_event(
+                handles,
+                table,
+                argument0 as u32,
+                argument1,
+            )
+        };
+        if service == SYSCALL_WAIT_KEYED_EVENT_SERVICE && status == north_core::NtStatus::TIMEOUT {
+            serial::print_str(
+                "NORTH: keyed event wait timeout proof ok
+",
+            );
+        }
+        if service == SYSCALL_RELEASE_KEYED_EVENT_SERVICE && status == north_core::NtStatus::TIMEOUT
+        {
+            serial::print_str(
+                "NORTH: keyed event release timeout proof ok
+",
+            );
+        }
+        return u64::from(status.0);
     }
     if service == SYSCALL_ADJUST_PRIVILEGES_TOKEN_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -10244,6 +10485,144 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0xe2, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_FILE_SYSTEM_CONTROL_REJECTED / jz past ud2 / ud2 if fs control was not rejected
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0xc0, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [lock offset cell], rax
+        0x48, 0xb8, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rax, 10
+        0x48, 0xa3, 0xc8, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [lock length cell], rax
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xb8, 0xc0, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, lock offset cell
+        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp + 0x30], rax (byte offset pointer)
+        0x48, 0xb8, 0xc8, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, lock length cell
+        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (length pointer)
+        0x48, 0xc7, 0x44, 0x24, 0x50, 0x01, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x50], 1 (exclusive/fail flags)
+        0xb8, 0x14, 0x01, 0x00, 0x00, // mov eax, lock service
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if exclusive lock failed
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xb8, 0xc0, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, lock offset cell
+        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp + 0x30], rax
+        0x48, 0xb8, 0xc8, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, lock length cell
+        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax
+        0xb8, 0xdd, 0x01, 0x00, 0x00, // mov eax, SYSCALL_UNLOCK_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if unlock failed
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (file handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0xdd, 0x01, 0x00, 0x00, // mov eax, SYSCALL_UNLOCK_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if repeat unlock failed
+        0x49, 0xba, 0xad, 0xde, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov r10, 0xdead (bogus handle)
+        0xb8, 0x14, 0x01, 0x00, 0x00, // mov eax, SYSCALL_LOCK_FILE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus lock handle was not rejected
+        0x49, 0xba, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, io completion handle cell
+        0x48, 0xba, 0x03, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rdx, IO_COMPLETION_ALL_ACCESS
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xb2, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_IO_COMPLETION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if io completion create failed
+        0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [io completion handle cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x34, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rdx, 0x1234 key
+        0x49, 0xb8, 0x78, 0x56, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov r8, 0x5678 context
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0x48, 0xb8, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, 0x1000 information
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (information stack argument)
+        0xb8, 0xb3, 0x01, 0x00, 0x00, // mov eax, SYSCALL_SET_IO_COMPLETION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if io completion post failed
+        0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [io completion handle cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0xe8, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, key output cell
+        0x49, 0xb8, 0xf0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, context output cell
+        0xb8, 0x09, 0x00, 0x00, 0x00, // mov eax, SYSCALL_REMOVE_IO_COMPLETION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if io completion remove failed
+        0xa1, 0xe8, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x3d, 0x34, 0x12, 0x00, 0x00, 0x74,
+        0x02, 0x0f,
+        0x0b, // mov eax, [key output] / cmp eax, 0x1234 / jz past ud2 / ud2 if key mismatch
+        0xa1, 0xf0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x3d, 0x78, 0x56, 0x00, 0x00, 0x74,
+        0x02, 0x0f,
+        0x0b, // mov eax, [context output] / cmp eax, 0x5678 / jz past ud2 / ud2 if context mismatch
+        0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [io completion handle cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0xe8, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, key output cell
+        0x49, 0xb8, 0xf0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, context output cell
+        0xb8, 0x09, 0x00, 0x00, 0x00, // mov eax, SYSCALL_REMOVE_IO_COMPLETION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x02, 0x01, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_TIMEOUT / jz past ud2 / ud2 if empty remove was not a timeout
+        0x49, 0xba, 0xad, 0xde, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov r10, 0xdead (bogus handle)
+        0x48, 0xba, 0xe8, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, key output cell
+        0x49, 0xb8, 0xf0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, context output cell
+        0xb8, 0x09, 0x00, 0x00, 0x00, // mov eax, SYSCALL_REMOVE_IO_COMPLETION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus remove was not rejected
+        0x49, 0xba, 0xf8, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, keyed event handle cell
+        0x48, 0xba, 0x03, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rdx, KEYEDEVENT_ALL_ACCESS
+        0xb8, 0xb7, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_KEYED_EVENT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if keyed event create failed
+        0xa1, 0xf8, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [keyed event handle cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x34, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rdx, 0x1234 key
+        0xb8, 0xe5, 0x01, 0x00, 0x00, // mov eax, SYSCALL_WAIT_KEYED_EVENT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x02, 0x01, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_TIMEOUT / jz past ud2 / ud2 if keyed wait was not a timeout
+        0xa1, 0xf8, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [keyed event handle cell]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x34, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rdx, 0x1234 key
+        0xb8, 0x7d, 0x01, 0x00, 0x00, // mov eax, SYSCALL_RELEASE_KEYED_EVENT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x02, 0x01, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_TIMEOUT / jz past ud2 / ud2 if keyed release was not a timeout
+        0x49, 0xba, 0xad, 0xde, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov r10, 0xdead (bogus handle)
+        0x48, 0xba, 0x34, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rdx, 0x1234 key
+        0xb8, 0xe5, 0x01, 0x00, 0x00, // mov eax, SYSCALL_WAIT_KEYED_EVENT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus keyed wait was not rejected
         0x49, 0xba, 0x50, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, USER_STACK_TOP - 928 (luid output)
         0xb8, 0x73, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ALLOCATE_LOCALLY_UNIQUE_ID_SERVICE

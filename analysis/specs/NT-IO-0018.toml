@@ -1,0 +1,30 @@
+id = "NT-IO-0018"
+title = "NtLockFile and NtUnlockFile byte-range lock conflict matrix"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-IO-0018-blackbox-locks.json: Windows build 20348 byte-range lock probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered byte-range locking",
+]
+
+[behavior]
+summary = "NtLockFile grants byte-range locks with a conflict matrix: overlapping ranges from a different handle conflict when either side is exclusive, shared/shared overlaps are granted, same-handle overlaps are always granted, and conflicts under fail-immediately are STATUS_LOCK_NOT_GRANTED. NtUnlockFile releases overlapping caller-owned locks and succeeds even when nothing was locked."
+preconditions = ["fixed-capacity file store with two lock slots per file"]
+requirements = [
+    "exclusive against any overlapping other-owner lock conflicts",
+    "shared against shared overlapping locks is granted",
+    "overlapping locks through the same handle never conflict",
+    "unlocking a range that is not locked succeeds",
+    "invalid handles are STATUS_INVALID_HANDLE",
+]
+uncertainty = [
+    "blocking acquisition, lock keys, lock upgrades, close-time release ordering, and opportunistic-lock interaction are unimplemented",
+    "zero-length ranges, overflow offsets, and per-open-file-object versus per-handle ownership granularity are unverified",
+]
+
+[provenance]
+notes = "Conflict matrix, same-handle relock, repeat-unlock success, and error statuses probed live via ctypes/ntdll on a Windows host with pairs of handles to one file; implementation is clean-room Rust from this specification."

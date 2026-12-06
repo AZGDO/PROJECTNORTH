@@ -1,0 +1,30 @@
+id = "NT-KE-0025"
+title = "Keyed event object and zero-timeout wait/release validation semantics"
+state = "specified"
+owner = "kernel-executive"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-KE-0025-blackbox-keyedevent.json: Windows build 20348 keyed event probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered keyed event validation",
+]
+
+[behavior]
+summary = "NtCreateKeyedEvent creates a keyed event object. NtWaitForKeyedEvent and NtReleaseKeyedEvent pair same-key waiters and releases; with a zero timeout and no pairing partner both return STATUS_TIMEOUT. Null keys are permitted. Wrong-type handles are STATUS_OBJECT_TYPE_MISMATCH and invalid handles are STATUS_INVALID_HANDLE."
+preconditions = ["fixed-capacity keyed event table"]
+requirements = [
+    "zero-timeout wait without a pending same-key release is STATUS_TIMEOUT",
+    "zero-timeout release without a same-key waiter is STATUS_TIMEOUT",
+    "null key values are accepted",
+    "wrong-type handles are STATUS_OBJECT_TYPE_MISMATCH",
+    "a release pairs with a queued same-key waiter and consumes it",
+]
+uncertainty = [
+    "blocking wait/release handshakes, cross-thread wake ordering, alertable waits, and key reuse starvation behavior are unimplemented",
+    "the narrow model exercises pairing logic without integrating scheduler blocking",
+]
+
+[provenance]
+notes = "Creation, zero-timeout pairing failure statuses, null-key acceptance, and wrong-type rejection probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

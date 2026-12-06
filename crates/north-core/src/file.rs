@@ -35,6 +35,20 @@ pub const FILE_OVERWRITTEN_INFO: u32 = 3;
 pub const FILE_EXISTS_INFO: u32 = 4;
 pub const FILE_DOES_NOT_EXIST_INFO: u32 = 5;
 
+/// One byte-range lock recorded against a file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ByteRangeLock {
+    /// First locked byte offset.
+    pub offset: u64,
+    /// Locked byte count.
+    pub length: u64,
+    /// Exclusive locks conflict with every other overlapping owner; shared
+    /// locks conflict only with exclusive requests.
+    pub exclusive: bool,
+    /// Owning handle value; overlapping locks from the same owner never conflict.
+    pub owner: u32,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct FileEntry {
     name_len: u8,
@@ -46,6 +60,7 @@ struct FileEntry {
     changed_100ns: u64,
     is_directory: bool,
     scan_index: u8,
+    locks: [Option<ByteRangeLock>; 2],
 }
 
 impl FileEntry {
@@ -60,6 +75,7 @@ impl FileEntry {
             changed_100ns: 0,
             is_directory: false,
             scan_index: 0,
+            locks: [None; 2],
         }
     }
 }
@@ -454,6 +470,77 @@ impl<const FILES: usize> FileStore<FILES> {
             return Err(FileStoreError::InvalidFile);
         };
         file.position = position;
+        Ok(())
+    }
+
+    /// NtLockFile conflict semantics: overlapping ranges from a different
+    /// owner conflict when either side is exclusive; shared/shared overlaps
+    /// and same-owner overlaps are granted.
+    pub fn lock_range(
+        &mut self,
+        index: usize,
+        lock: ByteRangeLock,
+    ) -> Result<bool, FileStoreError> {
+        let entry = self
+            .entries
+            .get_mut(index)
+            .ok_or(FileStoreError::InvalidFile)?;
+        let Some(entry) = entry.as_mut() else {
+            return Err(FileStoreError::InvalidFile);
+        };
+        let end = lock.offset.saturating_add(lock.length);
+        for existing in entry.locks.iter().flatten() {
+            if existing.owner == lock.owner {
+                continue;
+            }
+            let existing_end = existing.offset.saturating_add(existing.length);
+            let overlaps = lock.offset < existing_end && existing.offset < end;
+            if overlaps && (existing.exclusive || lock.exclusive) {
+                return Ok(false);
+            }
+        }
+        let duplicate = entry.locks.iter().flatten().any(|existing| {
+            existing.owner == lock.owner
+                && existing.offset == lock.offset
+                && existing.length == lock.length
+                && existing.exclusive == lock.exclusive
+        });
+        if duplicate {
+            return Ok(true);
+        }
+        let Some(slot) = entry.locks.iter_mut().find(|slot| slot.is_none()) else {
+            return Err(FileStoreError::TableFull);
+        };
+        *slot = Some(lock);
+        Ok(true)
+    }
+
+    /// NtUnlockFile semantics: overlapping locks owned by the caller are
+    /// released; unlocking a range with no matching lock still succeeds.
+    pub fn unlock_range(
+        &mut self,
+        index: usize,
+        offset: u64,
+        length: u64,
+        owner: u32,
+    ) -> Result<(), FileStoreError> {
+        let entry = self
+            .entries
+            .get_mut(index)
+            .ok_or(FileStoreError::InvalidFile)?;
+        let Some(entry) = entry.as_mut() else {
+            return Err(FileStoreError::InvalidFile);
+        };
+        let end = offset.saturating_add(length);
+        for slot in entry.locks.iter_mut() {
+            let release = slot.is_some_and(|existing| {
+                let existing_end = existing.offset.saturating_add(existing.length);
+                existing.owner == owner && offset < existing_end && existing.offset < end
+            });
+            if release {
+                *slot = None;
+            }
+        }
         Ok(())
     }
 

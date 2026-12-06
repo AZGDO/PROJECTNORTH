@@ -4580,6 +4580,580 @@ pub fn nt_allocate_locally_unique_id(allocator: &mut LuidAllocator, output: &mut
     NtStatus::SUCCESS
 }
 
+/// Narrow NtLockFile foundation: byte-range lock conflict matrix over the
+/// in-memory file store.
+/// I/O completion queue errors.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IoCompletionError {
+    QueueFull,
+    TableFull,
+}
+
+/// One queued I/O completion packet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IoCompletionPacket {
+    pub key: u64,
+    pub context: u64,
+    pub status: u32,
+    pub information: u64,
+}
+
+/// Fixed-capacity FIFO I/O completion queue.
+#[derive(Clone, Copy, Debug)]
+pub struct IoCompletion<const PACKETS: usize> {
+    packets: [Option<IoCompletionPacket>; PACKETS],
+    head: usize,
+    count: usize,
+    max_concurrency: i32,
+}
+
+impl<const PACKETS: usize> IoCompletion<PACKETS> {
+    #[must_use]
+    pub const fn new(max_concurrency: i32) -> Self {
+        Self {
+            packets: [None; PACKETS],
+            head: 0,
+            count: 0,
+            max_concurrency,
+        }
+    }
+
+    #[must_use]
+    pub fn max_concurrency(&self) -> i32 {
+        self.max_concurrency
+    }
+
+    /// NtSetIoCompletion queues one packet at the tail.
+    pub fn post(&mut self, packet: IoCompletionPacket) -> Result<(), IoCompletionError> {
+        if self.count >= PACKETS {
+            return Err(IoCompletionError::QueueFull);
+        }
+        let tail = (self.head + self.count) % PACKETS;
+        self.packets[tail] = Some(packet);
+        self.count += 1;
+        Ok(())
+    }
+
+    /// NtRemoveIoCompletion dequeues the oldest packet FIFO.
+    pub fn remove(&mut self) -> Option<IoCompletionPacket> {
+        if self.count == 0 {
+            return None;
+        }
+        let packet = self.packets[self.head].take();
+        self.head = (self.head + 1) % PACKETS;
+        self.count -= 1;
+        packet
+    }
+
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        self.count
+    }
+}
+
+/// Fixed-capacity table mapping object indices to completion queues.
+pub struct IoCompletionTable<const N: usize, const PACKETS: usize> {
+    objects: [usize; N],
+    entries: [Option<IoCompletion<PACKETS>>; N],
+}
+
+impl<const N: usize, const PACKETS: usize> IoCompletionTable<N, PACKETS> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            objects: [usize::MAX; N],
+            entries: [None; N],
+        }
+    }
+
+    pub fn insert(&mut self, object: usize, max_concurrency: i32) -> Result<(), IoCompletionError> {
+        let Some(index) = self.entries.iter().position(Option::is_none) else {
+            return Err(IoCompletionError::TableFull);
+        };
+        self.objects[index] = object;
+        self.entries[index] = Some(IoCompletion::new(max_concurrency));
+        Ok(())
+    }
+
+    pub fn get_mut(&mut self, object: usize) -> Option<&mut IoCompletion<PACKETS>> {
+        self.objects
+            .iter()
+            .position(|candidate| *candidate == object)
+            .and_then(|index| self.entries[index].as_mut())
+    }
+
+    pub fn remove_object(&mut self, object: usize) {
+        if let Some(index) = self
+            .objects
+            .iter()
+            .position(|candidate| *candidate == object)
+        {
+            self.objects[index] = usize::MAX;
+            self.entries[index] = None;
+        }
+    }
+}
+
+impl<const N: usize, const PACKETS: usize> Default for IoCompletionTable<N, PACKETS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Narrow NtCreateIoCompletion: creates a completion object and queue.
+pub fn nt_create_io_completion<
+    const OBJS: usize,
+    const H: usize,
+    const N: usize,
+    const PACKETS: usize,
+>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    table: &mut IoCompletionTable<N, PACKETS>,
+    desired_access: u32,
+    max_concurrency: i32,
+) -> Result<u32, NtStatus> {
+    let object = objects
+        .create(crate::object::ObjectTypeTag::IoCompletion)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    if table.insert(object, max_concurrency).is_err() {
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    handles
+        .open(
+            objects,
+            object,
+            crate::object::ObjectTypeTag::IoCompletion,
+            desired_access,
+        )
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)
+}
+
+fn io_completion_object<const H: usize>(
+    handles: &crate::object::HandleTable<H>,
+    handle: u32,
+) -> Result<usize, NtStatus> {
+    let (object, type_tag, _) = handles
+        .inspect(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if type_tag != crate::object::ObjectTypeTag::IoCompletion {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    Ok(object)
+}
+
+/// Narrow NtSetIoCompletion: posts one packet; full queue is a deviation returning failure.
+pub fn nt_set_io_completion<const H: usize, const N: usize, const PACKETS: usize>(
+    handles: &crate::object::HandleTable<H>,
+    table: &mut IoCompletionTable<N, PACKETS>,
+    handle: u32,
+    packet: IoCompletionPacket,
+) -> NtStatus {
+    let Ok(object) = io_completion_object(handles, handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    let Some(queue) = table.get_mut(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if queue.post(packet).is_err() {
+        return NtStatus::INSUFFICIENT_RESOURCES;
+    }
+    NtStatus::SUCCESS
+}
+
+/// Narrow NtRemoveIoCompletion: nonblocking dequeue; empty queue is STATUS_TIMEOUT.
+pub fn nt_remove_io_completion<const H: usize, const N: usize, const PACKETS: usize>(
+    handles: &crate::object::HandleTable<H>,
+    table: &mut IoCompletionTable<N, PACKETS>,
+    handle: u32,
+) -> Result<(u64, u64, u32, u64), NtStatus> {
+    let object = io_completion_object(handles, handle)?;
+    let Some(queue) = table.get_mut(object) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    queue
+        .remove()
+        .map(|packet| {
+            (
+                packet.key,
+                packet.context,
+                packet.status,
+                packet.information,
+            )
+        })
+        .ok_or(NtStatus::TIMEOUT)
+}
+
+#[cfg(test)]
+mod io_completion_tests {
+    use super::*;
+
+    #[test]
+    fn io_completion_fifo_round_trip() {
+        let mut objects = crate::object::ObjectTable::<8>::new();
+        let mut handles = crate::object::HandleTable::<8>::new();
+        let mut table = IoCompletionTable::<4, 4>::new();
+        let handle = nt_create_io_completion(&mut objects, &mut handles, &mut table, 0x1f0003, 0)
+            .expect("create");
+        assert_eq!(
+            nt_remove_io_completion(&handles, &mut table, handle),
+            Err(NtStatus::TIMEOUT)
+        );
+        assert_eq!(
+            nt_set_io_completion(
+                &handles,
+                &mut table,
+                handle,
+                IoCompletionPacket {
+                    key: 0x1234,
+                    context: 0x5678,
+                    status: 0,
+                    information: 0x1000
+                }
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_set_io_completion(
+                &handles,
+                &mut table,
+                handle,
+                IoCompletionPacket {
+                    key: 0xaaaa,
+                    context: 0xbbbb,
+                    status: 0,
+                    information: 2
+                }
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_remove_io_completion(&handles, &mut table, handle),
+            Ok((0x1234, 0x5678, 0, 0x1000))
+        );
+        assert_eq!(
+            nt_remove_io_completion(&handles, &mut table, handle),
+            Ok((0xaaaa, 0xbbbb, 0, 2))
+        );
+        assert_eq!(
+            nt_remove_io_completion(&handles, &mut table, handle),
+            Err(NtStatus::TIMEOUT)
+        );
+        assert_eq!(
+            nt_set_io_completion(
+                &handles,
+                &mut table,
+                0xdead,
+                IoCompletionPacket {
+                    key: 0,
+                    context: 0,
+                    status: 0,
+                    information: 0
+                }
+            ),
+            NtStatus::INVALID_HANDLE
+        );
+        assert_eq!(
+            nt_remove_io_completion(&handles, &mut table, 0xdead),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+    }
+}
+
+/// Keyed-event pairing errors.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyedEventError {
+    TableFull,
+}
+
+/// Fixed-capacity keyed-event object tracking key wait/release pairing.
+///
+/// Narrow model: each key tracks queued waiters and unpaired releases.
+/// A release consumes the oldest waiter for the same key when present;
+/// otherwise it must block, represented here as TIMEOUT for nonblocking calls.
+#[derive(Clone, Copy, Debug)]
+pub struct KeyedEvent<const KEYS: usize> {
+    keys: [u64; KEYS],
+    waiters: [u32; KEYS],
+    entries: usize,
+}
+
+impl<const KEYS: usize> KeyedEvent<KEYS> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            keys: [0; KEYS],
+            waiters: [0; KEYS],
+            entries: 0,
+        }
+    }
+
+    fn key_index(&mut self, key: u64) -> Option<usize> {
+        if let Some(index) = self.keys[..self.entries]
+            .iter()
+            .position(|candidate| *candidate == key)
+        {
+            return Some(index);
+        }
+        if self.entries < KEYS {
+            let index = self.entries;
+            self.keys[index] = key;
+            self.waiters[index] = 0;
+            self.entries += 1;
+            return Some(index);
+        }
+        None
+    }
+
+    /// A thread begins waiting on a key; pairing happens when a release
+    /// for the same key observes this waiter.
+    pub fn queue_waiter(&mut self, key: u64) -> Result<(), KeyedEventError> {
+        let Some(index) = self.key_index(key) else {
+            return Err(KeyedEventError::TableFull);
+        };
+        self.waiters[index] = self.waiters[index].saturating_add(1);
+        Ok(())
+    }
+
+    pub fn remove_waiter(&mut self, key: u64) {
+        if let Some(index) = self.keys[..self.entries]
+            .iter()
+            .position(|candidate| *candidate == key)
+        {
+            self.waiters[index] = self.waiters[index].saturating_sub(1);
+        }
+    }
+
+    /// Release pairing: true when a same-key waiter exists to consume.
+    #[must_use]
+    pub fn release_pairs(&self, key: u64) -> bool {
+        self.keys[..self.entries]
+            .iter()
+            .position(|candidate| *candidate == key)
+            .is_some_and(|index| self.waiters[index] > 0)
+    }
+
+    /// Consume one paired waiter after a successful release handshake.
+    pub fn consume_waiter(&mut self, key: u64) {
+        self.remove_waiter(key);
+    }
+}
+
+impl<const KEYS: usize> Default for KeyedEvent<KEYS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Fixed-capacity table of keyed-event objects by object-table index.
+pub struct KeyedEventTable<const N: usize, const KEYS: usize> {
+    objects: [usize; N],
+    entries: [Option<KeyedEvent<KEYS>>; N],
+}
+
+impl<const N: usize, const KEYS: usize> KeyedEventTable<N, KEYS> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            objects: [usize::MAX; N],
+            entries: [None; N],
+        }
+    }
+
+    pub fn insert(&mut self, object: usize) -> Result<(), KeyedEventError> {
+        let Some(index) = self.entries.iter().position(Option::is_none) else {
+            return Err(KeyedEventError::TableFull);
+        };
+        self.objects[index] = object;
+        self.entries[index] = Some(KeyedEvent::new());
+        Ok(())
+    }
+
+    pub fn get_mut(&mut self, object: usize) -> Option<&mut KeyedEvent<KEYS>> {
+        self.objects
+            .iter()
+            .position(|candidate| *candidate == object)
+            .and_then(|index| self.entries[index].as_mut())
+    }
+}
+
+impl<const N: usize, const KEYS: usize> Default for KeyedEventTable<N, KEYS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn keyed_event_object<const H: usize>(
+    handles: &crate::object::HandleTable<H>,
+    handle: u32,
+) -> Result<usize, NtStatus> {
+    let (object, type_tag, _) = handles
+        .inspect(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if type_tag != crate::object::ObjectTypeTag::KeyedEvent {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    Ok(object)
+}
+
+/// Narrow NtCreateKeyedEvent: creates a keyed-event object.
+pub fn nt_create_keyed_event<
+    const OBJS: usize,
+    const H: usize,
+    const N: usize,
+    const KEYS: usize,
+>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    table: &mut KeyedEventTable<N, KEYS>,
+    desired_access: u32,
+) -> Result<u32, NtStatus> {
+    let object = objects
+        .create(crate::object::ObjectTypeTag::KeyedEvent)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    if table.insert(object).is_err() {
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    handles
+        .open(
+            objects,
+            object,
+            crate::object::ObjectTypeTag::KeyedEvent,
+            desired_access,
+        )
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)
+}
+
+/// Narrow NtWaitForKeyedEvent zero-timeout semantics: without a pending
+/// same-key release the wait cannot complete, so a nonblocking wait times out.
+pub fn nt_wait_for_keyed_event<const H: usize, const N: usize, const KEYS: usize>(
+    handles: &crate::object::HandleTable<H>,
+    table: &mut KeyedEventTable<N, KEYS>,
+    handle: u32,
+    key: u64,
+) -> NtStatus {
+    let object = match keyed_event_object(handles, handle) {
+        Ok(object) => object,
+        Err(error) => return error,
+    };
+    let Some(event) = table.get_mut(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    // Nonblocking narrow model: no release is ever pending in the synchronous
+    // fast path, so queue the waiter bookkeeping and report timeout.
+    if event.queue_waiter(key).is_err() {
+        return NtStatus::INSUFFICIENT_RESOURCES;
+    }
+    event.remove_waiter(key);
+    NtStatus::TIMEOUT
+}
+
+/// Narrow NtReleaseKeyedEvent zero-timeout semantics: pairs when a same-key
+/// waiter exists; otherwise a nonblocking release times out.
+pub fn nt_release_keyed_event<const H: usize, const N: usize, const KEYS: usize>(
+    handles: &crate::object::HandleTable<H>,
+    table: &mut KeyedEventTable<N, KEYS>,
+    handle: u32,
+    key: u64,
+) -> NtStatus {
+    let object = match keyed_event_object(handles, handle) {
+        Ok(object) => object,
+        Err(error) => return error,
+    };
+    let Some(event) = table.get_mut(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if event.release_pairs(key) {
+        event.consume_waiter(key);
+        return NtStatus::SUCCESS;
+    }
+    NtStatus::TIMEOUT
+}
+
+#[cfg(test)]
+mod keyed_event_tests {
+    use super::*;
+
+    #[test]
+    fn keyed_event_pairing_semantics() {
+        let mut objects = crate::object::ObjectTable::<8>::new();
+        let mut handles = crate::object::HandleTable::<8>::new();
+        let mut table = KeyedEventTable::<4, 8>::new();
+        let handle = nt_create_keyed_event(&mut objects, &mut handles, &mut table, 0x1f0003)
+            .expect("create");
+        assert_eq!(
+            nt_wait_for_keyed_event(&handles, &mut table, handle, 0x1234),
+            NtStatus::TIMEOUT
+        );
+        assert_eq!(
+            nt_release_keyed_event(&handles, &mut table, handle, 0x1234),
+            NtStatus::TIMEOUT
+        );
+        assert_eq!(
+            nt_wait_for_keyed_event(&handles, &mut table, 0xdead, 1),
+            NtStatus::INVALID_HANDLE
+        );
+        assert_eq!(
+            nt_wait_for_keyed_event(&handles, &mut table, handle, 0),
+            NtStatus::TIMEOUT
+        );
+    }
+
+    #[test]
+    fn keyed_event_release_pairs_same_key_waiter() {
+        let mut event = KeyedEvent::<8>::new();
+        event.queue_waiter(0x1234).expect("queue");
+        assert!(event.release_pairs(0x1234));
+        assert!(!event.release_pairs(0x5678));
+        event.consume_waiter(0x1234);
+        assert!(!event.release_pairs(0x1234));
+    }
+}
+
+pub fn nt_lock_file<const N: usize, const H: usize, const FILES: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    store: &mut crate::file::FileStore<FILES>,
+    handle: u32,
+    offset: u64,
+    length: u64,
+    exclusive: bool,
+) -> NtStatus {
+    let Ok(index) = file_index(objects, handles, handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    let lock = crate::file::ByteRangeLock {
+        offset,
+        length,
+        exclusive,
+        owner: handle,
+    };
+    match store.lock_range(index, lock) {
+        Ok(true) => NtStatus::SUCCESS,
+        Ok(false) => NtStatus::LOCK_NOT_GRANTED,
+        Err(_) => NtStatus::INVALID_HANDLE,
+    }
+}
+
+/// Narrow NtUnlockFile foundation: releases overlapping caller-owned locks;
+/// unlocking an unlocked range still succeeds.
+pub fn nt_unlock_file<const N: usize, const H: usize, const FILES: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    store: &mut crate::file::FileStore<FILES>,
+    handle: u32,
+    offset: u64,
+    length: u64,
+) -> NtStatus {
+    let Ok(index) = file_index(objects, handles, handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if store.unlock_range(index, offset, length, handle).is_err() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    NtStatus::SUCCESS
+}
+
 /// Narrow NtFsControlFile foundation: validates the file handle and reports
 /// rejection semantics for a file store without filesystem-control support.
 pub fn nt_fs_control_file<const N: usize, const H: usize, const FILES: usize>(
@@ -8146,6 +8720,64 @@ mod tests {
         assert_eq!(
             nt_allocate_locally_unique_id(&mut allocator, &mut output[..4]),
             NtStatus::BUFFER_TOO_SMALL
+        );
+    }
+
+    #[test]
+    fn lock_file_conflict_matrix() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut store = crate::file::FileStore::<4>::default();
+        let path = "\\lk";
+        let (first, _) = nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            path,
+            0x1f01ff,
+            crate::file::FILE_CREATE,
+            0,
+            0,
+        )
+        .expect("create");
+        let (second, _) =
+            nt_open_file(&mut objects, &mut handles, &mut store, path, 0x1f01ff, 1).expect("open");
+        assert_eq!(
+            nt_lock_file(&objects, &handles, &mut store, first, 0, 10, true),
+            NtStatus::SUCCESS
+        );
+        // same handle overlap never conflicts
+        assert_eq!(
+            nt_lock_file(&objects, &handles, &mut store, first, 0, 10, true),
+            NtStatus::SUCCESS
+        );
+        // other owner exclusive conflict
+        assert_eq!(
+            nt_lock_file(&objects, &handles, &mut store, second, 0, 10, true),
+            NtStatus::LOCK_NOT_GRANTED
+        );
+        // non-overlapping range granted
+        assert_eq!(
+            nt_lock_file(&objects, &handles, &mut store, second, 20, 10, true),
+            NtStatus::SUCCESS
+        );
+        // unlock releases, repeat unlock succeeds
+        assert_eq!(
+            nt_unlock_file(&objects, &handles, &mut store, first, 0, 10),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_unlock_file(&objects, &handles, &mut store, first, 0, 10),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_lock_file(&objects, &handles, &mut store, first, 0, 10, true),
+            NtStatus::SUCCESS
+        );
+        // invalid handle
+        assert_eq!(
+            nt_lock_file(&objects, &handles, &mut store, 0xdead, 0, 10, true),
+            NtStatus::INVALID_HANDLE
         );
     }
 

@@ -1,0 +1,10 @@
+{
+ "target": "windows build 20348 (non-target host; low confidence)",
+ "create": "0x0",
+ "create_negative_concurrency": "0x0",
+ "remove_empty_zero_timeout": "0x102",
+ "set": "0x0",
+ "remove_after_post": "0x0 with completion key and context round trip",
+ "remove_invalid_handle": "0xc0000008",
+ "method": "ctypes/ntdll probe posting one packet with a distinct key and context, then removing it"
+}
