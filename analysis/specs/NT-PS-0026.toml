@@ -1,0 +1,25 @@
+id = "NT-PS-0026"
+title = "NtQueryInformationProcess ProcessCookie and image information narrow semantics"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-PS-0026-blackbox-processclasses.json: Windows build 20348 process class probes",
+]
+
+[behavior]
+summary = "NtQueryInformationProcess class 27 on the current-process pseudo handle reports a 134-byte minimum-length zero-filled information buffer and class 29 reports STATUS_INFO_LENGTH_MISMATCH with the required length 134 for undersized buffers."
+preconditions = ["current-process pseudo handle"]
+requirements = [
+    "class 27 succeeds with return length 134 for sufficient buffers",
+    "class 29 reports required length 134 for short buffers",
+]
+uncertainty = [
+    "class-specific content semantics, exact class identities, and non-pseudo-handle behavior are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Return lengths and statuses probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

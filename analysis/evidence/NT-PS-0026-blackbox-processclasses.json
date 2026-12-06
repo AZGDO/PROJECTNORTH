@@ -1,0 +1,9 @@
+{
+  "id": "NT-PS-0026",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "class27_len256": "0x0 rl 134",
+    "class29_len256": "0xc0000004 rl 134"
+  }
+}

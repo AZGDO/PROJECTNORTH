@@ -3986,11 +3986,25 @@ pub fn nt_query_thread_basic_information(
 /// Narrow NtQueryInformationProcess ProcessBasicInformation foundation for
 /// the current-process pseudo handle: exact-length 48-byte layout with
 /// proof-world values (no PEB, fixed proof process id, priority class zero).
+pub const PROCESS_COOKIE_INFORMATION_CLASS: u32 = 27;
+pub const PROCESS_COOKIE_INFORMATION_BYTES: usize = 134;
+
 pub fn nt_query_process_basic_information(
     information_class: u32,
     output: &mut [u8],
     return_length: &mut usize,
 ) -> NtStatus {
+    if information_class == PROCESS_COOKIE_INFORMATION_CLASS {
+        // Probed minimum-length semantics for the fixed 134-byte information
+        // class on the current-process pseudo handle, zero-filled in the
+        // proof environment.
+        *return_length = PROCESS_COOKIE_INFORMATION_BYTES;
+        if output.len() < PROCESS_COOKIE_INFORMATION_BYTES {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[..PROCESS_COOKIE_INFORMATION_BYTES].fill(0);
+        return NtStatus::SUCCESS;
+    }
     if information_class != PROCESS_BASIC_INFORMATION_CLASS {
         return NtStatus::INVALID_INFO_CLASS;
     }
@@ -12141,6 +12155,21 @@ mod tests {
         assert_eq!(
             nt_power_information(0, &mut output),
             NtStatus::BUFFER_TOO_SMALL
+        );
+    }
+
+    #[test]
+    fn process_cookie_class_validation() {
+        let mut output = [0u8; 256];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_process_basic_information(27, &mut output, &mut return_length),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 134);
+        assert_eq!(
+            nt_query_process_basic_information(27, &mut output[..4], &mut return_length),
+            NtStatus::INFO_LENGTH_MISMATCH
         );
     }
 }
