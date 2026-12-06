@@ -7854,7 +7854,15 @@ pub fn nt_duplicate_handle<const N: usize, const H: usize>(
         }
         source_access
     } else {
-        if desired_access & !source_access != 0 {
+        // Probe-corrected NT-OB-0016: explicit-access duplication revalidates
+        // the requested mask against the object security descriptor rather
+        // than clamping to the source handle's granted access. Objects
+        // without security descriptors grant in this layer, matching the
+        // probe outcome for caller-owned objects.
+        let granted = objects
+            .check_access(object, type_tag, &[], desired_access)
+            .unwrap_or(false);
+        if !granted {
             return Err(NtStatus::ACCESS_DENIED);
         }
         desired_access
@@ -8902,7 +8910,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_handle_rejects_expanded_access_and_unknown_options_without_mutation() {
+    fn duplicate_handle_expanded_access_and_unknown_options_without_mutation() {
         let mut objects = ObjectTable::<2>::new();
         let mut handles = HandleTable::<2>::new();
         let mut events = EventObjectTable::<2, 2>::new();
@@ -8916,10 +8924,16 @@ mod tests {
         )
         .unwrap();
         let before = objects.references(object, ObjectTypeTag::Event).unwrap();
+        // Probe-corrected NT-OB-0016: explicit-access duplication revalidates
+        // against the object security descriptor; unsecure objects grant.
+        let expanded =
+            nt_duplicate_handle(&mut objects, &mut handles, source, EVENT_MODIFY_STATE, 0)
+                .expect("unsecured object grants expanded access");
         assert_eq!(
-            nt_duplicate_handle(&mut objects, &mut handles, source, EVENT_MODIFY_STATE, 0),
-            Err(NtStatus::ACCESS_DENIED)
+            handles.resolve(expanded, ObjectTypeTag::Event, EVENT_MODIFY_STATE),
+            Ok(object)
         );
+        let _ = handles.close(&mut objects, expanded);
         assert_eq!(
             nt_duplicate_handle(&mut objects, &mut handles, source, 0, 0x8000_0000),
             Err(NtStatus::INVALID_PARAMETER)
