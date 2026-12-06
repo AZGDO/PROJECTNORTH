@@ -1,0 +1,14 @@
+{
+  "spec": "NT-MM-0033",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "sec_commit": "0x0",
+    "sec_reserve": "0x0",
+    "sec_file_nohandle": "0xc00000f4",
+    "bit0_invalid": "0xc00000f4",
+    "bit31_invalid": "0xc00000f4",
+    "nullsize": "0xc00000f2",
+    "zerosize": "0xc00000f2"
+  }
+}
