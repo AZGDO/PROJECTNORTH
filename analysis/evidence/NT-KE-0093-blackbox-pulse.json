@@ -1,0 +1,12 @@
+{
+  "spec": "NT-KE-0093",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "pulse_manual_no_waiters": "0x0 nonsignaled after",
+    "pulse_auto_no_waiters": "0x0 nonsignaled after",
+    "pulse_set_manual": "cleared",
+    "pulse_bogus": "0xc0000008",
+    "pulse_mutant": "0xc0000024"
+  }
+}
