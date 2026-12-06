@@ -1,0 +1,27 @@
+id = "NT-CM-0008"
+title = "KeyValueFullInformation query and corrected value class numbers"
+state = "specified"
+owner = "registry"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-CM-0008-blackbox-valuefull.json: Windows build 20348 full value information probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered full value query with data offset and data round trip",
+]
+
+[behavior]
+summary = "NtQueryValueKey KeyValueFullInformation (class 1) writes a 20-byte header with type, data offset, data length, and name length, followed by the UTF-16 name at offset 20 and data at the 8-aligned data offset; KeyValuePartialInformation is corrected to class 2."
+preconditions = ["fixed-capacity hive"]
+requirements = [
+    "class 1 serializes the full layout with data offset aligned up to 8",
+    "class 2 serializes the partial layout",
+    "short buffers are STATUS_BUFFER_TOO_SMALL with required length reported",
+]
+uncertainty = [
+    "KeyValueFullInformationAlign64 (class 3), title-index semantics, exact padding rules for longer names, and cross-build differences remain unverified",
+]
+
+[provenance]
+notes = "Class numbers 0/1/2/3, full layout offsets, data alignment, and short-buffer behavior probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

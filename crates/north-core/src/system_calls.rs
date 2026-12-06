@@ -3887,7 +3887,8 @@ pub fn nt_query_process_basic_information(
 }
 
 pub const REGISTRY_KEY_ALL_ACCESS: u32 = 0x000f_003f;
-pub const KEY_VALUE_PARTIAL_INFORMATION_CLASS: u32 = 1;
+pub const KEY_VALUE_PARTIAL_INFORMATION_CLASS: u32 = 2;
+pub const KEY_VALUE_FULL_INFORMATION_CLASS: u32 = 1;
 
 /// Narrow NtCreateKey foundation: resolve the full object-name path inside
 /// the fixed hive, creating missing components, and open a handle to the
@@ -4543,6 +4544,29 @@ pub fn nt_query_value_key<
     let Ok(key_index) = registry_key_index(objects, handles, handle) else {
         return NtStatus::INVALID_HANDLE;
     };
+    if information_class == KEY_VALUE_FULL_INFORMATION_CLASS {
+        let Ok(value) = hive.query_value(key_index, value_name) else {
+            return NtStatus::OBJECT_NAME_NOT_FOUND;
+        };
+        let data = value.data();
+        let name_utf16_len = value_name.len() * 2;
+        let data_offset = (20 + name_utf16_len).div_ceil(8) * 8;
+        let needed = data_offset + data.len();
+        *return_length = needed;
+        if output.len() < needed {
+            return NtStatus::BUFFER_TOO_SMALL;
+        }
+        output[..needed].fill(0);
+        output[4..8].copy_from_slice(&value.value_type.to_le_bytes());
+        output[8..12].copy_from_slice(&(data_offset as u32).to_le_bytes());
+        output[12..16].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        output[16..20].copy_from_slice(&(name_utf16_len as u32).to_le_bytes());
+        for (index, byte) in value_name.bytes().enumerate() {
+            output[20 + index * 2] = byte;
+        }
+        output[data_offset..data_offset + data.len()].copy_from_slice(data);
+        return NtStatus::SUCCESS;
+    }
     if information_class != KEY_VALUE_PARTIAL_INFORMATION_CLASS {
         return NtStatus::INVALID_INFO_CLASS;
     }

@@ -26,5 +26,8 @@ uncertainty = [
     "key handles are independent object-table entries rather than references to shared key objects with proper lifetime semantics",
 ]
 
+[erratum]
+note = "class-number erratum corrected in NT-CM-0008: KeyValuePartialInformation is class 2, not 1; the original probe evidence did not distinguish the class number and the initial implementation used 1"
+
 [provenance]
 notes = "Disposition and missing-key behavior probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
