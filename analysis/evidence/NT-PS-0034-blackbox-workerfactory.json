@@ -1,0 +1,1 @@
+{"id":"NT-PS-0034","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"create_worker_factory_nulls":"0xc0000005","worker_ready_bogus":"0xc0000008","release_worker_bogus":"0xc0000008","query_worker_factory_class0":"0xc0000003","set_worker_factory_class0":"0xc0000003","wait_for_work_nulls":"0xc000000d"}}
