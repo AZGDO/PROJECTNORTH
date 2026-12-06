@@ -1,0 +1,18 @@
+id = "NT-TM-0003"
+title = "Transaction completion and recovery validation semantics"
+state = "specified"
+owner = "tm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-TM-0003-blackbox-tx.json: Windows build 20348 validation probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
+
+[behavior]
+summary = "Transaction completion, prepare, propagation, read-only, recovery, rollback, and single-phase enlistment operations reject invalid handles first; rename faults on null buffers; enumeration rejects invalid parameters; queries report length mismatches; information setting rejects invalid classes."
+preconditions = ["user caller"]
+requirements = ["bogus enlistment and transaction handles are rejected in probed order", "null rename buffers fault", "transaction object enumeration validates parameters", "query and set information validation order matches probes"]
+uncertainty = ["real KTM transaction coordination, recovery, and propagation are unimplemented; probe build is not a declared target build"]
+
+[provenance]
+notes = "Validation return paths probed live via ctypes/ntdll on a Windows host with subprocess isolation; implementation is clean-room Rust from this specification."
