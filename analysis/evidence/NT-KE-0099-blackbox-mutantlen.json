@@ -1,0 +1,11 @@
+{
+  "spec": "NT-KE-0099",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "len8": "0x0 returns 0x8",
+    "len16": "0xc0000004",
+    "len24": "0xc0000004",
+    "len64": "0xc0000004"
+  }
+}
