@@ -1,0 +1,18 @@
+id = "NT-IO-0046"
+title = "File information class inventory depth"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/file.rs"
+tests = ["analysis/evidence/NT-IO-0046-blackbox-fileclassdepth.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtQueryInformationFile accepts classes 4 through 9, 14, 16, and 17 with 64-byte buffers while directory-enumeration classes and gaps are STATUS_INVALID_INFO_CLASS; class 18 needs more than 64 bytes."
+preconditions = ["user caller", "file handle"]
+requirements = ["valid classes are 4-9, 14, 16, 17", "invalid classes are STATUS_INVALID_INFO_CLASS", "class 18 is length-checked"]
+uncertainty = ["probe build is not a declared target build", "classes above 20 unprobed in this pass"]
+
+[provenance]
+notes = "File class inventory probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
