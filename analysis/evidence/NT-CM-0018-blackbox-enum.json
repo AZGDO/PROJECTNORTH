@@ -1,0 +1,15 @@
+{
+  "spec": "NT-CM-0018",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "enum0": "0x0",
+    "enum1": "0x0",
+    "enum2": "0x8000001a",
+    "enum99": "0x8000001a",
+    "enum_c99": "0xc000000d",
+    "enumval_empty": "0x8000001a",
+    "enum_event": "0xc0000024",
+    "enum_maxidx": "0x8000001a"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "spec": "NT-SE-0001",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "secq_owner": "0x0",
+    "secq_group": "0x0",
+    "secq_dacl": "0x0",
+    "secq_sacl": "0xc0000022",
+    "secq_label": "0x0",
+    "secq_zero": "0x0",
+    "secq_nullbuf": "0xc0000005",
+    "secq_bogus": "0xc0000008",
+    "secset_garbage": "0xc00000d7",
+    "secset_zero": "0xc00000d7"
+  }
+}

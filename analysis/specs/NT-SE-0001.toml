@@ -1,27 +1,18 @@
 id = "NT-SE-0001"
-title = "NT SID and ACL binary parsing foundation"
+title = "Security object query and set validation probes"
 state = "specified"
-owner = "security"
+owner = "se"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
-evidence_class = "official"
-confidence = "medium"
-implementation = "crates/north-core/src/security.rs"
-tests = ["cargo test --workspace: north-core security SID/ACL unit tests"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-SE-0001-blackbox-security.json: Windows build 20348 behavioral probes"]
 
 [behavior]
-summary = "The security foundation parses and serializes revision-1 NT security identifiers with up to 15 little-endian subauthorities and a six-byte identifier authority, validates revision-2 ACL headers and bounded ACE sequences, iterates access-control entries with exact sizes and masks, and provides a deliberately limited internal access-mask evaluator with deny precedence and allow union."
-preconditions = ["ACL input is a contiguous little-endian binary ACL blob", "the access evaluator is used only for internal foundation tests until exact SRM semantics are specified"]
-requirements = [
-  "SID parsing rejects truncation, unsupported revision, excessive subauthority count, and truncated subauthority arrays",
-  "SID serialization emits revision, count, six identifier-authority bytes, then little-endian subauthorities",
-  "ACL parsing rejects truncation, unsupported revision, invalid declared size, truncated ACEs, and missing declared ACEs",
-  "ACE iteration yields type, flags, access mask, and the remaining bytes as the ACE SID payload",
-  "the internal evaluator treats any matching deny bit as decisive independent of byte order, unions matching allow bits, and grants only when every required bit is allowed",
-]
-uncertainty = [
-  "This is not yet NT security-reference-monitor compatibility",
-  "the binary layout constants are public ABI facts, but the simplified evaluator intentionally omits exact token/group/owner handling, privileges, restricted SIDs, integrity levels, object type-specific access mapping, inheritance flags, compound ACEs, conditional ACEs, callbacks, auditing, exact validation order, and NTSTATUS behavior",
-]
+summary = "Security information masks query owner, group, DACL, and label successfully while SACL requires privilege; a zero mask succeeds as a no-op; null buffers fault; bogus handles are invalid; setting garbage or zero-mask security descriptors on an event yields 0xC00000D7."
+preconditions = ["user caller"]
+requirements = ["owner, group, DACL, and label queries succeed", "SACL query without privilege is STATUS_ACCESS_DENIED", "zero query mask succeeds", "null buffer is an access violation", "bogus handle is STATUS_INVALID_HANDLE", "garbage or zero-mask security set is 0xC00000D7"]
+uncertainty = ["probe build is not a declared target build", "the exact meaning of 0xC00000D7 for set paths needs descriptor-validity reprobes", "settable masks per object type are unprobed"]
 
 [provenance]
-notes = "SID/ACL binary layout follows public Microsoft documentation (https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-sid and https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-acl). The simplified evaluator is PROJECTNORTH infrastructure and is explicitly separated from unproven Windows access-check semantics."
+notes = "Security object behaviors probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
