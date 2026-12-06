@@ -1,0 +1,11 @@
+{
+  "spec": "NT-KE-0090",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "initialowner_count": "0",
+    "recursive_wait": "0x0",
+    "two_releases_needed": "0x0 0x0",
+    "count_after_single_acquire": "0"
+  }
+}
