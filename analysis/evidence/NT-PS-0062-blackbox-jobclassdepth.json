@@ -1,0 +1,12 @@
+{
+  "spec": "NT-PS-0062",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "query_success": [3, 5, 11, 14],
+    "query_length_error": [1, 2, 4, 6, 7, 8, 9, 10, 12, 13],
+    "set_success": [2],
+    "set_invalid_parameter": [11, 14],
+    "set_length_error": "most classes"
+  }
+}
