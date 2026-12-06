@@ -1,0 +1,18 @@
+id = "NT-PS-0048"
+title = "Thread alert and APC validation probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-PS-0048-blackbox-alert.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtTestAlert returns STATUS_ALERTED once after NtAlertThread and STATUS_SUCCESS otherwise; the alert state is a flag rather than a counter; bogus thread handles are STATUS_INVALID_HANDLE and bogus thread ids STATUS_INVALID_CID."
+preconditions = ["user caller"]
+requirements = ["test alert on a non-alerted thread is STATUS_SUCCESS", "alerted threads observe STATUS_ALERTED exactly once", "repeated alerts before a test collapse into one observation", "bogus handles are STATUS_INVALID_HANDLE"]
+uncertainty = ["probe build is not a declared target build", "alert interaction with alertable waits is unprobed"]
+
+[provenance]
+notes = "Thread alert behaviors probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

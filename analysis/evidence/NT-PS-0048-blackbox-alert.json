@@ -1,0 +1,15 @@
+{
+  "spec": "NT-PS-0048",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "testalert_clean": "0x0",
+    "alertself": "0x0",
+    "testalert_after": "0x101",
+    "alert_bogus": "0xc0000008",
+    "alertresume_bogus": "0xc0000008",
+    "alertbyid_bogus": "0xc000000b",
+    "queueapc_bogus": "0xc0000008",
+    "alert_twice_test": "0x101/0x0"
+  }
+}
