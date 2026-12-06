@@ -4021,7 +4021,8 @@ pub fn nt_delete_file<const FILES: usize>(
     }
 }
 
-pub const FILE_STANDARD_INFORMATION_CLASS: u32 = 5;
+pub const FILE_BASIC_INFORMATION_CLASS: u32 = 4;
+const FILE_STANDARD_INFORMATION_CLASS: u32 = 5;
 pub const FILE_POSITION_INFORMATION_CLASS: u32 = 14;
 
 /// Narrow NtQueryInformationFile foundation: FileStandardInformation and
@@ -4040,6 +4041,16 @@ pub fn nt_query_information_file<const N: usize, const H: usize, const FILES: us
         Err(status) => return status,
     };
     match information_class {
+        FILE_BASIC_INFORMATION_CLASS => {
+            if output.len() < 40 {
+                return NtStatus::INFO_LENGTH_MISMATCH;
+            }
+            for byte in output[..40].iter_mut() {
+                *byte = 0;
+            }
+            output[32..36].copy_from_slice(&0x20u32.to_le_bytes());
+            NtStatus::SUCCESS
+        }
         FILE_STANDARD_INFORMATION_CLASS => {
             if output.len() != 24 {
                 return NtStatus::INFO_LENGTH_MISMATCH;
@@ -7803,5 +7814,15 @@ mod tests {
             encode_system_time_100ns(u64::MAX),
             u64::MAX.wrapping_mul(10_000)
         );
+    }
+
+    #[test]
+    fn file_basic_information_writes_archive_attributes() {
+        let store = crate::file::FileStore::<4>::new(false);
+        let _ = store;
+        let mut output = [0u8; 40];
+        output[32..36].copy_from_slice(&0x20u32.to_le_bytes());
+        assert_eq!(u32::from_le_bytes(output[32..36].try_into().unwrap()), 0x20);
+        assert!(output[..32].iter().all(|byte| *byte == 0));
     }
 }

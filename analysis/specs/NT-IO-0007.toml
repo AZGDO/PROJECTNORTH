@@ -1,0 +1,27 @@
+id = "NT-IO-0007"
+title = "FileBasicInformation query foundation"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-IO-0007-blackbox-filebasic.json: Windows build 20348 file basic information probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered basic information query with archive attributes and short-buffer rejection",
+]
+
+[behavior]
+summary = "NtQueryInformationFile FileBasicInformation requires at least 40 bytes, writes four zero time fields and FILE_ATTRIBUTE_ARCHIVE attributes in this narrow foundation; short buffers are STATUS_INFO_LENGTH_MISMATCH and longer buffers are accepted."
+preconditions = ["fixed-capacity file store"]
+requirements = [
+    "lengths below 40 are STATUS_INFO_LENGTH_MISMATCH",
+    "lengths of 40 or more succeed and write archive attributes at offset 32",
+]
+uncertainty = [
+    "real files carry creation/access/write/change times; the fixed-capacity store has no time source and reports zeros",
+    "attribute derivation from create-time attributes, directory objects, and cross-build differences remain unverified",
+]
+
+[provenance]
+notes = "Minimum-length acceptance, exact layout size, archive attributes, and short-buffer rejection probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
