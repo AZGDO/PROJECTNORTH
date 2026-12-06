@@ -6,30 +6,30 @@ NORTH boot proof 0.1
 NORTH: ExitBootServices ok
 NORTH: cpu tables loaded int3_count 1
 NORTH: cpu int3 handled
-NORTH: paging identity 1GiB cr3 0x5d19000
+NORTH: paging identity 1GiB cr3 0x5d10000
 NORTH: paging cr3 active
-NORTH: memory map bytes 6240 descriptor_size 48 descriptors 130
-NORTH: usable frames 19836 span 0x1000..0x7e77000
+NORTH: memory map bytes 6048 descriptor_size 48 descriptors 126
+NORTH: usable frames 19824 span 0x1000..0x7e77000
 NORTH: acpi rsdp rev2 xsdt 0x777d0e8
 NORTH: acpi xsdt entries 6 apic1 facp1 hpet1
 NORTH: madt lapic 0xfee00000 cpus1/1 x2apic0/0 ioapic1 iso5
-NORTH: apic timer lapic1 isa1 spins10383
-NORTH: hpet lapic_hz 1021105045 period_fs 10000000 ticks 100014
+NORTH: apic timer lapic1 isa1 spins11482
+NORTH: hpet lapic_hz 1024125811 period_fs 10000000 ticks 100722
 NORTH: finite timeout expiry proof expired 1 queued 0 state Ready ok true
-NORTH: irq dispatcher timer base 5 observed 9 expired1 wake1 spins39018
+NORTH: irq dispatcher timer base 5 observed 9 expired1 wake1 spins35754
 NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
 NORTH: paging memory probe ok1 frame 0x1000
-NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19835->19836
+NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19823->19824
 NORTH: proof complete
 NORTH: kernel context before
 NORTH: kernel context entered
 NORTH: kernel context roundtrip seen1 selected1
 NORTH: kernel wait thread resumed
 NORTH: kernel wait wakeup ok1 waiting1 terminated1
-NORTH: preemptive context switches a1 b1 switches6 spins9986
-NORTH: demand fault resolved cr2 0xc0200000 rip 0x5cae4ad
+NORTH: preemptive context switches a1 b1 switches6 spins10137
+NORTH: demand fault resolved cr2 0xc0200000 rip 0x5ca64fd
 NORTH: demand paging read ok1
-NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5cae8a2
+NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5ca68f2
 NORTH: write protect fault ok1
 NORTH: process address teardown ok1 root 0xe000
 NORTH: process address space isolated1 root 0xa000
@@ -583,10 +583,6 @@ NORTH: boot entry order proof ok
 NORTH: boot entries enumeration proof ok
 NORTH: flush write buffer proof ok
 NORTH: hard error proof ok
-NORTH: paging file proof ok
-NORTH: serialize boot proof ok
-NORTH: enable last known good proof ok
-NORTH: disable last known good proof ok
 NORTH: ui language commit proof ok
 NORTH: debug filter query proof ok
 NORTH: debug filter set proof ok
@@ -625,45 +621,25 @@ NORTH: create job set proof ok
 NORTH: open session proof ok
 NORTH: transaction outcome proof ok
 NORTH: transaction outcome proof ok
-NORTH: power action proof ok
 NORTH: allocate uuids proof ok
 NORTH: create transaction proof ok
 NORTH: mui registry proof ok
-NORTH: transaction manager proof ok
-NORTH: transaction manager proof ok
-NORTH: partition proof ok
-NORTH: enclave proof ok
-NORTH: interval profile proof ok
-NORTH: trace control proof ok
 NORTH: object type validation proof ok
 NORTH: object type validation proof ok
 NORTH: object type validation proof ok
 NORTH: object type validation proof ok
 NORTH: shutdown validation proof ok
 NORTH: shutdown validation proof ok
-NORTH: sysinfo ex proof ok
-NORTH: set sysinfo proof ok
-NORTH: environment value ex proof ok
-NORTH: manage partition proof ok
 NORTH: process suspend validation proof ok
 NORTH: process suspend validation proof ok
 NORTH: next process proof ok
-NORTH: transaction manager query proof ok
 NORTH: next thread proof ok
 NORTH: transacted key proof ok
 NORTH: transacted key proof ok
 NORTH: scatter gather proof ok
 NORTH: scatter gather proof ok
-NORTH: lock virtual memory proof ok
-NORTH: lock virtual memory proof ok
-NORTH: unmap view ex proof ok
 NORTH: job assignment proof ok
 NORTH: job assignment proof ok
-NORTH: port operation proof ok
-NORTH: port operation proof ok
-NORTH: port operation proof ok
-NORTH: port connect proof ok
-NORTH: port connect proof ok
 NORTH: complete connect proof ok
 NORTH: thread control proof ok
 NORTH: thread control proof ok
@@ -678,12 +654,40 @@ NORTH: state change create proof ok
 NORTH: state change proof ok
 NORTH: state change proof ok
 NORTH: resume automatic proof ok
-NORTH: write watch proof ok
-NORTH: rollforward proof ok
-NORTH: set job information proof ok
 NORTH: object syscall timer set status 0x0
 NORTH: object syscall multiwait status 0x0
 NORTH: object syscall multiwait wake proof ok
+NORTH: delay execution proof ok
+NORTH: close audit alarm proof ok
+NORTH: close audit alarm proof ok
+NORTH: compare signing proof ok
+NORTH: paging file proof ok
+NORTH: serialize boot proof ok
+NORTH: enable last known good proof ok
+NORTH: disable last known good proof ok
+NORTH: power action proof ok
+NORTH: transaction manager proof ok
+NORTH: transaction manager proof ok
+NORTH: partition proof ok
+NORTH: enclave proof ok
+NORTH: interval profile proof ok
+NORTH: trace control proof ok
+NORTH: sysinfo ex proof ok
+NORTH: set sysinfo proof ok
+NORTH: environment value ex proof ok
+NORTH: manage partition proof ok
+NORTH: transaction manager query proof ok
+NORTH: lock virtual memory proof ok
+NORTH: lock virtual memory proof ok
+NORTH: unmap view ex proof ok
+NORTH: port operation proof ok
+NORTH: port operation proof ok
+NORTH: port operation proof ok
+NORTH: port connect proof ok
+NORTH: port connect proof ok
+NORTH: write watch proof ok
+NORTH: rollforward proof ok
+NORTH: set job information proof ok
 NORTH: set vm information proof ok
 NORTH: mapped files same proof ok
 NORTH: map physical pages proof ok
@@ -731,7 +735,6 @@ NORTH: create section ex proof ok
 NORTH: execution state proof ok
 NORTH: execution state proof ok
 NORTH: set timer2 proof ok
-NORTH: delay execution proof ok
 NORTH: event pair proof ok
 NORTH: event pair proof ok
 NORTH: create wait completion proof ok
@@ -741,8 +744,6 @@ NORTH: access check by type proof ok
 NORTH: access check by type proof ok
 NORTH: access check audit proof ok
 NORTH: access check audit proof ok
-NORTH: close audit alarm proof ok
-NORTH: close audit alarm proof ok
 NORTH: open audit alarm proof ok
 NORTH: open audit alarm proof ok
 NORTH: registry notify proof ok
@@ -805,6 +806,24 @@ NORTH: apc validation proof ok
 NORTH: apc validation proof ok
 NORTH: apc validation proof ok
 NORTH: apc validation proof ok
+NORTH: boot entry validation proof ok
+NORTH: boot entry validation proof ok
+NORTH: boot entry privilege proof ok
+NORTH: boot entry privilege proof ok
+NORTH: boot entry validation proof ok
+NORTH: boot entry validation proof ok
+NORTH: boot entry validation proof ok
+NORTH: boot entry validation proof ok
+NORTH: boot entry privilege proof ok
+NORTH: boot entry privilege proof ok
+NORTH: boot entry validation proof ok
+NORTH: cached signing proof ok
+NORTH: set cached signing proof ok
+NORTH: set cached signing proof ok
+NORTH: compare objects proof ok
+NORTH: process information class proof ok
+NORTH: process information class proof ok
+NORTH: filter boot option proof ok
 NORTH: object syscall create handle 0x1002b
 NORTH: object syscall multiwait status 0x102
 NORTH: object syscall multiwait block timeout proof ok
@@ -816,6 +835,6 @@ NORTH: keyed event open proof ok
 NORTH: registry syscall create key proof ok
 NORTH: registry syscall set value proof ok
 NORTH: registry syscall query multiple value proof ok
-NORTH: exception vector 0 error 0x0 rip 0x10000008e4e
-NORTH: perf syscall cycles 0xf5265a
+NORTH: exception vector 0 error 0x0 rip 0x1000000834a
+NORTH: perf syscall cycles 0xed1c1a
 NORTH: controlled bugcheck exception
