@@ -1059,7 +1059,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     }
     if service == SYSCALL_EVENT_RESET_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument1 != 0 && !unsafe { probe_user_writable_memory(root, argument1, 1) } {
+        if argument1 != 0 && !unsafe { probe_user_writable_memory(root, argument1, 4) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -1068,14 +1068,13 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let status = match nt_reset_event(objects, handles, events, argument0 as u32) {
             Ok(was_signaled) => {
                 if argument1 != 0 {
-                    let byte = u8::from(was_signaled);
-                    if !unsafe { write_user_memory(root, argument1, core::ptr::from_ref(&byte), 1) }
-                    {
+                    let value = u32::from(was_signaled);
+                    let bytes = value.to_le_bytes();
+                    if !unsafe { write_user_memory(root, argument1, bytes.as_ptr(), bytes.len()) } {
                         return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                     }
                     serial::print_fmt(format_args!(
-                        "NORTH: object syscall reset previous{}\n",
-                        u8::from(was_signaled)
+                        "NORTH: object syscall reset previous{value}\n"
                     ));
                     if was_signaled {
                         serial::print_str("NORTH: object syscall reset proof ok\n");
@@ -1088,23 +1087,36 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(status.0);
     }
     if service == SYSCALL_EVENT_SET_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument1 != 0 && !unsafe { probe_user_writable_memory(root, argument1, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
         let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
+        let previous = handles
+            .inspect(argument0 as u32)
+            .ok()
+            .and_then(|(object, _, _)| events.event_for_object(object))
+            .is_some_and(|event| event.is_signaled());
         let status = nt_set_event(objects, handles, events, scheduler, argument0 as u32);
+        if status == north_core::NtStatus::SUCCESS && argument1 != 0 {
+            let value = u32::from(previous);
+            let bytes = value.to_le_bytes();
+            if !unsafe { write_user_memory(root, argument1, bytes.as_ptr(), bytes.len()) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            serial::print_str("NORTH: object syscall set previous proof ok\n");
+        }
         serial::print_fmt(format_args!(
-            "NORTH: object syscall set status {:#x} handle {:#x}
-",
+            "NORTH: object syscall set status {:#x} handle {:#x}\n",
             status.0, argument0
         ));
         let duplicate =
             unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PROOF_DUPLICATE_HANDLE)) };
         if status == north_core::NtStatus::ACCESS_DENIED && argument0 as u32 == duplicate {
-            serial::print_str(
-                "NORTH: object syscall duplicate access proof ok
-",
-            );
+            serial::print_str("NORTH: object syscall duplicate access proof ok\n");
         }
         return u64::from(status.0);
     }
@@ -3266,6 +3278,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 24]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0x31, 0xd2, // xor edx, edx (null previous-state output)
         0xb8, 0x0e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_SET_SERVICE
         0x0f, 0x05, // syscall
         0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -3340,8 +3353,20 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 24]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0x48, 0xba, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 80 (previous-state output)
         0xb8, 0x0e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_SET_SERVICE
         0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if event set failed
+        0xa1, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 80] (previous state)
+        0x85, 0xc0, // test eax, eax
+        0x75, 0x02, // jne ud2
+        0xeb, 0x02, // jmp past ud2
+        0x0f, 0x0b, // ud2 if set previous state was not clear
         0x48, 0xba, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, USER_STACK_TOP - 64 (previous-state output)
         0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -3355,14 +3380,14 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x0b, // ud2 if event reset failed
         0xa1, 0xc0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 64]
-        0x83, 0xe0, 0xff, // and eax, 0xff (previous-state byte)
-        0x83, 0xf8, 0x01, // cmp eax, 1
+        0x83, 0xf8, 0x01, // cmp eax, 1 (full previous-state dword)
         0x75, 0x02, // jne ud2
         0xeb, 0x02, // jmp past ud2
         0x0f, 0x0b, // ud2 if reset previous state is wrong
         0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 24]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0x31, 0xd2, // xor edx, edx (null previous-state output)
         0xb8, 0x0e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_SET_SERVICE
         0x0f, 0x05, // syscall
         0x48, 0xa1, 0xe8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -3531,6 +3556,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xa1, 0xc8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 56]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0x31, 0xd2, // xor edx, edx (null previous-state output)
         0xb8, 0x0e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_SET_SERVICE
         0x0f, 0x05, // syscall
         0x48, 0xa1, 0xc8, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -3679,6 +3705,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xa1, 0x88, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, [USER_STACK_TOP - 120]
         0x49, 0x89, 0xc2, // mov r10, rax
+        0x31, 0xd2, // xor edx, edx (null previous-state output)
         0xb8, 0x0e, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_SET_SERVICE
         0x0f, 0x05, // syscall
         0x48, 0xa1, 0x90, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
