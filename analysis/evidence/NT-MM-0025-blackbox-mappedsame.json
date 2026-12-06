@@ -1,0 +1,12 @@
+{
+  "spec": "NT-MM-0025",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "same_ntdll": "0x0",
+    "diff_addr_same_ntdll": "0x0",
+    "null_null": "0xc0000141",
+    "mapped_null": "0xc0000141",
+    "ntdll_vs_kernel32": "0xc00000d4"
+  }
+}

@@ -1,0 +1,18 @@
+id = "NT-MM-0025"
+title = "Mapped file comparison probes"
+state = "specified"
+owner = "mm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-mm/src/section.rs"
+tests = ["analysis/evidence/NT-MM-0025-blackbox-mappedsame.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtAreMappedFilesTheSame succeeds for any two addresses in the same image file, reports STATUS_INVALID_ADDRESS for unmapped addresses even when both match, and STATUS_NOT_SAME_OBJECT for addresses in different image files."
+preconditions = ["user caller", "mapped images"]
+requirements = ["same-file comparisons succeed", "unmapped addresses are STATUS_INVALID_ADDRESS", "different files are STATUS_NOT_SAME_OBJECT"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Mapped file comparison probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
