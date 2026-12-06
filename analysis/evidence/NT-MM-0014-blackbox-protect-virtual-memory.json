@@ -1,0 +1,45 @@
+{
+  "windows_version": "sys.getwindowsversion(major=10, minor=0, build=20348, platform=2, service_pack='')",
+  "protect_committed_ro": {
+    "status": "0x00000000",
+    "base": "0x1f5bc470000",
+    "size": "0x1000",
+    "old_protect": "0x4"
+  },
+  "protect_back_rw": {
+    "status": "0x00000000",
+    "base": "0x1f5bc470000",
+    "size": "0x1000",
+    "old_protect": "0x2"
+  },
+  "protect_noaccess": {
+    "status": "0x00000000",
+    "base": "0x1f5bc470000",
+    "size": "0x1000",
+    "old_protect": "0x4"
+  },
+  "protect_bad": {
+    "status": "0xc0000045",
+    "base": "0x1f5bc470000",
+    "size": "0x1000",
+    "old_protect": "0xdead"
+  },
+  "protect_zero_size": {
+    "status": "0xc00000f1",
+    "base": "0x1f5bc470000",
+    "size": "0x0",
+    "old_protect": "0xdead"
+  },
+  "protect_reserved_uncommitted": {
+    "status": "0xc000002d",
+    "base": "0x1f5bc470000",
+    "size": "0x1000",
+    "old_protect": "0x1"
+  },
+  "protect_unallocated": {
+    "status": "0xc0000018",
+    "base": "0x70000000",
+    "size": "0x1000",
+    "old_protect": "0x1"
+  }
+}

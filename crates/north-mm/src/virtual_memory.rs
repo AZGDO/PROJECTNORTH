@@ -44,10 +44,10 @@ pub struct VirtualMemoryAllocation {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct VirtualMemoryRegion {
+struct VirtualMemoryRegion<const PAGES: usize> {
     base_page: u64,
     page_count: u64,
-    protection: u32,
+    protections: [u8; PAGES],
     committed: u64,
 }
 
@@ -55,7 +55,7 @@ struct VirtualMemoryRegion {
 /// allocations and `PAGES_PER_REGION` bounds pages per allocation; the
 /// per-region commit bitmap requires `PAGES_PER_REGION <= 64`.
 pub struct VirtualMemoryTable<const REGIONS: usize, const PAGES_PER_REGION: usize> {
-    regions: [Option<VirtualMemoryRegion>; REGIONS],
+    regions: [Option<VirtualMemoryRegion<PAGES_PER_REGION>>; REGIONS],
 }
 
 impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
@@ -92,7 +92,7 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
         })
     }
 
-    fn insert(&mut self, region: VirtualMemoryRegion) -> Result<(), NtStatus> {
+    fn insert(&mut self, region: VirtualMemoryRegion<PAGES_PER_REGION>) -> Result<(), NtStatus> {
         let Some(slot) = self.regions.iter_mut().find(|slot| slot.is_none()) else {
             return Err(NtStatus::NO_MEMORY);
         };
@@ -136,7 +136,7 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
             let region = VirtualMemoryRegion {
                 base_page,
                 page_count,
-                protection,
+                protections: [protection as u8; PAGES_PER_REGION],
                 committed,
             };
             if self.insert(region).is_err() {
@@ -177,7 +177,7 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
             let region = VirtualMemoryRegion {
                 base_page: first_page,
                 page_count,
-                protection,
+                protections: [protection as u8; PAGES_PER_REGION],
                 committed,
             };
             if self.insert(region).is_err() {
@@ -224,7 +224,7 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
                 let region = VirtualMemoryRegion {
                     base_page: first_page,
                     page_count,
-                    protection,
+                    protections: [protection as u8; PAGES_PER_REGION],
                     committed: (1u64 << page_count) - 1,
                 };
                 if self.insert(region).is_err() {
@@ -311,9 +311,71 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
             (
                 region.base_page * PAGE_SIZE,
                 region.page_count * PAGE_SIZE,
-                region.protection,
+                u32::from(region.protections[0]),
             )
         })
+    }
+
+    /// Per-page protection of one committed page, if present.
+    pub fn protection_for_page(&self, byte_address: u64) -> Option<u32> {
+        let page = byte_address / PAGE_SIZE;
+        self.find_region(page).and_then(|index| {
+            let region = self.regions[index].expect("indexed region");
+            let bit = usize::try_from(page - region.base_page).ok()?;
+            region
+                .protections
+                .get(bit)
+                .map(|protection| u32::from(*protection))
+        })
+    }
+
+    /// Change the protection of a committed page range. Every page in the
+    /// page-rounded range must be committed; the operation is validated
+    /// before any per-page protection is updated and returns the previous
+    /// protection of the first page in the range.
+    pub fn protect(
+        &mut self,
+        base: u64,
+        size: u64,
+        protection: u32,
+    ) -> Result<(VirtualMemoryAllocation, u32), NtStatus> {
+        if !SUPPORTED_PROTECTIONS.contains(&protection) {
+            return Err(NtStatus::INVALID_PAGE_PROTECTION);
+        }
+        let first_page = base / PAGE_SIZE;
+        let Some(index) = self.find_region(first_page) else {
+            return Err(NtStatus::CONFLICTING_ADDRESSES);
+        };
+        if size == 0 {
+            return Err(NtStatus::NOT_COMMITTED);
+        }
+        let end = base.checked_add(size).ok_or(NtStatus::INVALID_PARAMETER)?;
+        let end_page = end.wrapping_add(PAGE_SIZE - 1) / PAGE_SIZE;
+        let region = self.regions[index].expect("indexed region");
+        if end_page <= first_page || end_page > region.base_page + region.page_count {
+            return Err(NtStatus::CONFLICTING_ADDRESSES);
+        }
+        let page_count = end_page - first_page;
+        let start_bit = first_page - region.base_page;
+        let bits = ((1u64 << page_count) - 1) << start_bit;
+        if region.committed & bits != bits {
+            return Err(NtStatus::NOT_COMMITTED);
+        }
+        let entry = self.regions[index].as_mut().expect("indexed region");
+        let old_protection = u32::from(entry.protections[usize::try_from(start_bit).unwrap_or(0)]);
+        for page in 0..page_count {
+            let bit = usize::try_from(start_bit + page).unwrap_or(0);
+            if bit < PAGES_PER_REGION {
+                entry.protections[bit] = protection as u8;
+            }
+        }
+        Ok((
+            VirtualMemoryAllocation {
+                base: first_page * PAGE_SIZE,
+                size: page_count * PAGE_SIZE,
+            },
+            old_protection,
+        ))
     }
 }
 
@@ -465,6 +527,55 @@ mod tests {
         assert_eq!(
             table.free(&mut space, allocation.base, 0, MEM_RELEASE),
             Err(NtStatus::MEMORY_NOT_ALLOCATED)
+        );
+    }
+
+    #[test]
+    fn protect_requires_committed_pages_and_reports_old_protection() {
+        let mut table = VirtualMemoryTable::<8, 64>::new();
+        let mut space = space();
+        let allocation = table
+            .allocate(
+                &mut space,
+                0,
+                0x2000,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+            .unwrap();
+        let (range, old) = table
+            .protect(allocation.base, 0x1000, PAGE_READONLY)
+            .unwrap();
+        assert_eq!(range.size, 0x1000);
+        assert_eq!(old, PAGE_READWRITE);
+        assert_eq!(
+            table.protection_for_page(allocation.base),
+            Some(PAGE_READONLY)
+        );
+        assert_eq!(
+            table.protection_for_page(allocation.base + 0x1000),
+            Some(PAGE_READWRITE)
+        );
+        assert_eq!(
+            table.protect(allocation.base, 0x1000, 0x999),
+            Err(NtStatus::INVALID_PAGE_PROTECTION)
+        );
+        assert_eq!(
+            table.protect(0xdead000, 0x1000, PAGE_READONLY),
+            Err(NtStatus::CONFLICTING_ADDRESSES)
+        );
+    }
+
+    #[test]
+    fn protect_on_reserved_uncommitted_is_not_committed() {
+        let mut table = VirtualMemoryTable::<8, 64>::new();
+        let mut space = space();
+        let allocation = table
+            .allocate(&mut space, 0, 0x2000, MEM_RESERVE, PAGE_READWRITE)
+            .unwrap();
+        assert_eq!(
+            table.protect(allocation.base, 0x1000, PAGE_READONLY),
+            Err(NtStatus::NOT_COMMITTED)
         );
     }
 

@@ -1,0 +1,31 @@
+id = "NT-MM-0014"
+title = "NtProtectVirtualMemory per-page protection foundation"
+state = "specified"
+owner = "memory"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-mm/src/virtual_memory.rs"
+tests = [
+  "cargo test --workspace: north-mm virtual-memory protection transition unit tests",
+  "scripts/run_boot_proof.py: ring3 target-numbered NtProtectVirtualMemory readonly/readwrite transition evidence",
+  "analysis/evidence/NT-MM-0014-blackbox-protect-virtual-memory.json: Windows black-box protection transition and error facts",
+]
+
+[behavior]
+summary = "Committed virtual-memory pages carry per-page protection. NtProtectVirtualMemory validates the protection value, requires every page in the page-rounded range to be committed inside one region, updates per-page protection metadata and hardware leaf permissions, and reports the previous protection of the first page."
+preconditions = ["single-threaded or externally synchronized proof use", "private memory only", "fixed-capacity region and per-region page tables"]
+requirements = [
+  "unsupported protection values are INVALID_PAGE_PROTECTION",
+  "ranges covering uncommitted pages are NOT_COMMITTED",
+  "ranges outside any region are CONFLICTING_ADDRESSES",
+  "successful protection changes report the previous protection of the first page and update hardware leaf permissions with TLB invalidation",
+  "reprotected memory remains writable and readable after being restored to PAGE_READWRITE",
+]
+uncertainty = [
+  "black-box observations were recorded on Windows build 20348 rather than a target build",
+  "the zero-size protect error status 0xc00000f1, old-protection output on failure paths, guard pages, write-copy, and exact validation ordering outside probed cases remain unresolved",
+]
+
+[provenance]
+notes = "Uses controlled black-box observations in analysis/evidence/NT-MM-0014-blackbox-protect-virtual-memory.json; no Microsoft implementation code or decompiler pseudocode is used."

@@ -473,6 +473,7 @@ const SYSCALL_EVENT_OPEN_SERVICE: u64 = 0x40;
 const SYSCALL_EVENT_CLOSE_SERVICE: u64 = 0x0f;
 const SYSCALL_QUERY_OBJECT_SERVICE: u64 = 0x10;
 const SYSCALL_ALLOCATE_VIRTUAL_MEMORY_SERVICE: u64 = 0x18;
+const SYSCALL_PROTECT_VIRTUAL_MEMORY_SERVICE: u64 = 0x50;
 const SYSCALL_FREE_VIRTUAL_MEMORY_SERVICE: u64 = 0x1e;
 const SYSCALL_SET_INFORMATION_OBJECT_SERVICE: u64 = 0x5c;
 const SYSCALL_QUERY_SECURITY_OBJECT_SERVICE: u64 = 0x168;
@@ -1141,6 +1142,98 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         }
         serial::print_str(
             "NORTH: memory syscall allocate proof ok
+",
+        );
+        return u64::from(north_core::NtStatus::SUCCESS.0);
+    }
+    if service == SYSCALL_PROTECT_VIRTUAL_MEMORY_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 != u64::MAX {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        let Some(old_protect_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if argument1 == 0
+            || argument2 == 0
+            || old_protect_pointer == 0
+            || !unsafe { probe_user_writable_memory(root, argument1, 8) }
+            || !unsafe { probe_user_writable_memory(root, argument2, 8) }
+            || !unsafe { probe_user_writable_memory(root, old_protect_pointer, 4) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if argument3 > u64::from(u32::MAX) {
+            return u64::from(north_core::NtStatus::INVALID_PAGE_PROTECTION.0);
+        }
+        let mut base = 0u64;
+        let mut size = 0u64;
+        if !unsafe {
+            copy_user_memory(
+                root,
+                argument1,
+                core::ptr::from_mut(&mut base).cast::<u8>(),
+                8,
+            )
+        } || !unsafe {
+            copy_user_memory(
+                root,
+                argument2,
+                core::ptr::from_mut(&mut size).cast::<u8>(),
+                8,
+            )
+        } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_TABLE) };
+        let (range, old_protection) = match table.protect(base, size, argument3 as u32) {
+            Ok(result) => result,
+            Err(status) => return u64::from(status.0),
+        };
+        let process_root =
+            unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PROOF_PROCESS_ROOT_FRAME)) };
+        let permissions = vm_page_permissions(argument3 as u32);
+        for page in 0..range.size / north_mm::PAGE_SIZE {
+            let virtual_address = range.base + page * north_mm::PAGE_SIZE;
+            let reprotected = unsafe {
+                protect_small_page_identity(
+                    process_root,
+                    virtual_address,
+                    permissions.user_accessible,
+                    permissions.writable,
+                    permissions.executable,
+                )
+            };
+            if matches!(reprotected, Ok(Some(_))) {
+                unsafe { invalidate_page(virtual_address) };
+            }
+        }
+        if !unsafe {
+            write_user_memory(
+                root,
+                argument1,
+                core::ptr::from_ref(&range.base).cast::<u8>(),
+                8,
+            )
+        } || !unsafe {
+            write_user_memory(
+                root,
+                argument2,
+                core::ptr::from_ref(&range.size).cast::<u8>(),
+                8,
+            )
+        } || !unsafe {
+            write_user_memory(
+                root,
+                old_protect_pointer,
+                core::ptr::from_ref(&old_protection).cast::<u8>(),
+                4,
+            )
+        } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        serial::print_str(
+            "NORTH: memory syscall protect proof ok
 ",
         );
         return u64::from(north_core::NtStatus::SUCCESS.0);
@@ -5047,6 +5140,52 @@ unsafe fn enter_syscall_user_mode_proof(
         0x80, 0x38, 0x5a, // cmp byte [rax], 0x5a
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if committed memory did not retain a written byte
+        0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, // mov rax, -1 (current process)
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x48, 0xba, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 520
+        0x49, 0xb8, 0xf0, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 528
+        0x41, 0xb9, 0x02, 0x00, 0x00, 0x00, // mov r9d, PAGE_READONLY
+        0x48, 0xb8, 0xe8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 536 (old protection output)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax
+        0xb8, 0x50, 0x00, 0x00, 0x00, // mov eax, SYSCALL_PROTECT_VIRTUAL_MEMORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if protect-to-readonly failed
+        0xa1, 0xe8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 536]
+        0x83, 0xf8, 0x04, // cmp eax, PAGE_READWRITE
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if old protection was not readwrite
+        0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, // mov rax, -1 (current process)
+        0x49, 0x89, 0xc2, // mov r10, rax
+        0x48, 0xba, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 520
+        0x49, 0xb8, 0xf0, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 528
+        0x41, 0xb9, 0x04, 0x00, 0x00, 0x00, // mov r9d, PAGE_READWRITE
+        0x48, 0xb8, 0xe8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 536
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax
+        0xb8, 0x50, 0x00, 0x00, 0x00, // mov eax, SYSCALL_PROTECT_VIRTUAL_MEMORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if protect-back-to-readwrite failed
+        0xa1, 0xe8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 536]
+        0x83, 0xf8, 0x02, // cmp eax, PAGE_READONLY
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if old protection was not readonly
+        0x48, 0xa1, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 520]
+        0xc6, 0x00, 0x5b, // mov byte [rax], 0x5b
+        0x80, 0x38, 0x5b, // cmp byte [rax], 0x5b
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if reprotected memory did not retain a byte
         0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, // mov rax, -1 (current process)
         0x49, 0x89, 0xc2, // mov r10, rax
         0x48, 0xba, 0xf8, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
