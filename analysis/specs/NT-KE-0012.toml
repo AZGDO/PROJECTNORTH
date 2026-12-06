@@ -17,7 +17,7 @@ preconditions = ["single-threaded or externally synchronized proof use", "caller
 requirements = [
   "timer type must be notification or synchronization before object mutation; the syscall proof marshals the type and writes the created handle through a probed writable user output",
   "creation failure at any stage leaves object, handle, and timer tables unchanged",
-  "programming rejects due-time overflow without changing the prior timer state; successful reprogramming rearms the timer to nonsignaled state before its next expiration; the target-numbered proof copies a readable LARGE_INTEGER due-time pointer, accepts only an immediate already-due zero LARGE_INTEGER, rejects APC routine/context, nonzero resume, and nonzero period inputs explicitly, marshals ResumeTimer/Period/PreviousState from x64 stack-argument slots, and optionally writes the pre-programming timer signal byte",
+  "programming rejects due-time overflow without changing the prior timer state; successful reprogramming rearms the timer to nonsignaled state before its next expiration; the target-numbered proof copies a readable LARGE_INTEGER due-time pointer, accepts only an immediate already-due zero LARGE_INTEGER, rejects APC routine/context, nonzero resume inputs explicitly, interprets the signed 32-bit Period argument as nonnegative milliseconds in the one-millisecond proof tick domain, and rejects negative periods, marshals ResumeTimer/Period/PreviousState from x64 stack-argument slots, and optionally writes the pre-programming timer signal byte",
   "set and cancel require modify access; target-numbered cancellation optionally writes the pre-cancellation timer signal state as one probed user byte; wait requires synchronization access; query requires query access and writes only the RemainingTime/TimerState bytes of the fixed 16-byte basic-information output",
   "unsignaled wait queues the current thread and blocks it through the scheduler",
   "explicit expiration wakes waiters according to timer type and recurrence policy",
@@ -25,7 +25,7 @@ requirements = [
 ]
 uncertainty = [
   "This is not exact NtCreateTimer, NtSetTimer, NtCancelTimer, NtQueryTimer, NtWaitForSingleObject, or NtClose semantics",
-  "production-configured tick cadence and system-time base, exact Windows rounding, timer APC/completion routines, exact cancellation validation ordering and Timer2/interrupt-routine object distinctions, complete named timer semantics, complete object security defaulting, hardware clock integration and NT 100ns remaining-time conversion, timeout-aware waits, exact NTSTATUS validation order, object deletion callbacks for non-close paths, multiprocessor ordering, IRQL constraints, and SMP behavior remain unimplemented",
+  "production-configured tick cadence and system-time base, exact Windows rounding, production-configured period-unit conversion, timer APC/completion routines, exact cancellation validation ordering and Timer2/interrupt-routine object distinctions, complete named timer semantics, complete object security defaulting, hardware clock integration and NT 100ns remaining-time conversion, timeout-aware waits, exact NTSTATUS validation order, object deletion callbacks for non-close paths, multiprocessor ordering, IRQL constraints, and SMP behavior remain unimplemented",
 ]
 
 [provenance]

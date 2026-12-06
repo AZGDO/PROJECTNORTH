@@ -1301,9 +1301,16 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let Some(previous_state_pointer) = (unsafe { syscall_user_stack_argument(root, 6) }) else {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         };
-        if resume_timer != 0 || period != 0 {
+        if resume_timer != 0 {
             return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
         }
+        let period_milliseconds = period as u32 as i32;
+        if period_milliseconds < 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let period_ticks = u64::try_from(period_milliseconds)
+            .map_err(|_| ())
+            .unwrap_or(u64::MAX);
         if previous_state_pointer != 0
             && !unsafe { probe_user_writable_memory(root, previous_state_pointer, 1) }
         {
@@ -1318,7 +1325,15 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             .ok()
             .and_then(|(object, _, _)| timers.timer_for_object(object))
             .is_some_and(|timer| timer.signaled());
-        let status = nt_set_timer(objects, handles, timers, argument0 as u32, 0, due_ticks, 0);
+        let status = nt_set_timer(
+            objects,
+            handles,
+            timers,
+            argument0 as u32,
+            0,
+            due_ticks,
+            period_ticks,
+        );
         if status == north_core::NtStatus::SUCCESS {
             if previous_state_pointer != 0 {
                 let byte = u8::from(previous_state);
@@ -1328,6 +1343,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
                 serial::print_str("NORTH: object syscall timer set state proof ok\n");
+            }
+            if period_ticks != 0 {
+                serial::print_str(
+                    "NORTH: object syscall timer periodic proof ok
+",
+                );
             }
             let _ = nt_expire_due_timers(objects, timers, scheduler, 0);
         }
@@ -3720,8 +3741,8 @@ unsafe fn enter_syscall_user_mode_proof(
         0x45, 0x31, 0xc9, // xor r9d, r9d (null timer context)
         0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
         0x00, // mov qword [rsp + 0x28], 0 (fifth argument: do not resume)
-        0x48, 0xc7, 0x44, 0x24, 0x30, 0x00, 0x00, 0x00,
-        0x00, // mov qword [rsp + 0x30], 0 (sixth argument: nonperiodic)
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x01, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], 1 (sixth argument: one-millisecond period)
         0x48, 0xb8, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, USER_STACK_TOP - 80 (previous-state output)
         0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (seventh argument)
@@ -3746,8 +3767,8 @@ unsafe fn enter_syscall_user_mode_proof(
         0x45, 0x31, 0xc9, // xor r9d, r9d (null timer context)
         0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
         0x00, // mov qword [rsp + 0x28], 0 (fifth argument: do not resume)
-        0x48, 0xc7, 0x44, 0x24, 0x30, 0x00, 0x00, 0x00,
-        0x00, // mov qword [rsp + 0x30], 0 (sixth argument: nonperiodic)
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x01, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], 1 (sixth argument: one-millisecond period)
         0x48, 0xb8, 0xb0, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, USER_STACK_TOP - 80 (previous-state output)
         0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (seventh argument)
