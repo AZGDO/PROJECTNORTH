@@ -219,6 +219,214 @@ fn object_open_status(error: ObjectError) -> NtStatus {
 /// rollback. `open_if` controls whether an existing compatible object may be
 /// opened or must report a name collision. This is internal object-manager
 /// infrastructure, not exact NtCreateEvent object-attributes semantics.
+pub const DIRECTORY_ALL_ACCESS: u32 = 0x000f_000f;
+
+/// Fixed-capacity table of directory objects: object index to the namespace
+/// the directory contains. Narrow single-level foundation; nested hierarchy
+/// and symbolic links remain missing.
+pub struct DirectoryObjectTable<const DIRS: usize, const ENTRIES: usize> {
+    slots: [Option<(usize, ObjectDirectory<ENTRIES>)>; DIRS],
+}
+
+impl<const DIRS: usize, const ENTRIES: usize> DirectoryObjectTable<DIRS, ENTRIES> {
+    pub const fn new() -> Self {
+        Self {
+            slots: [None; DIRS],
+        }
+    }
+
+    pub fn create(&mut self, object: usize, case_insensitive: bool) -> Result<(), NtStatus> {
+        if self.slots.iter().flatten().any(|slot| slot.0 == object) {
+            return Err(NtStatus::UNSUCCESSFUL);
+        }
+        let Some(slot) = self.slots.iter_mut().find(|slot| slot.is_none()) else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+        *slot = Some((object, ObjectDirectory::new(case_insensitive)));
+        Ok(())
+    }
+
+    pub fn for_object(&mut self, object: usize) -> Option<&mut ObjectDirectory<ENTRIES>> {
+        self.slots
+            .iter_mut()
+            .flatten()
+            .find(|slot| slot.0 == object)
+            .map(|slot| &mut slot.1)
+    }
+
+    pub fn remove_for_object(&mut self, object: usize) {
+        if let Some(slot) = self
+            .slots
+            .iter_mut()
+            .find(|slot| matches!(slot, Some((owner, _)) if *owner == object))
+        {
+            *slot = None;
+        }
+    }
+}
+
+impl<const DIRS: usize, const ENTRIES: usize> Default for DirectoryObjectTable<DIRS, ENTRIES> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub struct NamedDirectoryCreateRequest<'a> {
+    pub name: &'a str,
+    pub desired_access: u32,
+    pub open_if: bool,
+    pub case_insensitive: bool,
+    pub security_descriptor: Option<&'a [u8]>,
+}
+
+/// Create or open a named directory object inside a parent namespace. The
+/// created directory object owns its own empty namespace in the fixed
+/// directory table. Rollback is transactional across object creation,
+/// namespace registration, insertion, and handle opening.
+pub fn nt_create_named_directory<
+    const N: usize,
+    const H: usize,
+    const DIRS: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    directories: &mut DirectoryObjectTable<DIRS, ENTRIES>,
+    parent: &mut ObjectDirectory<ENTRIES>,
+    request: NamedDirectoryCreateRequest<'_>,
+) -> Result<NamedEventCreate, NtStatus> {
+    match parent.lookup_with_mode(request.name, request.case_insensitive) {
+        Ok((existing, ObjectTypeTag::Directory)) => {
+            if !request.open_if {
+                return Err(NtStatus::OBJECT_NAME_COLLISION);
+            }
+            let handle = handles
+                .open(
+                    objects,
+                    existing,
+                    ObjectTypeTag::Directory,
+                    request.desired_access,
+                )
+                .map_err(object_open_status)?;
+            return Ok(NamedEventCreate {
+                handle,
+                object: existing,
+                disposition: NamedCreateDisposition::OpenedExisting,
+            });
+        }
+        Ok(_) => return Err(NtStatus::OBJECT_TYPE_MISMATCH),
+        Err(NamespaceError::NotFound) => {}
+        Err(error) => return Err(namespace_status(error)),
+    }
+
+    let object = objects
+        .create_with_security(ObjectTypeTag::Directory, request.security_descriptor)
+        .map_err(|error| match error {
+            ObjectError::TableFull => NtStatus::INSUFFICIENT_RESOURCES,
+            ObjectError::Security(_) | ObjectError::SecurityDescriptorTooLarge => {
+                NtStatus::INVALID_PARAMETER
+            }
+            _ => NtStatus::UNSUCCESSFUL,
+        })?;
+    if directories.create(object, true).is_err() {
+        let _ = objects.dereference(object, ObjectTypeTag::Directory);
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    if let Err(error) = parent.insert_with_mode(
+        objects,
+        request.name,
+        object,
+        ObjectTypeTag::Directory,
+        request.case_insensitive,
+    ) {
+        directories.remove_for_object(object);
+        let _ = objects.dereference(object, ObjectTypeTag::Directory);
+        return Err(namespace_status(error));
+    }
+    match handles.open(
+        objects,
+        object,
+        ObjectTypeTag::Directory,
+        request.desired_access,
+    ) {
+        Ok(handle) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Directory);
+            Ok(NamedEventCreate {
+                handle,
+                object,
+                disposition: NamedCreateDisposition::Created,
+            })
+        }
+        Err(error) => {
+            let _ = parent.remove_with_mode(objects, request.name, request.case_insensitive);
+            directories.remove_for_object(object);
+            let _ = objects.dereference(object, ObjectTypeTag::Directory);
+            Err(object_open_status(error))
+        }
+    }
+}
+
+/// Create an unnamed directory object.
+pub fn nt_create_directory<
+    const N: usize,
+    const H: usize,
+    const DIRS: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    directories: &mut DirectoryObjectTable<DIRS, ENTRIES>,
+    desired_access: u32,
+    security_descriptor: Option<&'_ [u8]>,
+) -> Result<(u32, usize), NtStatus> {
+    let object = objects
+        .create_with_security(ObjectTypeTag::Directory, security_descriptor)
+        .map_err(|error| match error {
+            ObjectError::TableFull => NtStatus::INSUFFICIENT_RESOURCES,
+            ObjectError::Security(_) | ObjectError::SecurityDescriptorTooLarge => {
+                NtStatus::INVALID_PARAMETER
+            }
+            _ => NtStatus::UNSUCCESSFUL,
+        })?;
+    if directories.create(object, true).is_err() {
+        let _ = objects.dereference(object, ObjectTypeTag::Directory);
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    match handles.open(objects, object, ObjectTypeTag::Directory, desired_access) {
+        Ok(handle) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Directory);
+            Ok((handle, object))
+        }
+        Err(error) => {
+            directories.remove_for_object(object);
+            let _ = objects.dereference(object, ObjectTypeTag::Directory);
+            Err(object_open_status(error))
+        }
+    }
+}
+
+/// Open an existing named directory object through a parent namespace.
+pub fn nt_open_named_directory<const N: usize, const H: usize, const ENTRIES: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    parent: &ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    case_insensitive: bool,
+) -> Result<(u32, usize), NtStatus> {
+    let (object, type_tag) = match parent.lookup_with_mode(name, case_insensitive) {
+        Ok(found) => found,
+        Err(error) => return Err(namespace_status(error)),
+    };
+    if type_tag != ObjectTypeTag::Directory {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    let handle = handles
+        .open(objects, object, ObjectTypeTag::Directory, desired_access)
+        .map_err(object_open_status)?;
+    Ok((handle, object))
+}
+
 pub fn nt_create_named_event<
     const N: usize,
     const H: usize,
@@ -4631,6 +4839,102 @@ mod tests {
             decode_nt_wait_timeout(Some(99)),
             NtWaitTimeoutValue::Absolute100ns(99)
         );
+    }
+
+    #[test]
+    fn named_directory_create_open_collision_and_type_mismatch() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut directories = DirectoryObjectTable::<2, 4>::new();
+        let mut parent = ObjectDirectory::<4>::new(true);
+        let created = nt_create_named_directory(
+            &mut objects,
+            &mut handles,
+            &mut directories,
+            &mut parent,
+            NamedDirectoryCreateRequest {
+                name: "probe",
+                desired_access: DIRECTORY_ALL_ACCESS,
+                open_if: false,
+                case_insensitive: true,
+                security_descriptor: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(created.disposition, NamedCreateDisposition::Created);
+        assert!(directories.for_object(created.object).is_some());
+        // Duplicate without OPENIF collides.
+        assert_eq!(
+            nt_create_named_directory(
+                &mut objects,
+                &mut handles,
+                &mut directories,
+                &mut parent,
+                NamedDirectoryCreateRequest {
+                    name: "probe",
+                    desired_access: DIRECTORY_ALL_ACCESS,
+                    open_if: false,
+                    case_insensitive: true,
+                    security_descriptor: None,
+                },
+            ),
+            Err(NtStatus::OBJECT_NAME_COLLISION)
+        );
+        // OPENIF opens the existing directory.
+        let opened = nt_create_named_directory(
+            &mut objects,
+            &mut handles,
+            &mut directories,
+            &mut parent,
+            NamedDirectoryCreateRequest {
+                name: "probe",
+                desired_access: DIRECTORY_ALL_ACCESS,
+                open_if: true,
+                case_insensitive: true,
+                security_descriptor: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(opened.disposition, NamedCreateDisposition::OpenedExisting);
+        assert_eq!(opened.object, created.object);
+        // Open by name succeeds; missing names are not found.
+        assert!(nt_open_named_directory(
+            &mut objects,
+            &mut handles,
+            &parent,
+            "probe",
+            DIRECTORY_ALL_ACCESS,
+            true,
+        )
+        .is_ok());
+        assert_eq!(
+            nt_open_named_directory(
+                &mut objects,
+                &mut handles,
+                &parent,
+                "missing",
+                DIRECTORY_ALL_ACCESS,
+                true,
+            ),
+            Err(NtStatus::OBJECT_NAME_NOT_FOUND)
+        );
+    }
+
+    #[test]
+    fn unnamed_directory_creation_owns_namespace() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut directories = DirectoryObjectTable::<2, 4>::new();
+        let (handle, object) = nt_create_directory(
+            &mut objects,
+            &mut handles,
+            &mut directories,
+            DIRECTORY_ALL_ACCESS,
+            None,
+        )
+        .unwrap();
+        assert!(handles.inspect(handle).is_ok());
+        assert!(directories.for_object(object).is_some());
     }
 
     #[test]

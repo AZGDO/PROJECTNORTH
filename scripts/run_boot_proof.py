@@ -86,6 +86,8 @@ PROOF_MARKERS = [
     "NORTH: memory syscall allocate proof ok",
     "NORTH: memory syscall query proof ok",
     "NORTH: memory syscall protect proof ok",
+    "NORTH: object syscall directory create proof ok",
+    "NORTH: object syscall directory open proof ok",
     "NORTH: memory syscall free proof ok",
     "NORTH: object security descriptor marshaling proof ok",
     "NORTH: exception vector 0 error 0x0 rip 0x",

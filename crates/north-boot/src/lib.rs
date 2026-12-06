@@ -136,13 +136,15 @@ static mut NORTH_INT3_SEEN: u8 = 0;
 static mut NORTH_LAPIC_TIMER_SEEN: u32 = 0;
 #[no_mangle]
 static mut NORTH_ISA_TIMER_SEEN: u32 = 0;
-static mut PROOF_OBJECTS: ObjectTable<5> = ObjectTable::new();
-static mut PROOF_HANDLES: HandleTable<5> = HandleTable::new();
+static mut PROOF_OBJECTS: ObjectTable<16> = ObjectTable::new();
+static mut PROOF_HANDLES: HandleTable<16> = HandleTable::new();
 static mut PROOF_EVENTS: EventObjectTable<2, 2> = EventObjectTable::new();
 static mut PROOF_SEMAPHORES: SemaphoreObjectTable<2, 1> = SemaphoreObjectTable::new();
 static mut PROOF_MUTANTS: MutantObjectTable<1, 1> = MutantObjectTable::new();
 static mut PROOF_TIMERS: TimerObjectTable<1, 1> = TimerObjectTable::new();
-static mut PROOF_OBJECT_DIRECTORY: ObjectDirectory<4> = ObjectDirectory::new(true);
+static mut PROOF_OBJECT_DIRECTORY: ObjectDirectory<8> = ObjectDirectory::new(true);
+static mut PROOF_DIRECTORIES: north_core::system_calls::DirectoryObjectTable<2, 8> =
+    north_core::system_calls::DirectoryObjectTable::new();
 static mut PROOF_TIMER_SCHEDULER: Scheduler<1> = Scheduler::new();
 static mut PROOF_EVENT_SCHEDULER: Scheduler<1> = Scheduler::new();
 static mut WAIT_OBJECTS: ObjectTable<1> = ObjectTable::new();
@@ -475,6 +477,8 @@ const SYSCALL_QUERY_OBJECT_SERVICE: u64 = 0x10;
 const SYSCALL_ALLOCATE_VIRTUAL_MEMORY_SERVICE: u64 = 0x18;
 const SYSCALL_PROTECT_VIRTUAL_MEMORY_SERVICE: u64 = 0x50;
 const SYSCALL_QUERY_VIRTUAL_MEMORY_SERVICE: u64 = 0x23;
+const SYSCALL_CREATE_DIRECTORY_SERVICE: u64 = 0xac;
+const SYSCALL_OPEN_DIRECTORY_SERVICE: u64 = 0x58;
 const SYSCALL_FREE_VIRTUAL_MEMORY_SERVICE: u64 = 0x1e;
 const SYSCALL_SET_INFORMATION_OBJECT_SERVICE: u64 = 0x5c;
 const SYSCALL_QUERY_SECURITY_OBJECT_SERVICE: u64 = 0x168;
@@ -674,6 +678,7 @@ struct ParsedObjectAttributesName {
     named: bool,
     open_if: bool,
     case_insensitive: bool,
+    root_directory: u64,
     handle_attributes: u32,
     security_descriptor: Option<CopiedSecurityDescriptor>,
 }
@@ -818,10 +823,7 @@ unsafe fn copy_object_attributes_name(
     }
     attributes.validate()?;
     let supported = OBJ_INHERIT | OBJ_CASE_INSENSITIVE | OBJ_OPENIF;
-    if attributes.root_directory != 0
-        || attributes.security_quality_of_service != 0
-        || attributes.attributes & !supported != 0
-    {
+    if attributes.security_quality_of_service != 0 || attributes.attributes & !supported != 0 {
         return Err(north_core::NtStatus::INVALID_PARAMETER);
     }
     let security_descriptor = if attributes.security_descriptor == 0 {
@@ -847,6 +849,7 @@ unsafe fn copy_object_attributes_name(
             named: false,
             open_if: attributes.attributes & OBJ_OPENIF != 0,
             case_insensitive: attributes.attributes & OBJ_CASE_INSENSITIVE != 0,
+            root_directory: attributes.root_directory as u64,
             handle_attributes: attributes.attributes & OBJ_INHERIT,
             security_descriptor,
         }));
@@ -870,6 +873,7 @@ unsafe fn copy_object_attributes_name(
             named: false,
             open_if: attributes.attributes & OBJ_OPENIF != 0,
             case_insensitive: attributes.attributes & OBJ_CASE_INSENSITIVE != 0,
+            root_directory: attributes.root_directory as u64,
             handle_attributes: attributes.attributes & OBJ_INHERIT,
             security_descriptor,
         }));
@@ -901,6 +905,7 @@ unsafe fn copy_object_attributes_name(
         named: true,
         open_if: attributes.attributes & OBJ_OPENIF != 0,
         case_insensitive: attributes.attributes & OBJ_CASE_INSENSITIVE != 0,
+        root_directory: attributes.root_directory as u64,
         handle_attributes: attributes.attributes & OBJ_INHERIT,
         security_descriptor,
     }))
@@ -1021,6 +1026,32 @@ unsafe fn vm_unback_range(base: u64, size: u64) {
     for page in 0..page_count {
         unsafe { vm_unback_page(base + page * north_mm::PAGE_SIZE) };
     }
+}
+
+/// Resolve the parent namespace for a parsed object-attributes name: the
+/// proof root directory by default, or the namespace owned by a directory
+/// object referenced through a root-directory handle.
+unsafe fn resolve_parent_directory<'a>(
+    root_directory: u64,
+) -> Result<&'a mut ObjectDirectory<8>, north_core::NtStatus> {
+    if root_directory == 0 {
+        return Ok(unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) });
+    }
+    if root_directory > u64::from(u32::MAX) {
+        return Err(north_core::NtStatus::INVALID_HANDLE);
+    }
+    let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+    let Ok((object, type_tag, _)) = handles.inspect(root_directory as u32) else {
+        return Err(north_core::NtStatus::INVALID_HANDLE);
+    };
+    if type_tag != north_core::object::ObjectTypeTag::Directory {
+        return Err(north_core::NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    let directories = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_DIRECTORIES) };
+    let Some(directory) = directories.for_object(object) else {
+        return Err(north_core::NtStatus::INVALID_HANDLE);
+    };
+    Ok(directory)
 }
 
 #[no_mangle]
@@ -1386,6 +1417,142 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         return u64::from(north_core::NtStatus::SUCCESS.0);
     }
+    if service == SYSCALL_CREATE_DIRECTORY_SERVICE {
+        if argument1 > u64::from(u32::MAX) {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let parsed_name = if argument2 == 0 {
+            None
+        } else {
+            match unsafe { copy_object_attributes_name(root, argument2) } {
+                Ok(name) => name,
+                Err(status) => return u64::from(status.0),
+            }
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let directories = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_DIRECTORIES) };
+        let created = if let Some(parsed) = parsed_name.as_ref().filter(|p| p.named) {
+            let Some(name) = core::str::from_utf8(&parsed.storage[..parsed.len]).ok() else {
+                return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+            };
+            let directory = match unsafe { resolve_parent_directory(parsed.root_directory) } {
+                Ok(directory) => directory,
+                Err(status) => return u64::from(status.0),
+            };
+            north_core::system_calls::nt_create_named_directory(
+                objects,
+                handles,
+                directories,
+                directory,
+                north_core::system_calls::NamedDirectoryCreateRequest {
+                    name,
+                    desired_access: argument1 as u32,
+                    open_if: parsed.open_if,
+                    case_insensitive: parsed.case_insensitive,
+                    security_descriptor: parsed
+                        .security_descriptor
+                        .as_ref()
+                        .map(|descriptor| &descriptor.bytes[..descriptor.len]),
+                },
+            )
+            .map(|created| {
+                if parsed.handle_attributes != 0 {
+                    let _ = handles.set_attributes(created.handle, parsed.handle_attributes);
+                }
+                (created.handle, created.object)
+            })
+        } else {
+            let security = parsed_name
+                .as_ref()
+                .and_then(|parsed| parsed.security_descriptor.as_ref());
+            match north_core::system_calls::nt_create_directory(
+                objects,
+                handles,
+                directories,
+                argument1 as u32,
+                security.map(|descriptor| &descriptor.bytes[..descriptor.len]),
+            ) {
+                Ok((handle, object)) => {
+                    if let Some(parsed) = parsed_name.as_ref() {
+                        if parsed.handle_attributes != 0 {
+                            let _ = handles.set_attributes(handle, parsed.handle_attributes);
+                        }
+                    }
+                    Ok((handle, object))
+                }
+                Err(status) => Err(status),
+            }
+        };
+        let status = match created {
+            Ok((handle, _)) => {
+                let bytes = handle.to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str(
+                    "NORTH: object syscall directory create proof ok
+",
+                );
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
+        };
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_OPEN_DIRECTORY_SERVICE {
+        if argument1 > u64::from(u32::MAX) || argument2 == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let parsed_name = match unsafe { copy_object_attributes_name(root, argument2) } {
+            Ok(Some(name)) => name,
+            Ok(None) => return u64::from(north_core::NtStatus::INVALID_PARAMETER.0),
+            Err(status) => return u64::from(status.0),
+        };
+        let Some(name) = core::str::from_utf8(&parsed_name.storage[..parsed_name.len]).ok() else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let directory = match unsafe { resolve_parent_directory(parsed_name.root_directory) } {
+            Ok(directory) => directory,
+            Err(status) => return u64::from(status.0),
+        };
+        let opened = north_core::system_calls::nt_open_named_directory(
+            objects,
+            handles,
+            directory,
+            name,
+            argument1 as u32,
+            parsed_name.case_insensitive,
+        );
+        let status = match opened {
+            Ok((handle, _)) => {
+                if parsed_name.handle_attributes != 0 {
+                    let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
+                }
+                let bytes = handle.to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str(
+                    "NORTH: object syscall directory open proof ok
+",
+                );
+                north_core::NtStatus::SUCCESS
+            }
+            Err(status) => status,
+        };
+        return u64::from(status.0);
+    }
     if service == SYSCALL_EVENT_CREATE_SERVICE {
         if argument1 > u64::from(u32::MAX) || argument3 > u64::from(u32::MAX) {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
@@ -1415,7 +1582,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let events = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENTS) };
         let created = if let Some(parsed) = parsed_name.as_ref().filter(|p| p.named) {
-            let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) };
+            let directory = match unsafe { resolve_parent_directory(parsed.root_directory) } {
+                Ok(directory) => directory,
+                Err(status) => return u64::from(status.0),
+            };
             let Some(name) = core::str::from_utf8(&parsed.storage[..parsed.len]).ok() else {
                 return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
             };
@@ -1522,7 +1692,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
-        let directory = unsafe { &*core::ptr::addr_of!(PROOF_OBJECT_DIRECTORY) };
+        let directory = match unsafe { resolve_parent_directory(parsed_name.root_directory) } {
+            Ok(directory) => directory,
+            Err(status) => return u64::from(status.0),
+        };
         let opened = nt_open_named_event(
             objects,
             handles,
@@ -1678,7 +1851,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
         let created = if let Some(parsed) = parsed_name.as_ref().filter(|p| p.named) {
-            let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) };
+            let directory = match unsafe { resolve_parent_directory(parsed.root_directory) } {
+                Ok(directory) => directory,
+                Err(status) => return u64::from(status.0),
+            };
             let Some(name) = core::str::from_utf8(&parsed.storage[..parsed.len]).ok() else {
                 return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
             };
@@ -1775,7 +1951,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
-        let directory = unsafe { &*core::ptr::addr_of!(PROOF_OBJECT_DIRECTORY) };
+        let directory = match unsafe { resolve_parent_directory(parsed_name.root_directory) } {
+            Ok(directory) => directory,
+            Err(status) => return u64::from(status.0),
+        };
         let opened = nt_open_named_timer(
             objects,
             handles,
@@ -2197,7 +2376,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let semaphores = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SEMAPHORES) };
         let created = if let Some(parsed) = parsed_name.as_ref().filter(|p| p.named) {
-            let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) };
+            let directory = match unsafe { resolve_parent_directory(parsed.root_directory) } {
+                Ok(directory) => directory,
+                Err(status) => return u64::from(status.0),
+            };
             let Some(name) = core::str::from_utf8(&parsed.storage[..parsed.len]).ok() else {
                 return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
             };
@@ -2301,7 +2483,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
-        let directory = unsafe { &*core::ptr::addr_of!(PROOF_OBJECT_DIRECTORY) };
+        let directory = match unsafe { resolve_parent_directory(parsed_name.root_directory) } {
+            Ok(directory) => directory,
+            Err(status) => return u64::from(status.0),
+        };
         let opened = nt_open_named_semaphore(
             objects,
             handles,
@@ -2457,7 +2642,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
         let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
         let created = if let Some(parsed) = parsed_name.as_ref().filter(|p| p.named) {
-            let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) };
+            let directory = match unsafe { resolve_parent_directory(parsed.root_directory) } {
+                Ok(directory) => directory,
+                Err(status) => return u64::from(status.0),
+            };
             let Some(name) = core::str::from_utf8(&parsed.storage[..parsed.len]).ok() else {
                 return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
             };
@@ -2561,7 +2749,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
-        let directory = unsafe { &*core::ptr::addr_of!(PROOF_OBJECT_DIRECTORY) };
+        let directory = match unsafe { resolve_parent_directory(parsed_name.root_directory) } {
+            Ok(directory) => directory,
+            Err(status) => return u64::from(status.0),
+        };
         let opened = nt_open_named_mutant(
             objects,
             handles,
@@ -5277,6 +5468,118 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov rax, [USER_STACK_TOP - 120]
         0xa1, 0x88, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 120]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x48, 0xb8, 0x6e, 0x00, 0x72, 0x00, 0x64, 0x00, 0x00, 0x00, // mov rax, UTF16 "nrd"
+        0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 760], rax
+        0x48, 0xb8, 0x06, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 8 << 16) | length 6
+        0x48, 0xa3, 0xf0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 784], rax (UNICODE_STRING header)
+        0x48, 0xb8, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 760 (UTF-16 buffer)
+        0x48, 0xa3, 0xf8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 776], rax (UNICODE_STRING buffer pointer)
+        0x48, 0xb8, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, 48 (OBJECT_ATTRIBUTES length)
+        0x48, 0xa3, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 840], rax
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0xc0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 832], rax (null root directory)
+        0x48, 0xa3, 0xd8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 808], rax (null security descriptor)
+        0x48, 0xa3, 0xe0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 800], rax (null security QoS)
+        0x48, 0xb8, 0xf0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 784 (UNICODE_STRING header)
+        0x48, 0xa3, 0xc8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 824], rax (ObjectName pointer)
+        0x48, 0xb8, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, OBJ_CASE_INSENSITIVE
+        0x48, 0xa3, 0xd0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 816], rax (attributes plus zero padding)
+        0x49, 0xba, 0x30, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 720 (directory handle output)
+        0xba, 0x0f, 0x00, 0x0f, 0x00, // mov edx, DIRECTORY_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES)
+        0xb8, 0xac, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_DIRECTORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if directory creation failed
+        0x49, 0xba, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 728 (duplicate handle output)
+        0xba, 0x0f, 0x00, 0x0f, 0x00, // mov edx, DIRECTORY_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840
+        0xb8, 0xac, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_DIRECTORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x35, 0x00, 0x00, 0xc0, // cmp eax, STATUS_OBJECT_NAME_COLLISION
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if duplicate directory did not collide
+        0x49, 0xba, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 728 (opened handle output)
+        0xba, 0x0f, 0x00, 0x0f, 0x00, // mov edx, DIRECTORY_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840
+        0xb8, 0x58, 0x00, 0x00, 0x00, // mov eax, SYSCALL_OPEN_DIRECTORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if directory open failed
+        0xa1, 0x28, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 728] (opened directory handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0xa1, 0x30, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 720] (directory handle)
+        0x89, 0xc1, // mov ecx, eax
+        0x48, 0xa3, 0x58, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 168], rax (root directory handle in event OBJECT_ATTRIBUTES)
+        0x48, 0xb8, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, OBJ_CASE_INSENSITIVE (clear OPENIF for collision checks)
+        0x48, 0xa3, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 152], rax
+        0x49, 0xba, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 112 (event handle output)
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS
+        0x49, 0xb8, 0x50, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 176 (persisted named OBJECT_ATTRIBUTES with root set)
+        0x45, 0x31, 0xc9, // xor r9d, r9d (notification event)
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 0 (initial state)
+        0xb8, 0x48, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if root-relative event creation failed despite colliding root name
+        0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 112] (root-relative event handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0x49, 0xba, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 112 (event handle output)
+        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS
+        0x49, 0xb8, 0x50, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 176 (same OBJECT_ATTRIBUTES)
+        0x45, 0x31, 0xc9, // xor r9d, r9d
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00, 0x00, // mov qword [rsp + 0x28], 0
+        0xb8, 0x48, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CREATE_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x35, 0x00, 0x00, 0xc0, // cmp eax, STATUS_OBJECT_NAME_COLLISION
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if second root-relative event did not collide inside the directory
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0x58, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 168], rax (clear root directory field)
+        0xa1, 0x30, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 720] (directory handle)
         0x41, 0x89, 0xc2, // mov r10d, eax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall

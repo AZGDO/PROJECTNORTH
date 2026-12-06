@@ -6,7 +6,11 @@ target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "black-box"
 confidence = "low"
 implementation = "crates/north-core/src/system_calls.rs"
-tests = ["analysis/evidence/NT-OB-0011-blackbox-directory-object.json: Windows black-box directory create/open/root-relative facts"]
+tests = [
+    "analysis/evidence/NT-OB-0011-blackbox-directory-object.json: Windows black-box directory create/open/root-relative facts",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered directory create/open, duplicate-name collision, and root-relative event creation inside a directory namespace (object syscall directory create/open proof ok)",
+    "crates/north-core/src/system_calls.rs unit tests: named directory create/open/collision/type-mismatch and unnamed creation",
+]
 
 [behavior]
 summary = "Directory objects are named or unnamed object-table objects wrapping a namespace. NtCreateDirectoryObject with a duplicate name collides, NtOpenDirectoryObject opens existing directories or reports OBJECT_NAME_NOT_FOUND, OBJECT_ATTRIBUTES RootDirectory selects the namespace for relative object names, and an absolute name combined with a nonzero root directory is OBJECT_PATH_SYNTAX_BAD."
