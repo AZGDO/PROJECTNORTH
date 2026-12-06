@@ -1,0 +1,10 @@
+{
+  "spec": "NT-IO-0056",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "remove_empty_zero_timeout": "0x102",
+    "post3_then_remove3": "npkts 3",
+    "remove_count0": "0xc000000d"
+  }
+}

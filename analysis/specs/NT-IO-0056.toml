@@ -1,0 +1,18 @@
+id = "NT-IO-0056"
+title = "Io completion batch removal probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-IO-0056-blackbox-iocbatch.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Empty completion removals are STATUS_TIMEOUT with zero timeouts; batched removals return all posted packets in FIFO order; zero removal counts are STATUS_INVALID_PARAMETER."
+preconditions = ["user caller", "completion port"]
+requirements = ["empty removals are STATUS_TIMEOUT", "batch removal returns posted packets", "zero counts are STATUS_INVALID_PARAMETER"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Io completion batches probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
