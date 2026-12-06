@@ -1,0 +1,11 @@
+{
+  "spec": "NT-KE-0088",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "release_pair": "0x0",
+    "waiter_result": "0x0",
+    "release_mismatch": "0x102",
+    "mismatch_waiter": "0x102"
+  }
+}
