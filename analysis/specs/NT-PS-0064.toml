@@ -1,0 +1,18 @@
+id = "NT-PS-0064"
+title = "Job assignment probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0064-blackbox-jobassign.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Assigning the current process to a job succeeds; membership queries return STATUS_PROCESS_IN_JOB for members; terminating bogus jobs is STATUS_INVALID_HANDLE."
+preconditions = ["user caller", "job object"]
+requirements = ["self assignment succeeds", "membership is STATUS_PROCESS_IN_JOB", "bogus jobs are STATUS_INVALID_HANDLE"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Job assignment probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

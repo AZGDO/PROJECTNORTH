@@ -1,0 +1,9 @@
+{
+  "spec": "NT-CM-0024",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "notify_async": "0x103",
+    "notify_bogus_null_iosb": "0xc0000005"
+  }
+}

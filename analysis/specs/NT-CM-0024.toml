@@ -1,0 +1,18 @@
+id = "NT-CM-0024"
+title = "Registry change notification probes"
+state = "specified"
+owner = "cm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-cm/src/lib.rs"
+tests = ["analysis/evidence/NT-CM-0024-blackbox-regnotify.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Asynchronous registry change notifications return STATUS_PENDING when registered; null io status blocks fault as STATUS_ACCESS_VIOLATION before handle validation."
+preconditions = ["user caller", "key handle"]
+requirements = ["async notifications pend", "null io status blocks fault first"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Registry notification probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
