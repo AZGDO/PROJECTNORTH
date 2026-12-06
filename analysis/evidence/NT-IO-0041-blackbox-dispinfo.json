@@ -1,0 +1,15 @@
+{
+  "spec": "NT-IO-0041",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "openif_missing": "0x0 info 2",
+    "openif_exists": "0x0 info 1",
+    "open_exists": "0x0 info 1",
+    "open_missing": "0xc0000034",
+    "overwrite_exists": "0x0 info 3",
+    "supersede": "0x0 info 0",
+    "disp5": "0x0 info 3",
+    "disp99": "0xc000000d"
+  }
+}

@@ -1,0 +1,18 @@
+id = "NT-KE-0086"
+title = "Mutant abandonment probes"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/executive_sync.rs"
+tests = ["analysis/evidence/NT-KE-0086-blackbox-abandon.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "A thread exiting while owning a mutant abandons it: the next acquisition returns STATUS_ABANDONED, ownership transfers, release succeeds, and subsequent acquisitions return STATUS_SUCCESS with the abandoned observation consumed."
+preconditions = ["user caller", "mutant owned by an exiting thread"]
+requirements = ["post-abandonment acquisition is STATUS_ABANDONED", "abandoned mutants are releasable by the new owner", "the abandoned observation is consumed once"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Mutant abandonment probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

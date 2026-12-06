@@ -1,0 +1,18 @@
+id = "NT-IO-0041"
+title = "File creation disposition information probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/file.rs"
+tests = ["analysis/evidence/NT-IO-0041-blackbox-dispinfo.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Creation dispositions report outcome information through the io status block: created 2, opened 1, overwritten 3, superseded 0; disposition 5 (overwrite-if) is valid; dispositions above 5 are STATUS_INVALID_PARAMETER."
+preconditions = ["user caller"]
+requirements = ["open-if on a missing file creates and reports FILE_CREATED", "existing opens report FILE_OPENED", "overwrites report FILE_OVERWRITTEN", "supersede reports FILE_SUPERSEDED", "dispositions above 5 are STATUS_INVALID_PARAMETER"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Creation dispositions probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

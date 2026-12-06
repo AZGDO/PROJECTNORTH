@@ -1,0 +1,12 @@
+{
+  "spec": "NT-CM-0020",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "setval_empty_name": "0x0",
+    "queryval_default": "0x0",
+    "setval_longname300": "0x0",
+    "setval_zero_len_null": "0x0",
+    "setval_title7": "0x0"
+  }
+}

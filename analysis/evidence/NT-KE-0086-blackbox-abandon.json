@@ -1,0 +1,10 @@
+{
+  "spec": "NT-KE-0086",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "acquire_after_owner_exit": "0x80",
+    "release_abandoned": "0x0",
+    "second_acquire": "0x0"
+  }
+}
