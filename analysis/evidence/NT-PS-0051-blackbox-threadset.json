@@ -1,0 +1,15 @@
+{
+  "spec": "NT-PS-0051",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "notes": "8-byte garbage input probes of ThreadInformationClass 0..49 set paths",
+  "probes": {
+    "successes": [5,19,22,39,44],
+    "info_length_mismatch": [2,3,7,10,13,14,17,18,24,25,29,30,32,33,36,38,42,43,46,49],
+    "invalid_info_class": [0,1,6,8,11,12,16,20,21,23,26,27,28,31,35,37,40,41,45],
+    "invalid_parameter": [4,9,47],
+    "not_implemented": [15],
+    "not_supported": [48],
+    "class34": "0xc0000457"
+  }
+}

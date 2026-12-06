@@ -1,0 +1,18 @@
+id = "NT-PS-0051"
+title = "Thread set-information class inventory probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0051-blackbox-threadset.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Setting thread information classes produces exact-length mismatches, invalid classes, and rare successes with small inputs; classes 5, 19, 22, 39, and 44 accept small inputs on this build while class 34 yields 0xC0000457."
+preconditions = ["user caller", "current thread pseudo handle"]
+requirements = ["invalid classes are STATUS_INVALID_INFO_CLASS", "wrong lengths are STATUS_INFO_LENGTH_MISMATCH", "small-input classes succeed with valid values"]
+uncertainty = ["probe build is not a declared target build", "some probes may have mutated thread state", "semantics of successful classes are unprobed"]
+
+[provenance]
+notes = "Thread set-information classes probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
