@@ -543,6 +543,8 @@ const SYSCALL_DELETE_FILE_SERVICE: u64 = 0xdb;
 const SYSCALL_QUERY_KEY_SERVICE: u64 = 0x16;
 const SYSCALL_QUERY_SYSTEM_TIME_SERVICE: u64 = 0x5a;
 const SYSCALL_QUERY_PERFORMANCE_COUNTER_SERVICE: u64 = 0x31;
+const SYSCALL_READ_VIRTUAL_MEMORY_SERVICE: u64 = 0x3f;
+const SYSCALL_WRITE_VIRTUAL_MEMORY_SERVICE: u64 = 0x3a;
 const SYSCALL_MAP_VIEW_SERVICE: u64 = 0x28;
 const SYSCALL_UNMAP_VIEW_SERVICE: u64 = 0x2a;
 const SYSCALL_OPEN_DIRECTORY_SERVICE: u64 = 0x58;
@@ -710,6 +712,53 @@ unsafe fn probe_user_writable_memory(root_physical: u64, destination: u64, len: 
 ///
 /// # Safety
 /// Requires an active proof paging hierarchy and valid physical addresses.
+/// Partial-copy user memory mover within one address space.
+///
+/// Copies page-granular chunks, stopping at the first inaccessible byte, and
+/// returns the number of bytes actually copied.
+unsafe fn copy_user_memory_partial(
+    root_physical: u64,
+    source: u64,
+    destination: u64,
+    len: usize,
+) -> usize {
+    let mut copied = 0usize;
+    while copied < len {
+        let byte = unsafe { read_user_byte(root_physical, source + copied as u64) };
+        let Some(byte) = byte else {
+            break;
+        };
+        if !unsafe { write_user_byte(root_physical, destination + copied as u64, byte) } {
+            break;
+        }
+        copied += 1;
+    }
+    copied
+}
+
+unsafe fn read_user_byte(root_physical: u64, address: u64) -> Option<u8> {
+    let Ok(Some(translation)) = (unsafe { translate_identity(root_physical, address) }) else {
+        return None;
+    };
+    if !translation.user_accessible {
+        return None;
+    }
+    Some(unsafe { core::ptr::read_volatile(translation.physical_address as *const u8) })
+}
+
+unsafe fn write_user_byte(root_physical: u64, address: u64, value: u8) -> bool {
+    let Ok(Some(translation)) = (unsafe { translate_identity(root_physical, address) }) else {
+        return false;
+    };
+    if !translation.user_accessible || !translation.writable {
+        return false;
+    }
+    unsafe {
+        core::ptr::write_volatile(translation.physical_address as *mut u8, value);
+    }
+    true
+}
+
 unsafe fn probe_user_memory(root_physical: u64, destination: u64, len: usize) -> bool {
     if len == 0 {
         return true;
@@ -1827,6 +1876,41 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             serial::print_str("NORTH: file syscall write proof ok\n");
         }
         return 0;
+    }
+    if service == SYSCALL_READ_VIRTUAL_MEMORY_SERVICE
+        || service == SYSCALL_WRITE_VIRTUAL_MEMORY_SERVICE
+    {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 != u64::MAX {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        let base = argument1;
+        let buffer = argument2;
+        let size = usize::try_from(argument3).unwrap_or(0);
+        let count_out = unsafe { syscall_user_stack_argument(root, 4) }.unwrap_or(0);
+        let (source, destination) = if service == SYSCALL_READ_VIRTUAL_MEMORY_SERVICE {
+            (base, buffer)
+        } else {
+            (buffer, base)
+        };
+        let copied = unsafe { copy_user_memory_partial(root, source, destination, size) };
+        if count_out != 0 {
+            let count = copied as u64;
+            unsafe {
+                write_user_memory(root, count_out, core::ptr::addr_of!(count).cast::<u8>(), 8);
+            }
+        }
+        serial::print_str(if service == SYSCALL_READ_VIRTUAL_MEMORY_SERVICE {
+            "NORTH: read virtual memory proof ok
+"
+        } else {
+            "NORTH: write virtual memory proof ok
+"
+        });
+        if copied == size {
+            return u64::from(north_core::NtStatus::SUCCESS.0);
+        }
+        return u64::from(north_core::NtStatus::PARTIAL_COPY.0);
     }
     if service == SYSCALL_QUERY_PERFORMANCE_COUNTER_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -9427,6 +9511,65 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0x29, 0xd8, // sub rax, rbx (total cycles)
         0x48, 0xa3, 0x18, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 1000], rax (perf measurement output)
+        0x48, 0xc7, 0xc0, 0x41, 0x42, 0x43, 0x44, // mov rax, 0x44434241 (source pattern)
+        0x48, 0xa3, 0x68, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 920], rax
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 0 (null count output)
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, -1 (pseudo handle)
+        0x48, 0xba, 0x7c, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 900 (write destination)
+        0x49, 0xb8, 0x68, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 920 (write source)
+        0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, // mov r9d, 8
+        0xb8, 0x3a, 0x00, 0x00, 0x00, // mov eax, SYSCALL_WRITE_VIRTUAL_MEMORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if virtual memory write failed
+        0x48, 0xa1, 0x7c, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 900]
+        0x3d, 0x41, 0x42, 0x43, 0x44, // cmp eax, 0x44434241
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if written bytes mismatched
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, -1
+        0x48, 0xba, 0x7c, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 900 (read source)
+        0x49, 0xb8, 0x90, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 880 (read destination)
+        0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, // mov r9d, 8
+        0xb8, 0x3f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_READ_VIRTUAL_MEMORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if virtual memory read failed
+        0x48, 0xa1, 0x90, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 880]
+        0x3d, 0x41, 0x42, 0x43, 0x44, // cmp eax, 0x44434241
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if read-back bytes mismatched
+        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, -1
+        0x48, 0xba, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rdx, 0x1000 (unmapped source)
+        0x49, 0xb8, 0x90, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 880
+        0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, // mov r9d, 8
+        0xb8, 0x3f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_READ_VIRTUAL_MEMORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0x80, // cmp eax, STATUS_PARTIAL_COPY
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if unmapped read was not a partial copy
+        0x49, 0xc7, 0xc2, 0xad, 0xde, 0x00, 0x00, // mov r10, 0xdead (invalid handle)
+        0x48, 0xba, 0x7c, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 900
+        0x49, 0xb8, 0x90, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 880
+        0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, // mov r9d, 8
+        0xb8, 0x3f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_READ_VIRTUAL_MEMORY_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, // cmp eax, STATUS_INVALID_HANDLE
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if invalid handle was not rejected
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof

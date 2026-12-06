@@ -84,6 +84,8 @@ PROOF_MARKERS = [
     "NORTH: registry syscall query key proof ok",
     "NORTH: query system time proof ok",
     "NORTH: query performance counter proof ok",
+    "NORTH: read virtual memory proof ok",
+    "NORTH: write virtual memory proof ok",
     "NORTH: perf syscall cycles",
     "NORTH: object syscall permanence proof ok",
     "NORTH: object syscall set previous proof ok",

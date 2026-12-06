@@ -1,0 +1,10 @@
+{
+ "read_self": "0x0",
+ "nread": 8,
+ "write_self": "0x0",
+ "nwritten": 8,
+ "mem_after": "abcdefgh",
+ "read_bogus": "0x8000000d",
+ "null_count_out": "0x0",
+ "invalid_handle": "0xc0000008"
+}
