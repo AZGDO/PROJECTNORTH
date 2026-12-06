@@ -507,6 +507,8 @@ const SYSCALL_QUERY_VALUE_KEY_SERVICE: u64 = 0x17;
 const SYSCALL_SET_VALUE_KEY_SERVICE: u64 = 0x60;
 const SYSCALL_ENUMERATE_KEY_SERVICE: u64 = 0x32;
 const SYSCALL_DELETE_KEY_SERVICE: u64 = 0xdc;
+const SYSCALL_ENUMERATE_VALUE_KEY_SERVICE: u64 = 0x13;
+const SYSCALL_DELETE_VALUE_KEY_SERVICE: u64 = 0xdf;
 const SYSCALL_MAP_VIEW_SERVICE: u64 = 0x28;
 const SYSCALL_UNMAP_VIEW_SERVICE: u64 = 0x2a;
 const SYSCALL_OPEN_DIRECTORY_SERVICE: u64 = 0x58;
@@ -1423,6 +1425,81 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
 ",
         );
         return 0;
+    }
+    if service == SYSCALL_ENUMERATE_VALUE_KEY_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let Some(buffer_len) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 5) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if argument3 == 0 || buffer_len > 512 {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+        }
+        let capacity = usize::try_from(buffer_len).unwrap_or(0).min(512);
+        if !unsafe { probe_user_writable_memory(root, argument3, capacity) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let hive = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HIVE) };
+        let mut output = [0u8; 512];
+        let mut return_length = 0usize;
+        let status = north_core::system_calls::nt_enumerate_value_key(
+            objects,
+            handles,
+            hive,
+            argument0 as u32,
+            argument1 as u32,
+            argument2 as u32,
+            &mut output[..capacity],
+            &mut return_length,
+        );
+        if return_length_pointer != 0 {
+            if !unsafe { probe_user_writable_memory(root, return_length_pointer, 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let length32 = u32::try_from(return_length).unwrap_or(u32::MAX);
+            let length = length32.to_le_bytes();
+            if !unsafe { write_user_memory(root, return_length_pointer, length.as_ptr(), 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
+        if status != north_core::NtStatus::SUCCESS {
+            return u64::from(status.0);
+        }
+        if !unsafe { write_user_memory(root, argument3, output.as_ptr(), return_length) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        serial::print_str("NORTH: registry syscall enumerate value proof ok\n");
+        return 0;
+    }
+    if service == SYSCALL_DELETE_VALUE_KEY_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let mut name_storage = [0u8; 128];
+        let Some(name_len) =
+            (unsafe { copy_user_unicode_ascii(root, argument1, &mut name_storage) })
+        else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let Ok(value_name) = core::str::from_utf8(&name_storage[..name_len]) else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let hive = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HIVE) };
+        let status = north_core::system_calls::nt_delete_value_key(
+            objects,
+            handles,
+            hive,
+            argument0 as u32,
+            value_name,
+        );
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str("NORTH: registry syscall delete value proof ok\n");
+        }
+        return u64::from(status.0);
     }
     if service == SYSCALL_DELETE_KEY_SERVICE {
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -8268,6 +8345,135 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, // test eax, eax
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if emptied parent delete failed
+        0x48, 0xb8, 0x5c, 0x00, 0x65, 0x00, 0x76, 0x00, 0x00, 0x00, // mov rax, UTF16 "\\ev"
+        0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 760], rax (key path bytes)
+        0x48, 0xb8, 0x06, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 8 << 16) | length 6
+        0x48, 0xa3, 0xf0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 784], rax (path header)
+        0x48, 0xb8, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 760
+        0x48, 0xa3, 0xf8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 776], rax (buffer pointer)
+        0x48, 0xc7, 0xc0, 0x30, 0x00, 0x00, 0x00, // mov rax, 48
+        0x48, 0xa3, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 840], rax (OBJECT_ATTRIBUTES length)
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0xc0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 832], rax (null root)
+        0x48, 0xa3, 0xd8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 808], rax (null security descriptor)
+        0x48, 0xa3, 0xe0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 800], rax (null security qos)
+        0x48, 0xb8, 0xf0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 784
+        0x48, 0xa3, 0xc8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 824], rax (ObjectName pointer)
+        0x48, 0xb8, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, OBJ_CASE_INSENSITIVE
+        0x48, 0xa3, 0xd0, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 816], rax (attributes)
+        0x48, 0xb8, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 960 (disposition output)
+        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (seventh argument)
+        0x49, 0xba, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 168 (key handle output)
+        0xba, 0x3f, 0x00, 0x0f, 0x00, // mov edx, REGISTRY_KEY_ALL_ACCESS
+        0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES)
+        0xb8, 0x1d, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_KEY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if key creation failed
+        0x48, 0xb8, 0x65, 0x00, 0x76, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, UTF16 "ev" (value name)
+        0x48, 0xa3, 0x18, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 1000], rax (value name bytes)
+        0x48, 0xb8, 0x04, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, (maximum_length 6 << 16) | length 4
+        0x48, 0xa3, 0x20, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 992], rax (value name header)
+        0x48, 0xb8, 0x18, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 1000
+        0x48, 0xa3, 0x28, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 984], rax (value name buffer pointer)
+        0x48, 0xb8, 0x44, 0x33, 0x22, 0x11, 0x00, 0x00, 0x00,
+        0x00, // mov rax, 0x11223344 (value data)
+        0x48, 0xa3, 0x38, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_STACK_TOP - 968], rax (value data bytes)
+        0x48, 0xb8, 0x38, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 968 (data pointer)
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp + 0x28], rax (fifth argument)
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x04, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], 4 (data length)
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (key handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x20, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 992 (value name)
+        0x45, 0x31, 0xc0, // xor r8d, r8d (title index zero)
+        0x41, 0xb9, 0x04, 0x00, 0x00, 0x00, // mov r9d, 4 (REG_DWORD type)
+        0xb8, 0x60, 0x00, 0x00, 0x00, // mov eax, SYSCALL_SET_VALUE_KEY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if value set failed
+        0x48, 0xc7, 0x44, 0x24, 0x28, 0x40, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x28], 64 (enumerate buffer length)
+        0x48, 0xb8, 0x40, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, USER_STACK_TOP - 960 (return length)
+        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp + 0x30], rax
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (key handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x31, 0xd2, // xor edx, edx (index zero)
+        0x45, 0x31, 0xc0, // xor r8d, r8d (KeyValueBasicInformation)
+        0x49, 0xb9, 0xa0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 1120 (buffer)
+        0xb8, 0x13, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ENUMERATE_VALUE_KEY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if value enumeration failed
+        0x48, 0xa1, 0xac, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [USER_STACK_TOP - 1108] (first enumerated value name char)
+        0x3c, 0x65, // cmp al, 0x65 ('e' of ev)
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if enumerated value name mismatched
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (key handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xba, 0x01, 0x00, 0x00, 0x00, // mov edx, 1 (index one)
+        0x45, 0x31, 0xc0, // xor r8d, r8d
+        0x49, 0xb9, 0xa0, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r9, USER_STACK_TOP - 1120 (buffer)
+        0xb8, 0x13, 0x00, 0x00, 0x00, // mov eax, SYSCALL_ENUMERATE_VALUE_KEY_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x1a, 0x00, 0x00, 0x80, // cmp eax, STATUS_NO_MORE_ENTRIES
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if value enumeration end was not reported
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (key handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x20, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 992 (value name)
+        0xb8, 0xdf, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DELETE_VALUE_KEY_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if value delete failed
+        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 168] (key handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0xba, 0x20, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, USER_STACK_TOP - 992 (value name)
+        0xb8, 0xdf, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DELETE_VALUE_KEY_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x34, 0x00, 0x00, 0xc0, // cmp eax, STATUS_OBJECT_NAME_NOT_FOUND
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if missing value delete was not rejected
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof

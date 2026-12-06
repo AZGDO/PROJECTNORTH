@@ -1,0 +1,13 @@
+{
+ "probe": "windows build 20348 live ctypes/ntdll",
+ "results": {
+  "create": "0x0",
+  "enumval0": "0x0",
+  "enumval0_len": 16,
+  "raw64": "00000000040000000400000061007600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+  "enumval1": "-0x7fffffe6",
+  "deleteval": "0x0",
+  "deleteval_again": "-0x3fffffcc",
+  "enum_after_delete": "-0x7fffffe6"
+ }
+}

@@ -268,6 +268,38 @@ impl<const KEYS: usize, const VALUES: usize> RegistryHive<KEYS, VALUES> {
         Ok(())
     }
 
+    /// Enumerates value indices belonging to a key in storage order.
+    pub fn enumerate_values(&self, key_index: usize) -> impl Iterator<Item = RegistryValue> + '_ {
+        self.values
+            .iter()
+            .flatten()
+            .copied()
+            .filter(move |value| value.key == key_index)
+    }
+
+    /// Deletes a value from a key.
+    ///
+    /// # Errors
+    /// Returns [`RegistryError::NotFound`] when the value does not exist.
+    pub fn delete_value(&mut self, key_index: usize, name: &str) -> Result<(), RegistryError> {
+        self.key(key_index)?;
+        let normalized = self.normalize(name)?;
+        let case_insensitive = self.case_insensitive;
+        let Some(position) = self.values.iter().position(|value| {
+            value.is_some_and(|entry| {
+                entry.key == key_index
+                    && Self::names_equal(case_insensitive, entry.name, normalized)
+            })
+        }) else {
+            return Err(RegistryError::NotFound);
+        };
+        self.values[position] = None;
+        if let Ok(key) = self.key_mut(key_index) {
+            key.value_count = key.value_count.saturating_sub(1);
+        }
+        Ok(())
+    }
+
     /// Returns the stored ASCII-compatible name bytes of a key.
     ///
     /// # Errors

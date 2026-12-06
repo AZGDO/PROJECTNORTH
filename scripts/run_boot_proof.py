@@ -72,6 +72,8 @@ PROOF_MARKERS = [
     "NORTH: registry syscall open key proof ok",
     "NORTH: registry syscall enumerate key proof ok",
     "NORTH: registry syscall delete key proof ok",
+    "NORTH: registry syscall enumerate value proof ok",
+    "NORTH: registry syscall delete value proof ok",
     "NORTH: object syscall permanence proof ok",
     "NORTH: object syscall set previous proof ok",
     "NORTH: object syscall pulse proof ok",

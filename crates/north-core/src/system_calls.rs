@@ -4035,6 +4035,76 @@ pub fn nt_enumerate_key<const N: usize, const H: usize, const KEYS: usize, const
     NtStatus::SUCCESS
 }
 
+pub const KEY_VALUE_BASIC_INFORMATION_CLASS: u32 = 0;
+
+/// Narrow NtEnumerateValueKey foundation: enumerate value names with KeyValueBasicInformation layout.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_enumerate_value_key<
+    const N: usize,
+    const H: usize,
+    const KEYS: usize,
+    const VALUES: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    hive: &north_cm::RegistryHive<KEYS, VALUES>,
+    handle: u32,
+    index: u32,
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+) -> NtStatus {
+    if information_class != KEY_VALUE_BASIC_INFORMATION_CLASS {
+        return NtStatus::INVALID_INFO_CLASS;
+    }
+    let key_index = match registry_key_index(objects, handles, handle) {
+        Ok(index) => index,
+        Err(status) => return status,
+    };
+    let Some(value) = hive.enumerate_values(key_index).nth(index as usize) else {
+        return NtStatus::NO_MORE_ENTRIES;
+    };
+    let name = value.name.as_bytes();
+    let utf16_len = name.len() * 2;
+    let required = 12 + utf16_len;
+    *return_length = required;
+    if output.len() < required {
+        return NtStatus::BUFFER_TOO_SMALL;
+    }
+    output[..12].fill(0);
+    output[4..8].copy_from_slice(&value.value_type.to_le_bytes());
+    output[8..12].copy_from_slice(&(utf16_len as u32).to_le_bytes());
+    for (position, byte) in name.iter().enumerate() {
+        output[12 + position * 2] = *byte;
+        output[12 + position * 2 + 1] = 0;
+    }
+    NtStatus::SUCCESS
+}
+
+/// Narrow NtDeleteValueKey foundation: delete a value or report it missing.
+pub fn nt_delete_value_key<
+    const N: usize,
+    const H: usize,
+    const KEYS: usize,
+    const VALUES: usize,
+>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    hive: &mut north_cm::RegistryHive<KEYS, VALUES>,
+    handle: u32,
+    value_name: &str,
+) -> NtStatus {
+    let key_index = match registry_key_index(objects, handles, handle) {
+        Ok(index) => index,
+        Err(status) => return status,
+    };
+    match hive.delete_value(key_index, value_name) {
+        Ok(()) => NtStatus::SUCCESS,
+        Err(north_cm::RegistryError::NotFound) => NtStatus::OBJECT_NAME_NOT_FOUND,
+        Err(_) => NtStatus::INVALID_HANDLE,
+    }
+}
+
 /// Narrow NtDeleteKey foundation: delete a key when it has no subkeys or values.
 pub fn nt_delete_key<const N: usize, const H: usize, const KEYS: usize, const VALUES: usize>(
     objects: &ObjectTable<N>,
@@ -6690,6 +6760,58 @@ mod tests {
         assert_eq!(
             nt_query_process_basic_information(0xffff, &mut output, &mut return_length),
             NtStatus::INVALID_INFO_CLASS
+        );
+    }
+
+    #[test]
+    fn registry_enumerate_and_delete_value_semantics() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut hive = north_cm::RegistryHive::<8, 8>::new(true);
+        let (parent, _) =
+            nt_create_key(&mut objects, &mut handles, &mut hive, "\\vk", 0x20006).expect("create");
+        assert_eq!(
+            nt_set_value_key(&objects, &handles, &mut hive, parent, "nm", 4, &[1, 2]),
+            NtStatus::SUCCESS
+        );
+        let mut output = [0u8; 64];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_enumerate_value_key(
+                &objects,
+                &handles,
+                &hive,
+                parent,
+                0,
+                KEY_VALUE_BASIC_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 16);
+        assert_eq!(u32::from_le_bytes(output[4..8].try_into().unwrap()), 4);
+        assert_eq!(output[12], b'n');
+        assert_eq!(
+            nt_enumerate_value_key(
+                &objects,
+                &handles,
+                &hive,
+                parent,
+                1,
+                KEY_VALUE_BASIC_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length
+            ),
+            NtStatus::NO_MORE_ENTRIES
+        );
+        assert_eq!(
+            nt_delete_value_key(&objects, &handles, &mut hive, parent, "nm"),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_delete_value_key(&objects, &handles, &mut hive, parent, "nm"),
+            NtStatus::OBJECT_NAME_NOT_FOUND
         );
     }
 
