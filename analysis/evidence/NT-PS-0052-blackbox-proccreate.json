@@ -1,0 +1,18 @@
+{
+  "spec": "NT-PS-0052",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "cpex_flags0": "0x0",
+    "cpex_flags1": "0xc0000022",
+    "cpex_flags2": "0x0",
+    "cpex_flags4": "0x0",
+    "cpex_flags8": "0xc000000d",
+    "cpex_bogusparent": "0xc0000008",
+    "cpex_zeroacc": "0xc0000022",
+    "suspend_resume": "0x0",
+    "suspend_bogus": "0xc0000008",
+    "term_child": "0x122",
+    "term_again": "0xc000010a"
+  }
+}

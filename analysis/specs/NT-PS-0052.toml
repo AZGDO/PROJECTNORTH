@@ -1,0 +1,18 @@
+id = "NT-PS-0052"
+title = "Process creation and termination validation probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-ps/src/process_object.rs"
+tests = ["analysis/evidence/NT-PS-0052-blackbox-proccreate.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Process creation validates flags with bits 2 and 4 accepted, bit 1 requiring additional access, and higher bits STATUS_INVALID_PARAMETER; termination initially returns STATUS_PENDING while a repeated termination is STATUS_PROCESS_IS_TERMINATING; suspend and resume round trip."
+preconditions = ["user caller"]
+requirements = ["creation flag bits 2 and 4 succeed", "bits 8 and above are STATUS_INVALID_PARAMETER", "bogus parents are STATUS_INVALID_HANDLE", "zero access is STATUS_ACCESS_DENIED", "first termination is STATUS_PENDING", "repeat termination is STATUS_PROCESS_IS_TERMINATING"]
+uncertainty = ["probe build is not a declared target build", "termination asynchrony depends on child state"]
+
+[provenance]
+notes = "Process lifecycle validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
