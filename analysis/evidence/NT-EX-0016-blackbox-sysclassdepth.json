@@ -1,0 +1,13 @@
+{
+  "spec": "NT-EX-0016",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "success_4096": [1, 2, 18, 21, 23, 73],
+    "length_error_at_4096": [0, 3, 5, 7, 8, 9, 11, 12, 16, 22, 24, 28, 57, 64],
+    "not_supported": [6],
+    "unsuccessful": [17],
+    "not_implemented": [4, 10, 13, 14, 15, 19, 25, 29],
+    "invalid_info_class": [20, 26, 27, 74, 121]
+  }
+}

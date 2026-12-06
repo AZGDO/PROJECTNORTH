@@ -1,0 +1,18 @@
+id = "NT-PS-0061"
+title = "Token set information class inventory depth"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0061-blackbox-tokensetdepth.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtSetInformationToken classes with full access split into an immediate-success class 6, length-validated classes, privilege-gated classes 16, 17, and 19, dereference-heavy classes 4 and 5, and invalid classes; insufficient token access yields STATUS_ACCESS_DENIED uniformly."
+preconditions = ["user caller", "full-access token"]
+requirements = ["class 6 accepts small valid input", "classes 16, 17, 19 are STATUS_PRIVILEGE_NOT_HELD", "invalid classes are STATUS_INVALID_INFO_CLASS", "insufficient access is STATUS_ACCESS_DENIED"]
+uncertainty = ["probe build is not a declared target build", "buffer contents were zeroed garbage"]
+
+[provenance]
+notes = "Token set class inventory probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

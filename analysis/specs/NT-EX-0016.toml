@@ -1,0 +1,18 @@
+id = "NT-EX-0016"
+title = "System information class inventory depth"
+state = "specified"
+owner = "ex"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-EX-0016-blackbox-sysclassdepth.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "System information classes with 4 KiB buffers split into exact-length classes failing oversize, variable-length successes at 1, 2, 18, 21, 23, and 73, unsupported class 6, unsuccessful class 17, invalid classes, and not-implemented classes."
+preconditions = ["user caller"]
+requirements = ["exact-length classes reject oversized buffers", "variable-length classes succeed", "unsupported and unimplemented classes diverge by status"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "System class inventory probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
