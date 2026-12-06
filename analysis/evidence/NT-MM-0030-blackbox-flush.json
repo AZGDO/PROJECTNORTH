@@ -1,0 +1,9 @@
+{
+  "spec": "NT-MM-0030",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "flushic_null_range": "0x0 even bogus handle",
+    "flushvm_null_iosb": "0xc0000005"
+  }
+}

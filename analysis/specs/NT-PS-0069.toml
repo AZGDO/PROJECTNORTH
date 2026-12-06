@@ -1,0 +1,18 @@
+id = "NT-PS-0069"
+title = "Token query class extended inventory"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0069-blackbox-tokenqueryext.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Token query classes 1 through 44 mostly succeed with generous buffers; classes 9, 14, 35, 36, and 38 are invalid; class 16 needs privilege; class 7 needs more access than query; classes 19 and 20 are exact-length."
+preconditions = ["user caller", "token query access"]
+requirements = ["most token classes query successfully", "invalid classes are STATUS_INVALID_INFO_CLASS", "class 16 is STATUS_PRIVILEGE_NOT_HELD", "class 7 needs owner access"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Token query inventory probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

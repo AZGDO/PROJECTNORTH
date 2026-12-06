@@ -1,0 +1,10 @@
+{
+  "spec": "NT-EX-0018",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "privilege_not_held": [75, 80],
+    "invalid_info_class": [2, 20, 22, 98, 99, 121],
+    "length_validated": [21]
+  }
+}

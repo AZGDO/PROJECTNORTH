@@ -1,0 +1,18 @@
+id = "NT-MM-0030"
+title = "Flush validation probes"
+state = "specified"
+owner = "mm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-mm/src/virtual_memory.rs"
+tests = ["analysis/evidence/NT-MM-0030-blackbox-flush.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Null-range instruction cache flushes succeed without handle validation; virtual memory flushes validate the io status pointer as STATUS_ACCESS_VIOLATION."
+preconditions = ["user caller"]
+requirements = ["null icache flush ranges are no-ops", "flush io status pointers validate first"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Flush validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
