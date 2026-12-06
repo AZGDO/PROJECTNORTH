@@ -1,0 +1,15 @@
+{
+  "spec": "NT-DBG-0001",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "createdebug": "0x0",
+    "createdebug_f1": "0x0",
+    "createdebug_badflags": "0xc000000d",
+    "debugactive_bogusproc": "0xc0000008",
+    "debugactive_bogusdbg": "0xc0000022",
+    "debugactive_self": "0xc0000022",
+    "removedebug_bogus": "0xc0000008",
+    "waitdbg_zero": "0x102"
+  }
+}

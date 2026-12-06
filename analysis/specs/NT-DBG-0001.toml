@@ -1,0 +1,18 @@
+id = "NT-DBG-0001"
+title = "Debug object creation and attachment validation probes"
+state = "specified"
+owner = "dbg"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-DBG-0001-blackbox-debug.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Debug object creation accepts flags 0 and 1 but rejects other bits; attaching with a bogus process is STATUS_INVALID_HANDLE while self-attachment is STATUS_ACCESS_DENIED; removing with bogus handles is STATUS_INVALID_HANDLE; waiting for a debug event with no targets times out."
+preconditions = ["user caller"]
+requirements = ["creation with flag 0 or 1 succeeds", "other creation flags are STATUS_INVALID_PARAMETER", "bogus process attachment is STATUS_INVALID_HANDLE", "self attachment is STATUS_ACCESS_DENIED", "bogus remove handles are STATUS_INVALID_HANDLE", "zero-timeout debug event wait with no events is STATUS_TIMEOUT"]
+uncertainty = ["probe build is not a declared target build", "the bogus debug object handle producing STATUS_ACCESS_DENIED needs order-of-validation reprobes", "real attach/detach event delivery is unprobed"]
+
+[provenance]
+notes = "Debug object behaviors probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
