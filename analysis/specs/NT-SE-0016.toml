@@ -1,0 +1,27 @@
+id = "NT-SE-0016"
+title = "Impersonation and privilege-check handle type validation semantics"
+state = "specified"
+owner = "se"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-SE-0016-blackbox-impersonation.json: Windows build 20348 impersonation probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered impersonation proof",
+]
+
+[behavior]
+summary = "NtPrivilegeCheck, NtImpersonateAnonymousToken, NtImpersonateClientOfPort, and NtShutdownWorkerFactory report wrong-object-type handles as STATUS_OBJECT_TYPE_MISMATCH before deeper validation."
+preconditions = ["proof object environment"]
+requirements = [
+    "non-token token handles are STATUS_OBJECT_TYPE_MISMATCH",
+    "non-port port handles are STATUS_OBJECT_TYPE_MISMATCH",
+    "non-worker-factory factory handles are STATUS_OBJECT_TYPE_MISMATCH",
+]
+uncertainty = [
+    "real impersonation propagation, security quality of service processing, access-mask validation, and worker-factory shutdown semantics are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Type mismatch return paths probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

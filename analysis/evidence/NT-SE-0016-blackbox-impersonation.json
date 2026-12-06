@@ -1,0 +1,11 @@
+{
+  "id": "NT-SE-0016",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "privilege_check_bogus": "0xc0000024",
+    "impersonate_anonymous_token_bogus": "0xc0000024",
+    "impersonate_client_of_port_bogus": "0xc0000024",
+    "shutdown_worker_factory_bogus": "0xc0000024"
+  }
+}

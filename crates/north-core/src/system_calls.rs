@@ -6564,6 +6564,17 @@ pub fn nt_set_system_time(new_time_present: bool) -> Result<(), NtStatus> {
     }
     Err(NtStatus::PRIVILEGE_NOT_HELD)
 }
+/// Narrow impersonation-family handle type validation: wrong object
+/// types are reported as STATUS_OBJECT_TYPE_MISMATCH in the probe
+/// environment.
+pub fn nt_type_mismatch_validation(expected_type_present: bool) -> NtStatus {
+    if expected_type_present {
+        NtStatus::SUCCESS
+    } else {
+        NtStatus::OBJECT_TYPE_MISMATCH
+    }
+}
+
 /// Narrow NtSaveKey validation: key and file handle type mismatches are
 /// reported before any save operation; correct-type pairs succeed in the
 /// proof environment without hive serialization.
@@ -12250,6 +12261,14 @@ mod tests {
         );
         assert_eq!(
             nt_save_key_validation(true, false),
+            NtStatus::OBJECT_TYPE_MISMATCH
+        );
+    }
+
+    #[test]
+    fn type_mismatch_validation() {
+        assert_eq!(
+            nt_type_mismatch_validation(false),
             NtStatus::OBJECT_TYPE_MISMATCH
         );
     }
