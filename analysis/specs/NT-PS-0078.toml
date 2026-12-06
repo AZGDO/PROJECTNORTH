@@ -1,0 +1,18 @@
+id = "NT-PS-0078"
+title = "Token query class inventory probes"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/security.rs"
+tests = ["analysis/evidence/NT-PS-0078-blackbox-tokenqueryinv.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Token query classes one through 47 serialize fixed or variable sized structures; invalid classes reject with STATUS_INVALID_INFO_CLASS."
+preconditions = ["user caller", "query-access token"]
+requirements = ["valid classes serialize exact-length structures", "invalid classes are STATUS_INVALID_INFO_CLASS", "short buffers are STATUS_BUFFER_TOO_SMALL"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Token query inventory probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
