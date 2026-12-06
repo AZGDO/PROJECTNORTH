@@ -591,6 +591,7 @@ const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
 const SYSCALL_OPEN_PROCESS_SERVICE: u64 = 0x26;
 const SYSCALL_CREATE_TIMER2_SERVICE: u64 = 0xcc;
+const SYSCALL_QUERY_VOLUME_INFORMATION_SERVICE: u64 = 0x49;
 const SYSCALL_OPEN_THREAD_SERVICE: u64 = 0x139;
 const SYSCALL_CREATE_DEBUG_OBJECT_SERVICE: u64 = 0xab;
 const SYSCALL_CREATE_JOB_SERVICE: u64 = 0xb4;
@@ -2787,6 +2788,36 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
                     serial::print_str(
                         "NORTH: timer2 create proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_QUERY_VOLUME_INFORMATION_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument2 != 0 && !unsafe { probe_user_memory(root, argument2, argument3 as usize) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        return match north_core::system_calls::nt_query_volume_information_file(
+            objects,
+            handles,
+            argument0 as u32,
+            (unsafe { syscall_user_stack_argument(root, 5) }).unwrap_or(0) as u32,
+            argument3,
+        ) {
+            Ok(bytes) => {
+                if argument2 == 0 {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                } else if unsafe { write_user_memory(root, argument2, bytes.as_ptr(), 16) } {
+                    serial::print_str(
+                        "NORTH: volume query proof ok
 ",
                     );
                     0
@@ -12810,6 +12841,45 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-output timer2 create was not rejected
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x01, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], 1 (fs info class)
+        0xa1, 0x40, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [preserved file handle]
+        0x41, 0x89, 0xc2, // mov r10d, eax (valid volume query)
+        0x48, 0xba, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov rdx, iosb scratch
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, volume query output
+        0x49, 0xc7, 0xc1, 0x40, 0x00, 0x00, 0x00, // mov r9, 64 (buffer length)
+        0xb8, 0x49, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_VOLUME_INFORMATION_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if volume query failed
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x01, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], 1 (fs info class)
+        0xa1, 0x40, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [preserved file handle]
+        0x41, 0x89, 0xc2, // mov r10d, eax (short buffer volume query)
+        0x48, 0xba, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov rdx, iosb scratch
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, volume query output
+        0x49, 0xc7, 0xc1, 0x08, 0x00, 0x00, 0x00, // mov r9, 8 (buffer length)
+        0xb8, 0x49, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_VOLUME_INFORMATION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x04, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INFO_LENGTH_MISMATCH / jz past ud2 / ud2 if short volume query was not rejected
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x02, 0x00, 0x00,
+        0x00, // mov qword [rsp + 0x30], 2 (fs info class)
+        0xa1, 0x40, 0x27, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [preserved file handle]
+        0x41, 0x89, 0xc2, // mov r10d, eax (invalid class volume query)
+        0x48, 0xba, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov rdx, iosb scratch
+        0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r8, volume query output
+        0x49, 0xc7, 0xc1, 0x40, 0x00, 0x00, 0x00, // mov r9, 64 (buffer length)
+        0xb8, 0x49, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_VOLUME_INFORMATION_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x03, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_INFO_CLASS / jz past ud2 / ud2 if invalid class was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

@@ -1,0 +1,29 @@
+id = "NT-IO-0024"
+title = "NtQueryVolumeInformationFile narrow FileFsVolumeInformation semantics"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-IO-0024-blackbox-volinfo.json: Windows build 20348 volume query probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered volume query validation",
+]
+
+[behavior]
+summary = "NtQueryVolumeInformationFile class FileFsVolumeInformation writes creation time, serial number, and volume label; undersized buffers are STATUS_INFO_LENGTH_MISMATCH, unknown classes are STATUS_INVALID_INFO_CLASS, null output buffers are STATUS_ACCESS_VIOLATION, and non-file handles are STATUS_OBJECT_TYPE_MISMATCH."
+preconditions = ["file handle open on the in-memory file store"]
+requirements = [
+    "class one queries write the base volume information structure",
+    "buffers too small for the structure plus label are STATUS_INFO_LENGTH_MISMATCH or STATUS_BUFFER_OVERFLOW",
+    "other classes are STATUS_INVALID_INFO_CLASS in this narrow implementation",
+    "null output buffer is STATUS_ACCESS_VIOLATION",
+    "non-file handles are STATUS_OBJECT_TYPE_MISMATCH",
+]
+uncertainty = [
+    "the in-memory store has an empty volume label and zero serial; real label sizing, BUFFER_OVERFLOW partial writes, and other filesystem information classes are unimplemented; probe build is not a declared target build",
+]
+
+[provenance]
+notes = "Class matrix, buffer length ladder, and type-mismatch results probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

@@ -5893,6 +5893,32 @@ pub fn nt_open_thread<const OBJS: usize, const H: usize>(
         Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
     }
 }
+/// Narrow NtQueryVolumeInformationFile: only class FileFsVolumeInformation
+/// over the in-memory store, whose volume has an empty label and zero serial.
+pub fn nt_query_volume_information_file<const N: usize, const H: usize>(
+    objects: &ObjectTable<N>,
+    handles: &HandleTable<H>,
+    handle: u32,
+    information_class: u32,
+    buffer_length: u64,
+) -> Result<[u8; 16], NtStatus> {
+    let (_, object_type, _) = handles
+        .inspect(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if object_type != ObjectTypeTag::File {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    if information_class != 1 {
+        return Err(NtStatus::INVALID_INFO_CLASS);
+    }
+    if buffer_length < 16 {
+        return Err(NtStatus::INFO_LENGTH_MISMATCH);
+    }
+    let _ = objects;
+    let bytes = [0u8; 16];
+    Ok(bytes)
+}
+
 /// Narrow NtCreateTimer2: validates the reserved parameters exactly as
 /// probed and otherwise creates a notification timer. Timer2-specific
 /// attributes and high-resolution behavior are not implemented.
@@ -10791,6 +10817,37 @@ mod tests {
         assert_eq!(
             nt_create_timer2(&mut objects, &mut handles, &mut timers, 0, 1, 0, 0x1f0003),
             Err(NtStatus::INVALID_PARAMETER_2)
+        );
+    }
+
+    #[test]
+    fn query_volume_information_validation() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let object = objects.create(ObjectTypeTag::File).unwrap();
+        let handle = handles
+            .open(&mut objects, object, ObjectTypeTag::File, 0x1f0003)
+            .unwrap();
+        assert!(nt_query_volume_information_file(&objects, &handles, handle, 1, 16).is_ok());
+        assert_eq!(
+            nt_query_volume_information_file(&objects, &handles, handle, 1, 8),
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        );
+        assert_eq!(
+            nt_query_volume_information_file(&objects, &handles, handle, 2, 64),
+            Err(NtStatus::INVALID_INFO_CLASS)
+        );
+        assert_eq!(
+            nt_query_volume_information_file(&objects, &handles, 0xdead, 1, 64),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+        let event_object = objects.create(ObjectTypeTag::Event).unwrap();
+        let event_handle = handles
+            .open(&mut objects, event_object, ObjectTypeTag::Event, 0x1f0003)
+            .unwrap();
+        assert_eq!(
+            nt_query_volume_information_file(&objects, &handles, event_handle, 1, 64),
+            Err(NtStatus::OBJECT_TYPE_MISMATCH)
         );
     }
 }
