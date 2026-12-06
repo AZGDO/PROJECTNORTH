@@ -1,0 +1,30 @@
+id = "NT-OB-0018"
+title = "Global atom table add/find/delete with reference counting"
+state = "specified"
+owner = "object-manager"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+    "analysis/evidence/NT-OB-0018-blackbox-atoms.json: Windows build 20348 atom table probes",
+    "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered atom add/find/delete",
+]
+
+[behavior]
+summary = "NtAddAtom deduplicates case-insensitive string names into atoms starting at 0xc000 with reference counting; NtFindAtom resolves without referencing; NtDeleteAtom decrements the reference count and only retires the atom at zero."
+preconditions = ["fixed-capacity global atom table", "ASCII narrow names"]
+requirements = [
+    "adding the same string twice returns the same atom and the atom survives a single delete",
+    "lookup is case-insensitive",
+    "deleting an unknown atom is STATUS_INVALID_HANDLE",
+    "finding a retired atom is STATUS_OBJECT_NAME_NOT_FOUND",
+    "a null name is STATUS_INVALID_PARAMETER",
+]
+uncertainty = [
+    "integer atoms, pin semantics, per-session versus global tables, and Unicode case folding beyond ASCII are unimplemented",
+    "atom exhaustion status, maximum name length 255, and cross-build differences are unverified",
+]
+
+[provenance]
+notes = "Deduplication, case-insensitivity, reference-count survival, and error statuses probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

@@ -1,0 +1,12 @@
+{
+ "target": "windows build 20348 (non-target host; low confidence)",
+ "add_success": "0x0",
+ "first_atom": "0xc06c",
+ "readd_same_atom": true,
+ "find_case_insensitive": true,
+ "find_after_single_delete_still_succeeds": true,
+ "delete_bogus": "0xc0000008",
+ "null_name_add": "0xc000000d",
+ "method": "ctypes/ntdll probe adding, refinding case-insensitively, deleting, refinding",
+ "note": "atom base value is system-dependent; observed range starts above 0xc000"
+}

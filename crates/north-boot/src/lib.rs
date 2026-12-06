@@ -163,6 +163,8 @@ static mut PROOF_SECTION_VIEWS: [Option<(u64, u64)>; 4] = [None; 4];
 static mut PROOF_SYMLINKS: north_core::system_calls::SymbolicLinkObjectTable<2> =
     north_core::system_calls::SymbolicLinkObjectTable::new();
 static mut PROOF_HIVE: north_cm::RegistryHive<24, 24> = north_cm::RegistryHive::new(true);
+static mut PROOF_ATOM_TABLE: north_core::system_calls::AtomTable<8> =
+    north_core::system_calls::AtomTable::new();
 static mut PROOF_LUID_ALLOCATOR: north_core::system_calls::LuidAllocator =
     north_core::system_calls::LuidAllocator::new();
 static mut PROOF_FILE_STORE: north_core::file::FileStore<4> =
@@ -557,6 +559,9 @@ const SYSCALL_QUERY_MULTIPLE_VALUE_KEY_SERVICE: u64 = 0x161;
 const SYSCALL_DEVICE_IO_CONTROL_FILE_SERVICE: u64 = 0x7;
 const SYSCALL_FS_CONTROL_FILE_SERVICE: u64 = 0x39;
 const SYSCALL_ALLOCATE_LOCALLY_UNIQUE_ID_SERVICE: u64 = 0x73;
+const SYSCALL_ADD_ATOM_SERVICE: u64 = 0x47;
+const SYSCALL_FIND_ATOM_SERVICE: u64 = 0x14;
+const SYSCALL_DELETE_ATOM_SERVICE: u64 = 0xd8;
 const SYSCALL_OPEN_FILE_SERVICE: u64 = 0x33;
 const SYSCALL_DELETE_FILE_SERVICE: u64 = 0xdb;
 const SYSCALL_QUERY_KEY_SERVICE: u64 = 0x16;
@@ -1857,6 +1862,73 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         }
         serial::print_str("NORTH: file syscall query information proof ok\n");
         return 0;
+    }
+    if service == SYSCALL_ADD_ATOM_SERVICE || service == SYSCALL_FIND_ATOM_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || argument2 == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let byte_length = usize::try_from(argument1).unwrap_or(0).min(126);
+        if byte_length == 0 || byte_length % 2 != 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        if !unsafe { probe_user_memory(root, argument0, byte_length) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut wide = [0u8; 128];
+        if !unsafe { copy_user_memory(root, argument0, wide.as_mut_ptr(), byte_length) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut name = [0u8; 64];
+        let chars = byte_length / 2;
+        for index in 0..chars {
+            let low = wide[index * 2];
+            let high = wide[index * 2 + 1];
+            if high != 0 || low == 0 || !low.is_ascii() {
+                return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            }
+            name[index] = low;
+        }
+        let atoms = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_ATOM_TABLE) };
+        let result = if service == SYSCALL_ADD_ATOM_SERVICE {
+            atoms.add(&name[..chars])
+        } else {
+            atoms.find(&name[..chars])
+        };
+        let atom = match result {
+            Ok(atom) => atom,
+            Err(status) => return u64::from(status.0),
+        };
+        if !unsafe { probe_user_writable_memory(root, argument2, 2) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let bytes = atom.to_le_bytes();
+        if !unsafe { write_user_memory(root, argument2, bytes.as_ptr(), 2) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if service == SYSCALL_ADD_ATOM_SERVICE {
+            serial::print_str(
+                "NORTH: atom add proof ok
+",
+            );
+        } else {
+            serial::print_str(
+                "NORTH: atom find proof ok
+",
+            );
+        }
+        return 0;
+    }
+    if service == SYSCALL_DELETE_ATOM_SERVICE {
+        let atoms = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_ATOM_TABLE) };
+        let status = atoms.delete((argument0 & 0xffff) as u16);
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: atom delete proof ok
+",
+            );
+        }
+        return u64::from(status.0);
     }
     if service == SYSCALL_ALLOCATE_LOCALLY_UNIQUE_ID_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -10030,6 +10102,79 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null luid output was not rejected
+        0x48, 0xb8, 0x61, 0x00, 0x74, 0x00, 0x6d, 0x00, 0x31, 0x00, // mov rax, UTF16 atm1
+        0x48, 0xa3, 0x70, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [atom name bytes], rax
+        0x49, 0xba, 0x70, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, atom name bytes
+        0x48, 0xba, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rdx, 8 (name byte length)
+        0x49, 0xb8, 0x60, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r8, atom output
+        0xb8, 0x47, 0x00, 0x00, 0x00, // mov eax, atom service
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if atom add failed
+        0xa1, 0x60, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov eax, [atom output]
+        0x66, 0x3d, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp ax, 0xc000 / jz past ud2 / ud2 if atom base mismatched
+        0x49, 0xba, 0x70, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, atom name bytes
+        0x48, 0xba, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rdx, 8 (name byte length)
+        0x49, 0xb8, 0x60, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r8, atom output
+        0xb8, 0x47, 0x00, 0x00, 0x00, // mov eax, atom service
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if atom re-add failed
+        0x48, 0xb8, 0x41, 0x00, 0x54, 0x00, 0x4d, 0x00, 0x31,
+        0x00, // mov rax, UTF16 ATM1 uppercase
+        0x48, 0xa3, 0x70, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [atom name bytes], rax
+        0x49, 0xba, 0x70, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, atom name bytes
+        0x48, 0xba, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rdx, 8 (name byte length)
+        0x49, 0xb8, 0x60, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r8, atom output
+        0xb8, 0x14, 0x00, 0x00, 0x00, // mov eax, atom service
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if atom find failed
+        0x49, 0xba, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov r10, 0xc000 (atom)
+        0xb8, 0xd8, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DELETE_ATOM_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if atom delete failed
+        0x48, 0xb8, 0x61, 0x00, 0x74, 0x00, 0x6d, 0x00, 0x31, 0x00, // mov rax, UTF16 atm1
+        0x48, 0xa3, 0x70, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [atom name bytes], rax
+        0x49, 0xba, 0x70, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, atom name bytes
+        0x48, 0xba, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rdx, 8 (name byte length)
+        0x49, 0xb8, 0x60, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r8, atom output
+        0xb8, 0x14, 0x00, 0x00, 0x00, // mov eax, atom service
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if atom find after first delete failed
+        0x49, 0xba, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov r10, 0xc000 (atom)
+        0xb8, 0xd8, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DELETE_ATOM_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if second atom delete failed
+        0x49, 0xba, 0x70, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, atom name bytes
+        0x48, 0xba, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rdx, 8
+        0x49, 0xb8, 0x60, 0x24, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r8, atom output
+        0xb8, 0x14, 0x00, 0x00, 0x00, // mov eax, SYSCALL_FIND_ATOM_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x34, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_NAME_NOT_FOUND / jz past ud2 / ud2 if deleted atom was still found
+        0x49, 0xba, 0xad, 0xde, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov r10, 0xdead (bogus atom)
+        0xb8, 0xd8, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DELETE_ATOM_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus atom delete was not rejected
         0x48, 0xc7, 0x44, 0x24, 0x28, 0x04, 0x00, 0x00,
         0x00, // mov qword [rsp + 0x28], 4 (FileBasicInformation short buffer)
         0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,

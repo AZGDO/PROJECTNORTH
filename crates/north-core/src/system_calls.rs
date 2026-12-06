@@ -4344,6 +4344,111 @@ pub fn nt_query_information_token<const N: usize, const H: usize, const SUBJECTS
     }
 }
 
+/// Maximum bytes in a narrow atom name.
+pub const MAX_ATOM_NAME_BYTES: usize = 64;
+
+#[derive(Clone, Copy, Debug)]
+struct AtomEntry {
+    name: [u8; MAX_ATOM_NAME_BYTES],
+    name_len: u8,
+    atom: u16,
+    references: u32,
+}
+
+/// Fixed-capacity global atom table with case-insensitive names and reference counting.
+#[derive(Clone, Copy, Debug)]
+pub struct AtomTable<const ATOMS: usize> {
+    entries: [Option<AtomEntry>; ATOMS],
+    next_atom: u16,
+}
+
+impl<const ATOMS: usize> AtomTable<ATOMS> {
+    /// Creates an empty table whose first atom is 0xc000, matching the observed
+    /// global atom range base.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: [None; ATOMS],
+            next_atom: 0xc000,
+        }
+    }
+
+    fn find_index(&self, name: &[u8]) -> Option<usize> {
+        self.entries.iter().position(|entry| {
+            entry.is_some_and(|entry| {
+                usize::from(entry.name_len) == name.len()
+                    && entry.name[..name.len()]
+                        .iter()
+                        .zip(name)
+                        .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            })
+        })
+    }
+
+    /// NtAddAtom semantics: deduplicates case-insensitively, references, returns the atom.
+    pub fn add(&mut self, name: &[u8]) -> Result<u16, NtStatus> {
+        if name.is_empty() || name.len() > MAX_ATOM_NAME_BYTES {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        if let Some(index) = self.find_index(name) {
+            let entry = self.entries[index].as_mut();
+            if let Some(entry) = entry {
+                entry.references = entry.references.saturating_add(1);
+                return Ok(entry.atom);
+            }
+        }
+        let Some(index) = self.entries.iter().position(Option::is_none) else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+        let atom = self.next_atom;
+        self.next_atom = self.next_atom.wrapping_add(1);
+        let mut entry = AtomEntry {
+            name: [0; MAX_ATOM_NAME_BYTES],
+            name_len: name.len() as u8,
+            atom,
+            references: 1,
+        };
+        entry.name[..name.len()].copy_from_slice(name);
+        self.entries[index] = Some(entry);
+        Ok(atom)
+    }
+
+    /// NtFindAtom semantics: lookup without a reference-count change.
+    pub fn find(&self, name: &[u8]) -> Result<u16, NtStatus> {
+        if name.is_empty() || name.len() > MAX_ATOM_NAME_BYTES {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        let Some(index) = self.find_index(name) else {
+            return Err(NtStatus::OBJECT_NAME_NOT_FOUND);
+        };
+        Ok(self.entries[index].map_or(0, |entry| entry.atom))
+    }
+
+    /// NtDeleteAtom semantics: decrements the reference count, removing at zero.
+    pub fn delete(&mut self, atom: u16) -> NtStatus {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.atom == atom))
+        else {
+            return NtStatus::INVALID_HANDLE;
+        };
+        if let Some(entry) = self.entries[index].as_mut() {
+            entry.references = entry.references.saturating_sub(1);
+            if entry.references == 0 {
+                self.entries[index] = None;
+            }
+        }
+        NtStatus::SUCCESS
+    }
+}
+
+impl<const ATOMS: usize> Default for AtomTable<ATOMS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Fixed-capacity-free monotonically increasing locally unique identifier allocator.
 #[derive(Clone, Copy, Debug)]
 pub struct LuidAllocator {
@@ -7829,6 +7934,21 @@ mod tests {
             nt_delete_value_key(&objects, &handles, &mut hive, parent, "nm"),
             NtStatus::OBJECT_NAME_NOT_FOUND
         );
+    }
+
+    #[test]
+    fn atom_table_reference_counted_case_insensitive() {
+        let mut atoms = AtomTable::<4>::new();
+        let first = atoms.add(b"alpha").expect("add");
+        assert_eq!(first, 0xc000);
+        assert_eq!(atoms.add(b"ALPHA").expect("readd"), first);
+        assert_eq!(atoms.find(b"Alpha").expect("find"), first);
+        assert_eq!(atoms.delete(first), NtStatus::SUCCESS);
+        assert_eq!(atoms.find(b"alpha").expect("still referenced"), first);
+        assert_eq!(atoms.delete(first), NtStatus::SUCCESS);
+        assert_eq!(atoms.find(b"alpha"), Err(NtStatus::OBJECT_NAME_NOT_FOUND));
+        assert_eq!(atoms.delete(0xdead), NtStatus::INVALID_HANDLE);
+        assert_eq!(atoms.add(b""), Err(NtStatus::INVALID_PARAMETER));
     }
 
     #[test]
