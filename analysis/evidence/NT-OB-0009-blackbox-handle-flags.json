@@ -4,16 +4,36 @@
     "status": "0x00000000",
     "attributes": 0
   },
+  "set_inherit_only": "0x00000000",
+  "after_inherit_only": {
+    "status": "0x00000000",
+    "attributes": 2
+  },
+  "set_protect_only": "0x00000000",
+  "after_protect_only": {
+    "status": "0x00000000",
+    "attributes": 1
+  },
+  "close_protected": "0xc0000235",
+  "set_both": "0x00000000",
+  "after_both": {
+    "status": "0x00000000",
+    "attributes": 3
+  },
+  "close_protected_both": "0xc0000235",
   "set_two_bytes": "0x00000000",
   "after_set": {
     "status": "0x00000000",
     "attributes": 3
   },
-  "close_protected": "0xc0000235",
   "set_eight_bytes": "0xc0000004",
   "set_one_byte": "0xc0000004",
   "bad_class": "0xc0000003",
   "unprotect": "0x00000000",
+  "after_unprotect": {
+    "status": "0x00000000",
+    "attributes": 2
+  },
   "close_unprotected": "0x00000000",
   "close_again": "0xc0000008"
 }

@@ -1,0 +1,31 @@
+{
+  "windows_version": "sys.getwindowsversion(major=10, minor=0, build=20348, platform=2, service_pack='')",
+  "cases": [
+    {
+      "object_attributes": "0x0",
+      "create_status": "0x00000000",
+      "query_status": "0x00000000",
+      "basic_attributes": 0,
+      "close_status": "0x00000000"
+    },
+    {
+      "object_attributes": "0x2",
+      "create_status": "0x00000000",
+      "query_status": "0x00000000",
+      "basic_attributes": 2,
+      "close_status": "0x00000000"
+    },
+    {
+      "object_attributes": "0x8",
+      "create_status": "0xc000000d"
+    },
+    {
+      "object_attributes": "0xa",
+      "create_status": "0xc000000d"
+    },
+    {
+      "object_attributes": "0xffffffff",
+      "create_status": "0xc000000d"
+    }
+  ]
+}

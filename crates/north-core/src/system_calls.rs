@@ -2579,8 +2579,8 @@ pub fn nt_wait_core_dispatcher_object_zero_timeout<
 pub const OBJECT_BASIC_INFORMATION_BYTES: usize = 56;
 pub const OBJECT_BASIC_INFORMATION_CLASS: u32 = 0;
 pub const OBJECT_HANDLE_FLAG_INFORMATION_CLASS: u32 = 4;
-pub const HANDLE_FLAG_INHERIT: u32 = 1;
-pub const HANDLE_FLAG_PROTECT_FROM_CLOSE: u32 = 2;
+pub const HANDLE_FLAG_PROTECT_FROM_CLOSE: u32 = 1;
+pub const HANDLE_FLAG_INHERIT: u32 = 2;
 
 /// Set narrow user-visible handle flags. Attribute changes are transactional
 /// bit replacement in the fixed handle table; inheritance is metadata until
@@ -2592,7 +2592,7 @@ pub fn nt_set_object_handle_flags<const H: usize>(
     inherit: bool,
     protect_from_close: bool,
 ) -> NtStatus {
-    let attributes = u32::from(inherit) | (u32::from(protect_from_close) << 1);
+    let attributes = (u32::from(inherit) << 1) | u32::from(protect_from_close);
     match handles.set_attributes(handle, attributes) {
         Ok(()) => NtStatus::SUCCESS,
         Err(_) => NtStatus::INVALID_HANDLE,
@@ -4641,6 +4641,19 @@ mod tests {
         let handle = handles
             .open(&mut objects, object, ObjectTypeTag::Event, EVENT_ALL_ACCESS)
             .unwrap();
+        assert_eq!(
+            nt_set_object_handle_flags(&mut handles, handle, true, false),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(handles.attributes(handle), Ok(HANDLE_FLAG_INHERIT));
+        assert_eq!(
+            nt_set_object_handle_flags(&mut handles, handle, false, true),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            handles.attributes(handle),
+            Ok(HANDLE_FLAG_PROTECT_FROM_CLOSE)
+        );
         assert_eq!(
             nt_set_object_handle_flags(&mut handles, handle, true, true),
             NtStatus::SUCCESS

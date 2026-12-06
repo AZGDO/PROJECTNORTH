@@ -15,7 +15,7 @@ requirements = [
   "input lengths other than exactly two bytes return INFO_LENGTH_MISMATCH",
   "unsupported information classes return INVALID_INFO_CLASS",
   "invalid or stale handles return INVALID_HANDLE before mutation",
-  "attribute values one and two are reflected exactly in ObjectBasicInformation Attributes",
+  "the first input byte is the inherit flag reflected as bit two (value two) and the second input byte is the protect-from-close flag reflected as bit one (value one) of ObjectBasicInformation Attributes",
   "closing a protected handle returns HANDLE_NOT_CLOSABLE without invalidating it",
   "clearing protection restores normal close behavior",
 ]

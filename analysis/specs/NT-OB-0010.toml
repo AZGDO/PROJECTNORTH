@@ -1,0 +1,27 @@
+id = "NT-OB-0010"
+title = "OBJECT_ATTRIBUTES inheritance handle-flag propagation foundation"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["scripts/run_boot_proof.py: ring3 target-numbered NtCreateEvent with OBJ_INHERIT followed by NtQueryObject ObjectBasicInformation evidence", "analysis/evidence/NT-OB-0010-blackbox-object-attributes-inherit.json: Windows black-box OBJECT_ATTRIBUTES attribute facts"]
+
+[behavior]
+summary = "When a named or unnamed object creation or open syscall receives OBJECT_ATTRIBUTES whose Attributes field contains OBJ_INHERIT (0x2), the resulting user-visible handle carries HANDLE_FLAG_INHERIT, observable as bit two of ObjectBasicInformation Attributes. OBJECT_ATTRIBUTES bits outside the supported creation mask are rejected with INVALID_PARAMETER before any object operation."
+preconditions = ["only OBJ_INHERIT, OBJ_CASE_INSENSITIVE, and OBJ_OPENIF are supported in the narrow object-attributes foundation", "inheritance is metadata because cross-process creation inheritance is not yet implemented", "the proof covers the fixed single-process handle table"]
+requirements = [
+  "OBJ_INHERIT in OBJECT_ATTRIBUTES Attributes propagates to the created or opened handle as bit two of ObjectBasicInformation Attributes",
+  "creation with Attributes zero yields a handle whose ObjectBasicInformation Attributes are zero",
+  "unsupported OBJECT_ATTRIBUTES bits such as 0x8 are rejected with INVALID_PARAMETER even when combined with supported bits",
+  "OBJ_INHERIT propagation applies uniformly to event, semaphore, mutant, and timer creation and open paths",
+]
+uncertainty = [
+  "This is not complete handle-inheritance semantics: child process creation and inheritance do not exist",
+  "black-box observations were recorded on Windows build 20348 rather than a target build",
+  "OBJ_PERMANENT, OBJ_EXCLUSIVE, OBJ_KERNEL_HANDLE, OBJ_OPENLINK, root-directory, security quality of service, and exact validation ordering outside probed cases remain unresolved",
+]
+
+[provenance]
+notes = "Uses controlled black-box observations in analysis/evidence/NT-OB-0010-blackbox-object-attributes-inherit.json; no Microsoft implementation code or decompiler pseudocode is used."

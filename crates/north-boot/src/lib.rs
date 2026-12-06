@@ -33,7 +33,7 @@ use north_core::system_calls::{
     NamedSemaphoreCreateRequest, NamedTimerCreateRequest, NtWaitTimeoutValue, SemaphoreObjectTable,
     TimerObjectTable, EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
-use north_core::{ObjectAttributes, UnicodeString, OBJ_CASE_INSENSITIVE, OBJ_OPENIF};
+use north_core::{ObjectAttributes, UnicodeString, OBJ_CASE_INSENSITIVE, OBJ_INHERIT, OBJ_OPENIF};
 use north_hal_x64::acpi::{
     parse_hpet, parse_madt, parse_rsdp, parse_sdt_header, xsdt_entry, xsdt_entry_count,
     ACPI_ADDRESS_SPACE_SYSTEM_MEMORY, FADT_SIGNATURE, HPET_SIGNATURE, MADT_SIGNATURE,
@@ -657,6 +657,7 @@ struct ParsedObjectAttributesName {
     len: usize,
     open_if: bool,
     case_insensitive: bool,
+    handle_attributes: u32,
     security_descriptor: Option<CopiedSecurityDescriptor>,
 }
 
@@ -799,7 +800,7 @@ unsafe fn copy_object_attributes_name(
         return Err(north_core::NtStatus::ACCESS_VIOLATION);
     }
     attributes.validate()?;
-    let supported = OBJ_CASE_INSENSITIVE | OBJ_OPENIF;
+    let supported = OBJ_INHERIT | OBJ_CASE_INSENSITIVE | OBJ_OPENIF;
     if attributes.root_directory != 0
         || attributes.security_quality_of_service != 0
         || attributes.attributes & !supported != 0
@@ -866,6 +867,7 @@ unsafe fn copy_object_attributes_name(
         len,
         open_if: attributes.attributes & OBJ_OPENIF != 0,
         case_insensitive: attributes.attributes & OBJ_CASE_INSENSITIVE != 0,
+        handle_attributes: attributes.attributes & OBJ_INHERIT,
         security_descriptor,
     }))
 }
@@ -930,6 +932,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 },
             )
             .map(|created| {
+                if parsed.handle_attributes != 0 {
+                    let _ = handles.set_attributes(created.handle, parsed.handle_attributes);
+                }
                 (
                     created.handle,
                     Some(created.disposition == NamedCreateDisposition::OpenedExisting),
@@ -1009,6 +1014,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         let status = match opened {
             Ok((handle, _)) => {
+                if parsed_name.handle_attributes != 0 {
+                    let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
+                }
                 let bytes = handle.to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
@@ -1172,6 +1180,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 },
             )
             .map(|created| {
+                if parsed.handle_attributes != 0 {
+                    let _ = handles.set_attributes(created.handle, parsed.handle_attributes);
+                }
                 (
                     created.handle,
                     Some(created.disposition == NamedCreateDisposition::OpenedExisting),
@@ -1241,6 +1252,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         let status = match opened {
             Ok((handle, _)) => {
+                if parsed_name.handle_attributes != 0 {
+                    let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
+                }
                 let bytes = handle.to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
@@ -1671,6 +1685,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 },
             )
             .map(|created| {
+                if parsed.handle_attributes != 0 {
+                    let _ = handles.set_attributes(created.handle, parsed.handle_attributes);
+                }
                 (
                     created.handle,
                     Some(created.disposition == NamedCreateDisposition::OpenedExisting),
@@ -1747,6 +1764,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         let status = match opened {
             Ok((handle, _)) => {
+                if parsed_name.handle_attributes != 0 {
+                    let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
+                }
                 let bytes = handle.to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
@@ -1911,6 +1931,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 },
             )
             .map(|created| {
+                if parsed.handle_attributes != 0 {
+                    let _ = handles.set_attributes(created.handle, parsed.handle_attributes);
+                }
                 (
                     created.handle,
                     Some(created.disposition == NamedCreateDisposition::OpenedExisting),
@@ -1987,6 +2010,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         let status = match opened {
             Ok((handle, _)) => {
+                if parsed_name.handle_attributes != 0 {
+                    let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
+                }
                 let bytes = handle.to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
@@ -4007,8 +4033,8 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov rax, USER_STACK_TOP - 192 (UNICODE_STRING header)
         0x48, 0xa3, 0x60, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 160], rax (ObjectName pointer)
-        0x48, 0xb8, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, // mov rax, OBJ_OPENIF | OBJ_CASE_INSENSITIVE
+        0x48, 0xb8, 0xc2, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, OBJ_INHERIT | OBJ_OPENIF | OBJ_CASE_INSENSITIVE
         0x48, 0xa3, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 152], rax (attributes plus zero padding)
         0x48, 0xb8, 0xc0, 0x2e, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -4128,6 +4154,11 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, // test eax, eax
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if object basic query failed
+        0xa1, 0x70, 0x2e, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 400] (handle attributes field)
+        0x83, 0xf8, 0x02, // cmp eax, OBJ_INHERIT
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if OBJECT_ATTRIBUTES inheritance was not propagated
         0xa1, 0x74, 0x2e, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 396] (granted access field)
         0x3d, 0x03, 0x00, 0x1f, 0x00, // cmp eax, EVENT_ALL_ACCESS
