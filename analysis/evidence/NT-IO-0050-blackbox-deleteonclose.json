@@ -1,0 +1,12 @@
+{
+  "spec": "NT-IO-0050",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "delete_on_close_open": "0x0",
+    "exists_after_close": "false",
+    "setdisposition_delete": "0x0",
+    "exists_open": "true",
+    "exists_after_disposition_close": "false"
+  }
+}

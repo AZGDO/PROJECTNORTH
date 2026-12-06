@@ -1,0 +1,18 @@
+id = "NT-IO-0050"
+title = "Delete on close lifecycle probes"
+state = "specified"
+owner = "io"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/file.rs"
+tests = ["analysis/evidence/NT-IO-0050-blackbox-deleteonclose.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Files opened delete-on-close with delete access vanish when the handle closes; disposition-set delete-pending files exist while open and vanish on close."
+preconditions = ["user caller", "delete access"]
+requirements = ["delete-on-close removes files at final close", "delete-pending files exist while open", "disposition delete sets pending"]
+uncertainty = ["probe build is not a declared target build"]
+
+[provenance]
+notes = "Delete on close probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
