@@ -1,0 +1,18 @@
+id = "NT-KE-0070"
+title = "Dispatcher object query length and class validation"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["analysis/evidence/NT-KE-0070-blackbox-querylen.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Dispatcher object queries enforce exact or minimum information lengths per object type: event basic information requires exactly 8 bytes, io-completion basic information exactly 4, mutant and timer basic information reject both 4/8-byte short and 16-byte long buffers per the probed matrix, and invalid information classes are STATUS_INVALID_INFO_CLASS."
+preconditions = ["user caller"]
+requirements = ["event query class 0 requires exactly 8 bytes", "io completion query class 0 requires exactly 4 bytes", "timer query accepts 16 but not 8 bytes for class 0", "mutant query class 1 is a valid information class", "unknown classes are STATUS_INVALID_INFO_CLASS"]
+uncertainty = ["probe build is not a declared target build", "exact mutant/timer length boundaries between 8 and 16 bytes are not fully probed", "timer query length semantics are surprising and need target-build reprobes"]
+
+[provenance]
+notes = "Query length and class validation probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

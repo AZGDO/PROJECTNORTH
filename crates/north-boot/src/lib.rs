@@ -9476,7 +9476,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(status.0);
     }
     if service == SYSCALL_MUTANT_QUERY_SERVICE {
-        if argument1 != 0 {
+        if argument1 > 1 {
             return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
         }
         if argument3 != 8 {
