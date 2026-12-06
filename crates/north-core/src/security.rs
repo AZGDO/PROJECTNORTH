@@ -270,7 +270,7 @@ pub fn write_query_security_descriptor(
     security_information: u32,
     output: &mut [u8],
 ) -> Result<usize, SecurityDescriptorQueryError> {
-    if security_information == 0 || security_information & !QUERY_SECURITY_INFORMATION_MASK != 0 {
+    if security_information & !QUERY_SECURITY_INFORMATION_MASK != 0 {
         return Err(SecurityDescriptorQueryError::InvalidInformation);
     }
     let descriptor = SecurityDescriptorView::parse(source)
@@ -885,10 +885,15 @@ mod tests {
             ),
             Err(SecurityDescriptorQueryError::OutputTooSmall { required: 84 })
         );
+        let mut empty = [0u8; 32];
         assert_eq!(
-            write_query_security_descriptor(&source, 0, &mut output),
-            Err(SecurityDescriptorQueryError::InvalidInformation)
+            write_query_security_descriptor(&source, 0, &mut empty),
+            Ok(20)
         );
+        let empty_descriptor = SecurityDescriptorView::parse(&empty[..20]).unwrap();
+        assert!(empty_descriptor.owner().unwrap().is_none());
+        assert!(empty_descriptor.group().unwrap().is_none());
+        assert!(empty_descriptor.dacl().unwrap().is_none());
         assert_eq!(
             write_query_security_descriptor(&source, 0x10, &mut output),
             Err(SecurityDescriptorQueryError::InvalidInformation)

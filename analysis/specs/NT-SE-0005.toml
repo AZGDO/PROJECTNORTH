@@ -6,13 +6,13 @@ target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "official"
 confidence = "low"
 implementation = "crates/north-core/src/security.rs"
-tests = ["cargo test --workspace: north-core query-security-descriptor component-selection, required-length, and object-access tests", "scripts/run_boot_proof.py: ring3 target-numbered NtQuerySecurityObject output and LengthNeeded evidence"]
+tests = ["cargo test --workspace: north-core query-security-descriptor component-selection, required-length, and object-access tests", "scripts/run_boot_proof.py: ring3 target-numbered NtQuerySecurityObject output and LengthNeeded evidence; analysis/evidence/NT-SE-0005-blackbox-query-security.json: Windows black-box zero-information and LengthNeeded ordering facts"]
 
 [behavior]
 summary = "The security foundation can construct a self-relative security-descriptor subset for the documented OWNER_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, DACL_SECURITY_INFORMATION, and SACL_SECURITY_INFORMATION query bits. It computes the exact required length before writing, relayouts selected owner/group SIDs and present SACL/DACL bytes in owner/group/SACL/DACL order with fresh little-endian offsets, preserves only control bits relevant to the requested components, and reports output-too-small separately from malformed input or unsupported information bits."
 preconditions = ["input is a validated self-relative security descriptor", "label, attribute, scope, process-trust, conditional ACE, and other non-owner/group/SACL/DACL information classes are outside this narrow foundation", "the narrow syscall proof requires READ_CONTROL for owner/group/DACL selections and ACCESS_SYSTEM_SECURITY for SACL selection, probes user output, and marshals LengthNeeded; exact syscall validation order remains open"]
 requirements = [
-  "zero or unsupported security-information bits are explicit invalid-information errors",
+  "zero security-information bits produce a valid 20-byte empty self-relative descriptor; unsupported nonzero information bits are explicit invalid-information errors in this narrow foundation",
   "the required length includes the 20-byte header plus exactly the selected present owner/group SID lengths and selected present SACL/DACL lengths",
   "absent owner/group components and absent or NULL ACLs produce zero offsets while preserving requested applicable control-bit state",
   "selected components are copied exactly and relayout offsets are little-endian, in-bounds, and parseable by the self-relative descriptor parser",
@@ -24,4 +24,4 @@ uncertainty = [
 ]
 
 [provenance]
-notes = "Based on documented public Windows security-information bit meanings and self-relative security-descriptor layout; exact Security Reference Monitor query behavior is not asserted."
+notes = "Based on documented public Windows security-information bit meanings and self-relative security-descriptor layout, plus black-box observations recorded in analysis/evidence/NT-SE-0005-blackbox-query-security.json from Windows build 20348. That host is not one of the target builds, so the observed zero-information and LengthNeeded ordering behavior remains low-confidence for target-version parity; exact Security Reference Monitor query behavior is not asserted."

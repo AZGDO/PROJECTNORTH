@@ -1,0 +1,33 @@
+{
+  "windows_version": "sys.getwindowsversion(major=10, minor=0, build=20348, platform=2, service_pack='')",
+  "valid_zero_info": {
+    "status": "0x00000000",
+    "length_needed": 20,
+    "length_needed_hex": "0x00000014",
+    "header20": "0100008000000000000000000000000000000000"
+  },
+  "valid_owner_group_dacl": {
+    "status": "0x00000000",
+    "length_needed": 184,
+    "length_needed_hex": "0x000000b8",
+    "header20": "010004801400000030000000000000004c000000"
+  },
+  "short_buffer": {
+    "status": "0xc0000023",
+    "length_needed": 184,
+    "length_needed_hex": "0x000000b8",
+    "header20": "00"
+  },
+  "invalid_handle": {
+    "status": "0xc0000008",
+    "length_needed": 2863311530,
+    "length_needed_hex": "0xaaaaaaaa",
+    "header20": "0000000000000000000000000000000000000000"
+  },
+  "null_buffer_with_nonzero_length": {
+    "status": "0xc0000005",
+    "length_needed": 2863311530,
+    "length_needed_hex": "0xaaaaaaaa",
+    "header20": ""
+  }
+}

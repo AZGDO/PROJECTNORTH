@@ -2100,16 +2100,21 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             &mut descriptor_bytes[..output_len],
             &mut length_needed,
         );
-        let length32 = u32::try_from(length_needed).unwrap_or(u32::MAX);
-        if !unsafe {
-            write_user_memory(
-                root,
-                length_needed_pointer,
-                length32.to_le_bytes().as_ptr(),
-                4,
-            )
-        } {
-            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        if matches!(
+            status,
+            north_core::NtStatus::SUCCESS | north_core::NtStatus::BUFFER_TOO_SMALL
+        ) {
+            let length32 = u32::try_from(length_needed).unwrap_or(u32::MAX);
+            if !unsafe {
+                write_user_memory(
+                    root,
+                    length_needed_pointer,
+                    length32.to_le_bytes().as_ptr(),
+                    4,
+                )
+            } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
         }
         if status == north_core::NtStatus::SUCCESS
             && !unsafe {
