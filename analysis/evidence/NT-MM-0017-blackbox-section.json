@@ -1,0 +1,16 @@
+{
+  "spec": "NT-MM-0017",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "create_sec_commit": "0x0",
+    "create_sec_noaccess": "0x0",
+    "create_sec_size0": "0xc00000f2",
+    "create_sec_nullsize": "0xc00000f2",
+    "create_sec_badprot": "0xc0000045",
+    "create_sec_image_nofile": "0xc0000020",
+    "mapview": "0x0",
+    "unmap": "0x0",
+    "unmap_twice": "0xc0000019"
+  }
+}

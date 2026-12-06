@@ -7372,8 +7372,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
+        // Probe-corrected NT-MM-0017: null or zero maximum size is
+        // STATUS_INVALID_PARAMETER_4 (the fourth argument).
         if argument3 == 0 {
-            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_4.0);
         }
         let mut maximum_size = 0u64;
         if !unsafe {
@@ -7385,6 +7387,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             )
         } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if maximum_size == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_4.0);
         }
         let Some(protection) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
