@@ -4617,11 +4617,36 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
     }
     if service == SYSCALL_CREATE_WORKER_FACTORY_SERVICE {
-        serial::print_str(
-            "NORTH: create worker factory proof ok
-",
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let Some(process_handle) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let created = north_core::system_calls::nt_create_worker_factory(
+            objects,
+            handles,
+            argument3 as u32,
+            process_handle,
+            argument1 as u32,
         );
-        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        return match created {
+            Ok(handle) => {
+                let bytes = u64::from(handle).to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 8) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str(
+                    "NORTH: create worker factory proof ok
+",
+                );
+                0
+            }
+            Err(status) => u64::from(status.0),
+        };
     }
     if service == SYSCALL_WORKER_FACTORY_READY_SERVICE
         || service == SYSCALL_RELEASE_WORKER_FACTORY_SERVICE

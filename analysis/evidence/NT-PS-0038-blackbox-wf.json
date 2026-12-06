@@ -1,0 +1,1 @@
+{"id":"NT-PS-0038","evidence_class":"black-box","host":"windows build 20348 (non-target host; low confidence)","facts":{"create_nulls":"0xc0000005","create_null_port":"0xc0000008","create_null_process":"0xc0000008","create_valid_port_and_process":"0x0 nonzero handle"}}

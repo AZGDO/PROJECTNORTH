@@ -6829,6 +6829,45 @@ pub fn nt_create_port_object<const OBJS: usize, const H: usize>(
     }
 }
 
+/// Narrow NtCreateWorkerFactory core: validates that the completion port
+/// handle references an io completion object and the worker process handle
+/// references a process object or the current-process pseudo handle, then
+/// creates a worker factory object. Thread pooling is not implemented.
+pub fn nt_create_worker_factory<const OBJS: usize, const H: usize>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    port_handle: u32,
+    process_handle: u64,
+    desired_access: u32,
+) -> Result<u32, NtStatus> {
+    io_completion_object(handles, port_handle)?;
+    if process_handle != u64::MAX {
+        let process_ok = handles
+            .inspect(process_handle as u32)
+            .map(|(_, tag, _)| tag == crate::object::ObjectTypeTag::Process)
+            .unwrap_or(false);
+        if !process_ok {
+            return Err(NtStatus::INVALID_HANDLE);
+        }
+    }
+    let object = match objects.create(crate::object::ObjectTypeTag::WorkerFactory) {
+        Ok(object) => object,
+        Err(_) => return Err(NtStatus::INSUFFICIENT_RESOURCES),
+    };
+    match handles.open(
+        objects,
+        object,
+        crate::object::ObjectTypeTag::WorkerFactory,
+        desired_access,
+    ) {
+        Ok(handle) => Ok(handle),
+        Err(_) => {
+            let _ = objects.dereference(object, crate::object::ObjectTypeTag::WorkerFactory);
+            Err(NtStatus::INSUFFICIENT_RESOURCES)
+        }
+    }
+}
+
 pub fn nt_lock_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &ObjectTable<N>,
     handles: &HandleTable<H>,
