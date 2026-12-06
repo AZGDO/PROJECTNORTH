@@ -1,0 +1,18 @@
+id = "NT-CM-0023"
+title = "Registry access mask enforcement probes"
+state = "specified"
+owner = "cm"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-cm/src/lib.rs"
+tests = ["analysis/evidence/NT-CM-0023-blackbox-regaccess.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "Setting values on read-only key handles is STATUS_ACCESS_DENIED while creating subkeys through read-only parent handles succeeds."
+preconditions = ["user caller", "read-only key handle"]
+requirements = ["value sets need write access", "subkey creation through read parents succeeds"]
+uncertainty = ["probe build is not a declared target build", "administrator token context"]
+
+[provenance]
+notes = "Registry access enforcement probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."

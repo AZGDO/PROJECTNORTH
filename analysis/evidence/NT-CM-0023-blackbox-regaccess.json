@@ -1,0 +1,9 @@
+{
+  "spec": "NT-CM-0023",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "setval_readonly_key": "0xc0000022",
+    "createsub_under_readonly": "0x0"
+  }
+}
