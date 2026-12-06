@@ -587,6 +587,7 @@ const SYSCALL_CANCEL_IO_FILE_EX_SERVICE: u64 = 0x94;
 const SYSCALL_CANCEL_SYNCHRONOUS_IO_FILE_SERVICE: u64 = 0x95;
 const SYSCALL_CREATE_MAILSLOT_SERVICE: u64 = 0xb9;
 const SYSCALL_CREATE_NAMED_PIPE_SERVICE: u64 = 0xbb;
+const SYSCALL_CREATE_DEBUG_OBJECT_SERVICE: u64 = 0xab;
 const SYSCALL_CREATE_JOB_SERVICE: u64 = 0xb4;
 const SYSCALL_OPEN_JOB_SERVICE: u64 = 0x12a;
 const SYSCALL_ADD_ATOM_SERVICE: u64 = 0x47;
@@ -2596,6 +2597,35 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
                     serial::print_str(
                         "NORTH: job open proof ok
+",
+                    );
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_CREATE_DEBUG_OBJECT_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let output = argument0;
+        if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        return match north_core::system_calls::nt_create_debug_object(
+            objects,
+            handles,
+            argument1 as u32,
+            argument3 as u32,
+        ) {
+            Ok(handle) => {
+                let bytes = handle.to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                    serial::print_str(
+                        "NORTH: debug object create proof ok
 ",
                     );
                     0
@@ -12445,6 +12475,41 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x34, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_OBJECT_NAME_NOT_FOUND / jz past ud2 / ud2 if missing job open was not not-found
+        0x49, 0xba, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, debug handle output (flags0)
+        0xba, 0x0f, 0x00, 0x1f, 0x00, // mov edx, DEBUG_ALL_ACCESS
+        0x4d, 0x31, 0xc0, // xor r8, r8 (no object attributes)
+        0x49, 0xc7, 0xc1, 0x00, 0x00, 0x00, 0x00, // mov r9, 0
+        0xb8, 0xab, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_DEBUG_OBJECT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if debug object create flags0 failed
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, debug handle output (flags1)
+        0xba, 0x0f, 0x00, 0x1f, 0x00, // mov edx, DEBUG_ALL_ACCESS
+        0x4d, 0x31, 0xc0, // xor r8, r8 (no object attributes)
+        0x49, 0xc7, 0xc1, 0x01, 0x00, 0x00, 0x00, // mov r9, 1
+        0xb8, 0xab, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_DEBUG_OBJECT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if debug object create flags1 failed
+        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, debug handle output (flags2)
+        0xba, 0x0f, 0x00, 0x1f, 0x00, // mov edx, DEBUG_ALL_ACCESS
+        0x4d, 0x31, 0xc0, // xor r8, r8 (no object attributes)
+        0x49, 0xc7, 0xc1, 0x02, 0x00, 0x00, 0x00, // mov r9, 2
+        0xb8, 0xab, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_DEBUG_OBJECT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if debug flags2 was not rejected
+        0x4d, 0x31, 0xd2, // xor r10, r10 (null output)
+        0xba, 0x0f, 0x00, 0x1f, 0x00, // mov edx, DEBUG_ALL_ACCESS
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9 (flags 0)
+        0xb8, 0xab, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_DEBUG_OBJECT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if null-output debug create was not rejected
         0x49, 0xc7, 0xc2, 0x03, 0x00, 0x00, 0x00, // mov r10, 3 (time of day class)
         0x48, 0xba, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rdx, time of day output cell

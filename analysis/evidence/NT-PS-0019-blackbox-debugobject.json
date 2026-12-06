@@ -1,0 +1,12 @@
+{
+  "id": "NT-PS-0019",
+  "evidence_class": "black-box",
+  "host": "windows build 20348 (non-target host; low confidence)",
+  "facts": {
+    "create_flags_0": "0x0",
+    "create_flags_1": "0x0",
+    "create_flags_2": "0xc000000d",
+    "create_flags_high_bits": "0xc000000d",
+    "null_output": "0xc0000005"
+  }
+}

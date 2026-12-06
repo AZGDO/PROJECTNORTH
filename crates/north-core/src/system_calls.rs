@@ -5818,6 +5818,32 @@ pub fn nt_open_job_object<const OBJS: usize, const H: usize, const ENTRIES: usiz
         Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
     }
 }
+/// Narrow NtCreateDebugObject: validates the kill-on-close flag bits and
+/// creates a debug object. Debug events and process attachment are not
+/// implemented.
+pub fn nt_create_debug_object<const OBJS: usize, const H: usize>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    desired_access: u32,
+    flags: u32,
+) -> Result<u32, NtStatus> {
+    if flags & !1 != 0 {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    let object = match objects.create(crate::object::ObjectTypeTag::DebugObject) {
+        Ok(object) => object,
+        Err(_) => return Err(NtStatus::INSUFFICIENT_RESOURCES),
+    };
+    match handles.open(
+        objects,
+        object,
+        crate::object::ObjectTypeTag::DebugObject,
+        desired_access,
+    ) {
+        Ok(handle) => Ok(handle),
+        Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
+    }
+}
 
 pub fn nt_lock_file<const N: usize, const H: usize, const FILES: usize>(
     objects: &ObjectTable<N>,
@@ -10614,6 +10640,22 @@ mod tests {
                 true,
             ),
             Err(NtStatus::OBJECT_NAME_NOT_FOUND)
+        );
+    }
+
+    #[test]
+    fn create_debug_object_validation() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        assert!(nt_create_debug_object(&mut objects, &mut handles, 0x1f000f, 0).is_ok());
+        assert!(nt_create_debug_object(&mut objects, &mut handles, 0x1f000f, 1).is_ok());
+        assert_eq!(
+            nt_create_debug_object(&mut objects, &mut handles, 0x1f000f, 2),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            nt_create_debug_object(&mut objects, &mut handles, 0x1f000f, 0xfffffff0),
+            Err(NtStatus::INVALID_PARAMETER)
         );
     }
 }
