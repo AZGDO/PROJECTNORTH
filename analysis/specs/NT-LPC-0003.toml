@@ -6,7 +6,7 @@ target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "black-box"
 confidence = "low"
 implementation = "crates/north-core/src/port.rs"
-tests = ["crates/north-core/src/port.rs: host unit tests", "analysis/evidence/NT-LPC-0003-blackbox-portops.json: Windows build 20348 behavioral probes"]
+tests = ["crates/north-core/src/port.rs: host unit tests", "scripts/run_boot_proof.py: QEMU LPC/ALPC syscall validation proof", "analysis/evidence/NT-LPC-0003-blackbox-portops.json: Windows build 20348 behavioral probes"]
 
 [behavior]
 summary = "Port message-buffer arguments dereference immediately with STATUS_ACCESS_VIOLATION for nulls; NtCompleteConnectPort succeeds even with no pending connection."

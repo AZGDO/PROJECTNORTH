@@ -174,7 +174,7 @@ name = "ALPC"
 owner = "ipc"
 state = "partial"
 specs = ["NT-LPC-0001", "NT-LPC-0002", "NT-LPC-0003", "NT-LPC-0004"]
-notes = "Fixed-capacity connection-port/client/server endpoint foundation, pending connect/listen/accept/complete progression, validated message envelopes, partner message queues, disconnect and close lifetime rollback are implemented with host tests; boot integration and QEMU proof cover unnamed/named port creation, pending unaccepted connects in the flat proof namespace, null-name validation, and complete-connect validation. Sections, blocking wake integration, completion lists, impersonation, cancellation, exact validation order, object-path hierarchy, and production asynchronous semantics remain missing"
+notes = "Fixed-capacity connection-port/client/server endpoint foundation, pending connect/listen/accept/complete progression, validated message envelopes, partner message queues, disconnect and close lifetime rollback are implemented with host tests; boot integration and QEMU proof cover unnamed/named port creation, pending unaccepted connects in the flat proof namespace, null-name validation, complete-connect validation, syscall message-envelope malformed-length rejection, and black-box-proven reply validation ordering. Sections, blocking wake integration, completion lists, impersonation, cancellation, exact validation order, object-path hierarchy, and production asynchronous semantics remain missing"
 
 [[component]]
 id = "etw-wmi"

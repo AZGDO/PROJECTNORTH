@@ -113,7 +113,11 @@ pub struct BootServices {
     pub install_protocol_interface: usize,
     pub reinstall_protocol_interface: usize,
     pub uninstall_protocol_interface: usize,
-    pub handle_protocol: usize,
+    pub handle_protocol: unsafe extern "efiapi" fn(
+        handle: EfiHandle,
+        protocol: *const [u8; 16],
+        interface: *mut *mut c_void,
+    ) -> EfiStatus,
     pub reserved: usize,
     pub register_protocol_notify: usize,
     pub locate_handle: usize,
@@ -134,6 +138,31 @@ pub struct BootServices {
         watchdog_data: *mut u16,
     ) -> EfiStatus,
 }
+
+pub const EFI_LOADED_IMAGE_PROTOCOL_GUID: [u8; 16] = [
+    0xa1, 0x31, 0x1b, 0x5b, 0x62, 0x95, 0xd2, 0x11, 0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b,
+];
+
+#[repr(C)]
+pub struct LoadedImageProtocol {
+    pub revision: u32,
+    pub parent_handle: EfiHandle,
+    pub system_table: *mut SystemTable,
+    pub device_handle: EfiHandle,
+    pub file_path: *mut c_void,
+    pub reserved: *mut c_void,
+    pub load_options_size: u32,
+    pub load_options: *mut c_void,
+    pub image_base: *mut c_void,
+    pub image_size: u64,
+    pub image_code_type: u32,
+    pub image_data_type: u32,
+    pub unload: usize,
+}
+
+const _: () = assert!(core::mem::size_of::<LoadedImageProtocol>() == 96);
+const _: () = assert!(core::mem::offset_of!(LoadedImageProtocol, image_base) == 64);
+const _: () = assert!(core::mem::offset_of!(LoadedImageProtocol, image_size) == 72);
 
 #[derive(Clone, Copy)]
 pub struct BootServicesRef(pub *mut BootServices);
@@ -182,6 +211,35 @@ impl BootServicesRef {
             descriptor_size,
             descriptor_version,
         })
+    }
+
+    /// Query the loaded-image protocol for this image while boot services are
+    /// still active. The result is used only to preserve the running image in
+    /// the post-exit physical-memory map.
+    ///
+    /// # Safety
+    /// The boot-services pointer and image handle must be valid firmware
+    /// objects, and this must be called before `ExitBootServices`.
+    pub unsafe fn loaded_image(
+        &self,
+        image_handle: EfiHandle,
+    ) -> Result<*mut LoadedImageProtocol, EfiStatus> {
+        let mut interface = core::ptr::null_mut();
+        let status = unsafe {
+            ((*self.0).handle_protocol)(
+                image_handle,
+                &EFI_LOADED_IMAGE_PROTOCOL_GUID,
+                &mut interface,
+            )
+        };
+        if status != EFI_SUCCESS || interface.is_null() {
+            return Err(if status == EFI_SUCCESS {
+                EFI_LOAD_ERROR
+            } else {
+                status
+            });
+        }
+        Ok(interface.cast::<LoadedImageProtocol>())
     }
 
     /// Exit firmware boot services using the current memory-map key.

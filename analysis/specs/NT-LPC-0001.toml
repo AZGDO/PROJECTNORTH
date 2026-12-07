@@ -6,7 +6,7 @@ target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "black-box"
 confidence = "low"
 implementation = "crates/north-core/src/port.rs"
-tests = ["crates/north-core/src/port.rs: host unit tests", "analysis/evidence/NT-LPC-0001-blackbox-port.json: Windows build 20348 behavioral probes"]
+tests = ["crates/north-core/src/port.rs: host unit tests", "scripts/run_boot_proof.py: QEMU LPC/ALPC syscall validation proof", "analysis/evidence/NT-LPC-0001-blackbox-port.json: Windows build 20348 behavioral probes"]
 
 [behavior]
 summary = "NtCreatePort bounds the maximum message length (0x288 passes and 0x290 fails on the probe host) while leaving the connection-info length unbounded in the same range; null object attributes create unnamed ports; NtConnectPort with an empty or null port name yields STATUS_OBJECT_NAME_INVALID and a missing name yields STATUS_OBJECT_NAME_NOT_FOUND; NtListenPort and NtAcceptConnectPort fault on the message buffer before handle validation while NtReplyPort and NtReplyWaitReplyPort validate the handle first."

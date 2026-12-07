@@ -6,7 +6,7 @@ target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "black-box"
 confidence = "low"
 implementation = "crates/north-core/src/port.rs"
-tests = ["crates/north-core/src/port.rs: host unit tests", "analysis/evidence/NT-LPC-0002-blackbox-alpcops.json: Windows build 20348 behavioral probes"]
+tests = ["crates/north-core/src/port.rs: host unit tests", "scripts/run_boot_proof.py: QEMU LPC/ALPC syscall validation proof", "analysis/evidence/NT-LPC-0002-blackbox-alpcops.json: Windows build 20348 behavioral probes"]
 
 [behavior]
 summary = "ALPC port creation succeeds named or unnamed; sending a malformed message is STATUS_INVALID_PARAMETER; invalid send flags are STATUS_INVALID_PARAMETER_2; disconnecting a bogus handle is STATUS_INVALID_HANDLE."

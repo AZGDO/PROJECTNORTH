@@ -106,7 +106,9 @@ static mut CPU_TABLES: CpuTables = CpuTables {
 
 #[repr(align(16))]
 struct KernelStack([u8; 16 * 1024]);
-static mut SYSCALL_KERNEL_STACK: KernelStack = KernelStack([0; 16 * 1024]);
+#[repr(align(16))]
+struct SyscallKernelStack([u8; 64 * 1024]);
+static mut SYSCALL_KERNEL_STACK: SyscallKernelStack = SyscallKernelStack([0; 64 * 1024]);
 static mut CONTEXT_THREAD_STACK: KernelStack = KernelStack([0; 16 * 1024]);
 static mut KERNEL_CONTEXT_THREADS: KernelThreadTable<2> = KernelThreadTable::new();
 static mut CONTEXT_THREAD_SEEN: u8 = 0;
@@ -1641,6 +1643,54 @@ unsafe fn copy_user_unicode_ascii(
         index += 2;
     }
     Some(len)
+}
+
+/// Copy a user PORT_MESSAGE envelope after validating the length words.
+/// Null/unreadable buffers fault; malformed length words are invalid before
+/// the full message body is copied. The per-port maximum is checked again by
+/// the port operation because connection ports may choose a lower bound.
+unsafe fn copy_user_port_message(
+    root_physical: u64,
+    address: u64,
+    storage: &mut [u8; north_core::port::PORT_MAX_MESSAGE_LENGTH],
+) -> Result<usize, north_core::NtStatus> {
+    if address == 0 {
+        return Err(north_core::NtStatus::ACCESS_VIOLATION);
+    }
+    let mut lengths = [0u8; 4];
+    if !unsafe { copy_user_memory(root_physical, address, lengths.as_mut_ptr(), 4) } {
+        return Err(north_core::NtStatus::ACCESS_VIOLATION);
+    }
+    let data_length = usize::from(u16::from_le_bytes([lengths[0], lengths[1]]));
+    let total_length = usize::from(u16::from_le_bytes([lengths[2], lengths[3]]));
+    if !(north_core::port::PORT_MESSAGE_HEADER_LENGTH..=north_core::port::PORT_MAX_MESSAGE_LENGTH)
+        .contains(&total_length)
+        || data_length
+            .checked_add(north_core::port::PORT_MESSAGE_HEADER_LENGTH)
+            .is_none_or(|needed| needed > total_length)
+    {
+        return Err(north_core::NtStatus::INVALID_PARAMETER);
+    }
+    if !unsafe { copy_user_memory(root_physical, address, storage.as_mut_ptr(), total_length) } {
+        return Err(north_core::NtStatus::ACCESS_VIOLATION);
+    }
+    Ok(total_length)
+}
+
+fn boot_port_handle_valid<
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    handles: &HandleTable<H>,
+    ports: &north_core::port::PortObjectTable<PORTS, MESSAGES, PENDING>,
+    handle: u32,
+) -> bool {
+    handles
+        .resolve(handle, ObjectTypeTag::Port, 0)
+        .ok()
+        .is_some_and(|object| ports.kind(object).is_some())
 }
 
 /// Resolve symbolic links in the flat proof namespace: when `name` resolves
@@ -4413,11 +4463,60 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         || service == SYSCALL_REQUEST_PORT_SERVICE
         || service == SYSCALL_REPLY_WAIT_REPLY_PORT_SERVICE
     {
-        serial::print_str(
-            "NORTH: port operation proof ok
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let ports = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORTS) };
+        if service == SYSCALL_REQUEST_PORT_SERVICE {
+            serial::print_str(
+                "NORTH: port operation proof ok
 ",
-        );
-        return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+            );
+            return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+        }
+        if !boot_port_handle_valid(handles, ports, argument0 as u32) {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        if service == SYSCALL_REPLY_WAIT_REPLY_PORT_SERVICE
+            && (argument1 == 0 || !unsafe { probe_user_writable_memory(root, argument1, 4) })
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut message = [0u8; north_core::port::PORT_MAX_MESSAGE_LENGTH];
+        let len = match unsafe { copy_user_port_message(root, argument1, &mut message) } {
+            Ok(len) => len,
+            Err(status) => return u64::from(status.0),
+        };
+        if service == SYSCALL_REPLY_PORT_SERVICE {
+            let status =
+                north_core::port::nt_reply_port(handles, ports, argument0 as u32, &message[..len]);
+            if status == north_core::NtStatus::SUCCESS {
+                serial::print_str(
+                    "NORTH: port operation proof ok
+",
+                );
+            }
+            return u64::from(status.0);
+        }
+        let mut received = [0u8; north_core::port::PORT_MAX_MESSAGE_LENGTH];
+        return match north_core::port::nt_reply_wait_receive_port(
+            handles,
+            ports,
+            argument0 as u32,
+            Some(&message[..len]),
+            &mut received,
+        ) {
+            Ok(received_len) => {
+                if !unsafe { write_user_memory(root, argument1, received.as_ptr(), received_len) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str(
+                    "NORTH: port operation proof ok
+",
+                );
+                0
+            }
+            Err(status) => u64::from(status.0),
+        };
     }
     if service == SYSCALL_CONNECT_PORT_SERVICE || service == SYSCALL_ALPC_CONNECT_PORT_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -4681,9 +4780,91 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
     }
-    if service == SYSCALL_ALPC_SEND_WAIT_SERVICE
-        || service == SYSCALL_ALPC_DELETE_SECURITY_CONTEXT_SERVICE
-        || service == SYSCALL_ALPC_DISCONNECT_SERVICE
+    if service == SYSCALL_ALPC_DISCONNECT_SERVICE {
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let ports = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORTS) };
+        let status = north_core::port::nt_alpc_disconnect_port(handles, ports, argument0 as u32);
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: alpc handle proof ok
+",
+            );
+        }
+        return u64::from(status.0);
+    }
+    if service == SYSCALL_ALPC_SEND_WAIT_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let ports = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORTS) };
+        let flags = argument1 as u32;
+        if flags & !north_core::port::ALPC_SEND_VALID_FLAGS != 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER_2.0);
+        }
+        if !boot_port_handle_valid(handles, ports, argument0 as u32) {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        if argument2 != 0 {
+            let mut send = [0u8; north_core::port::PORT_MAX_MESSAGE_LENGTH];
+            let send_len = match unsafe { copy_user_port_message(root, argument2, &mut send) } {
+                Ok(len) => len,
+                Err(status) => return u64::from(status.0),
+            };
+            let status = north_core::port::nt_alpc_send_wait(
+                handles,
+                ports,
+                argument0 as u32,
+                &send[..send_len],
+                flags,
+            );
+            if status != north_core::NtStatus::SUCCESS {
+                return u64::from(status.0);
+            }
+        }
+        let receive_address = unsafe { syscall_user_stack_argument(root, 4) }.unwrap_or(0);
+        if receive_address == 0 {
+            if argument2 == 0 {
+                return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            }
+            serial::print_str(
+                "NORTH: alpc handle proof ok
+",
+            );
+            return 0;
+        }
+        if !unsafe { probe_user_writable_memory(root, receive_address, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut received = [0u8; north_core::port::PORT_MAX_MESSAGE_LENGTH];
+        return match north_core::port::nt_port_receive_message(
+            handles,
+            ports,
+            argument0 as u32,
+            &mut received,
+        ) {
+            Ok(received_len) => {
+                if !unsafe {
+                    write_user_memory(root, receive_address, received.as_ptr(), received_len)
+                } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                if let Some(length_address) = unsafe { syscall_user_stack_argument(root, 5) } {
+                    if length_address != 0 {
+                        let length = (received_len as u64).to_le_bytes();
+                        if !unsafe { write_user_memory(root, length_address, length.as_ptr(), 8) } {
+                            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                        }
+                    }
+                }
+                serial::print_str(
+                    "NORTH: alpc handle proof ok
+",
+                );
+                0
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_ALPC_DELETE_SECURITY_CONTEXT_SERVICE
         || service == SYSCALL_ALPC_IMPERSONATE_SERVICE
         || service == SYSCALL_ALPC_OPEN_SENDER_PROCESS_SERVICE
         || service == SYSCALL_ALPC_OPEN_SENDER_THREAD_SERVICE
@@ -5083,10 +5264,90 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             Err(status) => u64::from(status.0),
         };
     }
-    if service == SYSCALL_LISTEN_PORT_SERVICE
-        || service == SYSCALL_ACCEPT_CONNECT_PORT_SERVICE
-        || service == SYSCALL_REPLY_WAIT_RECEIVE_PORT_SERVICE
+    if service == SYSCALL_LISTEN_PORT_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        // NT-LPC-0001: listen faults on the connection-request output buffer
+        // before validating the port handle.
+        if argument1 == 0 || !unsafe { probe_user_writable_memory(root, argument1, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let ports = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORTS) };
+        return match north_core::port::nt_listen_port(handles, ports, argument0 as u32) {
+            Ok(request) if request.message.is_some() => {
+                let message = request
+                    .message
+                    .unwrap_or_else(north_core::port::PortMessage::empty);
+                if !unsafe {
+                    write_user_memory(root, argument1, message.bytes().as_ptr(), message.len())
+                } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str(
+                    "NORTH: lpc port proof ok
+",
+                );
+                0
+            }
+            Ok(_) => {
+                serial::print_str(
+                    "NORTH: lpc port proof ok
+",
+                );
+                0
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_REPLY_WAIT_RECEIVE_PORT_SERVICE
         || service == SYSCALL_REPLY_WAIT_RECEIVE_EX_SERVICE
+    {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let ports = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORTS) };
+        if argument3 == 0 || !unsafe { probe_user_writable_memory(root, argument3, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if !boot_port_handle_valid(handles, ports, argument0 as u32) {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        let mut reply_storage = [0u8; north_core::port::PORT_MAX_MESSAGE_LENGTH];
+        let reply = if argument2 == 0 {
+            None
+        } else {
+            match unsafe { copy_user_port_message(root, argument2, &mut reply_storage) } {
+                Ok(len) => Some(&reply_storage[..len]),
+                Err(status) => return u64::from(status.0),
+            }
+        };
+        let mut received = [0u8; north_core::port::PORT_MAX_MESSAGE_LENGTH];
+        return match north_core::port::nt_reply_wait_receive_port(
+            handles,
+            ports,
+            argument0 as u32,
+            reply,
+            &mut received,
+        ) {
+            Ok(received_len) => {
+                if !unsafe { write_user_memory(root, argument3, received.as_ptr(), received_len) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                if argument1 != 0 {
+                    let zero = 0u64.to_le_bytes();
+                    if !unsafe { write_user_memory(root, argument1, zero.as_ptr(), 8) } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                }
+                serial::print_str(
+                    "NORTH: lpc port proof ok
+",
+                );
+                0
+            }
+            Err(status) => u64::from(status.0),
+        };
+    }
+    if service == SYSCALL_ACCEPT_CONNECT_PORT_SERVICE
         || service == SYSCALL_READ_REQUEST_DATA_SERVICE
         || service == SYSCALL_WRITE_REQUEST_DATA_SERVICE
     {
@@ -5097,11 +5358,49 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
     }
     if service == SYSCALL_REQUEST_WAIT_REPLY_PORT_SERVICE {
-        serial::print_str(
-            "NORTH: request wait reply proof ok
-",
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let ports = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORTS) };
+        if !boot_port_handle_valid(handles, ports, argument0 as u32) {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        }
+        if argument2 == 0 || !unsafe { probe_user_writable_memory(root, argument2, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut request = [0u8; north_core::port::PORT_MAX_MESSAGE_LENGTH];
+        let request_len = match unsafe { copy_user_port_message(root, argument1, &mut request) } {
+            Ok(len) => len,
+            Err(status) => return u64::from(status.0),
+        };
+        let send_status = north_core::port::nt_alpc_send_wait(
+            handles,
+            ports,
+            argument0 as u32,
+            &request[..request_len],
+            0,
         );
-        return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        if send_status != north_core::NtStatus::SUCCESS {
+            return u64::from(send_status.0);
+        }
+        let mut reply = [0u8; north_core::port::PORT_MAX_MESSAGE_LENGTH];
+        return match north_core::port::nt_port_receive_message(
+            handles,
+            ports,
+            argument0 as u32,
+            &mut reply,
+        ) {
+            Ok(reply_len) => {
+                if !unsafe { write_user_memory(root, argument2, reply.as_ptr(), reply_len) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str(
+                    "NORTH: request wait reply proof ok
+",
+                );
+                0
+            }
+            Err(status) => u64::from(status.0),
+        };
     }
     if service == SYSCALL_QUERY_WNF_STATE_DATA_SERVICE
         || service == SYSCALL_UPDATE_WNF_STATE_DATA_SERVICE
@@ -17997,9 +18296,9 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, 0x0d, 0x00, 0x00, 0xc0, 0xde, 0x01, 0x00, // validation table block
         0x00, 0x0d, 0x00, 0x00, 0xc0, 0xdf, 0x01, 0x00, // validation table block
         0x00, 0x19, 0x00, 0x00, 0xc0, 0x0c, 0x00, 0x00, // validation table block
-        0x00, 0x24, 0x00, 0x00, 0xc0, 0x86, 0x01, 0x00, // validation table block
+        0x00, 0x08, 0x00, 0x00, 0xc0, 0x86, 0x01, 0x00, // validation table block
         0x00, 0x24, 0x00, 0x00, 0xc0, 0x85, 0x01, 0x00, // validation table block
-        0x00, 0x24, 0x00, 0x00, 0xc0, 0xa4, 0x00, 0x00, // validation table block
+        0x00, 0x08, 0x00, 0x00, 0xc0, 0xa4, 0x00, 0x00, // validation table block
         0x00, 0x33, 0x00, 0x00, 0xc0, 0x7b, 0x00, 0x00, // validation table block
         0x00, 0x33, 0x00, 0x00, 0xc0, 0x04, 0x01, 0x00, // validation table block
         0x00, 0x05, 0x00, 0x00, 0xc0, 0x90, 0x01, 0x00, // validation table block
@@ -18678,6 +18977,21 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x33, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_OBJECT_NAME_INVALID / jz past ud2 / ud2 if null port name was not rejected
+        0x48, 0xb8, 0x18, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, port output cell
+        0x44, 0x8b, 0x10, // mov r10d, [rax] (valid named server port handle)
+        0x48, 0xb8, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, malformed PORT_MESSAGE total length below the x64 header size
+        0x48, 0xa3, 0x80, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [malformed port message scratch], rax
+        0x48, 0xba, 0x80, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, malformed port message
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0x0c, 0x00, 0x00, 0x00, // mov eax, SYSCALL_REPLY_PORT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if malformed port message was accepted
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof
@@ -18891,6 +19205,19 @@ pub unsafe fn boot_proof(
     boot_services: BootServicesRef,
     acpi_rsdp_physical: u64,
 ) -> Result<(), uefi::EfiStatus> {
+    let loaded_image = unsafe { boot_services.loaded_image(image_handle) }
+        .ok()
+        .map(|image| {
+            let loaded = unsafe { &*image };
+            (loaded.image_base as u64, loaded.image_size)
+        })
+        .filter(|(base, size)| *base != 0 && *size != 0);
+    if let Some((base, size)) = loaded_image {
+        serial::print_fmt(format_args!(
+            "NORTH: loaded image base {base:#x} size {size:#x}
+"
+        ));
+    }
     let map_buffer = unsafe { &mut *core::ptr::addr_of_mut!(MEMORY_MAP_BUFFER) };
     let mut final_info = None;
     for _ in 0..8 {
@@ -18923,11 +19250,24 @@ pub unsafe fn boot_proof(
         page_count: 0,
         kind: BootMemoryKind::Reserved,
     }; MAX_DESCRIPTORS];
-    let descriptor_count = convert_memory_map(
+    let mut descriptor_count = convert_memory_map(
         &map_buffer[..info.size],
         info.descriptor_size,
         &mut descriptors,
     );
+    if let Some((base, size)) = loaded_image {
+        if !reserve_physical_range(&mut descriptors, &mut descriptor_count, base, size) {
+            serial::print_str(
+                "NORTH: loaded image memory reservation failed
+",
+            );
+            return Err(uefi::EFI_LOAD_ERROR);
+        }
+        serial::print_str(
+            "NORTH: loaded image memory reserved
+",
+        );
+    }
     serial::print_fmt(format_args!(
         "NORTH: memory map bytes {} descriptor_size {} descriptors {}\n",
         info.size, info.descriptor_size, descriptor_count
@@ -19181,6 +19521,89 @@ pub unsafe fn boot_proof(
     Err(uefi::EFI_LOAD_ERROR)
 }
 
+/// Remove a physical range from usable boot-memory descriptors, splitting
+/// usable descriptors when the range falls inside a larger conventional-memory
+/// run. This is required for the memory occupied by the running boot image:
+/// firmware may reuse loader/boot-services memory after `ExitBootServices`,
+/// but this proof kernel continues executing from its image and must not hand
+/// those frames to the proof allocator.
+fn reserve_physical_range(
+    descriptors: &mut [BootMemoryDescriptor],
+    count: &mut usize,
+    start: u64,
+    len: u64,
+) -> bool {
+    if len == 0 || *count > descriptors.len() {
+        return false;
+    }
+    let range_start = north_mm::align_down(start, north_mm::PAGE_SIZE);
+    let Some(end_unaligned) = start.checked_add(len) else {
+        return false;
+    };
+    let Some(range_end) = north_mm::align_up(end_unaligned, north_mm::PAGE_SIZE) else {
+        return false;
+    };
+    if range_end <= range_start {
+        return false;
+    }
+    for index in 0..*count {
+        if descriptors[index].kind != BootMemoryKind::Usable {
+            continue;
+        }
+        let Some(byte_len) = descriptors[index]
+            .page_count
+            .checked_mul(north_mm::PAGE_SIZE)
+        else {
+            return false;
+        };
+        let Some(raw_end) = descriptors[index].physical_start.checked_add(byte_len) else {
+            return false;
+        };
+        let usable_start =
+            north_mm::align_up(descriptors[index].physical_start, north_mm::PAGE_SIZE)
+                .unwrap_or(u64::MAX);
+        let usable_end = north_mm::align_down(raw_end, north_mm::PAGE_SIZE);
+        if usable_start >= usable_end {
+            continue;
+        }
+        let overlap_start = usable_start.max(range_start);
+        let overlap_end = usable_end.min(range_end);
+        if overlap_start >= overlap_end {
+            continue;
+        }
+        let has_before = usable_start < range_start.min(usable_end);
+        let before_end = range_start.min(usable_end);
+        let after_start = range_end.max(usable_start);
+        let has_after = after_start < usable_end;
+        let make_descriptor = |start: u64, end: u64| BootMemoryDescriptor {
+            physical_start: start,
+            page_count: end.saturating_sub(start) / north_mm::PAGE_SIZE,
+            kind: BootMemoryKind::Usable,
+        };
+        match (has_before, has_after) {
+            (true, true) => {
+                if *count >= descriptors.len() {
+                    return false;
+                }
+                descriptors[index] = make_descriptor(usable_start, before_end);
+                descriptors[*count] = make_descriptor(after_start, usable_end);
+                *count += 1;
+            }
+            (true, false) => {
+                descriptors[index] = make_descriptor(usable_start, before_end);
+            }
+            (false, true) => {
+                descriptors[index] = make_descriptor(after_start, usable_end);
+            }
+            (false, false) => {
+                descriptors[index].kind = BootMemoryKind::Reserved;
+                descriptors[index].page_count = 0;
+            }
+        }
+    }
+    true
+}
+
 pub fn convert_memory_map(
     data: &[u8],
     descriptor_size: usize,
@@ -19273,5 +19696,36 @@ mod tests {
         assert_eq!(out[0].physical_start, 0x1000);
         assert_eq!(out[0].page_count, 2);
         assert_eq!(out[1].kind, BootMemoryKind::Mmio);
+    }
+
+    #[test]
+    fn reserve_physical_range_splits_usable_descriptor() {
+        let mut descriptors = [BootMemoryDescriptor {
+            physical_start: 0,
+            page_count: 0,
+            kind: BootMemoryKind::Reserved,
+        }; 3];
+        descriptors[0] = BootMemoryDescriptor {
+            physical_start: 0x1000,
+            page_count: 8,
+            kind: BootMemoryKind::Usable,
+        };
+        let mut count = 1;
+        assert!(reserve_physical_range(
+            &mut descriptors,
+            &mut count,
+            0x3456,
+            0x1000,
+        ));
+        assert_eq!(count, 2);
+        assert_eq!(descriptors[0].physical_start, 0x1000);
+        assert_eq!(descriptors[0].page_count, 2);
+        assert_eq!(descriptors[1].physical_start, 0x5000);
+        assert_eq!(descriptors[1].page_count, 4);
+        assert!(descriptors.iter().all(|descriptor| {
+            descriptor.kind != BootMemoryKind::Usable
+                || descriptor.physical_start >= 0x5000
+                || descriptor.physical_start + descriptor.page_count * north_mm::PAGE_SIZE <= 0x4000
+        }));
     }
 }
