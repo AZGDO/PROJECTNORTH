@@ -14,8 +14,10 @@ pub const PORT_MAX_MESSAGE_LENGTH: usize = 0x288;
 pub const PORT_MESSAGE_HEADER_LENGTH: usize = 0x28;
 pub const PORT_ALL_ACCESS: u32 = 0x001f_0001;
 pub const ALPC_SEND_VALID_FLAGS: u32 = 0x0000_000f;
+pub const PORT_MESSAGE_TYPE_NEW_MESSAGE: u16 = 0x0000;
 pub const PORT_MESSAGE_TYPE_REQUEST: u16 = 0x0001;
 pub const PORT_MESSAGE_TYPE_REPLY: u16 = 0x0002;
+pub const PORT_MESSAGE_TYPE_DATAGRAM: u16 = 0x0003;
 pub const PORT_MESSAGE_TYPE_CONNECTION_REQUEST: u16 = 0x000a;
 pub const PORT_MESSAGE_ID_OFFSET: usize = 0x18;
 pub const PORT_MESSAGE_REPLY_CONTEXT_OFFSET: usize = 0x20;
@@ -172,6 +174,26 @@ pub fn connection_request_envelope(
     PortMessage::copy_from(&storage[..total_length])
 }
 
+fn datagram_envelope(bytes: &[u8], context: PortMessageContext) -> Result<PortMessage, NtStatus> {
+    let total_length = validate_port_message(bytes, PORT_MAX_MESSAGE_LENGTH)?;
+    if message_type(bytes) != Some(PORT_MESSAGE_TYPE_NEW_MESSAGE) {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    let mut storage = [0u8; PORT_MAX_MESSAGE_LENGTH];
+    storage[..total_length].copy_from_slice(&bytes[..total_length]);
+    storage[4..6].copy_from_slice(&PORT_MESSAGE_TYPE_DATAGRAM.to_le_bytes());
+    // Client identity is kernel-owned in the target contract. This fixed
+    // foundation has no thread identity yet, so the caller-controlled input
+    // is deliberately erased rather than trusted.
+    storage[8..24].fill(0);
+    storage[PORT_MESSAGE_ID_OFFSET..PORT_MESSAGE_ID_OFFSET + 4]
+        .copy_from_slice(&context.message_id.to_le_bytes());
+    storage[PORT_MESSAGE_ID_OFFSET + 4..PORT_MESSAGE_REPLY_CONTEXT_OFFSET].fill(0);
+    storage[PORT_MESSAGE_REPLY_CONTEXT_OFFSET..PORT_MESSAGE_HEADER_LENGTH]
+        .copy_from_slice(&context.reply_context.to_le_bytes());
+    PortMessage::copy_from(&storage[..total_length])
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PortEntry<const MESSAGES: usize, const PENDING: usize> {
     object_index: usize,
@@ -325,6 +347,8 @@ impl<const MESSAGES: usize, const PENDING: usize> PortEntry<MESSAGES, PENDING> {
 #[derive(Clone, Copy, Debug)]
 pub struct PortObjectTable<const PORTS: usize, const MESSAGES: usize, const PENDING: usize> {
     entries: [Option<PortEntry<MESSAGES, PENDING>>; PORTS],
+    next_message_id: u32,
+    next_callback_id: u32,
 }
 
 impl<const PORTS: usize, const MESSAGES: usize, const PENDING: usize>
@@ -334,6 +358,8 @@ impl<const PORTS: usize, const MESSAGES: usize, const PENDING: usize>
     pub const fn new() -> Self {
         Self {
             entries: [None; PORTS],
+            next_message_id: 1,
+            next_callback_id: 1,
         }
     }
 
@@ -387,6 +413,22 @@ impl<const PORTS: usize, const MESSAGES: usize, const PENDING: usize>
             .iter()
             .flatten()
             .find(|entry| entry.object_index == object_index)
+    }
+
+    fn allocate_message_context(&mut self) -> PortMessageContext {
+        let context = PortMessageContext {
+            message_id: self.next_message_id,
+            reply_context: u64::from(self.next_callback_id),
+        };
+        self.next_message_id = self.next_message_id.wrapping_add(1);
+        if self.next_message_id == 0 {
+            self.next_message_id = 1;
+        }
+        self.next_callback_id = self.next_callback_id.wrapping_add(1);
+        if self.next_callback_id == 0 {
+            self.next_callback_id = 1;
+        }
+        context
     }
 
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {
@@ -1081,6 +1123,47 @@ pub fn nt_alpc_send_wait<
     send_message_to_partner(handles, ports, port_handle, message_bytes, flags)
 }
 
+/// Narrow NtRequestPort datagram foundation. NT-LPC-0007 records that the
+/// caller supplies LPC_NEW_MESSAGE type zero; the kernel-visible queued
+/// message becomes LPC_DATAGRAM type three and caller-supplied identity or
+/// correlation fields are not trusted. Blocking queue-full behavior and exact
+/// kernel message-id allocation remain outside this fixed-capacity model.
+pub fn nt_request_port<
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    handles: &HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    port_handle: u32,
+    message_bytes: &[u8],
+) -> NtStatus {
+    let object = match resolve_port_handle(handles, port_handle) {
+        Ok(object) => object,
+        Err(status) => return status,
+    };
+    let Some(snapshot) = ports.snapshot(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if validate_port_message(message_bytes, snapshot.max_message_length).is_err()
+        || message_type(message_bytes) != Some(PORT_MESSAGE_TYPE_NEW_MESSAGE)
+    {
+        return NtStatus::INVALID_PARAMETER;
+    }
+    let Some(partner) = snapshot.partner else {
+        return NtStatus::PORT_DISCONNECTED;
+    };
+    let context = ports.allocate_message_context();
+    let Ok(message) = datagram_envelope(message_bytes, context) else {
+        return NtStatus::INVALID_PARAMETER;
+    };
+    match ports.enqueue_message(partner, message) {
+        Ok(()) => NtStatus::SUCCESS,
+        Err(status) => status,
+    }
+}
+
 /// Narrow NtReplyPort foundation over a connected endpoint pair.
 pub fn nt_reply_port<
     const H: usize,
@@ -1540,6 +1623,92 @@ mod tests {
         assert_eq!(
             nt_reply_port(&handles, &mut ports, server_handle, &zero_context_reply),
             NtStatus::SUCCESS
+        );
+    }
+
+    #[test]
+    fn request_port_datagrams_transform_type_context_and_preserve_fifo() {
+        let (_objects, handles, mut ports, client_handle, server_handle) = accepted_pair();
+        let mut first = typed_port_message(
+            b"one!",
+            PORT_MESSAGE_TYPE_NEW_MESSAGE,
+            0x1111_1111,
+            0x2222_2222,
+        );
+        first[8..24].fill(0xaa);
+        let second = typed_port_message(
+            b"two!",
+            PORT_MESSAGE_TYPE_NEW_MESSAGE,
+            0x3333_3333,
+            0x4444_4444,
+        );
+        assert_eq!(
+            nt_request_port(&handles, &mut ports, client_handle, &first),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_request_port(&handles, &mut ports, client_handle, &second),
+            NtStatus::SUCCESS
+        );
+
+        let mut output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        let len =
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut output).unwrap();
+        assert_eq!(
+            u16::from_le_bytes([output[4], output[5]]),
+            PORT_MESSAGE_TYPE_DATAGRAM
+        );
+        assert_eq!(&output[PORT_MESSAGE_HEADER_LENGTH..len], b"one!");
+        assert_ne!(
+            u32::from_le_bytes([
+                output[PORT_MESSAGE_ID_OFFSET],
+                output[PORT_MESSAGE_ID_OFFSET + 1],
+                output[PORT_MESSAGE_ID_OFFSET + 2],
+                output[PORT_MESSAGE_ID_OFFSET + 3],
+            ]),
+            0x1111_1111
+        );
+        assert!(output[8..24].iter().all(|byte| *byte == 0));
+        let len =
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut output).unwrap();
+        assert_eq!(
+            u16::from_le_bytes([output[4], output[5]]),
+            PORT_MESSAGE_TYPE_DATAGRAM
+        );
+        assert_eq!(&output[PORT_MESSAGE_HEADER_LENGTH..len], b"two!");
+    }
+
+    #[test]
+    fn request_port_rejects_non_new_message_types_and_accepts_zero_length() {
+        let (_objects, handles, mut ports, client_handle, server_handle) = accepted_pair();
+        for message_type in [
+            PORT_MESSAGE_TYPE_REQUEST,
+            PORT_MESSAGE_TYPE_REPLY,
+            PORT_MESSAGE_TYPE_DATAGRAM,
+        ] {
+            let invalid = typed_port_message(b"ping", message_type, 0, 0);
+            assert_eq!(
+                nt_request_port(&handles, &mut ports, client_handle, &invalid),
+                NtStatus::INVALID_PARAMETER
+            );
+        }
+        let mut output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        assert_eq!(
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut output),
+            Err(NtStatus::TIMEOUT)
+        );
+
+        let empty = typed_port_message(b"", PORT_MESSAGE_TYPE_NEW_MESSAGE, 0, 0);
+        assert_eq!(
+            nt_request_port(&handles, &mut ports, client_handle, &empty),
+            NtStatus::SUCCESS
+        );
+        let len =
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut output).unwrap();
+        assert_eq!(len, PORT_MESSAGE_HEADER_LENGTH);
+        assert_eq!(
+            u16::from_le_bytes([output[4], output[5]]),
+            PORT_MESSAGE_TYPE_DATAGRAM
         );
     }
 

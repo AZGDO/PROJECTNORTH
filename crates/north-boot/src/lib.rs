@@ -1677,7 +1677,7 @@ unsafe fn copy_user_port_message(
     Ok(total_length)
 }
 
-fn boot_port_handle_valid<
+fn validate_boot_port_handle<
     const H: usize,
     const PORTS: usize,
     const MESSAGES: usize,
@@ -1686,11 +1686,17 @@ fn boot_port_handle_valid<
     handles: &HandleTable<H>,
     ports: &north_core::port::PortObjectTable<PORTS, MESSAGES, PENDING>,
     handle: u32,
-) -> bool {
-    handles
-        .resolve(handle, ObjectTypeTag::Port, 0)
-        .ok()
-        .is_some_and(|object| ports.kind(object).is_some())
+) -> Result<(), north_core::NtStatus> {
+    let (object, type_tag, _) = handles
+        .inspect(handle)
+        .map_err(|_| north_core::NtStatus::INVALID_HANDLE)?;
+    if type_tag != ObjectTypeTag::Port {
+        return Err(north_core::NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    if ports.kind(object).is_none() {
+        return Err(north_core::NtStatus::INVALID_HANDLE);
+    }
+    Ok(())
 }
 
 /// Resolve symbolic links in the flat proof namespace: when `name` resolves
@@ -4466,15 +4472,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let ports = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORTS) };
-        if service == SYSCALL_REQUEST_PORT_SERVICE {
-            serial::print_str(
-                "NORTH: port operation proof ok
-",
-            );
-            return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
-        }
-        if !boot_port_handle_valid(handles, ports, argument0 as u32) {
-            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        if let Err(status) = validate_boot_port_handle(handles, ports, argument0 as u32) {
+            return u64::from(status.0);
         }
         if service == SYSCALL_REPLY_WAIT_REPLY_PORT_SERVICE
             && (argument1 == 0 || !unsafe { probe_user_writable_memory(root, argument1, 4) })
@@ -4486,6 +4485,21 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             Ok(len) => len,
             Err(status) => return u64::from(status.0),
         };
+        if service == SYSCALL_REQUEST_PORT_SERVICE {
+            let status = north_core::port::nt_request_port(
+                handles,
+                ports,
+                argument0 as u32,
+                &message[..len],
+            );
+            if status == north_core::NtStatus::SUCCESS {
+                serial::print_str(
+                    "NORTH: port operation proof ok
+",
+                );
+            }
+            return u64::from(status.0);
+        }
         if service == SYSCALL_REPLY_PORT_SERVICE {
             let status =
                 north_core::port::nt_reply_port(handles, ports, argument0 as u32, &message[..len]);
@@ -4800,8 +4814,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if flags & !north_core::port::ALPC_SEND_VALID_FLAGS != 0 {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER_2.0);
         }
-        if !boot_port_handle_valid(handles, ports, argument0 as u32) {
-            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        if let Err(status) = validate_boot_port_handle(handles, ports, argument0 as u32) {
+            return u64::from(status.0);
         }
         if argument2 != 0 {
             let mut send = [0u8; north_core::port::PORT_MAX_MESSAGE_LENGTH];
@@ -5308,8 +5322,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if argument3 == 0 || !unsafe { probe_user_writable_memory(root, argument3, 4) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
-        if !boot_port_handle_valid(handles, ports, argument0 as u32) {
-            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        if let Err(status) = validate_boot_port_handle(handles, ports, argument0 as u32) {
+            return u64::from(status.0);
         }
         let mut reply_storage = [0u8; north_core::port::PORT_MAX_MESSAGE_LENGTH];
         let reply = if argument2 == 0 {
@@ -5405,8 +5419,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let ports = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORTS) };
-        if !boot_port_handle_valid(handles, ports, argument0 as u32) {
-            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        if let Err(status) = validate_boot_port_handle(handles, ports, argument0 as u32) {
+            return u64::from(status.0);
         }
         if argument2 == 0 || !unsafe { probe_user_writable_memory(root, argument2, 4) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
@@ -18341,7 +18355,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, 0x0d, 0x00, 0x00, 0xc0, 0xdf, 0x01, 0x00, // validation table block
         0x00, 0x19, 0x00, 0x00, 0xc0, 0x0c, 0x00, 0x00, // validation table block
         0x00, 0x08, 0x00, 0x00, 0xc0, 0x86, 0x01, 0x00, // validation table block
-        0x00, 0x24, 0x00, 0x00, 0xc0, 0x85, 0x01, 0x00, // validation table block
+        0x00, 0x08, 0x00, 0x00, 0xc0, 0x85, 0x01, 0x00, // validation table block
         0x00, 0x08, 0x00, 0x00, 0xc0, 0xa4, 0x00, 0x00, // validation table block
         0x00, 0x33, 0x00, 0x00, 0xc0, 0x7b, 0x00, 0x00, // validation table block
         0x00, 0x33, 0x00, 0x00, 0xc0, 0x04, 0x01, 0x00, // validation table block
@@ -19182,6 +19196,65 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xb8, 0x00, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // validate pong payload
         0x8b, 0x40, 0x28, // load dword at +0x28
         0x3d, 0x70, 0x6f, 0x6e, 0x67, // compare pong payload
+        0x74, 0x02, 0x0f, 0x0b, // ud2 unless equal
+        0x48, 0xb8, 0x04, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, datagram lengths/type-zero header
+        0x48, 0xa3, 0x40, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // store datagram header at scratch
+        0x48, 0x31, 0xc0, // xor rax, rax
+        0x48, 0xa3, 0x48, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // zero datagram client identity first qword
+        0x48, 0xa3, 0x50, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // zero datagram client identity second qword
+        0x48, 0xa3, 0x58, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // zero datagram message-id dword pair
+        0x48, 0xa3, 0x60, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // zero datagram opaque context
+        0x48, 0xb8, 0x11, 0x11, 0x11, 0x11, 0x00, 0x00, 0x00,
+        0x00, // mov rax, caller-controlled bogus message id
+        0x48, 0xa3, 0x58, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // store bogus message id at +0x18
+        0x48, 0xb8, 0x22, 0x22, 0x22, 0x22, 0x00, 0x00, 0x00,
+        0x00, // mov rax, caller-controlled bogus opaque context
+        0x48, 0xa3, 0x60, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // store bogus opaque context at +0x20
+        0x48, 0xb8, 0x64, 0x61, 0x74, 0x61, 0x00, 0x00, 0x00, 0x00, // mov rax, "data" payload
+        0x48, 0xa3, 0x68, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // store datagram payload at +0x28
+        0x48, 0xb8, 0x70, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // client port output cell
+        0x44, 0x8b, 0x10, // client communication handle
+        0x48, 0xba, 0x40, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // datagram message
+        0x4d, 0x31, 0xc0, 0x4d, 0x31, 0xc9, // clear trailing arguments
+        0xb8, 0x86, 0x01, 0x00, 0x00, // NtRequestPort
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f, 0x0b, // require datagram send success
+        0x48, 0xb8, 0x78, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // server-communication output cell
+        0x44, 0x8b, 0x10, // server communication handle
+        0x48, 0x31, 0xd2, // null PortContext output
+        0x4d, 0x31, 0xc0, // no reply to send
+        0x49, 0xb9, 0x40, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // datagram receive buffer
+        0xb8, 0x0b, 0x00, 0x00, 0x00, // NtReplyWaitReceivePort server receive
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f, 0x0b, // require datagram receive success
+        0x48, 0xb8, 0x40, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // validate datagram type
+        0x8b, 0x40, 0x04, // load dword at +0x4
+        0x3d, 0x03, 0x00, 0x00, 0x00, // compare received LPC_DATAGRAM type
+        0x74, 0x02, 0x0f, 0x0b, // ud2 unless equal
+        0x48, 0xb8, 0x40, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // validate caller message id not echoed
+        0x8b, 0x40, 0x18, // load dword at +0x18
+        0x3d, 0x11, 0x11, 0x11, 0x11, // compare bogus caller message id
+        0x75, 0x02, 0x0f, 0x0b, // ud2 if bogus caller value was trusted
+        0x48, 0xb8, 0x40, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // validate caller context not echoed
+        0x8b, 0x40, 0x20, // load dword at +0x20
+        0x3d, 0x22, 0x22, 0x22, 0x22, // compare bogus caller opaque context low dword
+        0x75, 0x02, 0x0f, 0x0b, // ud2 if bogus caller value was trusted
+        0x48, 0xb8, 0x40, 0x2b, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // validate datagram payload
+        0x8b, 0x40, 0x28, // load dword at +0x28
+        0x3d, 0x64, 0x61, 0x74, 0x61, // compare "data" payload
         0x74, 0x02, 0x0f, 0x0b, // ud2 unless equal
         0x48, 0xb8, 0x18, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, port output cell

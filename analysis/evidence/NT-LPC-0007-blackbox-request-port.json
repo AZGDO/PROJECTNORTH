@@ -1,0 +1,143 @@
+{
+  "spec": "NT-LPC-0007",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "interpretation": {
+    "type_zero_send": "0x0",
+    "type_zero_received_type": 3,
+    "nonzero_input_types_1_through_11": "0xc000000d",
+    "fifo": "two type-zero datagrams are received in send order",
+    "server_to_client": "type-zero datagrams also become type 3 and preserve payload",
+    "zero_length": "accepted with total length 0x28",
+    "malformed_lengths": "0xc000000d",
+    "caller_supplied_message_context": "not preserved in received header",
+    "client_identity_fields": "kernel-populated nonzero values observed; exact process/thread mapping not established"
+  },
+  "probe_output": {
+    "create": "0x0",
+    "listen": "0x0",
+    "accept": "0x0",
+    "complete": "0x0",
+    "connect": "0x0",
+    "connect_maximum_message_size": "0x288",
+    "type_zero_datagram": {
+      "send": "0x0",
+      "receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 3,
+        "payload": "ping",
+        "header": "04002c00030000007817000000000000a021000000000000f8150000000000003dbf050000000000",
+        "finished": true
+      }
+    },
+    "type_zero_input_header": "04002c00000000000000000000000000000000000000000011111111000000002222222222222222",
+    "fifo": {
+      "first_send": "0x0",
+      "second_send": "0x0",
+      "first_receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 3,
+        "payload": "one!",
+        "header": "04002c00030000007817000000000000a021000000000000f8150000000000003fbf050000000000",
+        "finished": true
+      },
+      "second_receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 3,
+        "payload": "two!",
+        "header": "04002c00030000007817000000000000a0210000000000007c1900000000000040bf050000000000",
+        "finished": true
+      }
+    },
+    "type_matrix": {
+      "1": {
+        "send": "0xc000000d"
+      },
+      "2": {
+        "send": "0xc000000d"
+      },
+      "3": {
+        "send": "0xc000000d"
+      },
+      "4": {
+        "send": "0xc000000d"
+      },
+      "5": {
+        "send": "0xc000000d"
+      },
+      "6": {
+        "send": "0xc000000d"
+      },
+      "7": {
+        "send": "0xc000000d"
+      },
+      "8": {
+        "send": "0xc000000d"
+      },
+      "9": {
+        "send": "0xc000000d"
+      },
+      "10": {
+        "send": "0xc000000d"
+      },
+      "11": {
+        "send": "0xc000000d"
+      }
+    },
+    "type_matrix_canary": {
+      "send": "0x0",
+      "receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 3,
+        "payload": "cnry",
+        "header": "04002c00030000007817000000000000a021000000000000f81500000000000043bf050000000000",
+        "finished": true
+      }
+    },
+    "server_to_client_type_zero": {
+      "send": "0x0",
+      "receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 3,
+        "payload": "srvp",
+        "header": "04002c00030000007817000000000000a0210000000000007c1900000000000045bf050000000000",
+        "finished": true
+      }
+    },
+    "malformed": {
+      "total_below_header": {
+        "send": "0xc000000d"
+      },
+      "data_exceeds_total": {
+        "send": "0xc000000d"
+      },
+      "zero_length": {
+        "send": "0x0",
+        "receive": {
+          "status": "0x0",
+          "lengths": "0x280000",
+          "type": 3,
+          "payload": "\u0000\u0000\u0000\u0000",
+          "header": "00002800030000007817000000000000a0210000000000007c1900000000000047bf050000000000",
+          "finished": true
+        }
+      }
+    },
+    "malformed_canary": {
+      "send": "0x0",
+      "receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 3,
+        "payload": "cnry",
+        "header": "04002c00030000007817000000000000a021000000000000f81500000000000049bf050000000000",
+        "finished": true
+      }
+    }
+  }
+}

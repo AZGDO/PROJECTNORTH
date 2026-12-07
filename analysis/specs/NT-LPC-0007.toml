@@ -1,0 +1,18 @@
+id = "NT-LPC-0007"
+title = "NtRequestPort datagram marshalling"
+state = "specified"
+owner = "lpc"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/port.rs"
+tests = ["crates/north-core/src/port.rs: host unit tests", "scripts/probe_nt_lpc_request_port.py: live Windows request-port probe", "analysis/evidence/NT-LPC-0007-blackbox-request-port.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtRequestPort on an accepted connected communication port accepts a well-formed type-0 LPC_NEW_MESSAGE envelope, including a zero-payload envelope, and queues it without waiting. The receiver observes type 3 LPC_DATAGRAM with payload bytes preserved. Multiple datagrams are received FIFO in both client-to-server and server-to-client directions. Input types 1 through 11, total lengths below the x64 header, and incoherent data lengths fail with STATUS_INVALID_PARAMETER and do not enqueue ahead of a later canary datagram. Caller-supplied message-id/correlation and client-identity input is overwritten before receipt; observed received client-identity fields are kernel-populated nonzero values."
+preconditions = ["user caller", "accepted and completed connected port pair"]
+requirements = ["type-zero well-formed messages can be queued without waiting", "received datagrams have type 3", "payload bytes and FIFO ordering are preserved", "zero-length type-zero messages can succeed", "input types 1 through 11 return 0xc000000d", "malformed length envelopes return 0xc000000d", "caller-supplied message correlation fields are not trusted", "client identity fields are kernel-owned rather than caller-controlled"]
+uncertainty = ["probe build is not a declared target build", "exact kernel allocation/reuse rules for offset-0x18 message ids and offset-0x20 callback/view values are unprobed", "exact generated client identity process/thread mapping is unprobed and absent from this fixed foundation", "queue-full blocking behavior is unprobed", "disconnected-port validation order is unprobed", "types above 11 are unprobed"]
+
+[provenance]
+notes = "Behavior probed live through ntdll on a Windows host. Numeric type labels LPC_NEW_MESSAGE and LPC_DATAGRAM are independent-reference interface labels; no LiberNT/ReactOS implementation code is copied."
