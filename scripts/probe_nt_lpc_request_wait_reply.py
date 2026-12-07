@@ -13,6 +13,7 @@ from queue import Queue, Empty
 from ctypes import wintypes as wt
 
 nt = ctypes.windll.ntdll
+k32 = ctypes.windll.kernel32
 NTSTATUS = ctypes.c_ulong
 HANDLE = ctypes.c_void_p
 PVOID = ctypes.c_void_p
@@ -173,7 +174,7 @@ def make_reply(received_header_hex, payload):
     return reply
 
 
-def roundtrip_probe(index, request, payload=b"pong", server_delay=0.12):
+def roundtrip_probe(index, request, payload=b"pong", server_delay=0.12, null_output=False, output_pointer=None):
     server, client, server_comm, max_size = connect_pair(index)
     reply_buffer = ctypes.create_string_buffer(b"\xcc" * 0x300, 0x300)
     initial_request = bytes(request[:0x40])
@@ -181,7 +182,8 @@ def roundtrip_probe(index, request, payload=b"pong", server_delay=0.12):
     start = time.perf_counter()
 
     def caller():
-        client_out["status"] = nt.NtRequestWaitReplyPort(client, request, reply_buffer)
+        output_argument = None if null_output else (output_pointer if output_pointer is not None else reply_buffer)
+        client_out["status"] = nt.NtRequestWaitReplyPort(client, request, output_argument)
         client_out["elapsed"] = time.perf_counter() - start
         client_out["reply"] = header_info(reply_buffer)
 
@@ -269,5 +271,63 @@ for index, (label, malformed_request) in enumerate([
 
 # Zero-length LPC_REQUEST round trip.
 result["zero_length_roundtrip"] = roundtrip_probe(30, message(b"", 1), payload=b"", server_delay=0)
+
+# A null output pointer probes whether output validation happens before the
+# synchronous wait can consume a correctly correlated server reply.
+result["null_output_roundtrip"] = roundtrip_probe(31, message(b"ping", 1), server_delay=0, null_output=True)
+result["null_output_plus_message_id"] = roundtrip_probe(
+    32, message(b"ping", 1, message_id=0x11111111), server_delay=0, null_output=True
+)
+result["null_output_plus_malformed"] = roundtrip_probe(
+    33, message(b"ping", 1, total_override=0x20), server_delay=0, null_output=True
+)
+
+# Partially committed output pages distinguish entry-time full-buffer probing
+# from completion-time write faults. Each output pointer leaves exactly the
+# labeled number of writable bytes before the first uncommitted page.
+k32.VirtualAlloc.restype = ctypes.c_void_p
+k32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ULONG, ULONG]
+k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ULONG]
+k32.VirtualFree.restype = wt.BOOL
+MEM_RESERVE = 0x2000
+MEM_COMMIT = 0x1000
+MEM_RELEASE = 0x8000
+PAGE_READWRITE = 0x04
+result["partial_output"] = {}
+for index, valid_bytes in [(34, 0x80), (35, 0x27), (36, 0x28), (37, 0x20)]:
+    base = k32.VirtualAlloc(None, 0x2000, MEM_RESERVE, PAGE_READWRITE)
+    committed = k32.VirtualAlloc(base, 0x100, MEM_COMMIT, PAGE_READWRITE) if base else None
+    if not base or not committed:
+        result["partial_output"][hex(valid_bytes)] = {"setup_error": hex(ctypes.GetLastError())}
+        continue
+    output_pointer = base + 0x1000 - valid_bytes
+    result["partial_output"][hex(valid_bytes)] = roundtrip_probe(
+        index, message(b"ping", 1), server_delay=0, output_pointer=output_pointer
+    )
+    k32.VirtualFree(base, 0, MEM_RELEASE)
+
+# A four-byte-aligned but not eight-byte-aligned output pointer isolates the
+# PORT_MESSAGE output alignment rule; exactly the 0x2c round-trip bytes remain
+# writable before the uncommitted page.
+base = k32.VirtualAlloc(None, 0x2000, MEM_RESERVE, PAGE_READWRITE)
+committed = k32.VirtualAlloc(base, 0x1000, MEM_COMMIT, PAGE_READWRITE) if base else None
+if base and committed:
+    result["unaligned4_output"] = roundtrip_probe(
+        38, message(b"ping", 1), server_delay=0, output_pointer=base + 0xfd4
+    )
+    k32.VirtualFree(base, 0, MEM_RELEASE)
+else:
+    result["unaligned4_output"] = {"setup_error": hex(ctypes.GetLastError())}
+
+# Two-byte alignment is tested with 0x2e writable bytes, enough for the reply.
+base = k32.VirtualAlloc(None, 0x2000, MEM_RESERVE, PAGE_READWRITE)
+committed = k32.VirtualAlloc(base, 0x1000, MEM_COMMIT, PAGE_READWRITE) if base else None
+if base and committed:
+    result["unaligned2_output"] = roundtrip_probe(
+        39, message(b"ping", 1), server_delay=0, output_pointer=base + 0xfd2
+    )
+    k32.VirtualFree(base, 0, MEM_RELEASE)
+else:
+    result["unaligned2_output"] = {"setup_error": hex(ctypes.GetLastError())}
 
 print(json.dumps(result, indent=2))

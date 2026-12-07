@@ -1,0 +1,44 @@
+id = "NT-KE-0102"
+title = "Ring3 user-thread preemption and blocking syscall continuation architecture"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = "crates/north-kernel/src/preemptive.rs"
+tests = [
+  "planned cargo test --workspace: user-thread frame initialization, kernel-stack selection, and blocking continuation unit tests",
+  "planned scripts/run_boot_proof.py: two ring3 threads preempt through timer interrupts and one resumes exactly inside a blocking syscall",
+]
+
+[behavior]
+summary = "PROJECTNORTH's blocking syscalls require one scheduler instance shared by dispatcher waits, port waits, and timer-driven preemption. Every ring3 thread owns an independent user stack and an independent kernel syscall/interrupt stack. A context switch must update both the ring3 interrupt entry stack in the TSS and the syscall entry stack exposed through the boot CPU-local area before restoring the next thread's complete integer interrupt frame; otherwise a later interrupt or syscall can overwrite a saved frame belonging to another thread. The initial ring3 proof thread is represented in the same table before the first iret and has its live frame captured lazily at its first outbound interrupt. Additional ring3 threads are initialized directly as architectural SS/RSP/RFLAGS/CS/RIP frames. A blocking syscall keeps its kernel execution continuation on that thread's kernel stack, marks the thread Waiting, and does not return a pending sentinel to user mode. Wakeups only make the thread ready; when the scheduler later restores it, the original syscall continuation computes or copies the final result and returns the final NTSTATUS through the original syscall frame. This is the narrow single-processor architecture needed before LPC synchronous waits can be real rather than fixed-model stubs."
+preconditions = [
+  "single-processor or externally synchronized proof execution",
+  "each thread stack remains valid and exclusively owned for the thread lifetime",
+  "all cooperating proof threads share one stable process address space unless a continuation explicitly captures another address-space root",
+  "interrupt frame layout remains the fifteen integer registers plus architectural SS/RSP/RFLAGS/CS/RIP frame already used by NT-KE-0019",
+]
+requirements = [
+  "one scheduler object is authoritative for current thread, ready queues, waiting state, object wakeups, and timer preemption",
+  "every ring3 thread has a distinct kernel stack used consistently by syscall entry, ring3 interrupt entry, and ring0 interrupt continuation",
+  "a context switch publishes the next thread's kernel stack top to both TSS.rsp0 and the syscall CPU-local stack slot before restoring the next frame",
+  "bootstrap and spawned ring3 threads use the same thread table rather than separate proof-only schedulers",
+  "timer interrupts may capture either ring3 user frames or ring0 syscall/blocking continuations without corrupting either form",
+  "a blocking syscall transitions exactly once into Waiting after all validation and wait registration succeed",
+  "a blocking syscall never exposes PROJECTNORTH's internal STATUS_PENDING sentinel as its user-mode synchronous result",
+  "wake completion is recorded before or atomically with making the waiter schedulable, so the resumed continuation cannot observe a missing result",
+  "the resumed continuation uses the waiting thread's original user output pointer and process address space, not the waking thread's output context",
+  "all registration failures roll back waiter queue insertion, reference pins, scheduler state, and port/dispatcher state transactionally",
+  "thread termination or cancellation must eventually unlink every waiter owned by that thread before stack storage can be reused",
+]
+uncertainty = [
+  "this is infrastructure architecture inferred from x64 and NT execution requirements, not a claim about Microsoft-internal scheduler data structures",
+  "floating-point/vector/XSAVE state, debug state, TLS activation, thread environment blocks, and user-mode thread startup metadata remain outside this slice",
+  "SMP locking, per-processor run queues, priority boosting, affinity, ideal processors, APC interruption, alertability, and IRQL policy remain missing",
+  "dynamic kernel-stack allocation, guard pages, stack expansion/failure behavior, kernel-stack teardown, and production NtCreateThread/NtCreateThreadEx semantics remain missing",
+  "whether a future scalable implementation unwinds blocking syscalls into explicit restartable continuations rather than retaining kernel execution on the thread kernel stack is an implementation choice; either form must preserve the same externally visible syscall result and ordering",
+]
+
+[provenance]
+notes = "Designed by composing PROJECTNORTH's existing deterministic scheduler, timer interrupt-frame proof, syscall stack convention, and public x64 architecture. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

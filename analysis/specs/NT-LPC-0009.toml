@@ -1,0 +1,45 @@
+id = "NT-LPC-0009"
+title = "Synchronous LPC wait continuation architecture"
+state = "specified"
+owner = "lpc"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/port.rs"
+tests = [
+  "analysis/evidence/NT-LPC-0008-blackbox-request-wait-reply.json: output validation and completion-fault probes",
+  "planned cargo test --workspace: port waiter registration, correlated reply staging, wake, and rollback unit tests",
+  "planned scripts/run_boot_proof.py: real ring3 server/client synchronous LPC round trip without a user-visible STATUS_PENDING sentinel",
+]
+
+[behavior]
+summary = "A production-shaped NtRequestWaitReplyPort first validates the caller output pointer for four-byte alignment and writability of the 0x28-byte PORT_MESSAGE header, then validates and marshals the input request exactly as NT-LPC-0008 specifies. Only after the generated type-1 request has been enqueued exactly once may the caller block. The waiter is keyed by the kernel-generated message-id/correlation context and retains the caller's user output pointer and address-space identity. A correlated type-2 reply is captured into waiter-owned kernel storage or equivalently pinned completion storage, the waiter registration is consumed, and the waiting thread is made schedulable. The resumed client continuation copies the staged reply to the client output in the client context and returns the final client NTSTATUS. An output write fault after successful enqueue/wake belongs to the waiting client and must not convert the server's successful NtReplyPort into a failure. Header-valid but reply-short output can therefore produce server success plus client STATUS_ACCESS_VIOLATION. The fixed-model practice of returning STATUS_PENDING after enqueueing is explicitly an internal placeholder and is not compatible user-visible behavior."
+preconditions = [
+  "accepted and completed connected port pair",
+  "NT-KE-0102 ring3 threading and blocking continuation infrastructure is active",
+  "single-processor or externally synchronized proof execution",
+  "reply correlation follows the validated NT-LPC-0006/0008 rules",
+]
+requirements = [
+  "output validation precedes all input-envelope validation and enqueueing",
+  "output requires at least four-byte alignment and writability of the 0x28-byte header at entry",
+  "entry validation does not require capacity for the complete eventual reply beyond the header",
+  "input validation and request transformation follow NT-LPC-0008 exactly",
+  "the generated request is enqueued exactly once before the thread blocks",
+  "a matching reply already available before blocking is consumed synchronously without leaving a waiter registration",
+  "waiter registration, enqueue, reply matching, completion staging, and scheduler wakeup are rollback-aware and cannot double-consume one reply",
+  "completion storage survives independently of the server syscall that delivered the reply",
+  "the resumed client copies completion bytes using its original output pointer and process address space",
+  "reply-short or invalidated output memory produces the client completion error without changing the already-successful server reply status",
+  "the internal STATUS_PENDING sentinel is removed from the user-visible synchronous path once this architecture is implemented",
+  "closing a port or terminating a waiting thread eventually unlinks the waiter transactionally before storage reuse",
+]
+uncertainty = [
+  "probe build is not a declared target build",
+  "exact Microsoft-internal waiter storage, wake ordering, and locking are unknown and are not claimed",
+  "cancellation, alertability, thread termination during wait, queue-full blocking, disconnected-port validation order, and exact client-identity population remain unprobed or unimplemented",
+  "the first QEMU milestone may use a polling user-mode server thread to prove client blocking/wakeup; production blocking NtReplyWaitReceivePort semantics are a separate missing behavior",
+]
+
+[provenance]
+notes = "Externally visible output validation/completion behavior probed live on Windows; continuation architecture is PROJECTNORTH infrastructure design. No implementation code copied."
