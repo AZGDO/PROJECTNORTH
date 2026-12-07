@@ -7,7 +7,8 @@ evidence_class = "inference"
 confidence = "low"
 implementation = "crates/north-kernel/src/preemptive.rs"
 tests = [
-  "planned cargo test --workspace: user-thread frame initialization, kernel-stack selection, and blocking continuation unit tests",
+  "cargo test --workspace: scheduler and cooperative kernel-thread context unit tests",
+  "scripts/run_boot_proof.py: two cooperative ring3 threads switch through explicit yield and one resumes exactly inside a blocking LPC syscall",
   "planned scripts/run_boot_proof.py: two ring3 threads preempt through timer interrupts and one resumes exactly inside a blocking syscall",
 ]
 

@@ -165,6 +165,7 @@ PROOF_MARKERS = [
     "NORTH: named section create proof ok",
     "NORTH: section open proof ok",
     "NORTH: yield proof ok",
+    "NORTH: synchronous port wakeup proof ok",
     "NORTH: test alert proof ok",
     "NORTH: alert thread proof ok",
     "NORTH: atom query proof ok",

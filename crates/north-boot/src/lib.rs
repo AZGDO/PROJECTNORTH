@@ -109,6 +109,10 @@ struct KernelStack([u8; 16 * 1024]);
 #[repr(align(16))]
 struct SyscallKernelStack([u8; 64 * 1024]);
 static mut SYSCALL_KERNEL_STACK: SyscallKernelStack = SyscallKernelStack([0; 64 * 1024]);
+static mut USER_SERVER_KERNEL_STACK: SyscallKernelStack = SyscallKernelStack([0; 64 * 1024]);
+static mut USER_THREADS: KernelThreadTable<2> = KernelThreadTable::new();
+static mut USER_THREAD_USER_RSP: [u64; 2] = [0; 2];
+static mut YIELD_PROOF_LOGGED: u8 = 0;
 static mut CONTEXT_THREAD_STACK: KernelStack = KernelStack([0; 16 * 1024]);
 static mut KERNEL_CONTEXT_THREADS: KernelThreadTable<2> = KernelThreadTable::new();
 static mut CONTEXT_THREAD_SEEN: u8 = 0;
@@ -184,6 +188,8 @@ static mut PROOF_IMPERSONATIONS: north_core::system_calls::ImpersonationTable<4>
     north_core::system_calls::ImpersonationTable::new();
 static mut PROOF_PORTS: north_core::port::PortObjectTable<8, 2, 2> =
     north_core::port::PortObjectTable::new();
+static mut PROOF_PORT_WAITERS: north_core::port::PortWaiterTable<1> =
+    north_core::port::PortWaiterTable::new();
 static mut WAIT_EVENT_HANDLE: u32 = u32::MAX;
 static mut WAIT_THREAD_RESUMED: u8 = 0;
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
@@ -217,6 +223,26 @@ const USER_ADDRESS_SPACE_BASE: u64 = 0x0000_0100_0000_0000;
 const USER_CODE_VIRTUAL: u64 = USER_ADDRESS_SPACE_BASE;
 const USER_STACK_VIRTUAL: u64 = USER_ADDRESS_SPACE_BASE + 0x2000;
 const USER_STACK_TOP: u64 = USER_ADDRESS_SPACE_BASE + 0x3000;
+const USER_SERVER_CODE_VIRTUAL: u64 = USER_ADDRESS_SPACE_BASE + 0x9000;
+const USER_SERVER_STACK_VIRTUAL: u64 = USER_ADDRESS_SPACE_BASE + 0xa000;
+const USER_SERVER_STACK_TOP: u64 = USER_ADDRESS_SPACE_BASE + 0xb000;
+const USER_SERVER_CONTROL: u64 = USER_SERVER_STACK_VIRTUAL + 0x10;
+
+const USER_SERVER_PROOF_CODE: [u8; 193] = [
+    0x48, 0xbb, 0x10, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x8b, 0x03, 0x85, 0xc0, 0x75, 0x09,
+    0xb8, 0x46, 0x00, 0x00, 0x00, 0x0f, 0x05, 0xeb, 0xe7, 0x48, 0xb8, 0x78, 0x2a, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x00, 0x44, 0x8b, 0x10, 0x31, 0xd2, 0x45, 0x31, 0xc0, 0x49, 0xb9, 0x00, 0xa1, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x00, 0xb8, 0x0b, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x85, 0xc0, 0x75, 0xd0,
+    0x48, 0xbb, 0x00, 0xa1, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0xb9, 0x00, 0xa4, 0x00, 0x00,
+    0x00, 0x01, 0x00, 0x00, 0x48, 0xb8, 0x04, 0x00, 0x2c, 0x00, 0x02, 0x00, 0x00, 0x00, 0x48, 0x89,
+    0x01, 0x48, 0x8b, 0x43, 0x18, 0x48, 0x89, 0x41, 0x18, 0x48, 0x8b, 0x43, 0x20, 0x48, 0x89, 0x41,
+    0x20, 0x48, 0xc7, 0xc0, 0x70, 0x6f, 0x6e, 0x67, 0x48, 0x89, 0x41, 0x28, 0x48, 0xb8, 0x78, 0x2a,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x44, 0x8b, 0x10, 0x48, 0xba, 0x00, 0xa4, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x00, 0x45, 0x31, 0xc0, 0x45, 0x31, 0xc9, 0xb8, 0x0c, 0x00, 0x00, 0x00, 0x0f, 0x05,
+    0x85, 0xc0, 0x75, 0x1b, 0x48, 0xbb, 0x10, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0xc7,
+    0x43, 0x08, 0x01, 0x00, 0x00, 0x00, 0xb8, 0x46, 0x00, 0x00, 0x00, 0x0f, 0x05, 0xeb, 0xf7, 0x0f,
+    0x0b,
+];
 
 macro_rules! exception_stub_no_error {
     ($name:ident, $vector:expr) => {
@@ -321,7 +347,7 @@ unsafe extern "sysv64" fn north_exception_report(
     unsafe {
         copy_user_memory(
             perf_root,
-            USER_STACK_TOP - 1000,
+            USER_ADDRESS_SPACE_BASE + 0xaf00,
             core::ptr::addr_of_mut!(perf).cast::<u8>(),
             8,
         );
@@ -1318,6 +1344,50 @@ unsafe fn proof_idle_until_woken(entry_ticks: u64) -> u64 {
     let _ = scheduler.schedule_next();
     let now_ticks = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(NORTH_BOOT_TICKS)) };
     now_ticks.saturating_sub(entry_ticks)
+}
+
+unsafe fn user_thread_kernel_stack_top(index: usize) -> u64 {
+    let stack = if index == 0 {
+        unsafe { &mut *core::ptr::addr_of_mut!(SYSCALL_KERNEL_STACK) }
+    } else {
+        unsafe { &mut *core::ptr::addr_of_mut!(USER_SERVER_KERNEL_STACK) }
+    };
+    core::ptr::addr_of_mut!(stack.0).cast::<u8>() as u64 + stack.0.len() as u64
+}
+
+/// Publish the selected cooperative user thread's syscall/interrupt stack and
+/// saved user-rsp scratch before loading its kernel continuation. Each thread
+/// needs an independent kernel stack because a thread can remain suspended
+/// inside a syscall while another thread enters the kernel.
+///
+/// # Safety
+/// Must run in the single-processor kernel critical section immediately before
+/// the matching cooperative context switch.
+unsafe fn prepare_user_thread_switch(current: usize, next: usize) {
+    let cpu_local = unsafe { &mut *core::ptr::addr_of_mut!(CPU_LOCAL_STATE) };
+    let saved = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREAD_USER_RSP) };
+    saved[current] = cpu_local.user_rsp_scratch;
+    cpu_local.user_rsp_scratch = saved[next];
+    let stack_top = unsafe { user_thread_kernel_stack_top(next) };
+    cpu_local.kernel_rsp0 = stack_top;
+    let tables = unsafe { &mut *core::ptr::addr_of_mut!(CPU_TABLES) };
+    tables.tss.set_rsp0(stack_top);
+}
+
+/// Switch after the user-thread scheduler already selected `next`. Returns
+/// only when the original thread is later resumed through another cooperative
+/// switch.
+///
+/// # Safety
+/// Requires the `KernelThreadTable` context/stack ownership invariants and a
+/// matching scheduler transition performed by the caller.
+unsafe fn switch_user_thread_after_scheduler_transition(current: usize, next: usize) -> bool {
+    if current == next {
+        return true;
+    }
+    unsafe { prepare_user_thread_switch(current, next) };
+    let table = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREADS) };
+    unsafe { table.switch_after_scheduler_transition(current, next) }.is_ok()
 }
 
 /// Copy one stack-resident syscall argument beyond the first four registers.
@@ -3686,11 +3756,38 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         };
     }
     if service == SYSCALL_YIELD_EXECUTION_SERVICE {
-        serial::print_str(
-            "NORTH: yield proof ok
+        let table = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREADS) };
+        let Some(current) = table.scheduler().current_thread() else {
+            return u64::from(north_core::NtStatus::NO_YIELD_PERFORMED.0);
+        };
+        let peer_ready = (0..2).any(|index| {
+            index != current
+                && table.scheduler().thread(index).is_ok_and(|thread| {
+                    thread.state == north_core::scheduler::ThreadState::Ready
+                        && thread.suspend_count == 0
+                })
+        });
+        if !peer_ready {
+            return u64::from(north_core::NtStatus::NO_YIELD_PERFORMED.0);
+        }
+        let Ok(next) = table.scheduler_mut().yield_current() else {
+            return u64::from(north_core::NtStatus::NO_YIELD_PERFORMED.0);
+        };
+        if next != current {
+            unsafe { prepare_user_thread_switch(current, next) };
+            if unsafe { table.switch_after_scheduler_transition(current, next) }.is_err() {
+                return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+            }
+        }
+        let logged = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(YIELD_PROOF_LOGGED)) };
+        if logged == 0 {
+            unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(YIELD_PROOF_LOGGED), 1) };
+            serial::print_str(
+                "NORTH: yield proof ok
 ",
-        );
-        return u64::from(north_core::system_calls::nt_yield_execution().0);
+            );
+        }
+        return u64::from(north_core::NtStatus::SUCCESS.0);
     }
     if service == SYSCALL_TEST_ALERT_SERVICE {
         serial::print_str(
@@ -4501,8 +4598,16 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(status.0);
         }
         if service == SYSCALL_REPLY_PORT_SERVICE {
-            let status =
-                north_core::port::nt_reply_port(handles, ports, argument0 as u32, &message[..len]);
+            let waiters = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORT_WAITERS) };
+            let user_threads = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREADS) };
+            let status = north_core::port::nt_reply_port_with_waiters(
+                handles,
+                ports,
+                waiters,
+                user_threads.scheduler_mut(),
+                argument0 as u32,
+                &message[..len],
+            );
             if status == north_core::NtStatus::SUCCESS {
                 serial::print_str(
                     "NORTH: port operation proof ok
@@ -5422,7 +5527,18 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if let Err(status) = validate_boot_port_handle(handles, ports, argument0 as u32) {
             return u64::from(status.0);
         }
-        if argument2 == 0 || !unsafe { probe_user_writable_memory(root, argument2, 4) } {
+        if argument2 & 3 != 0 {
+            return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
+        }
+        if argument2 == 0
+            || !unsafe {
+                probe_user_writable_memory(
+                    root,
+                    argument2,
+                    north_core::port::PORT_MESSAGE_HEADER_LENGTH,
+                )
+            }
+        {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let mut request = [0u8; north_core::port::PORT_MAX_MESSAGE_LENGTH];
@@ -5431,13 +5547,54 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             Err(status) => return u64::from(status.0),
         };
         let mut reply = [0u8; north_core::port::PORT_MAX_MESSAGE_LENGTH];
-        return match north_core::port::nt_request_wait_reply_port(
+        let waiters = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORT_WAITERS) };
+        let user_threads = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREADS) };
+        let Some(current_thread) = user_threads.scheduler().current_thread() else {
+            return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+        };
+        let continuation = north_core::port::PortWaitContinuation {
+            output_address: argument2,
+            address_space_root: root,
+        };
+        let result = north_core::port::nt_request_wait_reply_port_blocking(
             handles,
             ports,
+            waiters,
+            user_threads.scheduler_mut(),
             argument0 as u32,
             &request[..request_len],
             &mut reply,
-        ) {
+            continuation,
+        );
+        if result == Err(north_core::NtStatus::PENDING) {
+            let Some(next_thread) = user_threads.scheduler().current_thread() else {
+                return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+            };
+            if !unsafe {
+                switch_user_thread_after_scheduler_transition(current_thread, next_thread)
+            } {
+                return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+            }
+            let Some(completed) = waiters.take_completed(current_thread) else {
+                return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+            };
+            if !unsafe {
+                write_user_memory(
+                    root,
+                    continuation.output_address,
+                    completed.bytes().as_ptr(),
+                    completed.len(),
+                )
+            } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            serial::print_str(
+                "NORTH: synchronous port wakeup proof ok
+",
+            );
+            return 0;
+        }
+        return match result {
             Ok(reply_len) => {
                 if !unsafe { write_user_memory(root, argument2, reply.as_ptr(), reply_len) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
@@ -10656,6 +10813,31 @@ unsafe extern "C" fn enter_user_mode_proof() -> ! {
     )
 }
 
+/// Enter the secondary ring3 proof server. Cooperative switches away from a
+/// syscall leave kernel GS active; the initial user entry must exchange the GS
+/// pair once because it bypasses the syscall epilogue that normally does so.
+#[unsafe(naked)]
+unsafe extern "C" fn enter_user_mode_server() -> ! {
+    core::arch::naked_asm!(
+        "mov rax, {}",
+        "push rax",
+        "mov rax, {}",
+        "push rax",
+        "mov rax, 0x202",
+        "push rax",
+        "mov rax, {}",
+        "push rax",
+        "mov rax, {}",
+        "push rax",
+        "swapgs",
+        "iretq",
+        const (USER_DATA_SELECTOR | 3) as u64,
+        const USER_SERVER_STACK_TOP,
+        const (USER_CODE_SELECTOR | 3) as u64,
+        const USER_SERVER_CODE_VIRTUAL
+    )
+}
+
 /// Build and activate the minimal ring-zero CPU control tables, then prove
 /// that the architectural interrupt path returns control through vector 3.
 ///
@@ -11695,9 +11877,12 @@ unsafe fn finite_timeout_expiry_proof() -> bool {
     ok
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn enter_syscall_user_mode_proof(
     code_frames: [u64; 8],
     stack_frame: u64,
+    server_code_frame: u64,
+    server_stack_frame: u64,
     process_root_frame: u64,
     table_frame0: u64,
     table_frame1: u64,
@@ -11715,6 +11900,8 @@ unsafe fn enter_syscall_user_mode_proof(
         code_frame_ext5,
         code_frame_ext6,
         stack_frame,
+        server_code_frame,
+        server_stack_frame,
         process_root_frame,
         table_frame0,
         table_frame1,
@@ -15740,8 +15927,8 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xc1, 0xe2, 0x20, // shl rdx, 32
         0x48, 0x09, 0xd0, // or rax, rdx
         0x48, 0x29, 0xd8, // sub rax, rbx (total cycles)
-        0x48, 0xa3, 0x18, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
-        0x00, // mov [USER_STACK_TOP - 1000], rax (perf measurement output)
+        0x48, 0xa3, 0x00, 0xaf, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [USER_ADDRESS_SPACE_BASE + 0xaf00], rax (perf measurement output)
         0x48, 0xc7, 0xc0, 0x41, 0x42, 0x43, 0x44, // mov rax, 0x44434241 (source pattern)
         0x48, 0xa3, 0x68, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 920], rax
@@ -16757,8 +16944,8 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus atom query was not rejected
         0xb8, 0x46, 0x00, 0x00, 0x00, // mov eax, SYSCALL_YIELD_EXECUTION_SERVICE
         0x0f, 0x05, // syscall
-        0x3d, 0x24, 0x00, 0x00, 0x40, 0x74, 0x02, 0x0f,
-        0x0b, // cmp eax, STATUS_NO_YIELD_PERFORMED / jz past ud2 / ud2 if yield status was wrong
+        0x3d, 0x00, 0x00, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_SUCCESS / jz past ud2 / ud2 if yield status was wrong
         0xb8, 0xd3, 0x01, 0x00, 0x00, // mov eax, SYSCALL_TEST_ALERT_SERVICE
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
@@ -19300,7 +19487,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x49, 0xb8, 0x80, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // synchronous reply output
         0x4d, 0x31, 0xc9, // clear fourth argument
-        0xb8, 0x22, 0x00, 0x00, 0x00, // NtRequestWaitReplyPort
+        0xe9, 0xd0, 0x00, 0x00, 0x00, // jump to appended synchronous-LPC wait patch
         0x0f, 0x05, // syscall
         0x3d, 0x03, 0x01, 0x00, 0x00, 0x74, 0x02, 0x0f,
         0x0b, // require fixed-model PENDING sentinel
@@ -19352,6 +19539,13 @@ unsafe fn enter_syscall_user_mode_proof(
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof
+        // appended synchronous-LPC activation, wakeup validation, and continuation jump
+        0xb8, 0x22, 0x00, 0x00, 0x00, 0x48, 0xbb, 0x10, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x48, 0xc7, 0x03, 0x01, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x85, 0xc0, 0x74, 0x02, 0x0f, 0x0b,
+        0x48, 0xb8, 0x80, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x8b, 0x40, 0x04, 0x83, 0xf8,
+        0x02, 0x74, 0x02, 0x0f, 0x0b, 0x48, 0xb8, 0x80, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x8b, 0x40, 0x28, 0x3d, 0x70, 0x6f, 0x6e, 0x67, 0x74, 0x02, 0x0f, 0x0b, 0x90, 0xe9, 0x6b,
+        0xff, 0xff, 0xff,
     ];
     if code.len() > 32768 {
         serial::print_str(
@@ -19359,6 +19553,15 @@ unsafe fn enter_syscall_user_mode_proof(
 ",
         );
         return false;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            USER_SERVER_PROOF_CODE.as_ptr(),
+            server_code_frame as *mut u8,
+            USER_SERVER_PROOF_CODE.len(),
+        );
+        let control_offset = USER_SERVER_CONTROL - USER_SERVER_STACK_VIRTUAL;
+        core::ptr::write_unaligned((server_stack_frame + control_offset) as *mut u64, 0);
     }
     unsafe {
         let frames = [
@@ -19405,7 +19608,7 @@ unsafe fn enter_syscall_user_mode_proof(
         frame
     };
     let mut user_space =
-        match AddressSpace::<3, 9>::new(USER_ADDRESS_SPACE_BASE / north_mm::PAGE_SIZE, 9) {
+        match AddressSpace::<5, 11>::new(USER_ADDRESS_SPACE_BASE / north_mm::PAGE_SIZE, 11) {
             Ok(space) => space,
             Err(_) => return false,
         };
@@ -19463,6 +19666,34 @@ unsafe fn enter_syscall_user_mode_proof(
                 code_permissions,
                 &mut allocate_table,
             )
+        })
+        .and_then(|_| {
+            user_space
+                .reserve_at_pages(USER_SERVER_CODE_VIRTUAL, 1)
+                .map(|_| ())
+        })
+        .and_then(|()| unsafe {
+            user_space.map_reserved_pages_hardware_identity(
+                process_root_frame,
+                USER_SERVER_CODE_VIRTUAL,
+                &[server_code_frame / north_mm::PAGE_SIZE],
+                code_permissions,
+                &mut allocate_table,
+            )
+        })
+        .and_then(|_| {
+            user_space
+                .reserve_at_pages(USER_SERVER_STACK_VIRTUAL, 1)
+                .map(|_| ())
+        })
+        .and_then(|()| unsafe {
+            user_space.map_reserved_pages_hardware_identity(
+                process_root_frame,
+                USER_SERVER_STACK_VIRTUAL,
+                &[server_stack_frame / north_mm::PAGE_SIZE],
+                stack_permissions,
+                &mut allocate_table,
+            )
         });
     if mapped.is_err() {
         serial::print_str("NORTH: syscall user paging failed\n");
@@ -19489,6 +19720,10 @@ unsafe fn enter_syscall_user_mode_proof(
     let process_tail_translation =
         unsafe { translate_identity(process_root_frame, USER_CODE_VIRTUAL + north_mm::PAGE_SIZE) };
     let stack_translation = unsafe { translate_identity(process_root_frame, USER_STACK_VIRTUAL) };
+    let server_code_translation =
+        unsafe { translate_identity(process_root_frame, USER_SERVER_CODE_VIRTUAL) };
+    let server_stack_translation =
+        unsafe { translate_identity(process_root_frame, USER_SERVER_STACK_VIRTUAL) };
     let isolation_ok = matches!(original_translation, Ok(None))
         && matches!(
             process_translation,
@@ -19507,6 +19742,20 @@ unsafe fn enter_syscall_user_mode_proof(
         && matches!(
             stack_translation,
             Ok(Some(translation)) if translation.physical_address == stack_frame
+                && translation.user_accessible
+                && translation.writable
+                && !translation.executable
+        )
+        && matches!(
+            server_code_translation,
+            Ok(Some(translation)) if translation.physical_address == server_code_frame
+                && translation.user_accessible
+                && !translation.writable
+                && translation.executable
+        )
+        && matches!(
+            server_stack_translation,
+            Ok(Some(translation)) if translation.physical_address == server_stack_frame
                 && translation.user_accessible
                 && translation.writable
                 && !translation.executable
@@ -19532,6 +19781,28 @@ unsafe fn enter_syscall_user_mode_proof(
     if scheduler.spawn(8, 1).is_err() || scheduler.schedule_next().is_err() {
         serial::print_str(
             "NORTH: syscall scheduler initialization failed
+",
+        );
+        return false;
+    }
+    let user_threads = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREADS) };
+    let server_kernel_stack = unsafe { &mut *core::ptr::addr_of_mut!(USER_SERVER_KERNEL_STACK) };
+    let server_kernel_top = core::ptr::addr_of_mut!(server_kernel_stack.0).cast::<u8>() as u64
+        + server_kernel_stack.0.len() as u64;
+    if user_threads.bootstrap(8, 1).is_err()
+        || unsafe {
+            user_threads.spawn_kernel_thread(
+                8,
+                1,
+                server_kernel_top,
+                server_kernel_stack.0.len(),
+                enter_user_mode_server as *const () as usize as u64,
+            )
+        }
+        .is_err()
+    {
+        serial::print_str(
+            "NORTH: user thread initialization failed
 ",
         );
         return false;
@@ -19775,6 +20046,8 @@ pub unsafe fn boot_proof(
         Ok(code_frame_ext5),
         Ok(code_frame_ext6),
         Ok(stack_frame),
+        Ok(server_code_frame),
+        Ok(server_stack_frame),
         Ok(process_root_frame),
         Ok(table_frame0),
         Ok(table_frame1),
@@ -19788,6 +20061,8 @@ pub unsafe fn boot_proof(
         Ok(demand_table_frame),
         Ok(protect_data_frame),
     ) = (
+        allocator.allocate(1, 1),
+        allocator.allocate(1, 1),
         allocator.allocate(1, 1),
         allocator.allocate(1, 1),
         allocator.allocate(1, 1),
@@ -19865,6 +20140,8 @@ pub unsafe fn boot_proof(
                 code_frame_ext6,
             ],
             stack_frame,
+            server_code_frame,
+            server_stack_frame,
             process_root_frame,
             table_frame0,
             table_frame1,

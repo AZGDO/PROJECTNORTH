@@ -1,5 +1,5 @@
 id = "NT-KE-0029"
-title = "NtYieldExecution narrow no-yield semantics"
+title = "NtYieldExecution narrow cooperative-yield semantics"
 state = "specified"
 owner = "ke"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
@@ -12,13 +12,15 @@ tests = [
 ]
 
 [behavior]
-summary = "NtYieldExecution returns STATUS_NO_YIELD_PERFORMED when no other runnable thread exists at the current priority, as is always the case for the single proof thread."
-preconditions = ["single proof thread"]
+summary = "NtYieldExecution returns STATUS_NO_YIELD_PERFORMED when no other runnable unsuspended peer exists. In the two-thread cooperative QEMU proof, a ready peer makes the yield path select that peer, switch user/kernel continuation state, and return STATUS_SUCCESS after the original thread is resumed."
+preconditions = ["single processor", "fixed-capacity cooperative proof thread table"]
 requirements = [
-    "yield always STATUS_NO_YIELD_PERFORMED for the single-thread proof kernel",
+    "yield returns STATUS_NO_YIELD_PERFORMED when no runnable peer exists",
+    "a ready peer is selected before the syscall returns through the yielding thread",
+    "each cooperative ring3 thread retains an independent kernel stack and user-rsp scratch",
 ]
 uncertainty = [
-    "full scheduler alert/APC delivery semantics are unimplemented; probe build is not a declared target build",
+    "full scheduler alert/APC delivery, priority ordering beyond the equal-priority proof, preemption integration, and multiprocessor semantics are unimplemented; probe build is not a declared target build",
 ]
 
 [provenance]

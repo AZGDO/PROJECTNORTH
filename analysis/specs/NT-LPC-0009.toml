@@ -8,8 +8,8 @@ confidence = "low"
 implementation = "crates/north-core/src/port.rs"
 tests = [
   "analysis/evidence/NT-LPC-0008-blackbox-request-wait-reply.json: output validation and completion-fault probes",
-  "planned cargo test --workspace: port waiter registration, correlated reply staging, wake, and rollback unit tests",
-  "planned scripts/run_boot_proof.py: real ring3 server/client synchronous LPC round trip without a user-visible STATUS_PENDING sentinel",
+  "cargo test --workspace: port waiter registration, correlated reply staging, wake, and rollback unit tests",
+  "scripts/run_boot_proof.py: cooperative ring3 server/client synchronous LPC round trip without a user-visible STATUS_PENDING sentinel",
 ]
 
 [behavior]
