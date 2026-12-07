@@ -1,0 +1,18 @@
+id = "NT-LPC-0008"
+title = "NtRequestWaitReplyPort synchronous request marshalling"
+state = "specified"
+owner = "lpc"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/port.rs"
+tests = ["crates/north-core/src/port.rs: host unit tests", "scripts/probe_nt_lpc_request_wait_reply.py: live Windows synchronous request probe", "analysis/evidence/NT-LPC-0008-blackbox-request-wait-reply.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtRequestWaitReplyPort on an accepted connected communication port marshals a well-formed caller envelope as a type-1 LPC_REQUEST regardless of the input type field, sends it to the partner, and synchronously waits for a correlated type-2 reply. A server-side receive observes the generated request type, kernel-owned client identity, message id, and opaque correlation value; copying that correlation into a type-2 reply wakes the caller with payload and correlation preserved. A nonzero low dword at header offset 0x18 fails immediately with STATUS_PORT_REPLY_MESSAGE_MISMATCH before enqueueing, while noise in the high dword at 0x1c, client identity fields, or offset-0x20 opaque value is overwritten rather than rejected. Zero-length well-formed requests can succeed; malformed length envelopes fail before blocking. The input request buffer is not modified."
+preconditions = ["user caller", "accepted and completed connected port pair", "a server thread replies to the generated request for success cases"]
+requirements = ["input type does not need to be 1 and is overwritten to type 1", "nonzero low message-id input returns 0xc0000702 before enqueue", "high message-id dword noise is ignored", "opaque input noise is ignored", "client identity input noise is ignored", "correlated type-2 replies complete the waiting caller", "zero-length requests can succeed", "malformed length envelopes return 0xc000000d before blocking", "request input memory is read-only"]
+uncertainty = ["probe build is not a declared target build", "exact kernel allocation/reuse rules for generated ids and opaque values are unprobed", "exact generated client identity mapping is unprobed", "cancellation, alertability, timeoutless wake failure, and thread termination semantics are unprobed", "disconnected-port validation order is unprobed", "queue-full behavior is unprobed", "only selected input types were probed even though all tested values were overwritten"]
+
+[provenance]
+notes = "Behavior probed live through ntdll on a Windows host. No LiberNT/ReactOS implementation code is copied."

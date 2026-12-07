@@ -1,0 +1,406 @@
+{
+  "spec": "NT-LPC-0008",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "interpretation": {
+    "synchronous_wait": "server delay 0.12s produced caller elapsed about 0.122s before a correlated reply completed",
+    "input_type": "tested input types 0,1,2,3,4,10,11,65535 are overwritten; server receives type 1",
+    "nonzero_low_message_id": "0xc0000702 before enqueue; no server receive",
+    "high_message_id_dword": "caller noise accepted and overwritten",
+    "opaque_context": "caller noise accepted and overwritten",
+    "client_identity": "caller noise accepted and overwritten",
+    "reply": "correctly correlated type-2 reply completes caller with payload and correlation preserved",
+    "zero_length": "accepted",
+    "malformed_lengths": "0xc000000d before blocking",
+    "request_buffer": "not modified"
+  },
+  "probe_output": {
+    "probe": "NtRequestWaitReplyPort",
+    "pid": 2688,
+    "type_one_roundtrip": {
+      "connect_maximum_message_size": "0x288",
+      "client": {
+        "status": "0x0",
+        "elapsed": 0.12205530000028375,
+        "reply": {
+          "lengths": "0x2c0004",
+          "type": 2,
+          "payload": "pong",
+          "header": "04002c0002000000800a0000000000008018000000000000ec14000000000000582c060000000000"
+        },
+        "finished": true
+      },
+      "server_receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 1,
+        "payload": "ping",
+        "header": "04002c0001000000800a000000000000f019000000000000ec14000000000000582c060000000000",
+        "finished": true
+      },
+      "auxiliary_receives": [],
+      "server_reply": "0x0",
+      "request_buffer_changed": false
+    },
+    "type_one_input_header": "04002c00010000000000000000000000000000000000000000000000000000000000000000000000",
+    "correlation_noise": {
+      "message_id_only": {
+        "connect_maximum_message_size": "0x288",
+        "client": {
+          "status": "0xc0000702",
+          "elapsed": 0.0005297999996400904,
+          "reply": {
+            "lengths": "0xcccccccc",
+            "type": 52428,
+            "payload": "\ufffd\ufffd\ufffd\ufffd",
+            "header": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          },
+          "finished": true
+        },
+        "server_receive": {
+          "finished": false
+        },
+        "auxiliary_receives": [],
+        "server_reply": null,
+        "request_buffer_changed": false,
+        "input_header": "04002c00010000000000000000000000000000000000000011111111000000000000000000000000"
+      },
+      "opaque_only": {
+        "connect_maximum_message_size": "0x288",
+        "client": {
+          "status": "0x0",
+          "elapsed": 0.001044799999363022,
+          "reply": {
+            "lengths": "0x2c0004",
+            "type": 2,
+            "payload": "pong",
+            "header": "04002c0002000000800a00000000000080180000000000000412000000000000632c060000000000"
+          },
+          "finished": true
+        },
+        "server_receive": {
+          "status": "0x0",
+          "lengths": "0x2c0004",
+          "type": 1,
+          "payload": "ping",
+          "header": "04002c0001000000800a00000000000094110000000000000412000000000000632c060000000000",
+          "finished": true
+        },
+        "auxiliary_receives": [],
+        "server_reply": "0x0",
+        "request_buffer_changed": false,
+        "input_header": "04002c00010000000000000000000000000000000000000000000000000000002222222222222222"
+      },
+      "both": {
+        "connect_maximum_message_size": "0x288",
+        "client": {
+          "status": "0xc0000702",
+          "elapsed": 0.0004787999987456715,
+          "reply": {
+            "lengths": "0xcccccccc",
+            "type": 52428,
+            "payload": "\ufffd\ufffd\ufffd\ufffd",
+            "header": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          },
+          "finished": true
+        },
+        "server_receive": {
+          "finished": false
+        },
+        "auxiliary_receives": [],
+        "server_reply": null,
+        "request_buffer_changed": false,
+        "input_header": "04002c00010000000000000000000000000000000000000011111111000000002222222222222222"
+      },
+      "high_dword_only": {
+        "connect_maximum_message_size": "0x288",
+        "client": {
+          "status": "0x0",
+          "elapsed": 0.001832500000091386,
+          "reply": {
+            "lengths": "0x2c0004",
+            "type": 2,
+            "payload": "pong",
+            "header": "04002c0002000000800a000000000000801800000000000004120000000000006e2c060000000000"
+          },
+          "finished": true
+        },
+        "server_receive": {
+          "status": "0x0",
+          "lengths": "0x2c0004",
+          "type": 1,
+          "payload": "ping",
+          "header": "04002c0001000000800a0000000000000c1900000000000004120000000000006e2c060000000000",
+          "finished": true
+        },
+        "auxiliary_receives": [],
+        "server_reply": "0x0",
+        "request_buffer_changed": false,
+        "input_header": "04002c00010000000000000000000000000000000000000000000000111111110000000000000000"
+      },
+      "client_identity_only": {
+        "connect_maximum_message_size": "0x288",
+        "client": {
+          "status": "0x0",
+          "elapsed": 0.001184599999760394,
+          "reply": {
+            "lengths": "0x2c0004",
+            "type": 2,
+            "payload": "pong",
+            "header": "04002c0002000000800a00000000000080180000000000000412000000000000742c060000000000"
+          },
+          "finished": true
+        },
+        "server_receive": {
+          "status": "0x0",
+          "lengths": "0x2c0004",
+          "type": 1,
+          "payload": "ping",
+          "header": "04002c0001000000800a00000000000020000000000000000412000000000000742c060000000000",
+          "finished": true
+        },
+        "auxiliary_receives": [],
+        "server_reply": "0x0",
+        "request_buffer_changed": false,
+        "input_header": "04002c0001000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa00000000000000000000000000000000"
+      }
+    },
+    "type_matrix": {
+      "0": {
+        "connect_maximum_message_size": "0x288",
+        "client": {
+          "status": "0x0",
+          "elapsed": 0.0017478999998274958,
+          "reply": {
+            "lengths": "0x2c0004",
+            "type": 2,
+            "payload": "pong",
+            "header": "04002c0002000000800a000000000000801800000000000004120000000000007a2c060000000000"
+          },
+          "finished": true
+        },
+        "server_receive": {
+          "status": "0x0",
+          "lengths": "0x2c0004",
+          "type": 1,
+          "payload": "ping",
+          "header": "04002c0001000000800a000000000000040900000000000004120000000000007a2c060000000000",
+          "finished": true
+        },
+        "auxiliary_receives": [],
+        "server_reply": "0x0",
+        "request_buffer_changed": false
+      },
+      "1": {
+        "connect_maximum_message_size": "0x288",
+        "client": {
+          "status": "0x0",
+          "elapsed": 0.0017238000000361353,
+          "reply": {
+            "lengths": "0x2c0004",
+            "type": 2,
+            "payload": "pong",
+            "header": "04002c0002000000800a0000000000008018000000000000ec14000000000000802c060000000000"
+          },
+          "finished": true
+        },
+        "server_receive": {
+          "status": "0x0",
+          "lengths": "0x2c0004",
+          "type": 1,
+          "payload": "ping",
+          "header": "04002c0001000000800a0000000000006c0b000000000000ec14000000000000802c060000000000",
+          "finished": true
+        },
+        "auxiliary_receives": [],
+        "server_reply": "0x0",
+        "request_buffer_changed": false
+      },
+      "2": {
+        "connect_maximum_message_size": "0x288",
+        "client": {
+          "status": "0x0",
+          "elapsed": 0.001535699999294593,
+          "reply": {
+            "lengths": "0x2c0004",
+            "type": 2,
+            "payload": "pong",
+            "header": "04002c0002000000800a0000000000008018000000000000ec14000000000000862c060000000000"
+          },
+          "finished": true
+        },
+        "server_receive": {
+          "status": "0x0",
+          "lengths": "0x2c0004",
+          "type": 1,
+          "payload": "ping",
+          "header": "04002c0001000000800a000000000000081b000000000000ec14000000000000862c060000000000",
+          "finished": true
+        },
+        "auxiliary_receives": [],
+        "server_reply": "0x0",
+        "request_buffer_changed": false
+      },
+      "3": {
+        "connect_maximum_message_size": "0x288",
+        "client": {
+          "status": "0x0",
+          "elapsed": 0.0016340000001946464,
+          "reply": {
+            "lengths": "0x2c0004",
+            "type": 2,
+            "payload": "pong",
+            "header": "04002c0002000000800a0000000000008018000000000000ec140000000000008c2c060000000000"
+          },
+          "finished": true
+        },
+        "server_receive": {
+          "status": "0x0",
+          "lengths": "0x2c0004",
+          "type": 1,
+          "payload": "ping",
+          "header": "04002c0001000000800a0000000000002020000000000000ec140000000000008c2c060000000000",
+          "finished": true
+        },
+        "auxiliary_receives": [],
+        "server_reply": "0x0",
+        "request_buffer_changed": false
+      },
+      "4": {
+        "connect_maximum_message_size": "0x288",
+        "client": {
+          "status": "0x0",
+          "elapsed": 0.0015882000006968156,
+          "reply": {
+            "lengths": "0x2c0004",
+            "type": 2,
+            "payload": "pong",
+            "header": "04002c0002000000800a00000000000080180000000000000412000000000000922c060000000000"
+          },
+          "finished": true
+        },
+        "server_receive": {
+          "status": "0x0",
+          "lengths": "0x2c0004",
+          "type": 1,
+          "payload": "ping",
+          "header": "04002c0001000000800a000000000000a4170000000000000412000000000000922c060000000000",
+          "finished": true
+        },
+        "auxiliary_receives": [],
+        "server_reply": "0x0",
+        "request_buffer_changed": false
+      },
+      "10": {
+        "connect_maximum_message_size": "0x288",
+        "client": {
+          "status": "0x0",
+          "elapsed": 0.0018756999998004176,
+          "reply": {
+            "lengths": "0x2c0004",
+            "type": 2,
+            "payload": "pong",
+            "header": "04002c0002000000800a00000000000080180000000000000412000000000000982c060000000000"
+          },
+          "finished": true
+        },
+        "server_receive": {
+          "status": "0x0",
+          "lengths": "0x2c0004",
+          "type": 1,
+          "payload": "ping",
+          "header": "04002c0001000000800a0000000000001c0e0000000000000412000000000000982c060000000000",
+          "finished": true
+        },
+        "auxiliary_receives": [],
+        "server_reply": "0x0",
+        "request_buffer_changed": false
+      },
+      "11": {
+        "connect_maximum_message_size": "0x288",
+        "client": {
+          "status": "0x0",
+          "elapsed": 0.0020826999989367323,
+          "reply": {
+            "lengths": "0x2c0004",
+            "type": 2,
+            "payload": "pong",
+            "header": "04002c0002000000800a0000000000008018000000000000ec140000000000009e2c060000000000"
+          },
+          "finished": true
+        },
+        "server_receive": {
+          "status": "0x0",
+          "lengths": "0x2c0004",
+          "type": 1,
+          "payload": "ping",
+          "header": "04002c0001000000800a000000000000f40a000000000000ec140000000000009e2c060000000000",
+          "finished": true
+        },
+        "auxiliary_receives": [],
+        "server_reply": "0x0",
+        "request_buffer_changed": false
+      },
+      "65535": {
+        "connect_maximum_message_size": "0x288",
+        "client": {
+          "status": "0x0",
+          "elapsed": 0.001988399999390822,
+          "reply": {
+            "lengths": "0x2c0004",
+            "type": 2,
+            "payload": "pong",
+            "header": "04002c0002000000800a00000000000080180000000000000412000000000000a42c060000000000"
+          },
+          "finished": true
+        },
+        "server_receive": {
+          "status": "0x0",
+          "lengths": "0x2c0004",
+          "type": 1,
+          "payload": "ping",
+          "header": "04002c0001000000800a000000000000bc210000000000000412000000000000a42c060000000000",
+          "finished": true
+        },
+        "auxiliary_receives": [],
+        "server_reply": "0x0",
+        "request_buffer_changed": false
+      }
+    },
+    "malformed": {
+      "total_below_header": {
+        "status": "0xc000000d",
+        "finished": true
+      },
+      "data_exceeds_total": {
+        "status": "0xc000000d",
+        "finished": true
+      }
+    },
+    "zero_length_roundtrip": {
+      "connect_maximum_message_size": "0x288",
+      "client": {
+        "status": "0x0",
+        "elapsed": 0.0016912000010051997,
+        "reply": {
+          "lengths": "0x280000",
+          "type": 2,
+          "payload": "\ufffd\ufffd\ufffd\ufffd",
+          "header": "0000280002000000800a00000000000080180000000000000412000000000000b22c060000000000"
+        },
+        "finished": true
+      },
+      "server_receive": {
+        "status": "0x0",
+        "lengths": "0x280000",
+        "type": 1,
+        "payload": "\u0000\u0000\u0000\u0000",
+        "header": "0000280001000000800a000000000000b8030000000000000412000000000000b22c060000000000",
+        "finished": true
+      },
+      "auxiliary_receives": [],
+      "server_reply": "0x0",
+      "request_buffer_changed": false
+    }
+  }
+}

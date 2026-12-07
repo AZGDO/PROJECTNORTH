@@ -194,6 +194,32 @@ fn datagram_envelope(bytes: &[u8], context: PortMessageContext) -> Result<PortMe
     PortMessage::copy_from(&storage[..total_length])
 }
 
+fn request_envelope(bytes: &[u8], context: PortMessageContext) -> Result<PortMessage, NtStatus> {
+    let total_length = validate_port_message(bytes, PORT_MAX_MESSAGE_LENGTH)?;
+    if u32::from_le_bytes([
+        bytes[PORT_MESSAGE_ID_OFFSET],
+        bytes[PORT_MESSAGE_ID_OFFSET + 1],
+        bytes[PORT_MESSAGE_ID_OFFSET + 2],
+        bytes[PORT_MESSAGE_ID_OFFSET + 3],
+    ]) != 0
+    {
+        return Err(NtStatus::PORT_REPLY_MESSAGE_MISMATCH);
+    }
+    let mut storage = [0u8; PORT_MAX_MESSAGE_LENGTH];
+    storage[..total_length].copy_from_slice(&bytes[..total_length]);
+    // NT-LPC-0008 probes overwrite the input type unconditionally. Identity
+    // and correlation are likewise kernel-owned; exact identity generation is
+    // outside this fixed foundation and therefore zeroed rather than trusted.
+    storage[4..6].copy_from_slice(&PORT_MESSAGE_TYPE_REQUEST.to_le_bytes());
+    storage[8..24].fill(0);
+    storage[PORT_MESSAGE_ID_OFFSET..PORT_MESSAGE_ID_OFFSET + 4]
+        .copy_from_slice(&context.message_id.to_le_bytes());
+    storage[PORT_MESSAGE_ID_OFFSET + 4..PORT_MESSAGE_REPLY_CONTEXT_OFFSET].fill(0);
+    storage[PORT_MESSAGE_REPLY_CONTEXT_OFFSET..PORT_MESSAGE_HEADER_LENGTH]
+        .copy_from_slice(&context.reply_context.to_le_bytes());
+    PortMessage::copy_from(&storage[..total_length])
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PortEntry<const MESSAGES: usize, const PENDING: usize> {
     object_index: usize,
@@ -294,6 +320,35 @@ impl<const MESSAGES: usize, const PENDING: usize> PortEntry<MESSAGES, PENDING> {
         self.message_head = (self.message_head + 1) % MESSAGES;
         self.message_count -= 1;
         message
+    }
+
+    fn remove_message_at(&mut self, position: usize) -> Option<PortMessage> {
+        if position >= self.message_count {
+            return None;
+        }
+        let index = (self.message_head + position) % MESSAGES;
+        let message = self.messages[index].take();
+        for offset in position..self.message_count.saturating_sub(1) {
+            let current = (self.message_head + offset) % MESSAGES;
+            let next = (self.message_head + offset + 1) % MESSAGES;
+            self.messages[current] = self.messages[next];
+        }
+        let last = (self.message_head + self.message_count - 1) % MESSAGES;
+        self.messages[last] = None;
+        self.message_count -= 1;
+        message
+    }
+
+    fn matching_reply_position(&self, context: PortMessageContext) -> Option<usize> {
+        (0..self.message_count).find(|position| {
+            self.messages[(self.message_head + *position) % MESSAGES]
+                .as_ref()
+                .is_some_and(|message| {
+                    message_type(message.bytes()) == Some(PORT_MESSAGE_TYPE_REPLY)
+                        && message_context(message.bytes())
+                            .is_some_and(|reply| context.matches_reply(reply))
+                })
+        })
     }
 
     fn can_track_reply_context(&self) -> bool {
@@ -544,6 +599,35 @@ impl<const PORTS: usize, const MESSAGES: usize, const PENDING: usize>
     fn consume_reply_context(&mut self, sender: usize, reply: PortMessageContext) -> bool {
         self.entry_mut(sender)
             .is_some_and(|entry| entry.consume_reply_context(reply))
+    }
+
+    fn receive_matching_reply(
+        &mut self,
+        receiver: usize,
+        context: PortMessageContext,
+        output: &mut [u8],
+    ) -> Result<Option<usize>, NtStatus> {
+        let Some(entry) = self.entry(receiver) else {
+            return Err(NtStatus::INVALID_HANDLE);
+        };
+        let Some(position) = entry.matching_reply_position(context) else {
+            return Ok(None);
+        };
+        let index = (entry.message_head + position) % MESSAGES;
+        let Some(message) = entry.messages[index].as_ref() else {
+            return Ok(None);
+        };
+        if output.len() < message.len() {
+            return Err(NtStatus::BUFFER_TOO_SMALL);
+        }
+        let len = message.len();
+        output[..len].copy_from_slice(message.bytes());
+        let Some(entry) = self.entry_mut(receiver) else {
+            return Err(NtStatus::INVALID_HANDLE);
+        };
+        let removed = entry.remove_message_at(position);
+        debug_assert!(removed.is_some());
+        Ok(Some(len))
     }
 
     fn receive_message(&mut self, receiver: usize, output: &mut [u8]) -> Result<usize, NtStatus> {
@@ -1164,6 +1248,55 @@ pub fn nt_request_port<
     }
 }
 
+/// Narrow NtRequestWaitReplyPort marshalling foundation. NT-LPC-0008 records
+/// unconditional type-one rewriting, rejection of a nonzero low input message
+/// id, and kernel-owned correlation fields. True timeoutless thread blocking
+/// and continuation output delivery are not representable in this fixed
+/// nonblocking model: when no correlated reply is already queued this function
+/// returns STATUS_PENDING as an internal model sentinel after queueing the
+/// request, rather than claiming the production syscall returned.
+pub fn nt_request_wait_reply_port<
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    handles: &HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    port_handle: u32,
+    message_bytes: &[u8],
+    output: &mut [u8],
+) -> Result<usize, NtStatus> {
+    let object = resolve_port_handle(handles, port_handle)?;
+    let Some(snapshot) = ports.snapshot(object) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    if validate_port_message(message_bytes, snapshot.max_message_length).is_err() {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    if message_bytes.len() >= PORT_MESSAGE_HEADER_LENGTH
+        && u32::from_le_bytes([
+            message_bytes[PORT_MESSAGE_ID_OFFSET],
+            message_bytes[PORT_MESSAGE_ID_OFFSET + 1],
+            message_bytes[PORT_MESSAGE_ID_OFFSET + 2],
+            message_bytes[PORT_MESSAGE_ID_OFFSET + 3],
+        ]) != 0
+    {
+        return Err(NtStatus::PORT_REPLY_MESSAGE_MISMATCH);
+    }
+    let Some(partner) = snapshot.partner else {
+        return Err(NtStatus::PORT_DISCONNECTED);
+    };
+    let context = ports.allocate_message_context();
+    let message = request_envelope(message_bytes, context)?;
+    ports.enqueue_message(partner, message)?;
+    match ports.receive_matching_reply(object, context, output) {
+        Ok(Some(len)) => Ok(len),
+        Ok(None) => Err(NtStatus::PENDING),
+        Err(status) => Err(status),
+    }
+}
+
 /// Narrow NtReplyPort foundation over a connected endpoint pair.
 pub fn nt_reply_port<
     const H: usize,
@@ -1709,6 +1842,111 @@ mod tests {
         assert_eq!(
             u16::from_le_bytes([output[4], output[5]]),
             PORT_MESSAGE_TYPE_DATAGRAM
+        );
+    }
+
+    #[test]
+    fn request_wait_reply_rewrites_type_identity_and_correlation_noise() {
+        let (_objects, handles, mut ports, client_handle, server_handle) = accepted_pair();
+        let mut request = typed_port_message(b"ping", 0xffff, 0, 0x2222_2222);
+        request[8..24].fill(0xaa);
+        request[PORT_MESSAGE_ID_OFFSET + 4..PORT_MESSAGE_REPLY_CONTEXT_OFFSET].fill(0xbb);
+        let mut output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        assert_eq!(
+            nt_request_wait_reply_port(&handles, &mut ports, client_handle, &request, &mut output),
+            Err(NtStatus::PENDING)
+        );
+
+        let mut received = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        let len =
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut received).unwrap();
+        assert_eq!(&received[PORT_MESSAGE_HEADER_LENGTH..len], b"ping");
+        assert_eq!(
+            u16::from_le_bytes([received[4], received[5]]),
+            PORT_MESSAGE_TYPE_REQUEST
+        );
+        assert!(received[8..24].iter().all(|byte| *byte == 0));
+        let message_id = u32::from_le_bytes([
+            received[PORT_MESSAGE_ID_OFFSET],
+            received[PORT_MESSAGE_ID_OFFSET + 1],
+            received[PORT_MESSAGE_ID_OFFSET + 2],
+            received[PORT_MESSAGE_ID_OFFSET + 3],
+        ]);
+        assert_ne!(message_id, 0);
+        assert!(
+            received[PORT_MESSAGE_ID_OFFSET + 4..PORT_MESSAGE_REPLY_CONTEXT_OFFSET]
+                .iter()
+                .all(|byte| *byte == 0)
+        );
+        let context = u64::from_le_bytes([
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET],
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 1],
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 2],
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 3],
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 4],
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 5],
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 6],
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 7],
+        ]);
+        assert_ne!(context, 0x2222_2222);
+
+        let reply = typed_port_message(b"pong", PORT_MESSAGE_TYPE_REPLY, message_id, context);
+        assert_eq!(
+            nt_reply_port(&handles, &mut ports, server_handle, &reply),
+            NtStatus::SUCCESS
+        );
+        let len =
+            nt_port_receive_message(&handles, &mut ports, client_handle, &mut output).unwrap();
+        assert_eq!(
+            u16::from_le_bytes([output[4], output[5]]),
+            PORT_MESSAGE_TYPE_REPLY
+        );
+        assert_eq!(&output[PORT_MESSAGE_HEADER_LENGTH..len], b"pong");
+    }
+
+    #[test]
+    fn request_wait_reply_rejects_nonzero_low_input_message_id_before_enqueue() {
+        let (_objects, handles, mut ports, client_handle, server_handle) = accepted_pair();
+        let request = typed_port_message(b"ping", PORT_MESSAGE_TYPE_REQUEST, 0x1111_1111, 0);
+        let mut output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        assert_eq!(
+            nt_request_wait_reply_port(&handles, &mut ports, client_handle, &request, &mut output),
+            Err(NtStatus::PORT_REPLY_MESSAGE_MISMATCH)
+        );
+        assert_eq!(
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut output),
+            Err(NtStatus::TIMEOUT)
+        );
+    }
+
+    #[test]
+    fn request_wait_reply_accepts_zero_length_and_rejects_malformed_lengths() {
+        let (_objects, handles, mut ports, client_handle, server_handle) = accepted_pair();
+        let empty = typed_port_message(b"", 0xffff, 0, 0);
+        let mut output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        assert_eq!(
+            nt_request_wait_reply_port(&handles, &mut ports, client_handle, &empty, &mut output),
+            Err(NtStatus::PENDING)
+        );
+        let len =
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut output).unwrap();
+        assert_eq!(len, PORT_MESSAGE_HEADER_LENGTH);
+        assert_eq!(
+            u16::from_le_bytes([output[4], output[5]]),
+            PORT_MESSAGE_TYPE_REQUEST
+        );
+
+        let mut malformed = typed_port_message(b"ping", PORT_MESSAGE_TYPE_REQUEST, 0, 0);
+        malformed[2..4].copy_from_slice(&(PORT_MESSAGE_HEADER_LENGTH as u16 - 1).to_le_bytes());
+        assert_eq!(
+            nt_request_wait_reply_port(
+                &handles,
+                &mut ports,
+                client_handle,
+                &malformed,
+                &mut output
+            ),
+            Err(NtStatus::INVALID_PARAMETER)
         );
     }
 
