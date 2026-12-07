@@ -1,0 +1,1182 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Fixed-capacity LPC/ALPC port foundation.
+//!
+//! This implements the behavior-first connection and message state required
+//! by the narrow NT-LPC specifications. Sections, completion-list integration,
+//! impersonation, cancellation, asynchronous continuations, and exact type
+//! object layout remain outside this foundation.
+
+use crate::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
+use crate::object_namespace::{NamespaceError, ObjectDirectory};
+use crate::NtStatus;
+
+pub const PORT_MAX_MESSAGE_LENGTH: usize = 0x288;
+pub const PORT_MESSAGE_HEADER_LENGTH: usize = 0x28;
+pub const PORT_ALL_ACCESS: u32 = 0x001f_0001;
+pub const ALPC_SEND_VALID_FLAGS: u32 = 0x0000_000f;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PortKind {
+    Connection,
+    ClientCommunication,
+    ServerCommunication,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PortSnapshot {
+    pub kind: PortKind,
+    pub max_message_length: usize,
+    pub accepted: bool,
+    pub completed: bool,
+    pub connected: bool,
+    pub partner: Option<usize>,
+    pub pending_connections: usize,
+    pub queued_messages: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PortMessage {
+    len: usize,
+    bytes: [u8; PORT_MAX_MESSAGE_LENGTH],
+}
+
+impl PortMessage {
+    pub const fn empty() -> Self {
+        Self {
+            len: 0,
+            bytes: [0; PORT_MAX_MESSAGE_LENGTH],
+        }
+    }
+
+    pub fn copy_from(bytes: &[u8]) -> Result<Self, NtStatus> {
+        if bytes.len() > PORT_MAX_MESSAGE_LENGTH {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        let mut message = Self::empty();
+        message.bytes[..bytes.len()].copy_from_slice(bytes);
+        message.len = bytes.len();
+        Ok(message)
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+impl Default for PortMessage {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+/// Validate the narrow x64 message envelope: two little-endian length words,
+/// a minimum header-sized total length, coherent data/total lengths, a total
+/// length within the receiving port maximum, and enough supplied bytes.
+pub fn validate_port_message(bytes: &[u8], maximum_length: usize) -> Result<usize, NtStatus> {
+    if bytes.len() < 4 {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    let data_length = usize::from(u16::from_le_bytes([bytes[0], bytes[1]]));
+    let total_length = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
+    if total_length < PORT_MESSAGE_HEADER_LENGTH
+        || total_length > maximum_length
+        || total_length > bytes.len()
+        || data_length
+            .checked_add(PORT_MESSAGE_HEADER_LENGTH)
+            .is_none_or(|needed| needed > total_length)
+    {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    Ok(total_length)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PortEntry<const MESSAGES: usize, const PENDING: usize> {
+    object_index: usize,
+    kind: PortKind,
+    max_message_length: usize,
+    accepted: bool,
+    completed: bool,
+    connected: bool,
+    partner: Option<usize>,
+    pending_head: usize,
+    pending_count: usize,
+    pending_clients: [usize; PENDING],
+    message_head: usize,
+    message_count: usize,
+    messages: [Option<PortMessage>; MESSAGES],
+    connection_message: Option<PortMessage>,
+}
+
+impl<const MESSAGES: usize, const PENDING: usize> PortEntry<MESSAGES, PENDING> {
+    fn new(object_index: usize, kind: PortKind, max_message_length: usize) -> Self {
+        Self {
+            object_index,
+            kind,
+            max_message_length,
+            accepted: false,
+            completed: false,
+            connected: false,
+            partner: None,
+            pending_head: 0,
+            pending_count: 0,
+            pending_clients: [usize::MAX; PENDING],
+            message_head: 0,
+            message_count: 0,
+            messages: [None; MESSAGES],
+            connection_message: None,
+        }
+    }
+
+    fn push_pending(&mut self, client: usize) -> Result<(), NtStatus> {
+        if PENDING == 0 || self.pending_count == PENDING {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        }
+        let slot = (self.pending_head + self.pending_count) % PENDING;
+        self.pending_clients[slot] = client;
+        self.pending_count += 1;
+        Ok(())
+    }
+
+    fn peek_pending(&self) -> Option<usize> {
+        (self.pending_count != 0).then_some(self.pending_clients[self.pending_head])
+    }
+
+    fn pending_position(&self, client: usize) -> Option<usize> {
+        (0..self.pending_count).find(|position| {
+            self.pending_clients[(self.pending_head + position) % PENDING] == client
+        })
+    }
+
+    fn remove_pending(&mut self, client: usize) -> bool {
+        let Some(position) = self.pending_position(client) else {
+            return false;
+        };
+        for offset in position..self.pending_count.saturating_sub(1) {
+            let current = (self.pending_head + offset) % PENDING;
+            let next = (self.pending_head + offset + 1) % PENDING;
+            self.pending_clients[current] = self.pending_clients[next];
+        }
+        let last = (self.pending_head + self.pending_count - 1) % PENDING;
+        self.pending_clients[last] = usize::MAX;
+        self.pending_count -= 1;
+        true
+    }
+
+    fn enqueue(&mut self, message: PortMessage) -> Result<(), NtStatus> {
+        if MESSAGES == 0 || self.message_count == MESSAGES {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        }
+        let slot = (self.message_head + self.message_count) % MESSAGES;
+        self.messages[slot] = Some(message);
+        self.message_count += 1;
+        Ok(())
+    }
+
+    fn peek_message(&self) -> Option<&PortMessage> {
+        if self.message_count == 0 {
+            return None;
+        }
+        self.messages[self.message_head].as_ref()
+    }
+
+    fn dequeue(&mut self) -> Option<PortMessage> {
+        if self.message_count == 0 {
+            return None;
+        }
+        let message = self.messages[self.message_head].take();
+        self.message_head = (self.message_head + 1) % MESSAGES;
+        self.message_count -= 1;
+        message
+    }
+
+    fn snapshot(&self) -> PortSnapshot {
+        PortSnapshot {
+            kind: self.kind,
+            max_message_length: self.max_message_length,
+            accepted: self.accepted,
+            completed: self.completed,
+            connected: self.connected,
+            partner: self.partner,
+            pending_connections: self.pending_count,
+            queued_messages: self.message_count,
+        }
+    }
+}
+
+/// Fixed-capacity association between port object indexes and connection /
+/// message state. `MESSAGES` is per-port queued-message capacity and
+/// `PENDING` is per-connection-port pending-client capacity.
+#[derive(Clone, Copy, Debug)]
+pub struct PortObjectTable<const PORTS: usize, const MESSAGES: usize, const PENDING: usize> {
+    entries: [Option<PortEntry<MESSAGES, PENDING>>; PORTS],
+}
+
+impl<const PORTS: usize, const MESSAGES: usize, const PENDING: usize>
+    PortObjectTable<PORTS, MESSAGES, PENDING>
+{
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: [None; PORTS],
+        }
+    }
+
+    pub fn insert(
+        &mut self,
+        object_index: usize,
+        kind: PortKind,
+        max_message_length: usize,
+    ) -> Result<(), NtStatus> {
+        if max_message_length > PORT_MAX_MESSAGE_LENGTH {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+        if self
+            .entries
+            .iter()
+            .flatten()
+            .any(|entry| entry.object_index == object_index)
+        {
+            return Err(NtStatus::UNSUCCESSFUL);
+        }
+        let Some(index) = self.entries.iter().position(Option::is_none) else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+        self.entries[index] = Some(PortEntry::new(object_index, kind, max_message_length));
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn snapshot(&self, object_index: usize) -> Option<PortSnapshot> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|entry| entry.object_index == object_index)
+            .map(PortEntry::snapshot)
+    }
+
+    #[must_use]
+    pub fn kind(&self, object_index: usize) -> Option<PortKind> {
+        self.snapshot(object_index).map(|snapshot| snapshot.kind)
+    }
+
+    fn entry_mut(&mut self, object_index: usize) -> Option<&mut PortEntry<MESSAGES, PENDING>> {
+        self.entries
+            .iter_mut()
+            .flatten()
+            .find(|entry| entry.object_index == object_index)
+    }
+
+    fn entry(&self, object_index: usize) -> Option<&PortEntry<MESSAGES, PENDING>> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|entry| entry.object_index == object_index)
+    }
+
+    pub fn remove_for_object(&mut self, object_index: usize) -> bool {
+        let partner = self.entry(object_index).and_then(|entry| entry.partner);
+        if let Some(partner) = partner {
+            if let Some(entry) = self.entry_mut(partner) {
+                entry.partner = None;
+                entry.connected = false;
+            }
+        }
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
+        else {
+            return false;
+        };
+        self.entries[index] = None;
+        true
+    }
+
+    fn queue_connection(&mut self, server: usize, client: usize) -> Result<(), NtStatus> {
+        let Some(entry) = self.entry_mut(server) else {
+            return Err(NtStatus::INVALID_HANDLE);
+        };
+        if entry.kind != PortKind::Connection {
+            return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+        }
+        entry.push_pending(client)
+    }
+
+    fn pending_connection(&self, server: usize) -> Option<usize> {
+        self.entry(server).and_then(PortEntry::peek_pending)
+    }
+
+    fn has_pending_connection(&self, server: usize, client: usize) -> bool {
+        self.entry(server)
+            .is_some_and(|entry| entry.pending_position(client).is_some())
+    }
+
+    fn remove_pending_connection(&mut self, server: usize, client: usize) -> bool {
+        self.entry_mut(server)
+            .is_some_and(|entry| entry.remove_pending(client))
+    }
+
+    fn connection_message(&self, client: usize) -> Option<PortMessage> {
+        self.entry(client)
+            .and_then(|entry| entry.connection_message)
+    }
+
+    fn set_connection_message(&mut self, client: usize, message: Option<PortMessage>) {
+        if let Some(entry) = self.entry_mut(client) {
+            entry.connection_message = message;
+        }
+    }
+
+    fn link_connected(&mut self, client: usize, server_communication: usize) {
+        if let Some(entry) = self.entry_mut(client) {
+            entry.accepted = true;
+            entry.connected = true;
+            entry.partner = Some(server_communication);
+        }
+        if let Some(entry) = self.entry_mut(server_communication) {
+            entry.connected = true;
+            entry.partner = Some(client);
+        }
+    }
+
+    fn complete(&mut self, object_index: usize) {
+        if let Some(entry) = self.entry_mut(object_index) {
+            entry.completed = true;
+        }
+    }
+
+    fn disconnect(&mut self, object_index: usize) {
+        let partner = self.entry(object_index).and_then(|entry| entry.partner);
+        if let Some(entry) = self.entry_mut(object_index) {
+            entry.connected = false;
+            entry.partner = None;
+        }
+        if let Some(partner) = partner {
+            if let Some(entry) = self.entry_mut(partner) {
+                entry.connected = false;
+                entry.partner = None;
+            }
+        }
+    }
+
+    fn enqueue_message(&mut self, receiver: usize, message: PortMessage) -> Result<(), NtStatus> {
+        let Some(entry) = self.entry_mut(receiver) else {
+            return Err(NtStatus::INVALID_HANDLE);
+        };
+        entry.enqueue(message)
+    }
+
+    fn receive_message(&mut self, receiver: usize, output: &mut [u8]) -> Result<usize, NtStatus> {
+        let Some(entry) = self.entry(receiver) else {
+            return Err(NtStatus::INVALID_HANDLE);
+        };
+        let Some(message) = entry.peek_message() else {
+            return Err(NtStatus::TIMEOUT);
+        };
+        if output.len() < message.len() {
+            return Err(NtStatus::BUFFER_TOO_SMALL);
+        }
+        let len = message.len();
+        output[..len].copy_from_slice(message.bytes());
+        let Some(entry) = self.entry_mut(receiver) else {
+            return Err(NtStatus::INVALID_HANDLE);
+        };
+        let _ = entry.dequeue();
+        Ok(len)
+    }
+}
+
+impl<const PORTS: usize, const MESSAGES: usize, const PENDING: usize> Default
+    for PortObjectTable<PORTS, MESSAGES, PENDING>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn open_status(error: ObjectError) -> NtStatus {
+    match error {
+        ObjectError::HandleTableFull | ObjectError::TableFull => NtStatus::INSUFFICIENT_RESOURCES,
+        ObjectError::AccessDenied => NtStatus::ACCESS_DENIED,
+        _ => NtStatus::UNSUCCESSFUL,
+    }
+}
+
+fn namespace_status(error: NamespaceError) -> NtStatus {
+    match error {
+        NamespaceError::InvalidName | NamespaceError::NameTooLong => NtStatus::OBJECT_NAME_INVALID,
+        NamespaceError::DuplicateName => NtStatus::OBJECT_NAME_COLLISION,
+        NamespaceError::TypeMismatch => NtStatus::OBJECT_TYPE_MISMATCH,
+        NamespaceError::DirectoryFull | NamespaceError::InvalidObject => {
+            NtStatus::INSUFFICIENT_RESOURCES
+        }
+        NamespaceError::NotFound => NtStatus::OBJECT_NAME_NOT_FOUND,
+    }
+}
+
+fn resolve_port_handle<const H: usize>(
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> Result<usize, NtStatus> {
+    let (object, type_tag, _) = handles
+        .inspect(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if type_tag != ObjectTypeTag::Port {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    Ok(object)
+}
+
+/// Create an unnamed connection port with the probed maximum-message-length
+/// validation boundary. The object and association are transactional.
+pub fn nt_create_port<
+    const OBJS: usize,
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    objects: &mut ObjectTable<OBJS>,
+    handles: &mut HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    desired_access: u32,
+    max_message_length: usize,
+) -> Result<u32, NtStatus> {
+    if max_message_length > PORT_MAX_MESSAGE_LENGTH {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    let object = objects
+        .create(ObjectTypeTag::Port)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    if let Err(status) = ports.insert(object, PortKind::Connection, max_message_length) {
+        let _ = objects.dereference(object, ObjectTypeTag::Port);
+        return Err(status);
+    }
+    match handles.open(objects, object, ObjectTypeTag::Port, desired_access) {
+        Ok(handle) => {
+            let _ = objects.dereference(object, ObjectTypeTag::Port);
+            Ok(handle)
+        }
+        Err(error) => {
+            ports.remove_for_object(object);
+            let _ = objects.dereference(object, ObjectTypeTag::Port);
+            Err(open_status(error))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PortCreateDisposition {
+    Created,
+    OpenedExisting,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NamedPortCreate {
+    pub handle: u32,
+    pub object: usize,
+    pub disposition: PortCreateDisposition,
+}
+
+/// Create or open a named connection port in the fixed object namespace.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_create_named_port<
+    const OBJS: usize,
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut ObjectTable<OBJS>,
+    handles: &mut HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    directory: &mut ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    max_message_length: usize,
+    open_if: bool,
+    case_insensitive: bool,
+) -> Result<NamedPortCreate, NtStatus> {
+    match directory.lookup_with_mode(name, case_insensitive) {
+        Ok((existing, ObjectTypeTag::Port)) => {
+            if !open_if {
+                return Err(NtStatus::OBJECT_NAME_COLLISION);
+            }
+            let handle = handles
+                .open(objects, existing, ObjectTypeTag::Port, desired_access)
+                .map_err(open_status)?;
+            return Ok(NamedPortCreate {
+                handle,
+                object: existing,
+                disposition: PortCreateDisposition::OpenedExisting,
+            });
+        }
+        Ok(_) => return Err(NtStatus::OBJECT_TYPE_MISMATCH),
+        Err(NamespaceError::NotFound) => {}
+        Err(error) => return Err(namespace_status(error)),
+    }
+
+    let handle = nt_create_port(objects, handles, ports, desired_access, max_message_length)?;
+    let object = handles
+        .inspect(handle)
+        .map(|(object, _, _)| object)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if let Err(error) =
+        directory.insert_with_mode(objects, name, object, ObjectTypeTag::Port, case_insensitive)
+    {
+        let _ = handles.close(objects, handle);
+        ports.remove_for_object(object);
+        return Err(namespace_status(error));
+    }
+    Ok(NamedPortCreate {
+        handle,
+        object,
+        disposition: PortCreateDisposition::Created,
+    })
+}
+
+/// Open a named port object through the fixed object namespace.
+pub fn nt_open_named_port<const OBJS: usize, const H: usize, const ENTRIES: usize>(
+    objects: &mut ObjectTable<OBJS>,
+    handles: &mut HandleTable<H>,
+    directory: &ObjectDirectory<ENTRIES>,
+    name: &str,
+    desired_access: u32,
+    case_insensitive: bool,
+) -> Result<u32, NtStatus> {
+    let (object, type_tag) = match directory.lookup_with_mode(name, case_insensitive) {
+        Ok(found) => found,
+        Err(error) => return Err(namespace_status(error)),
+    };
+    if type_tag != ObjectTypeTag::Port {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    handles
+        .open(objects, object, ObjectTypeTag::Port, desired_access)
+        .map_err(open_status)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PortConnectResult {
+    pub client_handle: u32,
+    pub client_object: usize,
+    pub server_object: usize,
+    pub status: NtStatus,
+}
+
+/// Queue a connection attempt to a named server connection port. NT blocks
+/// an unaccepted connection; this deterministic foundation reports that
+/// observable state as `status = STATUS_PENDING` while preserving the client
+/// endpoint in the server pending queue for accept/complete progression.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_connect_port<
+    const OBJS: usize,
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut ObjectTable<OBJS>,
+    handles: &mut HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    directory: &ObjectDirectory<ENTRIES>,
+    server_name: &str,
+    desired_access: u32,
+    connect_message: Option<&[u8]>,
+    case_insensitive: bool,
+) -> Result<PortConnectResult, NtStatus> {
+    if server_name.is_empty() {
+        return Err(NtStatus::OBJECT_NAME_INVALID);
+    }
+    let (server_object, type_tag) = match directory.lookup_with_mode(server_name, case_insensitive)
+    {
+        Ok(found) => found,
+        Err(error) => return Err(namespace_status(error)),
+    };
+    if type_tag != ObjectTypeTag::Port {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    let Some(server_snapshot) = ports.snapshot(server_object) else {
+        return Err(NtStatus::INVALID_HANDLE);
+    };
+    if server_snapshot.kind != PortKind::Connection {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    let message = if let Some(bytes) = connect_message {
+        validate_port_message(bytes, server_snapshot.max_message_length)?;
+        Some(PortMessage::copy_from(bytes)?)
+    } else {
+        None
+    };
+
+    let client_object = objects
+        .create(ObjectTypeTag::Port)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    if let Err(status) = ports.insert(
+        client_object,
+        PortKind::ClientCommunication,
+        server_snapshot.max_message_length,
+    ) {
+        let _ = objects.dereference(client_object, ObjectTypeTag::Port);
+        return Err(status);
+    }
+    ports.set_connection_message(client_object, message);
+    let client_handle =
+        match handles.open(objects, client_object, ObjectTypeTag::Port, desired_access) {
+            Ok(handle) => handle,
+            Err(error) => {
+                ports.remove_for_object(client_object);
+                let _ = objects.dereference(client_object, ObjectTypeTag::Port);
+                return Err(open_status(error));
+            }
+        };
+    let _ = objects.dereference(client_object, ObjectTypeTag::Port);
+    if let Err(status) = ports.queue_connection(server_object, client_object) {
+        let _ = handles.close(objects, client_handle);
+        ports.remove_for_object(client_object);
+        return Err(status);
+    }
+    Ok(PortConnectResult {
+        client_handle,
+        client_object,
+        server_object,
+        status: NtStatus::PENDING,
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PortConnectionRequest {
+    pub client_object: usize,
+    pub message: Option<PortMessage>,
+}
+
+/// Nonblocking deterministic listen foundation: return the first pending
+/// connection without removing it, or STATUS_TIMEOUT when no request is
+/// presently queued. Production blocking/wake integration is separate.
+pub fn nt_listen_port<
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    handles: &HandleTable<H>,
+    ports: &PortObjectTable<PORTS, MESSAGES, PENDING>,
+    server_handle: u32,
+) -> Result<PortConnectionRequest, NtStatus> {
+    let server_object = resolve_port_handle(handles, server_handle)?;
+    if ports.kind(server_object) != Some(PortKind::Connection) {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    let Some(client) = ports.pending_connection(server_object) else {
+        return Err(NtStatus::TIMEOUT);
+    };
+    Ok(PortConnectionRequest {
+        client_object: client,
+        message: ports.connection_message(client),
+    })
+}
+
+/// Accept a pending connection request and create the server communication
+/// endpoint. The pending queue is consumed only after all object/table/handle
+/// allocation has succeeded.
+pub fn nt_accept_connect_port<
+    const OBJS: usize,
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    objects: &mut ObjectTable<OBJS>,
+    handles: &mut HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    server_handle: u32,
+    client_object: usize,
+    desired_access: u32,
+) -> Result<(u32, usize), NtStatus> {
+    let server_object = resolve_port_handle(handles, server_handle)?;
+    if ports.kind(server_object) != Some(PortKind::Connection) {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    if ports.kind(client_object) != Some(PortKind::ClientCommunication)
+        || !ports.has_pending_connection(server_object, client_object)
+    {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+
+    let server_communication = objects
+        .create(ObjectTypeTag::Port)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    let max_message_length = ports
+        .snapshot(server_object)
+        .map(|snapshot| snapshot.max_message_length)
+        .unwrap_or(PORT_MAX_MESSAGE_LENGTH);
+    if let Err(status) = ports.insert(
+        server_communication,
+        PortKind::ServerCommunication,
+        max_message_length,
+    ) {
+        let _ = objects.dereference(server_communication, ObjectTypeTag::Port);
+        return Err(status);
+    }
+    let handle = match handles.open(
+        objects,
+        server_communication,
+        ObjectTypeTag::Port,
+        desired_access,
+    ) {
+        Ok(handle) => handle,
+        Err(error) => {
+            ports.remove_for_object(server_communication);
+            let _ = objects.dereference(server_communication, ObjectTypeTag::Port);
+            return Err(open_status(error));
+        }
+    };
+    let _ = objects.dereference(server_communication, ObjectTypeTag::Port);
+    let _ = ports.remove_pending_connection(server_object, client_object);
+    ports.link_connected(client_object, server_communication);
+    Ok((handle, server_communication))
+}
+
+/// Complete a client connection. NT-LPC-0003 records that completing an idle
+/// port succeeds, so this validates the port handle then reports success even
+/// when no accepted connection is present.
+pub fn nt_complete_connect_port<
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    handles: &HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    port_handle: u32,
+) -> NtStatus {
+    let Ok(object) = resolve_port_handle(handles, port_handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if ports.kind(object).is_none() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    ports.complete(object);
+    NtStatus::SUCCESS
+}
+
+fn send_message_to_partner<
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    handles: &HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    port_handle: u32,
+    message_bytes: &[u8],
+    flags: u32,
+) -> NtStatus {
+    if flags & !ALPC_SEND_VALID_FLAGS != 0 {
+        return NtStatus::INVALID_PARAMETER_2;
+    }
+    let object = match resolve_port_handle(handles, port_handle) {
+        Ok(object) => object,
+        Err(status) => return status,
+    };
+    let Some(snapshot) = ports.snapshot(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if validate_port_message(message_bytes, snapshot.max_message_length).is_err() {
+        return NtStatus::INVALID_PARAMETER;
+    }
+    let Some(partner) = snapshot.partner else {
+        return NtStatus::PORT_DISCONNECTED;
+    };
+    let Ok(message) = PortMessage::copy_from(message_bytes) else {
+        return NtStatus::INVALID_PARAMETER;
+    };
+    match ports.enqueue_message(partner, message) {
+        Ok(()) => NtStatus::SUCCESS,
+        Err(status) => status,
+    }
+}
+
+/// Narrow ALPC send foundation. The send is queued synchronously to the
+/// connected partner endpoint; asynchronous wait completion is separate.
+pub fn nt_alpc_send_wait<
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    handles: &HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    port_handle: u32,
+    message_bytes: &[u8],
+    flags: u32,
+) -> NtStatus {
+    send_message_to_partner(handles, ports, port_handle, message_bytes, flags)
+}
+
+/// Narrow NtReplyPort foundation over a connected endpoint pair.
+pub fn nt_reply_port<
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    handles: &HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    port_handle: u32,
+    message_bytes: &[u8],
+) -> NtStatus {
+    send_message_to_partner(handles, ports, port_handle, message_bytes, 0)
+}
+
+/// Receive the oldest queued message for a port without blocking. Empty
+/// queues report STATUS_TIMEOUT in this deterministic foundation.
+pub fn nt_port_receive_message<
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    handles: &HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    port_handle: u32,
+    output: &mut [u8],
+) -> Result<usize, NtStatus> {
+    let object = resolve_port_handle(handles, port_handle)?;
+    ports.receive_message(object, output)
+}
+
+/// Reply and then receive using the fixed queues. A reply failure preserves
+/// validation ordering by preventing the receive half.
+pub fn nt_reply_wait_receive_port<
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    handles: &HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    port_handle: u32,
+    reply: Option<&[u8]>,
+    output: &mut [u8],
+) -> Result<usize, NtStatus> {
+    if let Some(reply) = reply {
+        let status = nt_reply_port(handles, ports, port_handle, reply);
+        if status != NtStatus::SUCCESS {
+            return Err(status);
+        }
+    }
+    nt_port_receive_message(handles, ports, port_handle, output)
+}
+
+/// Disconnect both endpoints of a connected pair. Disconnecting an already
+/// disconnected but otherwise valid port succeeds in this narrow foundation.
+pub fn nt_alpc_disconnect_port<
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    handles: &HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    port_handle: u32,
+) -> NtStatus {
+    let Ok(object) = resolve_port_handle(handles, port_handle) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if ports.kind(object).is_none() {
+        return NtStatus::INVALID_HANDLE;
+    }
+    ports.disconnect(object);
+    NtStatus::SUCCESS
+}
+
+/// Close a port handle and remove port state if this close destroys the
+/// backing object. Pending clients owned by a destroyed listener remain
+/// client objects but can no longer be accepted in this fixed model.
+pub fn nt_close_port<
+    const OBJS: usize,
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    objects: &mut ObjectTable<OBJS>,
+    handles: &mut HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Port, 0) {
+        Ok(object) => object,
+        Err(_) => return NtStatus::INVALID_HANDLE,
+    };
+    match handles.close(objects, handle) {
+        Ok(true) => {
+            ports.remove_for_object(object);
+            NtStatus::SUCCESS
+        }
+        Ok(false) => NtStatus::SUCCESS,
+        Err(_) => NtStatus::INVALID_HANDLE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use std::vec::Vec;
+
+    fn port_message(payload: &[u8]) -> Vec<u8> {
+        let total = PORT_MESSAGE_HEADER_LENGTH + payload.len();
+        let mut bytes = std::vec![0u8; total];
+        bytes[..2].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+        bytes[2..4].copy_from_slice(&(total as u16).to_le_bytes());
+        bytes[PORT_MESSAGE_HEADER_LENGTH..].copy_from_slice(payload);
+        bytes
+    }
+
+    fn listener() -> (
+        ObjectTable<16>,
+        HandleTable<16>,
+        PortObjectTable<4, 2, 2>,
+        ObjectDirectory<4>,
+        u32,
+    ) {
+        let mut objects = ObjectTable::new();
+        let mut handles = HandleTable::new();
+        let mut ports = PortObjectTable::new();
+        let mut directory = ObjectDirectory::new(true);
+        let created = nt_create_named_port(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            &mut directory,
+            "NorthPort",
+            PORT_ALL_ACCESS,
+            PORT_MAX_MESSAGE_LENGTH,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(created.disposition, PortCreateDisposition::Created);
+        (objects, handles, ports, directory, created.handle)
+    }
+
+    #[test]
+    fn create_port_validates_message_length_bound() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut ports = PortObjectTable::<2, 1, 1>::new();
+        assert_eq!(
+            nt_create_port(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                PORT_ALL_ACCESS,
+                PORT_MAX_MESSAGE_LENGTH + 1,
+            ),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert!(nt_create_port(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            PORT_ALL_ACCESS,
+            PORT_MAX_MESSAGE_LENGTH,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn message_validation_rejects_malformed_envelopes() {
+        assert_eq!(
+            validate_port_message(&[], PORT_MAX_MESSAGE_LENGTH),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        let mut short_total = [0u8; 4];
+        short_total[2..4].copy_from_slice(&4u16.to_le_bytes());
+        assert_eq!(
+            validate_port_message(&short_total, PORT_MAX_MESSAGE_LENGTH),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert!(validate_port_message(&port_message(b"x"), PORT_MAX_MESSAGE_LENGTH).is_ok());
+    }
+
+    #[test]
+    fn connect_listen_accept_complete_and_message_round_trip() {
+        let (mut objects, mut handles, mut ports, directory, listener_handle) = listener();
+        let connect = nt_connect_port(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            &directory,
+            "northport",
+            PORT_ALL_ACCESS,
+            Some(&port_message(b"connect")),
+            true,
+        )
+        .unwrap();
+        assert_eq!(connect.status, NtStatus::PENDING);
+        assert_eq!(
+            ports
+                .snapshot(connect.server_object)
+                .unwrap()
+                .pending_connections,
+            1
+        );
+
+        let request = nt_listen_port(&handles, &ports, listener_handle).unwrap();
+        assert_eq!(request.client_object, connect.client_object);
+        assert_eq!(request.message.unwrap().bytes(), port_message(b"connect"));
+        let (server_handle, server_object) = nt_accept_connect_port(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            listener_handle,
+            connect.client_object,
+            PORT_ALL_ACCESS,
+        )
+        .unwrap();
+        assert_eq!(
+            ports.snapshot(connect.client_object).unwrap().partner,
+            Some(server_object)
+        );
+        assert_eq!(
+            nt_complete_connect_port(&handles, &mut ports, connect.client_handle),
+            NtStatus::SUCCESS
+        );
+        assert!(ports.snapshot(connect.client_object).unwrap().completed);
+
+        assert_eq!(
+            nt_alpc_send_wait(
+                &handles,
+                &mut ports,
+                connect.client_handle,
+                &port_message(b"request"),
+                0,
+            ),
+            NtStatus::SUCCESS
+        );
+        let mut received = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        let len =
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut received).unwrap();
+        assert_eq!(&received[..len], port_message(b"request"));
+
+        assert_eq!(
+            nt_reply_port(&handles, &mut ports, server_handle, &port_message(b"reply")),
+            NtStatus::SUCCESS
+        );
+        let len =
+            nt_port_receive_message(&handles, &mut ports, connect.client_handle, &mut received)
+                .unwrap();
+        assert_eq!(&received[..len], port_message(b"reply"));
+    }
+
+    #[test]
+    fn connect_validation_missing_empty() {
+        let (mut objects, mut handles, mut ports, directory, _) = listener();
+        assert_eq!(
+            nt_connect_port(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                &directory,
+                "",
+                PORT_ALL_ACCESS,
+                None,
+                true,
+            ),
+            Err(NtStatus::OBJECT_NAME_INVALID)
+        );
+        assert_eq!(
+            nt_connect_port(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                &directory,
+                "missing",
+                PORT_ALL_ACCESS,
+                None,
+                true,
+            ),
+            Err(NtStatus::OBJECT_NAME_NOT_FOUND)
+        );
+    }
+
+    #[test]
+    fn send_validation_disconnect_and_idle_completion() {
+        let (mut objects, mut handles, mut ports, directory, listener_handle) = listener();
+        assert_eq!(
+            nt_complete_connect_port(&handles, &mut ports, listener_handle),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_alpc_disconnect_port(&handles, &mut ports, 0xdead),
+            NtStatus::INVALID_HANDLE
+        );
+
+        let connect = nt_connect_port(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            &directory,
+            "NorthPort",
+            PORT_ALL_ACCESS,
+            None,
+            true,
+        )
+        .unwrap();
+        let (_server_handle, _) = nt_accept_connect_port(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            listener_handle,
+            connect.client_object,
+            PORT_ALL_ACCESS,
+        )
+        .unwrap();
+        assert_eq!(
+            nt_alpc_send_wait(
+                &handles,
+                &mut ports,
+                connect.client_handle,
+                &port_message(b"x"),
+                0xffff_ffff,
+            ),
+            NtStatus::INVALID_PARAMETER_2
+        );
+        assert_eq!(
+            nt_alpc_send_wait(&handles, &mut ports, connect.client_handle, &[0], 0),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(
+            nt_alpc_disconnect_port(&handles, &mut ports, connect.client_handle),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_alpc_send_wait(
+                &handles,
+                &mut ports,
+                connect.client_handle,
+                &port_message(b"x"),
+                0,
+            ),
+            NtStatus::PORT_DISCONNECTED
+        );
+    }
+}

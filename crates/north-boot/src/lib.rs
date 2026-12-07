@@ -180,6 +180,8 @@ static mut PROOF_KEYED_EVENTS: north_core::system_calls::KeyedEventTable<2, 8> =
     north_core::system_calls::KeyedEventTable::new();
 static mut PROOF_IMPERSONATIONS: north_core::system_calls::ImpersonationTable<4> =
     north_core::system_calls::ImpersonationTable::new();
+static mut PROOF_PORTS: north_core::port::PortObjectTable<4, 1, 1> =
+    north_core::port::PortObjectTable::new();
 static mut WAIT_EVENT_HANDLE: u32 = u32::MAX;
 static mut WAIT_THREAD_RESUMED: u8 = 0;
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
@@ -4425,11 +4427,16 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
     }
     if service == SYSCALL_COMPLETE_CONNECT_PORT_SERVICE {
-        serial::print_str(
-            "NORTH: complete connect proof ok
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let ports = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORTS) };
+        let status = north_core::port::nt_complete_connect_port(handles, ports, argument0 as u32);
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: complete connect proof ok
 ",
-        );
-        return 0;
+            );
+        }
+        return u64::from(status.0);
     }
     if service == SYSCALL_SUSPEND_THREAD_SERVICE
         || service == SYSCALL_RESUME_THREAD_SERVICE
@@ -4977,8 +4984,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
-        let created =
-            north_core::system_calls::nt_create_port_object(objects, handles, 0x001f_0003);
+        let ports = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORTS) };
+        let created = north_core::port::nt_create_port(
+            objects,
+            handles,
+            ports,
+            0x001f_0003,
+            argument3 as usize,
+        );
         return match created {
             Ok(handle) => {
                 let bytes = u64::from(handle).to_le_bytes();
@@ -17689,8 +17702,8 @@ unsafe fn enter_syscall_user_mode_proof(
         0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus port handle
         0xb8, 0xa2, 0x00, 0x00, 0x00, // mov eax, SYSCALL_COMPLETE_CONNECT_PORT_SERVICE
         0x0f, 0x05, // syscall
-        0x85, 0xc0, 0x74, 0x02, 0x0f,
-        0x0b, // test eax, eax / jz past ud2 / ud2 if complete connect did not succeed
+        0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_INVALID_HANDLE / jz past ud2 / ud2 if bogus complete-connect status mismatched
         0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus thread handle
         0x48, 0x31, 0xd2, // xor rdx, rdx
         0xb8, 0xcf, 0x01, 0x00, 0x00, // mov eax, service

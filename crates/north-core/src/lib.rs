@@ -10,6 +10,7 @@ pub mod file;
 pub mod multiwait;
 pub mod object;
 pub mod object_namespace;
+pub mod port;
 pub mod scheduler;
 pub mod security;
 pub mod sync;
@@ -36,6 +37,7 @@ impl NtStatus {
     pub const NOT_FOUND: Self = Self(0xC000_0225);
     pub const OBJECT_NAME_COLLISION: Self = Self(0xC000_0035);
     pub const OBJECT_PATH_NOT_FOUND: Self = Self(0xC000_003A);
+    pub const PORT_DISCONNECTED: Self = Self(0xC000_0037);
     pub const OBJECT_PATH_SYNTAX_INVALID: Self = Self(0xC000_003B);
     pub const PIPE_NOT_AVAILABLE: Self = Self(0xC000_00AB);
     pub const INVALID_CID: Self = Self(0xC000_000B);

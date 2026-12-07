@@ -5,8 +5,8 @@ owner = "lpc"
 target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
 evidence_class = "black-box"
 confidence = "low"
-implementation = "crates/north-core/src/system_calls.rs"
-tests = ["analysis/evidence/NT-LPC-0004-blackbox-alpcblock.json: Windows build 20348 behavioral probes"]
+implementation = "crates/north-core/src/port.rs"
+tests = ["crates/north-core/src/port.rs: host unit tests", "analysis/evidence/NT-LPC-0004-blackbox-alpcblock.json: Windows build 20348 behavioral probes"]
 
 [behavior]
 summary = "Alpc connection attempts to named ports with no accepting server block until accepted rather than failing or completing."
