@@ -298,6 +298,131 @@ impl<const N: usize> Default for PortWaiterTable<N> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PortReceiveWaiter {
+    thread: usize,
+    receiver: usize,
+    continuation: PortWaitContinuation,
+}
+
+/// Snapshot of a registered blocking receive waiter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PortReceiveWaiterSnapshot {
+    pub thread: usize,
+    pub receiver: usize,
+    pub output_address: u64,
+    pub address_space_root: u64,
+}
+
+/// Fixed-capacity registry of threads blocked in NtReplyWaitReceivePort. The
+/// port queue remains the completion storage: senders enqueue first, then the
+/// waiter is made schedulable and its resumed syscall continuation performs
+/// the ordinary receive/dequeue/copy path. This preserves FIFO ordering and
+/// reply-context tracking without letting the sender depend on user memory.
+#[derive(Clone, Copy, Debug)]
+pub struct PortReceiveWaiterTable<const N: usize> {
+    entries: [Option<PortReceiveWaiter>; N],
+}
+
+impl<const N: usize> PortReceiveWaiterTable<N> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { entries: [None; N] }
+    }
+
+    #[must_use]
+    pub fn snapshot(&self, thread: usize) -> Option<PortReceiveWaiterSnapshot> {
+        self.entries.iter().flatten().find_map(|waiter| {
+            (waiter.thread == thread).then_some(PortReceiveWaiterSnapshot {
+                thread: waiter.thread,
+                receiver: waiter.receiver,
+                output_address: waiter.continuation.output_address,
+                address_space_root: waiter.continuation.address_space_root,
+            })
+        })
+    }
+
+    #[must_use]
+    pub fn contains_thread(&self, thread: usize) -> bool {
+        self.entries
+            .iter()
+            .flatten()
+            .any(|waiter| waiter.thread == thread)
+    }
+
+    #[must_use]
+    pub fn has_capacity_for(&self, thread: usize) -> bool {
+        self.contains_thread(thread) || self.entries.iter().any(Option::is_none)
+    }
+
+    pub fn insert(
+        &mut self,
+        thread: usize,
+        receiver: usize,
+        continuation: PortWaitContinuation,
+    ) -> Result<(), NtStatus> {
+        if self.contains_thread(thread) {
+            return Err(NtStatus::UNSUCCESSFUL);
+        }
+        let Some(slot) = self.entries.iter_mut().find(|slot| slot.is_none()) else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+        *slot = Some(PortReceiveWaiter {
+            thread,
+            receiver,
+            continuation,
+        });
+        Ok(())
+    }
+
+    pub fn remove(&mut self, thread: usize) -> bool {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|slot| slot.is_some_and(|waiter| waiter.thread == thread))
+        else {
+            return false;
+        };
+        self.entries[index] = None;
+        true
+    }
+
+    /// Take the waiter registration for a thread that has been selected to
+    /// resume. The registration is single-use even though the queued message
+    /// remains stored in the port until the resumed continuation receives it.
+    pub fn take(&mut self, thread: usize) -> Option<PortWaitContinuation> {
+        let index = self
+            .entries
+            .iter()
+            .position(|slot| slot.is_some_and(|waiter| waiter.thread == thread))?;
+        self.entries[index].take().map(|waiter| waiter.continuation)
+    }
+
+    /// Wake one waiting receiver for `receiver` after the sender has enqueued
+    /// a message. Returns false when no matching waiter is currently waiting.
+    pub fn wake_receiver<const THREADS: usize>(
+        &mut self,
+        receiver: usize,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> bool {
+        let Some(waiter) = self.entries.iter().flatten().find(|waiter| {
+            waiter.receiver == receiver
+                && scheduler
+                    .thread(waiter.thread)
+                    .is_ok_and(|thread| thread.state == ThreadState::Waiting)
+        }) else {
+            return false;
+        };
+        scheduler.wake(waiter.thread).is_ok()
+    }
+}
+
+impl<const N: usize> Default for PortReceiveWaiterTable<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Construct the narrow x64 connection-request envelope shape observed in
 /// NT-LPC-0005: a 0x28-byte header, type 0xa, a nonzero message-id slot, and
 /// raw connection payload bytes after the header. Kernel-generated client
@@ -1443,6 +1568,53 @@ pub fn nt_request_port<
     }
 }
 
+/// NtRequestPort variant that wakes a registered blocking receiver after the
+/// datagram has been enqueued. Queue insertion remains first so the resumed
+/// receiver observes the same FIFO storage as a synchronous nonblocking receive.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_request_port_with_receive_waiters<
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+    const THREADS: usize,
+    const RECEIVE_WAITERS: usize,
+>(
+    handles: &HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    receive_waiters: &mut PortReceiveWaiterTable<RECEIVE_WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    port_handle: u32,
+    message_bytes: &[u8],
+) -> NtStatus {
+    let object = match resolve_port_handle(handles, port_handle) {
+        Ok(object) => object,
+        Err(status) => return status,
+    };
+    let Some(snapshot) = ports.snapshot(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    if validate_port_message(message_bytes, snapshot.max_message_length).is_err()
+        || message_type(message_bytes) != Some(PORT_MESSAGE_TYPE_NEW_MESSAGE)
+    {
+        return NtStatus::INVALID_PARAMETER;
+    }
+    let Some(partner) = snapshot.partner else {
+        return NtStatus::PORT_DISCONNECTED;
+    };
+    let context = ports.allocate_message_context();
+    let Ok(message) = datagram_envelope(message_bytes, context) else {
+        return NtStatus::INVALID_PARAMETER;
+    };
+    match ports.enqueue_message(partner, message) {
+        Ok(()) => {
+            let _ = receive_waiters.wake_receiver(partner, scheduler);
+            NtStatus::SUCCESS
+        }
+        Err(status) => status,
+    }
+}
+
 /// Narrow NtRequestWaitReplyPort marshalling foundation. NT-LPC-0008 records
 /// unconditional type-one rewriting, rejection of a nonzero low input message
 /// id, and kernel-owned correlation fields. True timeoutless thread blocking
@@ -1505,10 +1677,12 @@ pub fn nt_request_wait_reply_port_blocking<
     const PENDING: usize,
     const THREADS: usize,
     const WAITERS: usize,
+    const RECEIVE_WAITERS: usize,
 >(
     handles: &HandleTable<H>,
     ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
     waiters: &mut PortWaiterTable<WAITERS>,
+    receive_waiters: &mut PortReceiveWaiterTable<RECEIVE_WAITERS>,
     scheduler: &mut Scheduler<THREADS>,
     port_handle: u32,
     message_bytes: &[u8],
@@ -1554,6 +1728,7 @@ pub fn nt_request_wait_reply_port_blocking<
         waiters.remove(thread);
         return Err(status);
     }
+    let _ = receive_waiters.wake_receiver(partner, scheduler);
     match ports.receive_matching_reply(object, context, output) {
         Ok(Some(len)) => {
             waiters.remove(thread);
@@ -1658,6 +1833,78 @@ pub fn nt_reply_wait_receive_port<
         }
     }
     nt_port_receive_message(handles, ports, port_handle, output)
+}
+
+/// Scheduler-integrated blocking NtReplyWaitReceivePort foundation. Output
+/// pointer probing is necessarily performed by the syscall layer before this
+/// core state transition. Waiter capacity is preflighted before delivering an
+/// optional reply so failure cannot leave a half-completed reply-plus-wait.
+/// The internal STATUS_PENDING result means the scheduler transition was made;
+/// the syscall continuation must resume, consume the registration, perform the
+/// ordinary receive, and produce the final user-visible result.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_reply_wait_receive_port_blocking<
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+    const THREADS: usize,
+    const WAITERS: usize,
+    const RECEIVE_WAITERS: usize,
+>(
+    handles: &HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    waiters: &mut PortWaiterTable<WAITERS>,
+    receive_waiters: &mut PortReceiveWaiterTable<RECEIVE_WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    port_handle: u32,
+    reply: Option<&[u8]>,
+    output: &mut [u8],
+    continuation: PortWaitContinuation,
+) -> Result<usize, NtStatus> {
+    let object = resolve_port_handle(handles, port_handle)?;
+    if ports.kind(object).is_none() {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    let Some(thread) = scheduler.current_thread() else {
+        return Err(NtStatus::UNSUCCESSFUL);
+    };
+    let running = scheduler
+        .thread(thread)
+        .is_ok_and(|thread| thread.state == ThreadState::Running);
+    if !running {
+        return Err(NtStatus::UNSUCCESSFUL);
+    }
+    if !receive_waiters.has_capacity_for(thread) {
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    receive_waiters.insert(thread, object, continuation)?;
+    if let Some(reply) = reply {
+        let status =
+            nt_reply_port_with_waiters(handles, ports, waiters, scheduler, port_handle, reply);
+        if status != NtStatus::SUCCESS {
+            receive_waiters.remove(thread);
+            return Err(status);
+        }
+    }
+    match ports.receive_message(object, output) {
+        Ok(len) => {
+            receive_waiters.remove(thread);
+            return Ok(len);
+        }
+        Err(NtStatus::TIMEOUT) => {}
+        Err(status) => {
+            receive_waiters.remove(thread);
+            return Err(status);
+        }
+    }
+    match scheduler.block_current() {
+        Ok(_) => Err(NtStatus::PENDING),
+        Err(_) => {
+            receive_waiters.remove(thread);
+            Err(NtStatus::UNSUCCESSFUL)
+        }
+    }
 }
 
 /// Disconnect both endpoints of a connected pair. Disconnecting an already
@@ -2266,6 +2513,7 @@ mod tests {
         assert_eq!(scheduler.schedule_next().unwrap(), client_thread);
         let server_thread = scheduler.spawn(8, 1).unwrap();
         let mut waiters = PortWaiterTable::<1>::new();
+        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
         let request = typed_port_message(b"ping", 0xffff, 0, 0xdead_beef);
         let continuation = PortWaitContinuation {
             output_address: 0x5555_1000,
@@ -2277,6 +2525,7 @@ mod tests {
                 &handles,
                 &mut ports,
                 &mut waiters,
+                &mut receive_waiters,
                 &mut scheduler,
                 client_handle,
                 &request,
@@ -2359,6 +2608,7 @@ mod tests {
         assert_eq!(scheduler.schedule_next().unwrap(), client_thread);
         let _server_thread = scheduler.spawn(8, 1).unwrap();
         let mut waiters = PortWaiterTable::<1>::new();
+        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
         let request = typed_port_message(b"one", 0xffff, 0, 0);
         let continuation = PortWaitContinuation {
             output_address: 0x1000,
@@ -2370,6 +2620,7 @@ mod tests {
                 &handles,
                 &mut ports,
                 &mut waiters,
+                &mut receive_waiters,
                 &mut scheduler,
                 client_handle,
                 &request,
@@ -2383,6 +2634,7 @@ mod tests {
                 &handles,
                 &mut ports,
                 &mut waiters,
+                &mut receive_waiters,
                 &mut scheduler,
                 server_handle,
                 &request,
@@ -2399,6 +2651,207 @@ mod tests {
             nt_port_receive_message(&handles, &mut ports, server_handle, &mut received),
             Err(NtStatus::TIMEOUT)
         );
+    }
+
+    #[test]
+    fn blocking_receive_registers_and_datagram_wakes_receiver() {
+        let (_objects, handles, mut ports, client_handle, server_handle) = accepted_pair();
+        let mut scheduler = Scheduler::<2>::new();
+        let server_thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next().unwrap(), server_thread);
+        let client_thread = scheduler.spawn(8, 1).unwrap();
+        let mut waiters = PortWaiterTable::<1>::new();
+        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
+        let continuation = PortWaitContinuation {
+            output_address: 0x7777_1000,
+            address_space_root: 0x3333,
+        };
+        let mut output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        assert_eq!(
+            nt_reply_wait_receive_port_blocking(
+                &handles,
+                &mut ports,
+                &mut waiters,
+                &mut receive_waiters,
+                &mut scheduler,
+                server_handle,
+                None,
+                &mut output,
+                continuation,
+            ),
+            Err(NtStatus::PENDING)
+        );
+        assert_eq!(
+            scheduler.thread(server_thread).unwrap().state,
+            ThreadState::Waiting
+        );
+        assert_eq!(scheduler.current_thread(), Some(client_thread));
+        assert_eq!(
+            receive_waiters.snapshot(server_thread),
+            Some(PortReceiveWaiterSnapshot {
+                thread: server_thread,
+                receiver: 2,
+                output_address: 0x7777_1000,
+                address_space_root: 0x3333,
+            })
+        );
+
+        let datagram = typed_port_message(b"ping", PORT_MESSAGE_TYPE_NEW_MESSAGE, 0, 0);
+        assert_eq!(
+            nt_request_port_with_receive_waiters(
+                &handles,
+                &mut ports,
+                &mut receive_waiters,
+                &mut scheduler,
+                client_handle,
+                &datagram,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            scheduler.thread(server_thread).unwrap().state,
+            ThreadState::Ready
+        );
+        assert_eq!(receive_waiters.take(server_thread), Some(continuation));
+        let len =
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut output).unwrap();
+        assert_eq!(
+            u16::from_le_bytes([output[4], output[5]]),
+            PORT_MESSAGE_TYPE_DATAGRAM
+        );
+        assert_eq!(&output[PORT_MESSAGE_HEADER_LENGTH..len], b"ping");
+    }
+
+    #[test]
+    fn blocking_receive_rolls_back_registration_when_optional_reply_fails() {
+        let (_objects, handles, mut ports, _client_handle, server_handle) = accepted_pair();
+        let mut scheduler = Scheduler::<2>::new();
+        let server_thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next().unwrap(), server_thread);
+        let _client_thread = scheduler.spawn(8, 1).unwrap();
+        let mut waiters = PortWaiterTable::<1>::new();
+        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
+        let continuation = PortWaitContinuation {
+            output_address: 0x9999_1000,
+            address_space_root: 0,
+        };
+        let mut malformed = typed_port_message(b"bad", PORT_MESSAGE_TYPE_REPLY, 1, 1);
+        malformed[2..4].copy_from_slice(&(PORT_MESSAGE_HEADER_LENGTH as u16 - 1).to_le_bytes());
+        let mut output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        assert_eq!(
+            nt_reply_wait_receive_port_blocking(
+                &handles,
+                &mut ports,
+                &mut waiters,
+                &mut receive_waiters,
+                &mut scheduler,
+                server_handle,
+                Some(&malformed),
+                &mut output,
+                continuation,
+            ),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert!(receive_waiters.snapshot(server_thread).is_none());
+        assert_eq!(
+            scheduler.thread(server_thread).unwrap().state,
+            ThreadState::Running
+        );
+    }
+
+    #[test]
+    fn synchronous_request_wakes_blocking_server_receiver() {
+        let (_objects, handles, mut ports, client_handle, server_handle) = accepted_pair();
+        let mut scheduler = Scheduler::<2>::new();
+        let server_thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next().unwrap(), server_thread);
+        let client_thread = scheduler.spawn(8, 1).unwrap();
+        let mut waiters = PortWaiterTable::<1>::new();
+        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
+        let continuation = PortWaitContinuation {
+            output_address: 0x8888_1000,
+            address_space_root: 0,
+        };
+        let mut output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        assert_eq!(
+            nt_reply_wait_receive_port_blocking(
+                &handles,
+                &mut ports,
+                &mut waiters,
+                &mut receive_waiters,
+                &mut scheduler,
+                server_handle,
+                None,
+                &mut output,
+                continuation,
+            ),
+            Err(NtStatus::PENDING)
+        );
+
+        let request = typed_port_message(b"ping", 0xffff, 0, 0);
+        assert_eq!(
+            nt_request_wait_reply_port_blocking(
+                &handles,
+                &mut ports,
+                &mut waiters,
+                &mut receive_waiters,
+                &mut scheduler,
+                client_handle,
+                &request,
+                &mut output,
+                continuation,
+            ),
+            Err(NtStatus::PENDING)
+        );
+        assert_eq!(
+            scheduler.thread(server_thread).unwrap().state,
+            ThreadState::Running
+        );
+        assert_eq!(
+            scheduler.thread(client_thread).unwrap().state,
+            ThreadState::Waiting
+        );
+        assert_eq!(scheduler.current_thread(), Some(server_thread));
+        assert_eq!(receive_waiters.take(server_thread), Some(continuation));
+
+        let mut received = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        let len =
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut received).unwrap();
+        assert_eq!(&received[PORT_MESSAGE_HEADER_LENGTH..len], b"ping");
+        let message_id = u32::from_le_bytes([
+            received[PORT_MESSAGE_ID_OFFSET],
+            received[PORT_MESSAGE_ID_OFFSET + 1],
+            received[PORT_MESSAGE_ID_OFFSET + 2],
+            received[PORT_MESSAGE_ID_OFFSET + 3],
+        ]);
+        let context = u64::from_le_bytes([
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET],
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 1],
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 2],
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 3],
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 4],
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 5],
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 6],
+            received[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 7],
+        ]);
+        let reply = typed_port_message(b"pong", PORT_MESSAGE_TYPE_REPLY, message_id, context);
+        assert_eq!(
+            nt_reply_port_with_waiters(
+                &handles,
+                &mut ports,
+                &mut waiters,
+                &mut scheduler,
+                server_handle,
+                &reply,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            scheduler.thread(client_thread).unwrap().state,
+            ThreadState::Ready
+        );
+        let staged = waiters.take_completed(client_thread).unwrap();
+        assert_eq!(&staged.bytes()[PORT_MESSAGE_HEADER_LENGTH..], b"pong");
     }
 
     #[test]

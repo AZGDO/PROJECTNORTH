@@ -1,0 +1,210 @@
+{
+  "probe": "NtReplyWaitReceivePort",
+  "pid": 4524,
+  "empty_queue_blocks_then_datagram_wakes": {
+    "blocked_before_send": true,
+    "send": "0x0",
+    "completion": {
+      "status": "0x0",
+      "lengths": "0x2c0004",
+      "type": 3,
+      "payload": "ping",
+      "header": "04002c0003000000ac11000000000000141c000000000000dc10000000000000198b080000000000",
+      "finished": true
+    }
+  },
+  "already_queued_datagram": {
+    "send": "0x0",
+    "completion": {
+      "status": "0x0",
+      "lengths": "0x2c0004",
+      "type": 3,
+      "payload": "ping",
+      "header": "04002c0003000000ac11000000000000141c000000000000c4180000000000001e8b080000000000",
+      "finished": true
+    }
+  },
+  "null_output": {
+    "before_send": {
+      "status": "0xc0000005",
+      "finished": true
+    }
+  },
+  "unaligned_output": {
+    "four_byte": {
+      "before_send": {
+        "finished": false
+      },
+      "send": "0x0",
+      "after_send": {
+        "status": "0x0",
+        "finished": true
+      }
+    },
+    "two_byte": {
+      "before_send": {
+        "status": "0x80000002",
+        "finished": true
+      }
+    }
+  },
+  "partial_output": {
+    "0x28": {
+      "before_send": {
+        "finished": false
+      },
+      "send": "0x0",
+      "after_send": {
+        "status": "0xc0000005",
+        "finished": true
+      }
+    },
+    "0x20": {
+      "before_send": {
+        "status": "0xc0000005",
+        "finished": true
+      }
+    },
+    "0x80": {
+      "before_send": {
+        "finished": false
+      },
+      "send": "0x0",
+      "after_send": {
+        "status": "0x0",
+        "finished": true
+      }
+    }
+  },
+  "valid_reply_then_wait_receive": {
+    "setup_receive": {
+      "status": "0x0",
+      "lengths": "0x2c0004",
+      "type": 1,
+      "payload": "sync",
+      "header": "04002c0001000000ac11000000000000a41a000000000000c4180000000000003e8b080000000000",
+      "finished": true
+    },
+    "blocked_after_valid_reply": true,
+    "datagram_send": "0x0",
+    "reply_wait_receive_completion": {
+      "status": "0x0",
+      "lengths": "0x2c0004",
+      "type": 3,
+      "payload": "next",
+      "header": "04002c0003000000ac11000000000000141c000000000000dc10000000000000418b080000000000",
+      "finished": true
+    },
+    "synchronous_client_finished": true,
+    "synchronous_client_status": "0x0",
+    "synchronous_client_payload": "pong"
+  },
+  "invalid_reply": {
+    "total_below_header": {
+      "setup_receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 1,
+        "payload": "sync",
+        "header": "04002c0001000000ac11000000000000f41e000000000000dc10000000000000468b080000000000",
+        "finished": true
+      },
+      "completion": {
+        "status": "0xc000000d",
+        "lengths": "0x0",
+        "type": 0,
+        "payload": "\u0000\u0000\u0000\u0000",
+        "header": "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "finished": true
+      }
+    },
+    "request_type": {
+      "setup_receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 1,
+        "payload": "sync",
+        "header": "04002c0001000000ac11000000000000b80b000000000000c4180000000000004d8b080000000000",
+        "finished": true
+      },
+      "completion": {
+        "finished": false
+      }
+    }
+  },
+  "reply_output_order": {
+    "valid_reply_null_output": {
+      "setup_receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 1,
+        "payload": "sync",
+        "header": "04002c0001000000ac11000000000000c006000000000000c418000000000000548b080000000000",
+        "finished": true
+      },
+      "initial_completion": {
+        "status": "0xc0000005",
+        "finished": true
+      },
+      "client_finished_before_datagram": false,
+      "client_status_before_datagram": null
+    },
+    "malformed_reply_null_output": {
+      "setup_receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 1,
+        "payload": "sync",
+        "header": "04002c0001000000ac110000000000006817000000000000c4180000000000005b8b080000000000",
+        "finished": true
+      },
+      "initial_completion": {
+        "status": "0xc0000005",
+        "finished": true
+      },
+      "client_finished_before_datagram": false,
+      "client_status_before_datagram": null
+    },
+    "mismatched_reply_valid_output": {
+      "setup_receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 1,
+        "payload": "sync",
+        "header": "04002c0001000000ac11000000000000181e000000000000c418000000000000628b080000000000",
+        "finished": true
+      },
+      "initial_completion": {
+        "status": "0xc0000702",
+        "lengths": "0x0",
+        "type": 0,
+        "payload": "\u0000\u0000\u0000\u0000",
+        "header": "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "finished": true
+      },
+      "client_finished_before_datagram": false,
+      "client_status_before_datagram": null
+    },
+    "valid_reply_partial_header_output": {
+      "setup_receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 1,
+        "payload": "sync",
+        "header": "04002c0001000000ac110000000000001419000000000000c418000000000000698b080000000000",
+        "finished": true
+      },
+      "initial_completion": {
+        "finished": false
+      },
+      "client_finished_before_datagram": true,
+      "client_status_before_datagram": "0x0",
+      "datagram_send": "0x0",
+      "after_datagram_completion": {
+        "status": "0xc0000005",
+        "finished": true
+      },
+      "client_finished_after_datagram": false
+    }
+  }
+}

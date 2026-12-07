@@ -190,6 +190,8 @@ static mut PROOF_PORTS: north_core::port::PortObjectTable<8, 2, 2> =
     north_core::port::PortObjectTable::new();
 static mut PROOF_PORT_WAITERS: north_core::port::PortWaiterTable<1> =
     north_core::port::PortWaiterTable::new();
+static mut PROOF_PORT_RECEIVE_WAITERS: north_core::port::PortReceiveWaiterTable<1> =
+    north_core::port::PortReceiveWaiterTable::new();
 static mut WAIT_EVENT_HANDLE: u32 = u32::MAX;
 static mut WAIT_THREAD_RESUMED: u8 = 0;
 static mut OBJECT_CLOSE_COUNT: u32 = 0;
@@ -4583,9 +4585,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             Err(status) => return u64::from(status.0),
         };
         if service == SYSCALL_REQUEST_PORT_SERVICE {
-            let status = north_core::port::nt_request_port(
+            let receive_waiters =
+                unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORT_RECEIVE_WAITERS) };
+            let user_threads = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREADS) };
+            let status = north_core::port::nt_request_port_with_receive_waiters(
                 handles,
                 ports,
+                receive_waiters,
+                user_threads.scheduler_mut(),
                 argument0 as u32,
                 &message[..len],
             );
@@ -5424,7 +5431,18 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let ports = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORTS) };
-        if argument3 == 0 || !unsafe { probe_user_writable_memory(root, argument3, 4) } {
+        if argument3 & 3 != 0 {
+            return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
+        }
+        if argument3 == 0
+            || !unsafe {
+                probe_user_writable_memory(
+                    root,
+                    argument3,
+                    north_core::port::PORT_MESSAGE_HEADER_LENGTH,
+                )
+            }
+        {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         if let Err(status) = validate_boot_port_handle(handles, ports, argument0 as u32) {
@@ -5440,13 +5458,71 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
         };
         let mut received = [0u8; north_core::port::PORT_MAX_MESSAGE_LENGTH];
-        return match north_core::port::nt_reply_wait_receive_port(
+        let waiters = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORT_WAITERS) };
+        let receive_waiters = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORT_RECEIVE_WAITERS) };
+        let user_threads = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREADS) };
+        let Some(current_thread) = user_threads.scheduler().current_thread() else {
+            return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+        };
+        let continuation = north_core::port::PortWaitContinuation {
+            output_address: argument3,
+            address_space_root: root,
+        };
+        let result = north_core::port::nt_reply_wait_receive_port_blocking(
             handles,
             ports,
+            waiters,
+            receive_waiters,
+            user_threads.scheduler_mut(),
             argument0 as u32,
             reply,
             &mut received,
-        ) {
+            continuation,
+        );
+        if result == Err(north_core::NtStatus::PENDING) {
+            let Some(next_thread) = user_threads.scheduler().current_thread() else {
+                return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+            };
+            if !unsafe {
+                switch_user_thread_after_scheduler_transition(current_thread, next_thread)
+            } {
+                return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+            }
+            if receive_waiters.take(current_thread).is_none() {
+                return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+            }
+            let received_len = match north_core::port::nt_port_receive_message(
+                handles,
+                ports,
+                argument0 as u32,
+                &mut received,
+            ) {
+                Ok(len) => len,
+                Err(status) => return u64::from(status.0),
+            };
+            if !unsafe {
+                write_user_memory(
+                    root,
+                    continuation.output_address,
+                    received.as_ptr(),
+                    received_len,
+                )
+            } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            if argument1 != 0 {
+                let zero = 0u64.to_le_bytes();
+                if !unsafe { write_user_memory(root, argument1, zero.as_ptr(), 8) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+            }
+            serial::print_str(
+                "NORTH: blocking lpc receive wakeup proof ok
+",
+            );
+            return 0;
+        }
+        return match result {
             Ok(received_len) => {
                 if !unsafe { write_user_memory(root, argument3, received.as_ptr(), received_len) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
@@ -5556,10 +5632,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             output_address: argument2,
             address_space_root: root,
         };
+        let receive_waiters = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORT_RECEIVE_WAITERS) };
         let result = north_core::port::nt_request_wait_reply_port_blocking(
             handles,
             ports,
             waiters,
+            receive_waiters,
             user_threads.scheduler_mut(),
             argument0 as u32,
             &request[..request_len],
@@ -19459,17 +19537,17 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x02, 0x07, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // require PORT_REPLY_MESSAGE_MISMATCH
-        0x48, 0xb8, 0x78, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
-        0x00, // server-communication output cell
-        0x44, 0x8b, 0x10, // server communication handle
-        0x48, 0x31, 0xd2, // null PortContext output
-        0x4d, 0x31, 0xc0, // no reply to send
+        0xe9, 0x28, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90,
+        0x90, // skip obsolete empty-queue TIMEOUT probe: production receive now blocks
+        0x44, 0x8b, 0x10, // skipped server communication handle load
+        0x48, 0x31, 0xd2, // skipped null PortContext output
+        0x4d, 0x31, 0xc0, // skipped no reply to send
         0x49, 0xb9, 0x80, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
-        0x00, // empty-queue receive buffer
-        0xb8, 0x0b, 0x00, 0x00, 0x00, // NtReplyWaitReceivePort server receive
-        0x0f, 0x05, // syscall
+        0x00, // skipped empty-queue receive buffer
+        0xb8, 0x0b, 0x00, 0x00, 0x00, // skipped NtReplyWaitReceivePort server receive
+        0x0f, 0x05, // skipped syscall
         0x3d, 0x02, 0x01, 0x00, 0x00, 0x74, 0x02, 0x0f,
-        0x0b, // require TIMEOUT: rejected request was not enqueued
+        0x0b, // skipped legacy TIMEOUT assertion
         0x48, 0xb8, 0x04, 0x00, 0x2c, 0x00, 0xff, 0xff, 0x00,
         0x00, // mov rax, lengths with arbitrary input type 0xffff
         0x48, 0xa3, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -19539,13 +19617,16 @@ unsafe fn enter_syscall_user_mode_proof(
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof
-        // appended synchronous-LPC activation, wakeup validation, and continuation jump
-        0xb8, 0x22, 0x00, 0x00, 0x00, 0x48, 0xbb, 0x10, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
-        0x48, 0xc7, 0x03, 0x01, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x85, 0xc0, 0x74, 0x02, 0x0f, 0x0b,
-        0x48, 0xb8, 0x80, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x8b, 0x40, 0x04, 0x83, 0xf8,
-        0x02, 0x74, 0x02, 0x0f, 0x0b, 0x48, 0xb8, 0x80, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
-        0x8b, 0x40, 0x28, 0x3d, 0x70, 0x6f, 0x6e, 0x67, 0x74, 0x02, 0x0f, 0x0b, 0x90, 0xe9, 0x6b,
-        0xff, 0xff, 0xff,
+        // appended synchronous-LPC activation, explicit yield, wakeup validation, and continuation jump
+        0x48, 0xbb, 0x10, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0xc7, 0x03, 0x01, 0x00,
+        0x00, 0x00, 0xb8, 0x46, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x85, 0xc0, 0x74, 0x02, 0x0f, 0x0b,
+        0x48, 0xb8, 0x70, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x44, 0x8b, 0x10, 0x48, 0xba,
+        0x00, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x49, 0xb8, 0x80, 0x2c, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x4d, 0x31, 0xc9, 0xb8, 0x22, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x85, 0xc0,
+        0x74, 0x02, 0x0f, 0x0b, 0x48, 0xb8, 0x80, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x8b,
+        0x40, 0x04, 0x3d, 0x02, 0x00, 0x00, 0x00, 0x74, 0x02, 0x0f, 0x0b, 0x48, 0xb8, 0x80, 0x2c,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x8b, 0x40, 0x28, 0x3d, 0x70, 0x6f, 0x6e, 0x67, 0x74,
+        0x02, 0x0f, 0x0b, 0x90, 0xe9, 0x38, 0xff, 0xff, 0xff,
     ];
     if code.len() > 32768 {
         serial::print_str(

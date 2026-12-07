@@ -1,0 +1,44 @@
+id = "NT-LPC-0010"
+title = "NtReplyWaitReceivePort blocking receive composition"
+state = "specified"
+owner = "lpc"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/port.rs"
+tests = [
+  "analysis/evidence/NT-LPC-0010-blackbox-reply-wait-receive.json: blocking, output validation, reply composition, and completion-fault probes",
+  "cargo test --workspace: blocking receive registration, datagram wakeup, synchronous-request wakeup, and waiter capacity unit tests",
+  "scripts/run_boot_proof.py: cooperative ring3 server blocks in NtReplyWaitReceivePort before the client request and resumes exactly in the syscall continuation",
+]
+
+[behavior]
+summary = "NtReplyWaitReceivePort validates the receive output before evaluating or sending the optional reply. The output must be at least four-byte aligned and must permit writing the 0x28-byte PORT_MESSAGE header at entry; entry probing does not require capacity for the complete eventual message. Null or header-unwritable output returns STATUS_ACCESS_VIOLATION, and two-byte-aligned output returns STATUS_DATATYPE_MISALIGNMENT before any reply is sent. A valid correlated type-two reply is then delivered before the caller waits; the synchronous client can complete while the reply-wait-receive caller remains blocked on an empty queue. Reply validation errors such as malformed length or mismatched correlation complete immediately without sending the reply. If no message is already queued, the caller blocks until a message arrives; a valid type-zero client datagram wakes it and is received as type three in FIFO order. A message already queued before the call completes synchronously. If the output header was valid at entry but is too short for the complete received message, the receive caller completes with STATUS_ACCESS_VIOLATION after message arrival; when a valid optional reply was supplied, that reply may already have completed its client successfully."
+preconditions = [
+  "accepted and completed connected port pair",
+  "single-processor or externally synchronized proof execution",
+  "x64 PORT_MESSAGE header layout and reply correlation established by NT-LPC-0006 through NT-LPC-0009",
+]
+requirements = [
+  "receive-output validation precedes optional-reply validation and optional-reply delivery",
+  "output requires at least four-byte alignment and writability of the 0x28-byte header at entry",
+  "entry validation does not require capacity for the complete eventual received message beyond the header",
+  "null or header-unwritable output returns STATUS_ACCESS_VIOLATION before a reply is sent",
+  "two-byte-aligned output returns STATUS_DATATYPE_MISALIGNMENT before a reply is sent",
+  "a supplied malformed reply returns its validation error without being delivered",
+  "a supplied mismatched-correlation reply returns STATUS_PORT_REPLY_MESSAGE_MISMATCH without being delivered",
+  "a valid correlated type-two reply is delivered before the caller blocks for a receive",
+  "an empty queue blocks the caller rather than returning a timeout or pending sentinel",
+  "an already queued message is consumed synchronously without blocking",
+  "a type-zero client datagram waking the waiter is received as type three",
+  "completion-time output shortness or invalidation belongs to the receiving thread and does not retroactively fail an already successful optional reply",
+]
+uncertainty = [
+  "probe build is not a declared target build",
+  "exact Microsoft-internal waiter storage, locking, cancellation, alertability, port-close wakeups, and thread-termination ordering remain unknown",
+  "a type-one optional reply was observed not to complete immediately and appeared to be treated as no delivered reply, but the full type matrix for the optional reply remains unprobed",
+  "connection-request wake ordering, queue-full behavior, view/callback attributes, impersonation, and asymmetric client/server endpoint differences remain unprobed or unimplemented",
+]
+
+[provenance]
+notes = "Externally visible behavior probed live through ntdll on Windows using controlled port pairs. Specification is behavioral prose; no implementation code copied."
