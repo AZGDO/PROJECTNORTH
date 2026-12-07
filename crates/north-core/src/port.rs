@@ -14,7 +14,11 @@ pub const PORT_MAX_MESSAGE_LENGTH: usize = 0x288;
 pub const PORT_MESSAGE_HEADER_LENGTH: usize = 0x28;
 pub const PORT_ALL_ACCESS: u32 = 0x001f_0001;
 pub const ALPC_SEND_VALID_FLAGS: u32 = 0x0000_000f;
+pub const PORT_MESSAGE_TYPE_REQUEST: u16 = 0x0001;
+pub const PORT_MESSAGE_TYPE_REPLY: u16 = 0x0002;
 pub const PORT_MESSAGE_TYPE_CONNECTION_REQUEST: u16 = 0x000a;
+pub const PORT_MESSAGE_ID_OFFSET: usize = 0x18;
+pub const PORT_MESSAGE_REPLY_CONTEXT_OFFSET: usize = 0x20;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PortKind {
@@ -102,6 +106,49 @@ pub fn validate_port_message(bytes: &[u8], maximum_length: usize) -> Result<usiz
     Ok(total_length)
 }
 
+fn message_type(bytes: &[u8]) -> Option<u16> {
+    (bytes.len() >= PORT_MESSAGE_HEADER_LENGTH).then(|| u16::from_le_bytes([bytes[4], bytes[5]]))
+}
+
+fn message_context(bytes: &[u8]) -> Option<PortMessageContext> {
+    (bytes.len() >= PORT_MESSAGE_HEADER_LENGTH).then(|| PortMessageContext {
+        message_id: u32::from_le_bytes([
+            bytes[PORT_MESSAGE_ID_OFFSET],
+            bytes[PORT_MESSAGE_ID_OFFSET + 1],
+            bytes[PORT_MESSAGE_ID_OFFSET + 2],
+            bytes[PORT_MESSAGE_ID_OFFSET + 3],
+        ]),
+        reply_context: u64::from_le_bytes([
+            bytes[PORT_MESSAGE_REPLY_CONTEXT_OFFSET],
+            bytes[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 1],
+            bytes[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 2],
+            bytes[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 3],
+            bytes[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 4],
+            bytes[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 5],
+            bytes[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 6],
+            bytes[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 7],
+        ]),
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PortMessageContext {
+    message_id: u32,
+    reply_context: u64,
+}
+
+impl PortMessageContext {
+    fn matches_reply(self, reply: Self) -> bool {
+        // NT-LPC-0006 probes accept a zero offset-0x20 reply context while
+        // rejecting a nonzero context that differs from the received request.
+        // Whether zero is a wildcard or a distinct non-callback mode remains
+        // specification uncertainty; this fixed foundation preserves the
+        // externally observed acceptance behavior without claiming the cause.
+        self.message_id == reply.message_id
+            && (reply.reply_context == 0 || reply.reply_context == self.reply_context)
+    }
+}
+
 /// Construct the narrow x64 connection-request envelope shape observed in
 /// NT-LPC-0005: a 0x28-byte header, type 0xa, a nonzero message-id slot, and
 /// raw connection payload bytes after the header. Kernel-generated client
@@ -119,7 +166,8 @@ pub fn connection_request_envelope(
     storage[0..2].copy_from_slice(&(payload.len() as u16).to_le_bytes());
     storage[2..4].copy_from_slice(&(total_length as u16).to_le_bytes());
     storage[4..6].copy_from_slice(&PORT_MESSAGE_TYPE_CONNECTION_REQUEST.to_le_bytes());
-    storage[16..20].copy_from_slice(&message_id.to_le_bytes());
+    storage[PORT_MESSAGE_ID_OFFSET..PORT_MESSAGE_ID_OFFSET + 4]
+        .copy_from_slice(&message_id.to_le_bytes());
     storage[PORT_MESSAGE_HEADER_LENGTH..total_length].copy_from_slice(payload);
     PortMessage::copy_from(&storage[..total_length])
 }
@@ -139,6 +187,7 @@ struct PortEntry<const MESSAGES: usize, const PENDING: usize> {
     message_head: usize,
     message_count: usize,
     messages: [Option<PortMessage>; MESSAGES],
+    reply_contexts: [Option<PortMessageContext>; MESSAGES],
     connection_message: Option<PortMessage>,
 }
 
@@ -158,6 +207,7 @@ impl<const MESSAGES: usize, const PENDING: usize> PortEntry<MESSAGES, PENDING> {
             message_head: 0,
             message_count: 0,
             messages: [None; MESSAGES],
+            reply_contexts: [None; MESSAGES],
             connection_message: None,
         }
     }
@@ -222,6 +272,37 @@ impl<const MESSAGES: usize, const PENDING: usize> PortEntry<MESSAGES, PENDING> {
         self.message_head = (self.message_head + 1) % MESSAGES;
         self.message_count -= 1;
         message
+    }
+
+    fn can_track_reply_context(&self) -> bool {
+        self.reply_contexts.iter().any(Option::is_none)
+    }
+
+    fn track_reply_context(&mut self, context: PortMessageContext) -> bool {
+        let Some(slot) = self.reply_contexts.iter_mut().find(|slot| slot.is_none()) else {
+            return false;
+        };
+        *slot = Some(context);
+        true
+    }
+
+    fn has_reply_context(&self, reply: PortMessageContext) -> bool {
+        self.reply_contexts
+            .iter()
+            .flatten()
+            .any(|context| context.matches_reply(reply))
+    }
+
+    fn consume_reply_context(&mut self, reply: PortMessageContext) -> bool {
+        let Some(slot) = self
+            .reply_contexts
+            .iter_mut()
+            .find(|slot| slot.is_some_and(|context| context.matches_reply(reply)))
+        else {
+            return false;
+        };
+        *slot = None;
+        true
     }
 
     fn snapshot(&self) -> PortSnapshot {
@@ -413,6 +494,16 @@ impl<const PORTS: usize, const MESSAGES: usize, const PENDING: usize>
         entry.enqueue(message)
     }
 
+    fn has_reply_context(&self, sender: usize, reply: PortMessageContext) -> bool {
+        self.entry(sender)
+            .is_some_and(|entry| entry.has_reply_context(reply))
+    }
+
+    fn consume_reply_context(&mut self, sender: usize, reply: PortMessageContext) -> bool {
+        self.entry_mut(sender)
+            .is_some_and(|entry| entry.consume_reply_context(reply))
+    }
+
     fn receive_message(&mut self, receiver: usize, output: &mut [u8]) -> Result<usize, NtStatus> {
         let Some(entry) = self.entry(receiver) else {
             return Err(NtStatus::INVALID_HANDLE);
@@ -424,11 +515,23 @@ impl<const PORTS: usize, const MESSAGES: usize, const PENDING: usize>
             return Err(NtStatus::BUFFER_TOO_SMALL);
         }
         let len = message.len();
+        let request_context = if message_type(message.bytes()) == Some(PORT_MESSAGE_TYPE_REQUEST) {
+            message_context(message.bytes())
+        } else {
+            None
+        };
+        if request_context.is_some() && !entry.can_track_reply_context() {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        }
         output[..len].copy_from_slice(message.bytes());
         let Some(entry) = self.entry_mut(receiver) else {
             return Err(NtStatus::INVALID_HANDLE);
         };
         let _ = entry.dequeue();
+        if let Some(context) = request_context {
+            let tracked = entry.track_reply_context(context);
+            debug_assert!(tracked);
+        }
         Ok(len)
     }
 }
@@ -939,8 +1042,24 @@ fn send_message_to_partner<
     let Ok(message) = PortMessage::copy_from(message_bytes) else {
         return NtStatus::INVALID_PARAMETER;
     };
+    let reply_context = if message_type(message.bytes()) == Some(PORT_MESSAGE_TYPE_REPLY) {
+        message_context(message.bytes())
+    } else {
+        None
+    };
+    if let Some(context) = reply_context {
+        if !ports.has_reply_context(object, context) {
+            return NtStatus::PORT_REPLY_MESSAGE_MISMATCH;
+        }
+    }
     match ports.enqueue_message(partner, message) {
-        Ok(()) => NtStatus::SUCCESS,
+        Ok(()) => {
+            if let Some(context) = reply_context {
+                let consumed = ports.consume_reply_context(object, context);
+                debug_assert!(consumed);
+            }
+            NtStatus::SUCCESS
+        }
         Err(status) => status,
     }
 }
@@ -1076,12 +1195,72 @@ mod tests {
     use std::vec::Vec;
 
     fn port_message(payload: &[u8]) -> Vec<u8> {
+        typed_port_message(payload, 0, 0, 0)
+    }
+
+    fn typed_port_message(
+        payload: &[u8],
+        message_type: u16,
+        message_id: u32,
+        reply_context: u64,
+    ) -> Vec<u8> {
         let total = PORT_MESSAGE_HEADER_LENGTH + payload.len();
         let mut bytes = std::vec![0u8; total];
         bytes[..2].copy_from_slice(&(payload.len() as u16).to_le_bytes());
         bytes[2..4].copy_from_slice(&(total as u16).to_le_bytes());
+        bytes[4..6].copy_from_slice(&message_type.to_le_bytes());
+        bytes[PORT_MESSAGE_ID_OFFSET..PORT_MESSAGE_ID_OFFSET + 4]
+            .copy_from_slice(&message_id.to_le_bytes());
+        bytes[PORT_MESSAGE_REPLY_CONTEXT_OFFSET..PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 8]
+            .copy_from_slice(&reply_context.to_le_bytes());
         bytes[PORT_MESSAGE_HEADER_LENGTH..].copy_from_slice(payload);
         bytes
+    }
+
+    fn accepted_pair() -> (
+        ObjectTable<16>,
+        HandleTable<16>,
+        PortObjectTable<4, 2, 2>,
+        u32,
+        u32,
+    ) {
+        let (mut objects, mut handles, mut ports, directory, listener_handle) = listener();
+        let connect = nt_connect_port(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            &directory,
+            "northport",
+            PORT_ALL_ACCESS,
+            None,
+            true,
+        )
+        .unwrap();
+        let request = nt_listen_port(&handles, &ports, listener_handle).unwrap();
+        let bytes = request.message.unwrap().bytes().to_vec();
+        let outcome = nt_accept_connect_port_request(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            &bytes,
+            true,
+            PORT_ALL_ACCESS,
+        )
+        .unwrap();
+        let PortAcceptOutcome::Accepted { server_handle, .. } = outcome else {
+            panic!("accept must succeed");
+        };
+        assert_eq!(
+            nt_complete_connect_port(&handles, &mut ports, server_handle),
+            NtStatus::SUCCESS
+        );
+        (
+            objects,
+            handles,
+            ports,
+            connect.client_handle,
+            server_handle,
+        )
     }
 
     fn listener() -> (
@@ -1314,6 +1493,57 @@ mod tests {
         );
     }
     #[test]
+    fn reply_validation_keys_message_id_and_nonzero_opaque_context() {
+        let (_objects, handles, mut ports, client_handle, server_handle) = accepted_pair();
+        let request = typed_port_message(b"ping", PORT_MESSAGE_TYPE_REQUEST, 0x1234, 0x5678);
+        assert_eq!(
+            nt_alpc_send_wait(&handles, &mut ports, client_handle, &request, 0),
+            NtStatus::SUCCESS
+        );
+        let mut received = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        let len =
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut received).unwrap();
+        assert_eq!(&received[..len], request.as_slice());
+
+        let wrong_id = typed_port_message(b"pong", PORT_MESSAGE_TYPE_REPLY, 0x1235, 0x5678);
+        assert_eq!(
+            nt_reply_port(&handles, &mut ports, server_handle, &wrong_id),
+            NtStatus::PORT_REPLY_MESSAGE_MISMATCH
+        );
+        let wrong_context = typed_port_message(b"pong", PORT_MESSAGE_TYPE_REPLY, 0x1234, 0x5679);
+        assert_eq!(
+            nt_reply_port(&handles, &mut ports, server_handle, &wrong_context),
+            NtStatus::PORT_REPLY_MESSAGE_MISMATCH
+        );
+        let correct = typed_port_message(b"pong", PORT_MESSAGE_TYPE_REPLY, 0x1234, 0x5678);
+        assert_eq!(
+            nt_reply_port(&handles, &mut ports, server_handle, &correct),
+            NtStatus::SUCCESS
+        );
+        let mut reply = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        let len = nt_port_receive_message(&handles, &mut ports, client_handle, &mut reply).unwrap();
+        assert_eq!(&reply[..len], correct.as_slice());
+    }
+
+    #[test]
+    fn zero_reply_opaque_context_is_accepted_for_matching_message_id() {
+        let (_objects, handles, mut ports, client_handle, server_handle) = accepted_pair();
+        let request = typed_port_message(b"ping", PORT_MESSAGE_TYPE_REQUEST, 0xabcd, 0xef01);
+        assert_eq!(
+            nt_alpc_send_wait(&handles, &mut ports, client_handle, &request, 0),
+            NtStatus::SUCCESS
+        );
+        let mut received = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        let _ =
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut received).unwrap();
+        let zero_context_reply = typed_port_message(b"pong", PORT_MESSAGE_TYPE_REPLY, 0xabcd, 0);
+        assert_eq!(
+            nt_reply_port(&handles, &mut ports, server_handle, &zero_context_reply),
+            NtStatus::SUCCESS
+        );
+    }
+
+    #[test]
     fn connection_request_can_be_matched_and_accepted_without_internal_object() {
         let (mut objects, mut handles, mut ports, directory, listener_handle) = listener();
         let connect = nt_connect_port(
@@ -1333,6 +1563,15 @@ mod tests {
         assert_eq!(
             u16::from_le_bytes([bytes[4], bytes[5]]),
             PORT_MESSAGE_TYPE_CONNECTION_REQUEST
+        );
+        assert_eq!(
+            u32::from_le_bytes([
+                bytes[PORT_MESSAGE_ID_OFFSET],
+                bytes[PORT_MESSAGE_ID_OFFSET + 1],
+                bytes[PORT_MESSAGE_ID_OFFSET + 2],
+                bytes[PORT_MESSAGE_ID_OFFSET + 3],
+            ]),
+            connect.client_object as u32
         );
 
         assert_eq!(

@@ -1,0 +1,18 @@
+id = "NT-LPC-0006"
+title = "LPC reply-header validation keys"
+state = "specified"
+owner = "lpc"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/port.rs"
+tests = ["crates/north-core/src/port.rs: host unit tests", "scripts/probe_nt_lpc_reply_validation.py: live Windows reply-validation probe", "analysis/evidence/NT-LPC-0006-blackbox-reply-validation.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "On x64, a type-2 reply to a received type-1 request is keyed by the little-endian message-id field at offset 0x18. Corrupting client-identity fields at offsets 0x08 or 0x10, or the high four bytes at offset 0x1c, did not affect reply acceptance. Zeroing identity/context fields while preserving the offset-0x18 message id succeeded. Corrupting the nonzero opaque eight-byte field at offset 0x20 to another nonzero value was rejected with 0xc0000702; the exact semantic meaning of that opaque field remains unproven. A rejected reply does not consume the request: retrying with the copied correct header succeeds and releases the waiting client."
+preconditions = ["user caller", "accepted and completed connected port pair", "server has received a type-1 client request"]
+requirements = ["type-2 replies preserving the request offset-0x18 message id can succeed", "changing the offset-0x18 message id rejects with 0xc0000702", "changing client identity fields at offsets 0x08 or 0x10 does not reject", "changing offset 0x1c does not reject", "changing the nonzero opaque field at offset 0x20 to another nonzero value rejects with 0xc0000702", "zeroing the opaque field while preserving the message id can succeed", "a rejected reply leaves the client wait available for a corrected retry"]
+uncertainty = ["probe build is not a declared target build", "the semantic name and lifetime rule of the opaque offset-0x20 field are unproven", "multiple simultaneous outstanding requests are unprobed", "message-id uniqueness/allocation rules are unprobed", "reply type values other than 2 are unprobed", "whether zero opaque context is a wildcard or a distinct non-callback mode is unprobed"]
+
+[provenance]
+notes = "Field validation probed live through ntdll on a Windows host by controlled black-box mutation; implementation must be clean-room Rust from this specification."

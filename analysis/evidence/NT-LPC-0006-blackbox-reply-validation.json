@@ -1,0 +1,86 @@
+{
+  "spec": "NT-LPC-0006",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "interpretation": {
+    "message_id_offset": "0x18 little-endian u32",
+    "opaque_context_offset": "0x20 little-endian u64",
+    "corrupt_message_id_low": "0xc0000702",
+    "corrupt_message_id_high": "0x0",
+    "corrupt_nonzero_opaque_context": "0xc0000702",
+    "zero_opaque_context_with_matching_message_id": "0x0",
+    "client_identity_fields_do_not_reject": "offsets 0x08 and 0x10 mutations returned 0x0",
+    "rejected_reply_retry": "corrected retry returned 0x0 and released the client"
+  },
+  "probe_output": {
+    "listen": "0x0",
+    "accept": "0x0",
+    "complete": "0x0",
+    "connect": "0x0",
+    "rounds": {
+      "copy_full_header": {
+        "receive": "0x0",
+        "mutated_reply": "0x0",
+        "corrected_retry": null,
+        "client": "0x0",
+        "client_payload": "pong",
+        "client_type": 2,
+        "request_header": "04002c0001000000b808000000000000b0190000000000005c0b00000000000062b1050000000000"
+      },
+      "zero_identity_and_opaque_except_message_id": {
+        "receive": "0x0",
+        "mutated_reply": "0x0",
+        "corrected_retry": null,
+        "client": "0x0",
+        "client_payload": "pong",
+        "client_type": 2,
+        "request_header": "04002c0001000000b80800000000000024230000000000005c0b00000000000064b1050000000000"
+      },
+      "corrupt_client_process_offset_0x08": {
+        "receive": "0x0",
+        "mutated_reply": "0x0",
+        "corrected_retry": null,
+        "client": "0x0",
+        "client_payload": "pong",
+        "client_type": 2,
+        "request_header": "04002c0001000000b80800000000000050090000000000005c0b00000000000066b1050000000000"
+      },
+      "corrupt_client_thread_offset_0x10": {
+        "receive": "0x0",
+        "mutated_reply": "0x0",
+        "corrected_retry": null,
+        "client": "0x0",
+        "client_payload": "pong",
+        "client_type": 2,
+        "request_header": "04002c0001000000b808000000000000b8040000000000005c0b00000000000068b1050000000000"
+      },
+      "corrupt_message_id_offset_0x18": {
+        "receive": "0x0",
+        "mutated_reply": "0xc0000702",
+        "corrected_retry": "0x0",
+        "client": "0x0",
+        "client_payload": "pong",
+        "client_type": 2,
+        "request_header": "04002c0001000000b80800000000000054030000000000005c0b0000000000006ab1050000000000"
+      },
+      "corrupt_message_id_high_offset_0x1c": {
+        "receive": "0x0",
+        "mutated_reply": "0x0",
+        "corrected_retry": null,
+        "client": "0x0",
+        "client_payload": "pong",
+        "client_type": 2,
+        "request_header": "04002c0001000000b8080000000000001c0a0000000000005c0b0000000000006cb1050000000000"
+      },
+      "corrupt_opaque_offset_0x20": {
+        "receive": "0x0",
+        "mutated_reply": "0xc0000702",
+        "corrected_retry": "0x0",
+        "client": "0x0",
+        "client_payload": "pong",
+        "client_type": 2,
+        "request_header": "04002c0001000000b80800000000000098160000000000005c0b0000000000006eb1050000000000"
+      }
+    }
+  }
+}
