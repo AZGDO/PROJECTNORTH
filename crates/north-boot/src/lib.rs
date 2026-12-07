@@ -4420,11 +4420,57 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
     }
     if service == SYSCALL_CONNECT_PORT_SERVICE || service == SYSCALL_ALPC_CONNECT_PORT_SERVICE {
-        serial::print_str(
-            "NORTH: port connect proof ok
-",
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument1 == 0 {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        }
+        let mut name_storage = [0u8; 128];
+        let Some(name_len) =
+            (unsafe { copy_user_unicode_ascii(root, argument1, &mut name_storage) })
+        else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        let mut name_bytes = &name_storage[..name_len];
+        if name_bytes.first() == Some(&b'\\') {
+            name_bytes = &name_bytes[1..];
+        }
+        if name_bytes.is_empty() || name_bytes.contains(&b'\\') {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        }
+        let Ok(name) = core::str::from_utf8(name_bytes) else {
+            return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        };
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let ports = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORTS) };
+        let directory = unsafe { &*core::ptr::addr_of!(PROOF_OBJECT_DIRECTORY) };
+        let connected = north_core::port::nt_connect_port(
+            objects,
+            handles,
+            ports,
+            directory,
+            name,
+            0x001f_0003,
+            None,
+            false,
         );
-        return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+        return match connected {
+            Ok(result) => {
+                let bytes = u64::from(result.client_handle).to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 8) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                serial::print_str(
+                    "NORTH: port connect proof ok
+",
+                );
+                u64::from(result.status.0)
+            }
+            Err(status) => u64::from(status.0),
+        };
     }
     if service == SYSCALL_COMPLETE_CONNECT_PORT_SERVICE {
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
@@ -4982,16 +5028,46 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if argument3 > 0x288 {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
+        let parsed_name = if argument1 == 0 {
+            None
+        } else {
+            match unsafe { copy_object_attributes_name(root, argument1) } {
+                Ok(name) => name,
+                Err(status) => return u64::from(status.0),
+            }
+        };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let ports = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORTS) };
-        let created = north_core::port::nt_create_port(
-            objects,
-            handles,
-            ports,
-            0x001f_0003,
-            argument3 as usize,
-        );
+        let created = if let Some(parsed) = parsed_name.as_ref().filter(|p| p.named) {
+            let directory = match unsafe { resolve_parent_directory(parsed.root_directory) } {
+                Ok(directory) => directory,
+                Err(status) => return u64::from(status.0),
+            };
+            let Some(name) = core::str::from_utf8(&parsed.storage[..parsed.len]).ok() else {
+                return u64::from(north_core::NtStatus::OBJECT_NAME_INVALID.0);
+            };
+            north_core::port::nt_create_named_port(
+                objects,
+                handles,
+                ports,
+                directory,
+                name,
+                0x001f_0003,
+                argument3 as usize,
+                parsed.open_if,
+                parsed.case_insensitive,
+            )
+            .map(|created| created.handle)
+        } else {
+            north_core::port::nt_create_port(
+                objects,
+                handles,
+                ports,
+                0x001f_0003,
+                argument3 as usize,
+            )
+        };
         return match created {
             Ok(handle) => {
                 let bytes = u64::from(handle).to_le_bytes();
@@ -18534,6 +18610,74 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x34, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_OBJECT_NAME_NOT_FOUND / jz past ud2 / ud2 if missing value was not rejected
+        0x48, 0xb8, 0x0a, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, UNICODE_STRING length/maximum for 10-byte port name
+        0x48, 0xa3, 0x20, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [port unicode header], rax
+        0x48, 0xb8, 0x30, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, port name UTF16 buffer address
+        0x48, 0xa3, 0x28, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [port unicode buffer pointer], rax
+        0x48, 0xb8, 0x50, 0x00, 0x6f, 0x00, 0x72, 0x00, 0x74, 0x00, // mov rax, UTF16 Port
+        0x48, 0xa3, 0x30, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [port name bytes], rax
+        0x48, 0xb8, 0x58, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rax, UTF16 X
+        0x48, 0xa3, 0x38, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [port name bytes + 8], rax
+        0x48, 0xb8, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // mov rax, OBJECT_ATTRIBUTES length
+        0x48, 0xa3, 0x40, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [port object attributes], rax
+        0x31, 0xc0, // xor eax, eax
+        0x48, 0xa3, 0x48, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [port object attributes + 8], rax (null root directory)
+        0x48, 0xa3, 0x58, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [port object attributes + 24], rax (zero attributes)
+        0x48, 0xa3, 0x60, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [port object attributes + 32], rax (null security descriptor)
+        0x48, 0xa3, 0x68, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [port object attributes + 40], rax (null security qos)
+        0x48, 0xb8, 0x20, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, port unicode header address
+        0x48, 0xa3, 0x50, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov [port object attributes name pointer], rax
+        0x49, 0xba, 0x18, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, port output cell
+        0x48, 0xba, 0x40, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, named port OBJECT_ATTRIBUTES
+        0x4d, 0x31, 0xc0, // xor r8, r8 (zero connection-info length)
+        0x41, 0xb9, 0x88, 0x02, 0x00, 0x00, // mov r9d, 0x288 (maximum port message length)
+        0xb8, 0xbe, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CREATE_PORT_SERVICE
+        0x0f, 0x05, // syscall
+        0x85, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // test eax, eax / jz past ud2 / ud2 if named port creation failed
+        0x48, 0xa1, 0x18, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [port output cell]
+        0x48, 0x85, 0xc0, 0x75, 0x02, 0x0f,
+        0x0b, // test rax, rax / jnz past ud2 / ud2 if named port handle was zero
+        0x49, 0xba, 0x70, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, client port output cell
+        0x48, 0xba, 0x20, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rdx, port unicode name
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xa4, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CONNECT_PORT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x03, 0x01, 0x00, 0x00, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_PENDING / jz past ud2 / ud2 if unaccepted connect was not pending
+        0x48, 0xa1, 0x70, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov rax, [client port output cell]
+        0x48, 0x85, 0xc0, 0x75, 0x02, 0x0f,
+        0x0b, // test rax, rax / jnz past ud2 / ud2 if client port handle was zero
+        0x49, 0xba, 0x70, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, client port output cell
+        0x31, 0xd2, // xor edx, edx (null port name)
+        0x4d, 0x31, 0xc0, // xor r8, r8
+        0x4d, 0x31, 0xc9, // xor r9, r9
+        0xb8, 0xa4, 0x00, 0x00, 0x00, // mov eax, SYSCALL_CONNECT_PORT_SERVICE
+        0x0f, 0x05, // syscall
+        0x3d, 0x33, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_OBJECT_NAME_INVALID / jz past ud2 / ud2 if null port name was not rejected
         0x31, 0xc0, // xor eax, eax
         0x31, 0xd2, // xor edx, edx
         0xf7, 0xf0, // div eax: controlled terminal exception after object proof
