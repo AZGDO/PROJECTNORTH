@@ -1,0 +1,28 @@
+{
+  "spec": "NT-LPC-0005",
+  "class": "black-box",
+  "host": "windows build 20348, non-target host; low confidence",
+  "probes": {
+    "create_named_connection_port": "0x0",
+    "listen_connection_request": "0x0",
+    "connection_request_data_length": "0x3",
+    "connection_request_total_length": "0x2b",
+    "connection_request_type": "0xa",
+    "connection_request_payload": "abc",
+    "accept_null_views": "0x0",
+    "accept_outputs_server_communication_handle": "nonzero",
+    "complete_server_communication_port": "0x0",
+    "connect_after_accept_complete": "0x0",
+    "connect_maximum_message_size": "0x288",
+    "server_receive_request": "0x0",
+    "request_type": "0x1",
+    "request_total_length": "0x2c",
+    "request_payload": "ping",
+    "reply_without_copying_full_request_header": "0xc0000702",
+    "reply_copying_full_request_header": "0x0",
+    "client_request_wait_reply": "0x0",
+    "reply_type": "0x2",
+    "reply_total_length": "0x2c",
+    "reply_payload": "pong"
+  }
+}

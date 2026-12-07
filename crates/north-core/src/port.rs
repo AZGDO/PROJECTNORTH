@@ -14,6 +14,7 @@ pub const PORT_MAX_MESSAGE_LENGTH: usize = 0x288;
 pub const PORT_MESSAGE_HEADER_LENGTH: usize = 0x28;
 pub const PORT_ALL_ACCESS: u32 = 0x001f_0001;
 pub const ALPC_SEND_VALID_FLAGS: u32 = 0x0000_000f;
+pub const PORT_MESSAGE_TYPE_CONNECTION_REQUEST: u16 = 0x000a;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PortKind {
@@ -99,6 +100,28 @@ pub fn validate_port_message(bytes: &[u8], maximum_length: usize) -> Result<usiz
         return Err(NtStatus::INVALID_PARAMETER);
     }
     Ok(total_length)
+}
+
+/// Construct the narrow x64 connection-request envelope shape observed in
+/// NT-LPC-0005: a 0x28-byte header, type 0xa, a nonzero message-id slot, and
+/// raw connection payload bytes after the header. Kernel-generated client
+/// identity and the opaque fields at offsets 0x18/0x20 remain outside this
+/// deterministic foundation and are zero.
+pub fn connection_request_envelope(
+    payload: &[u8],
+    message_id: u32,
+) -> Result<PortMessage, NtStatus> {
+    let total_length = PORT_MESSAGE_HEADER_LENGTH
+        .checked_add(payload.len())
+        .filter(|total| *total <= PORT_MAX_MESSAGE_LENGTH)
+        .ok_or(NtStatus::INVALID_PARAMETER)?;
+    let mut storage = [0u8; PORT_MAX_MESSAGE_LENGTH];
+    storage[0..2].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+    storage[2..4].copy_from_slice(&(total_length as u16).to_le_bytes());
+    storage[4..6].copy_from_slice(&PORT_MESSAGE_TYPE_CONNECTION_REQUEST.to_le_bytes());
+    storage[16..20].copy_from_slice(&message_id.to_le_bytes());
+    storage[PORT_MESSAGE_HEADER_LENGTH..total_length].copy_from_slice(payload);
+    PortMessage::copy_from(&storage[..total_length])
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -321,6 +344,18 @@ impl<const PORTS: usize, const MESSAGES: usize, const PENDING: usize>
     fn has_pending_connection(&self, server: usize, client: usize) -> bool {
         self.entry(server)
             .is_some_and(|entry| entry.pending_position(client).is_some())
+    }
+
+    fn pending_connection_matching_any(&self, request_bytes: &[u8]) -> Option<(usize, usize)> {
+        self.entries.iter().flatten().find_map(|entry| {
+            (entry.kind == PortKind::Connection).then_some(entry)?;
+            (0..entry.pending_count).find_map(|position| {
+                let client = entry.pending_clients[(entry.pending_head + position) % PENDING];
+                self.connection_message(client)
+                    .filter(|message| message.bytes() == request_bytes)
+                    .map(|_| (entry.object_index, client))
+            })
+        })
     }
 
     fn remove_pending_connection(&mut self, server: usize, client: usize) -> bool {
@@ -616,7 +651,7 @@ pub fn nt_connect_port<
     if server_snapshot.kind != PortKind::Connection {
         return Err(NtStatus::OBJECT_TYPE_MISMATCH);
     }
-    let message = if let Some(bytes) = connect_message {
+    let supplied_message = if let Some(bytes) = connect_message {
         validate_port_message(bytes, server_snapshot.max_message_length)?;
         Some(PortMessage::copy_from(bytes)?)
     } else {
@@ -626,6 +661,23 @@ pub fn nt_connect_port<
     let client_object = objects
         .create(ObjectTypeTag::Port)
         .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    let message = match supplied_message {
+        Some(message) => Some(message),
+        None => {
+            let request = match connection_request_envelope(&[], client_object as u32) {
+                Ok(request) => request,
+                Err(status) => {
+                    let _ = objects.dereference(client_object, ObjectTypeTag::Port);
+                    return Err(status);
+                }
+            };
+            if validate_port_message(request.bytes(), server_snapshot.max_message_length).is_err() {
+                let _ = objects.dereference(client_object, ObjectTypeTag::Port);
+                return Err(NtStatus::INVALID_PARAMETER);
+            }
+            Some(request)
+        }
+    };
     if let Err(status) = ports.insert(
         client_object,
         PortKind::ClientCommunication,
@@ -749,6 +801,88 @@ pub fn nt_accept_connect_port<
     let _ = ports.remove_pending_connection(server_object, client_object);
     ports.link_connected(client_object, server_communication);
     Ok((handle, server_communication))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PortAcceptOutcome {
+    Accepted {
+        server_handle: u32,
+        server_object: usize,
+        client_object: usize,
+    },
+    Rejected {
+        client_object: usize,
+    },
+}
+
+/// Accept or reject a pending connection identified by the opaque connection
+/// request envelope returned from listen. NtAcceptConnectPort has no input
+/// server-handle argument: the request itself identifies the pending connection.
+/// This syscall-facing narrow form matches the complete deterministic request
+/// bytes. Exact kernel treatment of corrupted requests remains unprobed and
+/// mismatches are invalid parameters.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_accept_connect_port_request<
+    const OBJS: usize,
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    objects: &mut ObjectTable<OBJS>,
+    handles: &mut HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    connection_request: &[u8],
+    accept_connection: bool,
+    desired_access: u32,
+) -> Result<PortAcceptOutcome, NtStatus> {
+    let Some((server_object, client_object)) =
+        ports.pending_connection_matching_any(connection_request)
+    else {
+        return Err(NtStatus::INVALID_PARAMETER);
+    };
+    if !accept_connection {
+        let _ = ports.remove_pending_connection(server_object, client_object);
+        ports.disconnect(client_object);
+        return Ok(PortAcceptOutcome::Rejected { client_object });
+    }
+
+    let server_communication = objects
+        .create(ObjectTypeTag::Port)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    let max_message_length = ports
+        .snapshot(server_object)
+        .map(|snapshot| snapshot.max_message_length)
+        .unwrap_or(PORT_MAX_MESSAGE_LENGTH);
+    if let Err(status) = ports.insert(
+        server_communication,
+        PortKind::ServerCommunication,
+        max_message_length,
+    ) {
+        let _ = objects.dereference(server_communication, ObjectTypeTag::Port);
+        return Err(status);
+    }
+    let handle = match handles.open(
+        objects,
+        server_communication,
+        ObjectTypeTag::Port,
+        desired_access,
+    ) {
+        Ok(handle) => handle,
+        Err(error) => {
+            ports.remove_for_object(server_communication);
+            let _ = objects.dereference(server_communication, ObjectTypeTag::Port);
+            return Err(open_status(error));
+        }
+    };
+    let _ = objects.dereference(server_communication, ObjectTypeTag::Port);
+    let _ = ports.remove_pending_connection(server_object, client_object);
+    ports.link_connected(client_object, server_communication);
+    Ok(PortAcceptOutcome::Accepted {
+        server_handle: handle,
+        server_object: server_communication,
+        client_object,
+    })
 }
 
 /// Complete a client connection. NT-LPC-0003 records that completing an idle
@@ -1178,5 +1312,52 @@ mod tests {
             ),
             NtStatus::PORT_DISCONNECTED
         );
+    }
+    #[test]
+    fn connection_request_can_be_matched_and_accepted_without_internal_object() {
+        let (mut objects, mut handles, mut ports, directory, listener_handle) = listener();
+        let connect = nt_connect_port(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            &directory,
+            "northport",
+            PORT_ALL_ACCESS,
+            None,
+            true,
+        )
+        .unwrap();
+        let request = nt_listen_port(&handles, &ports, listener_handle).unwrap();
+        let bytes = request.message.unwrap().bytes().to_vec();
+        assert_eq!(bytes.len(), PORT_MESSAGE_HEADER_LENGTH);
+        assert_eq!(
+            u16::from_le_bytes([bytes[4], bytes[5]]),
+            PORT_MESSAGE_TYPE_CONNECTION_REQUEST
+        );
+
+        assert_eq!(
+            nt_accept_connect_port_request(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                &[0u8; PORT_MESSAGE_HEADER_LENGTH],
+                true,
+                PORT_ALL_ACCESS,
+            ),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        let outcome = nt_accept_connect_port_request(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            &bytes,
+            true,
+            PORT_ALL_ACCESS,
+        )
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            PortAcceptOutcome::Accepted { client_object, .. } if client_object == connect.client_object
+        ));
     }
 }
