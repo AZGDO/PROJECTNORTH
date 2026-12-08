@@ -17,6 +17,7 @@ REQUIRED = [
     "docs/architecture.md",
     "docs/compatibility.md",
     "docs/performance.md",
+    "docs/benchmarks.md",
     "docs/reverse-engineering.md",
     "docs/testing.md",
     "analysis/compatibility-matrix.toml",
