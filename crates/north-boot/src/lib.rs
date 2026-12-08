@@ -11659,6 +11659,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     }
     if service == SYSCALL_DUPLICATE_OBJECT_SERVICE {
         const CURRENT_PROCESS_PSEUDO_HANDLE: u64 = u64::MAX;
+        const CURRENT_THREAD_PSEUDO_HANDLE: u64 = u64::MAX - 1;
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         // Probe-corrected NT-OB-0038/NT-OB-0041: a null target-output pointer
         // is valid and still duplicates, while a nonzero faulty output is
@@ -11671,7 +11672,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         {
             return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
         }
-        if argument1 > u64::from(u32::MAX) && argument1 != CURRENT_PROCESS_PSEUDO_HANDLE {
+        if argument1 > u64::from(u32::MAX)
+            && argument1 != CURRENT_PROCESS_PSEUDO_HANDLE
+            && argument1 != CURRENT_THREAD_PSEUDO_HANDLE
+        {
             return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
         }
         let Some(desired_access) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
@@ -11711,6 +11715,33 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 objects,
                 handles,
                 process_object,
+                desired_access as u32,
+                handle_attributes as u32,
+                options as u32,
+            )
+        } else if argument1 == CURRENT_THREAD_PSEUDO_HANDLE {
+            let index =
+                unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PROOF_THREAD_OBJECT_INDEX)) };
+            let thread_object = if index == usize::MAX {
+                match objects.create(north_core::object::ObjectTypeTag::Thread) {
+                    Ok(created) => {
+                        unsafe {
+                            core::ptr::write_volatile(
+                                core::ptr::addr_of_mut!(PROOF_THREAD_OBJECT_INDEX),
+                                created,
+                            )
+                        };
+                        created
+                    }
+                    Err(_) => return u64::from(north_core::NtStatus::INSUFFICIENT_RESOURCES.0),
+                }
+            } else {
+                index
+            };
+            north_core::system_calls::nt_duplicate_thread_pseudo_handle(
+                objects,
+                handles,
+                thread_object,
                 desired_access as u32,
                 handle_attributes as u32,
                 options as u32,

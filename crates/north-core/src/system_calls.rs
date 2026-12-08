@@ -8747,6 +8747,10 @@ pub const PROCESS_ALL_ACCESS: u32 = 0x001f_ffff;
 pub const PROCESS_GENERIC_READ_ACCESS: u32 = 0x0002_1410;
 pub const PROCESS_GENERIC_WRITE_ACCESS: u32 = 0x0002_3bea;
 pub const PROCESS_GENERIC_EXECUTE_ACCESS: u32 = 0x0012_1001;
+pub const THREAD_ALL_ACCESS: u32 = 0x001f_ffff;
+pub const THREAD_GENERIC_READ_ACCESS: u32 = 0x0002_0848;
+pub const THREAD_GENERIC_WRITE_ACCESS: u32 = 0x0002_1437;
+pub const THREAD_GENERIC_EXECUTE_ACCESS: u32 = 0x0012_1800;
 
 pub const DUPLICATE_CLOSE_SOURCE: u32 = 0x0000_0001;
 pub const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
@@ -8862,6 +8866,61 @@ pub fn nt_duplicate_process_pseudo_handle<const N: usize, const H: usize>(
         map_process_generic_access(desired_access)
     };
     let duplicate = match handles.open(objects, process_object, ObjectTypeTag::Process, access) {
+        Ok(handle) => handle,
+        Err(error) => return Err(object_open_status(error)),
+    };
+    let duplicate_attributes = if options & DUPLICATE_SAME_ATTRIBUTES != 0 {
+        0
+    } else {
+        handle_attributes
+    } & (HANDLE_FLAG_PROTECT_FROM_CLOSE | HANDLE_FLAG_INHERIT);
+    if handles
+        .set_attributes(duplicate, duplicate_attributes)
+        .is_err()
+    {
+        let _ = handles.close(objects, duplicate);
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    Ok(duplicate)
+}
+
+fn map_thread_generic_access(mut desired_access: u32) -> u32 {
+    if desired_access & access_rights::GENERIC_READ != 0 {
+        desired_access &= !access_rights::GENERIC_READ;
+        desired_access |= THREAD_GENERIC_READ_ACCESS;
+    }
+    if desired_access & access_rights::GENERIC_WRITE != 0 {
+        desired_access &= !access_rights::GENERIC_WRITE;
+        desired_access |= THREAD_GENERIC_WRITE_ACCESS;
+    }
+    if desired_access & access_rights::GENERIC_EXECUTE != 0 {
+        desired_access &= !access_rights::GENERIC_EXECUTE;
+        desired_access |= THREAD_GENERIC_EXECUTE_ACCESS;
+    }
+    if desired_access & access_rights::GENERIC_ALL != 0 {
+        desired_access &= !access_rights::GENERIC_ALL;
+        desired_access |= THREAD_ALL_ACCESS;
+    }
+    desired_access & !access_rights::MAXIMUM_ALLOWED
+}
+
+/// Duplicate the current-thread pseudo-handle in the fixed single-thread
+/// model. The pseudo-handle is full-access and close/close-source are no-ops,
+/// while duplication creates a real handle to the fixed thread object.
+pub fn nt_duplicate_thread_pseudo_handle<const N: usize, const H: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    thread_object: usize,
+    desired_access: u32,
+    handle_attributes: u32,
+    options: u32,
+) -> Result<u32, NtStatus> {
+    let access = if options & DUPLICATE_SAME_ACCESS != 0 {
+        THREAD_ALL_ACCESS
+    } else {
+        map_thread_generic_access(desired_access)
+    };
+    let duplicate = match handles.open(objects, thread_object, ObjectTypeTag::Thread, access) {
         Ok(handle) => handle,
         Err(error) => return Err(object_open_status(error)),
     };
@@ -11047,6 +11106,59 @@ mod tests {
         assert_eq!(
             handles.resolve(maximum_allowed, ObjectTypeTag::Process, 2),
             Err(ObjectError::AccessDenied)
+        );
+    }
+
+    #[test]
+    fn duplicate_thread_pseudo_handle_maps_access_and_attributes() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<8>::new();
+        let thread = objects.create(ObjectTypeTag::Thread).unwrap();
+
+        let explicit =
+            nt_duplicate_thread_pseudo_handle(&mut objects, &mut handles, thread, 1, 3, 0).unwrap();
+        assert_eq!(
+            handles.resolve(explicit, ObjectTypeTag::Thread, 1),
+            Ok(thread)
+        );
+        assert_eq!(
+            handles.attributes(explicit),
+            Ok(HANDLE_FLAG_PROTECT_FROM_CLOSE | HANDLE_FLAG_INHERIT)
+        );
+        handles.close(&mut objects, explicit).unwrap();
+
+        let same_access = nt_duplicate_thread_pseudo_handle(
+            &mut objects,
+            &mut handles,
+            thread,
+            0,
+            3,
+            DUPLICATE_SAME_ACCESS | DUPLICATE_SAME_ATTRIBUTES,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.resolve(same_access, ObjectTypeTag::Thread, THREAD_ALL_ACCESS),
+            Ok(thread)
+        );
+        assert_eq!(handles.attributes(same_access), Ok(0));
+        handles.close(&mut objects, same_access).unwrap();
+
+        let generic_execute = nt_duplicate_thread_pseudo_handle(
+            &mut objects,
+            &mut handles,
+            thread,
+            access_rights::GENERIC_EXECUTE,
+            0,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.resolve(
+                generic_execute,
+                ObjectTypeTag::Thread,
+                THREAD_GENERIC_EXECUTE_ACCESS,
+            ),
+            Ok(thread)
         );
     }
 

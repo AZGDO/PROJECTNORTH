@@ -1,0 +1,193 @@
+{
+  "access_matrix": {
+    "desired_0": {
+      "basic": {
+        "granted_access": "0x0",
+        "handle_count": 3,
+        "status": "0x0",
+        "type_info_size": 118
+      },
+      "close": "0x0",
+      "output_nonzero": true,
+      "status": "0x0"
+    },
+    "desired_1": {
+      "basic": {
+        "granted_access": "0x1",
+        "handle_count": 3,
+        "status": "0x0",
+        "type_info_size": 118
+      },
+      "close": "0x0",
+      "output_nonzero": true,
+      "status": "0x0"
+    },
+    "desired_10000000": {
+      "basic": {
+        "granted_access": "0x1fffff",
+        "handle_count": 3,
+        "status": "0x0",
+        "type_info_size": 118
+      },
+      "close": "0x0",
+      "output_nonzero": true,
+      "status": "0x0"
+    },
+    "desired_1fffff": {
+      "basic": {
+        "granted_access": "0x1fffff",
+        "handle_count": 3,
+        "status": "0x0",
+        "type_info_size": 118
+      },
+      "close": "0x0",
+      "output_nonzero": true,
+      "status": "0x0"
+    },
+    "desired_2000000": {
+      "basic": {
+        "granted_access": "0x0",
+        "handle_count": 3,
+        "status": "0x0",
+        "type_info_size": 118
+      },
+      "close": "0x0",
+      "output_nonzero": true,
+      "status": "0x0"
+    },
+    "desired_20000000": {
+      "basic": {
+        "granted_access": "0x121800",
+        "handle_count": 3,
+        "status": "0x0",
+        "type_info_size": 118
+      },
+      "close": "0x0",
+      "output_nonzero": true,
+      "status": "0x0"
+    },
+    "desired_2000001": {
+      "basic": {
+        "granted_access": "0x1",
+        "handle_count": 3,
+        "status": "0x0",
+        "type_info_size": 118
+      },
+      "close": "0x0",
+      "output_nonzero": true,
+      "status": "0x0"
+    },
+    "desired_40000000": {
+      "basic": {
+        "granted_access": "0x21437",
+        "handle_count": 3,
+        "status": "0x0",
+        "type_info_size": 118
+      },
+      "close": "0x0",
+      "output_nonzero": true,
+      "status": "0x0"
+    },
+    "desired_80000000": {
+      "basic": {
+        "granted_access": "0x20848",
+        "handle_count": 3,
+        "status": "0x0",
+        "type_info_size": 118
+      },
+      "close": "0x0",
+      "output_nonzero": true,
+      "status": "0x0"
+    },
+    "desired_f0000000": {
+      "basic": {
+        "granted_access": "0x1fffff",
+        "handle_count": 3,
+        "status": "0x0",
+        "type_info_size": 118
+      },
+      "close": "0x0",
+      "output_nonzero": true,
+      "status": "0x0"
+    },
+    "desired_ffff": {
+      "basic": {
+        "granted_access": "0xffff",
+        "handle_count": 3,
+        "status": "0x0",
+        "type_info_size": 118
+      },
+      "close": "0x0",
+      "output_nonzero": true,
+      "status": "0x0"
+    }
+  },
+  "close_pseudo_handle": "0x0",
+  "close_source": {
+    "options_1": {
+      "basic": {
+        "granted_access": "0x0",
+        "handle_count": 3,
+        "status": "0x0",
+        "type_info_size": 118
+      },
+      "close": "0x0",
+      "output_nonzero": true,
+      "status": "0x0"
+    },
+    "options_3": {
+      "basic": {
+        "granted_access": "0x1fffff",
+        "handle_count": 3,
+        "status": "0x0",
+        "type_info_size": 118
+      },
+      "close": "0x0",
+      "output_nonzero": true,
+      "status": "0x0"
+    },
+    "options_5": {
+      "basic": {
+        "granted_access": "0x0",
+        "handle_count": 3,
+        "status": "0x0",
+        "type_info_size": 118
+      },
+      "close": "0x0",
+      "output_nonzero": true,
+      "status": "0x0"
+    },
+    "options_7": {
+      "basic": {
+        "granted_access": "0x1fffff",
+        "handle_count": 3,
+        "status": "0x0",
+        "type_info_size": 118
+      },
+      "close": "0x0",
+      "output_nonzero": true,
+      "status": "0x0"
+    }
+  },
+  "null_output": {
+    "output_nonzero": false,
+    "status": "0x0"
+  },
+  "pseudo_basic": {
+    "granted_access": "0x1fffff",
+    "handle_count": 1,
+    "status": "0x0",
+    "type_info_size": 118
+  },
+  "same_access": {
+    "basic": {
+      "granted_access": "0x1fffff",
+      "handle_count": 3,
+      "status": "0x0",
+      "type_info_size": 118
+    },
+    "close": "0x0",
+    "output_nonzero": true,
+    "status": "0x0"
+  }
+}
