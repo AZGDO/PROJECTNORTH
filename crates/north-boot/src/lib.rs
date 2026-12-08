@@ -4639,12 +4639,19 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(status.0);
         }
         let mut received = [0u8; north_core::port::PORT_MAX_MESSAGE_LENGTH];
+        let user_threads = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREADS) };
+        let sender_identity = user_threads
+            .scheduler()
+            .current_thread()
+            .map(north_core::port::fixed_model_sender_identity)
+            .unwrap_or_else(north_core::port::PortSenderIdentity::zero);
         return match north_core::port::nt_reply_wait_receive_port(
             handles,
             ports,
             argument0 as u32,
             Some(&message[..len]),
             &mut received,
+            sender_identity,
         ) {
             Ok(received_len) => {
                 if !unsafe { write_user_memory(root, argument1, received.as_ptr(), received_len) } {

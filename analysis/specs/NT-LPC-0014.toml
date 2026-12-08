@@ -1,0 +1,40 @@
+id = "NT-LPC-0014"
+title = "LPC sender process/thread identity population"
+state = "specified"
+owner = "lpc"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "medium"
+implementation = "crates/north-core/src/port.rs"
+tests = [
+  "analysis/evidence/NT-LPC-0014-blackbox-sender-identity.json: controlled sender-thread identity probes",
+  "cargo test --workspace: fixed-model sender identity population tests",
+]
+
+[behavior]
+summary = "Windows populates the PORT_MESSAGE client identity fields from the sending execution context rather than trusting caller input. In controlled same-process probes, a client-to-server type-zero datagram received as type three contained the probe process id at offset 0x08 and the exact sending thread id at offset 0x10. A server-to-client datagram likewise contained the same process id and the exact server sending thread id. A synchronous type-one request contained the exact client sending thread id; the correlated type-two reply preserved message-id/opaque correlation but its identity fields were rewritten to the exact server replying thread id. Thus identity is direction-sensitive and reply generation does not preserve the original requester's identity."
+preconditions = [
+  "user caller",
+  "accepted and completed connected port pair",
+  "both endpoints in one probe process",
+  "controlled sender threads with GetCurrentThreadId identity capture",
+  "x64 PORT_MESSAGE layout established by NT-LPC-0005 through NT-LPC-0011",
+]
+requirements = [
+  "received datagram client identity process field equals the sending process in same-process probes",
+  "received datagram client identity thread field equals the exact sending thread",
+  "received synchronous request identity thread field equals the exact client sending thread",
+  "received correlated reply identity thread field equals the exact replying thread rather than the original requester",
+  "caller-supplied client identity input is overwritten and never trusted",
+  "reply correlation message id and opaque context remain correlated with the request while identity is rewritten",
+]
+uncertainty = [
+  "probe build is not a declared target build",
+  "all probes used one user process, so cross-process identity and kernel/system-thread special cases remain unprobed",
+  "exact NT process/thread numeric allocation is outside LPC scope",
+  "PROJECTNORTH uses fixed-model synthetic process/thread identifiers until process-manager identity is integrated; this proves direction-sensitive population but not exact Windows numeric values",
+  "impersonation and security-context interactions remain unprobed",
+]
+
+[provenance]
+notes = "Externally visible behavior probed live through ntdll with controlled sender thread-id capture. Specification is behavioral prose; no implementation code copied."

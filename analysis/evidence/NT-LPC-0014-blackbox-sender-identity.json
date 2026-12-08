@@ -1,0 +1,133 @@
+{
+  "probe": "LPC sender client identity mapping",
+  "pid": 3416,
+  "main_tid": 8916,
+  "cases": [
+    {
+      "pid": 3416,
+      "main_tid": 8916,
+      "client_to_server_datagram": {
+        "sender": {
+          "tid": 8344,
+          "status": "0x0"
+        },
+        "receive": "0x0",
+        "message": {
+          "type": 3,
+          "process": 3416,
+          "thread": 8344,
+          "message_id": 6896,
+          "opaque": 772715,
+          "header": "03002b0003000000580d0000000000009820000000000000f01a0000000000006bca0b0000000000"
+        }
+      },
+      "server_to_client_datagram": {
+        "sender": {
+          "tid": 8916,
+          "status": "0x0"
+        },
+        "receiver": {
+          "tid": 6056,
+          "status": "0x0"
+        },
+        "message": {
+          "type": 3,
+          "process": 3416,
+          "thread": 8916,
+          "message_id": 6896,
+          "opaque": 772717,
+          "header": "03002b0003000000580d000000000000d422000000000000f01a0000000000006dca0b0000000000"
+        }
+      },
+      "synchronous_request_reply": {
+        "request_receive": "0x0",
+        "request": {
+          "type": 1,
+          "process": 3416,
+          "thread": 9172,
+          "message_id": 6896,
+          "opaque": 772719,
+          "header": "04002c0001000000580d000000000000d423000000000000f01a0000000000006fca0b0000000000"
+        },
+        "client_sender_tid": 9172,
+        "reply_sender_tid": 8916,
+        "reply_send": "0x0",
+        "client_completion": {
+          "tid": 9172,
+          "status": "0x0",
+          "reply": {
+            "type": 2,
+            "process": 3416,
+            "thread": 8916,
+            "message_id": 6896,
+            "opaque": 772719,
+            "header": "04002c0002000000580d000000000000d422000000000000f01a0000000000006fca0b0000000000"
+          }
+        }
+      }
+    },
+    {
+      "pid": 3416,
+      "main_tid": 8916,
+      "client_to_server_datagram": {
+        "sender": {
+          "tid": 3932,
+          "status": "0x0"
+        },
+        "receive": "0x0",
+        "message": {
+          "type": 3,
+          "process": 3416,
+          "thread": 3932,
+          "message_id": 1188,
+          "opaque": 772724,
+          "header": "03002b0003000000580d0000000000005c0f000000000000a40400000000000074ca0b0000000000"
+        }
+      },
+      "server_to_client_datagram": {
+        "sender": {
+          "tid": 8916,
+          "status": "0x0"
+        },
+        "receiver": {
+          "tid": 5748,
+          "status": "0x0"
+        },
+        "message": {
+          "type": 3,
+          "process": 3416,
+          "thread": 8916,
+          "message_id": 6896,
+          "opaque": 772726,
+          "header": "03002b0003000000580d000000000000d422000000000000f01a00000000000076ca0b0000000000"
+        }
+      },
+      "synchronous_request_reply": {
+        "request_receive": "0x0",
+        "request": {
+          "type": 1,
+          "process": 3416,
+          "thread": 8896,
+          "message_id": 6896,
+          "opaque": 772728,
+          "header": "04002c0001000000580d000000000000c022000000000000f01a00000000000078ca0b0000000000"
+        },
+        "client_sender_tid": 8896,
+        "reply_sender_tid": 8916,
+        "reply_send": "0x0",
+        "client_completion": {
+          "tid": 8896,
+          "status": "0x0",
+          "reply": {
+            "type": 2,
+            "process": 3416,
+            "thread": 8916,
+            "message_id": 6896,
+            "opaque": 772728,
+            "header": "04002c0002000000580d000000000000d422000000000000f01a00000000000078ca0b0000000000"
+          }
+        }
+      }
+    }
+  ]
+}
