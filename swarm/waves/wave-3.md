@@ -25,6 +25,15 @@ New items:
 - Namespace parsing tests
 - Retry section view lifetime tests
 - Address-space model tests
+- SSDT entry spec
+- Registry tree stress tests
+- Virtual memory state-machine tests
+- Suspend/resume semantics tests
+
+All fail before any work starts, with
+`429 Concurrent requests limit exceeded for model 'subq-savant-1.4'`.
+No code or spec was produced for them. Retry only when running agents
+complete and free concurrency slots.
 
 Cause: `429 Concurrent requests limit exceeded for model 'subq-savant-1.4'`
 when the batch exceeded the provider's concurrent request cap.

@@ -8,3 +8,8 @@ description = "Shared no_std NT scalar types and target-independent core primiti
 
 [dependencies]
 north-cm = { path = "../north-cm" }
+
+# Host-only std microbenchmark (no criterion); see benches/primitives.rs.
+[[bench]]
+name = "primitives"
+harness = false
