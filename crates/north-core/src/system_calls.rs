@@ -4759,7 +4759,10 @@ fn map_token_access(mut desired_access: u32) -> Result<u32, NtStatus> {
     }
     if desired_access & access_rights::GENERIC_READ != 0 {
         desired_access &= !access_rights::GENERIC_READ;
-        desired_access |= access_rights::READ_CONTROL | TOKEN_QUERY_ACCESS | TOKEN_DUPLICATE_ACCESS;
+        desired_access |= access_rights::READ_CONTROL
+            | TOKEN_QUERY_ACCESS
+            | TOKEN_QUERY_SOURCE_ACCESS
+            | TOKEN_DUPLICATE_ACCESS;
     }
     if desired_access & access_rights::GENERIC_WRITE != 0 {
         desired_access &= !access_rights::GENERIC_WRITE;
@@ -4771,7 +4774,8 @@ fn map_token_access(mut desired_access: u32) -> Result<u32, NtStatus> {
     }
     if desired_access & access_rights::GENERIC_EXECUTE != 0 {
         desired_access &= !access_rights::GENERIC_EXECUTE;
-        desired_access |= access_rights::READ_CONTROL | TOKEN_QUERY_SOURCE_ACCESS;
+        desired_access |=
+            access_rights::READ_CONTROL | TOKEN_ASSIGN_PRIMARY_ACCESS | TOKEN_IMPERSONATE_ACCESS;
     }
     if desired_access & access_rights::GENERIC_ALL != 0 {
         desired_access &= !access_rights::GENERIC_ALL;
@@ -8996,6 +9000,50 @@ fn normalize_event_duplicate_access(desired_access: u32) -> Result<u32, NtStatus
 /// subset of the source access unless DUPLICATE_SAME_ACCESS is selected, and a
 /// failed destination allocation leaves the source handle and object reference
 /// unchanged.
+fn normalize_token_duplicate_access(desired_access: u32) -> Result<u32, NtStatus> {
+    let accepted_input = access_rights::SPECIFIC_RIGHTS_ALL
+        | access_rights::STANDARD_RIGHTS_ALL
+        | access_rights::ACCESS_SYSTEM_SECURITY
+        | access_rights::MAXIMUM_ALLOWED
+        | access_rights::GENERIC_READ
+        | access_rights::GENERIC_WRITE
+        | access_rights::GENERIC_EXECUTE
+        | access_rights::GENERIC_ALL;
+    if desired_access & !accepted_input != 0 {
+        return Err(NtStatus::ACCESS_DENIED);
+    }
+    let requests_system_security = desired_access & access_rights::ACCESS_SYSTEM_SECURITY != 0;
+    let mut mapped = desired_access & !access_rights::ACCESS_SYSTEM_SECURITY;
+    if mapped & access_rights::GENERIC_READ != 0 {
+        mapped &= !access_rights::GENERIC_READ;
+        mapped |= access_rights::READ_CONTROL
+            | TOKEN_QUERY_ACCESS
+            | TOKEN_QUERY_SOURCE_ACCESS
+            | TOKEN_DUPLICATE_ACCESS;
+    }
+    if mapped & access_rights::GENERIC_WRITE != 0 {
+        mapped &= !access_rights::GENERIC_WRITE;
+        mapped |= access_rights::READ_CONTROL
+            | TOKEN_ADJUST_PRIVILEGES_ACCESS
+            | TOKEN_ADJUST_GROUPS_ACCESS
+            | TOKEN_ADJUST_DEFAULT_ACCESS
+            | TOKEN_ADJUST_SESSIONID_ACCESS;
+    }
+    if mapped & access_rights::GENERIC_EXECUTE != 0 {
+        mapped &= !access_rights::GENERIC_EXECUTE;
+        mapped |=
+            access_rights::READ_CONTROL | TOKEN_ASSIGN_PRIMARY_ACCESS | TOKEN_IMPERSONATE_ACCESS;
+    }
+    if mapped & access_rights::GENERIC_ALL != 0 {
+        mapped &= !access_rights::GENERIC_ALL;
+        mapped |= TOKEN_ALL_ACCESS;
+    }
+    if requests_system_security {
+        return Err(NtStatus::PRIVILEGE_NOT_HELD);
+    }
+    Ok(mapped & TOKEN_ALL_ACCESS)
+}
+
 pub fn nt_duplicate_handle<const N: usize, const H: usize>(
     objects: &mut ObjectTable<N>,
     handles: &mut HandleTable<H>,
@@ -9045,6 +9093,7 @@ pub fn nt_duplicate_handle<const N: usize, const H: usize>(
                 TIMER_ALL_ACCESS,
                 TIMER_QUERY_STATE | TIMER_MODIFY_STATE,
             )?,
+            ObjectTypeTag::Token => normalize_token_duplicate_access(desired_access)?,
             _ => desired_access,
         };
         let granted = objects
@@ -9465,6 +9514,59 @@ mod tests {
         assert_eq!(
             handles.inspect(maximum).map(|(_, _, access)| access),
             Ok(THREAD_ALL_ACCESS)
+        );
+    }
+
+    #[test]
+    fn duplicate_token_access_normalizes_generic_and_invalid_bits() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<5>::new();
+        let token = objects.create(ObjectTypeTag::Token).unwrap();
+        let source = handles
+            .open(&mut objects, token, ObjectTypeTag::Token, TOKEN_ALL_ACCESS)
+            .unwrap();
+        let read_duplicate = nt_duplicate_handle(
+            &mut objects,
+            &mut handles,
+            source,
+            access_rights::GENERIC_READ,
+            0,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.inspect(read_duplicate).map(|(_, _, access)| access),
+            Ok(0x2001a)
+        );
+        let masked = nt_duplicate_handle(&mut objects, &mut handles, source, 0xffff, 0, 0).unwrap();
+        assert_eq!(
+            handles.inspect(masked).map(|(_, _, access)| access),
+            Ok(0x1ff)
+        );
+        let maximum = nt_duplicate_handle(
+            &mut objects,
+            &mut handles,
+            source,
+            access_rights::MAXIMUM_ALLOWED,
+            0,
+            0,
+        )
+        .unwrap();
+        assert_eq!(handles.inspect(maximum).map(|(_, _, access)| access), Ok(0));
+        assert_eq!(
+            nt_duplicate_handle(
+                &mut objects,
+                &mut handles,
+                source,
+                access_rights::ACCESS_SYSTEM_SECURITY,
+                0,
+                0
+            ),
+            Err(NtStatus::PRIVILEGE_NOT_HELD)
+        );
+        assert_eq!(
+            nt_duplicate_handle(&mut objects, &mut handles, source, 0x0400_0000, 0, 0),
+            Err(NtStatus::ACCESS_DENIED)
         );
     }
 

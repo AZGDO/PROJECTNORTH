@@ -1,0 +1,135 @@
+{
+  "desired_matrix": {
+    "desired_0": {
+      "close": "0x0",
+      "granted_access": "0x0",
+      "output_nonzero": true,
+      "query": "0x0",
+      "status": "0x0"
+    },
+    "desired_1": {
+      "close": "0x0",
+      "granted_access": "0x1",
+      "output_nonzero": true,
+      "query": "0x0",
+      "status": "0x0"
+    },
+    "desired_1000000": {
+      "output_nonzero": false,
+      "status": "0xc0000061"
+    },
+    "desired_10000000": {
+      "close": "0x0",
+      "granted_access": "0xf01ff",
+      "output_nonzero": true,
+      "query": "0x0",
+      "status": "0x0"
+    },
+    "desired_1ff00": {
+      "close": "0x0",
+      "granted_access": "0x10100",
+      "output_nonzero": true,
+      "query": "0x0",
+      "status": "0x0"
+    },
+    "desired_200": {
+      "close": "0x0",
+      "granted_access": "0x0",
+      "output_nonzero": true,
+      "query": "0x0",
+      "status": "0x0"
+    },
+    "desired_2000000": {
+      "close": "0x0",
+      "granted_access": "0x0",
+      "output_nonzero": true,
+      "query": "0x0",
+      "status": "0x0"
+    },
+    "desired_20000000": {
+      "close": "0x0",
+      "granted_access": "0x20005",
+      "output_nonzero": true,
+      "query": "0x0",
+      "status": "0x0"
+    },
+    "desired_4000000": {
+      "output_nonzero": false,
+      "status": "0xc0000022"
+    },
+    "desired_40000000": {
+      "close": "0x0",
+      "granted_access": "0x201e0",
+      "output_nonzero": true,
+      "query": "0x0",
+      "status": "0x0"
+    },
+    "desired_8000000": {
+      "output_nonzero": false,
+      "status": "0xc0000022"
+    },
+    "desired_80000000": {
+      "close": "0x0",
+      "granted_access": "0x2001a",
+      "output_nonzero": true,
+      "query": "0x0",
+      "status": "0x0"
+    },
+    "desired_f0000": {
+      "close": "0x0",
+      "granted_access": "0xf0000",
+      "output_nonzero": true,
+      "query": "0x0",
+      "status": "0x0"
+    },
+    "desired_f0000000": {
+      "close": "0x0",
+      "granted_access": "0xf01ff",
+      "output_nonzero": true,
+      "query": "0x0",
+      "status": "0x0"
+    },
+    "desired_ffff": {
+      "close": "0x0",
+      "granted_access": "0x1ff",
+      "output_nonzero": true,
+      "query": "0x0",
+      "status": "0x0"
+    },
+    "desired_ffffffff": {
+      "output_nonzero": false,
+      "status": "0xc0000022"
+    }
+  },
+  "open_generic_matrix": {
+    "desired_10000000": {
+      "close": "0x0",
+      "granted_access": "0xf01ff",
+      "query": "0x0",
+      "status": "0x0"
+    },
+    "desired_20000000": {
+      "close": "0x0",
+      "granted_access": "0x20005",
+      "query": "0x0",
+      "status": "0x0"
+    },
+    "desired_40000000": {
+      "close": "0x0",
+      "granted_access": "0x201e0",
+      "query": "0x0",
+      "status": "0x0"
+    },
+    "desired_80000000": {
+      "close": "0x0",
+      "granted_access": "0x2001a",
+      "query": "0x0",
+      "status": "0x0"
+    }
+  },
+  "source_open": {
+    "granted_access": "0xf01ff",
+    "query": "0x0",
+    "status": "0x0"
+  }
+}
