@@ -8847,8 +8847,13 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             output[8..16].copy_from_slice(&image_pointer);
         }
         let copyback_length = if !is_thread
-            && argument1 as u32 == north_core::system_calls::PROCESS_HANDLE_COUNT_INFORMATION_CLASS
-        {
+            && matches!(
+                argument1 as u32,
+                north_core::system_calls::PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS
+                    | north_core::system_calls::PROCESS_KEEP_ALIVE_COUNT_INFORMATION_CLASS
+                    | north_core::system_calls::PROCESS_CHECK_STACK_EXTENTS_MODE_INFORMATION_CLASS
+                    | north_core::system_calls::PROCESS_HANDLE_COUNT_INFORMATION_CLASS
+            ) {
             capacity
         } else if !is_thread
             && argument1 as u32 == north_core::system_calls::PROCESS_AFFINITY_MASK_INFORMATION_CLASS

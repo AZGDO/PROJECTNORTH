@@ -4329,6 +4329,7 @@ pub const PROCESS_SESSION_INFORMATION_CLASS: u32 = 24;
 pub const PROCESS_WOW64_INFORMATION_CLASS: u32 = 26;
 pub const PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS: u32 = 28;
 pub const PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS: u32 = 29;
+pub const PROCESS_DEBUG_FLAGS_INFORMATION_CLASS: u32 = 31;
 pub const PROCESS_IO_PRIORITY_INFORMATION_CLASS: u32 = 33;
 pub const PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS: u32 = 34;
 pub const PROCESS_COOKIE_INFORMATION_CLASS: u32 = 36;
@@ -4343,7 +4344,11 @@ pub const PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS: u32 = 46;
 pub const PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS: u32 = 49;
 pub const PROCESS_WINDOW_INFORMATION_CLASS: u32 = 50;
 pub const PROCESS_WINDOW_INFORMATION_BYTES: usize = 80;
+pub const PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS: u32 = 54;
+pub const PROCESS_KEEP_ALIVE_COUNT_INFORMATION_CLASS: u32 = 55;
+pub const PROCESS_CHECK_STACK_EXTENTS_MODE_INFORMATION_CLASS: u32 = 59;
 pub const PROCESS_COMMAND_LINE_INFORMATION_CLASS: u32 = 60;
+pub const PROCESS_PROTECTION_INFORMATION_CLASS: u32 = 61;
 pub const PROCESS_COMMAND_LINE_INFORMATION_BYTES: usize = 100;
 pub const PROCESS_COMMAND_LINE: &[u8] = b"\"C:\\NORTH\\proof-image-xxxxxxxxxxxx.exe\" -";
 pub const PROOF_PROCESS_IMAGE_TRANSFER_ADDRESS: u64 = 0x0000_0100_0000_0000;
@@ -4423,6 +4428,7 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
             | PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS
             | PROCESS_WINDOW_INFORMATION_CLASS
             | PROCESS_COMMAND_LINE_INFORMATION_CLASS
+            | PROCESS_PROTECTION_INFORMATION_CLASS
     ) && access & PROCESS_QUERY_LIMITED_INFORMATION_ACCESS != 0
 }
 
@@ -4485,11 +4491,18 @@ pub fn validate_process_query_class_length(
         PROCESS_PRIORITY_CLASS_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_CYCLE_TIME_INFORMATION_CLASS if length == 16 => Ok(()),
         PROCESS_CYCLE_TIME_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_PROTECTION_INFORMATION_CLASS if length != 0 => Ok(()),
+        PROCESS_PROTECTION_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_KEEP_ALIVE_COUNT_INFORMATION_CLASS if length == 8 => Ok(()),
+        PROCESS_KEEP_ALIVE_COUNT_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS
         | PROCESS_WX86_INFORMATION_CLASS
         | PROCESS_PRIORITY_BOOST_INFORMATION_CLASS
         | PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS
         | PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS
+        | PROCESS_DEBUG_FLAGS_INFORMATION_CLASS
+        | PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS
+        | PROCESS_CHECK_STACK_EXTENTS_MODE_INFORMATION_CLASS
         | PROCESS_SESSION_INFORMATION_CLASS
         | PROCESS_COOKIE_INFORMATION_CLASS
         | PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS
@@ -4506,6 +4519,9 @@ pub fn validate_process_query_class_length(
         | PROCESS_PRIORITY_BOOST_INFORMATION_CLASS
         | PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS
         | PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS
+        | PROCESS_DEBUG_FLAGS_INFORMATION_CLASS
+        | PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS
+        | PROCESS_CHECK_STACK_EXTENTS_MODE_INFORMATION_CLASS
         | PROCESS_SESSION_INFORMATION_CLASS
         | PROCESS_COOKIE_INFORMATION_CLASS
         | PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS
@@ -4744,6 +4760,39 @@ pub fn nt_query_process_information_with_handle_count(
             output[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
         }
         *return_length = PROCESS_POOLED_USAGE_AND_LIMITS_INFORMATION_BYTES;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_PROTECTION_INFORMATION_CLASS {
+        if output.is_empty() {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[0] = 0;
+        *return_length = 1;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_DEBUG_FLAGS_INFORMATION_CLASS {
+        if output.len() != 4 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[0..4].copy_from_slice(&1u32.to_le_bytes());
+        *return_length = 4;
+        return NtStatus::SUCCESS;
+    }
+    if matches!(
+        information_class,
+        PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS
+            | PROCESS_KEEP_ALIVE_COUNT_INFORMATION_CLASS
+            | PROCESS_CHECK_STACK_EXTENTS_MODE_INFORMATION_CLASS
+    ) {
+        let needed = if information_class == PROCESS_KEEP_ALIVE_COUNT_INFORMATION_CLASS {
+            8
+        } else {
+            4
+        };
+        if output.len() != needed {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.fill(0);
         return NtStatus::SUCCESS;
     }
     if information_class == PROCESS_VM_COUNTERS_INFORMATION_CLASS {
@@ -10130,6 +10179,56 @@ mod tests {
             handles.inspect(maximum).map(|(_, _, access)| access),
             Ok(THREAD_ALL_ACCESS)
         );
+    }
+
+    #[test]
+    fn process_legacy_scalar_queries_preserve_return_length_quirks() {
+        let mut output = [0xa5u8; 16];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_DEBUG_FLAGS_INFORMATION_CLASS,
+                &mut output[..4],
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 4);
+        assert_eq!(u32::from_le_bytes(output[0..4].try_into().unwrap()), 1);
+        for (class, needed) in [
+            (PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS, 4usize),
+            (PROCESS_KEEP_ALIVE_COUNT_INFORMATION_CLASS, 8),
+            (PROCESS_CHECK_STACK_EXTENTS_MODE_INFORMATION_CLASS, 4),
+        ] {
+            output.fill(0xa5);
+            return_length = 0xdead;
+            assert_eq!(
+                nt_query_process_information_with_handle_count(
+                    class,
+                    &mut output[..needed],
+                    &mut return_length,
+                    0
+                ),
+                NtStatus::SUCCESS
+            );
+            assert_eq!(return_length, 0xdead);
+            assert!(output[..needed].iter().all(|byte| *byte == 0));
+        }
+        output.fill(0xa5);
+        return_length = 0;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_PROTECTION_INFORMATION_CLASS,
+                &mut output[..8],
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 1);
+        assert_eq!(output[0], 0);
+        assert!(output[1..8].iter().all(|byte| *byte == 0xa5));
     }
 
     #[test]
