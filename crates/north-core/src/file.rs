@@ -635,7 +635,16 @@ impl<const FILES: usize> Default for FileStore<FILES> {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+    use crate::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
+    use crate::system_calls::{
+        file_open_counts, nt_close, nt_create_file, nt_delete_file, nt_duplicate_handle,
+        nt_open_file, nt_query_information_file, DUPLICATE_SAME_ACCESS,
+    };
+    use crate::NtStatus;
+    use std::vec::Vec;
 
     #[test]
     fn create_dispositions_match_nt() {
@@ -689,5 +698,518 @@ mod tests {
         store.set_content_length(index, 2, 1).expect("truncate");
         assert_eq!(store.content_length(index), Some(2));
         assert!(store.set_content_length(index, u64::MAX, 1).is_err());
+    }
+
+    const FULL_ACCESS: u32 = 0x1f01ff;
+    const SHARE_ALL: u32 = 7;
+    const FILE_STANDARD_INFORMATION_CLASS: u32 = 5;
+
+    /// NT file-object lifetime in one handle close: the handle's object
+    /// reference is dropped, and the store's open record is released only
+    /// when that was the object's last reference. Duplicated handles share
+    /// one file object and one open record, so closing a duplicate must not
+    /// release the open.
+    ///
+    /// This applies the NT last-handle rule; the boot close path instead
+    /// calls `FileStore::note_close` once per handle, which is why these
+    /// tests keep the store bookkeeping here.
+    fn close_file<const N: usize, const H: usize, const FILES: usize>(
+        objects: &mut ObjectTable<N>,
+        handles: &mut HandleTable<H>,
+        store: &mut FileStore<FILES>,
+        handle: u32,
+    ) -> NtStatus {
+        let (metadata, last) = match handles.inspect(handle) {
+            Ok((object, ObjectTypeTag::File, _)) => {
+                let references = objects.references(object, ObjectTypeTag::File);
+                (
+                    objects.metadata(object, ObjectTypeTag::File).unwrap_or(0),
+                    matches!(references, Ok(1)),
+                )
+            }
+            _ => (0, false),
+        };
+        let status = nt_close(objects, handles, handle);
+        if status == NtStatus::SUCCESS && last {
+            let (index, share_delete) = file_open_counts(metadata);
+            store.note_close(index, share_delete);
+        }
+        status
+    }
+
+    fn live_file_count<const FILES: usize>(store: &FileStore<FILES>) -> usize {
+        (0..FILES)
+            .filter(|index| store.content_length(*index).is_some())
+            .count()
+    }
+
+    fn open_count<const FILES: usize>(store: &FileStore<FILES>, path: &str) -> u8 {
+        let index = store.find_index(path).expect("path present");
+        store.entries[index].as_ref().expect("entry").open_count
+    }
+
+    /// Creates a file and releases the creator's reference the way NT create
+    /// does, leaving the handle as the only owner. Returns (handle, object).
+    fn create_balanced<const N: usize, const H: usize, const FILES: usize>(
+        objects: &mut ObjectTable<N>,
+        handles: &mut HandleTable<H>,
+        store: &mut FileStore<FILES>,
+        path: &str,
+        now: u64,
+    ) -> (u32, usize) {
+        let (handle, information) = nt_create_file(
+            objects,
+            handles,
+            store,
+            path,
+            FULL_ACCESS,
+            SHARE_ALL,
+            FILE_CREATE,
+            0,
+            now,
+        )
+        .expect("create");
+        assert_eq!(information, FILE_CREATED_INFO);
+        let (object, _, _) = handles.inspect(handle).expect("handle");
+        assert_eq!(objects.references(object, ObjectTypeTag::File), Ok(2));
+        assert_eq!(objects.dereference(object, ObjectTypeTag::File), Ok(false));
+        (handle, object)
+    }
+
+    #[test]
+    fn create_open_close_sequence_keeps_object_until_last_handle() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut store = FileStore::<4>::default();
+        let (created, info) = nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\seq",
+            FULL_ACCESS,
+            SHARE_ALL,
+            FILE_CREATE,
+            0,
+            1,
+        )
+        .expect("create");
+        assert_eq!(info, FILE_CREATED_INFO);
+        let created_object = handles.inspect(created).expect("handle").0;
+        assert_eq!(
+            objects.dereference(created_object, ObjectTypeTag::File),
+            Ok(false)
+        );
+        let (opened, info) = nt_open_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\seq",
+            FULL_ACCESS,
+            SHARE_ALL,
+            2,
+        )
+        .expect("open");
+        assert_eq!(info, FILE_OPENED_INFO);
+        let opened_object = handles.inspect(opened).expect("handle").0;
+        assert_eq!(
+            objects.dereference(opened_object, ObjectTypeTag::File),
+            Ok(false)
+        );
+        assert_ne!(created, opened);
+        assert_ne!(created_object, opened_object);
+        // Each open creates its own file object; both share one store entry.
+        assert_eq!(objects.live_object_count(), 2);
+        assert_eq!(open_count(&store, "\\seq"), 2);
+        assert_eq!(
+            close_file(&mut objects, &mut handles, &mut store, created),
+            NtStatus::SUCCESS
+        );
+        // The second open and the shared store entry survive.
+        assert_eq!(objects.live_object_count(), 1);
+        assert_eq!(store.find_index("\\seq"), Some(0));
+        assert_eq!(open_count(&store, "\\seq"), 1);
+        let mut out = [0u8; 24];
+        assert_eq!(
+            nt_query_information_file(
+                &objects,
+                &handles,
+                &store,
+                opened,
+                FILE_STANDARD_INFORMATION_CLASS,
+                &mut out
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            close_file(&mut objects, &mut handles, &mut store, opened),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(objects.live_object_count(), 0);
+        assert_eq!(open_count(&store, "\\seq"), 0);
+        assert_eq!(nt_delete_file(&mut store, "\\seq"), NtStatus::SUCCESS);
+        assert_eq!(
+            nt_delete_file(&mut store, "\\seq"),
+            NtStatus::OBJECT_NAME_NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn duplicate_handle_delays_final_close() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut store = FileStore::<4>::default();
+        let (source, object) = create_balanced(&mut objects, &mut handles, &mut store, "\\dup", 0);
+        assert_eq!(objects.live_object_count(), 1);
+        assert_eq!(objects.references(object, ObjectTypeTag::File), Ok(1));
+        let duplicate = nt_duplicate_handle(
+            &mut objects,
+            &mut handles,
+            source,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+        .expect("duplicate");
+        assert_ne!(source, duplicate);
+        assert_eq!(
+            handles.handle_count_for_object(object, ObjectTypeTag::File),
+            2
+        );
+        assert_eq!(objects.references(object, ObjectTypeTag::File), Ok(2));
+        assert_eq!(
+            nt_close(&mut objects, &mut handles, source),
+            NtStatus::SUCCESS
+        );
+        // The duplicate holds the last object reference.
+        assert_eq!(objects.live_object_count(), 1);
+        assert_eq!(objects.references(object, ObjectTypeTag::File), Ok(1));
+        let mut out = [0u8; 24];
+        assert_eq!(
+            nt_query_information_file(
+                &objects,
+                &handles,
+                &store,
+                duplicate,
+                FILE_STANDARD_INFORMATION_CLASS,
+                &mut out
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            close_file(&mut objects, &mut handles, &mut store, duplicate),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(objects.live_object_count(), 0);
+        assert_eq!(
+            nt_close(&mut objects, &mut handles, duplicate),
+            NtStatus::INVALID_HANDLE
+        );
+    }
+
+    #[test]
+    fn query_information_on_closing_file_fails_with_invalid_handle() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut store = FileStore::<4>::default();
+        let (handle, _) = nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\q",
+            FULL_ACCESS,
+            SHARE_ALL,
+            FILE_CREATE,
+            0,
+            0,
+        )
+        .expect("create");
+        let mut out = [0u8; 24];
+        assert_eq!(
+            nt_query_information_file(
+                &objects,
+                &handles,
+                &store,
+                handle,
+                FILE_STANDARD_INFORMATION_CLASS,
+                &mut out
+            ),
+            NtStatus::SUCCESS
+        );
+        // Before the close the handle still resolves to a valid file object.
+        let object = handles.inspect(handle).expect("handle").0;
+        assert_eq!(objects.references(object, ObjectTypeTag::File), Ok(2));
+        assert_eq!(
+            nt_close(&mut objects, &mut handles, handle),
+            NtStatus::SUCCESS
+        );
+        // Generation bump: the stale handle value is rejected exactly.
+        assert_eq!(
+            nt_query_information_file(
+                &objects,
+                &handles,
+                &store,
+                handle,
+                FILE_STANDARD_INFORMATION_CLASS,
+                &mut out
+            ),
+            NtStatus::INVALID_HANDLE
+        );
+    }
+
+    #[test]
+    fn name_reuse_after_final_close_creates_fresh_entry() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut store = FileStore::<4>::default();
+        let (first, _) = create_balanced(&mut objects, &mut handles, &mut store, "\\n", 1);
+        let index = store.find_index("\\n").expect("present");
+        store.write_file(index, None, b"old", 1).expect("write");
+        assert_eq!(
+            nt_create_file(
+                &mut objects,
+                &mut handles,
+                &mut store,
+                "\\n",
+                FULL_ACCESS,
+                SHARE_ALL,
+                FILE_CREATE,
+                0,
+                1,
+            ),
+            Err(NtStatus::OBJECT_NAME_COLLISION)
+        );
+        assert_eq!(
+            close_file(&mut objects, &mut handles, &mut store, first),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(objects.live_object_count(), 0);
+        assert_eq!(nt_delete_file(&mut store, "\\n"), NtStatus::SUCCESS);
+        let (second, info) = nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\n",
+            FULL_ACCESS,
+            SHARE_ALL,
+            FILE_CREATE,
+            0,
+            2,
+        )
+        .expect("recreate");
+        assert_eq!(info, FILE_CREATED_INFO);
+        assert_eq!(store.find_index("\\n"), Some(index));
+        assert_eq!(store.content_length(index), Some(0));
+        assert_eq!(open_count(&store, "\\n"), 1);
+        assert_eq!(
+            nt_close(&mut objects, &mut handles, second),
+            NtStatus::SUCCESS
+        );
+    }
+
+    #[test]
+    fn invalid_handle_values_are_rejected() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut store = FileStore::<4>::default();
+        assert_eq!(
+            nt_close(&mut objects, &mut handles, 0),
+            NtStatus::INVALID_HANDLE
+        );
+        assert_eq!(
+            nt_close(&mut objects, &mut handles, 0xffff_ffff),
+            NtStatus::INVALID_HANDLE
+        );
+        let mut out = [0u8; 24];
+        for bad in [0u32, 0xffff_ffff, 0x0001_0000, 0x0001_0001] {
+            assert_eq!(
+                nt_query_information_file(
+                    &objects,
+                    &handles,
+                    &store,
+                    bad,
+                    FILE_STANDARD_INFORMATION_CLASS,
+                    &mut out
+                ),
+                NtStatus::INVALID_HANDLE
+            );
+        }
+        let (handle, _) = nt_create_file(
+            &mut objects,
+            &mut handles,
+            &mut store,
+            "\\h",
+            FULL_ACCESS,
+            SHARE_ALL,
+            FILE_CREATE,
+            0,
+            0,
+        )
+        .expect("create");
+        assert_eq!(
+            nt_close(&mut objects, &mut handles, handle),
+            NtStatus::SUCCESS
+        );
+        // The stale generation-encoded value is not a valid handle.
+        assert_eq!(
+            nt_query_information_file(
+                &objects,
+                &handles,
+                &store,
+                handle,
+                FILE_STANDARD_INFORMATION_CLASS,
+                &mut out
+            ),
+            NtStatus::INVALID_HANDLE
+        );
+        assert_eq!(handles.inspect(handle), Err(ObjectError::InvalidHandle));
+    }
+
+    #[test]
+    fn deterministic_churn_keeps_live_files_equal_to_open_handles() {
+        const OPERATIONS: usize = 500;
+        const PATHS: usize = 4;
+        const MAX_OPEN: usize = 6;
+        const HANDLE_CAPACITY: usize = 12;
+        const FILE_CAPACITY: usize = 8;
+        const OBJECT_CAPACITY: usize = 24;
+        let paths = ["\\p0", "\\p1", "\\p2", "\\p3"];
+        let mut objects = ObjectTable::<OBJECT_CAPACITY>::new();
+        let mut handles = HandleTable::<HANDLE_CAPACITY>::new();
+        let mut store = FileStore::<FILE_CAPACITY>::default();
+        // Open handles with the path each one was opened through.
+        let mut open: Vec<(u32, usize)> = Vec::new();
+        // Live file objects per path; each object owns one store open.
+        let mut path_open = [0usize; PATHS];
+        // Unlisted deterministic LCG (Numerical Recipes constants).
+        let mut state: u32 = 0x1234_5678;
+        let mut next = move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state
+        };
+        let mut creates = 0usize;
+        let mut opens = 0usize;
+        let mut closes = 0usize;
+        let mut duplicates = 0usize;
+        for step in 0..OPERATIONS {
+            let roll = next() % 10;
+            let path = (next() as usize) % PATHS;
+            if roll < 5 {
+                let disposition = if roll < 3 { FILE_OPEN_IF } else { FILE_OPEN };
+                match nt_create_file(
+                    &mut objects,
+                    &mut handles,
+                    &mut store,
+                    paths[path],
+                    FULL_ACCESS,
+                    SHARE_ALL,
+                    disposition,
+                    0,
+                    step as u64,
+                ) {
+                    Ok((handle, information)) => {
+                        if information == FILE_OPENED_INFO {
+                            opens += 1;
+                        } else {
+                            assert_eq!(information, FILE_CREATED_INFO);
+                            creates += 1;
+                        }
+                        // Release the creator's reference (NT create behavior).
+                        let object = handles.inspect(handle).expect("handle").0;
+                        assert_eq!(objects.dereference(object, ObjectTypeTag::File), Ok(false));
+                        path_open[path] += 1;
+                        open.push((handle, path));
+                    }
+                    Err(status) => {
+                        assert_eq!(status, NtStatus::OBJECT_NAME_NOT_FOUND, "step {step}");
+                    }
+                }
+            } else if roll < 8 {
+                if !open.is_empty() {
+                    let slot = (next() as usize) % open.len();
+                    let (handle, path) = open.swap_remove(slot);
+                    let object = handles.inspect(handle).expect("valid").0;
+                    let last = objects.references(object, ObjectTypeTag::File) == Ok(1);
+                    if last {
+                        path_open[path] -= 1;
+                    }
+                    assert_eq!(
+                        close_file(&mut objects, &mut handles, &mut store, handle),
+                        NtStatus::SUCCESS
+                    );
+                    closes += 1;
+                }
+            } else if !open.is_empty() {
+                let (handle, path) = open[(next() as usize) % open.len()];
+                match nt_duplicate_handle(
+                    &mut objects,
+                    &mut handles,
+                    handle,
+                    0,
+                    0,
+                    DUPLICATE_SAME_ACCESS,
+                ) {
+                    Ok(duplicate) => {
+                        open.push((duplicate, path));
+                        duplicates += 1;
+                    }
+                    Err(status) => assert_eq!(status, NtStatus::INSUFFICIENT_RESOURCES),
+                }
+            }
+            // Invariant at every step: for each path the store's open count
+            // equals its live file objects (several objects may share one
+            // entry, so entries and objects are counted per path, not
+            // globally), an entry exists exactly while the path was opened
+            // at least once (the store has no delete-on-close), and the
+            // object table holds exactly the live file objects.
+            for (index, count) in path_open.iter().enumerate() {
+                match store.find_index(paths[index]) {
+                    Some(store_index) => {
+                        let entry = store.entries[store_index].as_ref().expect("entry");
+                        assert_eq!(
+                            entry.open_count as usize, *count,
+                            "path {} step {step}",
+                            paths[index]
+                        );
+                    }
+                    None => assert_eq!(*count, 0, "path {} step {step}", paths[index]),
+                }
+            }
+            assert_eq!(
+                objects.live_object_count(),
+                path_open.iter().sum::<usize>(),
+                "step {step}"
+            );
+            // Keep the churn self-limiting so capacity exhaustion never
+            // masks the invariants above.
+            while open.len() > MAX_OPEN {
+                let (handle, path) = open.swap_remove(0);
+                let object = handles.inspect(handle).expect("valid").0;
+                if objects.references(object, ObjectTypeTag::File) == Ok(1) {
+                    path_open[path] -= 1;
+                }
+                assert_eq!(
+                    close_file(&mut objects, &mut handles, &mut store, handle),
+                    NtStatus::SUCCESS
+                );
+                closes += 1;
+            }
+        }
+        // Drain every remaining handle; all objects go away and every store
+        // entry is left with no open.
+        while let Some((handle, _)) = open.pop() {
+            assert_eq!(
+                close_file(&mut objects, &mut handles, &mut store, handle),
+                NtStatus::SUCCESS
+            );
+        }
+        assert_eq!(objects.live_object_count(), 0);
+        for path in paths {
+            if let Some(index) = store.find_index(path) {
+                assert_eq!(store.entries[index].as_ref().expect("entry").open_count, 0);
+                assert_eq!(nt_delete_file(&mut store, path), NtStatus::SUCCESS);
+            }
+        }
+        assert_eq!(live_file_count(&store), 0);
+        assert!(creates > 0 && opens > 0 && closes > 0 && duplicates > 0);
     }
 }
