@@ -4311,18 +4311,27 @@ pub const PROCESS_TIMES_INFORMATION_BYTES: usize = 32;
 pub const PROCESS_DEBUG_PORT_INFORMATION_CLASS: u32 = 7;
 pub const PROCESS_IO_COUNTERS_INFORMATION_CLASS: u32 = 2;
 pub const PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS: u32 = 12;
+pub const PROCESS_PRIORITY_CLASS_INFORMATION_CLASS: u32 = 18;
 pub const PROCESS_WX86_INFORMATION_CLASS: u32 = 19;
 pub const PROCESS_HANDLE_COUNT_INFORMATION_CLASS: u32 = 20;
 pub const PROCESS_AFFINITY_MASK_INFORMATION_CLASS: u32 = 21;
 pub const PROCESS_PRIORITY_BOOST_INFORMATION_CLASS: u32 = 22;
+pub const PROCESS_SESSION_INFORMATION_CLASS: u32 = 24;
 pub const PROCESS_WOW64_INFORMATION_CLASS: u32 = 26;
 pub const PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS: u32 = 28;
 pub const PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS: u32 = 29;
 pub const PROCESS_IO_PRIORITY_INFORMATION_CLASS: u32 = 33;
 pub const PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS: u32 = 34;
+pub const PROCESS_COOKIE_INFORMATION_CLASS: u32 = 36;
+pub const PROCESS_VM_WRITE_ACCESS: u32 = 0x20;
+pub const PROOF_PROCESS_COOKIE: u32 = 0x4e57_5252;
 pub const PROCESS_IMAGE_INFORMATION_CLASS: u32 = 37;
 pub const PROCESS_IMAGE_INFORMATION_BYTES: usize = 64;
+pub const PROCESS_CYCLE_TIME_INFORMATION_CLASS: u32 = 38;
 pub const PROCESS_PAGE_PRIORITY_INFORMATION_CLASS: u32 = 39;
+pub const PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS: u32 = 45;
+pub const PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS: u32 = 46;
+pub const PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS: u32 = 49;
 pub const PROOF_PROCESS_IMAGE_TRANSFER_ADDRESS: u64 = 0x0000_0100_0000_0000;
 pub const PROCESS_DEBUG_OBJECT_HANDLE_INFORMATION_CLASS: u32 = 30;
 pub const PROOF_PROCESS_AFFINITY_MASK: u64 = 1;
@@ -4367,6 +4376,9 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
     if information_class == PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS {
         return true;
     }
+    if information_class == PROCESS_COOKIE_INFORMATION_CLASS {
+        return access & PROCESS_VM_WRITE_ACCESS != 0;
+    }
     if access & PROCESS_QUERY_INFORMATION_ACCESS != 0 {
         return true;
     }
@@ -4386,6 +4398,12 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
             | PROCESS_IMAGE_INFORMATION_CLASS
             | PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS
             | PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_CLASS
+            | PROCESS_PRIORITY_CLASS_INFORMATION_CLASS
+            | PROCESS_SESSION_INFORMATION_CLASS
+            | PROCESS_CYCLE_TIME_INFORMATION_CLASS
+            | PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS
+            | PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS
+            | PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS
     ) && access & PROCESS_QUERY_LIMITED_INFORMATION_ACCESS != 0
 }
 
@@ -4423,11 +4441,19 @@ pub fn validate_process_query_class_length(
         PROCESS_TIMES_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_IO_COUNTERS_INFORMATION_CLASS if length == 48 => Ok(()),
         PROCESS_IO_COUNTERS_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_PRIORITY_CLASS_INFORMATION_CLASS if length == 2 => Ok(()),
+        PROCESS_PRIORITY_CLASS_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_CYCLE_TIME_INFORMATION_CLASS if length == 16 => Ok(()),
+        PROCESS_CYCLE_TIME_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS
         | PROCESS_WX86_INFORMATION_CLASS
         | PROCESS_PRIORITY_BOOST_INFORMATION_CLASS
         | PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS
         | PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS
+        | PROCESS_SESSION_INFORMATION_CLASS
+        | PROCESS_COOKIE_INFORMATION_CLASS
+        | PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS
+        | PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS
         | PROCESS_IO_PRIORITY_INFORMATION_CLASS
         | PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS
         | PROCESS_PAGE_PRIORITY_INFORMATION_CLASS
@@ -4440,11 +4466,21 @@ pub fn validate_process_query_class_length(
         | PROCESS_PRIORITY_BOOST_INFORMATION_CLASS
         | PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS
         | PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS
+        | PROCESS_SESSION_INFORMATION_CLASS
+        | PROCESS_COOKIE_INFORMATION_CLASS
+        | PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS
+        | PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS
         | PROCESS_IO_PRIORITY_INFORMATION_CLASS
         | PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS
         | PROCESS_PAGE_PRIORITY_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
-        PROCESS_WOW64_INFORMATION_CLASS if length == 8 => Ok(()),
-        PROCESS_WOW64_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_WOW64_INFORMATION_CLASS | PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS
+            if length == 8 =>
+        {
+            Ok(())
+        }
+        PROCESS_WOW64_INFORMATION_CLASS | PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS => {
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        }
         PROCESS_IMAGE_INFORMATION_CLASS if length == PROCESS_IMAGE_INFORMATION_BYTES => Ok(()),
         PROCESS_IMAGE_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_HANDLE_COUNT_INFORMATION_CLASS if length == 4 || length == 8 => Ok(()),
@@ -4613,6 +4649,54 @@ pub fn nt_query_process_information_with_handle_count(
         output[50] = 1;
         output[56..60].copy_from_slice(&0x800u32.to_le_bytes());
         *return_length = PROCESS_IMAGE_INFORMATION_BYTES;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_PRIORITY_CLASS_INFORMATION_CLASS {
+        if output.len() != 2 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[0] = 0;
+        output[1] = 5;
+        *return_length = 2;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_CYCLE_TIME_INFORMATION_CLASS {
+        if output.len() != 16 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.fill(0);
+        output[0..8].copy_from_slice(&0x1000u64.to_le_bytes());
+        output[8..16].copy_from_slice(&PROOF_PROCESS_CREATION_TIME.to_le_bytes());
+        *return_length = 16;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS {
+        if output.len() != 8 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.fill(0);
+        output[0..8].copy_from_slice(&PROOF_PROCESS_PARENT_UNIQUE_ID.to_le_bytes());
+        *return_length = 8;
+        return NtStatus::SUCCESS;
+    }
+    if matches!(
+        information_class,
+        PROCESS_SESSION_INFORMATION_CLASS
+            | PROCESS_COOKIE_INFORMATION_CLASS
+            | PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS
+            | PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS
+    ) {
+        if output.len() != 4 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.fill(0);
+        let value: u32 = match information_class {
+            PROCESS_SESSION_INFORMATION_CLASS => 1,
+            PROCESS_COOKIE_INFORMATION_CLASS => PROOF_PROCESS_COOKIE,
+            _ => 0,
+        };
+        output[0..4].copy_from_slice(&value.to_le_bytes());
+        *return_length = 4;
         return NtStatus::SUCCESS;
     }
     if matches!(
@@ -9889,6 +9973,75 @@ mod tests {
             handles.inspect(maximum).map(|(_, _, access)| access),
             Ok(THREAD_ALL_ACCESS)
         );
+    }
+
+    #[test]
+    fn process_remaining_scalar_classes_write_fixed_values() {
+        let mut output = [0xa5u8; 16];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_PRIORITY_CLASS_INFORMATION_CLASS,
+                &mut output[..2],
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 2);
+        assert_eq!(output[..2], [0, 5]);
+        output.fill(0xa5);
+        return_length = 0;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_CYCLE_TIME_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 16);
+        assert_eq!(u64::from_le_bytes(output[0..8].try_into().unwrap()), 0x1000);
+        assert_eq!(
+            u64::from_le_bytes(output[8..16].try_into().unwrap()),
+            PROOF_PROCESS_CREATION_TIME
+        );
+        output.fill(0xa5);
+        return_length = 0;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS,
+                &mut output[..8],
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u64::from_le_bytes(output[0..8].try_into().unwrap()), 4);
+        for (class, expected) in [
+            (PROCESS_SESSION_INFORMATION_CLASS, 1u32),
+            (PROCESS_COOKIE_INFORMATION_CLASS, PROOF_PROCESS_COOKIE),
+            (PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS, 0),
+            (PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS, 0),
+        ] {
+            output.fill(0xa5);
+            return_length = 0;
+            assert_eq!(
+                nt_query_process_information_with_handle_count(
+                    class,
+                    &mut output[..4],
+                    &mut return_length,
+                    0
+                ),
+                NtStatus::SUCCESS
+            );
+            assert_eq!(return_length, 4);
+            assert_eq!(
+                u32::from_le_bytes(output[0..4].try_into().unwrap()),
+                expected
+            );
+        }
     }
 
     #[test]
