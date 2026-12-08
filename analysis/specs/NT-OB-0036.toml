@@ -1,5 +1,5 @@
 id = "NT-OB-0036"
-title = "NtDuplicateObject same-process handle-attribute tolerance"
+title = "NtDuplicateObject same-attributes-mode handle-attribute tolerance"
 state = "specified"
 owner = "object"
 target_versions = ["windows-11-24h2-x64"]
@@ -13,21 +13,21 @@ tests = [
 ]
 
 [behavior]
-summary = "For same-process NtDuplicateObject duplication of an event handle on the probe host, every tested HandleAttributes bit pattern is tolerated and ignored: zero, bit zero, OBJ_INHERIT-shaped bit 1, the OBJ_PROTECT_CLOSE-shaped input bit, their combination, and a high bit all succeed and produce ObjectHandleFlagInformation bytes 00 00. Even the OBJ_INHERIT-shaped bit does not make the duplicate observable as inheritable in this probe. A null target-handle output pointer surprisingly returns success in the same-process probe, while a bogus source handle is STATUS_INVALID_HANDLE."
+summary = "For same-process NtDuplicateObject duplication of an event handle on the probe host when the option bit now established as DUPLICATE_SAME_ATTRIBUTES (0x4) is selected, every tested HandleAttributes bit pattern is tolerated and ignored: zero, bit zero, OBJ_INHERIT-shaped bit 1, the OBJ_PROTECT_CLOSE-shaped input bit, their combination, and a high bit all succeed and produce ObjectHandleFlagInformation bytes 00 00. Even the OBJ_INHERIT-shaped bit does not make the duplicate observable as inheritable in this probe. A null target-handle output pointer surprisingly returns success in the same-process probe, while a bogus source handle is STATUS_INVALID_HANDLE."
 preconditions = [
   "x64 ntdll behavior on the probed Windows build",
   "same current-process source and target pseudo-handles",
-  "DUPLICATE_SAME_ACCESS option for the principal cases",
+  "DUPLICATE_SAME_ATTRIBUTES option bit 0x4 for the principal cases",
 ]
 requirements = [
-  "tolerate and ignore probed HandleAttributes bits for same-process duplication",
+  "tolerate and ignore probed HandleAttributes bits when SAME_ATTRIBUTES duplication is selected",
   "do not reject OBJ_INHERIT-shaped input as unimplemented",
   "preserve existing source-handle validation and duplication access semantics",
 ]
 uncertainty = [
   "cross-process duplication and inheritance during process creation are not implemented",
-  "the null-output success result is recorded but not yet modeled because it may leak or depend on close-source/options combinations",
-  "attribute behavior with explicit access rather than DUPLICATE_SAME_ACCESS is not separately probed",
+  "null-output success is separately corrected and specified by NT-OB-0038",
+  "attribute behavior without SAME_ATTRIBUTES is corrected and fully specified by NT-OB-0039",
 ]
 
 [provenance]

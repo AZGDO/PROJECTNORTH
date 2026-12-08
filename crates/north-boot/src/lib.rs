@@ -11683,10 +11683,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let Some(options) = (unsafe { syscall_user_stack_argument(root, 6) }) else {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         };
-        // Probe-corrected NT-OB-0036: all tested handle-attribute bit patterns,
-        // including OBJ_INHERIT-shaped input, are tolerated and ignored for
-        // same-process duplication.
-        let _ = handle_attributes;
+        // Probe-corrected NT-OB-0039: unrelated/high handle-attribute bits are
+        // tolerated; low bits are marshalled unless SAME_ATTRIBUTES is selected.
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let duplicated = nt_duplicate_handle(
@@ -11694,6 +11692,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             handles,
             argument1 as u32,
             desired_access as u32,
+            handle_attributes as u32,
             options as u32,
         );
         let status = match duplicated {

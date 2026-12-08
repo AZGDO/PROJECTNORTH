@@ -1,0 +1,245 @@
+{
+  "access_matrix": {
+    "options_0_desired_0": {
+      "granted_access": "0x0",
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "options_0_desired_1": {
+      "granted_access": "0x1",
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "options_0_desired_1f0003": {
+      "granted_access": "0x1f0003",
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "options_2_desired_0": {
+      "granted_access": "0x1f0003",
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "options_2_desired_1": {
+      "granted_access": "0x1f0003",
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "options_2_desired_1f0003": {
+      "granted_access": "0x1f0003",
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "options_4_desired_0": {
+      "granted_access": "0x0",
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "options_4_desired_1": {
+      "granted_access": "0x1",
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "options_4_desired_1f0003": {
+      "granted_access": "0x1f0003",
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "options_6_desired_0": {
+      "granted_access": "0x1f0003",
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "options_6_desired_1": {
+      "granted_access": "0x1f0003",
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "options_6_desired_1f0003": {
+      "granted_access": "0x1f0003",
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "options_80000000_desired_0": {
+      "granted_access": "0x0",
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "options_80000000_desired_1": {
+      "granted_access": "0x1",
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "options_80000000_desired_1f0003": {
+      "granted_access": "0x1f0003",
+      "handle_count": 2,
+      "status": "0x0"
+    }
+  },
+  "attribute_matrix": {
+    "explicit_attrs_0": {
+      "flags": "0000",
+      "status": "0x0"
+    },
+    "explicit_attrs_1": {
+      "flags": "0001",
+      "status": "0x0"
+    },
+    "explicit_attrs_2": {
+      "flags": "0100",
+      "status": "0x0"
+    },
+    "explicit_attrs_3": {
+      "flags": "0101",
+      "status": "0x0"
+    },
+    "explicit_attrs_4": {
+      "flags": "0000",
+      "status": "0x0"
+    },
+    "explicit_attrs_80000000": {
+      "flags": "0000",
+      "status": "0x0"
+    },
+    "source_00_options_0_attrs_0": {
+      "flags": "0000",
+      "status": "0x0"
+    },
+    "source_00_options_0_attrs_3": {
+      "flags": "0101",
+      "status": "0x0"
+    },
+    "source_00_options_2_attrs_0": {
+      "flags": "0000",
+      "status": "0x0"
+    },
+    "source_00_options_2_attrs_3": {
+      "flags": "0101",
+      "status": "0x0"
+    },
+    "source_00_options_4_attrs_0": {
+      "flags": "0000",
+      "status": "0x0"
+    },
+    "source_00_options_4_attrs_3": {
+      "flags": "0000",
+      "status": "0x0"
+    },
+    "source_00_options_6_attrs_0": {
+      "flags": "0000",
+      "status": "0x0"
+    },
+    "source_00_options_6_attrs_3": {
+      "flags": "0000",
+      "status": "0x0"
+    },
+    "source_01_options_0_attrs_0": {
+      "flags": "0000",
+      "status": "0x0"
+    },
+    "source_01_options_0_attrs_3": {
+      "flags": "0101",
+      "status": "0x0"
+    },
+    "source_01_options_2_attrs_0": {
+      "flags": "0000",
+      "status": "0x0"
+    },
+    "source_01_options_2_attrs_3": {
+      "flags": "0101",
+      "status": "0x0"
+    },
+    "source_01_options_4_attrs_0": {
+      "flags": "0001",
+      "status": "0x0"
+    },
+    "source_01_options_4_attrs_3": {
+      "flags": "0001",
+      "status": "0x0"
+    },
+    "source_01_options_6_attrs_0": {
+      "flags": "0001",
+      "status": "0x0"
+    },
+    "source_01_options_6_attrs_3": {
+      "flags": "0001",
+      "status": "0x0"
+    },
+    "source_10_options_0_attrs_0": {
+      "flags": "0000",
+      "status": "0x0"
+    },
+    "source_10_options_0_attrs_3": {
+      "flags": "0101",
+      "status": "0x0"
+    },
+    "source_10_options_2_attrs_0": {
+      "flags": "0000",
+      "status": "0x0"
+    },
+    "source_10_options_2_attrs_3": {
+      "flags": "0101",
+      "status": "0x0"
+    },
+    "source_10_options_4_attrs_0": {
+      "flags": "0100",
+      "status": "0x0"
+    },
+    "source_10_options_4_attrs_3": {
+      "flags": "0100",
+      "status": "0x0"
+    },
+    "source_10_options_6_attrs_0": {
+      "flags": "0100",
+      "status": "0x0"
+    },
+    "source_10_options_6_attrs_3": {
+      "flags": "0100",
+      "status": "0x0"
+    },
+    "source_11_options_0_attrs_0": {
+      "flags": "0000",
+      "status": "0x0"
+    },
+    "source_11_options_0_attrs_3": {
+      "flags": "0101",
+      "status": "0x0"
+    },
+    "source_11_options_2_attrs_0": {
+      "flags": "0000",
+      "status": "0x0"
+    },
+    "source_11_options_2_attrs_3": {
+      "flags": "0101",
+      "status": "0x0"
+    },
+    "source_11_options_4_attrs_0": {
+      "flags": "0101",
+      "status": "0x0"
+    },
+    "source_11_options_4_attrs_3": {
+      "flags": "0101",
+      "status": "0x0"
+    },
+    "source_11_options_6_attrs_0": {
+      "flags": "0101",
+      "status": "0x0"
+    },
+    "source_11_options_6_attrs_3": {
+      "flags": "0101",
+      "status": "0x0"
+    }
+  },
+  "close_source": {
+    "desired_0": {
+      "granted_access": "0x0",
+      "handle_count": 1,
+      "status": "0x0"
+    },
+    "desired_1f0003": {
+      "granted_access": "0x1f0003",
+      "handle_count": 1,
+      "status": "0x0"
+    }
+  }
+}

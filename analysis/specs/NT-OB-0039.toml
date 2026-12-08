@@ -1,0 +1,39 @@
+id = "NT-OB-0039"
+title = "NtDuplicateObject option bits and handle-attribute inheritance"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "scripts/probe_nt_duplicate_options_attributes.py: Windows access/attribute matrix evidence",
+  "cargo test --workspace: duplication access and attribute regression coverage",
+  "scripts/run_boot_proof.py: ring3 duplication regression proof",
+]
+
+[behavior]
+summary = "Controlled x64 Windows probing establishes the low NtDuplicateObject option-bit meanings and resulting handle state. Bit 1 (value 0x2) is DUPLICATE_SAME_ACCESS: DesiredAccess is ignored and the duplicate receives the source handle's access mask. Bit 2 (value 0x4) is DUPLICATE_SAME_ATTRIBUTES: HandleAttributes input is ignored and the duplicate receives the source handle's inherit/protect-close flags. Bit 0 (value 0x1) is DUPLICATE_CLOSE_SOURCE. Without bit 0x4, HandleAttributes input bit zero produces ObjectHandleFlagInformation ProtectFromClose and input bit one produces Inherit; unrelated and high input bits are ignored. Unknown high option bits are tolerated. Explicit DesiredAccess zero succeeds and produces a zero-access duplicate in the probe."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "same current-process source and target pseudo-handles",
+  "event source handle with EVENT_ALL_ACCESS unless stated otherwise",
+]
+requirements = [
+  "use value 0x2 for DUPLICATE_SAME_ACCESS and value 0x4 for DUPLICATE_SAME_ATTRIBUTES",
+  "when SAME_ACCESS is selected, ignore DesiredAccess and grant the source handle access mask",
+  "when SAME_ATTRIBUTES is selected, ignore HandleAttributes input and copy source inherit/protect-close flags",
+  "when SAME_ATTRIBUTES is not selected, map input bit zero to protect-close and input bit one to inherit while ignoring other input bits",
+  "preserve close-source behavior independently of access and attribute selection",
+  "continue tolerating unknown high option bits",
+]
+uncertainty = [
+  "cross-process duplication and process-creation inheritance remain outside this fixed same-process model",
+  "exact security revalidation for explicit access is separately specified and remains narrow",
+  "failure atomicity after close-source/table-exhaustion interleavings is not yet established",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-OB-0039-blackbox-duplicate-options-attributes.json"
+script = "scripts/probe_nt_duplicate_options_attributes.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. This probe corrects the bit numbering assumption used by earlier narrow evidence: 0x2 is same-access and 0x4 is same-attributes. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

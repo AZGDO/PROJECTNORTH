@@ -8744,8 +8744,8 @@ pub fn nt_wait_multiple_core_dispatcher_objects_zero_timeout<
 }
 
 pub const DUPLICATE_CLOSE_SOURCE: u32 = 0x0000_0001;
-pub const DUPLICATE_SAME_ATTRIBUTES: u32 = 0x0000_0002;
-pub const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0004;
+pub const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
+pub const DUPLICATE_SAME_ATTRIBUTES: u32 = 0x0000_0004;
 
 /// Duplicate a handle inside one fixed process handle table. This internal
 /// foundation models same-process duplication only: requested access must be a
@@ -8757,6 +8757,7 @@ pub fn nt_duplicate_handle<const N: usize, const H: usize>(
     handles: &mut HandleTable<H>,
     source_handle: u32,
     desired_access: u32,
+    handle_attributes: u32,
     options: u32,
 ) -> Result<u32, NtStatus> {
     // Probe-corrected NT-OB-0025: unknown duplication option bits are ignored
@@ -8765,6 +8766,7 @@ pub fn nt_duplicate_handle<const N: usize, const H: usize>(
         Ok(inspected) => inspected,
         Err(_) => return Err(NtStatus::INVALID_HANDLE),
     };
+    let source_attributes = handles.attributes(source_handle).unwrap_or(0);
     // Probe-corrected NT-OB-0019: DUPLICATE_SAME_ACCESS combined with a
     // nonzero desired access succeeds on the probe host; the granted access
     // is the source handle's mask.
@@ -8788,6 +8790,21 @@ pub fn nt_duplicate_handle<const N: usize, const H: usize>(
         Ok(handle) => handle,
         Err(error) => return Err(object_open_status(error)),
     };
+    // Probe-corrected NT-OB-0039: bit 2 is DUPLICATE_SAME_ACCESS and bit 4 is
+    // DUPLICATE_SAME_ATTRIBUTES. Without bit 4, input bit zero is protect-close
+    // and bit one is inherit; unrelated/high input bits are ignored.
+    let duplicate_attributes = if options & DUPLICATE_SAME_ATTRIBUTES != 0 {
+        source_attributes
+    } else {
+        handle_attributes
+    } & (HANDLE_FLAG_PROTECT_FROM_CLOSE | HANDLE_FLAG_INHERIT);
+    if handles
+        .set_attributes(duplicate, duplicate_attributes)
+        .is_err()
+    {
+        let _ = handles.close(objects, duplicate);
+        return Err(NtStatus::INVALID_HANDLE);
+    }
     if options & DUPLICATE_CLOSE_SOURCE != 0 {
         match handles.close(objects, source_handle) {
             Ok(_) => {}
@@ -10716,6 +10733,7 @@ mod tests {
             &mut handles,
             source,
             0,
+            0,
             DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE,
         )
         .unwrap();
@@ -10752,7 +10770,7 @@ mod tests {
         // Probe-corrected NT-OB-0016: explicit-access duplication revalidates
         // against the object security descriptor; unsecure objects grant.
         let expanded =
-            nt_duplicate_handle(&mut objects, &mut handles, source, EVENT_MODIFY_STATE, 0)
+            nt_duplicate_handle(&mut objects, &mut handles, source, EVENT_MODIFY_STATE, 0, 0)
                 .expect("unsecured object grants expanded access");
         assert_eq!(
             handles.resolve(expanded, ObjectTypeTag::Event, EVENT_MODIFY_STATE),
@@ -10762,14 +10780,20 @@ mod tests {
         // Probe-corrected NT-OB-0025: unknown duplication option bits are
         // ignored on the probe host rather than rejected.
         let unknown_options =
-            nt_duplicate_handle(&mut objects, &mut handles, source, 0, 0x8000_0000)
+            nt_duplicate_handle(&mut objects, &mut handles, source, 0, 0, 0x8000_0000)
                 .expect("unknown option bits are ignored");
         let _ = handles.close(&mut objects, unknown_options);
         // Probe-corrected NT-OB-0019: same-access combined with nonzero
         // desired access succeeds with the source mask.
-        let combined =
-            nt_duplicate_handle(&mut objects, &mut handles, source, 1, DUPLICATE_SAME_ACCESS)
-                .expect("same-access combination succeeds");
+        let combined = nt_duplicate_handle(
+            &mut objects,
+            &mut handles,
+            source,
+            1,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+        .expect("same-access combination succeeds");
         assert_eq!(
             handles.resolve(combined, ObjectTypeTag::Event, EVENT_QUERY_STATE),
             Ok(object)
@@ -10780,12 +10804,77 @@ mod tests {
             handles.resolve(source, ObjectTypeTag::Event, EVENT_QUERY_STATE),
             Ok(object)
         );
-        let subset = nt_duplicate_handle(&mut objects, &mut handles, source, 0, 0).unwrap();
+        let subset = nt_duplicate_handle(&mut objects, &mut handles, source, 0, 0, 0).unwrap();
         assert_eq!(handles.resolve(subset, ObjectTypeTag::Event, 0), Ok(object));
         assert_eq!(
             handles.resolve(subset, ObjectTypeTag::Event, EVENT_QUERY_STATE),
             Err(ObjectError::AccessDenied)
         );
+    }
+
+    #[test]
+    fn duplicate_handle_attribute_selection_matches_probe_bits() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let (source, object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+        handles
+            .set_attributes(source, HANDLE_FLAG_PROTECT_FROM_CLOSE | HANDLE_FLAG_INHERIT)
+            .unwrap();
+
+        let explicit_zero =
+            nt_duplicate_handle(&mut objects, &mut handles, source, EVENT_QUERY_STATE, 0, 0)
+                .unwrap();
+        assert_eq!(handles.attributes(explicit_zero), Ok(0));
+        handles.close(&mut objects, explicit_zero).unwrap();
+
+        let explicit_input =
+            nt_duplicate_handle(&mut objects, &mut handles, source, EVENT_QUERY_STATE, 3, 0)
+                .unwrap();
+        assert_eq!(
+            handles.attributes(explicit_input),
+            Ok(HANDLE_FLAG_PROTECT_FROM_CLOSE | HANDLE_FLAG_INHERIT)
+        );
+        handles.close(&mut objects, explicit_input).unwrap();
+
+        let copied = nt_duplicate_handle(
+            &mut objects,
+            &mut handles,
+            source,
+            EVENT_QUERY_STATE,
+            0,
+            DUPLICATE_SAME_ATTRIBUTES,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.attributes(copied),
+            Ok(HANDLE_FLAG_PROTECT_FROM_CLOSE | HANDLE_FLAG_INHERIT)
+        );
+        handles.close(&mut objects, copied).unwrap();
+
+        let same_access_only = nt_duplicate_handle(
+            &mut objects,
+            &mut handles,
+            source,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+        .unwrap();
+        assert_eq!(handles.attributes(same_access_only), Ok(0));
+        assert_eq!(
+            handles.resolve(same_access_only, ObjectTypeTag::Event, EVENT_MODIFY_STATE),
+            Ok(object)
+        );
+        handles.close(&mut objects, same_access_only).unwrap();
     }
 
     #[test]
