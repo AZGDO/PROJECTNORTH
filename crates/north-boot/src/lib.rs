@@ -10880,12 +10880,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 let receive_waiters =
                     unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORT_RECEIVE_WAITERS) };
                 let user_threads = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREADS) };
-                north_core::port::nt_close_port_with_waiters(
+                let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) };
+                north_core::port::nt_close_port_with_waiters_and_namespace(
                     objects,
                     handles,
                     ports,
                     receive_waiters,
                     user_threads.scheduler_mut(),
+                    directory,
                     argument0 as u32,
                 )
             }

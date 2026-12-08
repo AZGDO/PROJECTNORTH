@@ -1,0 +1,49 @@
+{
+  "probe": "LPC named connection-port close lifetime",
+  "pid": 7548,
+  "namespace_reuse": {
+    "create": "0x0",
+    "close": "0x0",
+    "recreate_same_name": {
+      "status": "0x0",
+      "handle": 412,
+      "case": "after_final_close",
+      "index": 1
+    }
+  },
+  "connect_after_close": {
+    "create": "0x0",
+    "close": "0x0",
+    "connect_after_close": {
+      "status": "0xc0000034",
+      "client": null,
+      "max_size": 0,
+      "finished": true
+    }
+  },
+  "close_with_pending_connect": {
+    "create": "0x0",
+    "pending_before_close": true,
+    "close": "0x0",
+    "connect_completion_after_close": {
+      "status": "0xc0000041",
+      "client": null,
+      "max_size": 0,
+      "finished": true
+    }
+  },
+  "duplicate_close_listener": {
+    "create": "0x0",
+    "duplicated": true,
+    "first_close": "0x0",
+    "after_first_close": {
+      "finished": false
+    },
+    "second_close": "0x0",
+    "after_second_close": {
+      "status": "0xc0000700",
+      "header": "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "finished": true
+    }
+  }
+}

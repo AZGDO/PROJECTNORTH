@@ -2305,12 +2305,23 @@ pub fn nt_close_port<
     }
 }
 
-/// Close a port handle and wake the fixed-model waiters affected by object
-/// destruction. A destroyed connection port completes blocked listeners with
-/// STATUS_PORT_CLOSED. Destroying a client communication endpoint queues the
-/// probed type-five close notification to its partner before unlinking the
-/// pair, then wakes one partner receiver. Destroying the server endpoint does
-/// not complete its own already-blocked receiver in the probed configuration.
+fn remove_port_namespace_name<const OBJS: usize, const ENTRIES: usize>(
+    objects: &mut ObjectTable<OBJS>,
+    directory: &mut ObjectDirectory<ENTRIES>,
+    object: usize,
+) {
+    let Some((storage, len)) = directory.name_for_object(object, ObjectTypeTag::Port) else {
+        return;
+    };
+    let Ok(name) = core::str::from_utf8(&storage[..usize::from(len)]) else {
+        return;
+    };
+    let _ = directory.remove(objects, name);
+}
+
+/// Close a port handle without namespace integration. This compatibility
+/// wrapper is for unnamed fixed-model tests; syscall paths handling named
+/// objects use `nt_close_port_with_waiters_and_namespace`.
 pub fn nt_close_port_with_waiters<
     const OBJS: usize,
     const H: usize,
@@ -2327,6 +2338,42 @@ pub fn nt_close_port_with_waiters<
     scheduler: &mut Scheduler<THREADS>,
     handle: u32,
 ) -> NtStatus {
+    let mut no_namespace = ObjectDirectory::<0>::new(true);
+    nt_close_port_with_waiters_and_namespace(
+        objects,
+        handles,
+        ports,
+        receive_waiters,
+        scheduler,
+        &mut no_namespace,
+        handle,
+    )
+}
+
+/// Close a port handle and wake the fixed-model waiters affected by object
+/// destruction. A destroyed connection port completes blocked listeners with
+/// STATUS_PORT_CLOSED. Destroying a client communication endpoint queues the
+/// probed type-five close notification to its partner before unlinking the
+/// pair, then wakes one partner receiver. Destroying the server endpoint does
+/// not complete its own already-blocked receiver in the probed configuration.
+pub fn nt_close_port_with_waiters_and_namespace<
+    const OBJS: usize,
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+    const THREADS: usize,
+    const RECEIVE_WAITERS: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut ObjectTable<OBJS>,
+    handles: &mut HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    receive_waiters: &mut PortReceiveWaiterTable<RECEIVE_WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    directory: &mut ObjectDirectory<ENTRIES>,
+    handle: u32,
+) -> NtStatus {
     let object = match handles.resolve(handle, ObjectTypeTag::Port, 0) {
         Ok(object) => object,
         Err(_) => return NtStatus::INVALID_HANDLE,
@@ -2334,11 +2381,10 @@ pub fn nt_close_port_with_waiters<
     let Some(snapshot) = ports.snapshot(object) else {
         return NtStatus::INVALID_HANDLE;
     };
-    // The fixed namespace layer holds an object reference for named objects.
-    // NT object names do not make a port survive its final handle close, so
-    // port semantics key destruction behavior off the final handle rather
-    // than only off the raw object-table destruction bit. Exact namespace
-    // teardown remains a broader object-manager gap.
+    // The namespace layer holds an object reference for named objects.
+    // NT-LPC-0015 shows that the externally visible name nevertheless dies
+    // with the final handle close, so close behavior keys off the final
+    // handle and then removes any fixed-namespace entry transactionally.
     let final_handle = handles.handle_count_for_object(object, ObjectTypeTag::Port) == 1;
     match handles.close(objects, handle) {
         Ok(destroyed) if destroyed || final_handle => {
@@ -2352,6 +2398,7 @@ pub fn nt_close_port_with_waiters<
                 }
             }
             let _ = ports.remove_for_object(object);
+            remove_port_namespace_name(objects, directory, object);
             if let Some(partner) = notification_partner {
                 let _ = receive_waiters.wake_receiver(partner, scheduler);
             }
@@ -4141,6 +4188,80 @@ mod tests {
             receive_waiters.take(second_listener),
             Some(second_continuation)
         );
+    }
+
+    #[test]
+    fn final_named_connection_close_removes_namespace_and_allows_recreate() {
+        let (mut objects, mut handles, mut ports, mut directory, listener_handle) = listener();
+        let object = resolve_port_handle(&handles, listener_handle).unwrap();
+        let mut scheduler = Scheduler::<1>::new();
+        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
+        assert_eq!(
+            nt_close_port_with_waiters_and_namespace(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                &mut receive_waiters,
+                &mut scheduler,
+                &mut directory,
+                listener_handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(directory.lookup("NorthPort"), Err(NamespaceError::NotFound));
+        assert!(objects.references(object, ObjectTypeTag::Port).is_err());
+        let recreated = nt_create_named_port(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            &mut directory,
+            "NorthPort",
+            PORT_ALL_ACCESS,
+            PORT_MAX_MESSAGE_LENGTH,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(recreated.disposition, PortCreateDisposition::Created);
+    }
+
+    #[test]
+    fn nonfinal_duplicate_named_close_preserves_namespace_until_final_close() {
+        let (mut objects, mut handles, mut ports, mut directory, listener_handle) = listener();
+        let object = resolve_port_handle(&handles, listener_handle).unwrap();
+        let duplicate = handles
+            .open(&mut objects, object, ObjectTypeTag::Port, PORT_ALL_ACCESS)
+            .unwrap();
+        let mut scheduler = Scheduler::<1>::new();
+        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
+        assert_eq!(
+            nt_close_port_with_waiters_and_namespace(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                &mut receive_waiters,
+                &mut scheduler,
+                &mut directory,
+                listener_handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert!(directory.lookup("NorthPort").is_ok());
+        assert!(ports.snapshot(object).is_some());
+        assert_eq!(
+            nt_close_port_with_waiters_and_namespace(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                &mut receive_waiters,
+                &mut scheduler,
+                &mut directory,
+                duplicate,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(directory.lookup("NorthPort"), Err(NamespaceError::NotFound));
+        assert!(ports.snapshot(object).is_none());
     }
 
     #[test]
