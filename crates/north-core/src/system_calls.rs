@@ -4345,6 +4345,7 @@ pub const PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS: u32 = 49;
 pub const PROCESS_WINDOW_INFORMATION_CLASS: u32 = 50;
 pub const PROCESS_WINDOW_INFORMATION_BYTES: usize = 80;
 pub const PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS: u32 = 54;
+pub const PROCESS_HANDLE_TABLE_INFORMATION_CLASS: u32 = 58;
 pub const PROCESS_KEEP_ALIVE_COUNT_INFORMATION_CLASS: u32 = 55;
 pub const PROCESS_CHECK_STACK_EXTENTS_MODE_INFORMATION_CLASS: u32 = 59;
 pub const PROCESS_COMMAND_LINE_INFORMATION_CLASS: u32 = 60;
@@ -4429,6 +4430,7 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
             | PROCESS_WINDOW_INFORMATION_CLASS
             | PROCESS_COMMAND_LINE_INFORMATION_CLASS
             | PROCESS_PROTECTION_INFORMATION_CLASS
+            | PROCESS_HANDLE_TABLE_INFORMATION_CLASS
     ) && access & PROCESS_QUERY_LIMITED_INFORMATION_ACCESS != 0
 }
 
@@ -4493,6 +4495,8 @@ pub fn validate_process_query_class_length(
         PROCESS_CYCLE_TIME_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_PROTECTION_INFORMATION_CLASS if length != 0 => Ok(()),
         PROCESS_PROTECTION_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_HANDLE_TABLE_INFORMATION_CLASS if length >= 4 => Ok(()),
+        PROCESS_HANDLE_TABLE_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_KEEP_ALIVE_COUNT_INFORMATION_CLASS if length == 8 => Ok(()),
         PROCESS_KEEP_ALIVE_COUNT_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS
@@ -4686,6 +4690,22 @@ pub fn nt_query_process_information_with_handle_count(
     output: &mut [u8],
     return_length: &mut usize,
     handle_count: usize,
+) -> NtStatus {
+    nt_query_process_information_with_handle_values(
+        information_class,
+        output,
+        return_length,
+        handle_count,
+        &[],
+    )
+}
+
+pub fn nt_query_process_information_with_handle_values(
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+    handle_count: usize,
+    handle_values: &[u32],
 ) -> NtStatus {
     if information_class == PROCESS_TIMES_INFORMATION_CLASS {
         if output.len() != PROCESS_TIMES_INFORMATION_BYTES {
@@ -4909,6 +4929,17 @@ pub fn nt_query_process_information_with_handle_count(
         };
         output[0..4].copy_from_slice(&value.to_le_bytes());
         *return_length = needed;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_HANDLE_TABLE_INFORMATION_CLASS {
+        if output.len() < 4 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        let write_bytes = (output.len() & !3).min(handle_values.len() * 4);
+        for (index, handle) in handle_values.iter().take(write_bytes / 4).enumerate() {
+            output[index * 4..index * 4 + 4].copy_from_slice(&handle.to_le_bytes());
+        }
+        *return_length = write_bytes;
         return NtStatus::SUCCESS;
     }
     if information_class == PROCESS_HANDLE_COUNT_INFORMATION_CLASS {
@@ -10179,6 +10210,47 @@ mod tests {
             handles.inspect(maximum).map(|(_, _, access)| access),
             Ok(THREAD_ALL_ACCESS)
         );
+    }
+
+    #[test]
+    fn process_handle_table_truncates_to_whole_entries() {
+        let handles = [0x10000u32, 0x10001, 0x10002];
+        let mut output = [0xa5u8; 16];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_process_information_with_handle_values(
+                PROCESS_HANDLE_TABLE_INFORMATION_CLASS,
+                &mut output[..9],
+                &mut return_length,
+                3,
+                &handles
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 8);
+        assert_eq!(
+            u32::from_le_bytes(output[0..4].try_into().unwrap()),
+            handles[0]
+        );
+        assert_eq!(
+            u32::from_le_bytes(output[4..8].try_into().unwrap()),
+            handles[1]
+        );
+        assert!(output[8..9].iter().all(|byte| *byte == 0xa5));
+        output.fill(0xa5);
+        return_length = 0;
+        assert_eq!(
+            nt_query_process_information_with_handle_values(
+                PROCESS_HANDLE_TABLE_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                3,
+                &handles
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 12);
+        assert!(output[12..16].iter().all(|byte| *byte == 0xa5));
     }
 
     #[test]

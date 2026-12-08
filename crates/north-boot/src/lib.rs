@@ -8815,11 +8815,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             )
         } else {
             let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
-            north_core::system_calls::nt_query_process_information_with_handle_count(
+            let mut handle_values = [0u32; 128];
+            let value_count = handles.live_handle_values(&mut handle_values);
+            north_core::system_calls::nt_query_process_information_with_handle_values(
                 argument1 as u32,
                 &mut output[..capacity],
                 &mut return_length,
                 handles.live_handle_count(),
+                &handle_values[..value_count],
             )
         };
         let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {

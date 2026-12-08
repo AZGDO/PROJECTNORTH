@@ -1,0 +1,20 @@
+id = "NT-PS-0101"
+title = "ProcessHandleTable truncated live handle-value array"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_handle_table.py: Windows length/truncation/lifecycle/access evidence", "cargo test --workspace: fixed truncation coverage", "scripts/run_boot_proof.py: query syscall regression proof"]
+
+[behavior]
+summary = "NtQueryInformationProcess class 58 (ProcessHandleTable) returns a packed array of 32-bit handle values in handle-table order. Buffers shorter than 4 bytes fail with STATUS_INFO_LENGTH_MISMATCH. A buffer of at least 4 bytes succeeds even when it cannot contain all handles: the kernel writes only whole 4-byte entries, truncates partial trailing capacity, leaves bytes after the written portion unchanged, and sets ReturnLength to the number of bytes written. When the buffer is large enough, ReturnLength is exactly four times the live handle count. Creating and closing a duplicate handle changes the array contents. Full or limited query access succeeds; zero access is denied. PROJECTNORTH enumerates its fixed proof handle table in slot order and preserves truncation behavior."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "proof handle values are PROJECTNORTH internal handle encodings rather than NT-style low multiplexed handle values"]
+requirements = ["reject lengths below 4", "write only whole 32-bit entries", "truncate rather than fail short nonzero buffers", "preserve unwritten trailing bytes", "reflect live handle creation and close ordering", "accept full or limited query access"]
+uncertainty = ["exact concurrent mutation ordering, NT handle-value allocation/reuse/generation encoding, table locking semantics, and race behavior remain unimplemented"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0101-blackbox-process-handle-table.json"
+script = "scripts/probe_nt_process_handle_table.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied."

@@ -369,6 +369,17 @@ impl<const H: usize> HandleTable<H> {
         self.entries.iter().flatten().count()
     }
 
+    pub fn live_handle_values(&self, output: &mut [u32]) -> usize {
+        let mut count = 0usize;
+        for (index, entry) in self.entries.iter().enumerate() {
+            if entry.is_some() && count < output.len() {
+                output[count] = Self::encode(index, self.generations[index]);
+                count += 1;
+            }
+        }
+        count
+    }
+
     #[must_use]
     pub fn handle_count_for_object(&self, object: usize, type_tag: ObjectTypeTag) -> usize {
         self.entries
