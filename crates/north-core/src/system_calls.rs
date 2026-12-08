@@ -8805,7 +8805,9 @@ pub fn nt_duplicate_handle<const N: usize, const H: usize>(
         let _ = handles.close(objects, duplicate);
         return Err(NtStatus::INVALID_HANDLE);
     }
-    if options & DUPLICATE_CLOSE_SOURCE != 0 {
+    if options & DUPLICATE_CLOSE_SOURCE != 0
+        && source_attributes & HANDLE_FLAG_PROTECT_FROM_CLOSE == 0
+    {
         match handles.close(objects, source_handle) {
             Ok(_) => {}
             Err(_) => {
@@ -10875,6 +10877,43 @@ mod tests {
             Ok(object)
         );
         handles.close(&mut objects, same_access_only).unwrap();
+    }
+
+    #[test]
+    fn duplicate_close_source_leaves_protected_source_open() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let (source, object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+        handles
+            .set_attributes(source, HANDLE_FLAG_PROTECT_FROM_CLOSE)
+            .unwrap();
+        let duplicate = nt_duplicate_handle(
+            &mut objects,
+            &mut handles,
+            source,
+            0,
+            0,
+            DUPLICATE_CLOSE_SOURCE,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.resolve(source, ObjectTypeTag::Event, EVENT_QUERY_STATE),
+            Ok(object)
+        );
+        assert_eq!(
+            handles.resolve(duplicate, ObjectTypeTag::Event, 0),
+            Ok(object)
+        );
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(2));
     }
 
     #[test]

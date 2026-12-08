@@ -1,0 +1,33 @@
+{
+  "protected_source": {
+    "duplicate_status": "0x0",
+    "output_basic_after": {
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "output_close_after": "0x0",
+    "output_equals_source": false,
+    "output_nonzero": true,
+    "set_flags_status": "0x0",
+    "source_basic_after": {
+      "handle_count": 2,
+      "status": "0x0"
+    },
+    "source_close_after": "0xc0000235"
+  },
+  "unprotected_source": {
+    "duplicate_status": "0x0",
+    "output_basic_after": {
+      "handle_count": 1,
+      "status": "0x0"
+    },
+    "output_equals_source": true,
+    "output_nonzero": true,
+    "set_flags_status": "0x0",
+    "source_basic_after": {
+      "handle_count": 1,
+      "status": "0x0"
+    },
+    "source_close_after": "0x0"
+  }
+}

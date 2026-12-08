@@ -1,0 +1,37 @@
+id = "NT-OB-0040"
+title = "NtDuplicateObject close-source interaction with protect-close"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "scripts/probe_nt_duplicate_close_protected.py: Windows protected-source close evidence",
+  "cargo test --workspace: protected close-source regression coverage",
+  "scripts/run_boot_proof.py: ring3 duplication regression proof",
+]
+
+[behavior]
+summary = "On x64 Windows, DUPLICATE_CLOSE_SOURCE does not override a source handle's ProtectFromClose flag. The duplication still succeeds and the new duplicate remains valid, but the protected source handle also remains open: both handles are visible in ObjectBasicInformation HandleCount, and later NtClose on the source returns STATUS_HANDLE_NOT_CLOSABLE. An unprotected source is closed and the duplicate remains the only handle."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "same current-process source and target pseudo-handles",
+  "event source handle with or without ProtectFromClose",
+  "DUPLICATE_CLOSE_SOURCE option selected",
+]
+requirements = [
+  "create the duplicate before considering close-source protection",
+  "return success for a protected source rather than failing or rolling back the duplicate",
+  "leave a protect-close source handle open after DUPLICATE_CLOSE_SOURCE",
+  "close an unprotected source after successful duplication",
+]
+uncertainty = [
+  "exact behavior under cross-process duplication, object type-specific close callbacks, and concurrent flag mutation remains unresolved",
+  "handle-value reuse is allocator behavior and is not a required fixed-model contract",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-OB-0040-blackbox-duplicate-close-protected.json"
+script = "scripts/probe_nt_duplicate_close_protected.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."
