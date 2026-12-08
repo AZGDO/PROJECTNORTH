@@ -1,0 +1,57 @@
+{
+  "bit0": {
+    "close": "0x0",
+    "flags": {
+      "bytes": "0000",
+      "needed": "0x2",
+      "status": "0x0"
+    },
+    "status": "0x0"
+  },
+  "high": {
+    "close": "0x0",
+    "flags": {
+      "bytes": "0000",
+      "needed": "0x2",
+      "status": "0x0"
+    },
+    "status": "0x0"
+  },
+  "inherit": {
+    "close": "0x0",
+    "flags": {
+      "bytes": "0100",
+      "needed": "0x2",
+      "status": "0x0"
+    },
+    "status": "0x0"
+  },
+  "inherit_plus_protect_shaped": {
+    "close": "0x0",
+    "flags": {
+      "bytes": "0100",
+      "needed": "0x2",
+      "status": "0x0"
+    },
+    "status": "0x0"
+  },
+  "protect_close_shaped": {
+    "close": "0x0",
+    "flags": {
+      "bytes": "0000",
+      "needed": "0x2",
+      "status": "0x0"
+    },
+    "status": "0x0"
+  },
+  "pseudo_thread_source": "0xc0000024",
+  "zero": {
+    "close": "0x0",
+    "flags": {
+      "bytes": "0000",
+      "needed": "0x2",
+      "status": "0x0"
+    },
+    "status": "0x0"
+  }
+}

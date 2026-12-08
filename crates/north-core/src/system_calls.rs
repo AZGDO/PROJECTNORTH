@@ -6431,6 +6431,24 @@ mod thread_token_tests {
             nt_query_information_token(&objects, &handles, &token, queryless, 8, &mut output, 0),
             Err(NtStatus::ACCESS_DENIED)
         );
+        let inheritable = nt_open_process_token_ex(
+            &mut objects,
+            &mut handles,
+            u32::MAX,
+            TOKEN_QUERY_ACCESS,
+            0x3,
+        )
+        .expect("inheritable token");
+        assert_eq!(handles.attributes(inheritable), Ok(HANDLE_FLAG_INHERIT));
+        let plain = nt_open_process_token_ex(
+            &mut objects,
+            &mut handles,
+            u32::MAX,
+            TOKEN_QUERY_ACCESS,
+            0x200,
+        )
+        .expect("plain token");
+        assert_eq!(handles.attributes(plain), Ok(0));
     }
 
     #[test]
@@ -7231,8 +7249,13 @@ pub fn nt_open_process_token_ex<const N: usize, const H: usize>(
     desired_access: u32,
     handle_attributes: u32,
 ) -> Result<u32, NtStatus> {
-    let _ = handle_attributes;
-    nt_open_process_token(objects, handles, process_handle, desired_access)
+    let handle = nt_open_process_token(objects, handles, process_handle, desired_access)?;
+    // Probe-corrected NT-SE-0022: bit 1 is the inheritable-handle attribute;
+    // bit zero, the protect-close-shaped bit, and high bits are ignored.
+    if handle_attributes & 0x2 != 0 {
+        let _ = handles.set_attributes(handle, HANDLE_FLAG_INHERIT);
+    }
+    Ok(handle)
 }
 /// Narrow NtSetInformationThread: class validity is checked before the
 /// handle exactly as probed; class 3 accepts a four-byte write as a no-op.

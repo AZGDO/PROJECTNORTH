@@ -1,0 +1,37 @@
+id = "NT-SE-0022"
+title = "NtOpenProcessTokenEx handle-attribute semantics"
+state = "specified"
+owner = "security"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "scripts/probe_nt_process_token_ex_attributes.py: Windows handle-attribute and ObjectHandleFlagInformation evidence",
+  "cargo test --workspace: process token identity and inherit-attribute coverage",
+  "scripts/run_boot_proof.py: ring3 NtOpenProcessTokenEx already exercises nonzero handle attributes",
+]
+
+[behavior]
+summary = "NtOpenProcessTokenEx handle attribute bit 1 (OBJ_INHERIT-shaped input) is honored and produces ObjectHandleFlagInformation Inherit=true. Bit zero, the OBJ_PROTECT_CLOSE-shaped input bit, their combination with bit 1, and a high bit are otherwise tolerated; the protect-close-shaped input is ignored rather than setting ProtectFromClose. A thread pseudo-handle as the process handle is STATUS_OBJECT_TYPE_MISMATCH."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "current-process pseudo-handle",
+  "TOKEN_QUERY desired access",
+]
+requirements = [
+  "apply only handle attribute bit 1 as the inherited flag",
+  "tolerate bit zero, high bits, and the protect-close-shaped input bit without applying them",
+  "preserve NtOpenProcessToken validation, access mapping, object identity, and output semantics",
+  "reject a thread pseudo-handle as STATUS_OBJECT_TYPE_MISMATCH",
+]
+uncertainty = [
+  "inheritance is metadata only until process creation inheritance is implemented",
+  "behavior for non-pseudo process objects and protected processes remains incomplete",
+  "exact interaction with object security descriptors is not yet modeled",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-SE-0022-blackbox-process-token-ex-attributes.json"
+script = "scripts/probe_nt_process_token_ex_attributes.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."
