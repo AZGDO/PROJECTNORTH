@@ -726,7 +726,13 @@ mod tests {
         let mut table = VirtualMemoryTable::<8, 64>::new();
         let mut space = space();
         let allocation = table
-            .allocate(&mut space, 0, 0x4000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+            .allocate(
+                &mut space,
+                0,
+                0x4000,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
             .unwrap();
         // Windows ignores size for MEM_RELEASE as long as the base is exact.
         let released = table
@@ -753,7 +759,13 @@ mod tests {
         let mut table = VirtualMemoryTable::<8, 64>::new();
         let mut space = space();
         let allocation = table
-            .allocate(&mut space, 0, 0x2000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+            .allocate(
+                &mut space,
+                0,
+                0x2000,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
             .unwrap();
         table
             .free(&mut space, allocation.base, 0, MEM_RELEASE)
@@ -778,7 +790,13 @@ mod tests {
         let mut table = VirtualMemoryTable::<8, 64>::new();
         let mut space = space();
         let allocation = table
-            .allocate(&mut space, 0, 0x4000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+            .allocate(
+                &mut space,
+                0,
+                0x4000,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
             .unwrap();
         assert_eq!(
             table.free(&mut space, allocation.base, 0x8000, MEM_DECOMMIT),
@@ -854,12 +872,7 @@ mod tests {
                     let index = (rng.next() % 4) as usize;
                     if let Some((base, size)) = live[index] {
                         let page = (rng.next() % (size / PAGE_SIZE)) * PAGE_SIZE;
-                        let status = table.free(
-                            &mut space,
-                            base + page,
-                            PAGE_SIZE,
-                            MEM_DECOMMIT,
-                        );
+                        let status = table.free(&mut space, base + page, PAGE_SIZE, MEM_DECOMMIT);
                         assert!(
                             status.is_ok() || status == Err(NtStatus::MEMORY_NOT_ALLOCATED),
                             "step {step}: unexpected {status:?}"
@@ -873,14 +886,14 @@ mod tests {
                     // Release a live region: its pages become reusable.
                     let index = (rng.next() % 4) as usize;
                     if let Some((base, size)) = live[index] {
-                        let released = table
-                            .free(&mut space, base, 0, MEM_RELEASE)
-                            .unwrap();
+                        let released = table.free(&mut space, base, 0, MEM_RELEASE).unwrap();
                         assert_eq!(released.base, base);
                         assert_eq!(released.size, size);
                         live[index] = None;
                         assert!(
-                            space.allocate_at(base / PAGE_SIZE, size / PAGE_SIZE).is_ok(),
+                            space
+                                .allocate_at(base / PAGE_SIZE, size / PAGE_SIZE)
+                                .is_ok(),
                             "step {step}: released range not reusable"
                         );
                         space.free(base / PAGE_SIZE, size / PAGE_SIZE).unwrap();
