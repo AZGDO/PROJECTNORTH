@@ -1,0 +1,36 @@
+id = "WI-0002"
+title = "Add fast-toolchain CI workflow (sccache, nextest, lld)"
+role = "implement"
+area = "performance"
+matrix_ids = ["NT-PERF-0001"]
+priority = 1
+depends_on = []
+status = "todo"
+
+goal = """
+Update the GitHub Actions workflow(s) under .github/workflows so that:
+1. sccache is installed and configured as RUSTC_WRAPPER with the GitHub Actions
+   cache backend (actions/cache on the sccache dir), keyed on Cargo.lock;
+2. tests run through `cargo nextest run --workspace` (keep a `cargo test`
+   fallback step only if nextest is unavailable on some runner);
+3. on Linux runners the linker is `lld` via RUSTFLAGS
+   `-C link-arg=-fuse-ld=lld` (do not set this on the Windows kernel target);
+4. `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, and
+   `python scripts/validate_repo.py` still run and still gate the job.
+Read the existing workflows first and keep their structure and names. Document
+the change in docs/toolchain-speed.md.
+"""
+
+acceptance = [
+  "Read .github/workflows/* first; preserve existing job names and gates",
+  "YAML parses (python -c \"import yaml,sys; [yaml.safe_load(open(p)) for p in sys.argv[1:]]\" .github/workflows/*.yml) or equivalent check",
+  "python scripts/validate_repo.py",
+  "docs/toolchain-speed.md updated to describe the CI wiring",
+]
+
+scope = [".github/workflows/", "docs/toolchain-speed.md"]
+
+evidence = [
+  "docs/toolchain-speed.md",
+  "https://docs.factory.ai (harness tooling conventions)",
+]

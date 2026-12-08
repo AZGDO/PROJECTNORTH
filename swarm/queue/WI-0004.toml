@@ -1,0 +1,36 @@
+id = "WI-0004"
+title = "Specify object-manager namespace lookup and lifetime rules"
+role = "spec"
+area = "ob"
+matrix_ids = ["NT-OB-0001", "NT-OB-0002"]
+priority = 2
+depends_on = []
+status = "todo"
+
+goal = """
+Write a behavioral specification for object manager namespace parsing and
+lookup as exposed by public WDK documentation: object paths, root-directory
+handles, symbolic-link traversal (OBJ_OPENLINK), case sensitivity rules,
+OBJ_OPENIF, OBJ_PERMANENT, parse/open/create procedure ordering (parse, then
+open-or-create), object-name collision, and the reference-count/lifetime
+rules for named objects (temporary references, delete-on-close). Use the
+existing NT-OB specs to avoid duplication, and extend with new IDs only where
+they do not already cover the behavior. Evidence class `official` where the
+WDK documents it; `black-box` pointers where existing probes under scripts/
+establish behavior; `inference` with uncertainty otherwise.
+"""
+
+acceptance = [
+  "python scripts/validate_repo.py",
+  "grep the existing analysis/specs/NT-OB-*.toml first and list which IDs you extend vs. add",
+  "spec states preconditions, requirements, uncertainty lists",
+]
+
+scope = ["analysis/specs/"]
+
+evidence = [
+  "analysis/specs/NT-OB-*.toml",
+  "scripts/probe_nt_*_named_close_lifetime.py",
+  "scripts/probe_nt_query_object.py",
+  "docs/compatibility.md",
+]

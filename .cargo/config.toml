@@ -1,3 +1,7 @@
-# Reserved for reproducible PROJECTNORTH target configuration.
+# PROJECTNORTH reproducible target configuration.
 # Keep global rustflags empty; experimental target settings belong in reviewed,
 # target-specific files with documentation.
+
+# sccache is opt-in: set RUSTC_WRAPPER=sccache in the environment when the
+# binary is installed (see docs/toolchain-speed.md). Do not hard-code it here,
+# so a machine without sccache can still build.

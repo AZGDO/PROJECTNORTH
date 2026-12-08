@@ -1,0 +1,36 @@
+id = "WI-0001"
+title = "Create north-bench measurement crate with manifest and statistics"
+role = "bench"
+area = "performance"
+matrix_ids = ["NT-PERF-0001", "NT-PERF-0002"]
+priority = 1
+depends_on = []
+status = "todo"
+
+goal = """
+Create a new workspace crate `crates/north-bench` implementing the measurement
+primitives required by docs/performance.md: a benchmark manifest struct that
+serializes exactly the documented TOML fields (benchmark_id, commit,
+windows_build, north_build, host metadata, qemu/vcpu/memory fields,
+iterations, warmup, clock_source, raw_output_hash), a deterministic
+warmup+measurement runner over a `FnMut() -> u64`-style closure that records
+per-iteration samples, and summary statistics (min, median, p90, p99, max,
+mean, variance) with a fixed-point integer implementation suitable for no_std
+kernel-side use plus a std convenience layer. Include unit tests for the
+statistics against hand-computed samples and a serialization round trip of the
+manifest. Do not claim any speedup; the crate only measures.
+"""
+
+acceptance = [
+  "cargo build -p north-bench",
+  "cargo test -p north-bench",
+  "cargo clippy -p north-bench -- -D warnings",
+  "python scripts/validate_repo.py",
+]
+
+scope = ["Cargo.toml", "crates/north-bench/"]
+
+evidence = [
+  "docs/performance.md (manifest schema and metric families)",
+  "analysis/compatibility-matrix.toml component 'performance'",
+]
