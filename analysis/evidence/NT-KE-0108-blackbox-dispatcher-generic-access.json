@@ -1,0 +1,778 @@
+{
+  "probe": "dispatcher generic access mapping",
+  "pid": 9600,
+  "operation_cases": [
+    {
+      "kind": "event",
+      "source": "open",
+      "access": "0x80000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "0xc0000022"
+    },
+    {
+      "kind": "event",
+      "source": "open",
+      "access": "0x40000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "0x0"
+    },
+    {
+      "kind": "event",
+      "source": "open",
+      "access": "0x20000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0xc0000022"
+    },
+    {
+      "kind": "event",
+      "source": "open",
+      "access": "0x10000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0x0"
+    },
+    {
+      "kind": "event",
+      "source": "open",
+      "access": "0xf0000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0x0"
+    },
+    {
+      "kind": "event",
+      "source": "create",
+      "access": "0x80000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "0xc0000022"
+    },
+    {
+      "kind": "event",
+      "source": "create",
+      "access": "0x40000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "0x0"
+    },
+    {
+      "kind": "event",
+      "source": "create",
+      "access": "0x20000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0xc0000022"
+    },
+    {
+      "kind": "event",
+      "source": "create",
+      "access": "0x10000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0x0"
+    },
+    {
+      "kind": "event",
+      "source": "create",
+      "access": "0xf0000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0x0"
+    },
+    {
+      "kind": "semaphore",
+      "source": "open",
+      "access": "0x80000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "0xc0000022"
+    },
+    {
+      "kind": "semaphore",
+      "source": "open",
+      "access": "0x40000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "0x0"
+    },
+    {
+      "kind": "semaphore",
+      "source": "open",
+      "access": "0x20000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0xc0000022"
+    },
+    {
+      "kind": "semaphore",
+      "source": "open",
+      "access": "0x10000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0x0"
+    },
+    {
+      "kind": "semaphore",
+      "source": "open",
+      "access": "0xf0000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0x0"
+    },
+    {
+      "kind": "semaphore",
+      "source": "create",
+      "access": "0x80000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "0xc0000022"
+    },
+    {
+      "kind": "semaphore",
+      "source": "create",
+      "access": "0x40000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "0x0"
+    },
+    {
+      "kind": "semaphore",
+      "source": "create",
+      "access": "0x20000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0xc0000022"
+    },
+    {
+      "kind": "semaphore",
+      "source": "create",
+      "access": "0x10000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0x0"
+    },
+    {
+      "kind": "semaphore",
+      "source": "create",
+      "access": "0xf0000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0x0"
+    },
+    {
+      "kind": "timer",
+      "source": "open",
+      "access": "0x80000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 16
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "0xc0000022"
+    },
+    {
+      "kind": "timer",
+      "source": "open",
+      "access": "0x40000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "0x0"
+    },
+    {
+      "kind": "timer",
+      "source": "open",
+      "access": "0x20000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0xc0000022"
+    },
+    {
+      "kind": "timer",
+      "source": "open",
+      "access": "0x10000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 16
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0x0"
+    },
+    {
+      "kind": "timer",
+      "source": "open",
+      "access": "0xf0000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 16
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0x0"
+    },
+    {
+      "kind": "timer",
+      "source": "create",
+      "access": "0x80000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 16
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "0xc0000022"
+    },
+    {
+      "kind": "timer",
+      "source": "create",
+      "access": "0x40000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "0x0"
+    },
+    {
+      "kind": "timer",
+      "source": "create",
+      "access": "0x20000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0xc0000022"
+    },
+    {
+      "kind": "timer",
+      "source": "create",
+      "access": "0x10000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 16
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0x0"
+    },
+    {
+      "kind": "timer",
+      "source": "create",
+      "access": "0xf0000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 16
+      },
+      "wait_zero_before_modify": "0x102",
+      "modify": "0x0"
+    },
+    {
+      "kind": "mutant",
+      "source": "open",
+      "access": "0x80000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "not-applicable"
+    },
+    {
+      "kind": "mutant",
+      "source": "open",
+      "access": "0x40000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "not-applicable"
+    },
+    {
+      "kind": "mutant",
+      "source": "open",
+      "access": "0x20000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0x0",
+      "modify": "not-applicable"
+    },
+    {
+      "kind": "mutant",
+      "source": "open",
+      "access": "0x10000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0x0",
+      "modify": "not-applicable"
+    },
+    {
+      "kind": "mutant",
+      "source": "open",
+      "access": "0xf0000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0x0",
+      "modify": "not-applicable"
+    },
+    {
+      "kind": "mutant",
+      "source": "create",
+      "access": "0x80000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "not-applicable"
+    },
+    {
+      "kind": "mutant",
+      "source": "create",
+      "access": "0x40000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0xc0000022",
+      "modify": "not-applicable"
+    },
+    {
+      "kind": "mutant",
+      "source": "create",
+      "access": "0x20000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0
+      },
+      "wait_zero_before_modify": "0x0",
+      "modify": "not-applicable"
+    },
+    {
+      "kind": "mutant",
+      "source": "create",
+      "access": "0x10000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0x0",
+      "modify": "not-applicable"
+    },
+    {
+      "kind": "mutant",
+      "source": "create",
+      "access": "0xf0000000",
+      "create": "0x0",
+      "obtain": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8
+      },
+      "wait_zero_before_modify": "0x0",
+      "modify": "not-applicable"
+    }
+  ],
+  "low_bit_open_cases": [
+    {
+      "kind": "event",
+      "access": "0x4",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "event",
+      "access": "0x7",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "event",
+      "access": "0x1f0007",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "event",
+      "access": "0x10000004",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x4",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x7",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x1f0007",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x10000004",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "timer",
+      "access": "0x4",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "timer",
+      "access": "0x7",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "timer",
+      "access": "0x1f0007",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "timer",
+      "access": "0x10000004",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "mutant",
+      "access": "0x4",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "mutant",
+      "access": "0x7",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "mutant",
+      "access": "0x1f0007",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "mutant",
+      "access": "0x10000004",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    }
+  ],
+  "low_bit_create_cases": [
+    {
+      "kind": "event",
+      "access": "0x4",
+      "create": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "event",
+      "access": "0x7",
+      "create": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "event",
+      "access": "0x1f0007",
+      "create": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "event",
+      "access": "0x10000004",
+      "create": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x4",
+      "create": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x7",
+      "create": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x1f0007",
+      "create": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x10000004",
+      "create": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "timer",
+      "access": "0x4",
+      "create": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "timer",
+      "access": "0x7",
+      "create": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "timer",
+      "access": "0x1f0007",
+      "create": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "timer",
+      "access": "0x10000004",
+      "create": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "mutant",
+      "access": "0x4",
+      "create": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "mutant",
+      "access": "0x7",
+      "create": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "mutant",
+      "access": "0x1f0007",
+      "create": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "mutant",
+      "access": "0x10000004",
+      "create": "0x0",
+      "handle": true
+    }
+  ]
+}

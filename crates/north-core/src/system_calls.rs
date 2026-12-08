@@ -6,6 +6,7 @@
 //! complete security policy, user-pointer probing, exact validation order, or
 //! full NT syscall contracts.
 
+use crate::access as access_rights;
 use crate::dispatcher::{Event, EventKind, WaitOutcome};
 use crate::executive_sync::{AcquireOutcome, Mutant, MutantError, Semaphore, Timer, TimerType};
 use crate::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
@@ -765,8 +766,48 @@ pub fn nt_open_named_directory<const N: usize, const H: usize, const ENTRIES: us
     Ok((handle, object))
 }
 
-fn dispatcher_open_requires_nonzero_access(desired_access: u32) -> bool {
+fn dispatcher_open_access_valid(desired_access: u32, valid_specific_access: u32) -> bool {
     desired_access != 0
+        && desired_access & access_rights::SPECIFIC_RIGHTS_ALL & !valid_specific_access == 0
+}
+
+fn map_dispatcher_generic_access(
+    desired_access: u32,
+    query_access: u32,
+    modify_access: u32,
+    all_access: u32,
+) -> u32 {
+    let mut mapped = desired_access;
+    if mapped & access_rights::GENERIC_READ != 0 {
+        mapped &= !access_rights::GENERIC_READ;
+        mapped |= access_rights::READ_CONTROL | query_access;
+    }
+    if mapped & access_rights::GENERIC_WRITE != 0 {
+        mapped &= !access_rights::GENERIC_WRITE;
+        mapped |= access_rights::READ_CONTROL | modify_access;
+    }
+    if mapped & access_rights::GENERIC_EXECUTE != 0 {
+        mapped &= !access_rights::GENERIC_EXECUTE;
+        mapped |= access_rights::READ_CONTROL | access_rights::SYNCHRONIZE;
+    }
+    if mapped & access_rights::GENERIC_ALL != 0 {
+        mapped &= !access_rights::GENERIC_ALL;
+        mapped |= all_access;
+    }
+    mapped
+}
+
+fn map_event_access(desired_access: u32) -> u32 {
+    map_dispatcher_generic_access(
+        desired_access,
+        EVENT_QUERY_STATE,
+        EVENT_MODIFY_STATE,
+        EVENT_ALL_ACCESS,
+    )
+}
+
+fn event_open_access_valid(desired_access: u32) -> bool {
+    dispatcher_open_access_valid(desired_access, EVENT_QUERY_STATE | EVENT_MODIFY_STATE)
 }
 
 pub fn nt_create_named_event<
@@ -795,7 +836,7 @@ pub fn nt_create_named_event<
             if existing_synchronization != matches!(decoded, EventType::Synchronization) {
                 return Err(NtStatus::OBJECT_TYPE_MISMATCH);
             }
-            if !dispatcher_open_requires_nonzero_access(request.desired_access) {
+            if !event_open_access_valid(request.desired_access) {
                 return Err(NtStatus::ACCESS_DENIED);
             }
             let handle = handles
@@ -803,7 +844,7 @@ pub fn nt_create_named_event<
                     objects,
                     existing,
                     ObjectTypeTag::Event,
-                    request.desired_access,
+                    map_event_access(request.desired_access),
                 )
                 .map_err(object_open_status)?;
             return Ok(NamedEventCreate {
@@ -858,7 +899,7 @@ pub fn nt_create_named_event<
         objects,
         object,
         ObjectTypeTag::Event,
-        request.desired_access,
+        map_event_access(request.desired_access),
     ) {
         Ok(handle) => {
             let _ = objects.dereference(object, ObjectTypeTag::Event);
@@ -895,7 +936,7 @@ pub fn nt_open_named_event<const N: usize, const H: usize, const ENTRIES: usize>
     if type_tag != ObjectTypeTag::Event {
         return Err(NtStatus::OBJECT_TYPE_MISMATCH);
     }
-    if !dispatcher_open_requires_nonzero_access(desired_access) {
+    if !event_open_access_valid(desired_access) {
         return Err(NtStatus::ACCESS_DENIED);
     }
     let handle = handles
@@ -903,7 +944,7 @@ pub fn nt_open_named_event<const N: usize, const H: usize, const ENTRIES: usize>
             objects,
             object,
             ObjectTypeTag::Event,
-            desired_access,
+            map_event_access(desired_access),
             subject_sids,
         )
         .map_err(object_open_status)?;
@@ -1200,7 +1241,12 @@ pub fn nt_create_event<
         let _ = objects.dereference(object, ObjectTypeTag::Event);
         return Err(NtStatus::UNSUCCESSFUL);
     }
-    let handle = match handles.open(objects, object, ObjectTypeTag::Event, desired_access) {
+    let handle = match handles.open(
+        objects,
+        object,
+        ObjectTypeTag::Event,
+        map_event_access(desired_access),
+    ) {
         Ok(handle) => handle,
         Err(error) => {
             let _ = objects.dereference(object, ObjectTypeTag::Event);
@@ -1452,6 +1498,22 @@ pub const SEMAPHORE_QUERY_STATE: u32 = 0x0001;
 pub const SEMAPHORE_MODIFY_STATE: u32 = 0x0002;
 pub const SEMAPHORE_ALL_ACCESS: u32 = 0x001f_0003;
 
+fn map_semaphore_access(desired_access: u32) -> u32 {
+    map_dispatcher_generic_access(
+        desired_access,
+        SEMAPHORE_QUERY_STATE,
+        SEMAPHORE_MODIFY_STATE,
+        SEMAPHORE_ALL_ACCESS,
+    )
+}
+
+fn semaphore_open_access_valid(desired_access: u32) -> bool {
+    dispatcher_open_access_valid(
+        desired_access,
+        SEMAPHORE_QUERY_STATE | SEMAPHORE_MODIFY_STATE,
+    )
+}
+
 #[derive(Clone, Copy, Debug)]
 struct SemaphoreObjectEntry<const WAITERS: usize> {
     object_index: usize,
@@ -1627,7 +1689,12 @@ pub fn nt_create_semaphore<
         let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
         return Err(NtStatus::UNSUCCESSFUL);
     }
-    let handle = match handles.open(objects, object, ObjectTypeTag::Semaphore, desired_access) {
+    let handle = match handles.open(
+        objects,
+        object,
+        ObjectTypeTag::Semaphore,
+        map_semaphore_access(desired_access),
+    ) {
         Ok(handle) => handle,
         Err(error) => {
             let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
@@ -1684,7 +1751,7 @@ pub fn nt_create_named_semaphore<
             if !request.open_if {
                 return Err(NtStatus::OBJECT_NAME_COLLISION);
             }
-            if !dispatcher_open_requires_nonzero_access(request.desired_access) {
+            if !semaphore_open_access_valid(request.desired_access) {
                 return Err(NtStatus::ACCESS_DENIED);
             }
             let handle = handles
@@ -1692,7 +1759,7 @@ pub fn nt_create_named_semaphore<
                     objects,
                     existing,
                     ObjectTypeTag::Semaphore,
-                    request.desired_access,
+                    map_semaphore_access(request.desired_access),
                 )
                 .map_err(object_open_status)?;
             return Ok(NamedSemaphoreCreate {
@@ -1744,7 +1811,7 @@ pub fn nt_create_named_semaphore<
         objects,
         object,
         ObjectTypeTag::Semaphore,
-        request.desired_access,
+        map_semaphore_access(request.desired_access),
     ) {
         Ok(handle) => {
             let _ = objects.dereference(object, ObjectTypeTag::Semaphore);
@@ -1781,7 +1848,7 @@ pub fn nt_open_named_semaphore<const N: usize, const H: usize, const ENTRIES: us
     if type_tag != ObjectTypeTag::Semaphore {
         return Err(NtStatus::OBJECT_TYPE_MISMATCH);
     }
-    if !dispatcher_open_requires_nonzero_access(desired_access) {
+    if !semaphore_open_access_valid(desired_access) {
         return Err(NtStatus::ACCESS_DENIED);
     }
     let handle = handles
@@ -1789,7 +1856,7 @@ pub fn nt_open_named_semaphore<const N: usize, const H: usize, const ENTRIES: us
             objects,
             object,
             ObjectTypeTag::Semaphore,
-            desired_access,
+            map_semaphore_access(desired_access),
             subject_sids,
         )
         .map_err(object_open_status)?;
@@ -2048,8 +2115,12 @@ pub const MUTANT_QUERY_STATE: u32 = 0x0001;
 pub const MUTANT_RESERVED_ACCESS_0002: u32 = 0x0002;
 pub const MUTANT_ALL_ACCESS: u32 = 0x001f_0001;
 
+fn map_mutant_access(desired_access: u32) -> u32 {
+    map_dispatcher_generic_access(desired_access, MUTANT_QUERY_STATE, 0, MUTANT_ALL_ACCESS)
+}
+
 fn mutant_open_access_valid(desired_access: u32) -> bool {
-    desired_access != 0 && desired_access & MUTANT_RESERVED_ACCESS_0002 == 0
+    dispatcher_open_access_valid(desired_access, MUTANT_QUERY_STATE)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2273,7 +2344,12 @@ pub fn nt_create_mutant<
         let _ = objects.dereference(object, ObjectTypeTag::Mutant);
         return Err(NtStatus::UNSUCCESSFUL);
     }
-    let handle = match handles.open(objects, object, ObjectTypeTag::Mutant, desired_access) {
+    let handle = match handles.open(
+        objects,
+        object,
+        ObjectTypeTag::Mutant,
+        map_mutant_access(desired_access),
+    ) {
         Ok(handle) => handle,
         Err(error) => {
             let _ = objects.dereference(object, ObjectTypeTag::Mutant);
@@ -2335,7 +2411,7 @@ pub fn nt_create_named_mutant<
                     objects,
                     existing,
                     ObjectTypeTag::Mutant,
-                    request.desired_access,
+                    map_mutant_access(request.desired_access),
                 )
                 .map_err(object_open_status)?;
             return Ok(NamedMutantCreate {
@@ -2396,7 +2472,7 @@ pub fn nt_create_named_mutant<
         objects,
         object,
         ObjectTypeTag::Mutant,
-        request.desired_access,
+        map_mutant_access(request.desired_access),
     ) {
         Ok(handle) => {
             let _ = objects.dereference(object, ObjectTypeTag::Mutant);
@@ -2441,7 +2517,7 @@ pub fn nt_open_named_mutant<const N: usize, const H: usize, const ENTRIES: usize
             objects,
             object,
             ObjectTypeTag::Mutant,
-            desired_access,
+            map_mutant_access(desired_access),
             subject_sids,
         )
         .map_err(object_open_status)?;
@@ -2719,6 +2795,19 @@ pub const TIMER_QUERY_STATE: u32 = 0x0001;
 pub const TIMER_MODIFY_STATE: u32 = 0x0002;
 pub const TIMER_ALL_ACCESS: u32 = 0x001f_0003;
 
+fn map_timer_access(desired_access: u32) -> u32 {
+    map_dispatcher_generic_access(
+        desired_access,
+        TIMER_QUERY_STATE,
+        TIMER_MODIFY_STATE,
+        TIMER_ALL_ACCESS,
+    )
+}
+
+fn timer_open_access_valid(desired_access: u32) -> bool {
+    dispatcher_open_access_valid(desired_access, TIMER_QUERY_STATE | TIMER_MODIFY_STATE)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TimerState {
     pub signaled: bool,
@@ -2947,7 +3036,12 @@ pub fn nt_create_timer<
         let _ = objects.dereference(object, ObjectTypeTag::Timer);
         return Err(NtStatus::UNSUCCESSFUL);
     }
-    let handle = match handles.open(objects, object, ObjectTypeTag::Timer, desired_access) {
+    let handle = match handles.open(
+        objects,
+        object,
+        ObjectTypeTag::Timer,
+        map_timer_access(desired_access),
+    ) {
         Ok(handle) => handle,
         Err(error) => {
             let _ = objects.dereference(object, ObjectTypeTag::Timer);
@@ -3008,7 +3102,7 @@ pub fn nt_create_named_timer<
             if metadata != u64::from(decoded_type as u8) {
                 return Err(NtStatus::OBJECT_TYPE_MISMATCH);
             }
-            if !dispatcher_open_requires_nonzero_access(request.desired_access) {
+            if !timer_open_access_valid(request.desired_access) {
                 return Err(NtStatus::ACCESS_DENIED);
             }
             let handle = handles
@@ -3016,7 +3110,7 @@ pub fn nt_create_named_timer<
                     objects,
                     existing,
                     ObjectTypeTag::Timer,
-                    request.desired_access,
+                    map_timer_access(request.desired_access),
                 )
                 .map_err(object_open_status)?;
             return Ok(NamedTimerCreate {
@@ -3065,7 +3159,7 @@ pub fn nt_create_named_timer<
         objects,
         object,
         ObjectTypeTag::Timer,
-        request.desired_access,
+        map_timer_access(request.desired_access),
     ) {
         Ok(handle) => {
             let _ = objects.dereference(object, ObjectTypeTag::Timer);
@@ -3102,7 +3196,7 @@ pub fn nt_open_named_timer<const N: usize, const H: usize, const ENTRIES: usize>
     if type_tag != ObjectTypeTag::Timer {
         return Err(NtStatus::OBJECT_TYPE_MISMATCH);
     }
-    if !dispatcher_open_requires_nonzero_access(desired_access) {
+    if !timer_open_access_valid(desired_access) {
         return Err(NtStatus::ACCESS_DENIED);
     }
     let handle = handles
@@ -3110,7 +3204,7 @@ pub fn nt_open_named_timer<const N: usize, const H: usize, const ENTRIES: usize>
             objects,
             object,
             ObjectTypeTag::Timer,
-            desired_access,
+            map_timer_access(desired_access),
             subject_sids,
         )
         .map_err(object_open_status)?;
@@ -9025,6 +9119,139 @@ mod tests {
         nt_create_event(&mut objects, &mut handles, &mut events, 0, 0, false).unwrap();
         nt_create_semaphore(&mut objects, &mut handles, &mut semaphores, 0, 1, 2).unwrap();
         nt_create_timer(&mut objects, &mut handles, &mut timers, 0, 0).unwrap();
+    }
+
+    #[test]
+    fn dispatcher_generic_access_maps_create_and_open_rights() {
+        let mut objects = ObjectTable::<16>::new();
+        let mut handles = HandleTable::<16>::new();
+        let mut events = EventObjectTable::<6, 2>::new();
+        let mut semaphores = SemaphoreObjectTable::<4, 2>::new();
+        let mut mutants = MutantObjectTable::<4, 2>::new();
+        let mut timers = TimerObjectTable::<4, 2>::new();
+        let mut scheduler = Scheduler::<1>::new();
+        let thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+
+        let cases = [
+            (
+                access_rights::GENERIC_READ,
+                access_rights::READ_CONTROL | EVENT_QUERY_STATE,
+                true,
+                NtStatus::ACCESS_DENIED,
+                NtStatus::ACCESS_DENIED,
+            ),
+            (
+                access_rights::GENERIC_WRITE,
+                access_rights::READ_CONTROL | EVENT_MODIFY_STATE,
+                false,
+                NtStatus::ACCESS_DENIED,
+                NtStatus::SUCCESS,
+            ),
+            (
+                access_rights::GENERIC_EXECUTE,
+                access_rights::READ_CONTROL | access_rights::SYNCHRONIZE,
+                false,
+                NtStatus::SUCCESS,
+                NtStatus::ACCESS_DENIED,
+            ),
+            (
+                access_rights::GENERIC_ALL,
+                EVENT_ALL_ACCESS,
+                true,
+                NtStatus::SUCCESS,
+                NtStatus::SUCCESS,
+            ),
+        ];
+        for (generic, mapped, query_ok, wait_status, set_status) in cases {
+            let (handle, _) =
+                nt_create_event(&mut objects, &mut handles, &mut events, generic, 0, true).unwrap();
+            assert_eq!(handles.inspect(handle).unwrap().2, mapped);
+            assert_eq!(
+                nt_query_event_state(&objects, &handles, &events, handle).is_ok(),
+                query_ok
+            );
+            assert_eq!(
+                nt_wait_event(&mut objects, &handles, &mut events, &mut scheduler, handle),
+                wait_status
+            );
+            assert_eq!(
+                nt_set_event(&mut objects, &handles, &mut events, &mut scheduler, handle),
+                set_status
+            );
+        }
+
+        let (semaphore_handle, _) = nt_create_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            access_rights::GENERIC_READ,
+            0,
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.inspect(semaphore_handle).unwrap().2,
+            access_rights::READ_CONTROL | SEMAPHORE_QUERY_STATE
+        );
+        let (timer_handle, _) = nt_create_timer(
+            &mut objects,
+            &mut handles,
+            &mut timers,
+            access_rights::GENERIC_WRITE,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.inspect(timer_handle).unwrap().2,
+            access_rights::READ_CONTROL | TIMER_MODIFY_STATE
+        );
+        let (mutant_handle, _) = nt_create_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            &scheduler,
+            access_rights::GENERIC_WRITE,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.inspect(mutant_handle).unwrap().2,
+            access_rights::READ_CONTROL
+        );
+
+        let mut directory = crate::object_namespace::ObjectDirectory::<1>::new(true);
+        nt_create_named_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            &mut directory,
+            named_request("GenericEvent", 0, false),
+        )
+        .unwrap();
+        let (opened_handle, _) = nt_open_named_event(
+            &mut objects,
+            &mut handles,
+            &directory,
+            "GenericEvent",
+            access_rights::GENERIC_READ,
+            true,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            handles.inspect(opened_handle).unwrap().2,
+            access_rights::READ_CONTROL | EVENT_QUERY_STATE
+        );
+
+        assert!(event_open_access_valid(
+            access_rights::GENERIC_READ | EVENT_MODIFY_STATE
+        ));
+        assert!(!event_open_access_valid(access_rights::GENERIC_READ | 4));
+        assert!(!semaphore_open_access_valid(4));
+        assert!(!timer_open_access_valid(7));
+        assert!(!mutant_open_access_valid(4));
+        nt_create_event(&mut objects, &mut handles, &mut events, 4, 0, false).unwrap();
     }
 
     #[test]

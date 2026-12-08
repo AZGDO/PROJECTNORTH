@@ -1,0 +1,39 @@
+id = "NT-KE-0108"
+title = "Dispatcher object GENERIC access mapping"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "cargo test --workspace: dispatcher generic access host differential tests",
+  "scripts/probe_nt_dispatcher_generic_access.py: Windows create/open query/modify/wait behavior",
+]
+
+[behavior]
+summary = "Events, semaphores, timers, and mutants map GENERIC_READ to query access, GENERIC_WRITE to modify access where the object type has a modify operation, GENERIC_EXECUTE to SYNCHRONIZE-based waiting, and GENERIC_ALL to the type's all-access mask. GENERIC_WRITE on a mutant opens successfully but grants no mutant query or wait capability because the mutant type has no openable modify-state bit. The mapping applies both to handles returned by creation and handles opened by name. Low object-specific bits outside the type's valid bits are rejected when opening an existing object, including when combined with generic bits, but are tolerated by creation."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "fresh unowned nonsignaled events, zero-count semaphores, nonsignaled timers, and initially owned mutants are used",
+  "query means the type's basic-information class; modify means NtSetEvent, NtReleaseSemaphore, or NtCancelTimer; synchronization means zero-timeout waiting",
+]
+requirements = [
+  "GENERIC_READ permits query but not modify or waiting",
+  "GENERIC_WRITE permits event/semaphore/timer modify operations but not query or waiting",
+  "GENERIC_WRITE permits a mutant open but neither mutant query nor waiting",
+  "GENERIC_EXECUTE permits waiting but not query or modify",
+  "GENERIC_ALL permits query, modify where applicable, and waiting",
+  "the same behavior applies whether the handle came from creation or named open",
+  "opening an existing dispatcher object with low bit 0x4 or combinations containing it fails with STATUS_ACCESS_DENIED",
+  "creation with the probed low-bit-invalid masks succeeds",
+]
+uncertainty = [
+  "exact standard-rights bits visible in granted-access query output are inferred from the public generic-mapping model rather than directly proven in this probe",
+  "ACCESS_SYSTEM_SECURITY, MAXIMUM_ALLOWED, object-specific security descriptors, and generic mapping for nondispatcher object types remain outside this slice",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-KE-0108-blackbox-dispatcher-generic-access.json"
+script = "scripts/probe_nt_dispatcher_generic_access.py"
+notes = "Windows black-box evidence covers GENERIC_READ/WRITE/EXECUTE/ALL/all-four combinations for event, semaphore, timer, and mutant handles from both creation and open paths, plus invalid low-bit open rejection and creation tolerance. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."
