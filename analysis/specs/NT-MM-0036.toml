@@ -1,0 +1,37 @@
+id = "NT-MM-0036"
+title = "Pagefile-backed section sharing and view-size rounding"
+state = "specified"
+owner = "mm"
+target_versions = ["windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-boot/src/lib.rs"
+tests = [
+  "scripts/probe_nt_section_sharing.py: Windows shared-view behavioral probe",
+  "analysis/evidence/NT-MM-0036-blackbox-section-sharing.json: controlled sharing, lifetime, and rounding evidence",
+]
+
+[behavior]
+summary = "Two simultaneously mapped views of the same pagefile-backed section receive distinct virtual addresses but share storage: a byte written through either view is visible through the other. Closing the final section handle does not destroy existing view storage, and unmapping one view does not invalidate the other. Explicit nonzero ViewSize input is rounded upward to a page multiple: sizes 1 through 0x1000 produce 0x1000 and 0x1001 through 0x2000 produce 0x2000 for the probed section. NtMapViewOfSection section offsets 1 and 0x1000 fail with 0xc0000220, while offset 0x10000 beyond a 0x2000-byte section fails with STATUS_INVALID_VIEW_SIZE."
+preconditions = [
+  "user caller",
+  "pagefile-backed SEC_COMMIT section with PAGE_READWRITE protection",
+  "baseline section size 0x2000",
+]
+requirements = [
+  "distinct views of one section share the same backing storage",
+  "views pin backing storage independently of the final section handle close",
+  "unmapping one view does not destroy other views of the same backing storage",
+  "round nonzero view sizes upward to page granularity",
+  "zero view size continues to mean the remaining whole section",
+  "reject non-64k-aligned NtMapViewOfSection section offsets with 0xc0000220",
+]
+uncertainty = [
+  "cross-process mappings, section object namespace lifetime, access-mask intersection, copy-on-write/image sections, cache alignment, and partial-page fault behavior remain outside this slice",
+  "the fixed implementation model initially covers small pagefile-backed sections only",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-MM-0036-blackbox-section-sharing.json"
+script = "scripts/probe_nt_section_sharing.py"
+notes = "Controlled Windows black-box probe. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

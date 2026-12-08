@@ -69,7 +69,7 @@ id = "mm-physical-frame-allocator"
 name = "Pre-heap physical frame allocator"
 owner = "memory"
 state = "implemented"
-specs = ["NT-MM-0001", "NT-MM-0016", "NT-MM-0017", "NT-MM-0005", "NT-MM-0006", "NT-MM-0009", "NT-MM-0010", "NT-MM-0011", "NT-MM-0012", "NT-MM-0015"]
+specs = ["NT-MM-0001", "NT-MM-0016", "NT-MM-0017", "NT-MM-0005", "NT-MM-0006", "NT-MM-0009", "NT-MM-0010", "NT-MM-0011", "NT-MM-0012", "NT-MM-0015", "NT-MM-0036"]
 notes = "Caller-buffer-backed contiguous frame allocation from boot memory descriptors; no PFN database or NT virtual-memory manager yet"
 
 [[component]]
@@ -110,7 +110,7 @@ name = "Memory manager"
 owner = "memory"
 state = "partial"
 specs = ["NT-MM-0002", "NT-MM-0003", "NT-MM-0004", "NT-MM-0005", "NT-MM-0006", "NT-MM-0007", "NT-MM-0008", "NT-MM-0009", "NT-MM-0010", "NT-MM-0011", "NT-MM-0012", "NT-MM-0013", "NT-MM-0014", "NT-MM-0015"]
-notes = "Canonical x64 virtual-address decomposition, controlled paging primitives, dynamic four-level small-page mapping/translation/reclamation, fixed-capacity virtual range allocation, byte-range kernel-pool infrastructure, controlled demand-fault resolution, controlled write-protection fault/resume proof, and small-page permission/unmap primitives, and frame-backed section view lifetime/mapping and sparse write-protection infrastructure, plus QEMU-proven process-root isolation for high user mappings under a process-specific CR3 and transactional sparse-metadata/hardware-backed page commitment, and a fixed-capacity NtAllocateVirtualMemory/NtFreeVirtualMemory region state machine with ring3-proven target-numbered syscall marshaling, are implemented; production NT virtual-memory semantics, production sections, VADs, working sets, and exact fault policy remain missing"
+notes = "Canonical x64 virtual-address decomposition, controlled paging primitives, dynamic four-level small-page mapping/translation/reclamation, fixed-capacity virtual range allocation, byte-range kernel-pool infrastructure, controlled demand-fault resolution, controlled write-protection fault/resume proof, and small-page permission/unmap primitives, and frame-backed section view lifetime/mapping and sparse write-protection infrastructure, plus QEMU-proven process-root isolation for high user mappings under a process-specific CR3 and transactional sparse-metadata/hardware-backed page commitment, and a fixed-capacity NtAllocateVirtualMemory/NtFreeVirtualMemory region state machine with ring3-proven target-numbered syscall marshaling, plus small pagefile-backed section backing-store sharing across distinct views, page-rounded view sizes, aligned-offset validation, and QEMU-proven cross-view memory visibility/unmap independence, are implemented; production NT virtual-memory semantics, full production sections, backing-store lifetime reclamation, cross-process view identity, VADs, working sets, and exact fault policy remain missing"
 
 [[component]]
 id = "ps"

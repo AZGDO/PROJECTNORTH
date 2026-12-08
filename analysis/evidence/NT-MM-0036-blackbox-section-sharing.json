@@ -1,0 +1,86 @@
+{
+ "probe": "NtMapViewOfSection sharing",
+ "windows_version": "sys.getwindowsversion(major=10, minor=0, build=20348, platform=2, service_pack='')",
+ "run": "65193bde24c2494786c5609ee621b038",
+ "create": {
+  "status": "0x00000000",
+  "handle": "0x1b4"
+ },
+ "first": {
+  "status": "0x00000000",
+  "base": "0x1d3fbc10000",
+  "viewsize": "0x2000"
+ },
+ "second": {
+  "status": "0x00000000",
+  "base": "0x1d3fbc20000",
+  "viewsize": "0x2000"
+ },
+ "sharing": {
+  "first_reads_first": "41",
+  "second_reads_first_write": "41",
+  "first_reads_second_write": "42",
+  "distinct_bases": true
+ },
+ "close_section_with_views": {
+  "status": "0x00000000"
+ },
+ "after_close": {
+  "second_reads_new_write": "43"
+ },
+ "unmap_first": {
+  "status": "0x00000000"
+ },
+ "after_unmap_first": {
+  "second_still_writable": "44"
+ },
+ "unmap_second": {
+  "status": "0x00000000"
+ },
+ "size_1": {
+  "status": "0x00000000",
+  "base": "0x1d3fbc10000",
+  "viewsize": "0x1000"
+ },
+ "size_401": {
+  "status": "0x00000000",
+  "base": "0x1d3fbc10000",
+  "viewsize": "0x1000"
+ },
+ "size_1000": {
+  "status": "0x00000000",
+  "base": "0x1d3fbc10000",
+  "viewsize": "0x1000"
+ },
+ "size_1001": {
+  "status": "0x00000000",
+  "base": "0x1d3fbc10000",
+  "viewsize": "0x2000"
+ },
+ "size_2000": {
+  "status": "0x00000000",
+  "base": "0x1d3fbc10000",
+  "viewsize": "0x2000"
+ },
+ "offset_0": {
+  "status": "0x00000000",
+  "base": "0x1d3fbc10000",
+  "viewsize": "0x2000",
+  "write0": "51"
+ },
+ "offset_1": {
+  "status": "0xc0000220",
+  "base": "0x0",
+  "viewsize": "0x0"
+ },
+ "offset_1000": {
+  "status": "0xc0000220",
+  "base": "0x0",
+  "viewsize": "0x0"
+ },
+ "offset_10000": {
+  "status": "0xc000001f",
+  "base": "0x0",
+  "viewsize": "0x0"
+ }
+}
