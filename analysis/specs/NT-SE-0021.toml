@@ -1,0 +1,40 @@
+id = "NT-SE-0021"
+title = "NtOpenThreadTokenEx impersonation, access, and handle-attribute semantics"
+state = "specified"
+owner = "security"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "scripts/probe_nt_open_thread_token_ex.py: Windows impersonation, access, validation-order, and handle-attribute evidence",
+  "cargo test --workspace: impersonation open, anonymous-token precedence, generic mapping, and inherit-attribute coverage",
+  "scripts/run_boot_proof.py: ring3 server uses NtOpenThreadTokenEx successfully before TokenType/TokenImpersonationLevel queries",
+]
+
+[behavior]
+summary = "For a thread impersonating at SecurityImpersonation, NtOpenThreadTokenEx succeeds for TOKEN_QUERY, GENERIC_READ, and MAXIMUM_ALLOWED; desired access zero or an ungranted object-specific bit is STATUS_ACCESS_DENIED. OpenAsSelf values 0, 1, and 2 all open the impersonation token in the probe because OpenAsSelf controls the access-check security context rather than selecting a different token object. Null output is STATUS_ACCESS_VIOLATION before thread-handle validation. A process pseudo-handle is STATUS_OBJECT_TYPE_MISMATCH. If the impersonation token is SecurityAnonymous, even otherwise valid or invalid access requests return STATUS_CANT_OPEN_ANONYMOUS, proving anonymous-level rejection precedes token access validation. Attribute bit zero, high bits, and the OBJ_PROTECT_CLOSE-shaped input bit are tolerated and ignored by this syscall in the probe; bit 1 (OBJ_INHERIT) sets the inherited flag observed through ObjectHandleFlagInformation."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "server thread impersonating a client at SecurityImpersonation",
+  "current-thread pseudo-handle for the principal success cases",
+]
+requirements = [
+  "probe output memory before validating the thread handle",
+  "reject a process pseudo-handle as STATUS_OBJECT_TYPE_MISMATCH",
+  "require an existing impersonation token before access validation",
+  "reject SecurityAnonymous impersonation tokens before access validation",
+  "map zero, generic, maximum, and invalid desired access through the token access mapping",
+  "open a new handle to the impersonation token object rather than copying or replacing the token",
+  "apply only the probed inherit handle-attribute bit and tolerate/ignore other probed bits",
+]
+uncertainty = [
+  "remote thread objects, exact access-check behavior for OpenAsSelf under different privilege/security contexts, and object security-descriptor filtering remain incomplete",
+  "handle inheritance is metadata only because process creation inheritance is not implemented",
+  "OBJ_PROTECT_CLOSE input is probed as ignored for this syscall, distinct from the generic object-attribute flag behavior of other object creation/open syscalls",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-SE-0021-blackbox-open-thread-token-ex.json"
+script = "scripts/probe_nt_open_thread_token_ex.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

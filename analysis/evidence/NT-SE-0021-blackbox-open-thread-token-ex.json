@@ -1,0 +1,218 @@
+{
+  "impersonated": {
+    "client": {
+      "request": "0x0"
+    },
+    "server": {
+      "generic_read": {
+        "handle": "0x1b4",
+        "level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        },
+        "object_flags": {
+          "flags": "0x0",
+          "needed": "0x2",
+          "status": "0x0"
+        },
+        "status": "0x0",
+        "type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      },
+      "impersonate": "0x0",
+      "invalid_low": {
+        "status": "0xc0000022"
+      },
+      "invalid_thread_null_output": {
+        "status": "0xc0000005"
+      },
+      "maximum_allowed": {
+        "handle": "0x1b4",
+        "level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        },
+        "object_flags": {
+          "flags": "0x0",
+          "needed": "0x2",
+          "status": "0x0"
+        },
+        "status": "0x0",
+        "type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      },
+      "null_output_valid_thread": {
+        "status": "0xc0000005"
+      },
+      "open_as_self": {
+        "handle": "0x1b4",
+        "level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        },
+        "object_flags": {
+          "flags": "0x0",
+          "needed": "0x2",
+          "status": "0x0"
+        },
+        "status": "0x0",
+        "type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      },
+      "open_as_self_two": {
+        "handle": "0x1b4",
+        "level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        },
+        "object_flags": {
+          "flags": "0x0",
+          "needed": "0x2",
+          "status": "0x0"
+        },
+        "status": "0x0",
+        "type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      },
+      "pseudo_process": {
+        "status": "0xc0000024"
+      },
+      "query_attr0": {
+        "handle": "0x1b4",
+        "level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        },
+        "object_flags": {
+          "flags": "0x0",
+          "needed": "0x2",
+          "status": "0x0"
+        },
+        "status": "0x0",
+        "type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      },
+      "query_attr1": {
+        "handle": "0x1b4",
+        "level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        },
+        "object_flags": {
+          "flags": "0x0",
+          "needed": "0x2",
+          "status": "0x0"
+        },
+        "status": "0x0",
+        "type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      },
+      "query_both_valid": {
+        "handle": "0x1b4",
+        "level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        },
+        "object_flags": {
+          "flags": "0x1",
+          "needed": "0x2",
+          "status": "0x0"
+        },
+        "status": "0x0",
+        "type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      },
+      "query_high": {
+        "handle": "0x1b4",
+        "level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        },
+        "object_flags": {
+          "flags": "0x0",
+          "needed": "0x2",
+          "status": "0x0"
+        },
+        "status": "0x0",
+        "type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      },
+      "query_inherit": {
+        "handle": "0x1b4",
+        "level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        },
+        "object_flags": {
+          "flags": "0x1",
+          "needed": "0x2",
+          "status": "0x0"
+        },
+        "status": "0x0",
+        "type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      },
+      "query_protect_close": {
+        "handle": "0x1b4",
+        "level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        },
+        "object_flags": {
+          "flags": "0x0",
+          "needed": "0x2",
+          "status": "0x0"
+        },
+        "status": "0x0",
+        "type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      },
+      "receive": "0x0",
+      "reply": "0x0",
+      "revert": true,
+      "zero_access": {
+        "status": "0xc0000022"
+      }
+    }
+  }
+}

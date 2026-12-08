@@ -4961,12 +4961,13 @@ pub fn nt_open_thread_token<const N: usize, const H: usize, const IMP: usize>(
     {
         return Err(NtStatus::CANT_OPEN_ANONYMOUS);
     }
+    let mapped_access = map_token_access(desired_access)?;
     handles
         .open(
             objects,
             token,
             crate::object::ObjectTypeTag::Token,
-            desired_access,
+            mapped_access,
         )
         .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)
 }
@@ -7287,17 +7288,26 @@ pub fn nt_compress_key<const N: usize, const H: usize>(
     }
     Err(NtStatus::ACCESS_DENIED)
 }
-/// Narrow NtOpenThreadTokenEx: impersonation tokens are never assigned in
-/// this implementation, so valid threads are STATUS_NO_TOKEN as probed.
-pub fn nt_open_thread_token_ex<const N: usize, const H: usize>(
-    objects: &ObjectTable<N>,
-    handles: &HandleTable<H>,
+/// Narrow NtOpenThreadTokenEx: resolve the current fixed-model impersonation
+/// token, reject SecurityAnonymous before access validation as probed, map
+/// generic/maximum token access, and apply the inheritable-handle attribute.
+/// Other handle attribute bits are tolerated and ignored exactly as probed.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_open_thread_token_ex<const N: usize, const H: usize, const IMP: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    impersonations: &ImpersonationTable<IMP>,
     thread_handle: u32,
+    thread_object: Option<usize>,
+    desired_access: u32,
+    handle_attributes: u32,
     output_present: bool,
-) -> Result<(), NtStatus> {
-    let _ = objects;
+) -> Result<u32, NtStatus> {
     if !output_present {
         return Err(NtStatus::ACCESS_VIOLATION);
+    }
+    if thread_handle == u32::MAX {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
     }
     if thread_handle != u32::MAX - 1 {
         let (_, object_type, _) = handles
@@ -7307,7 +7317,33 @@ pub fn nt_open_thread_token_ex<const N: usize, const H: usize>(
             return Err(NtStatus::OBJECT_TYPE_MISMATCH);
         }
     }
-    Err(NtStatus::NO_TOKEN)
+    let Some(thread) = thread_object else {
+        return Err(NtStatus::NO_TOKEN);
+    };
+    let Some(token) = impersonations.token_for(thread) else {
+        return Err(NtStatus::NO_TOKEN);
+    };
+    let metadata = objects
+        .metadata(token, crate::object::ObjectTypeTag::Token)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if token_metadata_type(metadata) == TOKEN_METADATA_TYPE_IMPERSONATION
+        && token_metadata_impersonation_level(metadata) == Some(0)
+    {
+        return Err(NtStatus::CANT_OPEN_ANONYMOUS);
+    }
+    let mapped_access = map_token_access(desired_access)?;
+    let handle = handles
+        .open(
+            objects,
+            token,
+            crate::object::ObjectTypeTag::Token,
+            mapped_access,
+        )
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    if handle_attributes & 0x2 != 0 {
+        let _ = handles.set_attributes(handle, HANDLE_FLAG_INHERIT);
+    }
+    Ok(handle)
 }
 /// Narrow NtQuerySystemEnvironmentValue: the proof context holds no
 /// system environment privilege, so well-formed queries are
@@ -13945,20 +13981,124 @@ mod tests {
 
     #[test]
     fn open_thread_token_ex_validation() {
-        let objects = ObjectTable::<4>::new();
-        let handles = HandleTable::<4>::new();
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut impersonations = ImpersonationTable::<2>::new();
         assert_eq!(
-            nt_open_thread_token_ex(&objects, &handles, u32::MAX - 1, true),
+            nt_open_thread_token_ex(
+                &mut objects,
+                &mut handles,
+                &impersonations,
+                u32::MAX - 1,
+                Some(0),
+                8,
+                0,
+                true,
+            ),
             Err(NtStatus::NO_TOKEN)
         );
         assert_eq!(
-            nt_open_thread_token_ex(&objects, &handles, u32::MAX - 1, false),
+            nt_open_thread_token_ex(
+                &mut objects,
+                &mut handles,
+                &impersonations,
+                u32::MAX - 1,
+                Some(0),
+                8,
+                0,
+                false,
+            ),
             Err(NtStatus::ACCESS_VIOLATION)
         );
         assert_eq!(
-            nt_open_thread_token_ex(&objects, &handles, 0xdead, true),
+            nt_open_thread_token_ex(
+                &mut objects,
+                &mut handles,
+                &impersonations,
+                0xdead,
+                Some(0),
+                8,
+                0,
+                true,
+            ),
             Err(NtStatus::INVALID_HANDLE)
         );
+        assert_eq!(
+            nt_open_thread_token_ex(
+                &mut objects,
+                &mut handles,
+                &impersonations,
+                u32::MAX,
+                Some(0),
+                8,
+                0,
+                true,
+            ),
+            Err(NtStatus::OBJECT_TYPE_MISMATCH)
+        );
+        let token = objects.create(ObjectTypeTag::Token).expect("token");
+        objects
+            .set_metadata(token, ObjectTypeTag::Token, token_metadata_impersonation(0))
+            .expect("metadata");
+        assert!(impersonations.impersonate(0, token));
+        assert_eq!(
+            nt_open_thread_token_ex(
+                &mut objects,
+                &mut handles,
+                &impersonations,
+                u32::MAX - 1,
+                Some(0),
+                0,
+                0,
+                true,
+            ),
+            Err(NtStatus::CANT_OPEN_ANONYMOUS)
+        );
+        objects
+            .set_metadata(token, ObjectTypeTag::Token, token_metadata_impersonation(2))
+            .expect("metadata");
+        assert_eq!(
+            nt_open_thread_token_ex(
+                &mut objects,
+                &mut handles,
+                &impersonations,
+                u32::MAX - 1,
+                Some(0),
+                0,
+                0,
+                true,
+            ),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        let handle = nt_open_thread_token_ex(
+            &mut objects,
+            &mut handles,
+            &impersonations,
+            u32::MAX - 1,
+            Some(0),
+            8,
+            0x2 | 0x200 | 0x8000_0000,
+            true,
+        )
+        .expect("open token");
+        let (_, object_type, access) = handles.inspect(handle).expect("handle");
+        assert_eq!(object_type, ObjectTypeTag::Token);
+        assert_eq!(access, TOKEN_QUERY_ACCESS);
+        assert_eq!(handles.attributes(handle), Ok(HANDLE_FLAG_INHERIT));
+        let generic = nt_open_thread_token_ex(
+            &mut objects,
+            &mut handles,
+            &impersonations,
+            u32::MAX - 1,
+            Some(0),
+            0x8000_0000,
+            0,
+            true,
+        )
+        .expect("generic open");
+        let (_, _, generic_access) = handles.inspect(generic).expect("generic handle");
+        assert!(generic_access & TOKEN_QUERY_ACCESS != 0);
+        assert!(generic_access & TOKEN_DUPLICATE_ACCESS != 0);
     }
 
     #[test]
