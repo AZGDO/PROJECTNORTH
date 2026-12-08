@@ -8840,6 +8840,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 argument1 as u32,
                 north_core::system_calls::PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS
                     | north_core::system_calls::PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_CLASS
+                    | north_core::system_calls::PROCESS_COMMAND_LINE_INFORMATION_CLASS
             )
         {
             let image_pointer = argument2.wrapping_add(16).to_le_bytes();

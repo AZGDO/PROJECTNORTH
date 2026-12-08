@@ -4341,6 +4341,11 @@ pub const PROCESS_PAGE_PRIORITY_INFORMATION_CLASS: u32 = 39;
 pub const PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS: u32 = 45;
 pub const PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS: u32 = 46;
 pub const PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS: u32 = 49;
+pub const PROCESS_WINDOW_INFORMATION_CLASS: u32 = 50;
+pub const PROCESS_WINDOW_INFORMATION_BYTES: usize = 80;
+pub const PROCESS_COMMAND_LINE_INFORMATION_CLASS: u32 = 60;
+pub const PROCESS_COMMAND_LINE_INFORMATION_BYTES: usize = 100;
+pub const PROCESS_COMMAND_LINE: &[u8] = b"\"C:\\NORTH\\proof-image-xxxxxxxxxxxx.exe\" -";
 pub const PROOF_PROCESS_IMAGE_TRANSFER_ADDRESS: u64 = 0x0000_0100_0000_0000;
 pub const PROCESS_DEBUG_OBJECT_HANDLE_INFORMATION_CLASS: u32 = 30;
 pub const PROOF_PROCESS_AFFINITY_MASK: u64 = 1;
@@ -4416,6 +4421,8 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
             | PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS
             | PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS
             | PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS
+            | PROCESS_WINDOW_INFORMATION_CLASS
+            | PROCESS_COMMAND_LINE_INFORMATION_CLASS
     ) && access & PROCESS_QUERY_LIMITED_INFORMATION_ACCESS != 0
 }
 
@@ -4540,6 +4547,14 @@ pub fn validate_process_query_class_length(
             Ok(())
         }
         PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_WINDOW_INFORMATION_CLASS if length >= PROCESS_WINDOW_INFORMATION_BYTES => Ok(()),
+        PROCESS_WINDOW_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_COMMAND_LINE_INFORMATION_CLASS
+            if length >= PROCESS_COMMAND_LINE_INFORMATION_BYTES =>
+        {
+            Ok(())
+        }
+        PROCESS_COMMAND_LINE_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         _ => Err(NtStatus::INVALID_INFO_CLASS),
     }
 }
@@ -4884,6 +4899,34 @@ pub fn nt_query_process_information_with_handle_count(
         output.fill(0);
         *return_length = PROCESS_DEBUG_HANDLE_INFORMATION_BYTES;
         return NtStatus::DEBUGGER_INACTIVE;
+    }
+    if information_class == PROCESS_WINDOW_INFORMATION_CLASS {
+        *return_length = PROCESS_WINDOW_INFORMATION_BYTES;
+        if output.len() < PROCESS_WINDOW_INFORMATION_BYTES {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[..PROCESS_WINDOW_INFORMATION_BYTES].fill(0);
+        output[0..4].copy_from_slice(&0x100u32.to_le_bytes());
+        output[4..6].copy_from_slice(&74u16.to_le_bytes());
+        for (index, byte) in PROCESS_IMAGE_FILE_NAME_WIN32.iter().enumerate() {
+            let offset = 6 + index * 2;
+            output[offset] = *byte;
+        }
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_COMMAND_LINE_INFORMATION_CLASS {
+        *return_length = PROCESS_COMMAND_LINE_INFORMATION_BYTES;
+        if output.len() < PROCESS_COMMAND_LINE_INFORMATION_BYTES {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[..PROCESS_COMMAND_LINE_INFORMATION_BYTES].fill(0);
+        output[0..2].copy_from_slice(&82u16.to_le_bytes());
+        output[2..4].copy_from_slice(&84u16.to_le_bytes());
+        for (index, byte) in PROCESS_COMMAND_LINE.iter().enumerate() {
+            let offset = 16 + index * 2;
+            output[offset] = *byte;
+        }
+        return NtStatus::SUCCESS;
     }
     if information_class == PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_CLASS {
         *return_length = PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_BYTES;
@@ -10087,6 +10130,51 @@ mod tests {
             handles.inspect(maximum).map(|(_, _, access)| access),
             Ok(THREAD_ALL_ACCESS)
         );
+    }
+
+    #[test]
+    fn process_window_and_command_line_marshal_inline_text() {
+        let mut output = [0xa5u8; 100];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_WINDOW_INFORMATION_CLASS,
+                &mut output[..80],
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 80);
+        assert_eq!(u32::from_le_bytes(output[0..4].try_into().unwrap()), 0x100);
+        assert_eq!(u16::from_le_bytes(output[4..6].try_into().unwrap()), 74);
+        assert_eq!(&output[6..8], b"C\0");
+        output.fill(0xa5);
+        return_length = 0;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_COMMAND_LINE_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 100);
+        assert_eq!(u16::from_le_bytes(output[0..2].try_into().unwrap()), 82);
+        assert_eq!(u16::from_le_bytes(output[2..4].try_into().unwrap()), 84);
+        assert_eq!(&output[16..18], b"\"\0");
+        return_length = 0xdead;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_COMMAND_LINE_INFORMATION_CLASS,
+                &mut output[..99],
+                &mut return_length,
+                0
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(return_length, 100);
     }
 
     #[test]

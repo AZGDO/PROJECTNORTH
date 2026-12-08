@@ -1,0 +1,20 @@
+id = "NT-PS-0099"
+title = "Process window information and command-line query marshalling"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_window_command_line.py: Windows variable-length/layout/access evidence", "cargo test --workspace: fixed inline text coverage", "scripts/run_boot_proof.py: query syscall regression proof"]
+
+[behavior]
+summary = "ProcessWindowInformation class 50 uses a compact inline layout observed as 80 bytes for a 37-character Win32 path: four prefix bytes containing flags 0x100, a two-byte title byte length at offset 4, and unterminated UTF-16LE text beginning at offset 6. Buffers of at least the required size succeed and ReturnLength is the required size even when the caller passes a larger buffer; short buffers fail with STATUS_INFO_LENGTH_MISMATCH and report the required size. ProcessCommandLineInformation class 60 uses the x64 inline UNICODE_STRING pattern: length/maximum at 0/2, buffer pointer output+16, and UTF-16LE NUL-terminated inline text, with the same minimum-size/larger-buffer behavior. Both accept full or limited query access and reject zero access. PROJECTNORTH serializes fixed proof window/command-line text rather than real process parameters."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "fixed proof path is 37 ASCII characters", "fixed proof command line is 41 ASCII characters including quotes and a trailing dash argument"]
+requirements = ["report required byte counts on short buffers", "serialize exact inline layouts and pointer patching where applicable", "accept buffers at least the required size", "accept full or limited query access and reject zero access"]
+uncertainty = ["real window flags semantics, console/window-title behavior, process parameter block mutation, command-line quoting/argument state, and per-process identity remain unimplemented"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0099-blackbox-process-window-command-line.json"
+script = "scripts/probe_nt_process_window_command_line.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied."

@@ -1,0 +1,150 @@
+{
+  "command_line_60": {
+    "access_matrix": {
+      "access_0": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0xc0000022"
+        }
+      },
+      "access_1000": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xc0",
+          "status": "0xc0000004"
+        }
+      },
+      "access_400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xc0",
+          "status": "0xc0000004"
+        }
+      }
+    },
+    "length_matrix": {
+      "length_0": {
+        "prefix_hex": "",
+        "return_length": "0xc0",
+        "status": "0xc0000004"
+      },
+      "length_100": {
+        "prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xc0",
+        "status": "0xc0000004"
+      },
+      "length_101": {
+        "prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xc0",
+        "status": "0xc0000004"
+      },
+      "length_128": {
+        "prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xc0",
+        "status": "0xc0000004"
+      },
+      "length_256": {
+        "command_line": "\"C:\\Program Files\\Python313\\python.exe\" scripts/probe_nt_process_window_command_line.py",
+        "pointer": "0x25f605fbc40",
+        "prefix_hex": "ae00b000a5a5a5a540bc5f605f020000220043003a005c00500072006f006700",
+        "return_length": "0xc0",
+        "status": "0x0",
+        "unicode_length": 174,
+        "unicode_maximum": 176
+      },
+      "length_99": {
+        "prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xc0",
+        "status": "0xc0000004"
+      }
+    }
+  },
+  "window_information_50": {
+    "access_matrix": {
+      "access_0": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0xc0000022"
+        }
+      },
+      "access_1000": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "prefix_hex": "000100004a0043003a005c00500072006f006700720061006d00200046006900",
+          "return_length": "0x50",
+          "status": "0x0",
+          "title": "C:\\Program Files\\Python313\\python.exe",
+          "title_byte_length": 74,
+          "window_prefix": 256
+        }
+      },
+      "access_400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "prefix_hex": "000100004a0043003a005c00500072006f006700720061006d00200046006900",
+          "return_length": "0x50",
+          "status": "0x0",
+          "title": "C:\\Program Files\\Python313\\python.exe",
+          "title_byte_length": 74,
+          "window_prefix": 256
+        }
+      }
+    },
+    "length_matrix": {
+      "length_0": {
+        "prefix_hex": "",
+        "return_length": "0x50",
+        "status": "0xc0000004"
+      },
+      "length_128": {
+        "prefix_hex": "000100004a0043003a005c00500072006f006700720061006d00200046006900",
+        "return_length": "0x50",
+        "status": "0x0",
+        "title": "C:\\Program Files\\Python313\\python.exe",
+        "title_byte_length": 74,
+        "window_prefix": 256
+      },
+      "length_256": {
+        "prefix_hex": "000100004a0043003a005c00500072006f006700720061006d00200046006900",
+        "return_length": "0x50",
+        "status": "0x0",
+        "title": "C:\\Program Files\\Python313\\python.exe",
+        "title_byte_length": 74,
+        "window_prefix": 256
+      },
+      "length_79": {
+        "prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x50",
+        "status": "0xc0000004"
+      },
+      "length_80": {
+        "prefix_hex": "000100004a0043003a005c00500072006f006700720061006d00200046006900",
+        "return_length": "0x50",
+        "status": "0x0",
+        "title": "C:\\Program Files\\Python313\\python.exe",
+        "title_byte_length": 74,
+        "window_prefix": 256
+      },
+      "length_81": {
+        "prefix_hex": "000100004a0043003a005c00500072006f006700720061006d00200046006900",
+        "return_length": "0x50",
+        "status": "0x0",
+        "title": "C:\\Program Files\\Python313\\python.exe",
+        "title_byte_length": 74,
+        "window_prefix": 256
+      }
+    }
+  }
+}
