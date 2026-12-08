@@ -4306,6 +4306,10 @@ pub const PROOF_PROCESS_PARENT_UNIQUE_ID: u64 = 4;
 pub const PROOF_PROCESS_BASE_PRIORITY: u32 = 8;
 pub const PROCESS_QUERY_INFORMATION_ACCESS: u32 = 0x400;
 pub const PROCESS_QUERY_LIMITED_INFORMATION_ACCESS: u32 = 0x1000;
+pub const PROCESS_VM_COUNTERS_INFORMATION_CLASS: u32 = 3;
+pub const PROCESS_VM_COUNTERS_INFORMATION_BYTES: usize = 88;
+pub const PROCESS_VM_COUNTERS_EX_INFORMATION_BYTES: usize = 96;
+pub const PROCESS_VM_COUNTERS_EX2_INFORMATION_BYTES: usize = 112;
 pub const PROCESS_TIMES_INFORMATION_CLASS: u32 = 4;
 pub const PROCESS_TIMES_INFORMATION_BYTES: usize = 32;
 pub const PROCESS_DEBUG_PORT_INFORMATION_CLASS: u32 = 7;
@@ -4386,6 +4390,7 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
         information_class,
         PROCESS_BASIC_INFORMATION_CLASS
             | PROCESS_IO_COUNTERS_INFORMATION_CLASS
+            | PROCESS_VM_COUNTERS_INFORMATION_CLASS
             | PROCESS_TIMES_INFORMATION_CLASS
             | PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS
             | PROCESS_HANDLE_COUNT_INFORMATION_CLASS
@@ -4441,6 +4446,14 @@ pub fn validate_process_query_class_length(
         PROCESS_TIMES_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_IO_COUNTERS_INFORMATION_CLASS if length == 48 => Ok(()),
         PROCESS_IO_COUNTERS_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_VM_COUNTERS_INFORMATION_CLASS
+            if length == PROCESS_VM_COUNTERS_INFORMATION_BYTES
+                || length == PROCESS_VM_COUNTERS_EX_INFORMATION_BYTES
+                || length == PROCESS_VM_COUNTERS_EX2_INFORMATION_BYTES =>
+        {
+            Ok(())
+        }
+        PROCESS_VM_COUNTERS_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_PRIORITY_CLASS_INFORMATION_CLASS if length == 2 => Ok(()),
         PROCESS_PRIORITY_CLASS_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_CYCLE_TIME_INFORMATION_CLASS if length == 16 => Ok(()),
@@ -4649,6 +4662,40 @@ pub fn nt_query_process_information_with_handle_count(
         output[50] = 1;
         output[56..60].copy_from_slice(&0x800u32.to_le_bytes());
         *return_length = PROCESS_IMAGE_INFORMATION_BYTES;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_VM_COUNTERS_INFORMATION_CLASS {
+        if output.len() != PROCESS_VM_COUNTERS_INFORMATION_BYTES
+            && output.len() != PROCESS_VM_COUNTERS_EX_INFORMATION_BYTES
+            && output.len() != PROCESS_VM_COUNTERS_EX2_INFORMATION_BYTES
+        {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.fill(0);
+        let fields = [
+            (0usize, 0x8000u64),
+            (8, 0x8000),
+            (24, 0x2000),
+            (32, 0x2000),
+            (40, 0x1000),
+            (48, 0x1000),
+            (56, 0x800),
+            (64, 0x800),
+            (72, 0x2000),
+            (80, 0x2000),
+        ];
+        for (offset, value) in fields {
+            output[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        output[16..20].copy_from_slice(&0x10u32.to_le_bytes());
+        if output.len() >= PROCESS_VM_COUNTERS_EX_INFORMATION_BYTES {
+            output[88..96].copy_from_slice(&0x2000u64.to_le_bytes());
+        }
+        if output.len() == PROCESS_VM_COUNTERS_EX2_INFORMATION_BYTES {
+            output[96..104].copy_from_slice(&0x2000u64.to_le_bytes());
+            output[104..112].copy_from_slice(&0x1000u64.to_le_bytes());
+        }
+        *return_length = output.len();
         return NtStatus::SUCCESS;
     }
     if information_class == PROCESS_PRIORITY_CLASS_INFORMATION_CLASS {
@@ -9973,6 +10020,43 @@ mod tests {
             handles.inspect(maximum).map(|(_, _, access)| access),
             Ok(THREAD_ALL_ACCESS)
         );
+    }
+
+    #[test]
+    fn process_vm_counters_support_exact_size_forms() {
+        for length in [88usize, 96, 112] {
+            let mut output = [0xa5u8; 112];
+            let mut return_length = 0usize;
+            assert_eq!(
+                nt_query_process_information_with_handle_count(
+                    PROCESS_VM_COUNTERS_INFORMATION_CLASS,
+                    &mut output[..length],
+                    &mut return_length,
+                    0
+                ),
+                NtStatus::SUCCESS
+            );
+            assert_eq!(return_length, length);
+            assert_eq!(u64::from_le_bytes(output[0..8].try_into().unwrap()), 0x8000);
+            assert_eq!(u32::from_le_bytes(output[16..20].try_into().unwrap()), 0x10);
+            assert_eq!(
+                u64::from_le_bytes(output[24..32].try_into().unwrap()),
+                0x2000
+            );
+        }
+        let mut output = [0xa5u8; 87];
+        let mut return_length = 0xdeadusize;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_VM_COUNTERS_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(return_length, 0xdead);
+        assert!(output.iter().all(|byte| *byte == 0xa5));
     }
 
     #[test]

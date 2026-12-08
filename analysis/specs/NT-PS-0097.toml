@@ -1,0 +1,20 @@
+id = "NT-PS-0097"
+title = "ProcessVmCounters exact x64 size forms"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_vm_counters.py: Windows size/layout/access evidence", "cargo test --workspace: fixed VM-counter coverage", "scripts/run_boot_proof.py: query syscall regression proof"]
+
+[behavior]
+summary = "NtQueryInformationProcess class 3 accepts exactly 88, 96, or 112 bytes on the probed x64 build and returns the same length. Other lengths fail with STATUS_INFO_LENGTH_MISMATCH while preserving output/ReturnLength. The layout serializes peak/current virtual size at offsets 0/8, a 32-bit page-fault count at 16, working-set and quota/pagefile counters through offset 80, private usage at 88 in the 96-byte form, and additional extended counters at 96/104 in the 112-byte form. Full or limited query access succeeds; zero access is denied. PROJECTNORTH emits deterministic nonzero proof counters rather than live memory-manager accounting."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "proof process uses fixed memory-accounting values"]
+requirements = ["accept exactly 88/96/112 bytes and reject other lengths atomically", "serialize x64 counter offsets and return the input form length", "accept full or limited query access and reject zero access"]
+uncertainty = ["exact meanings of the two final extended counters require further public-layout corroboration; live virtual memory, working set, pool quota, pagefile, private usage, job memory, paging, and accounting concurrency remain unimplemented"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0097-blackbox-process-vm-counters.json"
+script = "scripts/probe_nt_process_vm_counters.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied."
