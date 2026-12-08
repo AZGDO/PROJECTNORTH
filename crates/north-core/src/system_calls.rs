@@ -8756,7 +8756,13 @@ pub const DUPLICATE_CLOSE_SOURCE: u32 = 0x0000_0001;
 pub const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
 pub const DUPLICATE_SAME_ATTRIBUTES: u32 = 0x0000_0004;
 
-fn normalize_event_duplicate_access(desired_access: u32) -> Result<u32, NtStatus> {
+fn normalize_dispatcher_duplicate_access(
+    desired_access: u32,
+    query_access: u32,
+    modify_access: u32,
+    all_access: u32,
+    valid_specific_access: u32,
+) -> Result<u32, NtStatus> {
     let accepted_input = access_rights::SPECIFIC_RIGHTS_ALL
         | access_rights::STANDARD_RIGHTS_ALL
         | access_rights::ACCESS_SYSTEM_SECURITY
@@ -8768,11 +8774,22 @@ fn normalize_event_duplicate_access(desired_access: u32) -> Result<u32, NtStatus
     if desired_access & !accepted_input != 0 {
         return Err(NtStatus::ACCESS_DENIED);
     }
-    Ok(map_event_access(desired_access)
-        & (EVENT_QUERY_STATE
-            | EVENT_MODIFY_STATE
-            | access_rights::STANDARD_RIGHTS_ALL
-            | access_rights::ACCESS_SYSTEM_SECURITY))
+    Ok(
+        map_dispatcher_generic_access(desired_access, query_access, modify_access, all_access)
+            & (valid_specific_access
+                | access_rights::STANDARD_RIGHTS_ALL
+                | access_rights::ACCESS_SYSTEM_SECURITY),
+    )
+}
+
+fn normalize_event_duplicate_access(desired_access: u32) -> Result<u32, NtStatus> {
+    normalize_dispatcher_duplicate_access(
+        desired_access,
+        EVENT_QUERY_STATE,
+        EVENT_MODIFY_STATE,
+        EVENT_ALL_ACCESS,
+        EVENT_QUERY_STATE | EVENT_MODIFY_STATE,
+    )
 }
 
 /// Duplicate a handle inside one fixed process handle table. This internal
@@ -8806,10 +8823,30 @@ pub fn nt_duplicate_handle<const N: usize, const H: usize>(
         // clamping to the source handle's granted access. Event duplication
         // first applies generic mapping, masks invalid low specific bits, and
         // strips MAXIMUM_ALLOWED while rejecting invalid high bits.
-        let normalized_access = if type_tag == ObjectTypeTag::Event {
-            normalize_event_duplicate_access(desired_access)?
-        } else {
-            desired_access
+        let normalized_access = match type_tag {
+            ObjectTypeTag::Event => normalize_event_duplicate_access(desired_access)?,
+            ObjectTypeTag::Semaphore => normalize_dispatcher_duplicate_access(
+                desired_access,
+                SEMAPHORE_QUERY_STATE,
+                SEMAPHORE_MODIFY_STATE,
+                SEMAPHORE_ALL_ACCESS,
+                SEMAPHORE_QUERY_STATE | SEMAPHORE_MODIFY_STATE,
+            )?,
+            ObjectTypeTag::Mutant => normalize_dispatcher_duplicate_access(
+                desired_access,
+                MUTANT_QUERY_STATE,
+                0,
+                MUTANT_ALL_ACCESS,
+                MUTANT_QUERY_STATE,
+            )?,
+            ObjectTypeTag::Timer => normalize_dispatcher_duplicate_access(
+                desired_access,
+                TIMER_QUERY_STATE,
+                TIMER_MODIFY_STATE,
+                TIMER_ALL_ACCESS,
+                TIMER_QUERY_STATE | TIMER_MODIFY_STATE,
+            )?,
+            _ => desired_access,
         };
         let granted = objects
             .check_access(object, type_tag, &[], normalized_access)
@@ -11117,6 +11154,39 @@ mod tests {
         assert_eq!(
             nt_duplicate_handle(&mut objects, &mut handles, source, 0x0400_0000, 0, 0),
             Err(NtStatus::ACCESS_DENIED)
+        );
+    }
+
+    #[test]
+    fn duplicate_mutant_access_masks_reserved_bit() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut mutants = MutantObjectTable::<2, 2>::new();
+        let mut scheduler = Scheduler::<2>::new();
+        let thread = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let (source, object) = nt_create_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            &scheduler,
+            MUTANT_ALL_ACCESS,
+            true,
+        )
+        .unwrap();
+        let duplicate =
+            nt_duplicate_handle(&mut objects, &mut handles, source, 0x1f0003, 0, 0).unwrap();
+        assert_eq!(
+            handles.resolve(duplicate, ObjectTypeTag::Mutant, MUTANT_QUERY_STATE),
+            Ok(object)
+        );
+        assert_eq!(
+            handles.resolve(
+                duplicate,
+                ObjectTypeTag::Mutant,
+                MUTANT_RESERVED_ACCESS_0002
+            ),
+            Err(ObjectError::AccessDenied)
         );
     }
 

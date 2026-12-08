@@ -1,0 +1,38 @@
+id = "NT-OB-0045"
+title = "NtDuplicateObject dispatcher access normalization"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "scripts/probe_nt_duplicate_dispatcher_access.py: Windows semaphore/mutant/timer access matrix evidence",
+  "cargo test --workspace: dispatcher duplication normalization regression coverage",
+  "scripts/run_boot_proof.py: ring3 duplication regression proof",
+]
+
+[behavior]
+summary = "On x64 Windows, explicit-access duplication of semaphores and timers follows the same normalization shape as events: invalid low specific bits are masked, GENERIC_READ grants query access, GENERIC_WRITE grants modify access, GENERIC_EXECUTE grants SYNCHRONIZE-based wait access, GENERIC_ALL grants all access, standard rights are preserved, MAXIMUM_ALLOWED is stripped, and invalid high bits fail STATUS_ACCESS_DENIED. Mutants share the shape but their valid specific mask excludes reserved bit 0x2: desired 0x1f0003 grants 0x1f0001, GENERIC_WRITE grants only READ_CONTROL (0x20000), and GENERIC_ALL grants MUTANT_ALL_ACCESS."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "same current-process source and target pseudo-handles",
+  "full-access semaphore, mutant, or timer source handle",
+  "DUPLICATE_SAME_ACCESS not selected",
+]
+requirements = [
+  "apply dispatcher type-specific generic-access mapping during explicit-access duplication",
+  "mask reserved or invalid low specific bits rather than failing",
+  "preserve standard rights and ACCESS_SYSTEM_SECURITY",
+  "strip MAXIMUM_ALLOWED rather than expanding it",
+  "reject invalid high input bits with STATUS_ACCESS_DENIED before handle allocation",
+]
+uncertainty = [
+  "exact secured-object behavior remains governed by separate incomplete security semantics",
+  "other object types have distinct type-specific valid masks and remain outside this dispatcher slice",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-OB-0045-blackbox-duplicate-dispatcher-access.json"
+script = "scripts/probe_nt_duplicate_dispatcher_access.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll/kernel32 behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."
