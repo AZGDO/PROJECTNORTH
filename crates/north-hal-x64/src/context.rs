@@ -234,4 +234,256 @@ mod tests {
             Err(ContextError::StackTooSmall)
         );
     }
+
+    // Compile-time layout assertions for the saved-context ABI. `KernelContext`
+    // is the `repr(C)` context word that the naked switch sequence stores and
+    // loads as a single memory operand, so it must stay one 8-byte-aligned
+    // stack-pointer word.
+    const _: () = assert!(core::mem::size_of::<KernelContext>() == 8);
+    const _: () = assert!(core::mem::align_of::<KernelContext>() == 8);
+    const _: () = assert!(core::mem::offset_of!(KernelContext, rsp) == 0);
+    const _: () = assert!(core::mem::size_of::<KernelContext>() == core::mem::size_of::<u64>());
+    const _: () = assert!(core::mem::align_of::<KernelContext>() == core::mem::align_of::<u64>());
+    // A first-entry frame is the return address plus the six callee-saved
+    // registers pushed by `switch_context`.
+    const _: () = assert!(
+        CONTEXT_STACK_BYTES
+            == core::mem::size_of::<[u64; CONTEXT_REGISTER_COUNT]>() + core::mem::size_of::<u64>()
+    );
+    // The preemptive frame is fifteen integer register slots followed by the
+    // architectural IRETQ frame.
+    const _: () = assert!(PREEMPTIVE_FRAME_QWORDS == 15 + 5);
+    const _: () = assert!(PREEMPTIVE_FRAME_BYTES == PREEMPTIVE_FRAME_QWORDS * 8);
+    const _: () = assert!(PREEMPTIVE_FRAME_RIP_OFFSET == 15 * 8);
+    const _: () = assert!(PREEMPTIVE_FRAME_CS_OFFSET == PREEMPTIVE_FRAME_RIP_OFFSET + 8);
+    const _: () = assert!(PREEMPTIVE_FRAME_RFLAGS_OFFSET == PREEMPTIVE_FRAME_CS_OFFSET + 8);
+    const _: () = assert!(PREEMPTIVE_FRAME_RSP_OFFSET == PREEMPTIVE_FRAME_RFLAGS_OFFSET + 8);
+    const _: () = assert!(PREEMPTIVE_FRAME_SS_OFFSET == PREEMPTIVE_FRAME_RSP_OFFSET + 8);
+    const _: () = assert!(PREEMPTIVE_FRAME_SS_OFFSET as usize + 8 == PREEMPTIVE_FRAME_BYTES);
+    // Ring-zero rflags: reserved bit set, interrupts enabled, carry clear.
+    const _: () = assert!(PREEMPTIVE_KERNEL_RFLAGS & (1 << 1) != 0);
+    const _: () = assert!(PREEMPTIVE_KERNEL_RFLAGS & (1 << 9) != 0);
+    const _: () = assert!(PREEMPTIVE_KERNEL_RFLAGS & 1 == 0);
+
+    /// Byte and qword sentinels used to detect writes outside a saved frame.
+    const SENTINEL_BYTE: u8 = 0xa5;
+    const SENTINEL_WORD: u64 = u64::from_le_bytes([SENTINEL_BYTE; 8]);
+
+    /// A context word surrounded by guard words: writes through the saved
+    /// context pointer must not touch neighboring storage.
+    #[repr(C)]
+    struct GuardedContextSlot {
+        before: u64,
+        context: KernelContext,
+        after: u64,
+    }
+    const _: () = assert!(core::mem::size_of::<GuardedContextSlot>() == 24);
+    const _: () = assert!(core::mem::offset_of!(GuardedContextSlot, context) == 8);
+
+    /// Read one qword from an address inside a live test stack.
+    fn read_u64(address: u64) -> u64 {
+        // SAFETY: callers pass 8-byte-aligned addresses that stay inside the
+        // stack allocation owned by the calling test.
+        unsafe { (address as *const u64).read() }
+    }
+
+    /// Deterministic 64-bit linear congruential generator (Numerical Recipes
+    /// constants) so property sequences are reproducible without dependencies.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0
+        }
+
+        fn next_below(&mut self, bound: u64) -> u64 {
+            self.next_u64() % bound
+        }
+    }
+
+    #[test]
+    fn kernel_context_layout_matches_documented_abi() {
+        let context = KernelContext {
+            rsp: 0x0123_4567_89ab_cdef,
+        };
+        let base = core::ptr::addr_of!(context) as usize;
+        let rsp = core::ptr::addr_of!(context.rsp) as usize;
+        assert_eq!(rsp, base);
+        assert_eq!(
+            core::mem::size_of_val(&context),
+            core::mem::size_of_val(&context.rsp)
+        );
+        assert_eq!(
+            core::mem::align_of_val(&context),
+            core::mem::align_of_val(&context.rsp)
+        );
+        assert_eq!(KernelContext::default().rsp, 0);
+        let copy = context;
+        assert_eq!(copy, context);
+        assert_eq!(copy.rsp, 0x0123_4567_89ab_cdef);
+    }
+
+    #[test]
+    fn preemptive_frame_offsets_are_ordered_and_in_bounds() {
+        let offsets = [
+            PREEMPTIVE_FRAME_RIP_OFFSET,
+            PREEMPTIVE_FRAME_CS_OFFSET,
+            PREEMPTIVE_FRAME_RFLAGS_OFFSET,
+            PREEMPTIVE_FRAME_RSP_OFFSET,
+            PREEMPTIVE_FRAME_SS_OFFSET,
+        ];
+        for pair in offsets.windows(2) {
+            assert!(pair[0] < pair[1]);
+        }
+        for offset in offsets {
+            assert_eq!(offset % 8, 0);
+            assert!(offset + 8 <= PREEMPTIVE_FRAME_BYTES as u64);
+        }
+    }
+
+    #[test]
+    fn context_word_save_restore_preserves_unrelated_memory() {
+        const GUARD: u64 = 0xdead_beef_cafe_f00d;
+
+        let mut slot = GuardedContextSlot {
+            before: GUARD,
+            context: KernelContext::default(),
+            after: GUARD,
+        };
+        let mut lcg = Lcg(0x0bad_c0de_1234_5678);
+        for _ in 0..256 {
+            let rsp = lcg.next_u64();
+            let saved = KernelContext { rsp };
+            let context = core::ptr::addr_of_mut!(slot.context);
+            // Mirrors `mov [rdi], rsp` then `mov rsp, [rsi]`: exactly one
+            // volatile context word is stored and loaded per switch.
+            unsafe { context.write_volatile(saved) };
+            let restored = unsafe { context.read_volatile() };
+            assert_eq!(restored, saved);
+            assert_eq!(restored.rsp, rsp);
+            assert_eq!(slot.before, GUARD);
+            assert_eq!(slot.after, GUARD);
+        }
+    }
+
+    #[test]
+    fn kernel_context_initialization_round_trips_lcg_layouts() {
+        let mut stack = Stack([0; 4096]);
+        let base = core::ptr::from_mut(&mut stack) as u64;
+        let mut lcg = Lcg(0x1234_5678_9abc_def0);
+        let frame_bytes = CONTEXT_STACK_BYTES as u64;
+        for _ in 0..64 {
+            stack.0.fill(SENTINEL_BYTE);
+            let top = base + 1024 + lcg.next_below(192) * 16;
+            let entry = lcg.next_u64();
+            let mut context = KernelContext { rsp: u64::MAX };
+            let stack_len = usize::try_from(top - base).unwrap();
+            unsafe { initialize_kernel_context(top, stack_len, entry, &mut context) }.unwrap();
+            let rsp = top - 8 - frame_bytes;
+            assert_eq!(context.rsp, rsp);
+            assert_eq!(read_u64(rsp + frame_bytes - 8), entry);
+            for slot in 0..CONTEXT_REGISTER_COUNT {
+                assert_eq!(read_u64(rsp + slot as u64 * 8), 0);
+            }
+            for address in (base..rsp).step_by(8) {
+                assert_eq!(read_u64(address), SENTINEL_WORD);
+            }
+            for address in (rsp + frame_bytes..base + 4096).step_by(8) {
+                assert_eq!(read_u64(address), SENTINEL_WORD);
+            }
+        }
+    }
+
+    #[test]
+    fn preemptive_frame_isolates_fields_under_lcg_sequence() {
+        let mut stack = Stack([0; 4096]);
+        let base = core::ptr::from_mut(&mut stack) as u64;
+        let mut lcg = Lcg(0x0f1e_2d3c_4b5a_6978);
+        let frame_bytes = PREEMPTIVE_FRAME_BYTES as u64;
+        for _ in 0..64 {
+            stack.0.fill(SENTINEL_BYTE);
+            let top = base + 1024 + lcg.next_below(192) * 16;
+            let entry = lcg.next_u64();
+            let code_segment = lcg.next_u64() as u16;
+            let data_segment = lcg.next_u64() as u16;
+            let rflags = lcg.next_u64();
+            let stack_len = usize::try_from(top - base).unwrap();
+            let frame = unsafe {
+                initialize_preemptive_kernel_context(
+                    top,
+                    stack_len,
+                    entry,
+                    code_segment,
+                    data_segment,
+                    rflags,
+                )
+            }
+            .unwrap();
+            assert_eq!(frame, top - 8 - frame_bytes);
+            for slot in 0..(PREEMPTIVE_FRAME_QWORDS - 5) {
+                assert_eq!(read_u64(frame + slot as u64 * 8), 0);
+            }
+            assert_eq!(read_u64(frame + PREEMPTIVE_FRAME_RIP_OFFSET), entry);
+            assert_eq!(
+                read_u64(frame + PREEMPTIVE_FRAME_CS_OFFSET),
+                u64::from(code_segment)
+            );
+            assert_eq!(read_u64(frame + PREEMPTIVE_FRAME_RFLAGS_OFFSET), rflags);
+            assert_eq!(read_u64(frame + PREEMPTIVE_FRAME_RSP_OFFSET), top - 8);
+            assert_eq!(
+                read_u64(frame + PREEMPTIVE_FRAME_SS_OFFSET),
+                u64::from(data_segment)
+            );
+            for address in (base..frame).step_by(8) {
+                assert_eq!(read_u64(address), SENTINEL_WORD);
+            }
+            for address in (frame + frame_bytes..base + 4096).step_by(8) {
+                assert_eq!(read_u64(address), SENTINEL_WORD);
+            }
+        }
+    }
+
+    #[test]
+    fn initialization_errors_do_not_mutate_outputs() {
+        let mut stack = Stack([SENTINEL_BYTE; 4096]);
+        let base = core::ptr::from_mut(&mut stack) as u64;
+        let top = base + 4096;
+        let mut context = KernelContext {
+            rsp: 0xdead_beef_dead_beef,
+        };
+        assert_eq!(
+            unsafe { initialize_kernel_context(top + 1, 4096, 1, &mut context) },
+            Err(ContextError::MisalignedStack)
+        );
+        assert_eq!(context.rsp, 0xdead_beef_dead_beef);
+        assert_eq!(
+            unsafe { initialize_kernel_context(top, 32, 1, &mut context) },
+            Err(ContextError::StackTooSmall)
+        );
+        assert_eq!(context.rsp, 0xdead_beef_dead_beef);
+        assert_eq!(
+            unsafe { initialize_preemptive_kernel_context(top + 1, 4096, 1, 0x08, 0x10, 0x202) },
+            Err(ContextError::MisalignedStack)
+        );
+        assert_eq!(
+            unsafe {
+                initialize_preemptive_kernel_context(
+                    top,
+                    PREEMPTIVE_FRAME_BYTES + 7,
+                    1,
+                    0x08,
+                    0x10,
+                    0x202,
+                )
+            },
+            Err(ContextError::StackTooSmall)
+        );
+        for address in (base..top).step_by(8) {
+            assert_eq!(read_u64(address), SENTINEL_WORD);
+        }
+    }
 }

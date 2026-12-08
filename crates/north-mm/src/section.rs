@@ -116,4 +116,95 @@ mod tests {
         assert_eq!(section.frames(), &[3, 4]);
         assert_eq!(section.maximum_permissions(), permissions());
     }
+
+    #[test]
+    fn frame_section_owns_frames_independently_of_source_buffer() {
+        let mut source = [7u64, 9];
+        let section = FrameSection::<2>::new(2 * 4096, &source, permissions()).unwrap();
+        source[0] = 11;
+        assert_eq!(source[0], 11);
+        assert_eq!(section.frames(), &[7, 9]);
+        let copy = section;
+        assert_eq!(copy, section);
+        assert_eq!(copy.frames(), &[7, 9]);
+    }
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn new(seed: u64) -> Self {
+            Self(seed)
+        }
+
+        fn next_u32(&mut self) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) as u32
+        }
+
+        fn below(&mut self, bound: u32) -> u32 {
+            self.next_u32() % bound
+        }
+    }
+
+    #[test]
+    fn lcg_frame_section_construction_matches_validation_rules() {
+        const FRAMES: usize = 4;
+        const STEPS: usize = 200;
+        let mut rng = Lcg::new(0x5EED_0002);
+        let mut valid = 0usize;
+        let mut invalid = 0usize;
+        for _ in 0..STEPS {
+            let size = match rng.below(5) {
+                0 => 0,
+                1 => u64::MAX,
+                2 => u64::from(rng.below(10)) * 4096,
+                3 => u64::from(rng.below(5)) * 4096 + u64::from(rng.below(4096)),
+                _ => u64::from(rng.next_u32()),
+            };
+            let frame_count = rng.below(6) as usize;
+            let mut frames = [0u64; 6];
+            for (index, frame) in frames.iter_mut().take(frame_count).enumerate() {
+                *frame = if rng.below(8) == 0 {
+                    0
+                } else {
+                    index as u64 + 1
+                };
+            }
+            let input = &frames[..frame_count];
+            let expected: Result<(), SectionError> = if size == 0 {
+                Err(SectionError::InvalidSize)
+            } else if let Some(page_count) = crate::bytes_to_frames(size) {
+                if page_count != input.len() as u64 {
+                    Err(SectionError::FrameCountMismatch)
+                } else if input.len() > FRAMES {
+                    Err(SectionError::FrameCapacity)
+                } else if input.contains(&0) {
+                    Err(SectionError::InvalidFrame)
+                } else {
+                    Ok(())
+                }
+            } else {
+                Err(SectionError::InvalidSize)
+            };
+            match FrameSection::<FRAMES>::new(size, input, permissions()) {
+                Ok(section) => {
+                    assert_eq!(expected, Ok(()));
+                    valid += 1;
+                    assert_eq!(section.size_bytes(), size);
+                    assert_eq!(section.page_count(), input.len());
+                    assert_eq!(section.frames(), input);
+                    assert_eq!(section.maximum_permissions(), permissions());
+                }
+                Err(error) => {
+                    assert_eq!(expected, Err(error));
+                    invalid += 1;
+                }
+            }
+        }
+        assert!(valid > 0);
+        assert!(invalid > 0);
+    }
 }

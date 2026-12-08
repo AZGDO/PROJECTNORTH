@@ -901,31 +901,26 @@ mod tests {
                 }
                 _ => {
                     // Query every live region: metadata is self-consistent.
-                    for index in 0..4 {
-                        if let Some((base, size)) = live[index] {
-                            let (region_base, region_size, _) =
-                                table.region_for_page(base).unwrap();
-                            assert_eq!(region_base, base);
-                            assert_eq!(region_size, size);
-                            let (_, alloc_base, _, query_size, state, protect, type_) =
-                                table.query_basic(&space, base);
-                            assert_eq!(alloc_base, base);
-                            assert_eq!(query_size, size);
-                            assert!(state == 0x1000 || state == 0x2000);
-                            if state == 0x2000 {
-                                assert_eq!(protect, 0);
-                            }
-                            assert_eq!(type_, 0x20000);
+                    for &(base, size) in live.iter().flatten() {
+                        let (region_base, region_size, _) = table.region_for_page(base).unwrap();
+                        assert_eq!(region_base, base);
+                        assert_eq!(region_size, size);
+                        let (_, alloc_base, _, query_size, state, protect, type_) =
+                            table.query_basic(&space, base);
+                        assert_eq!(alloc_base, base);
+                        assert_eq!(query_size, size);
+                        assert!(state == 0x1000 || state == 0x2000);
+                        if state == 0x2000 {
+                            assert_eq!(protect, 0);
                         }
+                        assert_eq!(type_, 0x20000);
                     }
                 }
             }
         }
         // Final teardown returns all pages to the allocator.
-        for index in 0..4 {
-            if let Some((base, _)) = live[index] {
-                table.free(&mut space, base, 0, MEM_RELEASE).unwrap();
-            }
+        for (base, _) in live.iter().flatten() {
+            table.free(&mut space, *base, 0, MEM_RELEASE).unwrap();
         }
         assert_eq!(space.total_page_count(), initial_free);
     }

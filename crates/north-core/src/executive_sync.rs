@@ -864,7 +864,7 @@ mod tests {
                     // order is not our membership order after removals, so
                     // observe the transition instead of predicting it.
                     let queued_before = queued.iter().filter(|q| **q).count();
-                    if semaphore.count() + 1 <= semaphore.limit() {
+                    if semaphore.count() < semaphore.limit() {
                         let count_before = semaphore.count();
                         let previous = semaphore.release(&mut scheduler, 1).unwrap();
                         assert_eq!(previous, count_before);

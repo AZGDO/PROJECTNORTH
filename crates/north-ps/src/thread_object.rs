@@ -657,7 +657,7 @@ pub fn nt_close_thread_object<
 mod tests {
     use super::*;
     use crate::ProcessState;
-    use north_core::scheduler::ThreadState;
+    use north_core::scheduler::{SchedulerError, ThreadState};
 
     const USER_BASE_PAGE: u64 = 0x1000;
     const USER_PAGES: u64 = 0x1000;
@@ -1136,6 +1136,315 @@ mod tests {
                 created.handle,
             ),
             NtStatus::ACCESS_DENIED
+        );
+    }
+
+    #[test]
+    fn suspend_count_nests_and_resume_at_zero_fails() {
+        let mut processes = ProcessTable::<1, 8, 16, 2>::new();
+        let process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        processes.activate(process).unwrap();
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let mut thread_objects = ThreadObjectTable::<1, 1>::new();
+        let mut threads = ThreadManager::<1>::new();
+        let created = nt_create_thread_object(
+            &mut objects,
+            &mut handles,
+            &mut thread_objects,
+            &processes,
+            &mut threads,
+            ThreadCreateRequest {
+                process,
+                priority: 8,
+                quantum_ticks: 10,
+                initially_suspended: false,
+                desired_access: THREAD_ALL_ACCESS,
+            },
+        )
+        .unwrap();
+        let suspended = |threads: &ThreadManager<1>| -> u32 {
+            threads
+                .scheduler()
+                .thread(created.thread)
+                .unwrap()
+                .suspend_count
+        };
+        assert_eq!(suspended(&threads), 0);
+        assert_eq!(
+            nt_suspend_thread(
+                &objects,
+                &handles,
+                &thread_objects,
+                &mut threads,
+                created.handle,
+            ),
+            Ok(0)
+        );
+        assert_eq!(suspended(&threads), 1);
+        assert_eq!(
+            nt_suspend_thread(
+                &objects,
+                &handles,
+                &thread_objects,
+                &mut threads,
+                created.handle,
+            ),
+            Ok(1)
+        );
+        assert_eq!(suspended(&threads), 2);
+        assert_eq!(
+            nt_resume_thread(
+                &objects,
+                &handles,
+                &thread_objects,
+                &mut threads,
+                created.handle,
+            ),
+            Ok(2)
+        );
+        assert_eq!(suspended(&threads), 1);
+        assert_eq!(
+            nt_resume_thread(
+                &objects,
+                &handles,
+                &thread_objects,
+                &mut threads,
+                created.handle,
+            ),
+            Ok(1)
+        );
+        assert_eq!(suspended(&threads), 0);
+        assert_eq!(
+            nt_resume_thread(
+                &objects,
+                &handles,
+                &thread_objects,
+                &mut threads,
+                created.handle,
+            ),
+            Err(NtStatus::UNSUCCESSFUL)
+        );
+        assert_eq!(suspended(&threads), 0);
+        assert_eq!(
+            threads.scheduler_mut().resume(created.thread),
+            Err(SchedulerError::InvalidState)
+        );
+    }
+
+    #[test]
+    fn suspend_and_resume_require_suspend_resume_access() {
+        let mut processes = ProcessTable::<1, 8, 16, 2>::new();
+        let process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        processes.activate(process).unwrap();
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let mut thread_objects = ThreadObjectTable::<1, 1>::new();
+        let mut threads = ThreadManager::<1>::new();
+        let created = nt_create_thread_object(
+            &mut objects,
+            &mut handles,
+            &mut thread_objects,
+            &processes,
+            &mut threads,
+            ThreadCreateRequest {
+                process,
+                priority: 8,
+                quantum_ticks: 10,
+                initially_suspended: false,
+                desired_access: THREAD_QUERY_INFORMATION_ACCESS,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            nt_suspend_thread(
+                &objects,
+                &handles,
+                &thread_objects,
+                &mut threads,
+                created.handle,
+            ),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            nt_resume_thread(
+                &objects,
+                &handles,
+                &thread_objects,
+                &mut threads,
+                created.handle,
+            ),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            threads
+                .scheduler()
+                .thread(created.thread)
+                .unwrap()
+                .suspend_count,
+            0
+        );
+    }
+
+    #[test]
+    fn terminate_while_suspended_wakes_waiter_and_double_terminate_fails() {
+        let mut processes = ProcessTable::<1, 8, 16, 2>::new();
+        let process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        processes.activate(process).unwrap();
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let mut thread_objects = ThreadObjectTable::<1, 1>::new();
+        let mut threads = ThreadManager::<2>::new();
+        let created = nt_create_thread_object(
+            &mut objects,
+            &mut handles,
+            &mut thread_objects,
+            &processes,
+            &mut threads,
+            ThreadCreateRequest {
+                process,
+                priority: 8,
+                quantum_ticks: 10,
+                initially_suspended: true,
+                desired_access: THREAD_ALL_ACCESS,
+            },
+        )
+        .unwrap();
+        let waiter = threads.scheduler_mut().spawn(8, 10).unwrap();
+        assert_eq!(threads.scheduler_mut().schedule_next(), Ok(waiter));
+        assert_eq!(
+            nt_wait_thread(
+                &mut objects,
+                &handles,
+                &mut thread_objects,
+                threads.scheduler_mut(),
+                created.handle,
+            ),
+            NtStatus::PENDING
+        );
+        assert_eq!(
+            threads.scheduler().thread(waiter).unwrap().state,
+            ThreadState::Waiting
+        );
+        assert_eq!(
+            threads
+                .scheduler()
+                .thread(created.thread)
+                .unwrap()
+                .suspend_count,
+            1
+        );
+        assert_eq!(
+            nt_terminate_thread(
+                &mut objects,
+                &handles,
+                &mut thread_objects,
+                &mut threads,
+                created.handle,
+                0x21,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            threads.scheduler().thread(created.thread).unwrap().state,
+            ThreadState::Terminated
+        );
+        assert_eq!(
+            threads.scheduler().thread(waiter).unwrap().state,
+            ThreadState::Ready
+        );
+        assert!(thread_objects
+            .entry_for_object(created.object)
+            .unwrap()
+            .completion_signaled());
+        assert_eq!(
+            nt_terminate_thread(
+                &mut objects,
+                &handles,
+                &mut thread_objects,
+                &mut threads,
+                created.handle,
+                0x99,
+            ),
+            NtStatus::UNSUCCESSFUL
+        );
+        assert_eq!(
+            nt_query_thread(
+                &objects,
+                &handles,
+                &thread_objects,
+                &threads,
+                created.handle
+            )
+            .unwrap()
+            .exit_status,
+            Some(0x21)
+        );
+    }
+
+    #[test]
+    fn initially_suspended_thread_never_runs_before_resume() {
+        let mut processes = ProcessTable::<1, 8, 16, 2>::new();
+        let process = processes
+            .create_process(None, USER_BASE_PAGE, USER_PAGES)
+            .unwrap();
+        processes.activate(process).unwrap();
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let mut thread_objects = ThreadObjectTable::<1, 1>::new();
+        let mut threads = ThreadManager::<1>::new();
+        let created = nt_create_thread_object(
+            &mut objects,
+            &mut handles,
+            &mut thread_objects,
+            &processes,
+            &mut threads,
+            ThreadCreateRequest {
+                process,
+                priority: 8,
+                quantum_ticks: 10,
+                initially_suspended: true,
+                desired_access: THREAD_ALL_ACCESS,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            threads.scheduler_mut().schedule_next(),
+            Err(SchedulerError::NoReadyThread)
+        );
+        assert_eq!(threads.scheduler().current(), None);
+        assert_eq!(
+            threads.scheduler().thread(created.thread).unwrap().state,
+            ThreadState::Ready
+        );
+        assert_eq!(
+            nt_resume_thread(
+                &objects,
+                &handles,
+                &thread_objects,
+                &mut threads,
+                created.handle,
+            ),
+            Ok(1)
+        );
+        assert_eq!(
+            threads
+                .scheduler()
+                .thread(created.thread)
+                .unwrap()
+                .suspend_count,
+            0
+        );
+        assert_eq!(threads.scheduler_mut().schedule_next(), Ok(created.thread));
+        assert_eq!(
+            threads.scheduler().thread(created.thread).unwrap().state,
+            ThreadState::Running
         );
     }
 }

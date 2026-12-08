@@ -377,4 +377,424 @@ mod tests {
         assert!(hive.query_value(machine, "Start").is_err());
         assert_eq!(hive.delete_key(0), Err(RegistryError::KeyInUse));
     }
+
+    #[test]
+    fn deep_path_creation_and_enumeration_order_at_each_level() {
+        const DEPTH: usize = 20;
+        const NAMES: [&str; DEPTH] = [
+            "L00", "L01", "L02", "L03", "L04", "L05", "L06", "L07", "L08", "L09", "L10", "L11",
+            "L12", "L13", "L14", "L15", "L16", "L17", "L18", "L19",
+        ];
+        const PATH: &str = "\\L00\\L01\\L02\\L03\\L04\\L05\\L06\\L07\\L08\\L09\\L10\\L11\\L12\\L13\\L14\\L15\\L16\\L17\\L18\\L19";
+
+        let mut hive = RegistryHive::<64, 8>::new(false);
+        let mut chain = [0usize; DEPTH];
+        let mut current = RegistryHive::<64, 8>::root_key();
+        for (level, name) in NAMES.iter().enumerate() {
+            current = hive.create_key(current, name).unwrap();
+            chain[level] = current;
+        }
+        assert_eq!(hive.open_key(PATH).unwrap(), chain[DEPTH - 1]);
+
+        // Each level enumerates its chain child first, then siblings in creation order.
+        let mut parent = RegistryHive::<64, 8>::root_key();
+        for &chain_child in &chain {
+            let sibling_a = hive.create_key(parent, "SiblingA").unwrap();
+            let sibling_b = hive.create_key(parent, "SiblingB").unwrap();
+            let mut children = hive.enumerate_children(parent);
+            assert_eq!(children.next(), Some(chain_child));
+            assert_eq!(children.next(), Some(sibling_a));
+            assert_eq!(children.next(), Some(sibling_b));
+            assert_eq!(children.next(), None);
+            parent = chain_child;
+        }
+
+        // Re-creating an existing component is idempotent and consumes no capacity.
+        assert_eq!(
+            hive.create_key(chain[DEPTH - 2], "L19").unwrap(),
+            chain[DEPTH - 1]
+        );
+    }
+
+    #[test]
+    fn case_folding_applies_only_to_case_insensitive_hives() {
+        let mut insensitive = RegistryHive::<8, 8>::new(true);
+        let machine = insensitive.create_key(0, "Machine").unwrap();
+        assert_eq!(insensitive.create_key(0, "MACHINE").unwrap(), machine);
+        assert_eq!(insensitive.open_key("\\mAcHiNe").unwrap(), machine);
+        {
+            let mut children = insensitive.enumerate_children(0);
+            assert_eq!(children.next(), Some(machine));
+            assert_eq!(children.next(), None);
+        }
+        insensitive
+            .set_value(machine, "Start", REG_DWORD, &[1])
+            .unwrap();
+        insensitive
+            .set_value(machine, "START", REG_SZ, b"two")
+            .unwrap();
+        let value = insensitive.query_value(machine, "sTaRt").unwrap();
+        assert_eq!(value.value_type, REG_SZ);
+        assert_eq!(value.data(), b"two");
+        {
+            let mut values = insensitive.enumerate_values(machine);
+            let value = values.next().unwrap();
+            assert_eq!(value.data(), b"two");
+            assert_eq!(values.next(), None);
+        }
+
+        let mut sensitive = RegistryHive::<8, 8>::new(false);
+        let machine = sensitive.create_key(0, "Machine").unwrap();
+        let upper = sensitive.create_key(0, "MACHINE").unwrap();
+        assert_ne!(machine, upper);
+        assert_eq!(
+            sensitive.open_key("\\machine"),
+            Err(RegistryError::NotFound)
+        );
+        assert_eq!(sensitive.open_key("\\MACHINE").unwrap(), upper);
+        {
+            let mut children = sensitive.enumerate_children(0);
+            assert_eq!(children.next(), Some(machine));
+            assert_eq!(children.next(), Some(upper));
+            assert_eq!(children.next(), None);
+        }
+        sensitive
+            .set_value(machine, "Start", REG_DWORD, &[1])
+            .unwrap();
+        sensitive
+            .set_value(machine, "START", REG_DWORD, &[2])
+            .unwrap();
+        {
+            let mut values = sensitive.enumerate_values(machine);
+            assert_eq!(values.next().unwrap().data(), &[1]);
+            assert_eq!(values.next().unwrap().data(), &[2]);
+            assert_eq!(values.next(), None);
+        }
+        assert_eq!(
+            sensitive.query_value(machine, "start"),
+            Err(RegistryError::NotFound)
+        );
+    }
+
+    #[test]
+    fn value_replacement_keeps_a_single_value() {
+        let mut hive = RegistryHive::<4, 4>::new(true);
+        let key = hive.create_key(0, "Key").unwrap();
+        hive.set_value(key, "Start", REG_DWORD, &[1, 0, 0, 0])
+            .unwrap();
+        hive.set_value(key, "START", REG_SZ, b"first").unwrap();
+        hive.set_value(key, "start", REG_BINARY, &[9, 9, 9])
+            .unwrap();
+        let value = hive.query_value(key, "StArT").unwrap();
+        assert_eq!(value.value_type, REG_BINARY);
+        assert_eq!(value.data(), &[9, 9, 9]);
+        assert_eq!(hive.enumerate_values(key).count(), 1);
+
+        hive.set_value(key, "Other", REG_DWORD, &[7]).unwrap();
+        assert_eq!(hive.enumerate_values(key).count(), 2);
+        hive.delete_value(key, "START").unwrap();
+        assert_eq!(hive.enumerate_values(key).count(), 1);
+        assert_eq!(
+            hive.delete_value(key, "START"),
+            Err(RegistryError::NotFound)
+        );
+    }
+
+    #[test]
+    fn delete_rejects_non_leaf_keys_without_mutation() {
+        let mut hive = RegistryHive::<8, 8>::new(false);
+        let parent = hive.create_key(0, "Parent").unwrap();
+        let child = hive.create_key(parent, "Child").unwrap();
+        hive.set_value(parent, "Keep", REG_DWORD, &[1]).unwrap();
+        assert_eq!(hive.delete_key(parent), Err(RegistryError::KeyInUse));
+        assert_eq!(hive.key_name_bytes(parent).unwrap(), &b"Parent"[..]);
+        {
+            let mut children = hive.enumerate_children(parent);
+            assert_eq!(children.next(), Some(child));
+            assert_eq!(children.next(), None);
+        }
+        assert_eq!(hive.query_value(parent, "Keep").unwrap().data(), &[1]);
+        assert_eq!(hive.delete_key(0), Err(RegistryError::KeyInUse));
+
+        hive.delete_key(child).unwrap();
+        hive.delete_key(parent).unwrap();
+        assert_eq!(hive.key_name_bytes(parent), Err(RegistryError::InvalidKey));
+        assert_eq!(hive.delete_key(parent), Err(RegistryError::InvalidKey));
+        assert_eq!(hive.enumerate_values(parent).count(), 0);
+    }
+
+    #[test]
+    fn deleting_a_leaf_releases_its_slot_and_updates_parent_counts() {
+        let mut hive = RegistryHive::<8, 8>::new(false);
+        let parent = hive.create_key(0, "Parent").unwrap();
+        let first = hive.create_key(parent, "First").unwrap();
+        let second = hive.create_key(parent, "Second").unwrap();
+        hive.set_value(first, "Value", REG_DWORD, &[1]).unwrap();
+        hive.delete_key(first).unwrap();
+        // The parent still has one child, so it is still not deletable.
+        assert_eq!(hive.delete_key(parent), Err(RegistryError::KeyInUse));
+
+        let reused = hive.create_key(parent, "Third").unwrap();
+        assert_eq!(reused, first);
+        assert_eq!(hive.enumerate_values(reused).count(), 0);
+        {
+            let mut children = hive.enumerate_children(parent);
+            assert_eq!(children.next(), Some(reused));
+            assert_eq!(children.next(), Some(second));
+            assert_eq!(children.next(), None);
+        }
+
+        hive.delete_key(reused).unwrap();
+        hive.delete_key(second).unwrap();
+        hive.delete_key(parent).unwrap();
+        assert_eq!(hive.enumerate_children(0).next(), None);
+    }
+
+    #[test]
+    fn key_capacity_exhaustion_is_explicit_and_leaves_no_partial_tree() {
+        let mut hive = RegistryHive::<3, 2>::new(false);
+        let a = hive.create_key(0, "A").unwrap();
+        let b = hive.create_key(0, "B").unwrap();
+        assert_eq!(hive.create_key(0, "C"), Err(RegistryError::TableFull));
+        // An existing child still resolves when the table is full.
+        assert_eq!(hive.create_key(0, "A").unwrap(), a);
+        assert_eq!(hive.create_key(a, "Child"), Err(RegistryError::TableFull));
+        assert_eq!(hive.open_key("\\C"), Err(RegistryError::NotFound));
+        let mut children = hive.enumerate_children(0);
+        assert_eq!(children.next(), Some(a));
+        assert_eq!(children.next(), Some(b));
+        assert_eq!(children.next(), None);
+        assert_eq!(hive.enumerate_children(a).next(), None);
+
+        const LONG_NAME: &str = concat!(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "a"
+        );
+        let mut root_only = RegistryHive::<1, 1>::new(false);
+        assert_eq!(root_only.create_key(0, "A"), Err(RegistryError::TableFull));
+        assert_eq!(root_only.create_key(9, "A"), Err(RegistryError::InvalidKey));
+        assert_eq!(root_only.create_key(0, ""), Err(RegistryError::InvalidName));
+        assert_eq!(
+            root_only.create_key(0, "has\0nul"),
+            Err(RegistryError::InvalidName)
+        );
+        assert_eq!(
+            root_only.create_key(0, LONG_NAME),
+            Err(RegistryError::InvalidName)
+        );
+        assert_eq!(root_only.enumerate_children(0).next(), None);
+    }
+
+    #[test]
+    fn value_capacity_exhaustion_is_explicit_and_leaves_no_partial_tree() {
+        let mut hive = RegistryHive::<2, 1>::new(false);
+        let key = hive.create_key(0, "Key").unwrap();
+        hive.set_value(key, "First", REG_DWORD, &[1]).unwrap();
+        assert_eq!(
+            hive.set_value(key, "Second", REG_DWORD, &[2]),
+            Err(RegistryError::TableFull)
+        );
+        assert_eq!(
+            hive.query_value(key, "Second"),
+            Err(RegistryError::NotFound)
+        );
+        // Replacement of an existing value still succeeds when the table is full.
+        hive.set_value(key, "First", REG_SZ, b"replaced").unwrap();
+        {
+            let mut values = hive.enumerate_values(key);
+            let value = values.next().unwrap();
+            assert_eq!(value.value_type, REG_SZ);
+            assert_eq!(value.data(), b"replaced");
+            assert_eq!(values.next(), None);
+        }
+
+        // The key check and the length check run before capacity is considered.
+        assert_eq!(
+            hive.set_value(9, "Second", REG_DWORD, &[2]),
+            Err(RegistryError::InvalidKey)
+        );
+        assert_eq!(
+            hive.set_value(9, "Second", REG_BINARY, &[0; MAX_VALUE_BYTES + 1]),
+            Err(RegistryError::InvalidKey)
+        );
+        assert_eq!(
+            hive.set_value(key, "TooLarge", REG_BINARY, &[0; MAX_VALUE_BYTES + 1]),
+            Err(RegistryError::ValueTooLarge)
+        );
+        assert_eq!(hive.query_value(9, "First"), Err(RegistryError::InvalidKey));
+
+        hive.delete_value(key, "First").unwrap();
+        hive.set_value(key, "Second", REG_DWORD, &[2]).unwrap();
+        assert_eq!(hive.enumerate_values(key).count(), 1);
+    }
+
+    #[test]
+    fn lcg_create_delete_set_sequence_keeps_key_and_value_counts_consistent() {
+        const KEYS: usize = 24;
+        const VALUES: usize = 20;
+        const KEY_NAMES: [&str; 4] = ["Alpha", "Beta", "Gamma", "Delta"];
+        const VALUE_NAMES: [&str; 3] = ["V0", "V1", "V2"];
+
+        #[derive(Clone, Copy)]
+        struct ModelKey {
+            parent: Option<usize>,
+            name: &'static str,
+        }
+
+        #[derive(Clone, Copy)]
+        struct ModelValue {
+            key: usize,
+            name: &'static str,
+            data: u8,
+        }
+
+        fn count_keys<const K: usize, const V: usize>(
+            hive: &RegistryHive<K, V>,
+            index: usize,
+        ) -> usize {
+            1 + hive
+                .enumerate_children(index)
+                .map(|child| count_keys(hive, child))
+                .sum::<usize>()
+        }
+
+        let mut hive = RegistryHive::<KEYS, VALUES>::new(false);
+        let mut model_keys: [Option<ModelKey>; KEYS] = [None; KEYS];
+        model_keys[0] = Some(ModelKey {
+            parent: None,
+            name: "",
+        });
+        let mut model_values: [Option<ModelValue>; VALUES] = [None; VALUES];
+
+        let mut state: u32 = 0x5EED_1234;
+        let mut next = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state
+        };
+
+        for _step in 0..200 {
+            let mut live = [0usize; KEYS];
+            let mut live_count = 0;
+            for (index, entry) in model_keys.iter().enumerate() {
+                if entry.is_some() {
+                    live[live_count] = index;
+                    live_count += 1;
+                }
+            }
+
+            match next() % 4 {
+                0 => {
+                    let parent = live[(next() as usize) % live_count];
+                    let name = KEY_NAMES[(next() as usize) % KEY_NAMES.len()];
+                    let existing = model_keys.iter().position(|entry| {
+                        entry.is_some_and(|key| key.parent == Some(parent) && key.name == name)
+                    });
+                    let expected = if let Some(index) = existing {
+                        Ok(index)
+                    } else if let Some(index) = model_keys.iter().position(Option::is_none) {
+                        model_keys[index] = Some(ModelKey {
+                            parent: Some(parent),
+                            name,
+                        });
+                        Ok(index)
+                    } else {
+                        Err(RegistryError::TableFull)
+                    };
+                    assert_eq!(hive.create_key(parent, name), expected);
+                }
+                1 => {
+                    let target = live[(next() as usize) % live_count];
+                    let has_children = model_keys
+                        .iter()
+                        .flatten()
+                        .any(|key| key.parent == Some(target));
+                    let expected = if target == 0 || has_children {
+                        Err(RegistryError::KeyInUse)
+                    } else {
+                        Ok(())
+                    };
+                    assert_eq!(hive.delete_key(target), expected);
+                    if expected.is_ok() {
+                        model_keys[target] = None;
+                        for value in &mut model_values {
+                            if value.is_some_and(|entry| entry.key == target) {
+                                *value = None;
+                            }
+                        }
+                    }
+                }
+                2 => {
+                    let key = live[(next() as usize) % live_count];
+                    let name = VALUE_NAMES[(next() as usize) % VALUE_NAMES.len()];
+                    let data = next() as u8;
+                    let existing = model_values.iter().position(|entry| {
+                        entry.is_some_and(|value| value.key == key && value.name == name)
+                    });
+                    let expected = if let Some(index) = existing {
+                        model_values[index] = Some(ModelValue { key, name, data });
+                        Ok(())
+                    } else if let Some(index) = model_values.iter().position(Option::is_none) {
+                        model_values[index] = Some(ModelValue { key, name, data });
+                        Ok(())
+                    } else {
+                        Err(RegistryError::TableFull)
+                    };
+                    assert_eq!(hive.set_value(key, name, REG_BINARY, &[data]), expected);
+                }
+                _ => {
+                    let key = live[(next() as usize) % live_count];
+                    let name = VALUE_NAMES[(next() as usize) % VALUE_NAMES.len()];
+                    let existing = model_values.iter().position(|entry| {
+                        entry.is_some_and(|value| value.key == key && value.name == name)
+                    });
+                    let expected = if let Some(index) = existing {
+                        model_values[index] = None;
+                        Ok(())
+                    } else {
+                        Err(RegistryError::NotFound)
+                    };
+                    assert_eq!(hive.delete_value(key, name), expected);
+                }
+            }
+
+            for (index, entry) in model_keys.iter().enumerate() {
+                if let Some(key) = entry {
+                    assert_eq!(hive.key_name_bytes(index).unwrap(), key.name.as_bytes());
+                    let mut children = hive.enumerate_children(index);
+                    for (child_index, child) in model_keys.iter().enumerate() {
+                        if child.is_some_and(|node| node.parent == Some(index)) {
+                            assert_eq!(children.next(), Some(child_index));
+                        }
+                    }
+                    assert_eq!(children.next(), None);
+                } else {
+                    assert_eq!(hive.key_name_bytes(index), Err(RegistryError::InvalidKey));
+                }
+            }
+
+            for index in 0..KEYS {
+                let mut values = hive.enumerate_values(index);
+                for entry in model_values
+                    .iter()
+                    .flatten()
+                    .filter(|value| value.key == index)
+                {
+                    let stored = values.next().unwrap();
+                    assert_eq!(stored.name.as_bytes(), entry.name.as_bytes());
+                    assert_eq!(stored.value_type, REG_BINARY);
+                    assert_eq!(stored.data(), &[entry.data]);
+                }
+                assert_eq!(values.next(), None);
+            }
+
+            assert_eq!(count_keys(&hive, 0), model_keys.iter().flatten().count());
+            assert_eq!(
+                (0..KEYS)
+                    .map(|index| hive.enumerate_values(index).count())
+                    .sum::<usize>(),
+                model_values.iter().flatten().count()
+            );
+        }
+    }
 }

@@ -1,0 +1,261 @@
+id = "NT-KE-0110"
+title = "x64 SSDT dispatch and KiSystemCall64 syscall entry/return"
+state = "draft"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "inference"
+confidence = "low"
+implementation = ""
+tests = [
+  "cargo test --workspace: north-hal-x64 syscall MSR-address, STAR field placement, and SFMASK unit tests",
+  "scripts/run_boot_proof.py: QEMU/OVMF serial markers NORTH: syscall msr configured, NORTH: syscall user_copy ok, and NORTH: syscall ring3 roundtrip count 2",
+  "planned P1: target-binary inventory of KiSystemCall64 and the service descriptor tables",
+  "planned P2: kernel-debugger MSR and trap-frame probe on windows-11-24h2-x64",
+  "planned P3: ntdll syscall-stub disassembly probe",
+]
+
+[behavior]
+summary = """On x64, ring3 enters the kernel through SYSCALL: the processor loads the entry RIP from IA32_LSTAR, saves the user return RIP in RCX and user RFLAGS in R11, loads kernel CS/SS from IA32_STAR, and clears RFLAGS bits selected by IA32_FMASK. The NT entry (publicly symbolized as KiSystemCall64) must SWAPGS to reach per-processor state, preserve the user RSP before any stack write, switch to a per-thread kernel stack, build a trap frame with the 32-byte home area for the dispatcher call, marshal service arguments from RAX/R10/RDX/R8/R9 plus the user stack, and dispatch through the target-build System Service Descriptor Table (SSDT), selecting the NT or win32k table by service-number bit 12. The service returns an NTSTATUS in RAX; the return path restores the user context, performs the paired SWAPGS, and leaves through SYSRET, or through an IRET-based path when the saved RIP is not canonical or pending kernel work requires it. This draft fixes the behavioral contract and marks which parts are documented architecture, which are established by PROJECTNORTH's own controlled proof, and which still require a target-binary fact or black-box probe on the declared Windows build."""
+preconditions = [
+  "x64 long mode with a GDT whose kernel code selector and SYSRET base satisfy the architectural relationships SYSRET SS = base+8 and SYSRET CS = base+16",
+  "IA32_EFER.SCE, IA32_STAR, IA32_LSTAR, IA32_FMASK, IA32_GS_BASE, and IA32_KERNEL_GS_BASE programmed on the executing logical processor",
+  "a per-thread kernel stack and a CPU-local area reachable through kernel GS after SWAPGS",
+  "a target-build service inventory with declared per-service parameter counts, plus a dispatcher that owns per-service validation",
+  "for any target-binary fact: the ntoskrnl.exe build hash and version recorded with the observation",
+]
+requirements = [
+  "[MSR-1] SYSCALL and SYSRET are usable only after IA32_EFER.SCE is set; the setting is per-processor state.",
+  "[MSR-2] IA32_STAR bits 47:32 hold the kernel code selector loaded into CS by SYSCALL, with SS becoming selector+8; bits 63:48 hold the SYSRET base from which SS is base+8 and CS is base+16.",
+  "[MSR-3] IA32_LSTAR holds the canonical address of the syscall entry point.",
+  "[MSR-4] IA32_FMASK holds the RFLAGS bits cleared by SYSCALL; entry runs with that mask applied and reconstructs the user RFLAGS from R11 on return.",
+  "[MSR-5] While ring3 runs, IA32_GS_BASE addresses user GS state and IA32_KERNEL_GS_BASE addresses the kernel CPU-local area; SWAPGS exchanges them, so entry swaps exactly once before touching kernel-local state and return swaps exactly once before SYSRET.",
+  "[MSR-6] Every logical processor must have these MSRs programmed before it can run a user thread; the target values are per build.",
+  "[ENTRY-1] SWAPGS is the first kernel action; no GS-relative access may precede it because GS still addresses user-controlled state.",
+  "[ENTRY-2] The user RSP is captured before the first stack write and restored unchanged before return; the kernel switches to a per-thread kernel stack and never writes through the user stack pointer.",
+  "[ENTRY-3] Entry preserves user RCX (return RIP), user R11 (RFLAGS), and every nonvolatile integer register (RBX, RBP, RDI, RSI, R12-R15) so ring3 observes them unchanged; RAX carries the service result.",
+  "[ENTRY-4] The dispatcher call frame includes the 32-byte (0x20) home area for the four register-passed arguments and contiguous eight-byte slots for stack-passed arguments, so service argument N (zero-based, N >= 4) is addressed at [rsp + 0x28 + 8*(N-4)] at the call boundary.",
+  "[ENTRY-5] The service number arrives in RAX, argument 0 in R10 (the user stub shadows RCX into R10 because SYSCALL overwrites RCX with the return RIP), argument 1 in RDX, argument 2 in R8, argument 3 in R9, and arguments 4 and above on the user stack; the kernel re-materializes argument 0 into the first-argument register of the service call.",
+  "[ENTRY-6] The entry consumes no more stack arguments than the service's declared parameter count from the service table; user stack contents beyond that count are not trusted or interpreted.",
+  "[ENTRY-7] User memory, including the user stack, is read only through the current process address space after validation; a failed access returns an access-violation status instead of faulting the kernel.",
+  "[ENTRY-8] The kernel stack is 16-byte aligned at the dispatcher call boundary, does not overlap user memory, and is exclusively owned by the current thread.",
+  "[DISPATCH-1] The low 12 bits of the service number index the table and bit 12 selects NT (clear) or win32k (set); numbers with bits outside 0x1fff are rejected before lookup.",
+  "[DISPATCH-2] The dispatcher validates the number, table availability, and slot presence before invoking a handler; an invalid number returns a defined error status rather than faulting or calling a null slot.",
+  "[DISPATCH-3] The NT table is available to every user thread; the win32k table is reachable only through the shadow table in a context where win32k is mapped for the thread.",
+  "[DISPATCH-4] The handler runs in kernel mode with the marshaled arguments and returns an NTSTATUS in RAX; the user-visible RAX is the zero-extended 32-bit status.",
+  "[DISPATCH-5] Per-service argument validation and semantics belong to the individual service specifications; this specification covers only the common entry and dispatch contract.",
+  "[RETURN-1] Return uses SYSRET only when the saved user RIP is canonical and no pending kernel work (APC delivery, suspension, scheduling) requires the IRET-based path; otherwise it uses IRET.",
+  "[RETURN-2] SYSRET restores RIP from RCX, RFLAGS from R11, and CS/SS from the STAR SYSRET base; it does not change RSP, so the user RSP must already be restored.",
+  "[RETURN-3] The return performs exactly one SWAPGS, after all kernel-local accesses and immediately before the transition to ring3.",
+  "[RETURN-4] Kernel RFLAGS state does not leak to ring3: R11 holds the user's original RFLAGS, including its interrupt-enable bit.",
+  "[RETURN-5] No uninitialized kernel register or stack content is exposed to ring3 in RAX or any other user-visible register.",
+]
+uncertainty = [
+  "Windows-specific entry details - the exact IA32_FMASK value, trap-frame field offsets, kernel stack source, SSDT entry encoding, parameter-table format, and the SYSRET-versus-IRET decision - are inference until a target-binary fact from a declared target build is recorded.",
+  "PROJECTNORTH's boot proof is a controlled single-processor proof, not a Microsoft compatibility claim; its Rust dispatcher uses the SysV x64 ABI and reads stack arguments directly from the saved user RSP, which may differ from the Windows x64 kernel ABI and from Windows copying stack arguments into the kernel frame by declared parameter count.",
+  "NMI and machine-check interaction with the SWAPGS state, mitigation-specific entry variants, CET/shadow stack, KVA shadow, and the win32k shadow-table context are not covered by existing evidence.",
+  "SMP behavior (per-processor MSRs and per-thread stack publication during context switch) is not proved by the single-processor boot proof.",
+  "The exact invalid-service-number status and validation order on the target build are not yet black-box established; NT-SYSCALL-DISPATCH-0001 records the same gap.",
+]
+
+[provenance]
+notes = """Draft. Authored from public x64 architecture documentation (Intel SDM SYSCALL/SYSRET and MSR definitions, plus the Microsoft x64 calling convention) and PROJECTNORTH's own controlled proof source and serial evidence. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied, and no decompiler output was used. The file-level evidence_class is inference because the Windows-specific entry and SSDT claims are not yet settled; per-claim classes appear in [[claims]]. Probe methods follow docs/reverse-engineering.md, and any target-binary fact must record the ntoskrnl build hash. This file contains no implementation code by design."""
+
+[[probes]]
+id = "P1"
+kind = "target-binary"
+status = "not-run"
+description = "Hash the target ntoskrnl.exe, export it with the pinned fast-decomp commit, and record KiSystemCall64, the service descriptor tables (KeServiceDescriptorTable and KeServiceDescriptorTableShadow where present), the SSDT entry encoding, the parameter table encoding, the IA32_FMASK store immediate, and KTRAP_FRAME offsets from public symbols."
+settles = ["MSR-4", "ENTRY-2", "ENTRY-4", "ENTRY-5", "DISPATCH-2", "DISPATCH-3", "RETURN-1"]
+
+[[probes]]
+id = "P2"
+kind = "black-box"
+status = "not-run"
+description = "Kernel-debugger session on the target build: read IA32_STAR/LSTAR/FMASK/GS_BASE/KERNEL_GS_BASE on each processor; break at the syscall entry; record RSP, both GS bases, the trap frame, and R10/RCX; single-step to the return and record SYSRET versus IRET plus the restored RSP and R11."
+settles = ["MSR-4", "MSR-6", "ENTRY-1", "ENTRY-2", "RETURN-1", "RETURN-3"]
+
+[[probes]]
+id = "P3"
+kind = "target-binary"
+status = "not-run"
+description = "Disassemble ntdll Nt* stubs on the target build: confirm the RCX-to-R10 shadow, the service-number load, the SYSCALL instruction, and the shared-user-data dispatch branch."
+settles = ["ENTRY-5"]
+
+[[probes]]
+id = "P4"
+kind = "black-box"
+status = "not-run"
+description = "Differential stack-argument probe: call services with known fifth and later arguments and with invalid user stack addresses, and compare kernel-observed values against the declared parameter counts."
+settles = ["ENTRY-4", "ENTRY-6", "ENTRY-7", "RETURN-5"]
+
+[[probes]]
+id = "P5"
+kind = "black-box"
+status = "not-run"
+description = "Controlled-VM noncanonical-return probe: a test driver mutates the saved user RIP in the trap frame and records whether the kernel repairs it, switches to the IRET path, or bugchecks."
+settles = ["RETURN-1"]
+
+[[probes]]
+id = "P6"
+kind = "black-box"
+status = "not-run"
+description = "Win32k shadow-table probe: issue a win32k-range service number from a GUI thread and a non-GUI thread and record table availability and the returned error status."
+settles = ["DISPATCH-3"]
+
+[[probes]]
+id = "P7"
+kind = "proof"
+status = "existing"
+description = "scripts/run_boot_proof.py QEMU/OVMF proof: serial markers NORTH: syscall msr configured, NORTH: syscall user_copy ok, NORTH: syscall ring3 roundtrip count 2; plus the north-hal-x64 and north-core host unit tests."
+settles = ["MSR-1", "MSR-2", "MSR-3", "MSR-5", "ENTRY-1", "ENTRY-2", "ENTRY-3", "ENTRY-7", "DISPATCH-1", "RETURN-2", "RETURN-3"]
+
+[[probes]]
+id = "P8"
+kind = "black-box"
+status = "not-run"
+description = "Invalid service-number probe from a test program or driver: issue out-of-range NT and win32k-range numbers and record the returned NTSTATUS and whether the thread context changes the result."
+settles = ["DISPATCH-2"]
+
+[[claims]]
+requirement = "MSR-1"
+evidence = "official"
+status = "established"
+settled_by = "Intel SDM SYSCALL/SYSRET definitions; P7 exercises the configured path."
+
+[[claims]]
+requirement = "MSR-2"
+evidence = "official"
+status = "established"
+settled_by = "Intel SDM MSR definitions; north-hal-x64 star_value unit test; cpu_tables assertions SYSRET_BASE_SELECTOR+8 = USER_DATA_SELECTOR and +16 = USER_CODE_SELECTOR (P7)."
+
+[[claims]]
+requirement = "MSR-3"
+evidence = "official"
+status = "established"
+settled_by = "Intel SDM; P7 writes the controlled proof handler address to IA32_LSTAR."
+
+[[claims]]
+requirement = "MSR-4"
+evidence = "inference"
+status = "needs-target-binary-fact"
+settled_by = "P1 reads the IA32_FMASK store immediate; P2 confirms with rdmsr. P7 uses an interrupt-enable-only mask, which is not claimed to match Windows."
+
+[[claims]]
+requirement = "MSR-5"
+evidence = "official"
+status = "partial"
+settled_by = "Intel SDM SWAPGS; cpu_local IA32_GS_BASE/IA32_KERNEL_GS_BASE constants; P7 swapgs handler. The Windows GS/KERNEL_GS policy is inference until P2."
+
+[[claims]]
+requirement = "MSR-6"
+evidence = "inference"
+status = "needs-black-box-probe"
+settled_by = "P2 on an SMP-capable VM; the single-processor proof cannot settle it."
+
+[[claims]]
+requirement = "ENTRY-1"
+evidence = "official"
+status = "partial"
+settled_by = "x64 SYSCALL does not change GS, so SWAPGS must precede GS-relative access; P7. NMI interaction is inference until P2."
+
+[[claims]]
+requirement = "ENTRY-2"
+evidence = "black-box"
+status = "partial"
+settled_by = "P7 establishes capture and restore in the proof; P1/P2 establish the Windows storage location and kernel stack source."
+
+[[claims]]
+requirement = "ENTRY-3"
+evidence = "official"
+status = "established"
+settled_by = "Microsoft x64 calling convention; P7 register save/restore with two ring3 round trips."
+
+[[claims]]
+requirement = "ENTRY-4"
+evidence = "official"
+status = "partial"
+settled_by = "Microsoft x64 calling convention for the home area; P7 stack-argument convention at user RSP+0x28. Windows frame offsets need P1/P4."
+
+[[claims]]
+requirement = "ENTRY-5"
+evidence = "inference"
+status = "needs-target-binary-fact"
+settled_by = "P3 for the user stub; P1 for the kernel prologue and argument rematerialization."
+
+[[claims]]
+requirement = "ENTRY-6"
+evidence = "inference"
+status = "needs-target-binary-fact"
+settled_by = "P1 for the parameter table; P4 for the differential copy behavior."
+
+[[claims]]
+requirement = "ENTRY-7"
+evidence = "inference"
+status = "partial"
+settled_by = "P7 proves only the success path; the failure path is the proof's error return. P4 settles the Windows probe behavior."
+
+[[claims]]
+requirement = "ENTRY-8"
+evidence = "inference"
+status = "partial"
+settled_by = "P7 uses a fixed aligned kernel stack; P1/P2 settle the Windows frame alignment and stack source."
+
+[[claims]]
+requirement = "DISPATCH-1"
+evidence = "independent-reference"
+status = "partial"
+settled_by = "NT-KE-0001 and north-core system_service unit tests; the target-build table bit and shadow selection need P1/P6."
+
+[[claims]]
+requirement = "DISPATCH-2"
+evidence = "inference"
+status = "needs-black-box-probe"
+settled_by = "P8 for the error status and validation order; P1 for slot validation."
+
+[[claims]]
+requirement = "DISPATCH-3"
+evidence = "inference"
+status = "needs-target-binary-fact"
+settled_by = "P1 for the shadow table; P6 for the thread-context behavior."
+
+[[claims]]
+requirement = "DISPATCH-4"
+evidence = "official"
+status = "partial"
+settled_by = "Microsoft x64 ABI for the call; RAX zero-extension is inference until P4 observes the returned value."
+
+[[claims]]
+requirement = "DISPATCH-5"
+evidence = "inference"
+status = "scope-definition"
+settled_by = "No probe; this is an ownership boundary between this specification and the per-service specifications."
+
+[[claims]]
+requirement = "RETURN-1"
+evidence = "inference"
+status = "needs-target-binary-fact"
+settled_by = "P1/P2 for the path decision; P5 for the noncanonical saved RIP behavior."
+
+[[claims]]
+requirement = "RETURN-2"
+evidence = "official"
+status = "established"
+settled_by = "Intel SDM SYSRET semantics; P7 SYSRET round trip."
+
+[[claims]]
+requirement = "RETURN-3"
+evidence = "official"
+status = "partial"
+settled_by = "Intel SDM SWAPGS; P7 pairs the swaps. NMI interaction needs P2."
+
+[[claims]]
+requirement = "RETURN-4"
+evidence = "official"
+status = "established"
+settled_by = "Intel SDM: SYSRET loads RFLAGS from R11."
+
+[[claims]]
+requirement = "RETURN-5"
+evidence = "inference"
+status = "needs-black-box-probe"
+settled_by = "P4 observes RAX; a dedicated register-leak probe would be needed for the full claim."

@@ -538,7 +538,7 @@ pub fn nt_close_process_object<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use north_core::scheduler::ThreadState;
+    use north_core::scheduler::{SchedulerError, ThreadState};
 
     const USER_BASE_PAGE: u64 = 0x1000;
     const USER_PAGES: u64 = 0x1000;
@@ -739,5 +739,241 @@ mod tests {
             ),
             NtStatus::ACCESS_DENIED
         );
+    }
+
+    #[test]
+    fn process_terminate_wakes_waiter_suspended_on_termination() {
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let mut process_objects = ProcessObjectTable::<1, 1>::new();
+        let mut processes = ProcessTable::<1, 8, 16, 2>::new();
+        let created = nt_create_process_object(
+            &mut objects,
+            &mut handles,
+            &mut process_objects,
+            &mut processes,
+            ProcessCreateRequest {
+                parent: None,
+                user_base_page: USER_BASE_PAGE,
+                user_page_count: USER_PAGES,
+                desired_access: PROCESS_ALL_ACCESS,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            nt_activate_process(
+                &objects,
+                &handles,
+                &process_objects,
+                &mut processes,
+                created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        let mut scheduler = Scheduler::<2>::new();
+        let waiter = scheduler.spawn(8, 10).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(waiter));
+        assert_eq!(
+            nt_wait_process(
+                &mut objects,
+                &handles,
+                &mut process_objects,
+                &mut scheduler,
+                created.handle,
+            ),
+            NtStatus::PENDING
+        );
+        assert_eq!(
+            scheduler.thread(waiter).unwrap().state,
+            ThreadState::Waiting
+        );
+        assert_eq!(
+            process_objects
+                .entry_for_object(created.object)
+                .unwrap()
+                .completion_waiter_count(),
+            1
+        );
+        assert!(!process_objects
+            .entry_for_object(created.object)
+            .unwrap()
+            .completion_signaled());
+        assert_eq!(scheduler.suspend(waiter), Ok(1));
+        assert_eq!(scheduler.thread(waiter).unwrap().suspend_count, 1);
+        assert_eq!(
+            nt_terminate_process(
+                &mut objects,
+                &handles,
+                &mut process_objects,
+                &mut processes,
+                &mut scheduler,
+                created.handle,
+                0x55,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(scheduler.thread(waiter).unwrap().state, ThreadState::Ready);
+        assert_eq!(
+            process_objects
+                .entry_for_object(created.object)
+                .unwrap()
+                .completion_waiter_count(),
+            0
+        );
+        assert!(process_objects
+            .entry_for_object(created.object)
+            .unwrap()
+            .completion_signaled());
+        // Woken but still suspended: not schedulable until resumed.
+        assert_eq!(scheduler.thread(waiter).unwrap().suspend_count, 1);
+        assert_eq!(
+            scheduler.schedule_next(),
+            Err(SchedulerError::NoReadyThread)
+        );
+        assert_eq!(scheduler.resume(waiter), Ok(0));
+        assert_eq!(scheduler.schedule_next(), Ok(waiter));
+        assert_eq!(
+            scheduler.thread(waiter).unwrap().state,
+            ThreadState::Running
+        );
+        assert_eq!(
+            nt_query_process_state(
+                &objects,
+                &handles,
+                &process_objects,
+                &processes,
+                created.handle,
+            ),
+            Ok((ProcessState::Terminated, Some(0x55)))
+        );
+    }
+
+    #[test]
+    fn process_double_terminate_fails_and_preserves_first_exit_status() {
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let mut process_objects = ProcessObjectTable::<1, 1>::new();
+        let mut processes = ProcessTable::<1, 8, 16, 2>::new();
+        let created = nt_create_process_object(
+            &mut objects,
+            &mut handles,
+            &mut process_objects,
+            &mut processes,
+            ProcessCreateRequest {
+                parent: None,
+                user_base_page: USER_BASE_PAGE,
+                user_page_count: USER_PAGES,
+                desired_access: PROCESS_ALL_ACCESS,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            nt_activate_process(
+                &objects,
+                &handles,
+                &process_objects,
+                &mut processes,
+                created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        let mut scheduler = Scheduler::<1>::new();
+        assert_eq!(
+            nt_terminate_process(
+                &mut objects,
+                &handles,
+                &mut process_objects,
+                &mut processes,
+                &mut scheduler,
+                created.handle,
+                0x42,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            processes.process(created.process).unwrap().state,
+            ProcessState::Terminated
+        );
+        assert_eq!(
+            nt_terminate_process(
+                &mut objects,
+                &handles,
+                &mut process_objects,
+                &mut processes,
+                &mut scheduler,
+                created.handle,
+                0x99,
+            ),
+            NtStatus::UNSUCCESSFUL
+        );
+        assert_eq!(
+            nt_query_process_state(
+                &objects,
+                &handles,
+                &process_objects,
+                &processes,
+                created.handle,
+            ),
+            Ok((ProcessState::Terminated, Some(0x42)))
+        );
+        assert_eq!(
+            nt_close_process_object(
+                &mut objects,
+                &mut handles,
+                &mut process_objects,
+                created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert!(process_objects.is_empty());
+        assert_eq!(objects.live_object_count(), 0);
+    }
+
+    #[test]
+    fn process_terminate_initializing_fails_without_state_change() {
+        let mut objects = ObjectTable::<1>::new();
+        let mut handles = HandleTable::<1>::new();
+        let mut process_objects = ProcessObjectTable::<1, 1>::new();
+        let mut processes = ProcessTable::<1, 8, 16, 2>::new();
+        let created = nt_create_process_object(
+            &mut objects,
+            &mut handles,
+            &mut process_objects,
+            &mut processes,
+            ProcessCreateRequest {
+                parent: None,
+                user_base_page: USER_BASE_PAGE,
+                user_page_count: USER_PAGES,
+                desired_access: PROCESS_ALL_ACCESS,
+            },
+        )
+        .unwrap();
+        let mut scheduler = Scheduler::<1>::new();
+        assert_eq!(
+            nt_terminate_process(
+                &mut objects,
+                &handles,
+                &mut process_objects,
+                &mut processes,
+                &mut scheduler,
+                created.handle,
+                0x11,
+            ),
+            NtStatus::UNSUCCESSFUL
+        );
+        assert_eq!(
+            nt_query_process_state(
+                &objects,
+                &handles,
+                &process_objects,
+                &processes,
+                created.handle,
+            ),
+            Ok((ProcessState::Initializing, None))
+        );
+        assert!(!process_objects
+            .entry_for_object(created.object)
+            .unwrap()
+            .completion_signaled());
     }
 }
