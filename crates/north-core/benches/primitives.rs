@@ -174,9 +174,7 @@ fn bench_handle_resolve() -> Row {
             (objects, handles, handle)
         },
         |(objects, handles, handle), _| {
-            let resolved = handles
-                .resolve(*handle, ObjectTypeTag::Event, 0x1)
-                .unwrap();
+            let resolved = handles.resolve(*handle, ObjectTypeTag::Event, 0x1).unwrap();
             black_box((resolved, objects.live_object_count()));
         },
     )
