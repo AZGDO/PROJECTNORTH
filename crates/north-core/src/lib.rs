@@ -38,6 +38,7 @@ impl NtStatus {
     pub const OBJECT_NAME_COLLISION: Self = Self(0xC000_0035);
     pub const OBJECT_PATH_NOT_FOUND: Self = Self(0xC000_003A);
     pub const PORT_DISCONNECTED: Self = Self(0xC000_0037);
+    pub const PORT_CLOSED: Self = Self(0xC000_0700);
     pub const PORT_REPLY_MESSAGE_MISMATCH: Self = Self(0xC000_0702);
     pub const OBJECT_PATH_SYNTAX_INVALID: Self = Self(0xC000_003B);
     pub const PIPE_NOT_AVAILABLE: Self = Self(0xC000_00AB);

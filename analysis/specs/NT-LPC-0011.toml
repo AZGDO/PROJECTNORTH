@@ -8,8 +8,8 @@ confidence = "low"
 implementation = "crates/north-core/src/port.rs"
 tests = [
   "analysis/evidence/NT-LPC-0011-blackbox-connection-wait.json: connection wait, offer consumption, close, and reply-type probes",
-  "cargo test --workspace: connection-offer consumption, blocking listen/receive wakeup, no-outstanding-reply validation, and reply type rewrite unit tests",
-  "scripts/run_boot_proof.py: QEMU proof that a server blocked in NtListenPort wakes from a later client connect, receives type-0xa, accepts, and completes the connection",
+  "cargo test --workspace: connection-offer consumption, blocking listen/receive wakeup, no-outstanding-reply validation, reply type rewrite, final-handle close wakeup, duplicate-handle close delay, and type-five close notification unit tests",
+  "scripts/run_boot_proof.py: QEMU proof that a server blocked in NtListenPort wakes from a later client connect, receives type-0xa, accepts/completes the connection, then blocks in listen again and completes with STATUS_PORT_CLOSED when the client closes the connection-port handle",
 ]
 
 [behavior]
@@ -37,6 +37,7 @@ uncertainty = [
   "multiple simultaneous connection listeners, multiple pending clients, cancellation, alertability, and race ordering remain unprobed",
   "exact kernel-generated client identity and reply identity/callback allocation remain unprobed",
   "whether NtListenPort and NtReplyWaitReceivePort share one internal wait implementation is an inference, not a proven implementation fact",
+  "PROJECTNORTH currently keys close wakeups to the final fixed-model handle close; exact namespace/object-manager teardown ordering remains a broader partial area",
 ]
 
 [provenance]

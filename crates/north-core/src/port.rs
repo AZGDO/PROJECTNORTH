@@ -20,6 +20,11 @@ pub const PORT_MESSAGE_TYPE_REQUEST: u16 = 0x0001;
 pub const PORT_MESSAGE_TYPE_REPLY: u16 = 0x0002;
 pub const PORT_MESSAGE_TYPE_DATAGRAM: u16 = 0x0003;
 pub const PORT_MESSAGE_TYPE_CONNECTION_REQUEST: u16 = 0x000a;
+// Local behavioral name for the type-five endpoint-close lifecycle message
+// observed by NT-LPC-0011; exact Microsoft-internal naming is unknown.
+pub const PORT_MESSAGE_TYPE_CLOSE_NOTIFICATION: u16 = 0x0005;
+pub const PORT_CLOSE_NOTIFICATION_TOTAL_LENGTH: usize = 0x30;
+pub const PORT_CLOSE_NOTIFICATION_DATA_LENGTH: usize = 8;
 pub const PORT_MESSAGE_ID_OFFSET: usize = 0x18;
 pub const PORT_MESSAGE_REPLY_CONTEXT_OFFSET: usize = 0x20;
 
@@ -303,6 +308,8 @@ struct PortReceiveWaiter {
     thread: usize,
     receiver: usize,
     continuation: PortWaitContinuation,
+    close_wakeup: bool,
+    terminal_status: Option<NtStatus>,
 }
 
 /// Snapshot of a registered blocking receive waiter.
@@ -360,6 +367,7 @@ impl<const N: usize> PortReceiveWaiterTable<N> {
         thread: usize,
         receiver: usize,
         continuation: PortWaitContinuation,
+        close_wakeup: bool,
     ) -> Result<(), NtStatus> {
         if self.contains_thread(thread) {
             return Err(NtStatus::UNSUCCESSFUL);
@@ -371,8 +379,21 @@ impl<const N: usize> PortReceiveWaiterTable<N> {
             thread,
             receiver,
             continuation,
+            close_wakeup,
+            terminal_status: None,
         });
         Ok(())
+    }
+
+    /// Terminal close status staged for a waiter, if object destruction rather
+    /// than message delivery caused the wakeup.
+    #[must_use]
+    pub fn terminal_status(&self, thread: usize) -> Option<NtStatus> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|waiter| waiter.thread == thread)
+            .and_then(|waiter| waiter.terminal_status)
     }
 
     pub fn remove(&mut self, thread: usize) -> bool {
@@ -414,6 +435,31 @@ impl<const N: usize> PortReceiveWaiterTable<N> {
             return false;
         };
         scheduler.wake(waiter.thread).is_ok()
+    }
+
+    /// Wake listeners whose connection object was destroyed. NT-LPC-0011
+    /// observed this close wakeup for NtListenPort but not for an ordinary
+    /// reply-wait receive on the same connection object, so registrations
+    /// carry an explicit close-wakeup kind.
+    pub fn wake_closed_listeners<const THREADS: usize>(
+        &mut self,
+        receiver: usize,
+        status: NtStatus,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> bool {
+        let mut woke = false;
+        for waiter in self.entries.iter_mut().flatten() {
+            if waiter.receiver == receiver
+                && waiter.close_wakeup
+                && scheduler
+                    .thread(waiter.thread)
+                    .is_ok_and(|thread| thread.state == ThreadState::Waiting)
+            {
+                waiter.terminal_status = Some(status);
+                woke |= scheduler.wake(waiter.thread).is_ok();
+            }
+        }
+        woke
     }
 }
 
@@ -767,6 +813,22 @@ impl<const PORTS: usize, const MESSAGES: usize, const PENDING: usize>
             self.next_callback_id = 1;
         }
         context
+    }
+
+    fn close_notification_message(&mut self) -> PortMessage {
+        let mut storage = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        storage[..2].copy_from_slice(&(PORT_CLOSE_NOTIFICATION_DATA_LENGTH as u16).to_le_bytes());
+        storage[2..4].copy_from_slice(&(PORT_CLOSE_NOTIFICATION_TOTAL_LENGTH as u16).to_le_bytes());
+        storage[4..6].copy_from_slice(&PORT_MESSAGE_TYPE_CLOSE_NOTIFICATION.to_le_bytes());
+        let callback = u64::from(self.next_callback_id);
+        self.next_callback_id = self.next_callback_id.wrapping_add(1);
+        if self.next_callback_id == 0 {
+            self.next_callback_id = 1;
+        }
+        storage[PORT_MESSAGE_REPLY_CONTEXT_OFFSET..PORT_MESSAGE_HEADER_LENGTH]
+            .copy_from_slice(&callback.to_le_bytes());
+        PortMessage::copy_from(&storage[..PORT_CLOSE_NOTIFICATION_TOTAL_LENGTH])
+            .unwrap_or_else(|_| PortMessage::empty())
     }
 
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {
@@ -1377,7 +1439,7 @@ pub fn nt_listen_port_blocking<
     if !receive_waiters.has_capacity_for(thread) {
         return Err(NtStatus::INSUFFICIENT_RESOURCES);
     }
-    receive_waiters.insert(thread, server_object, continuation)?;
+    receive_waiters.insert(thread, server_object, continuation, true)?;
     match nt_listen_port(handles, ports, server_handle) {
         Ok(request) => {
             receive_waiters.remove(thread);
@@ -2079,7 +2141,7 @@ pub fn nt_reply_wait_receive_port_blocking<
     if !receive_waiters.has_capacity_for(thread) {
         return Err(NtStatus::INSUFFICIENT_RESOURCES);
     }
-    receive_waiters.insert(thread, object, continuation)?;
+    receive_waiters.insert(thread, object, continuation, false)?;
     if let Some(reply) = reply {
         let status =
             nt_reply_port_with_waiters(handles, ports, waiters, scheduler, port_handle, reply);
@@ -2155,6 +2217,68 @@ pub fn nt_close_port<
             NtStatus::SUCCESS
         }
         Ok(false) => NtStatus::SUCCESS,
+        Err(_) => NtStatus::INVALID_HANDLE,
+    }
+}
+
+/// Close a port handle and wake the fixed-model waiters affected by object
+/// destruction. A destroyed connection port completes blocked listeners with
+/// STATUS_PORT_CLOSED. Destroying a client communication endpoint queues the
+/// probed type-five close notification to its partner before unlinking the
+/// pair, then wakes one partner receiver. Destroying the server endpoint does
+/// not complete its own already-blocked receiver in the probed configuration.
+pub fn nt_close_port_with_waiters<
+    const OBJS: usize,
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+    const THREADS: usize,
+    const RECEIVE_WAITERS: usize,
+>(
+    objects: &mut ObjectTable<OBJS>,
+    handles: &mut HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    receive_waiters: &mut PortReceiveWaiterTable<RECEIVE_WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+) -> NtStatus {
+    let object = match handles.resolve(handle, ObjectTypeTag::Port, 0) {
+        Ok(object) => object,
+        Err(_) => return NtStatus::INVALID_HANDLE,
+    };
+    let Some(snapshot) = ports.snapshot(object) else {
+        return NtStatus::INVALID_HANDLE;
+    };
+    // The fixed namespace layer holds an object reference for named objects.
+    // NT object names do not make a port survive its final handle close, so
+    // port semantics key destruction behavior off the final handle rather
+    // than only off the raw object-table destruction bit. Exact namespace
+    // teardown remains a broader object-manager gap.
+    let final_handle = handles.handle_count_for_object(object, ObjectTypeTag::Port) == 1;
+    match handles.close(objects, handle) {
+        Ok(destroyed) if destroyed || final_handle => {
+            let mut notification_partner = None;
+            if snapshot.kind == PortKind::ClientCommunication {
+                if let Some(partner) = snapshot.partner {
+                    let message = ports.close_notification_message();
+                    if ports.enqueue_message(partner, message).is_ok() {
+                        notification_partner = Some(partner);
+                    }
+                }
+            }
+            let _ = ports.remove_for_object(object);
+            if let Some(partner) = notification_partner {
+                let _ = receive_waiters.wake_receiver(partner, scheduler);
+            }
+            if snapshot.kind == PortKind::Connection {
+                let _ =
+                    receive_waiters.wake_closed_listeners(object, NtStatus::PORT_CLOSED, scheduler);
+            }
+            NtStatus::SUCCESS
+        }
+        Ok(false) => NtStatus::SUCCESS,
+        Ok(true) => NtStatus::SUCCESS,
         Err(_) => NtStatus::INVALID_HANDLE,
     }
 }
@@ -3284,6 +3408,248 @@ mod tests {
             u16::from_le_bytes([message.bytes()[4], message.bytes()[5]]),
             PORT_MESSAGE_TYPE_CONNECTION_REQUEST
         );
+    }
+
+    #[test]
+    fn closing_connection_port_wakes_blocked_listener_with_port_closed() {
+        let (mut objects, mut handles, mut ports, _directory, listener_handle) = listener();
+        let mut scheduler = Scheduler::<2>::new();
+        let server_thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next().unwrap(), server_thread);
+        let _client_thread = scheduler.spawn(8, 1).unwrap();
+        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
+        let continuation = PortWaitContinuation {
+            output_address: 0x5353_1000,
+            address_space_root: 0,
+        };
+        assert!(matches!(
+            nt_listen_port_blocking(
+                &handles,
+                &mut ports,
+                &mut receive_waiters,
+                &mut scheduler,
+                listener_handle,
+                continuation,
+            ),
+            Err(NtStatus::PENDING)
+        ));
+        assert_eq!(
+            nt_close_port_with_waiters(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                &mut receive_waiters,
+                &mut scheduler,
+                listener_handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            scheduler.thread(server_thread).unwrap().state,
+            ThreadState::Ready
+        );
+        assert_eq!(
+            receive_waiters.terminal_status(server_thread),
+            Some(NtStatus::PORT_CLOSED)
+        );
+        assert_eq!(receive_waiters.take(server_thread), Some(continuation));
+    }
+
+    #[test]
+    fn duplicate_connection_handle_close_delays_listener_wakeup_until_final_close() {
+        let (mut objects, mut handles, mut ports, _directory, listener_handle) = listener();
+        let listener_object = resolve_port_handle(&handles, listener_handle).unwrap();
+        let duplicate = handles
+            .open(
+                &mut objects,
+                listener_object,
+                ObjectTypeTag::Port,
+                PORT_ALL_ACCESS,
+            )
+            .unwrap();
+        let mut scheduler = Scheduler::<2>::new();
+        let server_thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next().unwrap(), server_thread);
+        let _client_thread = scheduler.spawn(8, 1).unwrap();
+        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
+        let continuation = PortWaitContinuation {
+            output_address: 0x5656_1000,
+            address_space_root: 0,
+        };
+        assert!(matches!(
+            nt_listen_port_blocking(
+                &handles,
+                &mut ports,
+                &mut receive_waiters,
+                &mut scheduler,
+                listener_handle,
+                continuation,
+            ),
+            Err(NtStatus::PENDING)
+        ));
+        assert_eq!(
+            nt_close_port_with_waiters(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                &mut receive_waiters,
+                &mut scheduler,
+                listener_handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            scheduler.thread(server_thread).unwrap().state,
+            ThreadState::Waiting
+        );
+        assert_eq!(receive_waiters.terminal_status(server_thread), None);
+        assert_eq!(
+            nt_close_port_with_waiters(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                &mut receive_waiters,
+                &mut scheduler,
+                duplicate,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            scheduler.thread(server_thread).unwrap().state,
+            ThreadState::Ready
+        );
+        assert_eq!(
+            receive_waiters.terminal_status(server_thread),
+            Some(NtStatus::PORT_CLOSED)
+        );
+    }
+
+    #[test]
+    fn closing_client_endpoint_queues_type_five_close_notification() {
+        let (mut objects, mut handles, mut ports, client_handle, server_handle) = accepted_pair();
+        let mut scheduler = Scheduler::<2>::new();
+        let server_thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next().unwrap(), server_thread);
+        let _client_thread = scheduler.spawn(8, 1).unwrap();
+        let mut waiters = PortWaiterTable::<1>::new();
+        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
+        let continuation = PortWaitContinuation {
+            output_address: 0x5454_1000,
+            address_space_root: 0,
+        };
+        let mut output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        assert_eq!(
+            nt_reply_wait_receive_port_blocking(
+                &handles,
+                &mut ports,
+                &mut waiters,
+                &mut receive_waiters,
+                &mut scheduler,
+                server_handle,
+                None,
+                &mut output,
+                continuation,
+            ),
+            Err(NtStatus::PENDING)
+        );
+        assert_eq!(
+            nt_close_port_with_waiters(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                &mut receive_waiters,
+                &mut scheduler,
+                client_handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            scheduler.thread(server_thread).unwrap().state,
+            ThreadState::Ready
+        );
+        let len =
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut output).unwrap();
+        assert_eq!(len, PORT_CLOSE_NOTIFICATION_TOTAL_LENGTH);
+        assert_eq!(
+            u16::from_le_bytes([output[0], output[1]]),
+            PORT_CLOSE_NOTIFICATION_DATA_LENGTH as u16
+        );
+        assert_eq!(
+            u16::from_le_bytes([output[2], output[3]]),
+            PORT_CLOSE_NOTIFICATION_TOTAL_LENGTH as u16
+        );
+        assert_eq!(
+            u16::from_le_bytes([output[4], output[5]]),
+            PORT_MESSAGE_TYPE_CLOSE_NOTIFICATION
+        );
+        assert_eq!(
+            u32::from_le_bytes([
+                output[PORT_MESSAGE_ID_OFFSET],
+                output[PORT_MESSAGE_ID_OFFSET + 1],
+                output[PORT_MESSAGE_ID_OFFSET + 2],
+                output[PORT_MESSAGE_ID_OFFSET + 3],
+            ]),
+            0
+        );
+        assert_ne!(
+            u64::from_le_bytes([
+                output[PORT_MESSAGE_REPLY_CONTEXT_OFFSET],
+                output[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 1],
+                output[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 2],
+                output[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 3],
+                output[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 4],
+                output[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 5],
+                output[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 6],
+                output[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 7],
+            ]),
+            0
+        );
+    }
+
+    #[test]
+    fn closing_server_endpoint_does_not_wake_its_own_receive_waiter() {
+        let (mut objects, mut handles, mut ports, _client_handle, server_handle) = accepted_pair();
+        let mut scheduler = Scheduler::<2>::new();
+        let server_thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next().unwrap(), server_thread);
+        let _client_thread = scheduler.spawn(8, 1).unwrap();
+        let mut waiters = PortWaiterTable::<1>::new();
+        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
+        let continuation = PortWaitContinuation {
+            output_address: 0x5555_1000,
+            address_space_root: 0,
+        };
+        let mut output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        assert_eq!(
+            nt_reply_wait_receive_port_blocking(
+                &handles,
+                &mut ports,
+                &mut waiters,
+                &mut receive_waiters,
+                &mut scheduler,
+                server_handle,
+                None,
+                &mut output,
+                continuation,
+            ),
+            Err(NtStatus::PENDING)
+        );
+        assert_eq!(
+            nt_close_port_with_waiters(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                &mut receive_waiters,
+                &mut scheduler,
+                server_handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            scheduler.thread(server_thread).unwrap().state,
+            ThreadState::Waiting
+        );
+        assert_eq!(receive_waiters.terminal_status(server_thread), None);
     }
 
     #[test]

@@ -168,6 +168,7 @@ PROOF_MARKERS = [
     "NORTH: synchronous port wakeup proof ok",
     "NORTH: blocking lpc receive wakeup proof ok",
     "NORTH: blocking lpc listen wakeup proof ok",
+    "NORTH: lpc listen close wakeup proof ok",
     "NORTH: test alert proof ok",
     "NORTH: alert thread proof ok",
     "NORTH: atom query proof ok",
