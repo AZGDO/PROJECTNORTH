@@ -1,0 +1,38 @@
+id = "NT-OB-0038"
+title = "NtDuplicateObject null target-output success semantics"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-boot/src/lib.rs"
+tests = [
+  "scripts/probe_nt_duplicate_null_output.py: Windows repeated null-output handle-count evidence",
+  "cargo test --workspace: duplication regression coverage",
+  "scripts/run_boot_proof.py: ring3 duplication regression proof",
+]
+
+[behavior]
+summary = "For same-process NtDuplicateObject on x64 Windows, a null target-handle output pointer is accepted rather than rejected as an access violation. The call returns success and still allocates a real duplicate handle whose value cannot be observed by the caller: repeated null-output duplications of one event increased ObjectBasicInformation HandleCount from one to two, three, and four. A bogus source handle still returns STATUS_INVALID_HANDLE even when the output pointer is null."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "same current-process source and target pseudo-handles",
+  "writable or null target-output pointer",
+]
+requirements = [
+  "do not probe or reject a null target-output pointer before duplication",
+  "perform normal source-handle validation before returning success",
+  "allocate the duplicate handle and object reference even when no output write is possible",
+  "omit only the user-memory output write when the target-output pointer is null",
+  "preserve normal nonzero-output eight-byte marshalling and access validation semantics",
+]
+uncertainty = [
+  "the exact lifetime/cleanup treatment of unreachable duplicates is process teardown only in this fixed model",
+  "DUPLICATE_CLOSE_SOURCE interaction with null output is not yet semantically resolved because handle-value reuse makes naive close probing ambiguous",
+  "cross-process duplication and inheritance during process creation remain outside this slice",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-OB-0038-blackbox-duplicate-null-output.json"
+script = "scripts/probe_nt_duplicate_null_output.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. HandleCount evidence uses ObjectBasicInformation. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

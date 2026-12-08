@@ -1,0 +1,37 @@
+{
+  "bogus_source_null_output": "0xc0000008",
+  "null_output_close_source": {
+    "duplicate_status": "0x0",
+    "named_reopen_handle_nonzero": false,
+    "source_close_afterwards": "0x0"
+  },
+  "null_output_repeated": {
+    "after_each": [
+      {
+        "handle_count": 2,
+        "pointer_count": 32769,
+        "status": "0x0"
+      },
+      {
+        "handle_count": 3,
+        "pointer_count": 32769,
+        "status": "0x0"
+      },
+      {
+        "handle_count": 4,
+        "pointer_count": 32769,
+        "status": "0x0"
+      }
+    ],
+    "before": {
+      "handle_count": 1,
+      "pointer_count": 32769,
+      "status": "0x0"
+    },
+    "statuses": [
+      "0x0",
+      "0x0",
+      "0x0"
+    ]
+  }
+}

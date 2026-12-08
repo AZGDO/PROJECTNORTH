@@ -11667,7 +11667,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument3 == 0 || !unsafe { probe_user_writable_memory(root, argument3, 8) } {
+        // Probe-corrected NT-OB-0038: a null target-output pointer is not an
+        // access violation. Windows still creates an unreachable duplicate
+        // handle in the same-process table, making null output a success with
+        // an observable handle-count increase.
+        if argument3 != 0 && !unsafe { probe_user_writable_memory(root, argument3, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let Some(desired_access) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
@@ -11694,9 +11698,16 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         let status = match duplicated {
             Ok(handle) => {
-                if !unsafe {
-                    write_user_memory(root, argument3, u64::from(handle).to_le_bytes().as_ptr(), 8)
-                } {
+                if argument3 != 0
+                    && !unsafe {
+                        write_user_memory(
+                            root,
+                            argument3,
+                            u64::from(handle).to_le_bytes().as_ptr(),
+                            8,
+                        )
+                    }
+                {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
                 unsafe {
