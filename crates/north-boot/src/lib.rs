@@ -243,7 +243,7 @@ const USER_SERVER_STACK_VIRTUAL: u64 = USER_ADDRESS_SPACE_BASE + 0xa000;
 const USER_SERVER_STACK_TOP: u64 = USER_ADDRESS_SPACE_BASE + 0xb000;
 const USER_SERVER_CONTROL: u64 = USER_SERVER_STACK_VIRTUAL + 0x10;
 
-const USER_SERVER_PROOF_CODE: [u8; 1951] = [
+const USER_SERVER_PROOF_CODE: [u8; 2050] = [
     // rbx control pointer, wait for named-port unicode header, initial connect accept, blocking receive/listen proof, then shared-section and LPC view proof
     0x48, 0x81, 0xec, 0x00, 0x01, 0x00, 0x00, 0x48, 0xbb, 0x10, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00,
     0x00, 0x48, 0xb8, 0x20, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0x81, 0x38, 0x0a, 0x00,
@@ -366,7 +366,14 @@ const USER_SERVER_PROOF_CODE: [u8; 1951] = [
     0xb8, 0x6c, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x41, 0xb9, 0x04, 0x00, 0x00, 0x00, 0xb8,
     0x21, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x85, 0xc0, 0x0f, 0x85, 0xd6, 0xfb, 0xff, 0xff, 0xa1, 0x6c,
     0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x83, 0xf8, 0x02, 0x0f, 0x85, 0xc4, 0xfb, 0xff, 0xff,
-    0x48, 0xb8, 0x04, 0x00, 0x2c, 0x00, 0x02, 0x00, 0x00, 0x00, 0xe9, 0x4b, 0xfa, 0xff, 0xff,
+    0x31, 0xc0, 0x48, 0xba, 0x90, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0x89, 0x02, 0x41,
+    0xba, 0xfe, 0xff, 0xff, 0xff, 0xba, 0x05, 0x00, 0x00, 0x00, 0x49, 0xb8, 0x90, 0xa0, 0x00, 0x00,
+    0x00, 0x01, 0x00, 0x00, 0x41, 0xb9, 0x08, 0x00, 0x00, 0x00, 0xb8, 0x0d, 0x00, 0x00, 0x00, 0x0f,
+    0x05, 0x85, 0xc0, 0x0f, 0x85, 0x8b, 0xfb, 0xff, 0xff, 0x41, 0xba, 0xfe, 0xff, 0xff, 0xff, 0xba,
+    0x08, 0x00, 0x00, 0x00, 0x45, 0x31, 0xc0, 0x49, 0xb9, 0x60, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00,
+    0x00, 0xb8, 0x24, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x3d, 0x7c, 0x00, 0x00, 0xc0, 0x0f, 0x85, 0x61,
+    0xfb, 0xff, 0xff, 0x48, 0xb8, 0x04, 0x00, 0x2c, 0x00, 0x02, 0x00, 0x00, 0x00, 0xe9, 0xe8, 0xf9,
+    0xff, 0xff,
 ];
 
 macro_rules! exception_stub_no_error {
@@ -4346,6 +4353,53 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     if service == SYSCALL_SET_INFORMATION_THREAD_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         let length = usize::try_from(argument3).unwrap_or(0);
+        if argument1 as u32 == 5 {
+            if length == 0 {
+                return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+            }
+            if argument2 & 7 != 0 {
+                return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
+            }
+            if length != 8 {
+                return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+            }
+            if argument2 == 0 || !unsafe { probe_user_memory(root, argument2, 8) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let mut token_bytes = [0u8; 8];
+            if !unsafe { copy_user_memory(root, argument2, token_bytes.as_mut_ptr(), 8) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+            let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+            let impersonations = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_IMPERSONATIONS) };
+            let user_threads = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREADS) };
+            let thread = if argument0 as u32 == 0xffff_fffe {
+                match user_threads.scheduler().current_thread() {
+                    Some(thread) => thread,
+                    None => return u64::from(north_core::NtStatus::INVALID_HANDLE.0),
+                }
+            } else {
+                let (object, type_tag, _) = match handles.inspect(argument0 as u32) {
+                    Ok(found) => found,
+                    Err(_) => return u64::from(north_core::NtStatus::INVALID_HANDLE.0),
+                };
+                if type_tag != north_core::object::ObjectTypeTag::Thread {
+                    return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+                }
+                object
+            };
+            return match north_core::system_calls::nt_set_thread_impersonation_token(
+                objects,
+                handles,
+                impersonations,
+                thread,
+                u32::from_le_bytes(token_bytes[0..4].try_into().unwrap_or([0; 4])),
+            ) {
+                Ok(()) => 0,
+                Err(status) => u64::from(status.0),
+            };
+        }
         let buffer_present = argument2 != 0;
         if buffer_present && !unsafe { probe_user_memory(root, argument2, length.min(4)) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);

@@ -4792,15 +4792,13 @@ impl<const N: usize> ImpersonationTable<N> {
         true
     }
 
-    pub fn remove(&mut self, thread: usize) {
-        if let Some(index) = self
+    pub fn remove(&mut self, thread: usize) -> Option<usize> {
+        let index = self
             .threads
             .iter()
-            .position(|candidate| *candidate == thread)
-        {
-            self.threads[index] = usize::MAX;
-            self.tokens[index] = usize::MAX;
-        }
+            .position(|candidate| *candidate == thread)?;
+        self.threads[index] = usize::MAX;
+        Some(core::mem::replace(&mut self.tokens[index], usize::MAX))
     }
 
     #[must_use]
@@ -4816,6 +4814,48 @@ impl<const N: usize> Default for ImpersonationTable<N> {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Narrow ThreadImpersonationToken mutation. A zero token handle clears the
+/// thread impersonation even when no token is currently assigned; a nonzero
+/// token must resolve as a token with TOKEN_IMPERSONATE access and replaces
+/// any previous thread-owned impersonation reference.
+pub fn nt_set_thread_impersonation_token<const N: usize, const H: usize, const IMP: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    impersonations: &mut ImpersonationTable<IMP>,
+    thread: usize,
+    token_handle: u32,
+) -> Result<(), NtStatus> {
+    if token_handle == 0 {
+        if let Some(previous) = impersonations.remove(thread) {
+            let _ = objects.dereference(previous, crate::object::ObjectTypeTag::Token);
+        }
+        return Ok(());
+    }
+    let token = handles
+        .resolve(token_handle, crate::object::ObjectTypeTag::Token, 0x4)
+        .map_err(|error| match error {
+            crate::object::ObjectError::InvalidHandle => NtStatus::INVALID_HANDLE,
+            crate::object::ObjectError::TypeMismatch => NtStatus::OBJECT_TYPE_MISMATCH,
+            crate::object::ObjectError::AccessDenied => NtStatus::ACCESS_DENIED,
+            _ => NtStatus::INVALID_HANDLE,
+        })?;
+    let previous = impersonations.token_for(thread);
+    if objects
+        .reference(token, crate::object::ObjectTypeTag::Token)
+        .is_err()
+    {
+        return Err(NtStatus::INVALID_HANDLE);
+    }
+    if !impersonations.impersonate(thread, token) {
+        let _ = objects.dereference(token, crate::object::ObjectTypeTag::Token);
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    if let Some(previous) = previous {
+        let _ = objects.dereference(previous, crate::object::ObjectTypeTag::Token);
+    }
+    Ok(())
 }
 
 /// Narrow NtOpenThreadToken: opens the calling thread impersonation token.
@@ -6113,6 +6153,77 @@ mod thread_token_tests {
                 0x8
             ),
             Err(NtStatus::NO_TOKEN)
+        );
+    }
+
+    #[test]
+    fn set_thread_impersonation_token_assigns_and_clears() {
+        let mut objects = crate::object::ObjectTable::<8>::new();
+        let mut handles = crate::object::HandleTable::<8>::new();
+        let mut impersonations = ImpersonationTable::<4>::new();
+        assert_eq!(
+            nt_set_thread_impersonation_token(&mut objects, &handles, &mut impersonations, 0, 0,),
+            Ok(())
+        );
+        let token = objects
+            .create(crate::object::ObjectTypeTag::Token)
+            .expect("token object");
+        let query_only = handles
+            .open(
+                &mut objects,
+                token,
+                crate::object::ObjectTypeTag::Token,
+                0x8,
+            )
+            .expect("query handle");
+        assert_eq!(
+            nt_set_thread_impersonation_token(
+                &mut objects,
+                &handles,
+                &mut impersonations,
+                0,
+                query_only,
+            ),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        let impersonate_handle = handles
+            .open(
+                &mut objects,
+                token,
+                crate::object::ObjectTypeTag::Token,
+                0x4,
+            )
+            .expect("impersonate handle");
+        let before = objects
+            .references(token, crate::object::ObjectTypeTag::Token)
+            .expect("token refs");
+        assert_eq!(
+            nt_set_thread_impersonation_token(
+                &mut objects,
+                &handles,
+                &mut impersonations,
+                0,
+                impersonate_handle,
+            ),
+            Ok(())
+        );
+        assert_eq!(impersonations.token_for(0), Some(token));
+        assert_eq!(
+            objects
+                .references(token, crate::object::ObjectTypeTag::Token)
+                .expect("token refs"),
+            before + 1
+        );
+        assert_eq!(
+            nt_set_thread_impersonation_token(&mut objects, &handles, &mut impersonations, 0, 0,),
+            Ok(())
+        );
+        assert_eq!(impersonations.token_for(0), None);
+        assert_eq!(
+            objects
+                .references(token, crate::object::ObjectTypeTag::Token)
+                .expect("token refs"),
+            before
         );
     }
 }

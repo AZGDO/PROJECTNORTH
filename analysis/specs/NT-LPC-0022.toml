@@ -1,0 +1,40 @@
+id = "NT-LPC-0022"
+title = "Thread impersonation token clear and replace semantics"
+state = "specified"
+owner = "ipc"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-boot/src/lib.rs"
+tests = [
+  "scripts/probe_nt_lpc_impersonation_revert.py: Windows ThreadImpersonationToken validation, access-mask, clear, and RevertToSelf evidence",
+  "cargo test --workspace: impersonation assignment/clear object lifetime coverage",
+  "scripts/run_boot_proof.py: ring3 LPC impersonation query, clear, and post-clear token regression proof",
+]
+
+[behavior]
+summary = "NtSetInformationThread class ThreadImpersonationToken (5) uses an eight-byte handle-sized input on x64. Zero-length input is STATUS_INFO_LENGTH_MISMATCH. A nonzero-length but non-eight length is STATUS_INFO_LENGTH_MISMATCH for aligned memory. An eight-byte-misaligned nonzero input address is STATUS_DATATYPE_MISALIGNMENT before access checking. Null input with valid length is STATUS_ACCESS_VIOLATION. Input memory errors therefore precede thread-handle validation: an invalid thread handle plus null input returns STATUS_ACCESS_VIOLATION. Once memory is valid, invalid/null thread handles are STATUS_INVALID_HANDLE and the pseudo process handle is STATUS_OBJECT_TYPE_MISMATCH. Passing a zero token handle succeeds whether or not the thread is currently impersonating; after a successful LPC impersonation it clears the impersonation and NtOpenThreadToken returns STATUS_NO_TOKEN, matching advapi32 RevertToSelf. A nonzero token handle requires TOKEN_IMPERSONATE access: query-only, assign-primary-only, duplicate-only, and zero-access token handles were rejected with STATUS_ACCESS_DENIED, while TOKEN_IMPERSONATE and masks containing it succeeded. Installing a token holds a thread-owned object reference until replaced or cleared."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "fresh LPC port pairs and server worker threads",
+  "client SecurityQos impersonation level two with dynamic tracking enabled",
+]
+requirements = [
+  "validate class-five input alignment, length, and memory before thread-handle validation",
+  "accept only exactly eight bytes for ThreadImpersonationToken on x64",
+  "treat a zero token handle as a successful idempotent impersonation clear",
+  "restore STATUS_NO_TOKEN from NtOpenThreadToken after clearing LPC impersonation",
+  "require TOKEN_IMPERSONATE access for nonzero token assignment",
+  "retain a thread-owned reference to an assigned token and release the prior thread-owned reference on replacement or clear",
+]
+uncertainty = [
+  "exact validation ordering for zero-length misaligned memory reflects the probed implementation ordering but remains implementation-detail sensitive",
+  "assignment of a token belonging to a different process or a primary token, privilege filtering, impersonation-level constraints, and effective-only/context-tracking behavior remain unprobed",
+  "non-current real thread handles, racing thread termination, and audit/policy side effects remain unimplemented",
+  "the fixed model uses synthetic object/token metadata rather than real NT token identity",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-LPC-0022-blackbox-impersonation-revert.json"
+script = "scripts/probe_nt_lpc_impersonation_revert.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll/advapi32 behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."
