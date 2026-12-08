@@ -17,20 +17,20 @@ use north_core::object_namespace::{decode_utf16_component, ObjectDirectory};
 use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
     absolute_100ns_to_ticks_rounding_up, decode_nt_wait_timeout, expire_core_dispatcher_waits,
-    nt_cancel_timer, nt_clear_event, nt_close, nt_close_event, nt_close_mutant, nt_close_semaphore,
-    nt_close_timer, nt_create_event, nt_create_mutant, nt_create_named_event,
-    nt_create_named_mutant, nt_create_named_semaphore, nt_create_named_timer, nt_create_semaphore,
-    nt_create_timer, nt_duplicate_handle, nt_expire_due_timers, nt_open_named_event,
-    nt_open_named_mutant, nt_open_named_semaphore, nt_open_named_timer, nt_pulse_event,
-    nt_query_event_state, nt_query_mutant, nt_query_object_basic_information,
-    nt_query_security_object, nt_query_semaphore_state, nt_query_timer, nt_release_mutant,
-    nt_release_semaphore, nt_reset_event, nt_set_event, nt_set_object_handle_flags,
-    nt_set_security_object, nt_set_timer, nt_signal_and_wait_core_dispatcher_object,
-    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_timeout,
-    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event, nt_wait_event_timeout,
-    nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer,
-    relative_100ns_to_ticks_rounding_up, CoreDispatcherTables, EventObjectTable, MutantObjectTable,
-    NamedCreateDisposition, NamedEventCreateRequest, NamedMutantCreateRequest,
+    nt_cancel_timer, nt_clear_event, nt_close, nt_close_event, nt_close_event_with_namespace,
+    nt_close_mutant, nt_close_semaphore, nt_close_timer, nt_create_event, nt_create_mutant,
+    nt_create_named_event, nt_create_named_mutant, nt_create_named_semaphore,
+    nt_create_named_timer, nt_create_semaphore, nt_create_timer, nt_duplicate_handle,
+    nt_expire_due_timers, nt_open_named_event, nt_open_named_mutant, nt_open_named_semaphore,
+    nt_open_named_timer, nt_pulse_event, nt_query_event_state, nt_query_mutant,
+    nt_query_object_basic_information, nt_query_security_object, nt_query_semaphore_state,
+    nt_query_timer, nt_release_mutant, nt_release_semaphore, nt_reset_event, nt_set_event,
+    nt_set_object_handle_flags, nt_set_security_object, nt_set_timer,
+    nt_signal_and_wait_core_dispatcher_object, nt_wait_core_dispatcher_object,
+    nt_wait_core_dispatcher_object_timeout, nt_wait_core_dispatcher_object_zero_timeout,
+    nt_wait_event, nt_wait_event_timeout, nt_wait_multiple_core_dispatcher_objects_zero_timeout,
+    nt_wait_timer, relative_100ns_to_ticks_rounding_up, CoreDispatcherTables, EventObjectTable,
+    MutantObjectTable, NamedCreateDisposition, NamedEventCreateRequest, NamedMutantCreateRequest,
     NamedSemaphoreCreateRequest, NamedTimerCreateRequest, NtWaitTimeoutValue, SemaphoreObjectTable,
     TimerObjectTable, EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
@@ -10853,7 +10853,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let timers = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_TIMERS) };
         let status = match handles.inspect(argument0 as u32) {
             Ok((_, ObjectTypeTag::Event, _)) => {
-                nt_close_event(objects, handles, events, argument0 as u32)
+                let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) };
+                nt_close_event_with_namespace(objects, handles, events, directory, argument0 as u32)
             }
             Ok((_, ObjectTypeTag::Semaphore, _)) => {
                 nt_close_semaphore(objects, handles, semaphores, argument0 as u32)
@@ -12789,11 +12790,6 @@ unsafe fn enter_syscall_user_mode_proof(
         0x41, 0x89, 0xc2, // mov r10d, eax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
-        0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
-        0x00, // mov eax, [USER_STACK_TOP - 112]
-        0x41, 0x89, 0xc2, // mov r10d, eax
-        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
-        0x0f, 0x05, // syscall
         0x49, 0xba, 0x88, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, USER_STACK_TOP - 120 (opened-handle output)
         0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS
@@ -12803,7 +12799,12 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x85, 0xc0, // test eax, eax
         0x74, 0x02, // jz past ud2
-        0x0f, 0x0b, // ud2 if named event open failed
+        0x0f, 0x0b, // ud2 if named event open while second handle alive failed
+        0xa1, 0x90, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 112]
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
         0xa1, 0x88, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 120]
         0x41, 0x89, 0xc2, // mov r10d, eax
@@ -13456,16 +13457,11 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, // test eax, eax
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if link target event creation failed
-        0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
-        0x00, // mov eax, [USER_STACK_TOP - 168] (link target event handle)
-        0x41, 0x89, 0xc2, // mov r10d, eax
-        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
-        0x0f, 0x05, // syscall
         0x48, 0xb8, 0x6e, 0x00, 0x72, 0x00, 0x6c, 0x00, 0x00, 0x00, // mov rax, UTF16 "nrl"
         0x48, 0xa3, 0x08, 0x2d, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov [USER_STACK_TOP - 760], rax (restore link name)
-        0x49, 0xba, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
-        0x00, // mov r10, USER_STACK_TOP - 168 (resolved event handle)
+        0x49, 0xba, 0x88, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov r10, USER_STACK_TOP - 120 (resolved event handle)
         0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS
         0x49, 0xb8, 0xb8, 0x2c, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r8, USER_STACK_TOP - 840 (OBJECT_ATTRIBUTES naming nrl)
@@ -13475,7 +13471,12 @@ unsafe fn enter_syscall_user_mode_proof(
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if symlink-resolved event open failed
         0xa1, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
-        0x00, // mov eax, [USER_STACK_TOP - 168] (resolved event handle)
+        0x00, // mov eax, [USER_STACK_TOP - 168] (link target event handle)
+        0x41, 0x89, 0xc2, // mov r10d, eax
+        0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
+        0x0f, 0x05, // syscall
+        0xa1, 0x88, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, // mov eax, [USER_STACK_TOP - 120] (resolved event handle)
         0x41, 0x89, 0xc2, // mov r10d, eax
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall

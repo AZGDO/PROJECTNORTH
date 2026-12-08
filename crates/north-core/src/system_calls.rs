@@ -900,13 +900,48 @@ pub fn nt_open_named_event<const N: usize, const H: usize, const ENTRIES: usize>
     Ok((handle, object))
 }
 
-/// Close an event handle and remove dispatcher state when this close destroys
-/// the object. Namespace-held references correctly keep the dispatcher state
-/// alive; non-handle destruction paths still need a deletion-callback layer.
+fn remove_event_namespace_name<const N: usize, const ENTRIES: usize>(
+    objects: &mut ObjectTable<N>,
+    directory: &mut ObjectDirectory<ENTRIES>,
+    object: usize,
+) {
+    let Some((storage, len)) = directory.name_for_object(object, ObjectTypeTag::Event) else {
+        return;
+    };
+    let Ok(name) = core::str::from_utf8(&storage[..usize::from(len)]) else {
+        return;
+    };
+    let _ = directory.remove(objects, name);
+}
+
+/// Close an event handle without namespace integration. This compatibility
+/// wrapper is for unnamed fixed-model users; syscall paths handling named
+/// objects use `nt_close_event_with_namespace`.
 pub fn nt_close_event<const N: usize, const H: usize, const EVENTS: usize, const WAITERS: usize>(
     objects: &mut ObjectTable<N>,
     handles: &mut HandleTable<H>,
     event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
+    handle: u32,
+) -> NtStatus {
+    let mut no_namespace = ObjectDirectory::<0>::new(true);
+    nt_close_event_with_namespace(objects, handles, event_objects, &mut no_namespace, handle)
+}
+
+/// Close an event handle and remove dispatcher state when this close is the
+/// final close of the object. NT-KE-0103 shows that the externally visible
+/// name dies with the final handle even though the fixed namespace entry
+/// itself holds an object reference.
+pub fn nt_close_event_with_namespace<
+    const N: usize,
+    const H: usize,
+    const EVENTS: usize,
+    const WAITERS: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    event_objects: &mut EventObjectTable<EVENTS, WAITERS>,
+    directory: &mut ObjectDirectory<ENTRIES>,
     handle: u32,
 ) -> NtStatus {
     if handles
@@ -919,12 +954,20 @@ pub fn nt_close_event<const N: usize, const H: usize, const EVENTS: usize, const
         Ok(object) => object,
         Err(_) => return NtStatus::INVALID_HANDLE,
     };
+    let final_handle = handles.handle_count_for_object(object, ObjectTypeTag::Event) == 1;
     match handles.close(objects, handle) {
-        Ok(true) => {
-            let _ = event_objects.remove_for_object(object);
+        Ok(destroyed) => {
+            if final_handle {
+                remove_event_namespace_name(objects, directory, object);
+            }
+            // Waiters and other kernel users pin the object independently of
+            // handles. Final-handle close removes the externally visible name,
+            // but dispatcher state must survive until those pins are released.
+            if destroyed || objects.metadata(object, ObjectTypeTag::Event).is_err() {
+                let _ = event_objects.remove_for_object(object);
+            }
             NtStatus::SUCCESS
         }
-        Ok(false) => NtStatus::SUCCESS,
         Err(_) => NtStatus::INVALID_HANDLE,
     }
 }
@@ -8349,6 +8392,149 @@ mod tests {
         assert_eq!(
             objects.references(created.object, ObjectTypeTag::Event),
             Err(ObjectError::InvalidObject)
+        );
+    }
+
+    #[test]
+    fn final_named_event_close_removes_namespace_and_allows_recreate() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<2>::new(true);
+        let created = nt_create_named_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            &mut directory,
+            named_request("CloseEvent", 0, false),
+        )
+        .unwrap();
+        assert_eq!(
+            nt_close_event_with_namespace(
+                &mut objects,
+                &mut handles,
+                &mut events,
+                &mut directory,
+                created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            directory.lookup("CloseEvent"),
+            Err(crate::object_namespace::NamespaceError::NotFound)
+        );
+        assert!(objects
+            .references(created.object, ObjectTypeTag::Event)
+            .is_err());
+        assert!(events.event_for_object(created.object).is_none());
+        let recreated = nt_create_named_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            &mut directory,
+            named_request("CloseEvent", 0, false),
+        )
+        .unwrap();
+        assert_eq!(recreated.disposition, NamedCreateDisposition::Created);
+    }
+
+    #[test]
+    fn nonfinal_duplicate_named_event_close_preserves_namespace_until_final_close() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<2>::new(true);
+        let created = nt_create_named_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            &mut directory,
+            named_request("DuplicateEvent", 0, false),
+        )
+        .unwrap();
+        let duplicate = handles
+            .open(
+                &mut objects,
+                created.object,
+                ObjectTypeTag::Event,
+                EVENT_ALL_ACCESS,
+            )
+            .unwrap();
+        assert_eq!(
+            nt_close_event_with_namespace(
+                &mut objects,
+                &mut handles,
+                &mut events,
+                &mut directory,
+                created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert!(directory.lookup("DuplicateEvent").is_ok());
+        assert!(events.event_for_object(created.object).is_some());
+        assert_eq!(
+            nt_close_event_with_namespace(
+                &mut objects,
+                &mut handles,
+                &mut events,
+                &mut directory,
+                duplicate,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            directory.lookup("DuplicateEvent"),
+            Err(crate::object_namespace::NamespaceError::NotFound)
+        );
+        assert!(events.event_for_object(created.object).is_none());
+    }
+
+    #[test]
+    fn final_named_event_close_with_waiter_removes_name_but_preserves_dispatcher_state() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<2>::new(true);
+        let mut scheduler = Scheduler::<1>::new();
+        let thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let created = nt_create_named_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            &mut directory,
+            named_request("WaitCloseEvent", 0, false),
+        )
+        .unwrap();
+        assert_eq!(
+            nt_wait_event(
+                &mut objects,
+                &handles,
+                &mut events,
+                &mut scheduler,
+                created.handle,
+            ),
+            NtStatus::PENDING
+        );
+        assert_eq!(
+            nt_close_event_with_namespace(
+                &mut objects,
+                &mut handles,
+                &mut events,
+                &mut directory,
+                created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            directory.lookup("WaitCloseEvent"),
+            Err(crate::object_namespace::NamespaceError::NotFound)
+        );
+        let event = events.event_for_object(created.object).unwrap();
+        assert_eq!(event.waiter_count(), 1);
+        assert_eq!(
+            objects.references(created.object, ObjectTypeTag::Event),
+            Ok(1)
         );
     }
 

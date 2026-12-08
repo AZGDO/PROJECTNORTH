@@ -1,0 +1,54 @@
+{
+  "probe": "named event close lifetime",
+  "pid": 6916,
+  "namespace_lifetime": {
+    "create": "0x0",
+    "open_before_close": {
+      "status": "0x0",
+      "opened": true
+    },
+    "close_opened": "0x0",
+    "close_original": "0x0",
+    "open_after_close": {
+      "status": "0xc0000034",
+      "handle": null
+    },
+    "recreate_same_name": {
+      "status": "0x0",
+      "handle": 412
+    },
+    "close_recreated": "0x0"
+  },
+  "duplicate_close": {
+    "create": "0x0",
+    "duplicated": true,
+    "first_close": "0x0",
+    "open_after_first_close": {
+      "status": "0x0",
+      "opened": true
+    },
+    "close_opened_after_first": "0x0",
+    "second_close": "0x0",
+    "open_after_second_close": {
+      "status": "0xc0000034",
+      "handle": null
+    },
+    "recreate_after_second_close": {
+      "status": "0x0",
+      "handle": 416
+    },
+    "close_recreated": "0x0"
+  },
+  "waiter_close": {
+    "create": "0x0",
+    "duplicated": true,
+    "first_close": "0x0",
+    "second_close": "0x0",
+    "waiter_finished_after_close": false,
+    "waiter_status": null,
+    "open_after_final_close_with_waiter": {
+      "status": "0xc0000034",
+      "handle": null
+    }
+  }
+}
