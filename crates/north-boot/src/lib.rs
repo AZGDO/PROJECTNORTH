@@ -5000,11 +5000,61 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         };
     }
     if service == SYSCALL_GET_NEXT_PROCESS_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let Some(output) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if output == 0 || !unsafe { probe_user_writable_memory(root, output, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let zero = 0u64.to_le_bytes();
+        if !unsafe { write_user_memory(root, output, zero.as_ptr(), 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
         serial::print_str(
             "NORTH: next process proof ok
 ",
         );
-        return u64::from(north_core::NtStatus::NO_MORE_ENTRIES.0);
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let index =
+            unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PROOF_PROCESS_OBJECT_INDEX)) };
+        let process_object = if index == usize::MAX {
+            match objects.create(north_core::object::ObjectTypeTag::Process) {
+                Ok(created) => {
+                    unsafe {
+                        core::ptr::write_volatile(
+                            core::ptr::addr_of_mut!(PROOF_PROCESS_OBJECT_INDEX),
+                            created,
+                        )
+                    };
+                    created
+                }
+                Err(_) => return u64::from(north_core::NtStatus::INSUFFICIENT_RESOURCES.0),
+            }
+        } else {
+            index
+        };
+        return match north_core::system_calls::nt_get_next_process(
+            objects,
+            handles,
+            process_object,
+            argument0 as u32,
+            argument1 as u32,
+            argument2 as u32,
+            argument3 as u32,
+        ) {
+            Ok(Some(handle)) => {
+                let bytes = u64::from(handle).to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 8) } {
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Ok(None) => u64::from(north_core::NtStatus::NO_MORE_ENTRIES.0),
+            Err(status) => u64::from(status.0),
+        };
     }
     if service == SYSCALL_WAIT_FOR_DEBUG_EVENT_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
@@ -19362,11 +19412,15 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, invalid handle / jz past ud2 / ud2 if status mismatched
-        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, pseudo process handle
-        0x48, 0x31, 0xd2, // xor rdx, rdx
-        0x4d, 0x31, 0xc0, // xor r8, r8
-        0x4d, 0x31, 0xc9, // xor r9, r9
-        0x48, 0xc7, 0x44, 0x24, 0x20, 0x00, 0x00, 0x00, 0x00, // mov qword [rsp+0x20], 0
+        0x6a, 0xff, // push -1
+        0x41, 0x5a, // pop r10 (pseudo process handle)
+        0x31, 0xd2, // xor edx, edx
+        0x45, 0x31, 0xc0, // xor r8d, r8d
+        0x45, 0x31, 0xc9, // xor r9d, r9d
+        0x48, 0x89, 0xe0, // mov rax, rsp
+        0x48, 0x83, 0xc0, 0x28, // add rax, 0x28
+        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp+0x28], rax (valid output cell)
+        0x90, // nop padding preserving proof layout
         0xb8, 0x00, 0x01, 0x00, 0x00, // mov eax, service
         0x0f, 0x05, // syscall
         0x3d, 0x1a, 0x00, 0x00, 0x80, 0x74, 0x02, 0x0f,
