@@ -179,6 +179,36 @@ def close_case(index, qos=None, client_view=None, server_view=None):
     return {"early": early, "after_close": final}
 
 
+
+def write_view_byte(address, value):
+    try:
+        ctypes.memmove(int(address), bytes([value]), 1)
+        return "ok"
+    except OSError as exc:
+        return "error:" + str(exc)
+
+def read_view_byte(address):
+    buf = ctypes.create_string_buffer(1)
+    try:
+        ctypes.memmove(buf, int(address), 1)
+        return buf.raw.hex()
+    except OSError as exc:
+        return "error:" + str(exc)
+
+def shared_view_memory_check(local_base, remote_base):
+    if not local_base or not remote_base:
+        return None
+    local_write = write_view_byte(local_base, 0x61)
+    first = read_view_byte(remote_base)
+    remote_write = write_view_byte(remote_base + 1, 0x62)
+    second = read_view_byte(local_base + 1)
+    return {
+        "local_write": local_write,
+        "remote_reads_local_write": first,
+        "remote_write": remote_write,
+        "local_reads_remote_write": second,
+    }
+
 def accept_case(index, qos=None, client_view_obj=None, server_view_obj=None, accept_server_view_obj=None, accept_client_view_obj=None):
     server, us, _ubuf = create_server(index)
     client_ref = ctypes.byref(client_view_obj) if client_view_obj is not None else None
@@ -282,6 +312,7 @@ server_remote = valid_remote()
 accept_remote = REMOTE_PORT_VIEW(24, 0xCCCC, ctypes.cast(0xDDDD, PVOID))
 full_client = accept_case(40, client_view_obj=client_view, server_view_obj=server_remote, accept_client_view_obj=accept_remote)
 full_client["remote_matches_accept_base"] = bool(client_view.ViewRemoteBase and accept_remote.ViewBase and client_view.ViewRemoteBase == accept_remote.ViewBase)
+full_client["memory"] = shared_view_memory_check(client_view.ViewBase, client_view.ViewRemoteBase)
 close_handle(client_section)
 
 server_section = section_handle()
@@ -289,6 +320,7 @@ accept_server = PORT_VIEW(48, server_section, 0, 0x1000, None, None)
 server_remote2 = valid_remote()
 accept_remote2 = REMOTE_PORT_VIEW(24, 0, None)
 full_server = accept_case(41, server_view_obj=server_remote2, accept_server_view_obj=accept_server, accept_client_view_obj=accept_remote2)
+full_server["memory"] = shared_view_memory_check(accept_server.ViewBase, server_remote2.ViewBase)
 close_handle(server_section)
 
 both_client_section = section_handle()
@@ -304,6 +336,8 @@ full_both = accept_case(
     accept_server_view_obj=both_accept_server,
     accept_client_view_obj=both_accept_client,
 )
+full_both["client_memory"] = shared_view_memory_check(both_client_view.ViewBase, both_client_view.ViewRemoteBase)
+full_both["server_memory"] = shared_view_memory_check(both_accept_server.ViewBase, both_server_remote.ViewBase)
 close_handle(both_client_section)
 close_handle(both_server_section)
 

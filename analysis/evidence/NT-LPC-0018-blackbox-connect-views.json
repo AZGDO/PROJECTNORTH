@@ -1,6 +1,6 @@
 {
   "probe": "NtConnectPort SecurityQos and shared views",
-  "pid": 9680,
+  "pid": 9908,
   "sizes": {
     "security_quality_of_service": "0xc",
     "port_view": "0x30",
@@ -351,7 +351,7 @@
     "complete": "0x0",
     "completion": {
       "status": "0x0",
-      "client": "0x1c0",
+      "client": "0x1b8",
       "max_size": "0x288",
       "finished": true
     },
@@ -360,8 +360,8 @@
       "section": "0x1a0",
       "offset": "0x0",
       "size": "0x1000",
-      "base": "0x24eb32b0000",
-      "remote_base": "0x24eb32c0000"
+      "base": "0x150861d0000",
+      "remote_base": "0x150861e0000"
     },
     "server_view": {
       "length": "0x0",
@@ -372,18 +372,24 @@
     "accept_client_view": {
       "length": "0x18",
       "size": "0x1000",
-      "base": "0x24eb32c0000"
+      "base": "0x150861e0000"
     },
-    "remote_matches_accept_base": true
+    "remote_matches_accept_base": true,
+    "memory": {
+      "local_write": "ok",
+      "remote_reads_local_write": "error:exception: access violation reading 0x00000150861E0000",
+      "remote_write": "error:exception: access violation writing 0x00000150861E0001",
+      "local_reads_remote_write": "00"
+    }
   },
   "full_server_view": {
     "listen": "0x0",
     "accept": "0x0",
-    "server_comm": "0x1b8",
+    "server_comm": "0x1c0",
     "complete": "0x0",
     "completion": {
       "status": "0x0",
-      "client": "0x1c4",
+      "client": "0x1cc",
       "max_size": "0x288",
       "finished": true
     },
@@ -391,20 +397,26 @@
     "server_view": {
       "length": "0x18",
       "size": "0x1000",
-      "base": "0x24eb32c0000"
+      "base": "0x150861e0000"
     },
     "accept_server_view": {
       "length": "0x30",
       "section": "0x1a0",
       "offset": "0x0",
       "size": "0x1000",
-      "base": "0x24eb32c0000",
-      "remote_base": "0x24eb32c0000"
+      "base": "0x150861e0000",
+      "remote_base": "0x150861e0000"
     },
     "accept_client_view": {
       "length": "0x0",
       "size": "0x0",
       "base": "0x0"
+    },
+    "memory": {
+      "local_write": "ok",
+      "remote_reads_local_write": "61",
+      "remote_write": "ok",
+      "local_reads_remote_write": "62"
     }
   },
   "full_both_views": {
@@ -423,26 +435,38 @@
       "section": "0x1a0",
       "offset": "0x0",
       "size": "0x1000",
-      "base": "0x24eb32d0000",
-      "remote_base": "0x24eb32e0000"
+      "base": "0x150861f0000",
+      "remote_base": "0x15086200000"
     },
     "server_view": {
       "length": "0x18",
       "size": "0x1000",
-      "base": "0x24eb32f0000"
+      "base": "0x15086210000"
     },
     "accept_server_view": {
       "length": "0x30",
-      "section": "0x1a8",
+      "section": "0x1c8",
       "offset": "0x0",
       "size": "0x1000",
-      "base": "0x24eb32f0000",
-      "remote_base": "0x24eb32f0000"
+      "base": "0x15086210000",
+      "remote_base": "0x15086210000"
     },
     "accept_client_view": {
       "length": "0x18",
       "size": "0x1000",
-      "base": "0x24eb32e0000"
+      "base": "0x15086200000"
+    },
+    "client_memory": {
+      "local_write": "ok",
+      "remote_reads_local_write": "error:exception: access violation reading 0x0000015086200000",
+      "remote_write": "error:exception: access violation writing 0x0000015086200001",
+      "local_reads_remote_write": "00"
+    },
+    "server_memory": {
+      "local_write": "ok",
+      "remote_reads_local_write": "61",
+      "remote_write": "ok",
+      "local_reads_remote_write": "62"
     }
   },
   "accept_validation": {
@@ -474,7 +498,7 @@
     "server_valid": {
       "listen": "0x0",
       "accept": "0x0",
-      "server_comm": "0x1b8"
+      "server_comm": "0x1c0"
     },
     "client_length0": {
       "listen": "0x0",
@@ -484,7 +508,7 @@
     "client_length24": {
       "listen": "0x0",
       "accept": "0x0",
-      "server_comm": "0x1ac"
+      "server_comm": "0x1a8"
     }
   }
 }

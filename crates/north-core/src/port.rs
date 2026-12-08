@@ -534,6 +534,8 @@ struct PortConnectWaiter {
     connection_info: Option<PortConnectInfoContinuation>,
     server_view_output: u64,
     server_view_offered: bool,
+    server_view_base: u64,
+    server_view_size: u64,
     accepted: bool,
     terminal_status: Option<NtStatus>,
 }
@@ -553,6 +555,8 @@ pub struct PortConnectWaiterSnapshot {
     pub connection_info: Option<PortConnectInfoContinuation>,
     pub server_view_output: u64,
     pub server_view_offered: bool,
+    pub server_view_base: u64,
+    pub server_view_size: u64,
     pub accepted: bool,
     pub terminal_status: Option<NtStatus>,
 }
@@ -612,6 +616,8 @@ impl<const N: usize> PortConnectWaiterTable<N> {
             connection_info,
             server_view_output,
             server_view_offered: false,
+            server_view_base: 0,
+            server_view_size: 0,
             accepted: false,
             terminal_status: None,
         });
@@ -642,6 +648,8 @@ impl<const N: usize> PortConnectWaiterTable<N> {
             connection_info: waiter.connection_info,
             server_view_output: waiter.server_view_output,
             server_view_offered: waiter.server_view_offered,
+            server_view_base: waiter.server_view_base,
+            server_view_size: waiter.server_view_size,
             accepted: waiter.accepted,
             terminal_status: waiter.terminal_status,
         }
@@ -666,6 +674,8 @@ impl<const N: usize> PortConnectWaiterTable<N> {
         &mut self,
         client_object: usize,
         server_view_offered: bool,
+        server_view_base: u64,
+        server_view_size: u64,
         scheduler: &mut Scheduler<THREADS>,
     ) -> bool {
         let Some(waiter) = self
@@ -677,6 +687,8 @@ impl<const N: usize> PortConnectWaiterTable<N> {
             return false;
         };
         waiter.server_view_offered = server_view_offered;
+        waiter.server_view_base = server_view_base;
+        waiter.server_view_size = server_view_size;
         waiter.accepted = true;
         if scheduler
             .thread(waiter.thread)
@@ -2095,6 +2107,8 @@ pub fn nt_accept_connect_port_request_with_connect_waiters<
     accept_connection: bool,
     desired_access: u32,
     server_view_offered: bool,
+    server_view_base: u64,
+    server_view_size: u64,
 ) -> Result<PortAcceptOutcome, NtStatus> {
     let outcome = nt_accept_connect_port_request(
         objects,
@@ -2106,7 +2120,13 @@ pub fn nt_accept_connect_port_request_with_connect_waiters<
     )?;
     match outcome {
         PortAcceptOutcome::Accepted { client_object, .. } => {
-            let _ = connect_waiters.complete_client(client_object, server_view_offered, scheduler);
+            let _ = connect_waiters.complete_client(
+                client_object,
+                server_view_offered,
+                server_view_base,
+                server_view_size,
+                scheduler,
+            );
         }
         PortAcceptOutcome::Rejected { client_object } => {
             let _ = connect_waiters.fail_client(
@@ -4381,6 +4401,8 @@ mod tests {
             true,
             PORT_ALL_ACCESS,
             true,
+            0x9000,
+            0x1000,
         )
         .unwrap();
         assert!(matches!(outcome, PortAcceptOutcome::Accepted { .. }));
@@ -4388,6 +4410,8 @@ mod tests {
         assert_eq!(completed.connection_info, Some(info));
         assert_eq!(completed.server_view_output, 0x7777);
         assert!(completed.server_view_offered);
+        assert_eq!(completed.server_view_base, 0x9000);
+        assert_eq!(completed.server_view_size, 0x1000);
         let response = ports.connection_message(completed.client_object).unwrap();
         assert_eq!(
             u16::from_le_bytes([response.bytes()[0], response.bytes()[1]]),
@@ -4497,6 +4521,8 @@ mod tests {
             true,
             PORT_ALL_ACCESS,
             false,
+            0,
+            0,
         )
         .unwrap();
         let PortAcceptOutcome::Accepted {
@@ -4573,6 +4599,8 @@ mod tests {
                     false,
                     PORT_ALL_ACCESS,
                     false,
+                    0,
+                    0,
                 )
                 .unwrap();
                 assert!(matches!(outcome, PortAcceptOutcome::Rejected { .. }));

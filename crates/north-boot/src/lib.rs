@@ -243,8 +243,8 @@ const USER_SERVER_STACK_VIRTUAL: u64 = USER_ADDRESS_SPACE_BASE + 0xa000;
 const USER_SERVER_STACK_TOP: u64 = USER_ADDRESS_SPACE_BASE + 0xb000;
 const USER_SERVER_CONTROL: u64 = USER_SERVER_STACK_VIRTUAL + 0x10;
 
-const USER_SERVER_PROOF_CODE: [u8; 1402] = [
-    // rbx control pointer, wait for named-port unicode header, initial connect accept, blocking receive/listen proof, then shared-section proof
+const USER_SERVER_PROOF_CODE: [u8; 1672] = [
+    // rbx control pointer, wait for named-port unicode header, initial connect accept, blocking receive/listen proof, then shared-section and LPC server-view proof
     0x48, 0x81, 0xec, 0x00, 0x01, 0x00, 0x00, 0x48, 0xbb, 0x10, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00,
     0x00, 0x48, 0xb8, 0x20, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0x81, 0x38, 0x0a, 0x00,
     0x0a, 0x00, 0x74, 0x09, 0xb8, 0x46, 0x00, 0x00, 0x00, 0x0f, 0x05, 0xeb, 0xe4, 0xc7, 0x44, 0x24,
@@ -260,8 +260,8 @@ const USER_SERVER_PROOF_CODE: [u8; 1402] = [
     0x00, 0x31, 0xd2, 0x49, 0xb8, 0x00, 0xa1, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x41, 0xb9, 0x01,
     0x00, 0x00, 0x00, 0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x44, 0x24,
     0x40, 0x48, 0x89, 0x44, 0x24, 0x30, 0x48, 0xc7, 0x44, 0x24, 0x40, 0x00, 0x00, 0x00, 0x00, 0xb8,
-    0x02, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f, 0x0b, 0x48,
-    0xc7, 0x44, 0x24, 0x30, 0x00, 0x00, 0x00, 0x00, 0x49, 0xba, 0x78, 0x2a, 0x00, 0x00, 0x00, 0x01,
+    0x02, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f, 0x0b, 0xe9,
+    0x76, 0x04, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90, 0x49, 0xba, 0x78, 0x2a, 0x00, 0x00, 0x00, 0x01,
     0x00, 0x00, 0x31, 0xd2, 0x49, 0xb8, 0x00, 0xa1, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x41, 0xb9,
     0x01, 0x00, 0x00, 0x00, 0xc7, 0x44, 0x24, 0x40, 0x18, 0x00, 0x00, 0x00, 0xc7, 0x44, 0x24, 0x48,
     0x01, 0x00, 0x00, 0x00, 0xc7, 0x44, 0x24, 0x50, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x44, 0x24,
@@ -332,7 +332,24 @@ const USER_SERVER_PROOF_CODE: [u8; 1402] = [
     0x78, 0x02, 0x43, 0x74, 0x02, 0x0f, 0x0b, 0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, 0x48, 0x8b,
     0x94, 0x24, 0x98, 0x00, 0x00, 0x00, 0xb8, 0x2a, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x85, 0xc0, 0x74,
     0x02, 0x0f, 0x0b, 0x44, 0x8b, 0x54, 0x24, 0x70, 0xb8, 0x0f, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x85,
-    0xc0, 0x74, 0x02, 0x0f, 0x0b, 0xe9, 0xc9, 0xfd, 0xff, 0xff,
+    0xc0, 0x74, 0x02, 0x0f, 0x0b, 0xe9, 0xc0, 0x00, 0x00, 0x00, 0x48, 0xc7, 0x84, 0x24, 0x80, 0x00,
+    0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x4c, 0x8d, 0x54, 0x24, 0x70, 0xba, 0x1f, 0x00, 0x0f, 0x00,
+    0x45, 0x31, 0xc0, 0x4c, 0x8d, 0x8c, 0x24, 0x80, 0x00, 0x00, 0x00, 0x48, 0xc7, 0x44, 0x24, 0x28,
+    0x04, 0x00, 0x00, 0x00, 0x48, 0xc7, 0x44, 0x24, 0x30, 0x00, 0x00, 0x00, 0x08, 0x48, 0xc7, 0x44,
+    0x24, 0x38, 0x00, 0x00, 0x00, 0x00, 0xb8, 0x4a, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x85, 0xc0, 0x74,
+    0x02, 0x0f, 0x0b, 0xc7, 0x84, 0x24, 0xb0, 0x00, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00, 0xc7, 0x84,
+    0x24, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8b, 0x44, 0x24, 0x70, 0x48, 0x89, 0x84,
+    0x24, 0xb8, 0x00, 0x00, 0x00, 0xc7, 0x84, 0x24, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xc7, 0x84, 0x24, 0xc4, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0xc7, 0x84, 0x24, 0xc8,
+    0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x48, 0xc7, 0x84, 0x24, 0xd0, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x48, 0xc7, 0x84, 0x24, 0xd8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48,
+    0x8d, 0x84, 0x24, 0xb0, 0x00, 0x00, 0x00, 0x48, 0x89, 0x44, 0x24, 0x28, 0x48, 0xc7, 0x44, 0x24,
+    0x30, 0x00, 0x00, 0x00, 0x00, 0xe9, 0xce, 0xfa, 0xff, 0xff, 0x48, 0x81, 0xbc, 0x24, 0xc8, 0x00,
+    0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x74, 0x02, 0x0f, 0x0b, 0x48, 0x8b, 0x84, 0x24, 0xd0, 0x00,
+    0x00, 0x00, 0x48, 0x85, 0xc0, 0x75, 0x02, 0x0f, 0x0b, 0x48, 0x3b, 0x84, 0x24, 0xd8, 0x00, 0x00,
+    0x00, 0x74, 0x02, 0x0f, 0x0b, 0xc6, 0x00, 0x51, 0x48, 0x8b, 0x8c, 0x24, 0xd8, 0x00, 0x00, 0x00,
+    0x80, 0x39, 0x51, 0x74, 0x02, 0x0f, 0x0b, 0xc6, 0x41, 0x01, 0x52, 0x80, 0x78, 0x01, 0x52, 0x74,
+    0x02, 0x0f, 0x0b, 0xe9, 0xbb, 0xfc, 0xff, 0xff,
 ];
 
 macro_rules! exception_stub_no_error {
@@ -2319,6 +2336,55 @@ unsafe fn vm_map_frame(virtual_address: u64, frame: u64, protection: u32) -> boo
     }
     frames[slot_index] = Some((virtual_address / north_mm::PAGE_SIZE, frame));
     true
+}
+
+unsafe fn map_shared_section_view(
+    object: usize,
+    section_size: u64,
+    section_offset: u64,
+    view_size: u64,
+    protection: u32,
+) -> Result<(u64, u64), north_core::NtStatus> {
+    let backing_index = unsafe { ensure_section_backing(object, section_size) }?;
+    let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_TABLE) };
+    let space_slot = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_SPACE) };
+    let Some(space) = space_slot.as_mut() else {
+        return Err(north_core::NtStatus::UNSUCCESSFUL);
+    };
+    let allocation = table.allocate(space, 0, view_size, 0x1000 | 0x2000, protection)?;
+    let page_count = allocation.size / north_mm::PAGE_SIZE;
+    let first_backing_page = section_offset / north_mm::PAGE_SIZE;
+    let mut backed_pages = 0u64;
+    let mut backing_failed = false;
+    for page in 0..page_count {
+        let page_bytes = allocation.base + page * north_mm::PAGE_SIZE;
+        let backing_page = usize::try_from(first_backing_page + page).unwrap_or(usize::MAX);
+        let Some(frame) = (unsafe { section_backing_frame(backing_index, backing_page) }) else {
+            backing_failed = true;
+            break;
+        };
+        if unsafe { vm_map_frame(page_bytes, frame, protection) } {
+            backed_pages += 1;
+        } else {
+            backing_failed = true;
+            break;
+        }
+    }
+    if backing_failed {
+        if backed_pages != 0 {
+            unsafe { vm_unback_range(allocation.base, backed_pages * north_mm::PAGE_SIZE) };
+        }
+        let _ = table.free(space, allocation.base, 0, 0x8000);
+        return Err(north_core::NtStatus::NO_MEMORY);
+    }
+    let views = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SECTION_VIEWS) };
+    let Some(slot) = views.iter_mut().find(|slot| slot.is_none()) else {
+        unsafe { vm_unback_range(allocation.base, allocation.size) };
+        let _ = table.free(space, allocation.base, 0, 0x8000);
+        return Err(north_core::NtStatus::INSUFFICIENT_RESOURCES);
+    };
+    *slot = Some((allocation.base, allocation.size));
+    Ok((allocation.base, allocation.size))
 }
 
 unsafe fn vm_back_page(virtual_address: u64, protection: u32) -> bool {
@@ -5071,17 +5137,34 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             if !unsafe { write_user_memory(root, completed.output_address, bytes.as_ptr(), 8) } {
                 return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
             }
-            if completed.server_view_output != 0 && !completed.server_view_offered {
-                let zero = [0u8; 0x18];
-                if !unsafe {
-                    write_user_memory(
-                        root,
-                        completed.server_view_output,
-                        zero.as_ptr(),
-                        zero.len(),
-                    )
-                } {
-                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            if completed.server_view_output != 0 {
+                if completed.server_view_offered {
+                    let mut remote = [0u8; 0x18];
+                    remote[0..4].copy_from_slice(&0x18u32.to_le_bytes());
+                    remote[8..16].copy_from_slice(&completed.server_view_size.to_le_bytes());
+                    remote[16..24].copy_from_slice(&completed.server_view_base.to_le_bytes());
+                    if !unsafe {
+                        write_user_memory(
+                            root,
+                            completed.server_view_output,
+                            remote.as_ptr(),
+                            remote.len(),
+                        )
+                    } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                } else {
+                    let zero = [0u8; 0x18];
+                    if !unsafe {
+                        write_user_memory(
+                            root,
+                            completed.server_view_output,
+                            zero.as_ptr(),
+                            zero.len(),
+                        )
+                    } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
                 }
             }
             if max_message_output != 0 {
@@ -6112,9 +6195,34 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if let Err(status) = unsafe { validate_user_remote_port_view(root, client_view_output) } {
             return u64::from(status.0);
         }
-        // PortContext and shared-view output mapping are not yet marshalled;
-        // validation of the ABI structures is implemented from NT-LPC-0018,
-        // while real section-backed view creation remains missing.
+        let server_view_mapping = if let Some(view) = _server_view {
+            let Some((section_size, protection)) = sections.state_for_object(view.section_object)
+            else {
+                return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+            };
+            let rounded_size = view
+                .view_size
+                .checked_add(north_mm::PAGE_SIZE - 1)
+                .map(|size| size / north_mm::PAGE_SIZE * north_mm::PAGE_SIZE)
+                .unwrap_or(u64::MAX);
+            match unsafe {
+                map_shared_section_view(
+                    view.section_object,
+                    section_size,
+                    view.section_offset,
+                    rounded_size,
+                    protection,
+                )
+            } {
+                Ok(mapping) => Some(mapping),
+                Err(status) => return u64::from(status.0),
+            }
+        } else {
+            None
+        };
+        let (server_view_base, server_view_size) = server_view_mapping.unwrap_or((0, 0));
+        // PortContext is not yet marshalled. Same-process server views are
+        // section-backed; cross-process client-view semantics remain partial.
         let connect_waiters = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORT_CONNECT_WAITERS) };
         let user_threads = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREADS) };
         return match north_core::port::nt_accept_connect_port_request_with_connect_waiters(
@@ -6127,6 +6235,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             argument3 != 0,
             0x001f_0003,
             _server_view.is_some(),
+            server_view_base,
+            server_view_size,
         ) {
             Ok(north_core::port::PortAcceptOutcome::Accepted { server_handle, .. }) => {
                 let bytes = u64::from(server_handle).to_le_bytes();
@@ -6139,6 +6249,19 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     let zero = [0u8; 0x18];
                     if !unsafe {
                         write_user_memory(root, client_view_output, zero.as_ptr(), zero.len())
+                    } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                }
+                if _server_view.is_some() {
+                    let size_bytes = server_view_size.to_le_bytes();
+                    let base_bytes = server_view_base.to_le_bytes();
+                    if !unsafe {
+                        write_user_memory(root, server_view_address + 24, size_bytes.as_ptr(), 8)
+                    } || !unsafe {
+                        write_user_memory(root, server_view_address + 32, base_bytes.as_ptr(), 8)
+                    } || !unsafe {
+                        write_user_memory(root, server_view_address + 40, base_bytes.as_ptr(), 8)
                     } {
                         return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                     }
@@ -8847,54 +8970,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if view_size == 0 || view_size > remaining {
             return u64::from(north_core::NtStatus::INVALID_VIEW_SIZE.0);
         }
-        let backing_index = match unsafe { ensure_section_backing(object, section_size) } {
-            Ok(index) => index,
+        let (view_base, mapped_view_size) = match unsafe {
+            map_shared_section_view(object, section_size, section_offset, view_size, protection)
+        } {
+            Ok(mapping) => mapping,
             Err(status) => return u64::from(status.0),
         };
-        let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_TABLE) };
-        let space_slot = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_SPACE) };
-        let Some(space) = space_slot.as_mut() else {
-            return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
-        };
-        let allocation = match table.allocate(space, 0, view_size, 0x1000 | 0x2000, protection) {
-            Ok(allocation) => allocation,
-            Err(status) => return u64::from(status.0),
-        };
-        let page_count = allocation.size / north_mm::PAGE_SIZE;
-        let first_backing_page = section_offset / north_mm::PAGE_SIZE;
-        let mut backing_failed = false;
-        let mut backed_pages = 0u64;
-        for page in 0..page_count {
-            let page_bytes = allocation.base + page * north_mm::PAGE_SIZE;
-            let backing_page = usize::try_from(first_backing_page + page).unwrap_or(usize::MAX);
-            let Some(frame) = (unsafe { section_backing_frame(backing_index, backing_page) })
-            else {
-                backing_failed = true;
-                break;
-            };
-            if unsafe { vm_map_frame(page_bytes, frame, protection) } {
-                backed_pages += 1;
-            } else {
-                backing_failed = true;
-                break;
-            }
-        }
-        if backing_failed {
-            if backed_pages != 0 {
-                unsafe { vm_unback_range(allocation.base, backed_pages * north_mm::PAGE_SIZE) };
-            }
-            let _ = table.free(space, allocation.base, 0, 0x8000);
-            return u64::from(north_core::NtStatus::NO_MEMORY.0);
-        }
-        let views = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SECTION_VIEWS) };
-        let Some(slot) = views.iter_mut().find(|slot| slot.is_none()) else {
-            unsafe { vm_unback_range(allocation.base, allocation.size) };
-            let _ = table.free(space, allocation.base, 0, 0x8000);
-            return u64::from(north_core::NtStatus::INSUFFICIENT_RESOURCES.0);
-        };
-        *slot = Some((allocation.base, allocation.size));
-        let base_bytes = allocation.base.to_le_bytes();
-        let size_bytes = allocation.size.to_le_bytes();
+        let base_bytes = view_base.to_le_bytes();
+        let size_bytes = mapped_view_size.to_le_bytes();
         if !unsafe { write_user_memory(root, argument2, base_bytes.as_ptr(), 8) }
             || !unsafe { write_user_memory(root, view_size_pointer, size_bytes.as_ptr(), 8) }
         {
