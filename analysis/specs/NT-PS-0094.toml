@@ -1,0 +1,20 @@
+id = "NT-PS-0094"
+title = "ProcessImageFileNameWin32 variable-length inline UNICODE_STRING"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_image_file_name_win32.py: Windows length/layout/access evidence", "cargo test --workspace: fixed Win32 image-path coverage", "scripts/run_boot_proof.py: query syscall regression proof"]
+
+[behavior]
+summary = "NtQueryInformationProcess class 43 (ProcessImageFileNameWin32) uses the same variable-length inline UNICODE_STRING marshalling pattern as ProcessImageFileName but returns the Win32 path form. On x64 the probed process required 92 bytes: unicode length 74, maximum length 76, buffer pointer output+16, followed by UTF-16LE NUL-terminated text. Shorter buffers return STATUS_INFO_LENGTH_MISMATCH and report the required byte count in ReturnLength; larger buffers succeed. The class accepts PROCESS_QUERY_INFORMATION or PROCESS_QUERY_LIMITED_INFORMATION and rejects zero access. PROJECTNORTH serializes the fixed proof path C:/NORTH/proof-image-xxxxxxxxxxxx.exe, whose character count intentionally matches the 92-byte layout."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "unmodified process image path", "PROJECTNORTH fixed proof path is 37 ASCII characters"]
+requirements = ["return required size on short buffers without copying image data", "serialize an inline x64 UNICODE_STRING and pointer output+16 on success", "accept full or limited query access", "reject zero access"]
+uncertainty = ["real Win32 path conversion, volume/device substitution, WOW64 redirection, long paths, and per-process image identity remain unimplemented"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0094-blackbox-process-image-file-name-win32.json"
+script = "scripts/probe_nt_process_image_file_name_win32.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied."

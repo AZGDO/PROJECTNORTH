@@ -8836,8 +8836,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             }
         }
         if !is_thread
-            && argument1 as u32
-                == north_core::system_calls::PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS
+            && matches!(
+                argument1 as u32,
+                north_core::system_calls::PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS
+                    | north_core::system_calls::PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_CLASS
+            )
         {
             let image_pointer = argument2.wrapping_add(16).to_le_bytes();
             output[8..16].copy_from_slice(&image_pointer);

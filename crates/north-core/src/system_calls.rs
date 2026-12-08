@@ -4380,6 +4380,7 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
             | PROCESS_PAGE_PRIORITY_INFORMATION_CLASS
             | PROCESS_IMAGE_INFORMATION_CLASS
             | PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS
+            | PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_CLASS
     ) && access & PROCESS_QUERY_LIMITED_INFORMATION_ACCESS != 0
 }
 
@@ -4454,6 +4455,12 @@ pub fn validate_process_query_class_length(
             Ok(())
         }
         PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_CLASS
+            if length >= PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_BYTES =>
+        {
+            Ok(())
+        }
+        PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         _ => Err(NtStatus::INVALID_INFO_CLASS),
     }
 }
@@ -4552,6 +4559,9 @@ pub const PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS: u32 = 27;
 pub const PROCESS_IMAGE_FILE_NAME_INFORMATION_BYTES: usize = 134;
 pub const PROCESS_IMAGE_FILE_NAME: &[u8] =
     b"\\Device\\HarddiskVolume0\\NORTH\\proof-image-xxxxxxxxxxxx.exe";
+pub const PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_CLASS: u32 = 43;
+pub const PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_BYTES: usize = 92;
+pub const PROCESS_IMAGE_FILE_NAME_WIN32: &[u8] = b"C:\\NORTH\\proof-image-xxxxxxxxxxxx.exe";
 
 pub fn nt_query_process_basic_information(
     information_class: u32,
@@ -4666,6 +4676,20 @@ pub fn nt_query_process_information_with_handle_count(
         output.fill(0);
         *return_length = PROCESS_DEBUG_HANDLE_INFORMATION_BYTES;
         return NtStatus::DEBUGGER_INACTIVE;
+    }
+    if information_class == PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_CLASS {
+        *return_length = PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_BYTES;
+        if output.len() < PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_BYTES {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[..PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_BYTES].fill(0);
+        output[0..2].copy_from_slice(&74u16.to_le_bytes());
+        output[2..4].copy_from_slice(&76u16.to_le_bytes());
+        for (index, byte) in PROCESS_IMAGE_FILE_NAME_WIN32.iter().enumerate() {
+            let offset = 16 + index * 2;
+            output[offset] = *byte;
+        }
+        return NtStatus::SUCCESS;
     }
     if information_class == PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS {
         // ProcessImageFileName marshals a UNICODE_STRING followed inline by
@@ -9844,6 +9868,38 @@ mod tests {
             handles.inspect(maximum).map(|(_, _, access)| access),
             Ok(THREAD_ALL_ACCESS)
         );
+    }
+
+    #[test]
+    fn process_image_file_name_win32_marshals_inline_unicode_string() {
+        let mut output = [0xa5u8; PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_BYTES];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 92);
+        assert_eq!(u16::from_le_bytes(output[0..2].try_into().unwrap()), 74);
+        assert_eq!(u16::from_le_bytes(output[2..4].try_into().unwrap()), 76);
+        assert_eq!(&output[16..18], b"C ");
+        assert_eq!(output[16 + 37 * 2..16 + 38 * 2], [0, 0]);
+        output.fill(0xa5);
+        return_length = 0xdead;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_CLASS,
+                &mut output[..91],
+                &mut return_length,
+                0
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(return_length, 92);
     }
 
     #[test]

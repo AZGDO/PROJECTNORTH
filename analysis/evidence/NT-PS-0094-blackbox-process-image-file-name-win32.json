@@ -1,0 +1,69 @@
+{
+  "access_matrix": {
+    "access_0": {
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "query": {
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      }
+    },
+    "access_1000": {
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "query": {
+        "inline_prefix_hex": "43003a005c00500072006f0067007200",
+        "return_length": "0x5c",
+        "status": "0x0",
+        "unicode_length": 74,
+        "unicode_maximum": 76
+      }
+    },
+    "access_400": {
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "query": {
+        "inline_prefix_hex": "43003a005c00500072006f0067007200",
+        "return_length": "0x5c",
+        "status": "0x0",
+        "unicode_length": 74,
+        "unicode_maximum": 76
+      }
+    }
+  },
+  "length_matrix": {
+    "length_0": {
+      "return_length": "0x5c",
+      "status": "0xc0000004"
+    },
+    "length_128": {
+      "inline_prefix_hex": "43003a005c00500072006f0067007200",
+      "return_length": "0x5c",
+      "status": "0x0",
+      "unicode_length": 74,
+      "unicode_maximum": 76
+    },
+    "length_16": {
+      "return_length": "0x5c",
+      "status": "0xc0000004"
+    },
+    "length_91": {
+      "return_length": "0x5c",
+      "status": "0xc0000004"
+    },
+    "length_92": {
+      "inline_prefix_hex": "43003a005c00500072006f0067007200",
+      "return_length": "0x5c",
+      "status": "0x0",
+      "unicode_length": 74,
+      "unicode_maximum": 76
+    },
+    "length_93": {
+      "inline_prefix_hex": "43003a005c00500072006f0067007200",
+      "return_length": "0x5c",
+      "status": "0x0",
+      "unicode_length": 74,
+      "unicode_maximum": 76
+    }
+  }
+}
