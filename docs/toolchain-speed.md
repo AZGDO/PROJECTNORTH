@@ -28,6 +28,36 @@ cargo nextest run --workspace
 `sccache` is intentionally not hard-coded in `.cargo/config.toml`: a machine
 without it must still build. CI sets it explicitly.
 
+## CI wiring (`.github/workflows/ci.yml`)
+
+The `validate` job on `ubuntu-latest` applies the fast toolchain; `boot-proof`
+is unchanged because it cross-builds the UEFI kernel image.
+
+1. **sccache** is installed by `taiki-e/install-action` and set as
+   `RUSTC_WRAPPER=sccache` with `SCCACHE_DIR=${{ github.workspace }}/.sccache`.
+   `actions/cache` persists that directory, with primary key
+   `sccache-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}` and a
+   `sccache-${{ runner.os }}-` restore prefix, so a dependency change starts a
+   new cache while unchanged builds reuse the previous one. The cache backend
+   is therefore `actions/cache` (disk), not sccache's native `SCCACHE_GHA_*`
+   backend. `CARGO_INCREMENTAL=0` is set because sccache refuses incremental
+   compilations.
+2. **nextest**: `cargo nextest run --workspace` replaces `cargo test
+   --workspace`. nextest has no doctest runner; if a crate ever adds doctests,
+   add an explicit `cargo test --doc` step. The install action ships prebuilt
+   binaries for Linux, macOS, and Windows, so no `cargo test` fallback step is
+   kept.
+3. **lld**: the job installs `lld` from apt and sets
+   `RUSTFLAGS=-C link-arg=-fuse-ld=lld` for host test binaries. It is not set in
+   `boot-proof`: the UEFI target already links with `rust-lld`, and the GNU
+   `-fuse-ld=lld` argument has no meaning there.
+4. **Gates**: `cargo fmt --all -- --check`, `cargo clippy --workspace
+   --all-targets -- -D warnings`, and `python scripts/validate_repo.py` (plus
+   the Python compile and syscall-inventory checks) still run and fail the job.
+   `sccache --show-stats` runs with `if: always()` so cache effectiveness is
+   visible in the log without affecting the result.
+
+
 ## Rust codegen backends
 
 `rustc_codegen_cranelift` (Cranelift) can compile debug builds much faster than

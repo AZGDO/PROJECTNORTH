@@ -7,6 +7,15 @@ on:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    env:
+      # sccache wraps rustc; actions/cache persists its directory between runs.
+      RUSTC_WRAPPER: sccache
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      # sccache refuses incremental compilations unless CARGO_INCREMENTAL=0.
+      CARGO_INCREMENTAL: "0"
+      # Host test binaries on Linux link with lld. Never applied to the UEFI
+      # kernel target in boot-proof, whose linker is already rust-lld.
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v4
 
@@ -25,13 +34,35 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
 
+      - name: Install lld
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lld
+
+      - name: Install sccache and cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: sccache,cargo-nextest
+
+      - name: Restore sccache cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: sccache-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            sccache-${{ runner.os }}-
+
       - name: Check formatting and lints
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test Rust workspace
-        run: cargo test --workspace
+        run: cargo nextest run --workspace
+
+      - name: Show sccache statistics
+        if: always()
+        run: sccache --show-stats
 
   boot-proof:
     runs-on: ubuntu-latest
