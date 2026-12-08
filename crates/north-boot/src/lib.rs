@@ -8772,13 +8772,30 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 | north_core::system_calls::PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS
                 | north_core::system_calls::PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS
         );
-        if !is_priority_class && !is_affinity && !is_mutable_scalar && !is_mode_flag {
+        let is_terminal_class = matches!(
+            information_class,
+            north_core::system_calls::PROCESS_WX86_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_SESSION_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_CHECK_STACK_EXTENTS_MODE_INFORMATION_CLASS
+        );
+        if !is_priority_class
+            && !is_affinity
+            && !is_mutable_scalar
+            && !is_mode_flag
+            && !is_terminal_class
+        {
             return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
         }
         let valid_length = if is_priority_class {
             argument3 == 2
         } else if is_affinity {
             argument3 == 8 || argument3 == 16
+        } else if information_class
+            == north_core::system_calls::PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS
+        {
+            argument3 == 8
         } else if information_class
             == north_core::system_calls::PROCESS_IO_PRIORITY_INFORMATION_CLASS
         {
@@ -8791,7 +8808,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         }
         let misaligned = if is_priority_class {
             false
-        } else if is_affinity {
+        } else if is_affinity
+            || information_class
+                == north_core::system_calls::PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS
+        {
             argument2 & 7 != 0
         } else {
             argument2 & 3 != 0
@@ -8799,15 +8819,21 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if misaligned {
             return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
         }
-        if information_class
-            == north_core::system_calls::PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS
-            && argument0 != 0xffff_ffff_ffff_ffffu64
+        if matches!(
+            information_class,
+            north_core::system_calls::PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS
+        ) && argument0 != 0xffff_ffff_ffff_ffffu64
         {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         let mut handle_validated_before_copy = false;
-        if information_class == north_core::system_calls::PROCESS_DEBUG_FLAGS_INFORMATION_CLASS
-            && argument0 != 0xffff_ffff_ffff_ffffu64
+        if matches!(
+            information_class,
+            north_core::system_calls::PROCESS_DEBUG_FLAGS_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_CHECK_STACK_EXTENTS_MODE_INFORMATION_CLASS
+        ) && argument0 != 0xffff_ffff_ffff_ffffu64
         {
             let Ok(handle) = u32::try_from(argument0) else {
                 return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
@@ -8828,6 +8854,19 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let mut input = [0u8; 16];
         if !unsafe { copy_user_memory(root, argument2, input.as_mut_ptr(), input_length) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if matches!(
+            information_class,
+            north_core::system_calls::PROCESS_WX86_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_SESSION_INFORMATION_CLASS
+        ) {
+            return u64::from(
+                north_core::system_calls::nt_set_process_terminal_information(
+                    information_class,
+                    &input[..input_length],
+                )
+                .0,
+            );
         }
         if is_affinity {
             if let Err(status) = north_core::system_calls::nt_validate_process_affinity_mask_input(
@@ -8872,6 +8911,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             north_core::system_calls::nt_set_process_affinity_mask(&input[..input_length])
         } else if is_mode_flag {
             north_core::system_calls::nt_set_process_mode_flag_information(
+                information_class,
+                &input[..input_length],
+            )
+        } else if is_terminal_class {
+            north_core::system_calls::nt_set_process_terminal_information(
                 information_class,
                 &input[..input_length],
             )

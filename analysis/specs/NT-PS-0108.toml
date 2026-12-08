@@ -1,0 +1,20 @@
+id = "NT-PS-0108"
+title = "Console and terminal process set classes"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "medium"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_terminal_set_classes.py: Windows mutation/validation/access evidence", "cargo test --workspace: terminal failure statuses and console state", "scripts/run_boot_proof.py: syscall regression proof"]
+
+[behavior]
+summary = "NtSetInformationProcess classes 19 (ProcessWx86Information) and 24 (ProcessSessionInformation) require exactly four-byte aligned input, probe that input, and then return STATUS_PRIVILEGE_NOT_HELD in the unprivileged fixed proof process before real-handle validation. Class 34 (ProcessExecuteFlags) requires exactly four-byte aligned input; in the probed process its initial execute flags include the permanent state and every exact input value returns STATUS_INVALID_PARAMETER, while a null input through the current-process pseudo-handle still faults with STATUS_ACCESS_VIOLATION. Class 49 (ProcessConsoleHostProcess) requires exactly eight-byte aligned input, accepts only the current-process pseudo-handle, and stores a nonzero encoded 64-bit console-host value only when value bits 0..1 equal binary 01 (value % 4 == 1); other values return STATUS_INVALID_PARAMETER. Query class 49 returns the exact stored 64-bit value. Class 59 (ProcessCheckStackExtentsMode) requires exactly four-byte aligned input, validates real handles and PROCESS_SET_INFORMATION access before probing input memory, but then returns STATUS_ACCESS_DENIED even with full access."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "single fixed proof process", "fixed proof process does not hold the privileges needed by classes 19/24", "fixed proof execute flags are permanent"]
+requirements = ["return exact privilege failure for classes 19/24 after input-memory probing", "return exact immutable execute-flags failure", "implement console-host pseudo-handle restriction, eight-byte alignment, value % 4 == 1 validation, and exact 64-bit round trip", "preserve check-stack handle/access-before-memory ordering and terminal access-denied result"]
+uncertainty = ["privilege-enabled behavior for classes 19/24, non-permanent execute-flag transition behavior, exact real-handle ordering for immutable execute flags, the architectural meaning of the console-host low-bit encoding, actual console/session/NX/check-stack side effects, per-process object state, cross-process mutation, and ring3 end-to-end mutation proof remain unimplemented because the main proof image is at its eight-page cap"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0108-blackbox-process-terminal-set-classes.json"
+script = "scripts/probe_nt_process_terminal_set_classes.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied. Fresh child processes are used for independent console-host values."

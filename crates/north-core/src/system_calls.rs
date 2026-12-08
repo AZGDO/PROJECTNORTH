@@ -4319,6 +4319,7 @@ static PROOF_PROCESS_DEBUG_FLAGS: AtomicU32 = AtomicU32::new(1);
 static PROOF_PROCESS_AFFINITY_UPDATE_MODE: AtomicU32 = AtomicU32::new(0);
 static PROOF_PROCESS_MEMORY_ALLOCATION_MODE: AtomicU32 = AtomicU32::new(0);
 static PROOF_PROCESS_HANDLE_CHECKING_MODE: AtomicU32 = AtomicU32::new(0);
+static PROOF_PROCESS_CONSOLE_HOST_PROCESS: AtomicU64 = AtomicU64::new(5);
 pub const PROCESS_QUOTA_LIMITS_INFORMATION_CLASS: u32 = 1;
 pub const PROCESS_QUOTA_LIMITS_INFORMATION_BYTES: usize = 48;
 pub const PROCESS_QUOTA_LIMITS_EX_INFORMATION_BYTES: usize = 88;
@@ -4773,6 +4774,53 @@ pub fn nt_set_process_priority_boost(input: &[u8]) -> NtStatus {
     nt_set_process_mutable_scalar_information(PROCESS_PRIORITY_BOOST_INFORMATION_CLASS, input)
 }
 
+pub fn nt_validate_process_console_host_input(input: &[u8]) -> Result<u64, NtStatus> {
+    if input.len() != 8 {
+        return Err(NtStatus::INFO_LENGTH_MISMATCH);
+    }
+    let value = u64::from_le_bytes(input[0..8].try_into().unwrap_or([0; 8]));
+    if value & 3 != 1 {
+        Err(NtStatus::INVALID_PARAMETER)
+    } else {
+        Ok(value)
+    }
+}
+
+pub fn nt_set_process_terminal_information(information_class: u32, input: &[u8]) -> NtStatus {
+    match information_class {
+        PROCESS_WX86_INFORMATION_CLASS | PROCESS_SESSION_INFORMATION_CLASS => {
+            if input.len() != 4 {
+                NtStatus::INFO_LENGTH_MISMATCH
+            } else {
+                NtStatus::PRIVILEGE_NOT_HELD
+            }
+        }
+        PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS => {
+            if input.len() != 4 {
+                NtStatus::INFO_LENGTH_MISMATCH
+            } else {
+                NtStatus::INVALID_PARAMETER
+            }
+        }
+        PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS => {
+            let value = match nt_validate_process_console_host_input(input) {
+                Ok(value) => value,
+                Err(status) => return status,
+            };
+            PROOF_PROCESS_CONSOLE_HOST_PROCESS.store(value, Ordering::SeqCst);
+            NtStatus::SUCCESS
+        }
+        PROCESS_CHECK_STACK_EXTENTS_MODE_INFORMATION_CLASS => {
+            if input.len() != 4 {
+                NtStatus::INFO_LENGTH_MISMATCH
+            } else {
+                NtStatus::ACCESS_DENIED
+            }
+        }
+        _ => NtStatus::INVALID_INFO_CLASS,
+    }
+}
+
 fn nt_validate_process_affinity_update_mode_transition(
     current: u32,
     value: u32,
@@ -5089,7 +5137,11 @@ pub fn nt_query_process_information_with_handle_values(
             return NtStatus::INFO_LENGTH_MISMATCH;
         }
         output.fill(0);
-        output[0..8].copy_from_slice(&PROOF_PROCESS_PARENT_UNIQUE_ID.to_le_bytes());
+        output[0..8].copy_from_slice(
+            &PROOF_PROCESS_CONSOLE_HOST_PROCESS
+                .load(Ordering::SeqCst)
+                .to_le_bytes(),
+        );
         *return_length = 8;
         return NtStatus::SUCCESS;
     }
@@ -10530,6 +10582,71 @@ mod tests {
     }
 
     #[test]
+    fn terminal_process_set_classes_have_exact_failure_and_console_state() {
+        assert_eq!(
+            nt_set_process_terminal_information(
+                PROCESS_WX86_INFORMATION_CLASS,
+                &1u32.to_le_bytes()
+            ),
+            NtStatus::PRIVILEGE_NOT_HELD
+        );
+        assert_eq!(
+            nt_set_process_terminal_information(
+                PROCESS_SESSION_INFORMATION_CLASS,
+                &1u32.to_le_bytes()
+            ),
+            NtStatus::PRIVILEGE_NOT_HELD
+        );
+        assert_eq!(
+            nt_set_process_terminal_information(
+                PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS,
+                &0xdu32.to_le_bytes()
+            ),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(
+            nt_set_process_terminal_information(
+                PROCESS_CHECK_STACK_EXTENTS_MODE_INFORMATION_CLASS,
+                &1u32.to_le_bytes()
+            ),
+            NtStatus::ACCESS_DENIED
+        );
+        assert_eq!(
+            nt_set_process_terminal_information(
+                PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS,
+                &7u64.to_le_bytes()
+            ),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(
+            nt_set_process_terminal_information(
+                PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS,
+                &9u64.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+        let mut output = [0u8; 8];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u64::from_le_bytes(output), 9);
+        assert_eq!(
+            nt_set_process_terminal_information(
+                PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS,
+                &5u64.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+    }
+
+    #[test]
     fn process_mode_flags_roundtrip_and_validate_values() {
         assert_eq!(
             nt_set_process_mode_flag_information(
@@ -11214,7 +11331,7 @@ mod tests {
             ),
             NtStatus::SUCCESS
         );
-        assert_eq!(u64::from_le_bytes(output[0..8].try_into().unwrap()), 4);
+        assert_eq!(u64::from_le_bytes(output[0..8].try_into().unwrap()), 5);
         for (class, expected) in [
             (PROCESS_SESSION_INFORMATION_CLASS, 1u32),
             (PROCESS_COOKIE_INFORMATION_CLASS, PROOF_PROCESS_COOKIE),
