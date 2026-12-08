@@ -36,8 +36,7 @@ requirements = [
 uncertainty = [
   "probe build is not a declared target build",
   "exact Microsoft-internal waiter storage, locking, cancellation, alertability, port-close wakeups, and thread-termination ordering remain unknown",
-  "a type-one optional reply was observed not to complete immediately and appeared to be treated as no delivered reply, but the full type matrix for the optional reply remains unprobed",
-  "connection-request wake ordering, queue-full behavior, view/callback attributes, impersonation, and asymmetric client/server endpoint differences remain unprobed or unimplemented",
+  "queue-full behavior, view/callback attributes, impersonation, and asymmetric client/server endpoint differences remain unprobed or unimplemented; connection-request wake ordering is refined by NT-LPC-0011",
 ]
 
 [provenance]

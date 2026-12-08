@@ -1,0 +1,43 @@
+id = "NT-LPC-0011"
+title = "LPC connection waits, consumed connection offers, close notifications, and reply type rewriting"
+state = "specified"
+owner = "lpc"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/port.rs"
+tests = [
+  "analysis/evidence/NT-LPC-0011-blackbox-connection-wait.json: connection wait, offer consumption, close, and reply-type probes",
+  "cargo test --workspace: connection-offer consumption, blocking listen/receive wakeup, no-outstanding-reply validation, and reply type rewrite unit tests",
+  "scripts/run_boot_proof.py: QEMU proof that a server blocked in NtListenPort wakes from a later client connect, receives type-0xa, accepts, and completes the connection",
+]
+
+[behavior]
+summary = "NtListenPort on an empty connection port blocks until a client connection queues, then completes with a type-0xa connection request that can be accepted and completed. NtReplyWaitReceivePort on the server connection port also waits for and returns that type-0xa connection request; it is not limited to messages on communication endpoints. Once one caller receives a connection request through either interface, a second listen/receive does not return the same request, yet the originally received request bytes remain valid for accept/complete. Closing the server connection-port handle wakes a blocked listener with 0xc0000700. Closing the client endpoint while a server communication endpoint is blocked in reply-wait-receive completes that receiver successfully with a type-5 lifecycle message whose total length was 0x30 and data length eight in the probe. Reply syscalls require an outstanding request context: a well-formed free-standing reply returned STATUS_PORT_REPLY_MESSAGE_MISMATCH for every tested type. When the correlation matches, the input type word is ignored and the synchronous client observes type two for inputs zero, one, two, three, and ten."
+preconditions = [
+  "user caller",
+  "x64 PORT_MESSAGE layout established by NT-LPC-0005 through NT-LPC-0010",
+  "fresh named connection ports and controlled client/server threads",
+]
+requirements = [
+  "empty NtListenPort waits rather than returning a timeout",
+  "queuing a client connection wakes a blocked listener with a type-0xa request",
+  "NtReplyWaitReceivePort on a connection port can receive the type-0xa connection request",
+  "a connection request returned through listen or reply-wait-receive is a single consumed offer and is not repeatedly observable",
+  "consuming a connection offer does not invalidate the originally returned request bytes for accept/complete",
+  "closing the listened connection-port handle wakes the listener with 0xc0000700",
+  "closing the client endpoint completes a blocked server communication receiver with a successful type-5 lifecycle message in the probed configuration",
+  "a well-formed reply without any outstanding request context returns STATUS_PORT_REPLY_MESSAGE_MISMATCH rather than being queued as a free message",
+  "a correlated reply input type is ignored and the delivered client-visible reply type is two",
+]
+uncertainty = [
+  "probe build is not a declared target build",
+  "the exact semantic name and payload contents of the type-5 lifecycle message remain unspecified",
+  "closing a server communication endpoint did not wake its already blocked receiver in the probe, but exact object-reference and termination ordering require deeper probing",
+  "multiple simultaneous connection listeners, multiple pending clients, cancellation, alertability, and race ordering remain unprobed",
+  "exact kernel-generated client identity and reply identity/callback allocation remain unprobed",
+  "whether NtListenPort and NtReplyWaitReceivePort share one internal wait implementation is an inference, not a proven implementation fact",
+]
+
+[provenance]
+notes = "Externally visible behavior probed live through ntdll using controlled threads and fresh port pairs. Specification is behavioral prose; no implementation code copied."

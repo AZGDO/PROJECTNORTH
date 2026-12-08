@@ -1,0 +1,293 @@
+{
+  "probe": "NtListenPort/NtReplyWaitReceivePort connection waits",
+  "pid": 7072,
+  "listen_empty_blocks_then_connect_wakes": {
+    "blocked_before_connect": true,
+    "completion": {
+      "status": "0x0",
+      "lengths": "0x280000",
+      "type": 10,
+      "payload": "\u0000\u0000\u0000\u0000",
+      "header": "000028000a000000a01b000000000000fc2200000000000064060000000000000000000000000000",
+      "finished": true
+    },
+    "accepted": {
+      "accept": "0x0",
+      "complete": "0x0",
+      "connect_completion": {
+        "status": "0x0",
+        "client": 432,
+        "max_size": 648,
+        "finished": true
+      }
+    }
+  },
+  "reply_wait_receive_on_connection_port": {
+    "blocked_before_connect": true,
+    "completion": {
+      "status": "0x0",
+      "lengths": "0x280000",
+      "type": 10,
+      "payload": "\u0000\u0000\u0000\u0000",
+      "header": "000028000a000000a01b00000000000070150000000000009c170000000000000000000000000000",
+      "finished": true
+    },
+    "accepted": {
+      "accept": "0x0",
+      "complete": "0x0",
+      "connect_completion": {
+        "status": "0x0",
+        "client": 428,
+        "max_size": 648,
+        "finished": true
+      }
+    }
+  },
+  "connection_request_repeated_without_accept": {
+    "first": {
+      "status": "0x0",
+      "lengths": "0x280000",
+      "type": 10,
+      "payload": "\u0000\u0000\u0000\u0000",
+      "header": "000028000a000000a01b0000000000009c0c0000000000009c170000000000000000000000000000"
+    },
+    "second": {
+      "finished": false
+    },
+    "same_header": false,
+    "listen_after_receives": {
+      "finished": false
+    },
+    "accepted": {
+      "accept": "0x0",
+      "complete": "0x0",
+      "connect_completion": {
+        "status": "0x0",
+        "client": 428,
+        "max_size": 648,
+        "finished": true
+      }
+    }
+  },
+  "close_wakeup": {
+    "listen": {
+      "blocked_before_close": true,
+      "close": "0x0",
+      "completion": {
+        "status": "0xc0000700",
+        "finished": true
+      }
+    },
+    "reply_wait_receive": {
+      "blocked_before_close": true,
+      "close": "0x0",
+      "completion": {
+        "finished": false
+      }
+    },
+    "reply_wait_receive_server_close_then_datagram": {
+      "case": "close_server_endpoint_then_client_datagram",
+      "blocked_before_close": true,
+      "close": "0x0",
+      "after_close_before_send": {
+        "finished": false
+      },
+      "send": "0xc0000037",
+      "completion": {
+        "finished": false
+      }
+    },
+    "reply_wait_receive_client_close": {
+      "case": "close_client_endpoint",
+      "blocked_before_close": true,
+      "close": "0x0",
+      "completion": {
+        "status": "0x0",
+        "lengths": "0x300008",
+        "type": 5,
+        "payload": "\ufffd\ufffd[+",
+        "header": "08003000050000000000000000000000000000000000000024100000000000006eb90a0000000000",
+        "finished": true
+      }
+    }
+  },
+  "standalone_reply_no_request_type": {
+    "0": {
+      "send": "0xc0000702",
+      "client_receive": {
+        "finished": false
+      }
+    },
+    "1": {
+      "send": "0xc0000702",
+      "client_receive": {
+        "finished": false
+      }
+    },
+    "2": {
+      "send": "0xc0000702",
+      "client_receive": {
+        "finished": false
+      }
+    },
+    "3": {
+      "send": "0xc0000702",
+      "client_receive": {
+        "finished": false
+      }
+    },
+    "10": {
+      "send": "0xc0000702",
+      "client_receive": {
+        "finished": false
+      }
+    }
+  },
+  "optional_reply_type": {
+    "0": {
+      "setup_receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 1,
+        "payload": "sync",
+        "header": "04002c0001000000a01b0000000000003c0d0000000000009c170000000000008fb90a0000000000",
+        "finished": true
+      },
+      "receive_initial": {
+        "finished": false
+      },
+      "client_initial": {
+        "status": "0x0",
+        "output_type": 2,
+        "output_payload": "pong",
+        "output_header": "04002c0002000000a01b00000000000074040000000000009c170000000000008fb90a0000000000",
+        "finished": true
+      },
+      "datagram_send": "0x0",
+      "receive_after_datagram": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 3,
+        "payload": "next",
+        "header": "04002c0003000000a01b0000000000008000000000000000801900000000000092b90a0000000000",
+        "finished": true
+      }
+    },
+    "1": {
+      "setup_receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 1,
+        "payload": "sync",
+        "header": "04002c0001000000a01b0000000000004c190000000000009c1700000000000097b90a0000000000",
+        "finished": true
+      },
+      "receive_initial": {
+        "finished": false
+      },
+      "client_initial": {
+        "status": "0x0",
+        "output_type": 2,
+        "output_payload": "pong",
+        "output_header": "04002c0002000000a01b000000000000b0200000000000009c1700000000000097b90a0000000000",
+        "finished": true
+      },
+      "datagram_send": "0x0",
+      "receive_after_datagram": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 3,
+        "payload": "next",
+        "header": "04002c0003000000a01b000000000000800000000000000080190000000000009ab90a0000000000",
+        "finished": true
+      }
+    },
+    "2": {
+      "setup_receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 1,
+        "payload": "sync",
+        "header": "04002c0001000000a01b000000000000b80200000000000080190000000000009fb90a0000000000",
+        "finished": true
+      },
+      "receive_initial": {
+        "finished": false
+      },
+      "client_initial": {
+        "status": "0x0",
+        "output_type": 2,
+        "output_payload": "pong",
+        "output_header": "04002c0002000000a01b000000000000fc1800000000000080190000000000009fb90a0000000000",
+        "finished": true
+      },
+      "datagram_send": "0x0",
+      "receive_after_datagram": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 3,
+        "payload": "next",
+        "header": "04002c0003000000a01b00000000000080000000000000009c17000000000000a2b90a0000000000",
+        "finished": true
+      }
+    },
+    "3": {
+      "setup_receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 1,
+        "payload": "sync",
+        "header": "04002c0001000000a01b00000000000058130000000000009c17000000000000a7b90a0000000000",
+        "finished": true
+      },
+      "receive_initial": {
+        "finished": false
+      },
+      "client_initial": {
+        "status": "0x0",
+        "output_type": 2,
+        "output_payload": "pong",
+        "output_header": "04002c0002000000a01b000000000000980f0000000000009c17000000000000a7b90a0000000000",
+        "finished": true
+      },
+      "datagram_send": "0x0",
+      "receive_after_datagram": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 3,
+        "payload": "next",
+        "header": "04002c0003000000a01b00000000000080000000000000008019000000000000aab90a0000000000",
+        "finished": true
+      }
+    },
+    "10": {
+      "setup_receive": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 1,
+        "payload": "sync",
+        "header": "04002c0001000000a01b00000000000040170000000000008019000000000000afb90a0000000000",
+        "finished": true
+      },
+      "receive_initial": {
+        "finished": false
+      },
+      "client_initial": {
+        "status": "0x0",
+        "output_type": 2,
+        "output_payload": "pong",
+        "output_header": "04002c0002000000a01b00000000000008200000000000008019000000000000afb90a0000000000",
+        "finished": true
+      },
+      "datagram_send": "0x0",
+      "receive_after_datagram": {
+        "status": "0x0",
+        "lengths": "0x2c0004",
+        "type": 3,
+        "payload": "next",
+        "header": "04002c0003000000a01b00000000000080000000000000009c17000000000000b2b90a0000000000",
+        "finished": true
+      }
+    }
+  }
+}
