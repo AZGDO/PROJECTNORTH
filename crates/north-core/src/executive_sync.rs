@@ -812,4 +812,160 @@ mod tests {
             ThreadState::Running
         );
     }
+
+    /// Deterministic LCG for reproducible operation sequences.
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+    }
+
+    #[test]
+    fn semaphore_wait_list_stress_interleaved_release_and_remove() {
+        // 4 genuine waiters on a capacity-4 semaphore, then an LCG
+        // interleaving of release / remove / re-queue. Waiters are blocked
+        // through the real API so wake() sees Waiting threads. Invariants
+        // after every step: waiter_count == queued set size; no thread queued
+        // twice; count never exceeds limit.
+        let mut scheduler = Scheduler::<6>::new();
+        let mut threads = [0usize; 4];
+        for thread in &mut threads {
+            *thread = scheduler.spawn(8, 10).unwrap();
+        }
+        let mut semaphore = Semaphore::<4>::new(0, 4);
+        for thread in threads {
+            assert_eq!(scheduler.schedule_next(), Ok(thread));
+            assert_eq!(semaphore.wait(&mut scheduler), Ok(AcquireOutcome::Queued));
+        }
+        assert_eq!(semaphore.waiter_count(), 4);
+        assert_eq!(
+            semaphore.queue_waiter(threads[0]),
+            Err(DispatcherError::DuplicateWaiter)
+        );
+        assert_eq!(
+            semaphore.queue_waiter(threads[3] + 100),
+            Err(DispatcherError::WaitQueueFull)
+        );
+        let mut rng = Lcg(0x5eed);
+        let mut queued = [true; 4];
+        for step in 0..200 {
+            let live = queued.iter().filter(|q| **q).count();
+            assert_eq!(semaphore.waiter_count(), live, "step {step}");
+            assert!(semaphore.count() <= semaphore.limit(), "step {step}");
+            match rng.next() % 3 {
+                0 => {
+                    // Release one unit: exactly one queued waiter (whichever
+                    // occupies the first waiter slot) becomes Ready. The slot
+                    // order is not our membership order after removals, so
+                    // observe the transition instead of predicting it.
+                    let queued_before = queued.iter().filter(|q| **q).count();
+                    if semaphore.count() + 1 <= semaphore.limit() {
+                        let count_before = semaphore.count();
+                        let previous = semaphore.release(&mut scheduler, 1).unwrap();
+                        assert_eq!(previous, count_before);
+                        let mut woken_total = 0usize;
+                        if queued_before > 0 {
+                            let woken: [usize; 4] = core::array::from_fn(|index| {
+                                usize::from(
+                                    queued[index]
+                                        && scheduler.thread(threads[index]).unwrap().state
+                                            == crate::scheduler::ThreadState::Ready,
+                                )
+                            });
+                            woken_total = woken.iter().sum();
+                            assert_eq!(woken_total, 1, "step {step}");
+                            let index = woken.iter().position(|w| *w == 1).unwrap();
+                            queued[index] = false;
+                        }
+                        // A released unit is either consumed by the woken
+                        // waiter or left in the count.
+                        assert_eq!(
+                            semaphore.count(),
+                            count_before + 1 - woken_total as u32,
+                            "step {step}"
+                        );
+                    }
+                }
+                1 => {
+                    // Remove a random waiter without touching scheduler state.
+                    let index = (rng.next() % 4) as usize;
+                    if semaphore.remove_waiter(threads[index]) {
+                        assert!(queued[index], "step {step}");
+                        queued[index] = false;
+                    }
+                }
+                _ => {
+                    // Re-queue a removed thread only if it is not Ready, since
+                    // queue_waiter is bookkeeping and wake() requires Waiting.
+                    let index = (rng.next() % 4) as usize;
+                    if !queued[index]
+                        && scheduler.thread(threads[index]).unwrap().state
+                            == crate::scheduler::ThreadState::Waiting
+                    {
+                        semaphore.queue_waiter(threads[index]).unwrap();
+                        queued[index] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mutant_wait_list_stress_owner_handoff_never_loses_a_waiter() {
+        let mut scheduler = Scheduler::<5>::new();
+        let mut threads = [0usize; 4];
+        for thread in &mut threads {
+            *thread = scheduler.spawn(8, 10).unwrap();
+        }
+        assert_eq!(scheduler.schedule_next(), Ok(threads[0]));
+        let mut mutant = Mutant::<4>::new();
+        assert_eq!(mutant.wait(&mut scheduler), Ok(AcquireOutcome::Acquired));
+        // Real blocking waiters: yield the owner, then each next thread runs
+        // and queues itself on the mutant.
+        assert_eq!(scheduler.yield_current(), Ok(threads[1]));
+        assert_eq!(mutant.wait(&mut scheduler), Ok(AcquireOutcome::Queued));
+        for thread in &threads[2..] {
+            assert_eq!(scheduler.schedule_next(), Ok(*thread));
+            assert_eq!(mutant.wait(&mut scheduler), Ok(AcquireOutcome::Queued));
+        }
+        assert_eq!(mutant.waiter_count(), 3);
+        let mut rng = Lcg(0xbeef);
+        for step in 0..150 {
+            assert!(mutant.waiter_count() <= 3, "step {step}");
+            match rng.next() % 3 {
+                0 => {
+                    // Owner releases: wakes exactly one queued waiter.
+                    if let Some(owner) = mutant.owner() {
+                        let before = mutant.waiter_count();
+                        let woken = mutant.release(owner, &mut scheduler).unwrap();
+                        assert_eq!(woken, before > 0, "step {step}");
+                        assert_eq!(mutant.waiter_count(), before.saturating_sub(1));
+                        // Keep an owner so later steps can release again: the
+                        // current thread re-acquires if the mutant is free.
+                        if mutant.owner().is_none() {
+                            let _ = scheduler.schedule_next();
+                            let _ = mutant.wait(&mut scheduler);
+                        }
+                    }
+                }
+                1 => {
+                    let index = 1 + (rng.next() % 3) as usize;
+                    mutant.remove_waiter(threads[index]);
+                }
+                _ => {
+                    let index = 1 + (rng.next() % 3) as usize;
+                    if scheduler.thread(threads[index]).unwrap().state
+                        == crate::scheduler::ThreadState::Waiting
+                    {
+                        let _ = mutant.queue_waiter(threads[index]);
+                    }
+                }
+            }
+        }
+    }
 }
