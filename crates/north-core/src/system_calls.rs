@@ -19,6 +19,7 @@ use crate::security::{
     SACL_SECURITY_INFORMATION,
 };
 use crate::NtStatus;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EventType {
@@ -4306,6 +4307,8 @@ pub const PROOF_PROCESS_PARENT_UNIQUE_ID: u64 = 4;
 pub const PROOF_PROCESS_BASE_PRIORITY: u32 = 8;
 pub const PROCESS_QUERY_INFORMATION_ACCESS: u32 = 0x400;
 pub const PROCESS_QUERY_LIMITED_INFORMATION_ACCESS: u32 = 0x1000;
+pub const PROCESS_SET_INFORMATION_ACCESS: u32 = 0x200;
+static PROOF_PROCESS_PRIORITY_BOOST_DISABLED: AtomicU32 = AtomicU32::new(0);
 pub const PROCESS_QUOTA_LIMITS_INFORMATION_CLASS: u32 = 1;
 pub const PROCESS_QUOTA_LIMITS_INFORMATION_BYTES: usize = 48;
 pub const PROCESS_QUOTA_LIMITS_EX_INFORMATION_BYTES: usize = 88;
@@ -4343,6 +4346,7 @@ pub const PROCESS_CYCLE_TIME_INFORMATION_CLASS: u32 = 38;
 pub const PROCESS_PAGE_PRIORITY_INFORMATION_CLASS: u32 = 39;
 pub const PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS: u32 = 45;
 pub const PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS: u32 = 46;
+pub const PROCESS_GROUP_INFORMATION_CLASS: u32 = 47;
 pub const PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS: u32 = 49;
 pub const PROCESS_WINDOW_INFORMATION_CLASS: u32 = 50;
 pub const PROCESS_WINDOW_INFORMATION_BYTES: usize = 80;
@@ -4428,6 +4432,7 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
             | PROCESS_CYCLE_TIME_INFORMATION_CLASS
             | PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS
             | PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS
+            | PROCESS_GROUP_INFORMATION_CLASS
             | PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS
             | PROCESS_WINDOW_INFORMATION_CLASS
             | PROCESS_COMMAND_LINE_INFORMATION_CLASS
@@ -4499,6 +4504,8 @@ pub fn validate_process_query_class_length(
         PROCESS_PROTECTION_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_HANDLE_TABLE_INFORMATION_CLASS if length >= 4 => Ok(()),
         PROCESS_HANDLE_TABLE_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_GROUP_INFORMATION_CLASS if length == 0 || length & 1 == 0 => Ok(()),
+        PROCESS_GROUP_INFORMATION_CLASS => Err(NtStatus::INVALID_PARAMETER),
         PROCESS_DEVICE_MAP_INFORMATION_CLASS if length == PROCESS_DEVICE_MAP_INFORMATION_BYTES => {
             Ok(())
         }
@@ -4682,6 +4689,15 @@ pub const PROCESS_IMAGE_FILE_NAME: &[u8] =
 pub const PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_CLASS: u32 = 43;
 pub const PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_BYTES: usize = 92;
 pub const PROCESS_IMAGE_FILE_NAME_WIN32: &[u8] = b"C:\\NORTH\\proof-image-xxxxxxxxxxxx.exe";
+
+pub fn nt_set_process_priority_boost(input: &[u8]) -> NtStatus {
+    if input.len() != 4 {
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    let value = u32::from_le_bytes(input[0..4].try_into().unwrap_or([0; 4]));
+    PROOF_PROCESS_PRIORITY_BOOST_DISABLED.store(u32::from(value != 0), Ordering::SeqCst);
+    NtStatus::SUCCESS
+}
 
 pub fn nt_query_process_basic_information(
     information_class: u32,
@@ -4926,6 +4942,9 @@ pub fn nt_query_process_information_with_handle_values(
         }
         output.fill(0);
         let value: u32 = match information_class {
+            PROCESS_PRIORITY_BOOST_INFORMATION_CLASS => {
+                PROOF_PROCESS_PRIORITY_BOOST_DISABLED.load(Ordering::SeqCst)
+            }
             PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS => 2,
             PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS => 1,
             PROCESS_IO_PRIORITY_INFORMATION_CLASS => 1,
@@ -4949,6 +4968,18 @@ pub fn nt_query_process_information_with_handle_values(
         output[6] = 3;
         output[7] = 3;
         *return_length = PROCESS_DEVICE_MAP_INFORMATION_BYTES;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_GROUP_INFORMATION_CLASS {
+        if output.is_empty() {
+            *return_length = 2;
+            return NtStatus::BUFFER_TOO_SMALL;
+        }
+        if output.len() & 1 != 0 {
+            return NtStatus::INVALID_PARAMETER;
+        }
+        output[0..2].copy_from_slice(&0u16.to_le_bytes());
+        *return_length = 2;
         return NtStatus::SUCCESS;
     }
     if information_class == PROCESS_HANDLE_TABLE_INFORMATION_CLASS {
@@ -10233,6 +10264,98 @@ mod tests {
     }
 
     #[test]
+    fn process_priority_boost_set_query_roundtrip_normalizes_boolean() {
+        let mut output = [0u8; 4];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_set_process_priority_boost(&1u32.to_le_bytes()),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_PRIORITY_BOOST_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u32::from_le_bytes(output), 1);
+        assert_eq!(
+            nt_set_process_priority_boost(&0xffff_ffffu32.to_le_bytes()),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_PRIORITY_BOOST_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u32::from_le_bytes(output), 1);
+        assert_eq!(
+            nt_set_process_priority_boost(&0u32.to_le_bytes()),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_PRIORITY_BOOST_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u32::from_le_bytes(output), 0);
+        assert_eq!(
+            nt_set_process_priority_boost(&[0; 3]),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+    }
+
+    #[test]
+    fn process_group_information_writes_empty_group_count() {
+        let mut output = [0xa5u8; 8];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_GROUP_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 2);
+        assert_eq!(output[..2], [0, 0]);
+        assert!(output[2..].iter().all(|byte| *byte == 0xa5));
+        return_length = 0;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_GROUP_INFORMATION_CLASS,
+                &mut output[..0],
+                &mut return_length,
+                0
+            ),
+            NtStatus::BUFFER_TOO_SMALL
+        );
+        assert_eq!(return_length, 2);
+        return_length = 0xdead;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_GROUP_INFORMATION_CLASS,
+                &mut output[..3],
+                &mut return_length,
+                0
+            ),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(return_length, 0xdead);
+    }
+
+    #[test]
     fn process_device_map_validates_trailing_input_and_writes_drive_types() {
         let mut output = [0u8; PROCESS_DEVICE_MAP_INFORMATION_BYTES];
         let mut return_length = 0usize;
@@ -10702,7 +10825,6 @@ mod tests {
             (PROCESS_IO_COUNTERS_INFORMATION_CLASS, 48usize, 0u32),
             (PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS, 4, 2),
             (PROCESS_WX86_INFORMATION_CLASS, 4, 0),
-            (PROCESS_PRIORITY_BOOST_INFORMATION_CLASS, 4, 0),
             (PROCESS_WOW64_INFORMATION_CLASS, 8, 0),
             (PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS, 4, 1),
             (PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS, 4, 0),

@@ -1,0 +1,119 @@
+{
+  "access_matrix": {
+    "access_0": {
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "query": {
+        "return_length": "0x0",
+        "status": "0xc0000022",
+        "value": "0xaa"
+      },
+      "set": "0xc0000022"
+    },
+    "access_1fffff": {
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "query": {
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      },
+      "set": "0x0"
+    },
+    "access_200": {
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "query": {
+        "return_length": "0x0",
+        "status": "0xc0000022",
+        "value": "0xaa"
+      },
+      "set": "0x0"
+    },
+    "access_400": {
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "query": {
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      },
+      "set": "0xc0000022"
+    },
+    "access_600": {
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "query": {
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      },
+      "set": "0x0"
+    }
+  },
+  "initial": {
+    "return_length": "0x4",
+    "status": "0x0",
+    "value": "0x0"
+  },
+  "length_matrix": {
+    "length_0": {
+      "set": "0xc0000004"
+    },
+    "length_1": {
+      "set": "0xc0000004"
+    },
+    "length_3": {
+      "set": "0xc0000004"
+    },
+    "length_4": {
+      "set": "0x0"
+    },
+    "length_5": {
+      "set": "0xc0000004"
+    },
+    "length_8": {
+      "set": "0xc0000004"
+    }
+  },
+  "set_values": {
+    "value_0": {
+      "query": {
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x0"
+      },
+      "set": "0x0"
+    },
+    "value_1": {
+      "query": {
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      },
+      "set": "0x0"
+    },
+    "value_2": {
+      "query": {
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      },
+      "set": "0x0"
+    },
+    "value_ffffffff": {
+      "query": {
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      },
+      "set": "0x0"
+    }
+  },
+  "validation_order": {
+    "bogus_misaligned": "0x80000002",
+    "bogus_null": "0xc0000005",
+    "null_exact": "0xc0000005",
+    "null_short": "0xc0000004"
+  }
+}

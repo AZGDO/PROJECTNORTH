@@ -1,0 +1,20 @@
+id = "NT-PS-0104"
+title = "ProcessPriorityBoost mutable set/query state"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_priority_boost_set.py: Windows mutation/validation/access evidence", "cargo test --workspace: boolean normalization round trip", "scripts/run_boot_proof.py: syscall regression proof"]
+
+[behavior]
+summary = "NtSetInformationProcess class 22 (ProcessPriorityBoost) requires exactly four bytes. Zero input clears the disable-priority-boost state; any nonzero input is normalized to boolean one rather than preserving the supplied integer, and subsequent NtQueryInformationProcess class 22 reads the boolean back. Exact-length failures occur before input memory use. Misaligned input returns STATUS_DATATYPE_MISALIGNMENT and invalid/inaccessible exact-length input returns STATUS_ACCESS_VIOLATION before process-handle validation. Real process handles require PROCESS_SET_INFORMATION for setting; PROCESS_QUERY_INFORMATION alone is insufficient. Query still requires query/full or query-limited access. PROJECTNORTH stores the fixed proof process state in an atomic scalar because independent per-process object state remains incomplete."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "single fixed proof process"]
+requirements = ["accept exactly four-byte aligned readable input", "normalize nonzero input to one", "preserve exact validation ordering probed on Windows", "enforce PROCESS_SET_INFORMATION for real handles", "query back the mutated state"]
+uncertainty = ["per-process object state, cross-process mutation, scheduler priority-boost effects, inheritance/reset semantics, and ring3 end-to-end mutation proof remain unimplemented because the main proof image is at its eight-page cap"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0104-blackbox-process-priority-boost-set.json"
+script = "scripts/probe_nt_process_priority_boost_set.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied."

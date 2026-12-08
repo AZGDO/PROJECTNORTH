@@ -1,0 +1,20 @@
+id = "NT-PS-0103"
+title = "ProcessGroupInformation empty-group variable form"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_group_information.py: Windows length/access/byte-preservation evidence", "cargo test --workspace: fixed zero-group coverage", "scripts/run_boot_proof.py: query syscall regression proof"]
+
+[behavior]
+summary = "NtQueryInformationProcess class 47 (ProcessGroupInformation) accepts nonzero even byte lengths. For the probed ungrouped process it writes a two-byte zero group count, returns length 2, and leaves all trailing caller bytes unchanged even when the caller supplies a larger even buffer. Odd lengths fail with STATUS_INVALID_PARAMETER and preserve output/ReturnLength. A zero-length buffer returns STATUS_BUFFER_TOO_SMALL and reports required length 2. Full or limited query access succeeds; zero access is denied. PROJECTNORTH serializes the fixed empty proof group set."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "proof process is not a member of a job/group set"]
+requirements = ["accept nonzero even lengths", "write only the zero count and preserve trailing bytes", "reject odd lengths atomically", "report length 2 with STATUS_BUFFER_TOO_SMALL for zero length", "accept full or limited query access"]
+uncertainty = ["real process groups, job/group membership, variable group arrays, and group scheduling semantics remain unimplemented"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0103-blackbox-process-group-information.json"
+script = "scripts/probe_nt_process_group_information.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied."
