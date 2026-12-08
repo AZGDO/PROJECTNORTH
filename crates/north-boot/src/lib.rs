@@ -8765,7 +8765,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 | north_core::system_calls::PROCESS_IO_PRIORITY_INFORMATION_CLASS
                 | north_core::system_calls::PROCESS_PAGE_PRIORITY_INFORMATION_CLASS
         );
-        if !is_priority_class && !is_affinity && !is_mutable_scalar {
+        let is_mode_flag = matches!(
+            information_class,
+            north_core::system_calls::PROCESS_DEBUG_FLAGS_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS
+        );
+        if !is_priority_class && !is_affinity && !is_mutable_scalar && !is_mode_flag {
             return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
         }
         let valid_length = if is_priority_class {
@@ -8792,6 +8799,30 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if misaligned {
             return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
         }
+        if information_class
+            == north_core::system_calls::PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS
+            && argument0 != 0xffff_ffff_ffff_ffffu64
+        {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let mut handle_validated_before_copy = false;
+        if information_class == north_core::system_calls::PROCESS_DEBUG_FLAGS_INFORMATION_CLASS
+            && argument0 != 0xffff_ffff_ffff_ffffu64
+        {
+            let Ok(handle) = u32::try_from(argument0) else {
+                return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+            };
+            let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+            let access =
+                match north_core::system_calls::nt_validate_process_query_handle(handles, handle) {
+                    Ok(access) => access,
+                    Err(status) => return u64::from(status.0),
+                };
+            if access & north_core::system_calls::PROCESS_SET_INFORMATION_ACCESS == 0 {
+                return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+            }
+            handle_validated_before_copy = true;
+        }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         let input_length = usize::try_from(argument3).unwrap_or(0);
         let mut input = [0u8; 16];
@@ -8811,8 +8842,17 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             ) {
                 return u64::from(status.0);
             }
+        } else if is_mode_flag
+            && information_class != north_core::system_calls::PROCESS_DEBUG_FLAGS_INFORMATION_CLASS
+        {
+            if let Err(status) = north_core::system_calls::nt_validate_process_mode_flag_input(
+                information_class,
+                &input[..input_length],
+            ) {
+                return u64::from(status.0);
+            }
         }
-        if argument0 != 0xffff_ffff_ffff_ffffu64 {
+        if argument0 != 0xffff_ffff_ffff_ffffu64 && !handle_validated_before_copy {
             let Ok(handle) = u32::try_from(argument0) else {
                 return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
             };
@@ -8830,6 +8870,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             north_core::system_calls::nt_set_process_priority_class(&input[..input_length])
         } else if is_affinity {
             north_core::system_calls::nt_set_process_affinity_mask(&input[..input_length])
+        } else if is_mode_flag {
+            north_core::system_calls::nt_set_process_mode_flag_information(
+                information_class,
+                &input[..input_length],
+            )
         } else {
             north_core::system_calls::nt_set_process_mutable_scalar_information(
                 information_class,

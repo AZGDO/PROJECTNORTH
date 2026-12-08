@@ -1,0 +1,20 @@
+id = "NT-PS-0107"
+title = "Mutable process mode flags"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_mode_flags_set.py: Windows mutation/transition/validation/access evidence", "cargo test --workspace: mode flag state round trips and validation", "scripts/run_boot_proof.py: syscall regression proof"]
+
+[behavior]
+summary = "NtSetInformationProcess classes 31 (ProcessDebugFlags), 45 (ProcessAffinityUpdateMode), 46 (ProcessMemoryAllocationMode), and 54 (ProcessHandleCheckingMode) accept exactly four-byte aligned inputs and mutate state visible through the corresponding query classes. Debug flags and memory-allocation/handle-checking modes accept booleans zero or one. Debug-flags validation is unusual: alignment/class/length validation is followed by real-handle and PROCESS_SET_INFORMATION access validation before input memory is probed, then the boolean range is validated. Memory-allocation and handle-checking modes validate the input value before real-handle validation. ProcessHandleCheckingMode query preserves the legacy quirk of writing four bytes while leaving ReturnLength unchanged. ProcessAffinityUpdateMode accepts only the current-process pseudo-handle; even a full-access real handle to the same process returns STATUS_INVALID_PARAMETER before input memory is probed. Values zero through three are initially accepted, values above three return STATUS_INVALID_PARAMETER, and once bit one is present in the current state the state is locked exactly: repeating the same value succeeds while any different value returns STATUS_UNSUCCESSFUL."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "single fixed proof process"]
+requirements = ["serialize mutable debug, affinity-update, memory-allocation, and handle-checking mode state", "preserve class-specific validation ordering", "implement exact ProcessAffinityUpdateMode pseudo-handle restriction and sticky bit-one transition rule", "preserve ProcessHandleCheckingMode ReturnLength query quirk", "require PROCESS_SET_INFORMATION for real handles where real handles are accepted"]
+uncertainty = ["actual debugger, memory-combining, handle-checking, scheduler affinity-update side effects, per-process object state, cross-process mutation, inheritance/reset semantics, SMP/group interactions, and ring3 end-to-end mutation proof remain unimplemented because the main proof image is at its eight-page cap"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0107-blackbox-process-mode-flags-set.json"
+script = "scripts/probe_nt_process_mode_flags_set.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied. Fresh child processes are used for independent affinity-update values and transition sequences."

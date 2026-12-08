@@ -4315,6 +4315,10 @@ static PROOF_PROCESS_IO_PRIORITY: AtomicU32 = AtomicU32::new(1);
 static PROOF_PROCESS_PAGE_PRIORITY: AtomicU32 = AtomicU32::new(2);
 static PROOF_PROCESS_PRIORITY_CLASS: AtomicU32 = AtomicU32::new(5);
 static PROOF_PROCESS_AFFINITY_MASK_STATE: AtomicU64 = AtomicU64::new(PROOF_PROCESS_AFFINITY_MASK);
+static PROOF_PROCESS_DEBUG_FLAGS: AtomicU32 = AtomicU32::new(1);
+static PROOF_PROCESS_AFFINITY_UPDATE_MODE: AtomicU32 = AtomicU32::new(0);
+static PROOF_PROCESS_MEMORY_ALLOCATION_MODE: AtomicU32 = AtomicU32::new(0);
+static PROOF_PROCESS_HANDLE_CHECKING_MODE: AtomicU32 = AtomicU32::new(0);
 pub const PROCESS_QUOTA_LIMITS_INFORMATION_CLASS: u32 = 1;
 pub const PROCESS_QUOTA_LIMITS_INFORMATION_BYTES: usize = 48;
 pub const PROCESS_QUOTA_LIMITS_EX_INFORMATION_BYTES: usize = 88;
@@ -4769,6 +4773,69 @@ pub fn nt_set_process_priority_boost(input: &[u8]) -> NtStatus {
     nt_set_process_mutable_scalar_information(PROCESS_PRIORITY_BOOST_INFORMATION_CLASS, input)
 }
 
+fn nt_validate_process_affinity_update_mode_transition(
+    current: u32,
+    value: u32,
+) -> Result<u32, NtStatus> {
+    if current & 2 != 0 && value != current {
+        Err(NtStatus::UNSUCCESSFUL)
+    } else {
+        Ok(value)
+    }
+}
+
+pub fn nt_validate_process_mode_flag_input(
+    information_class: u32,
+    input: &[u8],
+) -> Result<u32, NtStatus> {
+    if input.len() != 4 {
+        return Err(NtStatus::INFO_LENGTH_MISMATCH);
+    }
+    let value = u32::from_le_bytes(input[0..4].try_into().unwrap_or([0; 4]));
+    match information_class {
+        PROCESS_DEBUG_FLAGS_INFORMATION_CLASS
+        | PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS
+        | PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS => {
+            if value <= 1 {
+                Ok(value)
+            } else {
+                Err(NtStatus::INVALID_PARAMETER)
+            }
+        }
+        PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS => {
+            if value > 3 {
+                return Err(NtStatus::INVALID_PARAMETER);
+            }
+            let current = PROOF_PROCESS_AFFINITY_UPDATE_MODE.load(Ordering::SeqCst);
+            nt_validate_process_affinity_update_mode_transition(current, value)
+        }
+        _ => Err(NtStatus::INVALID_INFO_CLASS),
+    }
+}
+
+pub fn nt_set_process_mode_flag_information(information_class: u32, input: &[u8]) -> NtStatus {
+    let value = match nt_validate_process_mode_flag_input(information_class, input) {
+        Ok(value) => value,
+        Err(status) => return status,
+    };
+    match information_class {
+        PROCESS_DEBUG_FLAGS_INFORMATION_CLASS => {
+            PROOF_PROCESS_DEBUG_FLAGS.store(value, Ordering::SeqCst)
+        }
+        PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS => {
+            PROOF_PROCESS_AFFINITY_UPDATE_MODE.store(value, Ordering::SeqCst)
+        }
+        PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS => {
+            PROOF_PROCESS_MEMORY_ALLOCATION_MODE.store(value, Ordering::SeqCst)
+        }
+        PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS => {
+            PROOF_PROCESS_HANDLE_CHECKING_MODE.store(value, Ordering::SeqCst)
+        }
+        _ => return NtStatus::INVALID_INFO_CLASS,
+    }
+    NtStatus::SUCCESS
+}
+
 pub fn nt_validate_process_priority_class_input(input: &[u8]) -> Result<u8, NtStatus> {
     if input.len() != 2 {
         return Err(NtStatus::INFO_LENGTH_MISMATCH);
@@ -4932,7 +4999,11 @@ pub fn nt_query_process_information_with_handle_values(
         if output.len() != 4 {
             return NtStatus::INFO_LENGTH_MISMATCH;
         }
-        output[0..4].copy_from_slice(&1u32.to_le_bytes());
+        output[0..4].copy_from_slice(
+            &PROOF_PROCESS_DEBUG_FLAGS
+                .load(Ordering::SeqCst)
+                .to_le_bytes(),
+        );
         *return_length = 4;
         return NtStatus::SUCCESS;
     }
@@ -4951,6 +5022,13 @@ pub fn nt_query_process_information_with_handle_values(
             return NtStatus::INFO_LENGTH_MISMATCH;
         }
         output.fill(0);
+        if information_class == PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS {
+            output[0..4].copy_from_slice(
+                &PROOF_PROCESS_HANDLE_CHECKING_MODE
+                    .load(Ordering::SeqCst)
+                    .to_le_bytes(),
+            );
+        }
         return NtStatus::SUCCESS;
     }
     if information_class == PROCESS_VM_COUNTERS_INFORMATION_CLASS {
@@ -5029,6 +5107,12 @@ pub fn nt_query_process_information_with_handle_values(
         let value: u32 = match information_class {
             PROCESS_SESSION_INFORMATION_CLASS => 1,
             PROCESS_COOKIE_INFORMATION_CLASS => PROOF_PROCESS_COOKIE,
+            PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS => {
+                PROOF_PROCESS_AFFINITY_UPDATE_MODE.load(Ordering::SeqCst)
+            }
+            PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS => {
+                PROOF_PROCESS_MEMORY_ALLOCATION_MODE.load(Ordering::SeqCst)
+            }
             _ => 0,
         };
         output[0..4].copy_from_slice(&value.to_le_bytes());
@@ -10446,6 +10530,132 @@ mod tests {
     }
 
     #[test]
+    fn process_mode_flags_roundtrip_and_validate_values() {
+        assert_eq!(
+            nt_set_process_mode_flag_information(
+                PROCESS_DEBUG_FLAGS_INFORMATION_CLASS,
+                &0u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+        let mut output = [0u8; 4];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_DEBUG_FLAGS_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u32::from_le_bytes(output), 0);
+        assert_eq!(
+            nt_set_process_mode_flag_information(
+                PROCESS_DEBUG_FLAGS_INFORMATION_CLASS,
+                &2u32.to_le_bytes()
+            ),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(
+            nt_set_process_mode_flag_information(
+                PROCESS_DEBUG_FLAGS_INFORMATION_CLASS,
+                &1u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+
+        assert_eq!(
+            nt_set_process_mode_flag_information(
+                PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS,
+                &1u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u32::from_le_bytes(output), 1);
+        assert_eq!(
+            nt_set_process_mode_flag_information(
+                PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS,
+                &2u32.to_le_bytes()
+            ),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(
+            nt_set_process_mode_flag_information(
+                PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS,
+                &0u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+
+        return_length = 0xdead;
+        assert_eq!(
+            nt_set_process_mode_flag_information(
+                PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS,
+                &1u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u32::from_le_bytes(output), 1);
+        assert_eq!(return_length, 0xdead);
+        assert_eq!(
+            nt_set_process_mode_flag_information(
+                PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS,
+                &0u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+
+        assert_eq!(
+            nt_set_process_mode_flag_information(
+                PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS,
+                &1u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_set_process_mode_flag_information(
+                PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS,
+                &0u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_validate_process_affinity_update_mode_transition(2, 1),
+            Err(NtStatus::UNSUCCESSFUL)
+        );
+        assert_eq!(
+            nt_validate_process_affinity_update_mode_transition(3, 3),
+            Ok(3)
+        );
+        assert_eq!(
+            nt_set_process_mode_flag_information(
+                PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS,
+                &4u32.to_le_bytes()
+            ),
+            NtStatus::INVALID_PARAMETER
+        );
+    }
+
+    #[test]
     fn priority_class_and_affinity_roundtrip_and_validate_values() {
         let mut priority = [0u8; 2];
         let mut return_length = 0usize;
@@ -11008,8 +11218,6 @@ mod tests {
         for (class, expected) in [
             (PROCESS_SESSION_INFORMATION_CLASS, 1u32),
             (PROCESS_COOKIE_INFORMATION_CLASS, PROOF_PROCESS_COOKIE),
-            (PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS, 0),
-            (PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS, 0),
         ] {
             output.fill(0xa5);
             return_length = 0;
