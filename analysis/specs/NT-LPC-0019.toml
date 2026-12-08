@@ -1,0 +1,39 @@
+id = "NT-LPC-0019"
+title = "LPC SecurityQos impersonation propagation"
+state = "specified"
+owner = "ipc"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-boot/src/lib.rs"
+tests = [
+  "scripts/probe_nt_lpc_sqos_impersonation.py: Windows LPC impersonation level/token evidence",
+  "cargo test --workspace: connect waiter/token regression coverage",
+  "scripts/run_boot_proof.py: ring3 LPC impersonation/token query proof",
+]
+
+[behavior]
+summary = "NtConnectPort SecurityQos controls the impersonation token a server obtains with NtImpersonateClientOfPort for a client request. A null SecurityQos pointer behaves like impersonation level zero (SecurityAnonymous) in the probe: impersonation itself succeeds, but opening the anonymous thread token fails with STATUS_CANT_OPEN_ANONYMOUS. Levels one, two, and three produce impersonation tokens whose TokenType is TokenImpersonation (2) and whose TokenImpersonationLevel equals the supplied level. ContextTrackingMode zero/one and EffectiveOnly zero/one did not alter these externally visible type or level values in the probe. Reverting the thread removes the impersonation token and subsequent NtOpenThreadToken returns STATUS_NO_TOKEN."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "fresh named LPC connection port pair",
+  "server calls NtImpersonateClientOfPort with a type-one client request before replying",
+]
+requirements = [
+  "associate the validated NtConnectPort impersonation level with the client/server communication-port pair",
+  "treat a null SecurityQos pointer as level zero for LPC impersonation propagation",
+  "NtImpersonateClientOfPort creates an impersonation token for the server thread when the message identifies a client request",
+  "TokenType queries report impersonation for the installed token",
+  "TokenImpersonationLevel queries report the exact propagated level for levels one through three",
+  "opening an anonymous impersonation token reports STATUS_CANT_OPEN_ANONYMOUS",
+]
+uncertainty = [
+  "exact validation ordering for malformed message pointers, wrong message types, replies, datagrams, connection requests, disconnected ports, and repeated impersonation remains unprobed",
+  "real client token identity, privilege filtering for EffectiveOnly, static versus dynamic context tracking, access-check behavior, delegation policy, and cross-process token capture remain outside this slice",
+  "token lifetime/reversion race behavior and exact impersonation-token object reference ownership remain unprobed",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-LPC-0019-blackbox-sqos-impersonation.json"
+script = "scripts/probe_nt_lpc_sqos_impersonation.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

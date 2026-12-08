@@ -4723,6 +4723,38 @@ pub fn nt_open_process_token<const N: usize, const H: usize>(
     Ok(handle)
 }
 
+/// Fixed token-object metadata encoding used by the narrow proof model.
+/// Low eight bits store the NT-visible token type (1 primary, 2 impersonation);
+/// the next eight bits store impersonation level plus one so zero means none.
+pub const TOKEN_METADATA_TYPE_PRIMARY: u64 = 1;
+pub const TOKEN_METADATA_TYPE_IMPERSONATION: u64 = 2;
+pub const TOKEN_METADATA_LEVEL_SHIFT: u64 = 8;
+
+#[must_use]
+pub const fn token_metadata_impersonation(level: u8) -> u64 {
+    TOKEN_METADATA_TYPE_IMPERSONATION | (((level as u64) + 1) << TOKEN_METADATA_LEVEL_SHIFT)
+}
+
+#[must_use]
+pub const fn token_metadata_type(metadata: u64) -> u64 {
+    let token_type = metadata & 0xff;
+    if token_type == 0 {
+        TOKEN_METADATA_TYPE_PRIMARY
+    } else {
+        token_type
+    }
+}
+
+#[must_use]
+pub const fn token_metadata_impersonation_level(metadata: u64) -> Option<u8> {
+    let encoded = (metadata >> TOKEN_METADATA_LEVEL_SHIFT) & 0xff;
+    if encoded == 0 {
+        None
+    } else {
+        Some((encoded - 1) as u8)
+    }
+}
+
 /// Fixed-capacity table of thread impersonation tokens by thread object index.
 pub struct ImpersonationTable<const N: usize> {
     threads: [usize; N],
@@ -4805,6 +4837,14 @@ pub fn nt_open_thread_token<const N: usize, const H: usize, const IMP: usize>(
     let Some(token) = impersonations.token_for(thread) else {
         return Err(NtStatus::NO_TOKEN);
     };
+    let metadata = objects
+        .metadata(token, crate::object::ObjectTypeTag::Token)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if token_metadata_type(metadata) == TOKEN_METADATA_TYPE_IMPERSONATION
+        && token_metadata_impersonation_level(metadata) == Some(0)
+    {
+        return Err(NtStatus::CANT_OPEN_ANONYMOUS);
+    }
     handles
         .open(
             objects,
@@ -4943,6 +4983,34 @@ pub fn nt_query_information_token<const N: usize, const H: usize, const SUBJECTS
                 }
                 sid_cursor += sid_len;
             }
+            Ok(needed)
+        }
+        8 => {
+            let needed = 4;
+            if output.len() < needed {
+                return Err(NtStatus::BUFFER_TOO_SMALL);
+            }
+            let metadata = objects
+                .metadata(object, crate::object::ObjectTypeTag::Token)
+                .map_err(|_| NtStatus::INVALID_HANDLE)?;
+            output[..4].copy_from_slice(&(token_metadata_type(metadata) as u32).to_le_bytes());
+            Ok(needed)
+        }
+        9 => {
+            let metadata = objects
+                .metadata(object, crate::object::ObjectTypeTag::Token)
+                .map_err(|_| NtStatus::INVALID_HANDLE)?;
+            if token_metadata_type(metadata) != TOKEN_METADATA_TYPE_IMPERSONATION {
+                return Err(NtStatus::INVALID_INFO_CLASS);
+            }
+            let Some(level) = token_metadata_impersonation_level(metadata) else {
+                return Err(NtStatus::INVALID_INFO_CLASS);
+            };
+            let needed = 4;
+            if output.len() < needed {
+                return Err(NtStatus::BUFFER_TOO_SMALL);
+            }
+            output[..4].copy_from_slice(&(u32::from(level)).to_le_bytes());
             Ok(needed)
         }
         _ => Err(NtStatus::INVALID_INFO_CLASS),
@@ -5963,7 +6031,32 @@ mod thread_token_tests {
         let token = objects
             .create(crate::object::ObjectTypeTag::Token)
             .expect("token object");
+        objects
+            .set_metadata(
+                token,
+                crate::object::ObjectTypeTag::Token,
+                token_metadata_impersonation(0),
+            )
+            .expect("anonymous token metadata");
         assert!(impersonations.impersonate(0, token));
+        assert_eq!(
+            nt_open_thread_token(
+                &mut objects,
+                &mut handles,
+                &impersonations,
+                0xffff_fffe,
+                Some(0),
+                0x8,
+            ),
+            Err(NtStatus::CANT_OPEN_ANONYMOUS)
+        );
+        objects
+            .set_metadata(
+                token,
+                crate::object::ObjectTypeTag::Token,
+                token_metadata_impersonation(2),
+            )
+            .expect("impersonation token metadata");
         let handle = nt_open_thread_token(
             &mut objects,
             &mut handles,
@@ -5975,6 +6068,39 @@ mod thread_token_tests {
         .expect("open impersonation token");
         let (_, tag, _) = handles.inspect(handle).expect("handle");
         assert_eq!(tag, crate::object::ObjectTypeTag::Token);
+        let access_token = AccessToken::<4>::new(
+            0x42,
+            crate::security::Sid::new([0; 6], [0; crate::security::SID_MAX_SUBAUTHORITIES], 0),
+            crate::security::TokenType::Impersonation,
+        )
+        .expect("access token");
+        let mut query_output = [0u8; 4];
+        assert_eq!(
+            nt_query_information_token(
+                &objects,
+                &handles,
+                &access_token,
+                handle,
+                8,
+                &mut query_output,
+                0,
+            ),
+            Ok(4)
+        );
+        assert_eq!(u32::from_le_bytes(query_output), 2);
+        assert_eq!(
+            nt_query_information_token(
+                &objects,
+                &handles,
+                &access_token,
+                handle,
+                9,
+                &mut query_output,
+                0,
+            ),
+            Ok(4)
+        );
+        assert_eq!(u32::from_le_bytes(query_output), 2);
         // removing impersonation restores NO_TOKEN
         impersonations.remove(0);
         assert_eq!(

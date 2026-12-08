@@ -1,0 +1,220 @@
+{
+  "default_null_qos": {
+    "client": {
+      "status": "0x0",
+      "type": 2
+    },
+    "server": {
+      "impersonate": "0x0",
+      "open_after_revert": "0xc000007c",
+      "open_token": "0xc00000a6",
+      "receive": "0x0",
+      "receive_type": 1,
+      "reply": "0x0",
+      "revert": true
+    }
+  },
+  "levels": {
+    "0": {
+      "client": {
+        "status": "0x0",
+        "type": 2
+      },
+      "server": {
+        "impersonate": "0x0",
+        "open_after_revert": "0xc000007c",
+        "open_token": "0xc00000a6",
+        "receive": "0x0",
+        "receive_type": 1,
+        "reply": "0x0",
+        "revert": true
+      }
+    },
+    "1": {
+      "client": {
+        "status": "0x0",
+        "type": 2
+      },
+      "server": {
+        "impersonate": "0x0",
+        "open_after_revert": "0xc000007c",
+        "open_token": "0x0",
+        "receive": "0x0",
+        "receive_type": 1,
+        "reply": "0x0",
+        "revert": true,
+        "token_handle": "0x1c0",
+        "token_impersonation_level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x1"
+        },
+        "token_type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      }
+    },
+    "2": {
+      "client": {
+        "status": "0x0",
+        "type": 2
+      },
+      "server": {
+        "impersonate": "0x0",
+        "open_after_revert": "0xc000007c",
+        "open_token": "0x0",
+        "receive": "0x0",
+        "receive_type": 1,
+        "reply": "0x0",
+        "revert": true,
+        "token_handle": "0x1c8",
+        "token_impersonation_level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        },
+        "token_type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      }
+    },
+    "3": {
+      "client": {
+        "status": "0x0",
+        "type": 2
+      },
+      "server": {
+        "impersonate": "0x0",
+        "open_after_revert": "0xc000007c",
+        "open_token": "0x0",
+        "receive": "0x0",
+        "receive_type": 1,
+        "reply": "0x0",
+        "revert": true,
+        "token_handle": "0x1c0",
+        "token_impersonation_level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x3"
+        },
+        "token_type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      }
+    }
+  },
+  "pid": 10364,
+  "probe": "NtConnectPort SecurityQos impersonation",
+  "tracking_effective_matrix": {
+    "tracking0_effective0": {
+      "client": {
+        "status": "0x0",
+        "type": 2
+      },
+      "server": {
+        "impersonate": "0x0",
+        "open_after_revert": "0xc000007c",
+        "open_token": "0x0",
+        "receive": "0x0",
+        "receive_type": 1,
+        "reply": "0x0",
+        "revert": true,
+        "token_handle": "0x1cc",
+        "token_impersonation_level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        },
+        "token_type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      }
+    },
+    "tracking0_effective1": {
+      "client": {
+        "status": "0x0",
+        "type": 2
+      },
+      "server": {
+        "impersonate": "0x0",
+        "open_after_revert": "0xc000007c",
+        "open_token": "0x0",
+        "receive": "0x0",
+        "receive_type": 1,
+        "reply": "0x0",
+        "revert": true,
+        "token_handle": "0x1c4",
+        "token_impersonation_level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        },
+        "token_type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      }
+    },
+    "tracking1_effective0": {
+      "client": {
+        "status": "0x0",
+        "type": 2
+      },
+      "server": {
+        "impersonate": "0x0",
+        "open_after_revert": "0xc000007c",
+        "open_token": "0x0",
+        "receive": "0x0",
+        "receive_type": 1,
+        "reply": "0x0",
+        "revert": true,
+        "token_handle": "0x1d4",
+        "token_impersonation_level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        },
+        "token_type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      }
+    },
+    "tracking1_effective1": {
+      "client": {
+        "status": "0x0",
+        "type": 2
+      },
+      "server": {
+        "impersonate": "0x0",
+        "open_after_revert": "0xc000007c",
+        "open_token": "0x0",
+        "receive": "0x0",
+        "receive_type": 1,
+        "reply": "0x0",
+        "revert": true,
+        "token_handle": "0x1e0",
+        "token_impersonation_level": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        },
+        "token_type": {
+          "needed": "0x4",
+          "status": "0x0",
+          "value": "0x2"
+        }
+      }
+    }
+  }
+}

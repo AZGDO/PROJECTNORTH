@@ -31,6 +31,7 @@ impl NtStatus {
     pub const MORE_PROCESSING_REQUIRED: Self = Self(0x0000_0016);
     pub const BUFFER_TOO_SMALL: Self = Self(0xC000_0023);
     pub const NO_TOKEN: Self = Self(0xC000_007C);
+    pub const CANT_OPEN_ANONYMOUS: Self = Self(0xC000_00A6);
     pub const OBJECT_TYPE_MISMATCH: Self = Self(0xC000_0024);
     pub const OBJECT_NAME_INVALID: Self = Self(0xC000_0033);
     pub const OBJECT_NAME_NOT_FOUND: Self = Self(0xC000_0034);

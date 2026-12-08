@@ -243,7 +243,7 @@ const USER_SERVER_STACK_VIRTUAL: u64 = USER_ADDRESS_SPACE_BASE + 0xa000;
 const USER_SERVER_STACK_TOP: u64 = USER_ADDRESS_SPACE_BASE + 0xb000;
 const USER_SERVER_CONTROL: u64 = USER_SERVER_STACK_VIRTUAL + 0x10;
 
-const USER_SERVER_PROOF_CODE: [u8; 1719] = [
+const USER_SERVER_PROOF_CODE: [u8; 1951] = [
     // rbx control pointer, wait for named-port unicode header, initial connect accept, blocking receive/listen proof, then shared-section and LPC view proof
     0x48, 0x81, 0xec, 0x00, 0x01, 0x00, 0x00, 0x48, 0xbb, 0x10, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00,
     0x00, 0x48, 0xb8, 0x20, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0x81, 0x38, 0x0a, 0x00,
@@ -275,7 +275,7 @@ const USER_SERVER_PROOF_CODE: [u8; 1719] = [
     0x09, 0xb8, 0x46, 0x00, 0x00, 0x00, 0x0f, 0x05, 0xeb, 0xf2, 0x48, 0xb8, 0x78, 0x2a, 0x00, 0x00,
     0x00, 0x01, 0x00, 0x00, 0x44, 0x8b, 0x10, 0x31, 0xd2, 0x45, 0x31, 0xc0, 0x49, 0xb9, 0x00, 0xa1,
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0xb8, 0x0b, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x85, 0xc0, 0x0f,
-    0x85, 0x6f, 0x01, 0x00, 0x00, 0x48, 0xb8, 0x04, 0x00, 0x2c, 0x00, 0x02, 0x00, 0x00, 0x00, 0x48,
+    0x85, 0x6f, 0x01, 0x00, 0x00, 0xe9, 0xcd, 0x04, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90, 0x90, 0x48,
     0xa3, 0x00, 0xa4, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0xa1, 0x18, 0xa1, 0x00, 0x00, 0x00,
     0x01, 0x00, 0x00, 0x48, 0xa3, 0x18, 0xa4, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0xa1, 0x20,
     0xa1, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0xa3, 0x20, 0xa4, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -352,7 +352,21 @@ const USER_SERVER_PROOF_CODE: [u8; 1719] = [
     0x02, 0x0f, 0x0b, 0xe9, 0x00, 0x00, 0x00, 0x00, 0x4d, 0x85, 0xe4, 0x75, 0x02, 0x0f, 0x0b, 0x48,
     0xba, 0x30, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x4c, 0x3b, 0x22, 0x74, 0x02, 0x0f, 0x0b,
     0xe9, 0x9e, 0xfc, 0xff, 0xff, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
-    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xa1, 0x78, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+    0x41, 0x89, 0xc2, 0x48, 0xba, 0x00, 0xa1, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0xb8, 0x1f, 0x00,
+    0x00, 0x00, 0x0f, 0x05, 0x85, 0xc0, 0x0f, 0x85, 0x78, 0xfc, 0xff, 0xff, 0x41, 0xba, 0xfe, 0xff,
+    0xff, 0xff, 0xba, 0x08, 0x00, 0x00, 0x00, 0x45, 0x31, 0xc0, 0x49, 0xb9, 0x60, 0xa0, 0x00, 0x00,
+    0x00, 0x01, 0x00, 0x00, 0xb8, 0x24, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x85, 0xc0, 0x0f, 0x85, 0x51,
+    0xfc, 0xff, 0xff, 0xa1, 0x60, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x41, 0x89, 0xc2, 0xba,
+    0x08, 0x00, 0x00, 0x00, 0x49, 0xb8, 0x68, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x41, 0xb9,
+    0x04, 0x00, 0x00, 0x00, 0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00, 0x00, 0xb8, 0x21, 0x00,
+    0x00, 0x00, 0x0f, 0x05, 0x85, 0xc0, 0x0f, 0x85, 0x18, 0xfc, 0xff, 0xff, 0xa1, 0x68, 0xa0, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x83, 0xf8, 0x02, 0x0f, 0x85, 0x06, 0xfc, 0xff, 0xff, 0xa1, 0x60,
+    0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x41, 0x89, 0xc2, 0xba, 0x09, 0x00, 0x00, 0x00, 0x49,
+    0xb8, 0x6c, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x41, 0xb9, 0x04, 0x00, 0x00, 0x00, 0xb8,
+    0x21, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x85, 0xc0, 0x0f, 0x85, 0xd6, 0xfb, 0xff, 0xff, 0xa1, 0x6c,
+    0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x83, 0xf8, 0x02, 0x0f, 0x85, 0xc4, 0xfb, 0xff, 0xff,
+    0x48, 0xb8, 0x04, 0x00, 0x2c, 0x00, 0x02, 0x00, 0x00, 0x00, 0xe9, 0x4b, 0xfa, 0xff, 0xff,
 ];
 
 macro_rules! exception_stub_no_error {
@@ -1869,9 +1883,9 @@ struct BootPortViewInput {
     view_size: u64,
 }
 
-unsafe fn validate_user_security_qos(root: u64, address: u64) -> Result<(), north_core::NtStatus> {
+unsafe fn validate_user_security_qos(root: u64, address: u64) -> Result<u8, north_core::NtStatus> {
     if address == 0 {
-        return Ok(());
+        return Ok(0);
     }
     let mut qos = [0u8; 12];
     if !unsafe { copy_user_memory(root, address, qos.as_mut_ptr(), qos.len()) } {
@@ -1884,7 +1898,7 @@ unsafe fn validate_user_security_qos(root: u64, address: u64) -> Result<(), nort
     if qos[8] > 1 {
         return Err(north_core::NtStatus::INVALID_PARAMETER);
     }
-    Ok(())
+    Ok(impersonation_level as u8)
 }
 
 unsafe fn validate_user_port_view<const H: usize, const SECTIONS: usize>(
@@ -3477,12 +3491,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let impersonations = unsafe { &*core::ptr::addr_of!(PROOF_IMPERSONATIONS) };
+        let user_threads = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREADS) };
+        let thread_object = user_threads.scheduler().current_thread();
         return match north_core::system_calls::nt_open_thread_token(
             objects,
             handles,
             impersonations,
             argument0 as u32,
-            None,
+            thread_object,
             argument1 as u32,
         ) {
             Ok(handle) => {
@@ -4542,11 +4558,60 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
     }
     if service == SYSCALL_IMPERSONATE_CLIENT_OF_PORT_SERVICE {
+        if argument0 as u32 == u32::MAX {
+            return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument1 == 0 {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if !unsafe { probe_user_memory(root, argument1, 0x28) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let ports = unsafe { &*core::ptr::addr_of!(PROOF_PORTS) };
+        let user_threads = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREADS) };
+        let impersonations = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_IMPERSONATIONS) };
+        let (port_object, type_tag, _) = match handles.inspect(argument0 as u32) {
+            Ok(found) => found,
+            Err(_) => return u64::from(north_core::NtStatus::INVALID_HANDLE.0),
+        };
+        if type_tag != north_core::object::ObjectTypeTag::Port
+            || ports.kind(port_object) != Some(north_core::port::PortKind::ServerCommunication)
+        {
+            return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+        }
+        let Some(level) = ports.impersonation_level_for_server(port_object) else {
+            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        };
+        let Some(thread) = user_threads.scheduler().current_thread() else {
+            return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+        };
+        let token = match objects.create(north_core::object::ObjectTypeTag::Token) {
+            Ok(token) => token,
+            Err(_) => return u64::from(north_core::NtStatus::INSUFFICIENT_RESOURCES.0),
+        };
+        if objects
+            .set_metadata(
+                token,
+                north_core::object::ObjectTypeTag::Token,
+                north_core::system_calls::token_metadata_impersonation(level),
+            )
+            .is_err()
+        {
+            let _ = objects.dereference(token, north_core::object::ObjectTypeTag::Token);
+            return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+        }
+        if !impersonations.impersonate(thread, token) {
+            let _ = objects.dereference(token, north_core::object::ObjectTypeTag::Token);
+            return u64::from(north_core::NtStatus::INSUFFICIENT_RESOURCES.0);
+        }
         serial::print_str(
             "NORTH: impersonate client of port proof ok
 ",
         );
-        return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+        return 0;
     }
     if service == SYSCALL_SHUTDOWN_WORKER_FACTORY_SERVICE {
         serial::print_str(
@@ -5114,9 +5179,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let connect_waiters = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_PORT_CONNECT_WAITERS) };
         let user_threads = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREADS) };
         let sections = unsafe { &*core::ptr::addr_of!(PROOF_SECTIONS) };
-        if let Err(status) = unsafe { validate_user_security_qos(root, argument2) } {
-            return u64::from(status.0);
-        }
+        let impersonation_level = match unsafe { validate_user_security_qos(root, argument2) } {
+            Ok(level) => level,
+            Err(status) => return u64::from(status.0),
+        };
         let client_view =
             match unsafe { validate_user_port_view(root, argument3, handles, sections) } {
                 Ok(view) => view,
@@ -5190,6 +5256,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             client_view.map_or(0, |view| view.view_size),
             client_view_continuation,
             server_view_output,
+            impersonation_level,
         );
         if connected == Err(north_core::NtStatus::PENDING) {
             let Some(next_thread) = user_threads.scheduler().current_thread() else {
@@ -14845,19 +14912,12 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
         0xc7, // nop (page-boundary pad)
         0x44, // nop (page-boundary pad)
         0x24, // nop (page-boundary pad)
         0x70, // nop (page-boundary pad)
         0x30, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0xc7, // nop (page-boundary pad)
-        0x44, // nop (page-boundary pad)
-        0x24, // nop (page-boundary pad)
-        0x74, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
@@ -14875,25 +14935,13 @@ unsafe fn enter_syscall_user_mode_proof(
         0x44, // nop (page-boundary pad)
         0x24, // nop (page-boundary pad)
         0x78, // nop (page-boundary pad)
-        0xc7, // nop (page-boundary pad)
-        0x84, // nop (page-boundary pad)
+        0x31, // nop (page-boundary pad)
+        0xc9, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
+        0x89, // nop (page-boundary pad)
+        0x8c, // nop (page-boundary pad)
         0x24, // nop (page-boundary pad)
         0x80, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0xc7, // nop (page-boundary pad)
-        0x84, // nop (page-boundary pad)
-        0x24, // nop (page-boundary pad)
-        0x84, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
@@ -14910,26 +14958,18 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
         0x48, // nop (page-boundary pad)
-        0xc7, // nop (page-boundary pad)
-        0x84, // nop (page-boundary pad)
+        0x89, // nop (page-boundary pad)
+        0x8c, // nop (page-boundary pad)
         0x24, // nop (page-boundary pad)
         0x90, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
         0x48, // nop (page-boundary pad)
-        0xc7, // nop (page-boundary pad)
-        0x84, // nop (page-boundary pad)
+        0x89, // nop (page-boundary pad)
+        0x8c, // nop (page-boundary pad)
         0x24, // nop (page-boundary pad)
         0x98, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
-        0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
@@ -14939,15 +14979,42 @@ unsafe fn enter_syscall_user_mode_proof(
         0x24, // nop (page-boundary pad)
         0x70, // nop (page-boundary pad)
         0x48, // nop (page-boundary pad)
-        0xc7, // nop (page-boundary pad)
-        0x44, // nop (page-boundary pad)
+        0x89, // nop (page-boundary pad)
+        0x4c, // nop (page-boundary pad)
         0x24, // nop (page-boundary pad)
         0x30, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
+        0xb8, // nop (page-boundary pad)
+        0x80, // nop (page-boundary pad)
+        0xa0, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
+        0x01, // nop (page-boundary pad)
         0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0xc7, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x0c, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0xc7, // nop (page-boundary pad)
+        0x40, // nop (page-boundary pad)
+        0x04, // nop (page-boundary pad)
+        0x02, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x49, // nop (page-boundary pad)
+        0x89, // nop (page-boundary pad)
+        0xc0, // nop (page-boundary pad)
         0xc3, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
         0x48, // nop (page-boundary pad)
         0x81, // nop (page-boundary pad)
         0xbc, // nop (page-boundary pad)

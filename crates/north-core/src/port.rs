@@ -900,6 +900,7 @@ struct PortEntry<const MESSAGES: usize, const PENDING: usize> {
     reply_contexts: [Option<PortMessageContext>; MESSAGES],
     connection_message: Option<PortMessage>,
     connection_offered: bool,
+    impersonation_level: u8,
 }
 
 impl<const MESSAGES: usize, const PENDING: usize> PortEntry<MESSAGES, PENDING> {
@@ -921,6 +922,7 @@ impl<const MESSAGES: usize, const PENDING: usize> PortEntry<MESSAGES, PENDING> {
             reply_contexts: [None; MESSAGES],
             connection_message: None,
             connection_offered: false,
+            impersonation_level: 0,
         }
     }
 
@@ -1255,6 +1257,17 @@ impl<const PORTS: usize, const MESSAGES: usize, const PENDING: usize>
     pub fn connection_message(&self, client: usize) -> Option<PortMessage> {
         self.entry(client)
             .and_then(|entry| entry.connection_message)
+    }
+
+    #[must_use]
+    pub fn impersonation_level_for_server(&self, server: usize) -> Option<u8> {
+        let entry = self.entry(server)?;
+        if entry.kind != PortKind::ServerCommunication {
+            return None;
+        }
+        let client = entry.partner?;
+        self.entry(client)
+            .map(|client_entry| client_entry.impersonation_level)
     }
 
     fn set_connection_message(&mut self, client: usize, message: Option<PortMessage>) {
@@ -1594,6 +1607,7 @@ fn nt_connect_port_impl<
     sender_identity: PortSenderIdentity,
     connection_payload: Option<&[u8]>,
     client_view_size: u64,
+    impersonation_level: u8,
 ) -> Result<PortConnectResult, NtStatus> {
     if server_name.is_empty() {
         return Err(NtStatus::OBJECT_NAME_INVALID);
@@ -1657,6 +1671,9 @@ fn nt_connect_port_impl<
         let _ = objects.dereference(client_object, ObjectTypeTag::Port);
         return Err(status);
     }
+    if let Some(entry) = ports.entry_mut(client_object) {
+        entry.impersonation_level = impersonation_level;
+    }
     ports.set_connection_message(client_object, message);
     let client_handle =
         match handles.open(objects, client_object, ObjectTypeTag::Port, desired_access) {
@@ -1714,6 +1731,7 @@ pub fn nt_connect_port<
         case_insensitive,
         sender_identity,
         None,
+        0,
         0,
     )
 }
@@ -1814,6 +1832,7 @@ pub fn nt_connect_port_blocking<
     client_view_size: u64,
     client_view: Option<PortClientViewContinuation>,
     server_view_output: u64,
+    impersonation_level: u8,
 ) -> Result<PortConnectResult, NtStatus> {
     let Some(thread) = scheduler.current_thread() else {
         return Err(NtStatus::UNSUCCESSFUL);
@@ -1839,6 +1858,7 @@ pub fn nt_connect_port_blocking<
         fixed_model_sender_identity(thread),
         connection_payload,
         client_view_size,
+        impersonation_level,
     )?;
     let max_message_length = ports
         .snapshot(result.server_object)
@@ -4404,6 +4424,7 @@ mod tests {
                     size: 0x1000,
                 }),
                 0x7777,
+                2,
             ),
             Err(NtStatus::PENDING)
         );
@@ -4441,7 +4462,10 @@ mod tests {
             0x1000,
         )
         .unwrap();
-        assert!(matches!(outcome, PortAcceptOutcome::Accepted { .. }));
+        let PortAcceptOutcome::Accepted { server_object, .. } = outcome else {
+            panic!("connection must be accepted");
+        };
+        assert_eq!(ports.impersonation_level_for_server(server_object), Some(2));
         let completed = connect_waiters.take_completed(client_thread).unwrap();
         assert_eq!(completed.connection_info, Some(info));
         assert_eq!(
@@ -4498,6 +4522,7 @@ mod tests {
                 0,
                 None,
                 0,
+                0,
             ),
             Err(NtStatus::PENDING)
         );
@@ -4541,6 +4566,7 @@ mod tests {
                 None,
                 0,
                 None,
+                0,
                 0,
             ),
             Err(NtStatus::PENDING)
@@ -4630,6 +4656,7 @@ mod tests {
                     None,
                     0,
                     None,
+                    0,
                     0,
                 ),
                 Err(NtStatus::PENDING)
