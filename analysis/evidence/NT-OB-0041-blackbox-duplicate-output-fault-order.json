@@ -1,0 +1,34 @@
+{
+  "straddling_output_atomicity": {
+    "after": {
+      "handle_count": 1,
+      "status": "0x0"
+    },
+    "before": {
+      "handle_count": 1,
+      "status": "0x0"
+    },
+    "status": "0xc0000005",
+    "writable_low_bytes_after": "00000000"
+  },
+  "unmapped_output_atomicity": {
+    "after": {
+      "handle_count": 1,
+      "status": "0x0"
+    },
+    "before": {
+      "handle_count": 1,
+      "status": "0x0"
+    },
+    "status": "0xc0000005"
+  },
+  "validation_order": {
+    "bogus_source_bad_output": "0xc0000005",
+    "bogus_source_null_output": "0xc0000008",
+    "bogus_source_process_bad_output": "0xc0000005",
+    "bogus_target_process_bad_output": "0xc0000005",
+    "valid_source_bad_output": "0xc0000005",
+    "wide_bogus_source_bad_output": "0xc0000005",
+    "wide_bogus_source_null_output": "0xc0000008"
+  }
+}

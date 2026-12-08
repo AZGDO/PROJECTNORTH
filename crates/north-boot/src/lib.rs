@@ -11659,20 +11659,20 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     }
     if service == SYSCALL_DUPLICATE_OBJECT_SERVICE {
         const CURRENT_PROCESS_PSEUDO_HANDLE: u64 = u64::MAX;
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        // Probe-corrected NT-OB-0038/NT-OB-0041: a null target-output pointer
+        // is valid and still duplicates, while a nonzero faulty output is
+        // probed for the full eight bytes before even process/source-handle
+        // validation. Faults are atomic: no duplicate or source close occurs.
+        if argument3 != 0 && !unsafe { probe_user_writable_memory(root, argument3, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
         if argument0 != CURRENT_PROCESS_PSEUDO_HANDLE || argument2 != CURRENT_PROCESS_PSEUDO_HANDLE
         {
             return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
         }
         if argument1 > u64::from(u32::MAX) {
             return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
-        }
-        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        // Probe-corrected NT-OB-0038: a null target-output pointer is not an
-        // access violation. Windows still creates an unreachable duplicate
-        // handle in the same-process table, making null output a success with
-        // an observable handle-count increase.
-        if argument3 != 0 && !unsafe { probe_user_writable_memory(root, argument3, 8) } {
-            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let Some(desired_access) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);

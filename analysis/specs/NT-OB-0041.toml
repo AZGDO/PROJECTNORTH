@@ -1,0 +1,38 @@
+id = "NT-OB-0041"
+title = "NtDuplicateObject output-fault atomicity and validation precedence"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-boot/src/lib.rs"
+tests = [
+  "scripts/probe_nt_duplicate_output_fault_order.py: Windows unmapped/straddling output and precedence evidence",
+  "cargo test --workspace: duplication regression coverage",
+  "scripts/run_boot_proof.py: ring3 duplication regression proof",
+]
+
+[behavior]
+summary = "On x64 Windows, a nonzero NtDuplicateObject target-output pointer is validated for the complete eight-byte handle-sized output before handle/process validation and before any duplication side effect. An unmapped output returns STATUS_ACCESS_VIOLATION even when the source or process handles are bogus. A pointer straddling from four writable bytes into a no-access page also returns STATUS_ACCESS_VIOLATION, leaves even the writable low bytes unmodified, does not increase ObjectBasicInformation HandleCount, and does not close the source when DUPLICATE_CLOSE_SOURCE is selected. A null output remains the special success case specified by NT-OB-0038."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "same current-process source and target pseudo-handles for successful cases",
+  "unmapped or page-straddling nonzero output pointer",
+]
+requirements = [
+  "probe a nonzero target output for all eight bytes before validating process and source handles",
+  "return STATUS_ACCESS_VIOLATION for unmapped or partially unwritable nonzero outputs",
+  "perform no output-byte mutation on a faulting output probe",
+  "perform no duplication, object-reference, handle-count, or close-source side effect when output probing fails",
+  "preserve null-output success semantics as a deliberate exception",
+]
+uncertainty = [
+  "exact ordering relative to malformed user stack arguments is not yet established because ctypes cannot make the syscall argument stack unmapped",
+  "cross-process duplication remains outside the fixed model",
+  "kernel handle values above 32 bits and process pseudo-handle source duplication are separate missing object-model semantics",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-OB-0041-blackbox-duplicate-output-fault-order.json"
+script = "scripts/probe_nt_duplicate_output_fault_order.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior and VirtualAlloc/VirtualProtect only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."
