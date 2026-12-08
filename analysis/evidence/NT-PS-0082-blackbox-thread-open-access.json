@@ -1,0 +1,92 @@
+{
+  "desired_0": {
+    "handle": 0,
+    "status": "0xc0000022"
+  },
+  "desired_1": {
+    "close": "0x0",
+    "granted_access": "0x1",
+    "handle": 408,
+    "query": "0x0",
+    "status": "0x0"
+  },
+  "desired_10000000": {
+    "close": "0x0",
+    "granted_access": "0x1fffff",
+    "handle": 408,
+    "query": "0x0",
+    "status": "0x0"
+  },
+  "desired_1fffff": {
+    "close": "0x0",
+    "granted_access": "0x1fffff",
+    "handle": 408,
+    "query": "0x0",
+    "status": "0x0"
+  },
+  "desired_2000000": {
+    "close": "0x0",
+    "granted_access": "0x1fffff",
+    "handle": 408,
+    "query": "0x0",
+    "status": "0x0"
+  },
+  "desired_20000000": {
+    "close": "0x0",
+    "granted_access": "0x121800",
+    "handle": 408,
+    "query": "0x0",
+    "status": "0x0"
+  },
+  "desired_2000001": {
+    "close": "0x0",
+    "granted_access": "0x1fffff",
+    "handle": 408,
+    "query": "0x0",
+    "status": "0x0"
+  },
+  "desired_40000000": {
+    "close": "0x0",
+    "granted_access": "0x21437",
+    "handle": 408,
+    "query": "0x0",
+    "status": "0x0"
+  },
+  "desired_800": {
+    "close": "0x0",
+    "granted_access": "0x800",
+    "handle": 408,
+    "query": "0x0",
+    "status": "0x0"
+  },
+  "desired_80000000": {
+    "close": "0x0",
+    "granted_access": "0x20848",
+    "handle": 408,
+    "query": "0x0",
+    "status": "0x0"
+  },
+  "desired_f0000000": {
+    "close": "0x0",
+    "granted_access": "0x1fffff",
+    "handle": 408,
+    "query": "0x0",
+    "status": "0x0"
+  },
+  "desired_ffff": {
+    "close": "0x0",
+    "granted_access": "0xffff",
+    "handle": 408,
+    "query": "0x0",
+    "status": "0x0"
+  },
+  "thread_id": 8492,
+  "valid_bogus_tid": {
+    "handle": 0,
+    "status": "0xc000000b"
+  },
+  "zero_bogus_tid": {
+    "handle": 0,
+    "status": "0xc000000b"
+  }
+}

@@ -6913,6 +6913,14 @@ pub fn nt_open_process<const OBJS: usize, const H: usize>(
         Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
     }
 }
+fn normalize_thread_open_access(mut desired_access: u32) -> u32 {
+    if desired_access & access_rights::MAXIMUM_ALLOWED != 0 {
+        desired_access &= !access_rights::MAXIMUM_ALLOWED;
+        desired_access |= THREAD_ALL_ACCESS;
+    }
+    map_thread_generic_access(desired_access)
+}
+
 /// Narrow NtOpenThread: validates the client id exactly as probed and opens
 /// a handle to the single identified thread object.
 pub fn nt_open_thread<const OBJS: usize, const H: usize>(
@@ -6926,11 +6934,15 @@ pub fn nt_open_thread<const OBJS: usize, const H: usize>(
     if client_thread == 0 || client_thread != thread_id {
         return Err(NtStatus::INVALID_CID);
     }
+    if desired_access == 0 {
+        return Err(NtStatus::ACCESS_DENIED);
+    }
+    let normalized_access = normalize_thread_open_access(desired_access);
     match handles.open(
         objects,
         thread_object,
         crate::object::ObjectTypeTag::Thread,
-        desired_access,
+        normalized_access,
     ) {
         Ok(handle) => Ok(handle),
         Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
@@ -9040,6 +9052,49 @@ mod tests {
     extern crate std;
     use super::*;
     use crate::scheduler::ThreadState;
+
+    #[test]
+    fn thread_open_validates_and_maps_access() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<5>::new();
+        let thread = objects.create(ObjectTypeTag::Thread).unwrap();
+        assert_eq!(
+            nt_open_thread(&mut objects, &mut handles, thread, 8, 9, 0),
+            Err(NtStatus::INVALID_CID)
+        );
+        assert_eq!(
+            nt_open_thread(&mut objects, &mut handles, thread, 8, 8, 0),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        let generic_execute = nt_open_thread(
+            &mut objects,
+            &mut handles,
+            thread,
+            8,
+            8,
+            access_rights::GENERIC_EXECUTE,
+        )
+        .unwrap();
+        assert_eq!(
+            handles
+                .inspect(generic_execute)
+                .map(|(_, _, access)| access),
+            Ok(THREAD_GENERIC_EXECUTE_ACCESS)
+        );
+        let maximum = nt_open_thread(
+            &mut objects,
+            &mut handles,
+            thread,
+            8,
+            8,
+            access_rights::MAXIMUM_ALLOWED,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.inspect(maximum).map(|(_, _, access)| access),
+            Ok(THREAD_ALL_ACCESS)
+        );
+    }
 
     #[test]
     fn process_open_validates_and_maps_access() {
