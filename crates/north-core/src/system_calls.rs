@@ -900,12 +900,13 @@ pub fn nt_open_named_event<const N: usize, const H: usize, const ENTRIES: usize>
     Ok((handle, object))
 }
 
-fn remove_event_namespace_name<const N: usize, const ENTRIES: usize>(
+fn remove_dispatcher_namespace_name<const N: usize, const ENTRIES: usize>(
     objects: &mut ObjectTable<N>,
     directory: &mut ObjectDirectory<ENTRIES>,
     object: usize,
+    type_tag: ObjectTypeTag,
 ) {
-    let Some((storage, len)) = directory.name_for_object(object, ObjectTypeTag::Event) else {
+    let Some((storage, len)) = directory.name_for_object(object, type_tag) else {
         return;
     };
     let Ok(name) = core::str::from_utf8(&storage[..usize::from(len)]) else {
@@ -958,7 +959,7 @@ pub fn nt_close_event_with_namespace<
     match handles.close(objects, handle) {
         Ok(destroyed) => {
             if final_handle {
-                remove_event_namespace_name(objects, directory, object);
+                remove_dispatcher_namespace_name(objects, directory, object, ObjectTypeTag::Event);
             }
             // Waiters and other kernel users pin the object independently of
             // handles. Final-handle close removes the externally visible name,
@@ -1963,8 +1964,9 @@ pub fn nt_release_semaphore<
     })
 }
 
-/// Close a semaphore handle and remove dispatcher state when this close
-/// destroys the object; non-handle destruction paths still need callbacks.
+/// Close a semaphore handle without namespace integration. This compatibility
+/// wrapper is for unnamed fixed-model users; syscall paths handling named
+/// objects use `nt_close_semaphore_with_namespace`.
 pub fn nt_close_semaphore<
     const N: usize,
     const H: usize,
@@ -1976,16 +1978,52 @@ pub fn nt_close_semaphore<
     semaphore_objects: &mut SemaphoreObjectTable<SEMAPHORES, WAITERS>,
     handle: u32,
 ) -> NtStatus {
+    let mut no_namespace = ObjectDirectory::<0>::new(true);
+    nt_close_semaphore_with_namespace(
+        objects,
+        handles,
+        semaphore_objects,
+        &mut no_namespace,
+        handle,
+    )
+}
+
+/// Close a semaphore handle. NT-KE-0104 final-handle close removes the
+/// externally visible name while waiter/kernel pins independently keep
+/// dispatcher state alive.
+pub fn nt_close_semaphore_with_namespace<
+    const N: usize,
+    const H: usize,
+    const SEMAPHORES: usize,
+    const WAITERS: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    semaphore_objects: &mut SemaphoreObjectTable<SEMAPHORES, WAITERS>,
+    directory: &mut ObjectDirectory<ENTRIES>,
+    handle: u32,
+) -> NtStatus {
     let object = match handles.resolve(handle, ObjectTypeTag::Semaphore, 0) {
         Ok(object) => object,
         Err(_) => return NtStatus::INVALID_HANDLE,
     };
+    let final_handle = handles.handle_count_for_object(object, ObjectTypeTag::Semaphore) == 1;
     match handles.close(objects, handle) {
-        Ok(true) => {
-            let _ = semaphore_objects.remove_for_object(object);
+        Ok(destroyed) => {
+            if final_handle {
+                remove_dispatcher_namespace_name(
+                    objects,
+                    directory,
+                    object,
+                    ObjectTypeTag::Semaphore,
+                );
+            }
+            if destroyed || objects.metadata(object, ObjectTypeTag::Semaphore).is_err() {
+                let _ = semaphore_objects.remove_for_object(object);
+            }
             NtStatus::SUCCESS
         }
-        Ok(false) => NtStatus::SUCCESS,
         Err(_) => NtStatus::INVALID_HANDLE,
     }
 }
@@ -2575,8 +2613,9 @@ pub fn nt_release_mutant<
     }
 }
 
-/// Close a mutant handle and remove dispatcher state when this close destroys
-/// the backing object; non-handle destruction paths still need callbacks.
+/// Close a mutant handle without namespace integration. This compatibility
+/// wrapper is for unnamed fixed-model users; syscall paths handling named
+/// objects use `nt_close_mutant_with_namespace`.
 pub fn nt_close_mutant<
     const N: usize,
     const H: usize,
@@ -2588,16 +2627,41 @@ pub fn nt_close_mutant<
     mutant_objects: &mut MutantObjectTable<MUTANTS, WAITERS>,
     handle: u32,
 ) -> NtStatus {
+    let mut no_namespace = ObjectDirectory::<0>::new(true);
+    nt_close_mutant_with_namespace(objects, handles, mutant_objects, &mut no_namespace, handle)
+}
+
+/// Close a mutant handle. NT-KE-0104 final-handle close removes the externally
+/// visible name while waiter/kernel pins independently keep dispatcher state
+/// alive.
+pub fn nt_close_mutant_with_namespace<
+    const N: usize,
+    const H: usize,
+    const MUTANTS: usize,
+    const WAITERS: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    mutant_objects: &mut MutantObjectTable<MUTANTS, WAITERS>,
+    directory: &mut ObjectDirectory<ENTRIES>,
+    handle: u32,
+) -> NtStatus {
     let object = match handles.resolve(handle, ObjectTypeTag::Mutant, 0) {
         Ok(object) => object,
         Err(_) => return NtStatus::INVALID_HANDLE,
     };
+    let final_handle = handles.handle_count_for_object(object, ObjectTypeTag::Mutant) == 1;
     match handles.close(objects, handle) {
-        Ok(true) => {
-            let _ = mutant_objects.remove_for_object(object);
+        Ok(destroyed) => {
+            if final_handle {
+                remove_dispatcher_namespace_name(objects, directory, object, ObjectTypeTag::Mutant);
+            }
+            if destroyed || objects.metadata(object, ObjectTypeTag::Mutant).is_err() {
+                let _ = mutant_objects.remove_for_object(object);
+            }
             NtStatus::SUCCESS
         }
-        Ok(false) => NtStatus::SUCCESS,
         Err(_) => NtStatus::INVALID_HANDLE,
     }
 }
@@ -3231,24 +3295,50 @@ pub fn nt_query_timer<const N: usize, const H: usize, const TIMERS: usize, const
     })
 }
 
-/// Close a timer handle and remove dispatcher state when this close destroys
-/// the backing object; non-handle destruction paths still need callbacks.
+/// Close a timer handle without namespace integration. This compatibility
+/// wrapper is for unnamed fixed-model users; syscall paths handling named
+/// objects use `nt_close_timer_with_namespace`.
 pub fn nt_close_timer<const N: usize, const H: usize, const TIMERS: usize, const WAITERS: usize>(
     objects: &mut ObjectTable<N>,
     handles: &mut HandleTable<H>,
     timer_objects: &mut TimerObjectTable<TIMERS, WAITERS>,
     handle: u32,
 ) -> NtStatus {
+    let mut no_namespace = ObjectDirectory::<0>::new(true);
+    nt_close_timer_with_namespace(objects, handles, timer_objects, &mut no_namespace, handle)
+}
+
+/// Close a timer handle. NT-KE-0104 final-handle close removes the externally
+/// visible name while waiter/kernel pins independently keep dispatcher state
+/// alive.
+pub fn nt_close_timer_with_namespace<
+    const N: usize,
+    const H: usize,
+    const TIMERS: usize,
+    const WAITERS: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    timer_objects: &mut TimerObjectTable<TIMERS, WAITERS>,
+    directory: &mut ObjectDirectory<ENTRIES>,
+    handle: u32,
+) -> NtStatus {
     let object = match handles.resolve(handle, ObjectTypeTag::Timer, 0) {
         Ok(object) => object,
         Err(_) => return NtStatus::INVALID_HANDLE,
     };
+    let final_handle = handles.handle_count_for_object(object, ObjectTypeTag::Timer) == 1;
     match handles.close(objects, handle) {
-        Ok(true) => {
-            let _ = timer_objects.remove_for_object(object);
+        Ok(destroyed) => {
+            if final_handle {
+                remove_dispatcher_namespace_name(objects, directory, object, ObjectTypeTag::Timer);
+            }
+            if destroyed || objects.metadata(object, ObjectTypeTag::Timer).is_err() {
+                let _ = timer_objects.remove_for_object(object);
+            }
             NtStatus::SUCCESS
         }
-        Ok(false) => NtStatus::SUCCESS,
         Err(_) => NtStatus::INVALID_HANDLE,
     }
 }
@@ -8349,6 +8439,40 @@ mod tests {
         }
     }
 
+    fn named_semaphore_request(name: &str, open_if: bool) -> NamedSemaphoreCreateRequest<'_> {
+        NamedSemaphoreCreateRequest {
+            name,
+            desired_access: SEMAPHORE_ALL_ACCESS,
+            initial_count: 1,
+            maximum_count: 2,
+            open_if,
+            case_insensitive: true,
+            security_descriptor: None,
+        }
+    }
+
+    fn named_mutant_request(name: &str, open_if: bool) -> NamedMutantCreateRequest<'_> {
+        NamedMutantCreateRequest {
+            name,
+            desired_access: MUTANT_ALL_ACCESS,
+            initial_owner: false,
+            open_if,
+            case_insensitive: true,
+            security_descriptor: None,
+        }
+    }
+
+    fn named_timer_request(name: &str, open_if: bool) -> NamedTimerCreateRequest<'_> {
+        NamedTimerCreateRequest {
+            name,
+            desired_access: TIMER_ALL_ACCESS,
+            timer_type: 0,
+            open_if,
+            case_insensitive: true,
+            security_descriptor: None,
+        }
+    }
+
     #[test]
     fn named_event_create_open_existing_and_namespace_lifetime_are_consistent() {
         let mut objects = ObjectTable::<2>::new();
@@ -8536,6 +8660,236 @@ mod tests {
             objects.references(created.object, ObjectTypeTag::Event),
             Ok(1)
         );
+    }
+
+    #[test]
+    fn final_named_semaphore_close_removes_namespace_and_allows_recreate() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut semaphores = SemaphoreObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<2>::new(true);
+        let created = nt_create_named_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            &mut directory,
+            named_semaphore_request("CloseSemaphore", false),
+        )
+        .unwrap();
+        assert_eq!(
+            nt_close_semaphore_with_namespace(
+                &mut objects,
+                &mut handles,
+                &mut semaphores,
+                &mut directory,
+                created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            directory.lookup("CloseSemaphore"),
+            Err(crate::object_namespace::NamespaceError::NotFound)
+        );
+        assert!(semaphores.semaphore_for_object(created.object).is_none());
+        let recreated = nt_create_named_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            &mut directory,
+            named_semaphore_request("CloseSemaphore", false),
+        )
+        .unwrap();
+        assert_eq!(recreated.disposition, NamedCreateDisposition::Created);
+    }
+
+    #[test]
+    fn nonfinal_duplicate_named_semaphore_close_preserves_namespace_until_final_close() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut semaphores = SemaphoreObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<2>::new(true);
+        let created = nt_create_named_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            &mut directory,
+            named_semaphore_request("DuplicateSemaphore", false),
+        )
+        .unwrap();
+        let duplicate = handles
+            .open(
+                &mut objects,
+                created.object,
+                ObjectTypeTag::Semaphore,
+                SEMAPHORE_ALL_ACCESS,
+            )
+            .unwrap();
+        assert_eq!(
+            nt_close_semaphore_with_namespace(
+                &mut objects,
+                &mut handles,
+                &mut semaphores,
+                &mut directory,
+                created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert!(directory.lookup("DuplicateSemaphore").is_ok());
+        assert!(semaphores.semaphore_for_object(created.object).is_some());
+        assert_eq!(
+            nt_close_semaphore_with_namespace(
+                &mut objects,
+                &mut handles,
+                &mut semaphores,
+                &mut directory,
+                duplicate,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            directory.lookup("DuplicateSemaphore"),
+            Err(crate::object_namespace::NamespaceError::NotFound)
+        );
+        assert!(semaphores.semaphore_for_object(created.object).is_none());
+    }
+
+    #[test]
+    fn final_named_semaphore_close_with_waiter_removes_name_but_preserves_dispatcher_state() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut semaphores = SemaphoreObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<2>::new(true);
+        let mut scheduler = Scheduler::<1>::new();
+        let thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let mut request = named_semaphore_request("WaitCloseSemaphore", false);
+        request.initial_count = 0;
+        let created = nt_create_named_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            &mut directory,
+            request,
+        )
+        .unwrap();
+        assert_eq!(
+            nt_wait_semaphore(
+                &mut objects,
+                &handles,
+                &mut semaphores,
+                &mut scheduler,
+                created.handle,
+            ),
+            NtStatus::PENDING
+        );
+        assert_eq!(
+            nt_close_semaphore_with_namespace(
+                &mut objects,
+                &mut handles,
+                &mut semaphores,
+                &mut directory,
+                created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            directory.lookup("WaitCloseSemaphore"),
+            Err(crate::object_namespace::NamespaceError::NotFound)
+        );
+        assert_eq!(
+            semaphores
+                .semaphore_for_object(created.object)
+                .unwrap()
+                .waiter_count(),
+            1
+        );
+        assert_eq!(
+            objects.references(created.object, ObjectTypeTag::Semaphore),
+            Ok(1)
+        );
+    }
+
+    #[test]
+    fn final_named_mutant_close_removes_namespace_and_allows_recreate() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut mutants = MutantObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<2>::new(true);
+        let scheduler = Scheduler::<1>::new();
+        let created = nt_create_named_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            &mut directory,
+            &scheduler,
+            named_mutant_request("CloseMutant", false),
+        )
+        .unwrap();
+        assert_eq!(
+            nt_close_mutant_with_namespace(
+                &mut objects,
+                &mut handles,
+                &mut mutants,
+                &mut directory,
+                created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            directory.lookup("CloseMutant"),
+            Err(crate::object_namespace::NamespaceError::NotFound)
+        );
+        assert!(mutants.mutant_for_object(created.object).is_none());
+        let recreated = nt_create_named_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            &mut directory,
+            &scheduler,
+            named_mutant_request("CloseMutant", false),
+        )
+        .unwrap();
+        assert_eq!(recreated.disposition, NamedCreateDisposition::Created);
+    }
+
+    #[test]
+    fn final_named_timer_close_removes_namespace_and_allows_recreate() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut timers = TimerObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<2>::new(true);
+        let created = nt_create_named_timer(
+            &mut objects,
+            &mut handles,
+            &mut timers,
+            &mut directory,
+            named_timer_request("CloseTimer", false),
+        )
+        .unwrap();
+        assert_eq!(
+            nt_close_timer_with_namespace(
+                &mut objects,
+                &mut handles,
+                &mut timers,
+                &mut directory,
+                created.handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            directory.lookup("CloseTimer"),
+            Err(crate::object_namespace::NamespaceError::NotFound)
+        );
+        assert!(timers.timer_for_object(created.object).is_none());
+        let recreated = nt_create_named_timer(
+            &mut objects,
+            &mut handles,
+            &mut timers,
+            &mut directory,
+            named_timer_request("CloseTimer", false),
+        )
+        .unwrap();
+        assert_eq!(recreated.disposition, NamedCreateDisposition::Created);
     }
 
     #[test]

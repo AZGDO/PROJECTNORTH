@@ -1,0 +1,38 @@
+id = "NT-KE-0104"
+title = "Named semaphore, mutant, and timer final-close namespace lifetime"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "cargo test --workspace: named semaphore/mutant/timer final-close namespace lifetime host differential tests",
+  "scripts/probe_nt_dispatcher_named_close_lifetime.py: externally visible Windows namespace, recreation, and duplicate-close behavior",
+]
+
+[behavior]
+summary = "Named semaphores, mutants, and timers follow the same externally visible namespace lifetime rule established for events: the name dies with the final close of the object's handles. A non-final duplicate-handle close leaves the object and name observable. After final close, opening the old name fails with STATUS_OBJECT_NAME_NOT_FOUND and creating the same name creates a new object. Waiters or other kernel pins can keep dispatcher state alive independently of namespace visibility."
+preconditions = [
+  "x64 ntdll create/open/close behavior on the probed Windows build",
+  "mutant namespace visibility is probed with query access because the probed open path denies modify access even though creation succeeds",
+  "duplicate handles refer to the same object rather than a new object",
+]
+requirements = [
+  "closing one of multiple handles to a named semaphore, mutant, or timer does not remove the externally visible name",
+  "closing the final handle removes the externally visible name",
+  "opening the removed name returns STATUS_OBJECT_NAME_NOT_FOUND",
+  "creating the removed name can create a new object successfully",
+  "dispatcher state remains alive while kernel pins such as queued waiters remain, even after namespace removal",
+]
+uncertainty = [
+  "this probe covers flat externally visible name lookup, not rooted object-directory hierarchy semantics",
+  "exact object-manager deletion ordering under concurrent open/create/close races remains unmeasured",
+  "the mutant modify-access denial observed during open is recorded as probe context but is not yet specified as a complete access-matrix rule",
+  "permanent object flags, deletion callbacks, handle auditing, and object-type-specific close procedures remain outside scope",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-KE-0104-blackbox-dispatcher-named-close.json"
+script = "scripts/probe_nt_dispatcher_named_close_lifetime.py"
+notes = "Windows black-box evidence shows open-before-close succeeds for all three types, open after final close returns 0xc0000034, recreation succeeds, and duplicate-handle close delays namespace removal until the final close. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

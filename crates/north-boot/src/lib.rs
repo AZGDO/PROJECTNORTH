@@ -18,19 +18,20 @@ use north_core::scheduler::{Scheduler, ThreadState};
 use north_core::system_calls::{
     absolute_100ns_to_ticks_rounding_up, decode_nt_wait_timeout, expire_core_dispatcher_waits,
     nt_cancel_timer, nt_clear_event, nt_close, nt_close_event, nt_close_event_with_namespace,
-    nt_close_mutant, nt_close_semaphore, nt_close_timer, nt_create_event, nt_create_mutant,
-    nt_create_named_event, nt_create_named_mutant, nt_create_named_semaphore,
-    nt_create_named_timer, nt_create_semaphore, nt_create_timer, nt_duplicate_handle,
-    nt_expire_due_timers, nt_open_named_event, nt_open_named_mutant, nt_open_named_semaphore,
-    nt_open_named_timer, nt_pulse_event, nt_query_event_state, nt_query_mutant,
-    nt_query_object_basic_information, nt_query_security_object, nt_query_semaphore_state,
-    nt_query_timer, nt_release_mutant, nt_release_semaphore, nt_reset_event, nt_set_event,
-    nt_set_object_handle_flags, nt_set_security_object, nt_set_timer,
-    nt_signal_and_wait_core_dispatcher_object, nt_wait_core_dispatcher_object,
-    nt_wait_core_dispatcher_object_timeout, nt_wait_core_dispatcher_object_zero_timeout,
-    nt_wait_event, nt_wait_event_timeout, nt_wait_multiple_core_dispatcher_objects_zero_timeout,
-    nt_wait_timer, relative_100ns_to_ticks_rounding_up, CoreDispatcherTables, EventObjectTable,
-    MutantObjectTable, NamedCreateDisposition, NamedEventCreateRequest, NamedMutantCreateRequest,
+    nt_close_mutant_with_namespace, nt_close_semaphore_with_namespace, nt_close_timer,
+    nt_close_timer_with_namespace, nt_create_event, nt_create_mutant, nt_create_named_event,
+    nt_create_named_mutant, nt_create_named_semaphore, nt_create_named_timer, nt_create_semaphore,
+    nt_create_timer, nt_duplicate_handle, nt_expire_due_timers, nt_open_named_event,
+    nt_open_named_mutant, nt_open_named_semaphore, nt_open_named_timer, nt_pulse_event,
+    nt_query_event_state, nt_query_mutant, nt_query_object_basic_information,
+    nt_query_security_object, nt_query_semaphore_state, nt_query_timer, nt_release_mutant,
+    nt_release_semaphore, nt_reset_event, nt_set_event, nt_set_object_handle_flags,
+    nt_set_security_object, nt_set_timer, nt_signal_and_wait_core_dispatcher_object,
+    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_timeout,
+    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event, nt_wait_event_timeout,
+    nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer,
+    relative_100ns_to_ticks_rounding_up, CoreDispatcherTables, EventObjectTable, MutantObjectTable,
+    NamedCreateDisposition, NamedEventCreateRequest, NamedMutantCreateRequest,
     NamedSemaphoreCreateRequest, NamedTimerCreateRequest, NtWaitTimeoutValue, SemaphoreObjectTable,
     TimerObjectTable, EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
@@ -10857,13 +10858,28 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 nt_close_event_with_namespace(objects, handles, events, directory, argument0 as u32)
             }
             Ok((_, ObjectTypeTag::Semaphore, _)) => {
-                nt_close_semaphore(objects, handles, semaphores, argument0 as u32)
+                let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) };
+                nt_close_semaphore_with_namespace(
+                    objects,
+                    handles,
+                    semaphores,
+                    directory,
+                    argument0 as u32,
+                )
             }
             Ok((_, ObjectTypeTag::Mutant, _)) => {
-                nt_close_mutant(objects, handles, mutants, argument0 as u32)
+                let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) };
+                nt_close_mutant_with_namespace(
+                    objects,
+                    handles,
+                    mutants,
+                    directory,
+                    argument0 as u32,
+                )
             }
             Ok((_, ObjectTypeTag::Timer, _)) => {
-                nt_close_timer(objects, handles, timers, argument0 as u32)
+                let directory = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECT_DIRECTORY) };
+                nt_close_timer_with_namespace(objects, handles, timers, directory, argument0 as u32)
             }
             Ok((object, ObjectTypeTag::File, _)) => {
                 let metadata = objects.metadata(object, ObjectTypeTag::File).unwrap_or(0);
@@ -12930,7 +12946,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0xa1, 0x88, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 120]
-        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x45, 0x31, 0xd2, // xor r10d, r10d (keep duplicate alive for legacy open/use proof)
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
         0x49, 0xba, 0x88, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -13003,7 +13019,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0xa1, 0x88, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 120]
-        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x45, 0x31, 0xd2, // xor r10d, r10d (keep duplicate alive for legacy open/use proof)
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
         0x49, 0xba, 0x88, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -13120,7 +13136,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0xa1, 0x88, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 120]
-        0x41, 0x89, 0xc2, // mov r10d, eax
+        0x45, 0x31, 0xd2, // xor r10d, r10d (keep duplicate alive for legacy open/use proof)
         0xb8, 0x0f, 0x00, 0x00, 0x00, // mov eax, SYSCALL_EVENT_CLOSE_SERVICE
         0x0f, 0x05, // syscall
         0x49, 0xba, 0x88, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,

@@ -3,35 +3,35 @@ command: qemu-system-x86_64 -machine q35 -m 128M -display none -no-reboot -drive
 result: PASS
 --- serial markers ---
 NORTH boot proof 0.1
-NORTH: loaded image base 0x5b44000 size 0x15b000
+NORTH: loaded image base 0x5b3a000 size 0x15b000
 NORTH: ExitBootServices ok
 NORTH: cpu tables loaded int3_count 1
 NORTH: cpu int3 handled
-NORTH: paging identity 1GiB cr3 0x5c70000
+NORTH: paging identity 1GiB cr3 0x5c66000
 NORTH: paging cr3 active
 NORTH: loaded image memory reserved
-NORTH: memory map bytes 6240 descriptor_size 48 descriptors 130
-NORTH: usable frames 19667 span 0x1000..0x7e77000
+NORTH: memory map bytes 6048 descriptor_size 48 descriptors 126
+NORTH: usable frames 19654 span 0x1000..0x7e77000
 NORTH: acpi rsdp rev2 xsdt 0x777d0e8
 NORTH: acpi xsdt entries 6 apic1 facp1 hpet1
 NORTH: madt lapic 0xfee00000 cpus1/1 x2apic0/0 ioapic1 iso5
-NORTH: apic timer lapic1 isa1 spins10817
-NORTH: hpet lapic_hz 1020882449 period_fs 10000000 ticks 100017
+NORTH: apic timer lapic1 isa1 spins11493
+NORTH: hpet lapic_hz 1019592473 period_fs 10000000 ticks 100018
 NORTH: finite timeout expiry proof expired 1 queued 0 state Ready ok true
-NORTH: irq dispatcher timer base 5 observed 9 expired1 wake1 spins38125
+NORTH: irq dispatcher timer base 5 observed 9 expired1 wake1 spins35650
 NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
 NORTH: paging memory probe ok1 frame 0x1000
-NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19666->19667
+NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19653->19654
 NORTH: proof complete
 NORTH: kernel context before
 NORTH: kernel context entered
 NORTH: kernel context roundtrip seen1 selected1
 NORTH: kernel wait thread resumed
 NORTH: kernel wait wakeup ok1 waiting1 terminated1
-NORTH: preemptive context switches a1 b1 switches6 spins12240
-NORTH: demand fault resolved cr2 0xc0200000 rip 0x5b8106d
+NORTH: preemptive context switches a1 b1 switches6 spins11007
+NORTH: demand fault resolved cr2 0xc0200000 rip 0x5b775dd
 NORTH: demand paging read ok1
-NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5b81462
+NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5b779d2
 NORTH: write protect fault ok1
 NORTH: process address teardown ok1 root 0x10000
 NORTH: process address space isolated1 root 0xc000
@@ -128,7 +128,7 @@ NORTH: object syscall wait status 0x0 handle 0x60002
 NORTH: object security descriptor marshaling proof ok
 NORTH: object syscall named mutant handle 0x70002 opened0
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall named mutant handle 0x40003 opened1
+NORTH: object syscall named mutant handle 0x10004 opened1
 NORTH: object syscall named mutant proof ok
 NORTH: object security descriptor marshaling proof ok
 NORTH: object syscall open mutant handle 0x80002
@@ -138,7 +138,7 @@ NORTH: object syscall mutant query proof ok
 NORTH: object security descriptor marshaling proof ok
 NORTH: object syscall named timer handle 0x90002 opened0
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall named timer handle 0x50003 opened1
+NORTH: object syscall named timer handle 0x10005 opened1
 NORTH: object syscall named timer proof ok
 NORTH: object security descriptor marshaling proof ok
 NORTH: object syscall open timer handle 0xa0002
@@ -152,7 +152,7 @@ NORTH: object syscall wait status 0x0 handle 0x30001
 NORTH: object syscall directory create proof ok
 NORTH: object syscall directory open proof ok
 NORTH: object security descriptor marshaling proof ok
-NORTH: object syscall named event handle 0x70003 opened0
+NORTH: object syscall named event handle 0x20006 opened0
 NORTH: object security descriptor marshaling proof ok
 NORTH: object syscall named event status 0xc0000035
 NORTH: object syscall create handle 0xc0002
@@ -160,8 +160,8 @@ NORTH: object syscall wait status 0x0 handle 0xc0002
 NORTH: object syscall multiwait status 0x0
 NORTH: object syscall multiwait timeout proof ok
 NORTH: object syscall symlink create proof ok
-NORTH: object syscall named event handle 0x80003 opened0
-NORTH: object syscall open event handle 0x10004
+NORTH: object syscall named event handle 0x30006 opened0
+NORTH: object syscall open event handle 0x10007
 NORTH: object syscall open event proof ok
 NORTH: object syscall directory create proof ok
 NORTH: object syscall directory query proof ok
@@ -591,22 +591,22 @@ NORTH: debug filter set proof ok
 NORTH: debug continue proof ok
 NORTH: license value proof ok
 NORTH: syscall system information query proof ok
-NORTH: object syscall timer create handle 0x10025
+NORTH: object syscall timer create handle 0x10028
 NORTH: object syscall timer set status 0x0
 NORTH: blocking wait timeout proof ok
-NORTH: object syscall wait status 0x102 handle 0x10025
+NORTH: object syscall wait status 0x102 handle 0x10028
 NORTH: object syscall wait timeout proof ok
 NORTH: blocking wait proof ok
-NORTH: object syscall wait status 0x0 handle 0x10025
-NORTH: object syscall create handle 0x10026
-NORTH: object syscall timer create handle 0x10027
+NORTH: object syscall wait status 0x0 handle 0x10028
+NORTH: object syscall create handle 0x10029
+NORTH: object syscall timer create handle 0x1002a
 NORTH: object syscall timer set status 0x0
 NORTH: blocking signal-and-wait proof ok
-NORTH: object syscall signal-and-wait status 0x0 signal 0x10026 wait 0x10027
+NORTH: object syscall signal-and-wait status 0x0 signal 0x10029 wait 0x1002a
 NORTH: object syscall signal-and-wait proof ok
 NORTH: power information proof ok
 NORTH: syscall thread process query proof ok
-NORTH: object syscall create handle 0x10028
+NORTH: object syscall create handle 0x1002b
 NORTH: object syscall query event type0 signaled1
 NORTH: job create proof ok
 NORTH: job query proof ok
@@ -905,7 +905,7 @@ NORTH: terminate process validation proof ok
 NORTH: create wait completion proof ok
 NORTH: create port proof ok
 NORTH: create port proof ok
-NORTH: object syscall create handle 0x1002e
+NORTH: object syscall create handle 0x10031
 NORTH: object syscall multiwait status 0x102
 NORTH: object syscall multiwait block timeout proof ok
 NORTH: syscall system information query proof ok
@@ -936,5 +936,5 @@ NORTH: lpc accept proof ok
 NORTH: complete connect proof ok
 NORTH: lpc listen close wakeup proof ok
 NORTH: exception vector 0 error 0x0 rip 0x10000008eaa
-NORTH: perf syscall cycles 0x10acd52
+NORTH: perf syscall cycles 0xf93eea
 NORTH: controlled bugcheck exception
