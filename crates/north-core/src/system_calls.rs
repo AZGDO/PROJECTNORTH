@@ -4315,7 +4315,10 @@ pub const PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS: u32 = 28;
 pub const PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS: u32 = 29;
 pub const PROCESS_IO_PRIORITY_INFORMATION_CLASS: u32 = 33;
 pub const PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS: u32 = 34;
+pub const PROCESS_IMAGE_INFORMATION_CLASS: u32 = 37;
+pub const PROCESS_IMAGE_INFORMATION_BYTES: usize = 64;
 pub const PROCESS_PAGE_PRIORITY_INFORMATION_CLASS: u32 = 39;
+pub const PROOF_PROCESS_IMAGE_TRANSFER_ADDRESS: u64 = 0x0000_0100_0000_0000;
 pub const PROCESS_DEBUG_OBJECT_HANDLE_INFORMATION_CLASS: u32 = 30;
 pub const PROOF_PROCESS_AFFINITY_MASK: u64 = 1;
 pub const PROCESS_DEBUG_HANDLE_INFORMATION_BYTES: usize = 8;
@@ -4375,6 +4378,7 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
             | PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS
             | PROCESS_IO_PRIORITY_INFORMATION_CLASS
             | PROCESS_PAGE_PRIORITY_INFORMATION_CLASS
+            | PROCESS_IMAGE_INFORMATION_CLASS
             | PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS
     ) && access & PROCESS_QUERY_LIMITED_INFORMATION_ACCESS != 0
 }
@@ -4430,6 +4434,8 @@ pub fn validate_process_query_class_length(
         | PROCESS_PAGE_PRIORITY_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_WOW64_INFORMATION_CLASS if length == 8 => Ok(()),
         PROCESS_WOW64_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_IMAGE_INFORMATION_CLASS if length == PROCESS_IMAGE_INFORMATION_BYTES => Ok(()),
+        PROCESS_IMAGE_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_HANDLE_COUNT_INFORMATION_CLASS if length == 4 || length == 8 => Ok(()),
         PROCESS_HANDLE_COUNT_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_AFFINITY_MASK_INFORMATION_CLASS if length == 8 || length == 16 => Ok(()),
@@ -4568,6 +4574,25 @@ pub fn nt_query_process_information_with_handle_count(
         output.fill(0);
         output[0..8].copy_from_slice(&PROOF_PROCESS_CREATION_TIME.to_le_bytes());
         *return_length = PROCESS_TIMES_INFORMATION_BYTES;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_IMAGE_INFORMATION_CLASS {
+        if output.len() != PROCESS_IMAGE_INFORMATION_BYTES {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.fill(0);
+        output[0..8].copy_from_slice(&PROOF_PROCESS_IMAGE_TRANSFER_ADDRESS.to_le_bytes());
+        output[16..24].copy_from_slice(&0x1000u64.to_le_bytes());
+        output[24..32].copy_from_slice(&0x1000u64.to_le_bytes());
+        output[32..36].copy_from_slice(&3u32.to_le_bytes());
+        output[38..40].copy_from_slice(&6u16.to_le_bytes());
+        output[40..42].copy_from_slice(&6u16.to_le_bytes());
+        output[44..46].copy_from_slice(&0x22u16.to_le_bytes());
+        output[46..48].copy_from_slice(&0x8160u16.to_le_bytes());
+        output[48..50].copy_from_slice(&0x8664u16.to_le_bytes());
+        output[50] = 1;
+        output[56..60].copy_from_slice(&0x800u32.to_le_bytes());
+        *return_length = PROCESS_IMAGE_INFORMATION_BYTES;
         return NtStatus::SUCCESS;
     }
     if matches!(
@@ -9819,6 +9844,51 @@ mod tests {
             handles.inspect(maximum).map(|(_, _, access)| access),
             Ok(THREAD_ALL_ACCESS)
         );
+    }
+
+    #[test]
+    fn process_image_information_serializes_fixed_pe_layout() {
+        let mut output = [0xa5u8; PROCESS_IMAGE_INFORMATION_BYTES];
+        let mut return_length = 0xdeadusize;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_IMAGE_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, PROCESS_IMAGE_INFORMATION_BYTES);
+        assert_eq!(
+            u64::from_le_bytes(output[0..8].try_into().unwrap()),
+            PROOF_PROCESS_IMAGE_TRANSFER_ADDRESS
+        );
+        assert_eq!(
+            u64::from_le_bytes(output[16..24].try_into().unwrap()),
+            0x1000
+        );
+        assert_eq!(u32::from_le_bytes(output[32..36].try_into().unwrap()), 3);
+        assert_eq!(u16::from_le_bytes(output[38..40].try_into().unwrap()), 6);
+        assert_eq!(u16::from_le_bytes(output[40..42].try_into().unwrap()), 6);
+        assert_eq!(
+            u16::from_le_bytes(output[48..50].try_into().unwrap()),
+            0x8664
+        );
+        assert_eq!(output[50], 1);
+        output.fill(0xa5);
+        return_length = 0xdead;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_IMAGE_INFORMATION_CLASS,
+                &mut output[..63],
+                &mut return_length,
+                0
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(return_length, 0xdead);
+        assert!(output[..63].iter().all(|byte| *byte == 0xa5));
     }
 
     #[test]

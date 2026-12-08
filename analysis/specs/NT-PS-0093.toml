@@ -1,0 +1,20 @@
+id = "NT-PS-0093"
+title = "ProcessImageInformation exact SECTION_IMAGE_INFORMATION marshalling"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_image_information.py: Windows length/layout/access evidence", "cargo test --workspace: fixed x64 image-layout coverage", "scripts/run_boot_proof.py: query syscall regression proof"]
+
+[behavior]
+summary = "NtQueryInformationProcess class 37 (ProcessImageInformation) requires exactly 64 bytes on x64. Shorter and longer buffers return STATUS_INFO_LENGTH_MISMATCH and preserve output/ReturnLength. Success serializes SECTION_IMAGE_INFORMATION: transfer address at 0, ZeroBits at 8, SIZE_T maximum/committed stack sizes at 16/24, subsystem type/version at 32/36, operating-system version at 40, image and DLL characteristics at 44/46, machine at 48, contains-code and image flags at 50/51, loader flags at 52, image file size at 56, and checksum at 60. The class accepts PROCESS_QUERY_INFORMATION or PROCESS_QUERY_LIMITED_INFORMATION and rejects zero access. PROJECTNORTH serializes fixed proof-image x64 console metadata rather than a real PE image."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "unmodified x64 process image", "PROJECTNORTH fixed proof image uses the documented synthetic values in the implementation"]
+requirements = ["accept exactly 64 bytes and reject other lengths atomically", "serialize the x64 field offsets and proof-image values", "accept full or limited query access", "reject zero access"]
+uncertainty = ["real PE image loading, entrypoint/stack/section metadata, checksums, image relocation flags, per-process image identity, loader flags, and WOW64 image variations remain unimplemented"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0093-blackbox-process-image-information.json"
+script = "scripts/probe_nt_process_image_information.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. Public independent interface documentation informed only field names/layout facts; no Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."
