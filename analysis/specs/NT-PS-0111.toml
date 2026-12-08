@@ -1,0 +1,20 @@
+id = "NT-PS-0111"
+title = "Mutable scalar thread set state"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_thread_mutable_scalar_set.py: Windows mutation/access/validation evidence", "cargo test --workspace: mutable scalar thread state", "scripts/run_boot_proof.py: syscall regression proof"]
+
+[behavior]
+summary = "NtSetInformationThread classes 14 (priority boost), 18 (break on termination), 22 (I/O priority), and 24 (page priority) require a four-byte-aligned input buffer. Classes 14, 18, and 24 require exactly four bytes; class 22 accepts exactly four or eight bytes and probes the full supplied length, including bytes after the first four, even though those trailing bytes do not affect the stored value. Length validation precedes input-pointer validation: a null short input still returns STATUS_INFO_LENGTH_MISMATCH, while a null exact-length input returns STATUS_ACCESS_VIOLATION. Input copying and scalar value validation precede thread-handle validation. Priority boost and break-on-termination accept every u32 and store one for any nonzero value or zero for zero. I/O priority accepts zero through two; three returns STATUS_PRIVILEGE_NOT_HELD and larger values return STATUS_INVALID_PARAMETER without mutation. Page priority accepts one through five; zero and larger values return STATUS_INVALID_PARAMETER without mutation. Successful pseudo-handle mutations update the corresponding query classes. Real handles must resolve as thread objects; the current-process pseudo-handle returns STATUS_OBJECT_TYPE_MISMATCH. Classes 18, 22, and 24 require THREAD_SET_INFORMATION. Priority boost additionally accepts THREAD_SET_LIMITED_INFORMATION. Zero-access handles fail with STATUS_ACCESS_DENIED. Misaligned input fails with STATUS_DATATYPE_MISALIGNMENT before handle resolution."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "single fixed proof thread"]
+requirements = ["implement exact scalar length and alignment validation", "probe complete accepted input lengths", "normalize boolean scalar state", "implement I/O and page priority ranges and failure atomicity", "validate input values before handle resolution", "enforce class-specific set access masks", "wire mutable state into query classes 14, 18, 22, and 24"]
+uncertainty = ["state is proof-global rather than per-thread; scheduler effects of priority boost, break-on-termination, I/O priority, and page priority are not implemented; exact behavior across multiple threads/processors, privileged I/O priority three, and ring3 end-to-end mutation proof remain missing because the main proof image is at its eight-page cap"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0111-blackbox-thread-mutable-scalar-set.json"
+script = "scripts/probe_nt_thread_mutable_scalar_set.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied."

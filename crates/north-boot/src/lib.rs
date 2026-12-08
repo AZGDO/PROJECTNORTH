@@ -4381,6 +4381,64 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     if service == SYSCALL_SET_INFORMATION_THREAD_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         let length = usize::try_from(argument3).unwrap_or(0);
+        let mutable_scalar = matches!(
+            argument1 as u32,
+            north_core::system_calls::THREAD_PRIORITY_BOOST_INFORMATION_CLASS
+                | north_core::system_calls::THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS
+                | north_core::system_calls::THREAD_IO_PRIORITY_INFORMATION_CLASS
+                | north_core::system_calls::THREAD_PAGE_PRIORITY_INFORMATION_CLASS
+        );
+        if mutable_scalar {
+            let valid_length = if argument1 as u32
+                == north_core::system_calls::THREAD_IO_PRIORITY_INFORMATION_CLASS
+            {
+                length == 4 || length == 8
+            } else {
+                length == 4
+            };
+            if !valid_length {
+                return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+            }
+            if argument2 & 3 != 0 {
+                return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
+            }
+            if argument2 == 0 || !unsafe { probe_user_memory(root, argument2, length) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let mut input = [0u8; 8];
+            if !unsafe { copy_user_memory(root, argument2, input.as_mut_ptr(), length) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            if let Err(status) = north_core::system_calls::nt_validate_thread_mutable_scalar_input(
+                argument1 as u32,
+                &input[..length],
+            ) {
+                return u64::from(status.0);
+            }
+            if argument0 == 0xffff_ffff_ffff_ffffu64 {
+                return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+            }
+            if argument0 != 0xffff_ffff_ffff_fffeu64 {
+                let Ok(handle) = u32::try_from(argument0) else {
+                    return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+                };
+                let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+                let access = match north_core::system_calls::nt_validate_thread_query_handle(
+                    handles, handle,
+                ) {
+                    Ok(access) => access,
+                    Err(status) => return u64::from(status.0),
+                };
+                if !north_core::system_calls::thread_set_access_allowed(argument1 as u32, access) {
+                    return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+                }
+            }
+            let status = north_core::system_calls::nt_set_thread_mutable_scalar(
+                argument1 as u32,
+                &input[..length],
+            );
+            return u64::from(status.0);
+        }
         if argument1 as u32 == 5 {
             if length == 0 {
                 return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);

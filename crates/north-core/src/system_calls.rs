@@ -4290,6 +4290,12 @@ pub const THREAD_BASIC_INFORMATION_CLASS: u32 = 0;
 pub const THREAD_BASIC_INFORMATION_BYTES: usize = 48;
 pub const THREAD_QUERY_INFORMATION_ACCESS: u32 = 0x40;
 pub const THREAD_QUERY_LIMITED_INFORMATION_ACCESS: u32 = 0x800;
+pub const THREAD_SET_INFORMATION_ACCESS: u32 = 0x20;
+pub const THREAD_SET_LIMITED_INFORMATION_ACCESS: u32 = 0x400;
+static PROOF_THREAD_PRIORITY_BOOST_STATE: AtomicU32 = AtomicU32::new(0);
+static PROOF_THREAD_BREAK_ON_TERMINATION: AtomicU32 = AtomicU32::new(0);
+static PROOF_THREAD_IO_PRIORITY: AtomicU32 = AtomicU32::new(1);
+static PROOF_THREAD_PAGE_PRIORITY: AtomicU32 = AtomicU32::new(2);
 pub const THREAD_PERFORMANCE_COUNT_INFORMATION_CLASS: u32 = 11;
 pub const THREAD_AM_I_LAST_THREAD_INFORMATION_CLASS: u32 = 12;
 pub const THREAD_PRIORITY_BOOST_INFORMATION_CLASS: u32 = 14;
@@ -4409,6 +4415,69 @@ pub fn nt_validate_process_query_handle<const H: usize>(
         return Err(NtStatus::OBJECT_TYPE_MISMATCH);
     }
     Ok(access)
+}
+
+pub fn nt_validate_thread_mutable_scalar_input(
+    information_class: u32,
+    input: &[u8],
+) -> Result<u32, NtStatus> {
+    let valid_length = if information_class == THREAD_IO_PRIORITY_INFORMATION_CLASS {
+        input.len() == 4 || input.len() == 8
+    } else {
+        input.len() == 4
+    };
+    if !valid_length {
+        return Err(NtStatus::INFO_LENGTH_MISMATCH);
+    }
+    let value = u32::from_le_bytes(input[0..4].try_into().unwrap_or([0; 4]));
+    match information_class {
+        THREAD_PRIORITY_BOOST_INFORMATION_CLASS | THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS => {
+            Ok(u32::from(value != 0))
+        }
+        THREAD_IO_PRIORITY_INFORMATION_CLASS => match value {
+            0..=2 => Ok(value),
+            3 => Err(NtStatus::PRIVILEGE_NOT_HELD),
+            _ => Err(NtStatus::INVALID_PARAMETER),
+        },
+        THREAD_PAGE_PRIORITY_INFORMATION_CLASS => match value {
+            1..=5 => Ok(value),
+            _ => Err(NtStatus::INVALID_PARAMETER),
+        },
+        _ => Err(NtStatus::INVALID_INFO_CLASS),
+    }
+}
+
+pub fn nt_set_thread_mutable_scalar(information_class: u32, input: &[u8]) -> NtStatus {
+    let value = match nt_validate_thread_mutable_scalar_input(information_class, input) {
+        Ok(value) => value,
+        Err(status) => return status,
+    };
+    match information_class {
+        THREAD_PRIORITY_BOOST_INFORMATION_CLASS => {
+            PROOF_THREAD_PRIORITY_BOOST_STATE.store(value, Ordering::Relaxed);
+        }
+        THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS => {
+            PROOF_THREAD_BREAK_ON_TERMINATION.store(value, Ordering::Relaxed);
+        }
+        THREAD_IO_PRIORITY_INFORMATION_CLASS => {
+            PROOF_THREAD_IO_PRIORITY.store(value, Ordering::Relaxed);
+        }
+        THREAD_PAGE_PRIORITY_INFORMATION_CLASS => {
+            PROOF_THREAD_PAGE_PRIORITY.store(value, Ordering::Relaxed);
+        }
+        _ => return NtStatus::INVALID_INFO_CLASS,
+    }
+    NtStatus::SUCCESS
+}
+
+#[must_use]
+pub fn thread_set_access_allowed(information_class: u32, access: u32) -> bool {
+    if information_class == THREAD_PRIORITY_BOOST_INFORMATION_CLASS
+        && access & THREAD_SET_LIMITED_INFORMATION_ACCESS != 0
+    {
+        return true;
+    }
+    access & THREAD_SET_INFORMATION_ACCESS != 0
 }
 
 pub fn nt_validate_thread_query_handle<const H: usize>(
@@ -4729,7 +4798,9 @@ pub fn nt_query_thread_basic_information(
             return NtStatus::INFO_LENGTH_MISMATCH;
         }
         let value: u32 = match information_class {
-            THREAD_PAGE_PRIORITY_INFORMATION_CLASS => 2,
+            THREAD_PAGE_PRIORITY_INFORMATION_CLASS => {
+                PROOF_THREAD_PAGE_PRIORITY.load(Ordering::Relaxed)
+            }
             THREAD_ACTUAL_BASE_PRIORITY_INFORMATION_CLASS => 6,
             THREAD_IDEAL_PROCESSOR_EX_INFORMATION_CLASS => 0x1_0000,
             THREAD_HETEROGENEOUS_CPU_POLICY_INFORMATION_CLASS => 5,
@@ -4785,8 +4856,20 @@ pub fn nt_query_thread_basic_information(
             return NtStatus::INFO_LENGTH_MISMATCH;
         }
         output.fill(0);
-        if information_class == THREAD_IO_PRIORITY_INFORMATION_CLASS {
-            output[0] = 1;
+        if needed == 4 {
+            let value = match information_class {
+                THREAD_PRIORITY_BOOST_INFORMATION_CLASS => {
+                    PROOF_THREAD_PRIORITY_BOOST_STATE.load(Ordering::Relaxed)
+                }
+                THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS => {
+                    PROOF_THREAD_BREAK_ON_TERMINATION.load(Ordering::Relaxed)
+                }
+                THREAD_IO_PRIORITY_INFORMATION_CLASS => {
+                    PROOF_THREAD_IO_PRIORITY.load(Ordering::Relaxed)
+                }
+                _ => 0,
+            };
+            output[0..4].copy_from_slice(&value.to_le_bytes());
         }
         *return_length = needed;
         return NtStatus::SUCCESS;
@@ -10741,6 +10824,153 @@ mod tests {
             nt_set_process_priority_boost(&[0; 3]),
             NtStatus::INFO_LENGTH_MISMATCH
         );
+    }
+
+    #[test]
+    fn mutable_scalar_thread_set_state_validates_and_updates_queries() {
+        for (class, initial, valid, invalid) in [
+            (
+                THREAD_PRIORITY_BOOST_INFORMATION_CLASS,
+                0u32,
+                5u32,
+                u32::MAX,
+            ),
+            (
+                THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS,
+                0,
+                2,
+                u32::MAX,
+            ),
+        ] {
+            let input = valid.to_le_bytes();
+            assert_eq!(
+                nt_validate_thread_mutable_scalar_input(class, &input),
+                Ok(1)
+            );
+            assert_eq!(
+                nt_set_thread_mutable_scalar(class, &input),
+                NtStatus::SUCCESS
+            );
+            let mut output = [0xa5u8; 4];
+            let mut return_length = 0usize;
+            assert_eq!(
+                nt_query_thread_basic_information(class, &mut output, &mut return_length),
+                NtStatus::SUCCESS
+            );
+            assert_eq!(output, 1u32.to_le_bytes());
+            assert_eq!(
+                nt_set_thread_mutable_scalar(class, &initial.to_le_bytes()),
+                NtStatus::SUCCESS
+            );
+            assert_eq!(
+                nt_validate_thread_mutable_scalar_input(class, &input[..3]),
+                Err(NtStatus::INFO_LENGTH_MISMATCH)
+            );
+            assert_eq!(
+                nt_validate_thread_mutable_scalar_input(class, &invalid.to_le_bytes()),
+                Ok(1)
+            );
+        }
+
+        assert_eq!(
+            nt_validate_thread_mutable_scalar_input(
+                THREAD_IO_PRIORITY_INFORMATION_CLASS,
+                &2u32.to_le_bytes()
+            ),
+            Ok(2)
+        );
+        assert_eq!(
+            nt_validate_thread_mutable_scalar_input(
+                THREAD_IO_PRIORITY_INFORMATION_CLASS,
+                &3u32.to_le_bytes()
+            ),
+            Err(NtStatus::PRIVILEGE_NOT_HELD)
+        );
+        assert_eq!(
+            nt_validate_thread_mutable_scalar_input(
+                THREAD_IO_PRIORITY_INFORMATION_CLASS,
+                &4u32.to_le_bytes()
+            ),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        let mut io8 = [0u8; 8];
+        io8[..4].copy_from_slice(&2u32.to_le_bytes());
+        io8[4..].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(
+            nt_validate_thread_mutable_scalar_input(THREAD_IO_PRIORITY_INFORMATION_CLASS, &io8),
+            Ok(2)
+        );
+        assert_eq!(
+            nt_set_thread_mutable_scalar(THREAD_IO_PRIORITY_INFORMATION_CLASS, &io8),
+            NtStatus::SUCCESS
+        );
+        let mut output = [0xa5u8; 4];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_thread_basic_information(
+                THREAD_IO_PRIORITY_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(output, 2u32.to_le_bytes());
+        assert_eq!(
+            nt_set_thread_mutable_scalar(THREAD_IO_PRIORITY_INFORMATION_CLASS, &1u32.to_le_bytes()),
+            NtStatus::SUCCESS
+        );
+
+        assert_eq!(
+            nt_validate_thread_mutable_scalar_input(
+                THREAD_PAGE_PRIORITY_INFORMATION_CLASS,
+                &0u32.to_le_bytes()
+            ),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            nt_validate_thread_mutable_scalar_input(
+                THREAD_PAGE_PRIORITY_INFORMATION_CLASS,
+                &5u32.to_le_bytes()
+            ),
+            Ok(5)
+        );
+        assert_eq!(
+            nt_set_thread_mutable_scalar(
+                THREAD_PAGE_PRIORITY_INFORMATION_CLASS,
+                &5u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+        output.fill(0xa5);
+        assert_eq!(
+            nt_query_thread_basic_information(
+                THREAD_PAGE_PRIORITY_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(output, 5u32.to_le_bytes());
+        assert_eq!(
+            nt_set_thread_mutable_scalar(
+                THREAD_PAGE_PRIORITY_INFORMATION_CLASS,
+                &2u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+
+        assert!(thread_set_access_allowed(
+            THREAD_PRIORITY_BOOST_INFORMATION_CLASS,
+            THREAD_SET_LIMITED_INFORMATION_ACCESS
+        ));
+        assert!(!thread_set_access_allowed(
+            THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS,
+            THREAD_SET_LIMITED_INFORMATION_ACCESS
+        ));
+        assert!(thread_set_access_allowed(
+            THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS,
+            THREAD_SET_INFORMATION_ACCESS
+        ));
     }
 
     #[test]
