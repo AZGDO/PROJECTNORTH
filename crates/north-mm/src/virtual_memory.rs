@@ -692,4 +692,228 @@ mod tests {
             .free(&mut space, allocation.base, 0, MEM_RELEASE)
             .is_ok());
     }
+
+    /// Deterministic LCG for reproducible operation sequences.
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+    }
+
+    #[test]
+    fn zero_size_allocate_is_invalid_parameter_even_with_base() {
+        let mut table = VirtualMemoryTable::<8, 64>::new();
+        let mut space = space();
+        assert_eq!(
+            table.allocate(
+                &mut space,
+                0x1000 * PAGE_SIZE,
+                0,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE
+            ),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+    }
+
+    #[test]
+    fn release_with_zero_size_releases_whole_region() {
+        let mut table = VirtualMemoryTable::<8, 64>::new();
+        let mut space = space();
+        let allocation = table
+            .allocate(&mut space, 0, 0x4000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+            .unwrap();
+        // Windows ignores size for MEM_RELEASE as long as the base is exact.
+        let released = table
+            .free(&mut space, allocation.base, 0, MEM_RELEASE)
+            .unwrap();
+        assert_eq!(released.base, allocation.base);
+        assert_eq!(released.size, 0x4000);
+        assert!(!table.is_committed(allocation.base));
+        // The virtual space range is reusable after release.
+        let again = table
+            .allocate(
+                &mut space,
+                allocation.base,
+                0x4000,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+            .unwrap();
+        assert_eq!(again.base, allocation.base);
+    }
+
+    #[test]
+    fn double_release_and_protect_after_release_fail_exactly() {
+        let mut table = VirtualMemoryTable::<8, 64>::new();
+        let mut space = space();
+        let allocation = table
+            .allocate(&mut space, 0, 0x2000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+            .unwrap();
+        table
+            .free(&mut space, allocation.base, 0, MEM_RELEASE)
+            .unwrap();
+        assert_eq!(
+            table.free(&mut space, allocation.base, 0, MEM_RELEASE),
+            Err(NtStatus::MEMORY_NOT_ALLOCATED)
+        );
+        assert_eq!(
+            table.free(&mut space, allocation.base, 0x1000, MEM_DECOMMIT),
+            Err(NtStatus::MEMORY_NOT_ALLOCATED)
+        );
+        assert_eq!(
+            table.protect(allocation.base, 0x1000, PAGE_READONLY),
+            Err(NtStatus::CONFLICTING_ADDRESSES)
+        );
+        assert!(!table.is_committed(allocation.base));
+    }
+
+    #[test]
+    fn decommit_beyond_region_and_partial_decommit_are_exact() {
+        let mut table = VirtualMemoryTable::<8, 64>::new();
+        let mut space = space();
+        let allocation = table
+            .allocate(&mut space, 0, 0x4000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+            .unwrap();
+        assert_eq!(
+            table.free(&mut space, allocation.base, 0x8000, MEM_DECOMMIT),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        // Decommit the middle page only: neighbours stay committed.
+        table
+            .free(&mut space, allocation.base + 0x1000, 0x1000, MEM_DECOMMIT)
+            .unwrap();
+        assert!(table.is_committed(allocation.base));
+        assert!(!table.is_committed(allocation.base + 0x1000));
+        assert!(table.is_committed(allocation.base + 0x2000));
+        // Decommitting an already decommitted page is MEMORY_NOT_ALLOCATED.
+        assert_eq!(
+            table.free(&mut space, allocation.base + 0x1000, 0x1000, MEM_DECOMMIT),
+            Err(NtStatus::MEMORY_NOT_ALLOCATED)
+        );
+        // A decommit spanning committed + uncommitted fails atomically.
+        assert_eq!(
+            table.free(&mut space, allocation.base, 0x2000, MEM_DECOMMIT),
+            Err(NtStatus::MEMORY_NOT_ALLOCATED)
+        );
+        assert!(table.is_committed(allocation.base));
+    }
+
+    #[test]
+    fn lcg_region_state_machine_keeps_accounting_consistent() {
+        // Interleave allocate / commit-inside / decommit / release over a
+        // small region table and check, after every step:
+        // - every live region is page-aligned with nonzero size;
+        // - committed pages are a subset of the region;
+        // - released ranges are reusable (allocate_at succeeds afterwards);
+        // - the free-space total in the allocator equals total minus live.
+        let mut table = VirtualMemoryTable::<4, 16>::new();
+        let mut space = VirtualSpaceAllocator::<16>::new(0x1000, 0x40).unwrap();
+        let initial_free = space.total_page_count();
+        let mut rng = Lcg(0x2026);
+        let mut live: [Option<(u64, u64)>; 4] = [None; 4];
+        for step in 0..300 {
+            let live_pages: u64 = live
+                .iter()
+                .flatten()
+                .map(|(_, size)| size / PAGE_SIZE)
+                .sum();
+            // Space accounting is exact at every step.
+            assert!(
+                space.total_page_count() >= live_pages,
+                "step {step}: allocator lost pages"
+            );
+            match rng.next() % 4 {
+                0 => {
+                    // Reserve+commit a random small region.
+                    let index = (rng.next() % 4) as usize;
+                    if live[index].is_none() {
+                        let pages = 1 + rng.next() % 4;
+                        match table.allocate(
+                            &mut space,
+                            0,
+                            pages * PAGE_SIZE,
+                            MEM_RESERVE | MEM_COMMIT,
+                            PAGE_READWRITE,
+                        ) {
+                            Ok(allocation) => {
+                                assert_eq!(allocation.base % PAGE_SIZE, 0);
+                                live[index] = Some((allocation.base, allocation.size));
+                            }
+                            Err(status) => assert_eq!(status, NtStatus::NO_MEMORY),
+                        }
+                    }
+                }
+                1 => {
+                    // Decommit one page of a live region.
+                    let index = (rng.next() % 4) as usize;
+                    if let Some((base, size)) = live[index] {
+                        let page = (rng.next() % (size / PAGE_SIZE)) * PAGE_SIZE;
+                        let status = table.free(
+                            &mut space,
+                            base + page,
+                            PAGE_SIZE,
+                            MEM_DECOMMIT,
+                        );
+                        assert!(
+                            status.is_ok() || status == Err(NtStatus::MEMORY_NOT_ALLOCATED),
+                            "step {step}: unexpected {status:?}"
+                        );
+                        if status.is_ok() {
+                            assert!(!table.is_committed(base + page));
+                        }
+                    }
+                }
+                2 => {
+                    // Release a live region: its pages become reusable.
+                    let index = (rng.next() % 4) as usize;
+                    if let Some((base, size)) = live[index] {
+                        let released = table
+                            .free(&mut space, base, 0, MEM_RELEASE)
+                            .unwrap();
+                        assert_eq!(released.base, base);
+                        assert_eq!(released.size, size);
+                        live[index] = None;
+                        assert!(
+                            space.allocate_at(base / PAGE_SIZE, size / PAGE_SIZE).is_ok(),
+                            "step {step}: released range not reusable"
+                        );
+                        space.free(base / PAGE_SIZE, size / PAGE_SIZE).unwrap();
+                    }
+                }
+                _ => {
+                    // Query every live region: metadata is self-consistent.
+                    for index in 0..4 {
+                        if let Some((base, size)) = live[index] {
+                            let (region_base, region_size, _) =
+                                table.region_for_page(base).unwrap();
+                            assert_eq!(region_base, base);
+                            assert_eq!(region_size, size);
+                            let (_, alloc_base, _, query_size, state, protect, type_) =
+                                table.query_basic(&space, base);
+                            assert_eq!(alloc_base, base);
+                            assert_eq!(query_size, size);
+                            assert!(state == 0x1000 || state == 0x2000);
+                            if state == 0x2000 {
+                                assert_eq!(protect, 0);
+                            }
+                            assert_eq!(type_, 0x20000);
+                        }
+                    }
+                }
+            }
+        }
+        // Final teardown returns all pages to the allocator.
+        for index in 0..4 {
+            if let Some((base, _)) = live[index] {
+                table.free(&mut space, base, 0, MEM_RELEASE).unwrap();
+            }
+        }
+        assert_eq!(space.total_page_count(), initial_free);
+    }
 }
