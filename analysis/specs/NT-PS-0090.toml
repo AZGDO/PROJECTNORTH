@@ -1,0 +1,20 @@
+id = "NT-PS-0090"
+title = "ProcessHandleCount and ProcessAffinityMask length/copyback quirks"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_handle_count_affinity.py: Windows length, copyback, access, and lifecycle evidence", "cargo test --workspace: exact output-length quirk coverage", "scripts/run_boot_proof.py: query syscall regression proof"]
+
+[behavior]
+summary = "NtQueryInformationProcess class 20 (ProcessHandleCount) accepts exactly four or exactly eight bytes. Both forms return length four; the eight-byte form deterministically writes the same 32-bit handle count twice. Duplicating a handle increments the count and closing it decrements the count. Class 21 (ProcessAffinityMask) accepts exactly eight or exactly sixteen bytes. The eight-byte form returns length eight and writes the mask. The sixteen-byte form returns length sixteen but only writes the first eight bytes, preserving the caller's trailing bytes. Exact-length failures preserve output and ReturnLength. Both classes accept either PROCESS_QUERY_INFORMATION or PROCESS_QUERY_LIMITED_INFORMATION and reject zero access. The same marshalling change copies class 30's zero output even though the no-debugger status is a failure."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "current-process pseudo-handle or duplicated process handles", "proof world models a single fixed process handle table and a single-processor initial affinity"]
+requirements = ["implement the probed accepted/rejected length sets exactly", "derive handle count from live proof handles", "duplicate the 32-bit count in eight-byte ProcessHandleCount output while returning length four", "write only the first eight bytes of a sixteen-byte affinity-mask output while returning length sixteen", "preserve caller output and ReturnLength on exact-length failure", "copy class-30 zero output before returning STATUS_DEBUGGER_INACTIVE"]
+uncertainty = ["process-specific handle tables, cross-process handle ownership, dynamic affinity updates, multi-group affinity, and exact kernel copyback implementation remain unimplemented"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0090-blackbox-handle-count-affinity.json"
+script = "scripts/probe_nt_process_handle_count_affinity.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

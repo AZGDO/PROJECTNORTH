@@ -8814,10 +8814,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 &mut return_length,
             )
         } else {
-            north_core::system_calls::nt_query_process_basic_information(
+            let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+            north_core::system_calls::nt_query_process_information_with_handle_count(
                 argument1 as u32,
                 &mut output[..capacity],
                 &mut return_length,
+                handles.live_handle_count(),
             )
         };
         let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
@@ -8833,9 +8835,6 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
             }
         }
-        if status != north_core::NtStatus::SUCCESS {
-            return u64::from(status.0);
-        }
         if !is_thread
             && argument1 as u32
                 == north_core::system_calls::PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS
@@ -8843,8 +8842,28 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             let image_pointer = argument2.wrapping_add(16).to_le_bytes();
             output[8..16].copy_from_slice(&image_pointer);
         }
-        if !unsafe { write_user_memory(root, argument2, output.as_ptr(), return_length) } {
+        let copyback_length = if !is_thread
+            && argument1 as u32 == north_core::system_calls::PROCESS_HANDLE_COUNT_INFORMATION_CLASS
+        {
+            capacity
+        } else if !is_thread
+            && argument1 as u32 == north_core::system_calls::PROCESS_AFFINITY_MASK_INFORMATION_CLASS
+        {
+            8
+        } else {
+            return_length
+        };
+        let copyback_on_failure = !is_thread
+            && argument1 as u32
+                == north_core::system_calls::PROCESS_DEBUG_OBJECT_HANDLE_INFORMATION_CLASS
+            && status == north_core::NtStatus::DEBUGGER_INACTIVE;
+        if (status == north_core::NtStatus::SUCCESS || copyback_on_failure)
+            && !unsafe { write_user_memory(root, argument2, output.as_ptr(), copyback_length) }
+        {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if status != north_core::NtStatus::SUCCESS {
+            return u64::from(status.0);
         }
         serial::print_str(
             "NORTH: syscall thread process query proof ok

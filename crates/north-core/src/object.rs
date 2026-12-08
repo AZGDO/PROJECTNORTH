@@ -365,6 +365,11 @@ impl<const H: usize> HandleTable<H> {
     }
 
     #[must_use]
+    pub fn live_handle_count(&self) -> usize {
+        self.entries.iter().flatten().count()
+    }
+
+    #[must_use]
     pub fn handle_count_for_object(&self, object: usize, type_tag: ObjectTypeTag) -> usize {
         self.entries
             .iter()

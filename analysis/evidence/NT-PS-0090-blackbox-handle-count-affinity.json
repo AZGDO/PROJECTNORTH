@@ -1,0 +1,188 @@
+{
+  "access_matrix": {
+    "access_0": {
+      "affinity_16": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "affinity_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "handle_count_4": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "handle_count_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      }
+    },
+    "access_1000": {
+      "affinity_16": {
+        "output_hex": "ff000000000000000000a5a5a5a5a5a5",
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      "affinity_8": {
+        "output_hex": "ff00000000000000",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "handle_count_4": {
+        "output_hex": "6d000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "handle_count_8": {
+        "output_hex": "6d0000006d000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      }
+    },
+    "access_400": {
+      "affinity_16": {
+        "output_hex": "ff000000000000000000a5a5a5a5a5a5",
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      "affinity_8": {
+        "output_hex": "ff00000000000000",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "handle_count_4": {
+        "output_hex": "6d000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "handle_count_8": {
+        "output_hex": "6d0000006d000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      }
+    }
+  },
+  "count_lifecycle": [
+    {
+      "action": "initial",
+      "query": {
+        "output_hex": "6c000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      }
+    },
+    {
+      "action": "duplicate_0",
+      "duplicate_status": "0x0",
+      "query": {
+        "output_hex": "6d000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      }
+    },
+    {
+      "action": "duplicate_1",
+      "duplicate_status": "0x0",
+      "query": {
+        "output_hex": "6e000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      }
+    },
+    {
+      "action": "close_0",
+      "close": "0x0",
+      "query": {
+        "output_hex": "6d000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      }
+    },
+    {
+      "action": "close_1",
+      "close": "0x0",
+      "query": {
+        "output_hex": "6c000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      }
+    }
+  ],
+  "length_matrix": {
+    "class_20": {
+      "length_3": {
+        "output_hex": "a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "6c000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_5": {
+        "output_hex": "a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_7": {
+        "output_hex": "a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "6c0000006c000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_9": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_21": {
+      "length_15": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_16": {
+        "output_hex": "ff000000000000000000a5a5a5a5a5a5",
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      "length_17": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_7": {
+        "output_hex": "a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "ff00000000000000",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_9": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    }
+  }
+}

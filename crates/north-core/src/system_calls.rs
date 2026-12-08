@@ -4296,7 +4296,10 @@ pub const PROCESS_QUERY_LIMITED_INFORMATION_ACCESS: u32 = 0x1000;
 pub const PROCESS_TIMES_INFORMATION_CLASS: u32 = 4;
 pub const PROCESS_TIMES_INFORMATION_BYTES: usize = 32;
 pub const PROCESS_DEBUG_PORT_INFORMATION_CLASS: u32 = 7;
+pub const PROCESS_HANDLE_COUNT_INFORMATION_CLASS: u32 = 20;
+pub const PROCESS_AFFINITY_MASK_INFORMATION_CLASS: u32 = 21;
 pub const PROCESS_DEBUG_OBJECT_HANDLE_INFORMATION_CLASS: u32 = 30;
+pub const PROOF_PROCESS_AFFINITY_MASK: u64 = 1;
 pub const PROCESS_DEBUG_HANDLE_INFORMATION_BYTES: usize = 8;
 pub const PROOF_PROCESS_CREATION_TIME: u64 = 0x01dc_c000_0000_0000;
 
@@ -4342,6 +4345,8 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
         information_class,
         PROCESS_BASIC_INFORMATION_CLASS
             | PROCESS_TIMES_INFORMATION_CLASS
+            | PROCESS_HANDLE_COUNT_INFORMATION_CLASS
+            | PROCESS_AFFINITY_MASK_INFORMATION_CLASS
             | PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS
     ) && access & PROCESS_QUERY_LIMITED_INFORMATION_ACCESS != 0
 }
@@ -4360,6 +4365,10 @@ pub fn validate_process_query_class_length(
         PROCESS_BASIC_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_TIMES_INFORMATION_CLASS if length == PROCESS_TIMES_INFORMATION_BYTES => Ok(()),
         PROCESS_TIMES_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_HANDLE_COUNT_INFORMATION_CLASS if length == 4 || length == 8 => Ok(()),
+        PROCESS_HANDLE_COUNT_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_AFFINITY_MASK_INFORMATION_CLASS if length == 8 || length == 16 => Ok(()),
+        PROCESS_AFFINITY_MASK_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_DEBUG_PORT_INFORMATION_CLASS | PROCESS_DEBUG_OBJECT_HANDLE_INFORMATION_CLASS
             if length == PROCESS_DEBUG_HANDLE_INFORMATION_BYTES =>
         {
@@ -4432,6 +4441,15 @@ pub fn nt_query_process_basic_information(
     output: &mut [u8],
     return_length: &mut usize,
 ) -> NtStatus {
+    nt_query_process_information_with_handle_count(information_class, output, return_length, 0)
+}
+
+pub fn nt_query_process_information_with_handle_count(
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+    handle_count: usize,
+) -> NtStatus {
     if information_class == PROCESS_TIMES_INFORMATION_CLASS {
         if output.len() != PROCESS_TIMES_INFORMATION_BYTES {
             return NtStatus::INFO_LENGTH_MISMATCH;
@@ -4439,6 +4457,28 @@ pub fn nt_query_process_basic_information(
         output.fill(0);
         output[0..8].copy_from_slice(&PROOF_PROCESS_CREATION_TIME.to_le_bytes());
         *return_length = PROCESS_TIMES_INFORMATION_BYTES;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_HANDLE_COUNT_INFORMATION_CLASS {
+        if output.len() != 4 && output.len() != 8 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        let count32 = u32::try_from(handle_count)
+            .unwrap_or(u32::MAX)
+            .to_le_bytes();
+        output[0..4].copy_from_slice(&count32);
+        if output.len() == 8 {
+            output[4..8].copy_from_slice(&count32);
+        }
+        *return_length = 4;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_AFFINITY_MASK_INFORMATION_CLASS {
+        if output.len() != 8 && output.len() != 16 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[0..8].copy_from_slice(&PROOF_PROCESS_AFFINITY_MASK.to_le_bytes());
+        *return_length = output.len();
         return NtStatus::SUCCESS;
     }
     if information_class == PROCESS_DEBUG_PORT_INFORMATION_CLASS {
@@ -9634,6 +9674,49 @@ mod tests {
             handles.inspect(maximum).map(|(_, _, access)| access),
             Ok(THREAD_ALL_ACCESS)
         );
+    }
+
+    #[test]
+    fn process_handle_count_and_affinity_follow_length_quirks() {
+        let mut output = [0xa5u8; 16];
+        let mut return_length = 0xdeadusize;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_HANDLE_COUNT_INFORMATION_CLASS,
+                &mut output[..8],
+                &mut return_length,
+                0x1234
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 4);
+        assert_eq!(&output[..8], &[0x34, 0x12, 0, 0, 0x34, 0x12, 0, 0]);
+        output.fill(0xa5);
+        return_length = 0xdead;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_HANDLE_COUNT_INFORMATION_CLASS,
+                &mut output[..5],
+                &mut return_length,
+                3
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(return_length, 0xdead);
+        assert!(output[..5].iter().all(|byte| *byte == 0xa5));
+        output.fill(0xa5);
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_AFFINITY_MASK_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 16);
+        assert_eq!(u64::from_le_bytes(output[..8].try_into().unwrap()), 1);
+        assert!(output[8..].iter().all(|byte| *byte == 0xa5));
     }
 
     #[test]
