@@ -1,0 +1,41 @@
+id = "NT-KE-0105"
+title = "Mutant access masks and release access independence"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "cargo test --workspace: mutant access-mask and release host differential tests",
+  "scripts/probe_nt_mutant_access.py: Windows create/open/query/wait/release access behavior",
+]
+
+[behavior]
+summary = "Windows mutants expose query access bit 0x1 plus synchronization/standard access bits; low bit 0x2 is not openable through NtOpenMutant or the open-if path of NtCreateMutant. Creation nevertheless accepts the tested masks containing bit 0x2. NtReleaseMutant succeeds for an owning thread even through handles that lack query and synchronization access, including a zero-access create handle, so release authorization is ownership-based rather than MODIFY_STATE-access-based in the observed contract. Query still requires bit 0x1 and waiting still requires SYNCHRONIZE."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "each case uses a fresh initially owned named mutant",
+  "NtReleaseMutant is probed with its correct optional previous-count pointer parameter",
+]
+requirements = [
+  "NtOpenMutant with zero desired access fails with STATUS_ACCESS_DENIED when the object exists",
+  "NtOpenMutant with low bit 0x2 set fails with STATUS_ACCESS_DENIED when the object exists",
+  "NtOpenMutant with query access, SYNCHRONIZE, standard rights, or their combination within 0x001f0001 can succeed",
+  "a missing object name wins over access validation and returns STATUS_OBJECT_NAME_NOT_FOUND",
+  "NtCreateMutant accepts the probed desired-access masks even when low bit 0x2 is present",
+  "the open-if path for an existing mutant applies open-style access validation and rejects low bit 0x2",
+  "NtQueryMutant requires query access bit 0x1",
+  "waiting requires SYNCHRONIZE access",
+  "NtReleaseMutant succeeds for the owning thread through zero-access, query-only, and synchronization-only handles",
+]
+uncertainty = [
+  "exact generic-access mapping, ACCESS_SYSTEM_SECURITY behavior, and the complete valid-access bitmask remain unmeasured",
+  "the exact meaning or future status of low bit 0x2 is unknown; this spec only records the observed open rejection and create acceptance",
+  "previous-count output details, abandonment, recursive release ordering, and multi-thread race behavior remain outside this slice",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-KE-0105-blackbox-mutant-access.json"
+script = "scripts/probe_nt_mutant_access.py"
+notes = "Windows black-box evidence: open access 0/2/3/0x001f0002/0x001f0003 is denied for an existing mutant; query-only and synchronization-only opens succeed; query is denied without bit 0x1; release succeeds for the owner even through zero-access, query-only, and synchronization-only handles. A separate direct probe established that a missing name returns 0xc0000034 before access validation and that open-if existing rejects bit 0x2. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

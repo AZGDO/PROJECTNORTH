@@ -2029,8 +2029,12 @@ pub fn nt_close_semaphore_with_namespace<
 }
 
 pub const MUTANT_QUERY_STATE: u32 = 0x0001;
-pub const MUTANT_MODIFY_STATE: u32 = 0x0002;
-pub const MUTANT_ALL_ACCESS: u32 = 0x001f_0003;
+pub const MUTANT_RESERVED_ACCESS_0002: u32 = 0x0002;
+pub const MUTANT_ALL_ACCESS: u32 = 0x001f_0001;
+
+fn mutant_open_access_valid(desired_access: u32) -> bool {
+    desired_access != 0 && desired_access & MUTANT_RESERVED_ACCESS_0002 == 0
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MutantState {
@@ -2307,6 +2311,9 @@ pub fn nt_create_named_mutant<
             if !request.open_if {
                 return Err(NtStatus::OBJECT_NAME_COLLISION);
             }
+            if !mutant_open_access_valid(request.desired_access) {
+                return Err(NtStatus::ACCESS_DENIED);
+            }
             let handle = handles
                 .open(
                     objects,
@@ -2409,6 +2416,9 @@ pub fn nt_open_named_mutant<const N: usize, const H: usize, const ENTRIES: usize
     };
     if type_tag != ObjectTypeTag::Mutant {
         return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    if !mutant_open_access_valid(desired_access) {
+        return Err(NtStatus::ACCESS_DENIED);
     }
     let handle = handles
         .open_checked(
@@ -2583,7 +2593,7 @@ pub fn nt_release_mutant<
     scheduler: &mut Scheduler<THREADS>,
     handle: u32,
 ) -> NtStatus {
-    let object = match handles.resolve(handle, ObjectTypeTag::Mutant, MUTANT_MODIFY_STATE) {
+    let object = match handles.resolve(handle, ObjectTypeTag::Mutant, 0) {
         Ok(object) => object,
         Err(error) => return event_status_error(error),
     };
@@ -8810,6 +8820,114 @@ mod tests {
     }
 
     #[test]
+    fn mutant_open_rejects_zero_access_and_reserved_bit_two() {
+        let mut objects = ObjectTable::<3>::new();
+        let mut handles = HandleTable::<6>::new();
+        let mut mutants = MutantObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<2>::new(true);
+        let scheduler = Scheduler::<1>::new();
+        let created = nt_create_named_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            &mut directory,
+            &scheduler,
+            named_mutant_request("AccessMutant", false),
+        )
+        .unwrap();
+        for denied in [
+            0,
+            MUTANT_RESERVED_ACCESS_0002,
+            MUTANT_ALL_ACCESS | MUTANT_RESERVED_ACCESS_0002,
+        ] {
+            assert_eq!(
+                nt_open_named_mutant(
+                    &mut objects,
+                    &mut handles,
+                    &directory,
+                    "AccessMutant",
+                    denied,
+                    true,
+                    &[],
+                ),
+                Err(NtStatus::ACCESS_DENIED)
+            );
+            let mut request = named_mutant_request("AccessMutant", true);
+            request.desired_access = denied;
+            assert_eq!(
+                nt_create_named_mutant(
+                    &mut objects,
+                    &mut handles,
+                    &mut mutants,
+                    &mut directory,
+                    &scheduler,
+                    request,
+                ),
+                Err(NtStatus::ACCESS_DENIED)
+            );
+        }
+        assert_eq!(
+            nt_open_named_mutant(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "MissingAccessMutant",
+                MUTANT_RESERVED_ACCESS_0002,
+                true,
+                &[],
+            ),
+            Err(NtStatus::OBJECT_NAME_NOT_FOUND)
+        );
+        let opened = nt_open_named_mutant(
+            &mut objects,
+            &mut handles,
+            &directory,
+            "AccessMutant",
+            MUTANT_ALL_ACCESS,
+            true,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(opened.1, created.object);
+        nt_create_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            &scheduler,
+            MUTANT_ALL_ACCESS | MUTANT_RESERVED_ACCESS_0002,
+            false,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn mutant_release_is_ownership_based_rather_than_access_based() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut mutants = MutantObjectTable::<1, 1>::new();
+        let mut scheduler = Scheduler::<1>::new();
+        let thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let (handle, _object) = nt_create_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            &scheduler,
+            0,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            nt_query_mutant(&objects, &handles, &mutants, &scheduler, handle),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            nt_release_mutant(&mut objects, &handles, &mut mutants, &mut scheduler, handle,),
+            NtStatus::SUCCESS
+        );
+    }
+
+    #[test]
     fn final_named_mutant_close_removes_namespace_and_allows_recreate() {
         let mut objects = ObjectTable::<4>::new();
         let mut handles = HandleTable::<4>::new();
@@ -9861,7 +9979,7 @@ mod tests {
                 &mut scheduler,
                 query_only,
             ),
-            NtStatus::ACCESS_DENIED
+            NtStatus::MUTANT_NOT_OWNED
         );
     }
 

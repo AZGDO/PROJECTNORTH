@@ -1,0 +1,327 @@
+{
+  "probe": "mutant access masks and release",
+  "pid": 3416,
+  "create_cases": [
+    {
+      "access": "0x0",
+      "create": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0,
+        "bytes": null
+      },
+      "wait_zero": "0xc0000022",
+      "release": {
+        "status": "0x0"
+      }
+    },
+    {
+      "access": "0x1",
+      "create": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8,
+        "bytes": "0000000001000000"
+      },
+      "wait_zero": "0xc0000022",
+      "release": {
+        "status": "0x0"
+      }
+    },
+    {
+      "access": "0x2",
+      "create": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0,
+        "bytes": null
+      },
+      "wait_zero": "0xc0000022",
+      "release": {
+        "status": "0x0"
+      }
+    },
+    {
+      "access": "0x3",
+      "create": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8,
+        "bytes": "0000000001000000"
+      },
+      "wait_zero": "0xc0000022",
+      "release": {
+        "status": "0x0"
+      }
+    },
+    {
+      "access": "0x100000",
+      "create": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0,
+        "bytes": null
+      },
+      "wait_zero": "0x0",
+      "release": {
+        "status": "0x0"
+      }
+    },
+    {
+      "access": "0x110000",
+      "create": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0,
+        "bytes": null
+      },
+      "wait_zero": "0x0",
+      "release": {
+        "status": "0x0"
+      }
+    },
+    {
+      "access": "0x1f0000",
+      "create": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0,
+        "bytes": null
+      },
+      "wait_zero": "0x0",
+      "release": {
+        "status": "0x0"
+      }
+    },
+    {
+      "access": "0x1f0001",
+      "create": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8,
+        "bytes": "0000000001000000"
+      },
+      "wait_zero": "0x0",
+      "release": {
+        "status": "0x0"
+      }
+    },
+    {
+      "access": "0x1f0002",
+      "create": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0,
+        "bytes": null
+      },
+      "wait_zero": "0x0",
+      "release": {
+        "status": "0x0"
+      }
+    },
+    {
+      "access": "0x1f0003",
+      "create": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8,
+        "bytes": "0000000001000000"
+      },
+      "wait_zero": "0x0",
+      "release": {
+        "status": "0x0"
+      }
+    }
+  ],
+  "open_cases": [
+    {
+      "access": "0x0",
+      "create_owner": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "access": "0x1",
+      "create_owner": "0x0",
+      "open": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8,
+        "bytes": "0000000001000000"
+      },
+      "release": {
+        "status": "0x0"
+      }
+    },
+    {
+      "access": "0x2",
+      "create_owner": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "access": "0x3",
+      "create_owner": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "access": "0x100000",
+      "create_owner": "0x0",
+      "open": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0,
+        "bytes": null
+      },
+      "release": {
+        "status": "0x0"
+      }
+    },
+    {
+      "access": "0x110000",
+      "create_owner": "0x0",
+      "open": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0,
+        "bytes": null
+      },
+      "release": {
+        "status": "0x0"
+      }
+    },
+    {
+      "access": "0x1f0000",
+      "create_owner": "0x0",
+      "open": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0xc0000022",
+        "returned": 0,
+        "bytes": null
+      },
+      "release": {
+        "status": "0x0"
+      }
+    },
+    {
+      "access": "0x1f0001",
+      "create_owner": "0x0",
+      "open": "0x0",
+      "handle": true,
+      "query": {
+        "status": "0x0",
+        "returned": 8,
+        "bytes": "0000000001000000"
+      },
+      "release": {
+        "status": "0x0"
+      }
+    },
+    {
+      "access": "0x1f0002",
+      "create_owner": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "access": "0x1f0003",
+      "create_owner": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    }
+  ],
+  "open_if_cases": [
+    {
+      "access": "0x0",
+      "create_owner": "0x0",
+      "open_if_create": "0xc0000022",
+      "handle": false
+    },
+    {
+      "access": "0x1",
+      "create_owner": "0x0",
+      "open_if_create": "0x40000000",
+      "handle": true
+    },
+    {
+      "access": "0x2",
+      "create_owner": "0x0",
+      "open_if_create": "0xc0000022",
+      "handle": false
+    },
+    {
+      "access": "0x3",
+      "create_owner": "0x0",
+      "open_if_create": "0xc0000022",
+      "handle": false
+    },
+    {
+      "access": "0x100000",
+      "create_owner": "0x0",
+      "open_if_create": "0x40000000",
+      "handle": true
+    },
+    {
+      "access": "0x110000",
+      "create_owner": "0x0",
+      "open_if_create": "0x40000000",
+      "handle": true
+    },
+    {
+      "access": "0x1f0000",
+      "create_owner": "0x0",
+      "open_if_create": "0x40000000",
+      "handle": true
+    },
+    {
+      "access": "0x1f0001",
+      "create_owner": "0x0",
+      "open_if_create": "0x40000000",
+      "handle": true
+    },
+    {
+      "access": "0x1f0002",
+      "create_owner": "0x0",
+      "open_if_create": "0xc0000022",
+      "handle": false
+    },
+    {
+      "access": "0x1f0003",
+      "create_owner": "0x0",
+      "open_if_create": "0xc0000022",
+      "handle": false
+    }
+  ],
+  "missing_name_cases": [
+    {
+      "access": "0x0",
+      "open_missing": "0xc0000034",
+      "handle": false
+    },
+    {
+      "access": "0x2",
+      "open_missing": "0xc0000034",
+      "handle": false
+    },
+    {
+      "access": "0x1f0003",
+      "open_missing": "0xc0000034",
+      "handle": false
+    }
+  ]
+}
