@@ -4293,6 +4293,12 @@ pub const THREAD_PRIORITY_INFORMATION_CLASS: u32 = 2;
 pub const THREAD_BASE_PRIORITY_INFORMATION_CLASS: u32 = 3;
 pub const THREAD_AFFINITY_MASK_INFORMATION_CLASS: u32 = 4;
 pub const THREAD_IDEAL_PROCESSOR_INFORMATION_CLASS: u32 = 13;
+pub const THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS: u32 = 9;
+pub const THREAD_SYSTEM_THREAD_INFORMATION_CLASS: u32 = 40;
+pub const THREAD_SYSTEM_THREAD_INFORMATION_BYTES: usize = 80;
+pub const PROOF_THREAD_START_ADDRESS: u64 = 0x0000_0100_0000_0000;
+pub const PROOF_THREAD_UNIQUE_ID: u64 = 2;
+pub const PROOF_THREAD_OWNER_PROCESS_UNIQUE_ID: u64 = 4;
 pub const THREAD_GROUP_INFORMATION_CLASS: u32 = 30;
 pub const THREAD_ACTUAL_GROUP_AFFINITY_INFORMATION_CLASS: u32 = 41;
 pub const THREAD_QUERY_INFORMATION_ACCESS: u32 = 0x40;
@@ -4802,6 +4808,7 @@ pub fn thread_query_access_allowed(information_class: u32, access: u32) -> bool 
             | THREAD_HETEROGENEOUS_CPU_POLICY_INFORMATION_CLASS
             | THREAD_SELECTED_CPU_SETS_INFORMATION_CLASS
             | THREAD_NAME_INFORMATION_CLASS
+            | THREAD_SYSTEM_THREAD_INFORMATION_CLASS
             | THREAD_DYNAMIC_CODE_POLICY_INFORMATION_CLASS
             | THREAD_EXPLICIT_CASE_SENSITIVITY_INFORMATION_CLASS
             | THREAD_SUBSYSTEM_INFORMATION_CLASS
@@ -4965,6 +4972,16 @@ pub fn validate_thread_query_class_length(
         THREAD_BASIC_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         THREAD_TIMES_INFORMATION_CLASS if length == THREAD_TIMES_INFORMATION_BYTES => Ok(()),
         THREAD_TIMES_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS if length == 8 => Ok(()),
+        THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS => {
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        }
+        THREAD_SYSTEM_THREAD_INFORMATION_CLASS
+            if length == THREAD_SYSTEM_THREAD_INFORMATION_BYTES =>
+        {
+            Ok(())
+        }
+        THREAD_SYSTEM_THREAD_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         THREAD_PERFORMANCE_COUNT_INFORMATION_CLASS if length == 8 => Ok(()),
         THREAD_PERFORMANCE_COUNT_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         THREAD_AM_I_LAST_THREAD_INFORMATION_CLASS
@@ -5035,6 +5052,35 @@ pub fn nt_query_thread_basic_information(
 ) -> NtStatus {
     if information_class == THREAD_NAME_INFORMATION_CLASS {
         return nt_query_thread_name_information(output, return_length, 0);
+    }
+    if information_class == THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS {
+        if output.len() != 8 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.copy_from_slice(&PROOF_THREAD_START_ADDRESS.to_le_bytes());
+        *return_length = 8;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == THREAD_SYSTEM_THREAD_INFORMATION_CLASS {
+        if output.len() != THREAD_SYSTEM_THREAD_INFORMATION_BYTES {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[0..8].copy_from_slice(&0u64.to_le_bytes());
+        output[8..16].copy_from_slice(&0u64.to_le_bytes());
+        output[16..24].copy_from_slice(&PROOF_PROCESS_CREATION_TIME.to_le_bytes());
+        output[24..28].copy_from_slice(&0u32.to_le_bytes());
+        output[32..40].copy_from_slice(&PROOF_THREAD_START_ADDRESS.to_le_bytes());
+        output[40..48].copy_from_slice(&PROOF_THREAD_OWNER_PROCESS_UNIQUE_ID.to_le_bytes());
+        output[48..56].copy_from_slice(&PROOF_THREAD_UNIQUE_ID.to_le_bytes());
+        output[56..60]
+            .copy_from_slice(&PROOF_THREAD_PRIORITY.load(Ordering::Relaxed).to_le_bytes());
+        let actual_base = (6 + (PROOF_THREAD_BASE_PRIORITY.load(Ordering::Relaxed) as i32)) as u32;
+        output[60..64].copy_from_slice(&actual_base.to_le_bytes());
+        output[64..68].copy_from_slice(&0u32.to_le_bytes());
+        output[68..72].copy_from_slice(&2u32.to_le_bytes());
+        output[72..76].copy_from_slice(&6u32.to_le_bytes());
+        *return_length = THREAD_SYSTEM_THREAD_INFORMATION_BYTES;
+        return NtStatus::SUCCESS;
     }
     if matches!(
         information_class,
@@ -11110,6 +11156,66 @@ mod tests {
             nt_set_process_priority_boost(&[0; 3]),
             NtStatus::INFO_LENGTH_MISMATCH
         );
+    }
+
+    #[test]
+    fn thread_execution_metadata_queries_write_exact_sparse_layouts() {
+        let mut start = [0xa5u8; 8];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_thread_basic_information(
+                THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS,
+                &mut start,
+                &mut return_length
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(start, PROOF_THREAD_START_ADDRESS.to_le_bytes());
+        assert_eq!(return_length, 8);
+        assert!(thread_query_access_allowed(
+            THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS,
+            THREAD_QUERY_INFORMATION_ACCESS
+        ));
+        assert!(!thread_query_access_allowed(
+            THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS,
+            THREAD_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
+
+        let mut output = [0xa5u8; THREAD_SYSTEM_THREAD_INFORMATION_BYTES];
+        return_length = 0;
+        assert_eq!(
+            nt_query_thread_basic_information(
+                THREAD_SYSTEM_THREAD_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, THREAD_SYSTEM_THREAD_INFORMATION_BYTES);
+        assert_eq!(output[0..16], [0; 16]);
+        assert_eq!(output[16..24], PROOF_PROCESS_CREATION_TIME.to_le_bytes());
+        assert_eq!(output[24..28], [0; 4]);
+        assert_eq!(output[28..32], [0xa5; 4]);
+        assert_eq!(output[32..40], PROOF_THREAD_START_ADDRESS.to_le_bytes());
+        assert_eq!(
+            output[40..48],
+            PROOF_THREAD_OWNER_PROCESS_UNIQUE_ID.to_le_bytes()
+        );
+        assert_eq!(output[48..56], PROOF_THREAD_UNIQUE_ID.to_le_bytes());
+        assert_eq!(
+            output[56..60],
+            PROOF_THREAD_PRIORITY.load(Ordering::Relaxed).to_le_bytes()
+        );
+        let actual_base = (6 + (PROOF_THREAD_BASE_PRIORITY.load(Ordering::Relaxed) as i32)) as u32;
+        assert_eq!(output[60..64], actual_base.to_le_bytes());
+        assert_eq!(output[64..68], 0u32.to_le_bytes());
+        assert_eq!(output[68..72], 2u32.to_le_bytes());
+        assert_eq!(output[72..76], 6u32.to_le_bytes());
+        assert_eq!(output[76..80], [0xa5; 4]);
+        assert!(thread_query_access_allowed(
+            THREAD_SYSTEM_THREAD_INFORMATION_CLASS,
+            THREAD_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
     }
 
     #[test]

@@ -9293,6 +9293,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         {
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
+        let wrong_pseudo = if is_thread {
+            argument0 == 0xffff_ffff_ffff_ffffu64
+        } else {
+            argument0 == 0xffff_ffff_ffff_fffeu64
+        };
+        if wrong_pseudo {
+            return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+        }
         if argument0 != pseudo {
             let Ok(handle) = u32::try_from(argument0) else {
                 return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
@@ -9412,10 +9420,21 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             && argument1 as u32
                 == north_core::system_calls::PROCESS_DEBUG_OBJECT_HANDLE_INFORMATION_CLASS
             && status == north_core::NtStatus::DEBUGGER_INACTIVE;
-        if (status == north_core::NtStatus::SUCCESS || copyback_on_failure)
-            && !unsafe { write_user_memory(root, argument2, output.as_ptr(), copyback_length) }
-        {
-            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        if status == north_core::NtStatus::SUCCESS || copyback_on_failure {
+            let sparse_system_thread = is_thread
+                && argument1 as u32
+                    == north_core::system_calls::THREAD_SYSTEM_THREAD_INFORMATION_CLASS;
+            let copy_failed = if sparse_system_thread {
+                !unsafe { write_user_memory(root, argument2, output.as_ptr(), 28) }
+                    || !unsafe {
+                        write_user_memory(root, argument2 + 32, output[32..76].as_ptr(), 44)
+                    }
+            } else {
+                !unsafe { write_user_memory(root, argument2, output.as_ptr(), copyback_length) }
+            };
+            if copy_failed {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
         }
         if status != north_core::NtStatus::SUCCESS {
             return u64::from(status.0);
