@@ -15,10 +15,10 @@ NORTH: usable frames 19659 span 0x1000..0x7e77000
 NORTH: acpi rsdp rev2 xsdt 0x777d0e8
 NORTH: acpi xsdt entries 6 apic1 facp1 hpet1
 NORTH: madt lapic 0xfee00000 cpus1/1 x2apic0/0 ioapic1 iso5
-NORTH: apic timer lapic1 isa1 spins11082
-NORTH: hpet lapic_hz 1019178082 period_fs 10000000 ticks 100010
+NORTH: apic timer lapic1 isa2 spins10317
+NORTH: hpet lapic_hz 1020095578 period_fs 10000000 ticks 100022
 NORTH: finite timeout expiry proof expired 1 queued 0 state Ready ok true
-NORTH: irq dispatcher timer base 5 observed 9 expired1 wake1 spins39483
+NORTH: irq dispatcher timer base 5 observed 9 expired1 wake1 spins37544
 NORTH: cpu nx1 x2apic0 invariant_tsc0 smep0 smap0 avx0
 NORTH: paging memory probe ok1 frame 0x1000
 NORTH: frame lifecycle alloc 0x1000 free_result Ok(()) free_frames 19658->19659
@@ -28,10 +28,10 @@ NORTH: kernel context entered
 NORTH: kernel context roundtrip seen1 selected1
 NORTH: kernel wait thread resumed
 NORTH: kernel wait wakeup ok1 waiting1 terminated1
-NORTH: preemptive context switches a1 b1 switches6 spins10601
-NORTH: demand fault resolved cr2 0xc0200000 rip 0x5b7790d
+NORTH: preemptive context switches a1 b1 switches6 spins11142
+NORTH: demand fault resolved cr2 0xc0200000 rip 0x5b7793d
 NORTH: demand paging read ok1
-NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5b77d02
+NORTH: write fault resolved cr2 0xc0201000 error 0x3 rip 0x5b77d32
 NORTH: write protect fault ok1
 NORTH: process address teardown ok1 root 0x10000
 NORTH: process address space isolated1 root 0xc000
@@ -949,5 +949,5 @@ NORTH: memory syscall section map proof ok
 NORTH: memory syscall section unmap proof ok
 NORTH: memory syscall section unmap proof ok
 NORTH: exception vector 0 error 0x0 rip 0x10000008eaa
-NORTH: perf syscall cycles 0xf9ff36
+NORTH: perf syscall cycles 0x120b9a0
 NORTH: controlled bugcheck exception

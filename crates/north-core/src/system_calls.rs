@@ -4295,6 +4295,9 @@ pub const PROCESS_QUERY_INFORMATION_ACCESS: u32 = 0x400;
 pub const PROCESS_QUERY_LIMITED_INFORMATION_ACCESS: u32 = 0x1000;
 pub const PROCESS_TIMES_INFORMATION_CLASS: u32 = 4;
 pub const PROCESS_TIMES_INFORMATION_BYTES: usize = 32;
+pub const PROCESS_DEBUG_PORT_INFORMATION_CLASS: u32 = 7;
+pub const PROCESS_DEBUG_OBJECT_HANDLE_INFORMATION_CLASS: u32 = 30;
+pub const PROCESS_DEBUG_HANDLE_INFORMATION_BYTES: usize = 8;
 pub const PROOF_PROCESS_CREATION_TIME: u64 = 0x01dc_c000_0000_0000;
 
 /// Narrow NtQueryInformationThread ThreadBasicInformation foundation for the
@@ -4331,8 +4334,16 @@ pub fn nt_validate_thread_query_handle<const H: usize>(
 }
 
 #[must_use]
-pub fn process_query_access_allowed(access: u32) -> bool {
-    access & (PROCESS_QUERY_INFORMATION_ACCESS | PROCESS_QUERY_LIMITED_INFORMATION_ACCESS) != 0
+pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool {
+    if access & PROCESS_QUERY_INFORMATION_ACCESS != 0 {
+        return true;
+    }
+    matches!(
+        information_class,
+        PROCESS_BASIC_INFORMATION_CLASS
+            | PROCESS_TIMES_INFORMATION_CLASS
+            | PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS
+    ) && access & PROCESS_QUERY_LIMITED_INFORMATION_ACCESS != 0
 }
 
 #[must_use]
@@ -4349,6 +4360,14 @@ pub fn validate_process_query_class_length(
         PROCESS_BASIC_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_TIMES_INFORMATION_CLASS if length == PROCESS_TIMES_INFORMATION_BYTES => Ok(()),
         PROCESS_TIMES_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_DEBUG_PORT_INFORMATION_CLASS | PROCESS_DEBUG_OBJECT_HANDLE_INFORMATION_CLASS
+            if length == PROCESS_DEBUG_HANDLE_INFORMATION_BYTES =>
+        {
+            Ok(())
+        }
+        PROCESS_DEBUG_PORT_INFORMATION_CLASS | PROCESS_DEBUG_OBJECT_HANDLE_INFORMATION_CLASS => {
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        }
         PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS
             if length >= PROCESS_IMAGE_FILE_NAME_INFORMATION_BYTES =>
         {
@@ -4421,6 +4440,22 @@ pub fn nt_query_process_basic_information(
         output[0..8].copy_from_slice(&PROOF_PROCESS_CREATION_TIME.to_le_bytes());
         *return_length = PROCESS_TIMES_INFORMATION_BYTES;
         return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_DEBUG_PORT_INFORMATION_CLASS {
+        if output.len() != PROCESS_DEBUG_HANDLE_INFORMATION_BYTES {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.fill(0);
+        *return_length = PROCESS_DEBUG_HANDLE_INFORMATION_BYTES;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_DEBUG_OBJECT_HANDLE_INFORMATION_CLASS {
+        if output.len() != PROCESS_DEBUG_HANDLE_INFORMATION_BYTES {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.fill(0);
+        *return_length = PROCESS_DEBUG_HANDLE_INFORMATION_BYTES;
+        return NtStatus::DEBUGGER_INACTIVE;
     }
     if information_class == PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS {
         // ProcessImageFileName marshals a UNICODE_STRING followed inline by
@@ -9602,6 +9637,46 @@ mod tests {
     }
 
     #[test]
+    fn process_debug_query_classes_have_exact_no_debugger_semantics() {
+        let mut output = [0xa5u8; PROCESS_DEBUG_HANDLE_INFORMATION_BYTES];
+        let mut return_length = 0xdeadusize;
+        assert_eq!(
+            nt_query_process_basic_information(
+                PROCESS_DEBUG_PORT_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 8);
+        assert!(output.iter().all(|byte| *byte == 0));
+        output.fill(0xa5);
+        return_length = 0xdead;
+        assert_eq!(
+            nt_query_process_basic_information(
+                PROCESS_DEBUG_OBJECT_HANDLE_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length
+            ),
+            NtStatus::DEBUGGER_INACTIVE
+        );
+        assert_eq!(return_length, 8);
+        assert!(output.iter().all(|byte| *byte == 0));
+        output.fill(0xa5);
+        return_length = 0xdead;
+        assert_eq!(
+            nt_query_process_basic_information(
+                PROCESS_DEBUG_PORT_INFORMATION_CLASS,
+                &mut output[..7],
+                &mut return_length
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(return_length, 0xdead);
+        assert!(output[..7].iter().all(|byte| *byte == 0xa5));
+    }
+
+    #[test]
     fn process_thread_query_handle_validation_matches_type_and_access() {
         let mut objects = ObjectTable::<3>::new();
         let mut handles = HandleTable::<4>::new();
@@ -9640,12 +9715,25 @@ mod tests {
             Err(NtStatus::OBJECT_TYPE_MISMATCH)
         );
         assert!(process_query_access_allowed(
+            PROCESS_TIMES_INFORMATION_CLASS,
             PROCESS_QUERY_INFORMATION_ACCESS
         ));
         assert!(process_query_access_allowed(
+            PROCESS_TIMES_INFORMATION_CLASS,
             PROCESS_QUERY_LIMITED_INFORMATION_ACCESS
         ));
-        assert!(!process_query_access_allowed(0));
+        assert!(!process_query_access_allowed(
+            PROCESS_TIMES_INFORMATION_CLASS,
+            0
+        ));
+        assert!(!process_query_access_allowed(
+            PROCESS_DEBUG_PORT_INFORMATION_CLASS,
+            PROCESS_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
+        assert!(process_query_access_allowed(
+            PROCESS_DEBUG_PORT_INFORMATION_CLASS,
+            PROCESS_QUERY_INFORMATION_ACCESS
+        ));
         assert!(thread_query_access_allowed(THREAD_QUERY_INFORMATION_ACCESS));
         assert!(thread_query_access_allowed(
             THREAD_QUERY_LIMITED_INFORMATION_ACCESS
