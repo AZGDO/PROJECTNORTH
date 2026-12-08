@@ -4722,7 +4722,7 @@ fn map_token_access(mut desired_access: u32) -> Result<u32, NtStatus> {
     }
     if desired_access & access_rights::GENERIC_READ != 0 {
         desired_access &= !access_rights::GENERIC_READ;
-        desired_access |= access_rights::READ_CONTROL | TOKEN_QUERY_ACCESS;
+        desired_access |= access_rights::READ_CONTROL | TOKEN_QUERY_ACCESS | TOKEN_DUPLICATE_ACCESS;
     }
     if desired_access & access_rights::GENERIC_WRITE != 0 {
         desired_access &= !access_rights::GENERIC_WRITE;
@@ -6413,6 +6413,119 @@ mod thread_token_tests {
             Err(NtStatus::ACCESS_DENIED)
         );
     }
+
+    #[test]
+    fn duplicate_token_transforms_type_and_inherits_zero_access() {
+        let mut objects = crate::object::ObjectTable::<16>::new();
+        let mut handles = crate::object::HandleTable::<16>::new();
+        let source = nt_open_process_token(
+            &mut objects,
+            &mut handles,
+            u32::MAX,
+            TOKEN_QUERY_ACCESS | TOKEN_DUPLICATE_ACCESS,
+        )
+        .expect("source token");
+        let primary = nt_duplicate_token(
+            &mut objects,
+            &mut handles,
+            source,
+            1,
+            TOKEN_QUERY_ACCESS,
+            None,
+        )
+        .expect("primary duplicate");
+        let impersonation = nt_duplicate_token(
+            &mut objects,
+            &mut handles,
+            source,
+            2,
+            TOKEN_QUERY_ACCESS,
+            Some(2),
+        )
+        .expect("impersonation duplicate");
+        let inherited = nt_duplicate_token(&mut objects, &mut handles, source, 1, 0, None)
+            .expect("zero-access duplicate");
+        let user = crate::security::Sid::new(
+            [0, 0, 0, 0, 0, 5],
+            [21, 1001, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            2,
+        );
+        let token = AccessToken::<4>::new(0x3e7, user, crate::security::TokenType::Primary)
+            .expect("access token");
+        let mut dword = [0u8; 4];
+        assert_eq!(
+            nt_query_information_token(&objects, &handles, &token, primary, 8, &mut dword, 0),
+            Ok(4)
+        );
+        assert_eq!(u32::from_le_bytes(dword), 1);
+        assert_eq!(
+            nt_query_information_token(&objects, &handles, &token, impersonation, 8, &mut dword, 0),
+            Ok(4)
+        );
+        assert_eq!(u32::from_le_bytes(dword), 2);
+        assert_eq!(
+            nt_query_information_token(&objects, &handles, &token, impersonation, 9, &mut dword, 0),
+            Ok(4)
+        );
+        assert_eq!(u32::from_le_bytes(dword), 2);
+        assert_eq!(
+            nt_query_information_token(&objects, &handles, &token, inherited, 8, &mut dword, 0),
+            Ok(4)
+        );
+        let mut stats_primary = [0u8; 0x38];
+        let mut stats_impersonation = [0u8; 0x38];
+        assert_eq!(
+            nt_query_information_token(
+                &objects,
+                &handles,
+                &token,
+                primary,
+                10,
+                &mut stats_primary,
+                0
+            ),
+            Ok(0x38)
+        );
+        assert_eq!(
+            nt_query_information_token(
+                &objects,
+                &handles,
+                &token,
+                impersonation,
+                10,
+                &mut stats_impersonation,
+                0,
+            ),
+            Ok(0x38)
+        );
+        assert_ne!(stats_primary[0..8], stats_impersonation[0..8]);
+        assert_eq!(stats_primary[8..16], stats_impersonation[8..16]);
+        assert_eq!(
+            nt_duplicate_token(
+                &mut objects,
+                &mut handles,
+                source,
+                2,
+                TOKEN_QUERY_ACCESS,
+                Some(4)
+            ),
+            Err(NtStatus::BAD_IMPERSONATION_LEVEL)
+        );
+        let query_only =
+            nt_open_process_token(&mut objects, &mut handles, u32::MAX, TOKEN_QUERY_ACCESS)
+                .expect("query-only token");
+        assert_eq!(
+            nt_duplicate_token(
+                &mut objects,
+                &mut handles,
+                query_only,
+                1,
+                TOKEN_QUERY_ACCESS,
+                None
+            ),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+    }
 }
 
 #[cfg(test)]
@@ -6825,31 +6938,47 @@ pub fn nt_set_information_key<const N: usize, const H: usize>(
     }
     Ok(())
 }
-/// Narrow NtDuplicateToken: validates the token type exactly as probed and
-/// duplicates the token object into a new handle. Impersonation levels and
-/// effective-only filtering are not implemented.
+/// Narrow NtDuplicateToken: validates token type and TOKEN_DUPLICATE source
+/// access, copies token identity into a fresh object, and applies the requested
+/// token type/impersonation-level metadata. A zero desired access duplicates
+/// the source handle's access exactly as probed.
 pub fn nt_duplicate_token<const N: usize, const H: usize>(
     objects: &mut ObjectTable<N>,
     handles: &mut HandleTable<H>,
     source_handle: u32,
     token_type: u32,
     desired_access: u32,
+    impersonation_level: Option<u32>,
 ) -> Result<u32, NtStatus> {
     if !(1..=2).contains(&token_type) {
         return Err(NtStatus::INVALID_PARAMETER);
     }
-    let (source_index, object_type, _) = handles
+    let (_source_index, object_type, source_access) = handles
         .inspect(source_handle)
         .map_err(|_| NtStatus::INVALID_HANDLE)?;
     if object_type != ObjectTypeTag::Token {
         return Err(NtStatus::OBJECT_TYPE_MISMATCH);
     }
-    let metadata = objects
-        .metadata(source_index, ObjectTypeTag::Token)
-        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if source_access & TOKEN_DUPLICATE_ACCESS == 0 {
+        return Err(NtStatus::ACCESS_DENIED);
+    }
+    let level = impersonation_level.unwrap_or(0);
+    if token_type == 2 && level > 3 {
+        return Err(NtStatus::BAD_IMPERSONATION_LEVEL);
+    }
+    let mapped_access = if desired_access == 0 {
+        source_access
+    } else {
+        map_token_access(desired_access)?
+    };
     let object = objects
         .create(ObjectTypeTag::Token)
         .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+    let metadata = if token_type == 1 {
+        TOKEN_METADATA_TYPE_PRIMARY
+    } else {
+        token_metadata_impersonation(level as u8)
+    };
     if objects
         .set_metadata(object, ObjectTypeTag::Token, metadata)
         .is_err()
@@ -6857,7 +6986,7 @@ pub fn nt_duplicate_token<const N: usize, const H: usize>(
         let _ = objects.dereference(object, ObjectTypeTag::Token);
         return Err(NtStatus::UNSUCCESSFUL);
     }
-    match handles.open(objects, object, ObjectTypeTag::Token, desired_access) {
+    match handles.open(objects, object, ObjectTypeTag::Token, mapped_access) {
         Ok(handle) => Ok(handle),
         Err(_) => {
             let _ = objects.dereference(object, ObjectTypeTag::Token);
@@ -13535,13 +13664,21 @@ mod tests {
         let handle = handles
             .open(&mut objects, object, ObjectTypeTag::Token, 0x1f0003)
             .unwrap();
-        assert!(nt_duplicate_token(&mut objects, &mut handles, handle, 1, 0x1f0003).is_ok());
+        assert!(nt_duplicate_token(
+            &mut objects,
+            &mut handles,
+            handle,
+            1,
+            TOKEN_ALL_ACCESS,
+            None
+        )
+        .is_ok());
         assert_eq!(
-            nt_duplicate_token(&mut objects, &mut handles, handle, 3, 0x1f0003),
+            nt_duplicate_token(&mut objects, &mut handles, handle, 3, 0x1f0003, None),
             Err(NtStatus::INVALID_PARAMETER)
         );
         assert_eq!(
-            nt_duplicate_token(&mut objects, &mut handles, 0xdead, 1, 0x1f0003),
+            nt_duplicate_token(&mut objects, &mut handles, 0xdead, 1, 0x1f0003, None),
             Err(NtStatus::INVALID_HANDLE)
         );
         let event_object = objects.create(ObjectTypeTag::Event).unwrap();
@@ -13549,7 +13686,7 @@ mod tests {
             .open(&mut objects, event_object, ObjectTypeTag::Event, 0x1f0003)
             .unwrap();
         assert_eq!(
-            nt_duplicate_token(&mut objects, &mut handles, event_handle, 1, 0x1f0003),
+            nt_duplicate_token(&mut objects, &mut handles, event_handle, 1, 0x1f0003, None),
             Err(NtStatus::OBJECT_TYPE_MISMATCH)
         );
     }

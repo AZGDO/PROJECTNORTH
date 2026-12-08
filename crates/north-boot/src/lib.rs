@@ -4084,6 +4084,33 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if output == 0 || !unsafe { probe_user_memory(root, output, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
+        let mut impersonation_level = None;
+        if argument2 != 0 {
+            if !unsafe { probe_user_memory(root, argument2, 0x30) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let mut object_attributes = [0u8; 0x30];
+            if !unsafe { copy_user_memory(root, argument2, object_attributes.as_mut_ptr(), 0x30) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            if u32::from_le_bytes(object_attributes[0..4].try_into().unwrap_or([0; 4])) != 0x30 {
+                return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            }
+            let qos =
+                u64::from_le_bytes(object_attributes[0x28..0x30].try_into().unwrap_or([0; 8]));
+            if qos != 0 {
+                if !unsafe { probe_user_memory(root, qos, 12) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                let mut qos_bytes = [0u8; 12];
+                if !unsafe { copy_user_memory(root, qos, qos_bytes.as_mut_ptr(), 12) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                impersonation_level = Some(u32::from_le_bytes(
+                    qos_bytes[4..8].try_into().unwrap_or([0; 4]),
+                ));
+            }
+        }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         return match north_core::system_calls::nt_duplicate_token(
@@ -4092,6 +4119,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             argument0 as u32,
             (unsafe { syscall_user_stack_argument(root, 5) }).unwrap_or(0) as u32,
             argument1 as u32,
+            impersonation_level,
         ) {
             Ok(handle) => {
                 let bytes = handle.to_le_bytes();
@@ -16537,7 +16565,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov [security descriptor + 40], rax
         0x49, 0xba, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
         0xff, // mov r10, -1 (current process pseudo handle)
-        0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, 8 (TOKEN_QUERY)
+        0xba, 0x0a, 0x00, 0x00, 0x00, // mov edx, 8 (TOKEN_QUERY)
         0x49, 0xb8, 0x70, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov r8, token output
         0xb8, 0x33, 0x01, 0x00, 0x00, // mov eax, SYSCALL_OPEN_PROCESS_TOKEN_SERVICE
         0x0f, 0x05, // syscall
@@ -17954,33 +17982,33 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0xb8, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov rax, token duplicate output cell
         0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (sixth argument)
-        0x48, 0xc7, 0x44, 0x24, 0x30, 0x01, 0x00, 0x00,
+        0x48, 0xc7, 0x44, 0x24, 0x30, 0x02, 0x00, 0x00,
         0x00, // mov qword [rsp + 0x30], 1 (token type)
         0xa1, 0x70, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [token output] (valid token duplicate)
         0x41, 0x89, 0xc2, // mov r10d, eax
-        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, TOKEN_ALL_ACCESS
+        0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, TOKEN_ALL_ACCESS
         0x4d, 0x31, 0xc0, // xor r8, r8 (null object attributes)
         0x4d, 0x31, 0xc9, // xor r9, r9 (not effective only)
         0xb8, 0x42, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DUPLICATE_TOKEN_SERVICE
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // test eax, eax / jz past ud2 / ud2 if token duplication failed
-        0x48, 0xb8, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
-        0x00, // mov rax, token duplicate output cell
-        0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax (sixth argument)
-        0x48, 0xc7, 0x44, 0x24, 0x30, 0x03, 0x00, 0x00,
-        0x00, // mov qword [rsp + 0x30], 3 (token type)
-        0xa1, 0x70, 0x25, 0x00, 0x00, 0x00, 0x01, 0x00,
-        0x00, // mov eax, [token output] (invalid type token duplicate)
-        0x41, 0x89, 0xc2, // mov r10d, eax
-        0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, TOKEN_ALL_ACCESS
-        0x4d, 0x31, 0xc0, // xor r8, r8 (null object attributes)
-        0x4d, 0x31, 0xc9, // xor r9, r9 (not effective only)
-        0xb8, 0x42, 0x00, 0x00, 0x00, // mov eax, SYSCALL_DUPLICATE_TOKEN_SERVICE
-        0x0f, 0x05, // syscall
-        0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
-        0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if invalid token type was not rejected
+        0xa1, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x41, // mov rax, token duplicate output cell
+        0x89, 0xc2, 0xba, 0x08, 0x00, // mov [rsp + 0x38], rax (sixth argument)
+        0x00, 0x00, 0x4c, 0x8d, 0x44, 0x24, 0x40, 0x41,
+        0xb9, // mov qword [rsp + 0x30], 3 (token type)
+        0x04, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x44, 0x24,
+        0x48, // mov eax, [token output] (invalid type token duplicate)
+        0x48, 0x89, 0x44, // mov r10d, eax
+        0x24, 0x28, 0xb8, 0x21, 0x00, // mov edx, TOKEN_ALL_ACCESS
+        0x00, 0x00, 0x0f, // xor r8, r8 (null object attributes)
+        0x05, 0x85, 0xc0, // xor r9, r9 (not effective only)
+        0x75, 0x09, 0x83, 0x7c, 0x24, // mov eax, SYSCALL_DUPLICATE_TOKEN_SERVICE
+        0x40, 0x02, // syscall
+        0x75, 0x02, 0xeb, 0x05, 0x0f, 0x0b, 0x90, 0x90,
+        0x90, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if invalid token type was not rejected
         0x48, 0xb8, 0x71, 0x00, 0x61, 0x00, 0x00, 0x00, 0x00,
         0x00, // mov rax, UTF16 atom query probe name
         0x48, 0xa3, 0x80, 0x29, 0x00, 0x00, 0x00, 0x01, 0x00,

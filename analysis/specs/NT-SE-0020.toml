@@ -1,0 +1,40 @@
+id = "NT-SE-0020"
+title = "NtDuplicateToken validation, identity, and type transformation semantics"
+state = "specified"
+owner = "security"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "scripts/probe_nt_duplicate_token.py: Windows validation, access, identity, type, and SecurityQos evidence",
+  "cargo test --workspace: duplicate type transformation, inherited access, object identity, and source-access coverage",
+  "scripts/run_boot_proof.py: ring3 duplicate-as-impersonation TokenType regression proof",
+]
+
+[behavior]
+summary = "NtDuplicateToken validates the requested TokenType before source-handle validation: type zero, three, or 0xffffffff is STATUS_INVALID_PARAMETER even with an invalid source handle. Output-memory probing precedes source validation, so an invalid source with a null output returns STATUS_ACCESS_VIOLATION. A valid non-token source is STATUS_OBJECT_TYPE_MISMATCH. The source token handle must include TOKEN_DUPLICATE access; query-only, assign-primary-only, and impersonate-only sources fail STATUS_ACCESS_DENIED, while TOKEN_DUPLICATE and masks containing it succeed. GENERIC_READ opens receive sufficient duplicate rights in the probed token mapping. A zero desired-access mask is meaningful for duplication: it succeeds and inherits enough source rights for subsequent query operations. Nonzero desired masks are generic-mapped and access-enforced on the new handle. A successful duplicate is a new token object with a distinct TokenId but the same AuthenticationId. Requested TokenPrimary produces TokenType 1 and no TokenImpersonationLevel class; requested TokenImpersonation produces TokenType 2 and a queryable impersonation level. Null object attributes produce anonymous level zero. A present OBJECT_ATTRIBUTES must have Length 0x30 on x64; zero or one is STATUS_INVALID_PARAMETER. Its SecurityQos impersonation levels zero through three are propagated exactly, while level four or 0xffffffff is STATUS_BAD_IMPERSONATION_LEVEL. Failure paths preserve the caller-visible output handle seed in the probe."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "current-process primary token source",
+  "source handles opened through the probed access masks",
+]
+requirements = [
+  "validate output memory before source handle validation",
+  "validate requested token type before source handle validation",
+  "require TOKEN_DUPLICATE access on the source token handle",
+  "treat zero desired access as inherited source-handle access rather than an automatic failure",
+  "create a distinct token object identity while preserving authentication identity",
+  "write TokenType and impersonation-level metadata according to the requested type and SecurityQos",
+  "reject invalid x64 OBJECT_ATTRIBUTES lengths and bad impersonation levels with the probed statuses",
+]
+uncertainty = [
+  "exact SecurityQos ContextTrackingMode and EffectiveOnly effects, token privilege/group filtering, restricted-SID copying, object-attribute security descriptors, and object name/handle attribute semantics remain unimplemented",
+  "duplicating impersonation tokens back to primary tokens, protected-process restrictions, session/policy constraints, and exact token-id generation remain unprobed",
+  "the fixed model uses object-index-derived synthetic token ids rather than NT LUID allocation",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-SE-0020-blackbox-duplicate-token.json"
+script = "scripts/probe_nt_duplicate_token.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

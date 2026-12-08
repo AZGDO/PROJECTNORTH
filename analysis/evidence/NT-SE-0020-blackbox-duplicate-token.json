@@ -1,0 +1,626 @@
+{
+  "desired_access": {
+    "0x0": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000003",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x0",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b20ad",
+        "type": "0x1"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0x1": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x0",
+        "impersonation_level": "0x0",
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "token_id": "0x0",
+        "type": "0x0"
+      },
+      "type": {
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "value": "0xeeeeeeee"
+      }
+    },
+    "0x10000000": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000003",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x0",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b20cb",
+        "type": "0x1"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0x2": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x0",
+        "impersonation_level": "0x0",
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "token_id": "0x0",
+        "type": "0x0"
+      },
+      "type": {
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "value": "0xeeeeeeee"
+      }
+    },
+    "0x2000000": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000003",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x0",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b20bf",
+        "type": "0x1"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0x20000000": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x0",
+        "impersonation_level": "0x0",
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "token_id": "0x0",
+        "type": "0x0"
+      },
+      "type": {
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "value": "0xeeeeeeee"
+      }
+    },
+    "0x4": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x0",
+        "impersonation_level": "0x0",
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "token_id": "0x0",
+        "type": "0x0"
+      },
+      "type": {
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "value": "0xeeeeeeee"
+      }
+    },
+    "0x40000000": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x0",
+        "impersonation_level": "0x0",
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "token_id": "0x0",
+        "type": "0x0"
+      },
+      "type": {
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "value": "0xeeeeeeee"
+      }
+    },
+    "0x8": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000003",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x0",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b20b9",
+        "type": "0x1"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0x80000000": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000003",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x0",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b20c2",
+        "type": "0x1"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0xf": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000003",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x0",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b20bc",
+        "type": "0x1"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0xffff0000": {
+      "duplicate": "0xc0000061",
+      "output": "0x1337",
+      "source_open": "0x0"
+    }
+  },
+  "impersonation_qos": {
+    "0": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x0"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x0",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b20d1",
+        "type": "0x2"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x2"
+      }
+    },
+    "1": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x1",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b20d4",
+        "type": "0x2"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x2"
+      }
+    },
+    "2": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x2"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x2",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b20d7",
+        "type": "0x2"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x2"
+      }
+    },
+    "3": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x3"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x3",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b20da",
+        "type": "0x2"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x2"
+      }
+    },
+    "4": {
+      "duplicate": "0xc00000a5",
+      "output": "0x1337",
+      "source_open": "0x0"
+    },
+    "4294967295": {
+      "duplicate": "0xc00000a5",
+      "output": "0x1337",
+      "source_open": "0x0"
+    },
+    "bad_length_attrs": {
+      "duplicate": "0xc000000d",
+      "output": "0x1337",
+      "source_open": "0x0"
+    },
+    "null_object_attributes": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x0"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x0",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b20df",
+        "type": "0x2"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x2"
+      }
+    },
+    "zero_length_attrs": {
+      "duplicate": "0xc000000d",
+      "output": "0x1337",
+      "source_open": "0x0"
+    }
+  },
+  "pid": 10768,
+  "probe": "NtDuplicateToken",
+  "reference": {
+    "open": "0x0",
+    "statistics": {
+      "authentication_id": "0x24a62",
+      "impersonation_level": "0x0",
+      "needed": "0x38",
+      "status": "0x0",
+      "token_id": "0x14b1e86",
+      "type": "0x1"
+    },
+    "type": {
+      "needed": "0x4",
+      "status": "0x0",
+      "value": "0x1"
+    }
+  },
+  "source_access": {
+    "0x0": {
+      "source_open": "0xc0000022"
+    },
+    "0x1": {
+      "duplicate": "0xc0000022",
+      "output": "0x1337",
+      "source_open": "0x0"
+    },
+    "0x10000000": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000003",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x0",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b20aa",
+        "type": "0x1"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0x2": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000003",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x0",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b209b",
+        "type": "0x1"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0x2000000": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000003",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x0",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b20a3",
+        "type": "0x1"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0x4": {
+      "duplicate": "0xc0000022",
+      "output": "0x1337",
+      "source_open": "0x0"
+    },
+    "0x40000000": {
+      "duplicate": "0xc0000022",
+      "output": "0x1337",
+      "source_open": "0x0"
+    },
+    "0x8": {
+      "duplicate": "0xc0000022",
+      "output": "0x1337",
+      "source_open": "0x0"
+    },
+    "0x80000000": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000003",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x0",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b20a6",
+        "type": "0x1"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0xf": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000003",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x0",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b20a0",
+        "type": "0x1"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    }
+  },
+  "types": {
+    "0": {
+      "duplicate": "0xc000000d",
+      "output": "0x1337",
+      "source_open": "0x0"
+    },
+    "1": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x0",
+        "status": "0xc0000003",
+        "value": "0xeeeeeeee"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x0",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b2091",
+        "type": "0x1"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "2": {
+      "duplicate": "0x0",
+      "level": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x0"
+      },
+      "output": "0x1a4",
+      "source_open": "0x0",
+      "statistics": {
+        "authentication_id": "0x24a62",
+        "impersonation_level": "0x0",
+        "needed": "0x38",
+        "status": "0x0",
+        "token_id": "0x14b2094",
+        "type": "0x2"
+      },
+      "type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x2"
+      }
+    },
+    "3": {
+      "duplicate": "0xc000000d",
+      "output": "0x1337",
+      "source_open": "0x0"
+    },
+    "4294967295": {
+      "duplicate": "0xc000000d",
+      "output": "0x1337",
+      "source_open": "0x0"
+    }
+  },
+  "validation_order": {
+    "invalid_source_null_output": "0xc0000005",
+    "invalid_source_type0": "0xc000000d",
+    "null_source": "0xc0000008",
+    "pseudo_process_source": "0xc0000024"
+  }
+}
