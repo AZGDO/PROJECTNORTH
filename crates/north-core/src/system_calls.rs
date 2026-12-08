@@ -19,7 +19,7 @@ use crate::security::{
     SACL_SECURITY_INFORMATION,
 };
 use crate::NtStatus;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EventType {
@@ -4313,6 +4313,8 @@ static PROOF_PROCESS_DEFAULT_HARD_ERROR_MODE: AtomicU32 = AtomicU32::new(2);
 static PROOF_PROCESS_BREAK_ON_TERMINATION: AtomicU32 = AtomicU32::new(0);
 static PROOF_PROCESS_IO_PRIORITY: AtomicU32 = AtomicU32::new(1);
 static PROOF_PROCESS_PAGE_PRIORITY: AtomicU32 = AtomicU32::new(2);
+static PROOF_PROCESS_PRIORITY_CLASS: AtomicU32 = AtomicU32::new(5);
+static PROOF_PROCESS_AFFINITY_MASK_STATE: AtomicU64 = AtomicU64::new(PROOF_PROCESS_AFFINITY_MASK);
 pub const PROCESS_QUOTA_LIMITS_INFORMATION_CLASS: u32 = 1;
 pub const PROCESS_QUOTA_LIMITS_INFORMATION_BYTES: usize = 48;
 pub const PROCESS_QUOTA_LIMITS_EX_INFORMATION_BYTES: usize = 88;
@@ -4767,6 +4769,52 @@ pub fn nt_set_process_priority_boost(input: &[u8]) -> NtStatus {
     nt_set_process_mutable_scalar_information(PROCESS_PRIORITY_BOOST_INFORMATION_CLASS, input)
 }
 
+pub fn nt_validate_process_priority_class_input(input: &[u8]) -> Result<u8, NtStatus> {
+    if input.len() != 2 {
+        return Err(NtStatus::INFO_LENGTH_MISMATCH);
+    }
+    match input[1] {
+        0..=3 | 5 | 6 => Ok(input[1]),
+        4 => Err(NtStatus::PRIVILEGE_NOT_HELD),
+        _ => Err(NtStatus::INVALID_PARAMETER),
+    }
+}
+
+pub fn nt_set_process_priority_class(input: &[u8]) -> NtStatus {
+    let value = match nt_validate_process_priority_class_input(input) {
+        Ok(value) => value,
+        Err(status) => return status,
+    };
+    PROOF_PROCESS_PRIORITY_CLASS.store(u32::from(value), Ordering::SeqCst);
+    NtStatus::SUCCESS
+}
+
+pub fn nt_validate_process_affinity_mask_input(input: &[u8]) -> Result<u64, NtStatus> {
+    if input.len() != 8 && input.len() != 16 {
+        return Err(NtStatus::INFO_LENGTH_MISMATCH);
+    }
+    let mask = u64::from_le_bytes(input[0..8].try_into().unwrap_or([0; 8]));
+    if mask == 0 || mask & !PROOF_PROCESS_AFFINITY_MASK != 0 {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    if input.len() == 16 {
+        let group = u16::from_le_bytes(input[8..10].try_into().unwrap_or([0; 2]));
+        if group != 0 || input[10..16].iter().any(|byte| *byte != 0) {
+            return Err(NtStatus::INVALID_PARAMETER);
+        }
+    }
+    Ok(mask)
+}
+
+pub fn nt_set_process_affinity_mask(input: &[u8]) -> NtStatus {
+    let mask = match nt_validate_process_affinity_mask_input(input) {
+        Ok(mask) => mask,
+        Err(status) => return status,
+    };
+    PROOF_PROCESS_AFFINITY_MASK_STATE.store(mask, Ordering::SeqCst);
+    NtStatus::SUCCESS
+}
+
 pub fn nt_query_process_basic_information(
     information_class: u32,
     output: &mut [u8],
@@ -4944,7 +4992,7 @@ pub fn nt_query_process_information_with_handle_values(
             return NtStatus::INFO_LENGTH_MISMATCH;
         }
         output[0] = 0;
-        output[1] = 5;
+        output[1] = PROOF_PROCESS_PRIORITY_CLASS.load(Ordering::SeqCst) as u8;
         *return_length = 2;
         return NtStatus::SUCCESS;
     }
@@ -5088,7 +5136,12 @@ pub fn nt_query_process_information_with_handle_values(
         if output.len() != 8 && output.len() != 16 {
             return NtStatus::INFO_LENGTH_MISMATCH;
         }
-        output[0..8].copy_from_slice(&PROOF_PROCESS_AFFINITY_MASK.to_le_bytes());
+        output.fill(0);
+        output[0..8].copy_from_slice(
+            &PROOF_PROCESS_AFFINITY_MASK_STATE
+                .load(Ordering::SeqCst)
+                .to_le_bytes(),
+        );
         *return_length = output.len();
         return NtStatus::SUCCESS;
     }
@@ -10393,6 +10446,89 @@ mod tests {
     }
 
     #[test]
+    fn priority_class_and_affinity_roundtrip_and_validate_values() {
+        let mut priority = [0u8; 2];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_PRIORITY_CLASS_INFORMATION_CLASS,
+                &mut priority,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(priority, [0, 5]);
+        assert_eq!(nt_set_process_priority_class(&[0xaa, 6]), NtStatus::SUCCESS);
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_PRIORITY_CLASS_INFORMATION_CLASS,
+                &mut priority,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(priority, [0, 6]);
+        assert_eq!(
+            nt_set_process_priority_class(&[0, 4]),
+            NtStatus::PRIVILEGE_NOT_HELD
+        );
+        assert_eq!(
+            nt_set_process_priority_class(&[0, 7]),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(nt_set_process_priority_class(&[0, 5]), NtStatus::SUCCESS);
+
+        let mut affinity = [0u8; 16];
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_AFFINITY_MASK_INFORMATION_CLASS,
+                &mut affinity,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 16);
+        assert_eq!(
+            u64::from_le_bytes(affinity[..8].try_into().unwrap()),
+            PROOF_PROCESS_AFFINITY_MASK
+        );
+        assert!(affinity[8..].iter().all(|byte| *byte == 0));
+        assert_eq!(
+            nt_set_process_affinity_mask(&PROOF_PROCESS_AFFINITY_MASK.to_le_bytes()),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_set_process_affinity_mask(&0u64.to_le_bytes()),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(
+            nt_set_process_affinity_mask(&(PROOF_PROCESS_AFFINITY_MASK + 1).to_le_bytes()),
+            NtStatus::INVALID_PARAMETER
+        );
+        let mut group = [0u8; 16];
+        group[..8].copy_from_slice(&PROOF_PROCESS_AFFINITY_MASK.to_le_bytes());
+        assert_eq!(nt_set_process_affinity_mask(&group), NtStatus::SUCCESS);
+        group[8] = 1;
+        assert_eq!(
+            nt_set_process_affinity_mask(&group),
+            NtStatus::INVALID_PARAMETER
+        );
+        group[8] = 0;
+        group[15] = 1;
+        assert_eq!(
+            nt_set_process_affinity_mask(&group),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(
+            nt_set_process_affinity_mask(&group[..7]),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+    }
+
+    #[test]
     fn mutable_scalar_process_classes_roundtrip_and_validate_values() {
         let mut output = [0u8; 4];
         let query = |information_class: u32, output: &mut [u8; 4]| {
@@ -11113,7 +11249,7 @@ mod tests {
         );
         assert_eq!(return_length, 16);
         assert_eq!(u64::from_le_bytes(output[..8].try_into().unwrap()), 1);
-        assert!(output[8..].iter().all(|byte| *byte == 0xa5));
+        assert!(output[8..].iter().all(|byte| *byte == 0));
     }
 
     #[test]

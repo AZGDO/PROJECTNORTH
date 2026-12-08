@@ -8753,17 +8753,26 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     }
     if service == SYSCALL_SET_INFORMATION_PROCESS_SERVICE {
         let information_class = argument1 as u32;
-        if !matches!(
+        let is_priority_class =
+            information_class == north_core::system_calls::PROCESS_PRIORITY_CLASS_INFORMATION_CLASS;
+        let is_affinity =
+            information_class == north_core::system_calls::PROCESS_AFFINITY_MASK_INFORMATION_CLASS;
+        let is_mutable_scalar = matches!(
             information_class,
             north_core::system_calls::PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS
                 | north_core::system_calls::PROCESS_PRIORITY_BOOST_INFORMATION_CLASS
                 | north_core::system_calls::PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS
                 | north_core::system_calls::PROCESS_IO_PRIORITY_INFORMATION_CLASS
                 | north_core::system_calls::PROCESS_PAGE_PRIORITY_INFORMATION_CLASS
-        ) {
+        );
+        if !is_priority_class && !is_affinity && !is_mutable_scalar {
             return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
         }
-        let valid_length = if information_class
+        let valid_length = if is_priority_class {
+            argument3 == 2
+        } else if is_affinity {
+            argument3 == 8 || argument3 == 16
+        } else if information_class
             == north_core::system_calls::PROCESS_IO_PRIORITY_INFORMATION_CLASS
         {
             argument3 == 4 || argument3 == 8
@@ -8773,20 +8782,35 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if !valid_length {
             return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
         }
-        if argument2 & 3 != 0 {
+        let misaligned = if is_priority_class {
+            false
+        } else if is_affinity {
+            argument2 & 7 != 0
+        } else {
+            argument2 & 3 != 0
+        };
+        if misaligned {
             return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         let input_length = usize::try_from(argument3).unwrap_or(0);
-        let mut input = [0u8; 8];
+        let mut input = [0u8; 16];
         if !unsafe { copy_user_memory(root, argument2, input.as_mut_ptr(), input_length) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
-        if let Err(status) = north_core::system_calls::nt_validate_process_mutable_scalar_input(
-            information_class,
-            &input[..input_length],
-        ) {
-            return u64::from(status.0);
+        if is_affinity {
+            if let Err(status) = north_core::system_calls::nt_validate_process_affinity_mask_input(
+                &input[..input_length],
+            ) {
+                return u64::from(status.0);
+            }
+        } else if is_mutable_scalar {
+            if let Err(status) = north_core::system_calls::nt_validate_process_mutable_scalar_input(
+                information_class,
+                &input[..input_length],
+            ) {
+                return u64::from(status.0);
+            }
         }
         if argument0 != 0xffff_ffff_ffff_ffffu64 {
             let Ok(handle) = u32::try_from(argument0) else {
@@ -8802,13 +8826,19 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
             }
         }
-        let status = north_core::system_calls::nt_set_process_mutable_scalar_information(
-            information_class,
-            &input[..input_length],
-        );
+        let status = if is_priority_class {
+            north_core::system_calls::nt_set_process_priority_class(&input[..input_length])
+        } else if is_affinity {
+            north_core::system_calls::nt_set_process_affinity_mask(&input[..input_length])
+        } else {
+            north_core::system_calls::nt_set_process_mutable_scalar_information(
+                information_class,
+                &input[..input_length],
+            )
+        };
         if status == north_core::NtStatus::SUCCESS {
             serial::print_str(
-                "NORTH: process mutable scalar set proof ok
+                "NORTH: process mutable state set proof ok
 ",
             );
         }
@@ -8925,10 +8955,6 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     | north_core::system_calls::PROCESS_HANDLE_COUNT_INFORMATION_CLASS
             ) {
             capacity
-        } else if !is_thread
-            && argument1 as u32 == north_core::system_calls::PROCESS_AFFINITY_MASK_INFORMATION_CLASS
-        {
-            8
         } else {
             return_length
         };
