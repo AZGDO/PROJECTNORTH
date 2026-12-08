@@ -622,6 +622,69 @@ mod tests {
         unsafe { (frame as *const Frame as *const u64).add(index).read() }
     }
 
+    fn frame_address(frame: &mut Frame) -> u64 {
+        frame as *mut Frame as u64
+    }
+
+    fn write_table_entry(frame: &mut Frame, index: usize, value: u64) {
+        unsafe {
+            core::ptr::from_mut(frame)
+                .cast::<u64>()
+                .add(index)
+                .write(value)
+        };
+    }
+
+    fn assert_translation(root: u64, address: u64, expected: Translation) {
+        assert_eq!(
+            unsafe { translate_identity(root, address) },
+            Ok(Some(expected)),
+            "address {address:#x}"
+        );
+    }
+
+    /// Deterministic linear congruential generator (Numerical Recipes
+    /// constants) for property sequences; the same seed always replays the
+    /// same operations.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0
+        }
+
+        fn below(&mut self, bound: u64) -> u64 {
+            (self.next_u64() >> 32) % bound
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    struct ModelMapping {
+        target: usize,
+        user: bool,
+        writable: bool,
+        executable: bool,
+    }
+
+    const PROPERTY_PAGES: usize = 10;
+    const PROPERTY_TARGETS: usize = 6;
+    const PROPERTY_TABLES: usize = 16;
+    const PROPERTY_STEPS: usize = 512;
+
+    /// Candidate virtual pages spread across one PT, two PD entries, and two
+    /// PDPT entries so the property test exercises shared intermediate tables.
+    fn property_page_address(index: usize) -> u64 {
+        match index {
+            0..=5 => 0x4000_0000 + index as u64 * PAGE_SIZE_4K,
+            6..=7 => 0x4020_0000 + (index as u64 - 6) * PAGE_SIZE_4K,
+            _ => 0x8000_0000 + (index as u64 - 8) * PAGE_SIZE_4K,
+        }
+    }
+
     #[test]
     fn dynamic_mapper_allocates_intermediate_tables_and_detects_conflicts() {
         let mut root = Frame([0; 4096]);
@@ -883,6 +946,576 @@ mod tests {
                 IDENTITY_MAP_BYTES_1GIB + PAGE_SIZE_2M,
             ),
             Err(PagingError::RangeTooLarge)
+        );
+    }
+
+    fn translation_for(
+        physical_address: u64,
+        page_size: u64,
+        user_accessible: bool,
+        writable: bool,
+        executable: bool,
+    ) -> Translation {
+        Translation {
+            physical_address,
+            page_size,
+            user_accessible,
+            writable,
+            executable,
+        }
+    }
+
+    /// Walk the hierarchy exactly as `translate_identity` does and return the
+    /// raw 4 KiB leaf entry (zero when any level or the leaf is absent).
+    unsafe fn leaf_entry(root: &Frame, virtual_address: u64) -> u64 {
+        let mut table = root as *const Frame as *const u64;
+        for level in [
+            PageTableLevel::Pml4,
+            PageTableLevel::Pdpt,
+            PageTableLevel::Pd,
+        ] {
+            let entry = unsafe { table.add(page_table_index(virtual_address, level)).read() };
+            if entry & PAGE_PRESENT == 0 {
+                return 0;
+            }
+            table = (entry & PAGE_ADDRESS_MASK) as *const u64;
+        }
+        unsafe {
+            table
+                .add(page_table_index(virtual_address, PageTableLevel::Pt))
+                .read()
+        }
+    }
+
+    #[test]
+    fn lcg_map_unmap_translate_never_aliases_or_leaves_stale_translations() {
+        let mut root = Frame([0; 4096]);
+        let mut tables: [Frame; PROPERTY_TABLES] = core::array::from_fn(|_| Frame([0; 4096]));
+        let mut targets: [Frame; PROPERTY_TARGETS] = core::array::from_fn(|_| Frame([0; 4096]));
+        let root_address = frame_address(&mut root);
+        let target_addresses: [u64; PROPERTY_TARGETS] =
+            core::array::from_fn(|index| frame_address(&mut targets[index]));
+
+        let mut model: [Option<ModelMapping>; PROPERTY_PAGES] = [None; PROPERTY_PAGES];
+        let mut next_table = 0usize;
+        let mut lcg = Lcg(0x5EED_2026);
+        let mut mapped = 0usize;
+        let mut unmapped = 0usize;
+        let mut conflicts = 0usize;
+
+        for step in 0..PROPERTY_STEPS {
+            let page = lcg.below(PROPERTY_PAGES as u64) as usize;
+            let address = property_page_address(page);
+            let expect_present = model[page].is_some();
+            if lcg.below(2) == 0 {
+                // Keep live targets injective so any aliasing between distinct
+                // virtual pages would contradict the model below. When every
+                // target is live, skip this map attempt.
+                let start = lcg.below(PROPERTY_TARGETS as u64) as usize;
+                let mut target = None;
+                for delta in 0..PROPERTY_TARGETS {
+                    let candidate = (start + delta) % PROPERTY_TARGETS;
+                    if !model
+                        .iter()
+                        .flatten()
+                        .any(|entry| entry.target == candidate)
+                    {
+                        target = Some(candidate);
+                        break;
+                    }
+                }
+                let Some(target) = target else {
+                    continue;
+                };
+                let user = lcg.below(2) == 1;
+                let writable = lcg.below(2) == 1;
+                let executable = lcg.below(2) == 1;
+                let mut allocate = || {
+                    let frame = tables.get_mut(next_table)?;
+                    next_table += 1;
+                    Some(frame_address(frame))
+                };
+                let result = unsafe {
+                    map_small_page_identity_with_permissions(
+                        root_address,
+                        address,
+                        target_addresses[target],
+                        user,
+                        writable,
+                        executable,
+                        &mut allocate,
+                    )
+                };
+                if expect_present {
+                    assert_eq!(result, Err(PagingError::MappingConflict), "step {step}");
+                    conflicts += 1;
+                } else {
+                    assert_eq!(result, Ok(()), "step {step}");
+                    model[page] = Some(ModelMapping {
+                        target,
+                        user,
+                        writable,
+                        executable,
+                    });
+                    mapped += 1;
+                }
+            } else {
+                let result = unsafe { unmap_small_page_identity(root_address, address) };
+                if let Some(entry) = model[page] {
+                    assert_eq!(
+                        result,
+                        Ok(Some(target_addresses[entry.target])),
+                        "step {step}"
+                    );
+                    model[page] = None;
+                    unmapped += 1;
+                } else {
+                    assert_eq!(result, Ok(None), "step {step}");
+                }
+            }
+
+            // Every virtual page resolves to exactly its own model frame, and
+            // an unmapped page never keeps a stale translation.
+            for (index, entry) in model.iter().enumerate() {
+                let probe = property_page_address(index) + 0x123;
+                match entry {
+                    Some(entry) => assert_translation(
+                        root_address,
+                        probe,
+                        translation_for(
+                            target_addresses[entry.target] + 0x123,
+                            PAGE_SIZE_4K,
+                            entry.user,
+                            entry.writable,
+                            entry.executable,
+                        ),
+                    ),
+                    None => assert_eq!(
+                        unsafe { translate_identity(root_address, probe) },
+                        Ok(None),
+                        "step {step}: stale translation for page {index}"
+                    ),
+                }
+            }
+        }
+
+        assert!(mapped > 32, "too few successful maps: {mapped}");
+        assert!(unmapped > 32, "too few successful unmaps: {unmapped}");
+        assert!(conflicts > 32, "too few rejected remaps: {conflicts}");
+    }
+
+    #[test]
+    fn translation_preserves_4k_2m_and_1gib_behavior_for_aligned_ranges() {
+        let mut root = Frame([0; 4096]);
+        let mut pdpt = Frame([0; 4096]);
+        let mut pd = Frame([0; 4096]);
+        let mut pt = Frame([0; 4096]);
+        let mut target = Frame([0; 4096]);
+        let root_address = frame_address(&mut root);
+        let pdpt_address = frame_address(&mut pdpt);
+        let pd_address = frame_address(&mut pd);
+        let target_address = frame_address(&mut target);
+
+        write_table_entry(&mut root, 0, pdpt_address | PAGE_PRESENT | PAGE_WRITABLE);
+        write_table_entry(&mut pdpt, 0, pd_address | PAGE_PRESENT | PAGE_WRITABLE);
+        // 2 MiB large page covering 0x0060_0000..0x0080_0000.
+        let large_2m = 0x20_0000;
+        write_table_entry(
+            &mut pd,
+            3,
+            large_2m | PAGE_PRESENT | PAGE_WRITABLE | PAGE_LARGE,
+        );
+        // 1 GiB large page covering 0x8000_0000..0xc000_0000, no-execute.
+        let large_1g = 0x4000_0000;
+        write_table_entry(
+            &mut pdpt,
+            2,
+            large_1g | PAGE_PRESENT | PAGE_WRITABLE | PAGE_LARGE | PAGE_NO_EXECUTE,
+        );
+
+        // Every 4 KiB boundary of the 2 MiB window translates with the 2 MiB
+        // page size and a physical address inside the same large page.
+        for offset in (0..PAGE_SIZE_2M).step_by(PAGE_SIZE_4K as usize) {
+            assert_translation(
+                root_address,
+                0x0060_0000 + offset,
+                translation_for(large_2m + offset, PAGE_SIZE_2M, false, true, true),
+            );
+        }
+        // The 1 GiB window intersects the no-execute permission at every
+        // aligned offset, including its first and last 4 KiB pages.
+        for offset in [
+            0,
+            PAGE_SIZE_4K,
+            0x1234_5000,
+            IDENTITY_MAP_BYTES_1GIB - PAGE_SIZE_4K,
+        ] {
+            assert_translation(
+                root_address,
+                0x8000_0000 + offset,
+                translation_for(
+                    large_1g + offset,
+                    IDENTITY_MAP_BYTES_1GIB,
+                    false,
+                    true,
+                    false,
+                ),
+            );
+        }
+
+        // A 4 KiB mapping beside both large pages keeps its own page size.
+        let mut allocate = || Some(frame_address(&mut pt));
+        unsafe {
+            map_small_page_identity(
+                root_address,
+                0x00a0_0000,
+                target_address,
+                false,
+                &mut allocate,
+            )
+            .unwrap()
+        };
+        for offset in [0, 1, PAGE_SIZE_4K - 1] {
+            assert_translation(
+                root_address,
+                0x00a0_0000 + offset,
+                translation_for(target_address + offset, PAGE_SIZE_4K, false, true, true),
+            );
+        }
+
+        // Just outside each large page nothing is mapped.
+        for unmapped in [0x005f_f000, 0x0080_0000, 0xc000_0000] {
+            assert_eq!(
+                unsafe { translate_identity(root_address, unmapped) },
+                Ok(None),
+                "address {unmapped:#x}"
+            );
+        }
+
+        assert_eq!(
+            unsafe { unmap_small_page_identity(root_address, 0x00a0_0000) },
+            Ok(Some(target_address))
+        );
+        assert_eq!(
+            unsafe { translate_identity(root_address, 0x00a0_0000) },
+            Ok(None)
+        );
+        // Removing the 4 KiB page leaves both large pages intact.
+        assert_translation(
+            root_address,
+            0x0060_0000,
+            translation_for(large_2m, PAGE_SIZE_2M, false, true, true),
+        );
+        assert_translation(
+            root_address,
+            0x8000_0000,
+            translation_for(large_1g, IDENTITY_MAP_BYTES_1GIB, false, true, false),
+        );
+    }
+
+    #[test]
+    fn map_unmap_translate_reject_misaligned_or_unmapped_inputs_exactly() {
+        let mut root = Frame([0; 4096]);
+        let mut pdpt = Frame([0; 4096]);
+        let mut pd = Frame([0; 4096]);
+        let mut pt = Frame([0; 4096]);
+        let mut target = Frame([0; 4096]);
+        let root_address = frame_address(&mut root);
+        let pdpt_address = frame_address(&mut pdpt);
+        let pd_address = frame_address(&mut pd);
+        let pt_address = frame_address(&mut pt);
+        let target_address = frame_address(&mut target);
+
+        write_table_entry(&mut root, 0, pdpt_address | PAGE_PRESENT | PAGE_WRITABLE);
+        write_table_entry(&mut pdpt, 0, pd_address | PAGE_PRESENT | PAGE_WRITABLE);
+        write_table_entry(&mut pd, 0, pt_address | PAGE_PRESENT | PAGE_WRITABLE);
+        write_table_entry(&mut pt, 1, target_address | PAGE_PRESENT | PAGE_WRITABLE);
+        write_table_entry(
+            &mut pd,
+            3,
+            0x20_0000 | PAGE_PRESENT | PAGE_WRITABLE | PAGE_LARGE,
+        );
+
+        assert_translation(
+            root_address,
+            0x1000,
+            translation_for(target_address, PAGE_SIZE_4K, false, true, true),
+        );
+
+        // Absent leaf and absent hierarchy both report "nothing mapped".
+        assert_eq!(
+            unsafe { translate_identity(root_address, 0x2000) },
+            Ok(None)
+        );
+        assert_eq!(
+            unsafe { unmap_small_page_identity(root_address, 0x2000) },
+            Ok(None)
+        );
+        assert_eq!(
+            unsafe { protect_small_page_identity(root_address, 0x2000, true, true, true) },
+            Ok(None)
+        );
+
+        // A 4 KiB operation may not split or remove a large page.
+        assert_eq!(
+            unsafe { unmap_small_page_identity(root_address, 0x0060_0000) },
+            Err(PagingError::MappingConflict)
+        );
+        assert_eq!(
+            unsafe {
+                map_small_page_identity(
+                    root_address,
+                    0x0060_0000,
+                    target_address,
+                    false,
+                    &mut || None,
+                )
+            },
+            Err(PagingError::MappingConflict)
+        );
+        assert_eq!(
+            unsafe { protect_small_page_identity(root_address, 0x0060_0000, true, true, true) },
+            Err(PagingError::MappingConflict)
+        );
+        assert_translation(
+            root_address,
+            0x0060_0000,
+            translation_for(0x20_0000, PAGE_SIZE_2M, false, true, true),
+        );
+
+        // Table allocation failure and invalid allocator frames surface as
+        // distinct errors before any table is written.
+        assert_eq!(
+            unsafe {
+                map_small_page_identity(
+                    root_address,
+                    0x0040_0000,
+                    target_address,
+                    false,
+                    &mut || None,
+                )
+            },
+            Err(PagingError::TableAllocationFailed)
+        );
+        assert_eq!(
+            unsafe {
+                map_small_page_identity(
+                    root_address,
+                    0x0040_0000,
+                    target_address,
+                    false,
+                    &mut || Some(target_address + 1),
+                )
+            },
+            Err(PagingError::MisalignedTableAddress)
+        );
+
+        // Non-canonical addresses are rejected before alignment checks.
+        assert_eq!(
+            unsafe {
+                map_small_page_identity(
+                    root_address,
+                    0x0000_8000_0000_0000,
+                    target_address,
+                    false,
+                    &mut || None,
+                )
+            },
+            Err(PagingError::NonCanonicalAddress)
+        );
+        assert_eq!(
+            unsafe { translate_identity(root_address, 0x0000_8000_0000_0000) },
+            Err(PagingError::NonCanonicalAddress)
+        );
+        assert_eq!(
+            unsafe { unmap_small_page_identity(root_address, 0x0000_8000_0000_0000) },
+            Err(PagingError::NonCanonicalAddress)
+        );
+
+        // Misaligned virtual or physical addresses are range errors.
+        assert_eq!(
+            unsafe {
+                map_small_page_identity(root_address, 0x1001, target_address, false, &mut || None)
+            },
+            Err(PagingError::MisalignedRange)
+        );
+        assert_eq!(
+            unsafe {
+                map_small_page_identity(
+                    root_address,
+                    0x1000,
+                    target_address + 1,
+                    false,
+                    &mut || None,
+                )
+            },
+            Err(PagingError::MisalignedRange)
+        );
+        assert_eq!(
+            unsafe { unmap_small_page_identity(root_address, 0x1001) },
+            Err(PagingError::MisalignedRange)
+        );
+
+        // A root or frame outside the architectural address mask is a table
+        // address error, including physical addresses above bit 51.
+        assert_eq!(
+            unsafe { translate_identity(root_address + 1, 0x1000) },
+            Err(PagingError::MisalignedTableAddress)
+        );
+        assert_eq!(
+            unsafe { unmap_small_page_identity(root_address + 1, 0x1000) },
+            Err(PagingError::MisalignedTableAddress)
+        );
+        assert_eq!(
+            unsafe {
+                map_small_page_identity(
+                    root_address + 1,
+                    0x1000,
+                    target_address,
+                    false,
+                    &mut || None,
+                )
+            },
+            Err(PagingError::MisalignedTableAddress)
+        );
+        assert_eq!(
+            unsafe {
+                map_small_page_identity(
+                    root_address,
+                    0x1000,
+                    0x0010_0000_0000_0000,
+                    false,
+                    &mut || None,
+                )
+            },
+            Err(PagingError::MisalignedTableAddress)
+        );
+    }
+
+    #[test]
+    fn leaf_permission_bits_round_trip_exactly() {
+        let mut root = Frame([0; 4096]);
+        let mut tables: [Frame; 3] = core::array::from_fn(|_| Frame([0; 4096]));
+        let mut target = Frame([0; 4096]);
+        let root_address = frame_address(&mut root);
+        let target_address = frame_address(&mut target);
+        let address = 0x0000_0700_0000_1000;
+        let combinations = [
+            (false, true, true),
+            (true, true, true),
+            (true, false, true),
+            (false, false, false),
+            (true, true, false),
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ];
+        let mut next_table = 0usize;
+
+        for (index, &(user, writable, executable)) in combinations.iter().enumerate() {
+            let mut allocate = || {
+                let frame = tables.get_mut(next_table)?;
+                next_table += 1;
+                Some(frame_address(frame))
+            };
+            unsafe {
+                map_small_page_identity_with_permissions(
+                    root_address,
+                    address,
+                    target_address,
+                    user,
+                    writable,
+                    executable,
+                    &mut allocate,
+                )
+            }
+            .unwrap();
+
+            let expected =
+                translation_for(target_address, PAGE_SIZE_4K, user, writable, executable);
+            assert_eq!(
+                unsafe { translate_identity(root_address, address) },
+                Ok(Some(expected)),
+                "combination {index}"
+            );
+            let leaf = unsafe { leaf_entry(&root, address) };
+            assert_eq!(
+                leaf & PAGE_ADDRESS_MASK,
+                target_address,
+                "combination {index}"
+            );
+            assert_eq!(leaf & PAGE_PRESENT, PAGE_PRESENT, "combination {index}");
+            assert_eq!(leaf & PAGE_WRITABLE != 0, writable, "combination {index}");
+            assert_eq!(leaf & PAGE_USER != 0, user, "combination {index}");
+            assert_eq!(
+                leaf & PAGE_NO_EXECUTE != 0,
+                !executable,
+                "combination {index}"
+            );
+
+            // protect replaces exactly the user/write/execute bits and keeps
+            // the frame, then restores the original combination.
+            let (next_user, next_writable, next_executable) =
+                combinations[(index + 1) % combinations.len()];
+            let old = unsafe {
+                protect_small_page_identity(
+                    root_address,
+                    address,
+                    next_user,
+                    next_writable,
+                    next_executable,
+                )
+            }
+            .unwrap();
+            assert_eq!(old, Some(expected), "combination {index}");
+            assert_eq!(
+                unsafe { translate_identity(root_address, address) },
+                Ok(Some(translation_for(
+                    target_address,
+                    PAGE_SIZE_4K,
+                    next_user,
+                    next_writable,
+                    next_executable,
+                ))),
+                "combination {index} protect"
+            );
+            let leaf = unsafe { leaf_entry(&root, address) };
+            assert_eq!(
+                leaf & PAGE_ADDRESS_MASK,
+                target_address,
+                "combination {index}"
+            );
+            assert_eq!(
+                leaf & PAGE_WRITABLE != 0,
+                next_writable,
+                "combination {index}"
+            );
+            assert_eq!(leaf & PAGE_USER != 0, next_user, "combination {index}");
+            assert_eq!(
+                leaf & PAGE_NO_EXECUTE != 0,
+                !next_executable,
+                "combination {index}"
+            );
+            unsafe {
+                protect_small_page_identity(root_address, address, user, writable, executable)
+            }
+            .unwrap();
+
+            assert_eq!(
+                unsafe { unmap_small_page_identity(root_address, address) },
+                Ok(Some(target_address)),
+                "combination {index}"
+            );
+            assert_eq!(
+                unsafe { translate_identity(root_address, address) },
+                Ok(None),
+                "combination {index}"
+            );
+        }
+
+        assert_eq!(
+            next_table, 3,
+            "all three intermediate tables were allocated"
         );
     }
 }
