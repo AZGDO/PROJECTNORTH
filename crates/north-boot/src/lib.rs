@@ -9287,6 +9287,16 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if let Err(status) = class_length_status {
             return u64::from(status.0);
         }
+        if is_thread
+            && matches!(
+                argument1 as u32,
+                north_core::system_calls::THREAD_CONTAINER_ID_INFORMATION_CLASS
+                    | north_core::system_calls::THREAD_WORK_ON_BEHALF_TICKET_INFORMATION_CLASS
+            )
+            && argument0 != pseudo
+        {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
         if !is_thread
             && argument1 as u32 == north_core::system_calls::PROCESS_UNKNOWN97_INFORMATION_CLASS
             && argument0 != pseudo

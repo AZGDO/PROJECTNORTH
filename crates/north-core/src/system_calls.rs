@@ -4294,7 +4294,15 @@ pub const THREAD_BASE_PRIORITY_INFORMATION_CLASS: u32 = 3;
 pub const THREAD_AFFINITY_MASK_INFORMATION_CLASS: u32 = 4;
 pub const THREAD_IDEAL_PROCESSOR_INFORMATION_CLASS: u32 = 13;
 pub const THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS: u32 = 9;
+pub const THREAD_CONTAINER_ID_INFORMATION_CLASS: u32 = 37;
 pub const THREAD_SYSTEM_THREAD_INFORMATION_CLASS: u32 = 40;
+pub const THREAD_WORK_ON_BEHALF_TICKET_INFORMATION_CLASS: u32 = 44;
+pub const PROOF_THREAD_CONTAINER_ID: [u8; 16] = [
+    0x37, 0x80, 0x20, 0xfa, 0x72, 0xf1, 0x11, 0xa6, 0xf1, 0x00, 0x15, 0x5d, 0x4c, 0x51, 0xa9, 0x01,
+];
+pub const PROOF_THREAD_WORK_ON_BEHALF_TICKET: [u8; 16] = [
+    0x44, 0x65, 0xfb, 0x7b, 0x21, 0x07, 0xcc, 0xe3, 0x01, 0, 0, 0, 0, 0, 0, 0,
+];
 pub const THREAD_SYSTEM_THREAD_INFORMATION_BYTES: usize = 80;
 pub const PROOF_THREAD_START_ADDRESS: u64 = 0x0000_0100_0000_0000;
 pub const PROOF_THREAD_UNIQUE_ID: u64 = 2;
@@ -5026,6 +5034,14 @@ pub fn validate_thread_query_class_length(
         THREAD_COUNTER_PROFILING_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         THREAD_CPU_ACCOUNTING_INFORMATION_CLASS if length != 0 => Ok(()),
         THREAD_CPU_ACCOUNTING_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_CONTAINER_ID_INFORMATION_CLASS | THREAD_WORK_ON_BEHALF_TICKET_INFORMATION_CLASS
+            if length == 16 =>
+        {
+            Ok(())
+        }
+        THREAD_CONTAINER_ID_INFORMATION_CLASS | THREAD_WORK_ON_BEHALF_TICKET_INFORMATION_CLASS => {
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        }
         THREAD_GROUP_INFORMATION_CLASS | THREAD_ACTUAL_GROUP_AFFINITY_INFORMATION_CLASS
             if length == 16 =>
         {
@@ -5080,6 +5096,22 @@ pub fn nt_query_thread_basic_information(
         output[68..72].copy_from_slice(&2u32.to_le_bytes());
         output[72..76].copy_from_slice(&6u32.to_le_bytes());
         *return_length = THREAD_SYSTEM_THREAD_INFORMATION_BYTES;
+        return NtStatus::SUCCESS;
+    }
+    if matches!(
+        information_class,
+        THREAD_CONTAINER_ID_INFORMATION_CLASS | THREAD_WORK_ON_BEHALF_TICKET_INFORMATION_CLASS
+    ) {
+        if output.len() != 16 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        let value = if information_class == THREAD_CONTAINER_ID_INFORMATION_CLASS {
+            &PROOF_THREAD_CONTAINER_ID
+        } else {
+            &PROOF_THREAD_WORK_ON_BEHALF_TICKET
+        };
+        output.copy_from_slice(value);
+        *return_length = 16;
         return NtStatus::SUCCESS;
     }
     if matches!(
@@ -11155,6 +11187,43 @@ mod tests {
         assert_eq!(
             nt_set_process_priority_boost(&[0; 3]),
             NtStatus::INFO_LENGTH_MISMATCH
+        );
+    }
+
+    #[test]
+    fn container_and_work_ticket_queries_write_opaque_fixed_sixteen_byte_values() {
+        for (class, expected) in [
+            (
+                THREAD_CONTAINER_ID_INFORMATION_CLASS,
+                PROOF_THREAD_CONTAINER_ID,
+            ),
+            (
+                THREAD_WORK_ON_BEHALF_TICKET_INFORMATION_CLASS,
+                PROOF_THREAD_WORK_ON_BEHALF_TICKET,
+            ),
+        ] {
+            let mut output = [0xa5u8; 16];
+            let mut return_length = 0usize;
+            assert_eq!(
+                nt_query_thread_basic_information(class, &mut output, &mut return_length),
+                NtStatus::SUCCESS
+            );
+            assert_eq!(output, expected);
+            assert_eq!(return_length, 16);
+            assert!(expected.iter().any(|byte| *byte != 0));
+            assert_eq!(validate_thread_query_class_length(class, 16), Ok(()));
+            assert_eq!(
+                validate_thread_query_class_length(class, 15),
+                Err(NtStatus::INFO_LENGTH_MISMATCH)
+            );
+        }
+        assert_eq!(
+            u64::from_le_bytes(
+                PROOF_THREAD_WORK_ON_BEHALF_TICKET[8..16]
+                    .try_into()
+                    .unwrap()
+            ),
+            1
         );
     }
 

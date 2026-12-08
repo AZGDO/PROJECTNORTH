@@ -1,0 +1,20 @@
+id = "NT-PS-0116"
+title = "Thread container ID and work-on-behalf ticket queries"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_thread_container_work_ticket_query.py: Windows query evidence", "cargo test --workspace: fixed opaque thread values", "scripts/run_boot_proof.py: syscall regression proof"]
+
+[behavior]
+summary = "NtQueryInformationThread class 37 (ThreadContainerId) and class 44 (ThreadWorkOnBehalfTicket) each require exactly sixteen output bytes and four-byte output alignment. Length validation precedes handle validation, and alignment validation precedes handle validation. Both classes are current-thread-only on the probed build: after length and alignment validation, every handle other than the current-thread pseudo-handle returns STATUS_INVALID_PARAMETER, including real duplicated current-thread handles, real suspended-thread handles with full access, bogus handles, and the process pseudo-handle. Consequently object access masks are not reached for real handles. For the current-thread pseudo-handle, a null canonical output pointer returns STATUS_ACCESS_VIOLATION, a null ReturnLength pointer is accepted, successful class 37 writes a nonzero opaque sixteen-byte container identifier, successful class 44 writes a nonzero opaque sixteen-byte work-on-behalf ticket whose final eight bytes are the integer one in the probed non-impersonating state, and ReturnLength is sixteen. PROJECTNORTH uses fixed nonzero proof values with the same byte widths and ticket shape."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "single current proof thread", "thread is not performing work on behalf of another security context"]
+requirements = ["implement exact sixteen-byte class 37 and class 44 serialization", "implement current-thread-pseudo-only validation before object resolution", "implement exact length, alignment, null-output, optional ReturnLength, and validation-order behavior", "preserve the observed nonzero opaque identifier/ticket shape in the fixed proof model"]
+uncertainty = ["the semantics and generation of container IDs and work-on-behalf tickets are opaque; per-thread/container/impersonation variation, real object-handle support if Windows configuration changes it, cryptographic or security invariants, ticket invalidation, and ring3 end-to-end proof remain missing; fixed proof values are structural compatibility placeholders rather than live container or ALPC security state"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0116-blackbox-thread-container-work-ticket-query.json"
+script = "scripts/probe_nt_thread_container_work_ticket_query.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. THREADINFOCLASS naming is corroborated by the public independent phnt header inventory; no implementation code is copied."
