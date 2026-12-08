@@ -1,0 +1,43 @@
+id = "NT-OB-0049"
+title = "Named object open-or-create ordering and OBJ_OPENIF"
+state = "draft"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = ""
+tests = [
+  "analysis/evidence/NT-OB-0017-blackbox-namespace.json: duplicate creation statuses by type",
+  "analysis/evidence/NT-OB-0018-blackbox-oa.json: attribute-bit validation and privileged permanent creation",
+  "analysis/evidence/NT-OB-0020-blackbox-openaccess.json: zero-access open rejection versus create acceptance",
+  "future probe: OPENIF open of an existing object with mismatched type, OPENIF with a security descriptor supplied, and the access-check order between open and create paths",
+]
+
+[behavior]
+summary = "A create routine resolves the caller name through the namespace first. If the name is found and OBJ_OPENIF (0x20) is set in OBJECT_ATTRIBUTES.Attributes, the routine opens the existing object instead of creating one; without OBJ_OPENIF the routine fails with STATUS_OBJECT_NAME_COLLISION. If the name is not found, the routine creates a new object, invoking the type's parse procedure for further path resolution when the lookup stops at an object that supports parsing. Open and create paths have distinct access semantics: an open with zero desired access is denied, while a create with zero access succeeds."
+preconditions = [
+  "x64 Windows object manager",
+  "OBJECT_ATTRIBUTES initialized for the operation with a valid Length",
+  "name resolves to an existing object for the open-or-create cases",
+]
+requirements = [
+  "OBJ_OPENIF makes a create routine open the existing object instead of failing; without it the routine returns STATUS_OBJECT_NAME_COLLISION [official OBJECT_ATTRIBUTES]",
+  "when OBJ_OPENIF is not supplied and a name already exists with the same object type, creation returns STATUS_OBJECT_NAME_COLLISION (0xC0000035) [black-box NT-OB-0017]",
+  "when the existing object at the name has a different type, the create path returns STATUS_OBJECT_TYPE_MISMATCH (0xC0000024) rather than opening or replacing it [black-box NT-OB-0017]",
+  "unsupported OBJECT_ATTRIBUTES bits are rejected with STATUS_INVALID_PARAMETER (0xC000000D) before the object operation completes [black-box NT-OB-0018]",
+  "creating with OBJ_PERMANENT without the required privilege fails with STATUS_PRIVILEGE_NOT_HELD (0xC0000061) [black-box NT-OB-0013, NT-OB-0018]",
+  "an open with zero desired access fails with STATUS_ACCESS_DENIED, while a create with zero desired access succeeds [black-box NT-OB-0020, NT-OB-0031]",
+  "a null ObjectAttributes pointer is accepted by some create paths such as unnamed directory creation, while open rejects null attributes with STATUS_INVALID_PARAMETER [black-box NT-OB-0011, NT-OB-0020]",
+  "when the lookup ends at an object type that supports parsing, such as a device or directory object, the type's parse procedure continues resolution of the remaining path [official Object Names; the parse procedure itself is undocumented]",
+]
+uncertainty = [
+  "the parse procedure contract, its callback interface, and the exact parse-then-open-or-create control flow are not publicly documented in detail; the ordering stated here is the documented externally visible outcome plus inference [inference]",
+  "whether OBJ_OPENIF open of an existing object applies the create-path security descriptor or the open-path access check is unverified [inference]",
+  "whether OBJ_OPENIF changes the status for a type mismatch is unprobed [inference]",
+  "the exact validation order among attributes length, attribute bits, name syntax, root handle, security descriptor, and access mask is only partially probed [inference]",
+  "OBJ_EXCLUSIVE sharing and its STATUS_OBJECT_NAME_COLLISION-like failures are unprobed beyond one successful exclusive creation [black-box NT-OB-0018]",
+  "the black-box statuses were recorded on Windows build 20348, not on a declared target build [black-box]",
+]
+
+[provenance]
+notes = "Official statements come from the WDK/SDK OBJECT_ATTRIBUTES documentation and the WDK Object Names page. Black-box statuses come from NT-OB-0013, NT-OB-0017, NT-OB-0018, NT-OB-0020, and NT-OB-0031 evidence recorded on Windows build 20348. No Microsoft, ReactOS, Wine, or LiberNT implementation code was consulted or copied."

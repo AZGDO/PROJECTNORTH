@@ -569,6 +569,450 @@ mod tests {
         );
     }
 
+    /// Deterministic linear congruential generator (Numerical Recipes
+    /// constants) so the churn sequence is reproducible across runs.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn new(seed: u64) -> Self {
+            Self(seed)
+        }
+
+        fn next_u32(&mut self) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) as u32
+        }
+
+        fn below(&mut self, bound: u32) -> u32 {
+            self.next_u32() % bound
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct LiveHandle {
+        handle: HandleValue,
+        object: usize,
+        type_tag: ObjectTypeTag,
+        access: u32,
+    }
+
+    #[test]
+    fn lcg_handle_churn_never_resolves_a_stale_handle() {
+        const HANDLES: usize = 8;
+        // Bounded so no 16-bit generation can wrap: a stale handle must stay
+        // invalid for the whole run.
+        const ITERATIONS: usize = 4_000;
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<HANDLES>::new();
+        let types = [
+            ObjectTypeTag::Event,
+            ObjectTypeTag::Semaphore,
+            ObjectTypeTag::Mutant,
+        ];
+        let mut bases = [0; 3];
+        for (index, type_tag) in types.iter().enumerate() {
+            bases[index] = objects.create(*type_tag).unwrap();
+        }
+        let access_masks = [0x1u32, 0x2, 0x3, 0x4, 0xf];
+        let mut live: [Option<LiveHandle>; HANDLES] = [None; HANDLES];
+        // Handle value 0 is never produced (generations start at 1), so it
+        // can mark unused stale slots.
+        let mut stale: [HandleValue; 16] = [0; 16];
+        let mut stale_count = 0usize;
+        let mut rng = Lcg::new(0x5EED_0001);
+        let mut opens = 0usize;
+        let mut closes = 0usize;
+        for _ in 0..ITERATIONS {
+            let live_count = live.iter().flatten().count();
+            if live_count == 0 || rng.below(100) < 60 {
+                let slot = rng.below(types.len() as u32) as usize;
+                let access = access_masks[rng.below(access_masks.len() as u32) as usize];
+                match handles.open(&mut objects, bases[slot], types[slot], access) {
+                    Ok(handle) => {
+                        opens += 1;
+                        assert!(live.iter().flatten().all(|entry| entry.handle != handle));
+                        let free = live.iter().position(Option::is_none).unwrap();
+                        live[free] = Some(LiveHandle {
+                            handle,
+                            object: bases[slot],
+                            type_tag: types[slot],
+                            access,
+                        });
+                        assert_eq!(
+                            handles.inspect(handle),
+                            Ok((bases[slot], types[slot], access))
+                        );
+                        assert_eq!(
+                            handles.resolve(handle, types[slot], access),
+                            Ok(bases[slot])
+                        );
+                    }
+                    Err(error) => {
+                        assert_eq!(error, ObjectError::HandleTableFull);
+                        assert_eq!(live_count, HANDLES);
+                    }
+                }
+            } else {
+                let pick = rng.below(live_count as u32) as usize;
+                let position = live
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| entry.is_some())
+                    .nth(pick)
+                    .map(|(index, _)| index)
+                    .unwrap();
+                let closed = live[position].take().unwrap();
+                assert_eq!(handles.close(&mut objects, closed.handle), Ok(false));
+                closes += 1;
+                stale[stale_count % stale.len()] = closed.handle;
+                stale_count += 1;
+                assert_eq!(
+                    handles.resolve(closed.handle, closed.type_tag, closed.access),
+                    Err(ObjectError::InvalidHandle)
+                );
+                assert_eq!(
+                    handles.resolve(closed.handle, closed.type_tag, 0),
+                    Err(ObjectError::InvalidHandle)
+                );
+                assert_eq!(
+                    handles.inspect(closed.handle),
+                    Err(ObjectError::InvalidHandle)
+                );
+                assert_eq!(
+                    handles.attributes(closed.handle),
+                    Err(ObjectError::InvalidHandle)
+                );
+                assert_eq!(
+                    handles.set_attributes(closed.handle, 0),
+                    Err(ObjectError::InvalidHandle)
+                );
+                // Immediate reuse must not resurrect the stale value: the
+                // generation differs even when the slot is reused.
+                if rng.below(100) < 40 {
+                    // `open` allocates the lowest free slot, which is the
+                    // closed slot only when it is the lowest one.
+                    let lowest_free = handles.entries.iter().position(Option::is_none).unwrap();
+                    let reused_closed_slot = lowest_free == (closed.handle & 0xffff) as usize;
+                    let replacement = handles
+                        .open(&mut objects, closed.object, closed.type_tag, closed.access)
+                        .unwrap();
+                    if reused_closed_slot {
+                        assert_eq!(replacement & 0xffff, closed.handle & 0xffff);
+                        assert_eq!(replacement >> 16, (closed.handle >> 16) + 1);
+                    }
+                    assert_ne!(replacement, closed.handle);
+                    assert!(live
+                        .iter()
+                        .flatten()
+                        .all(|entry| entry.handle != replacement));
+                    assert_eq!(
+                        handles.resolve(closed.handle, closed.type_tag, closed.access),
+                        Err(ObjectError::InvalidHandle)
+                    );
+                    assert_eq!(
+                        handles.inspect(replacement),
+                        Ok((closed.object, closed.type_tag, closed.access))
+                    );
+                    let free = live.iter().position(Option::is_none).unwrap();
+                    live[free] = Some(LiveHandle {
+                        handle: replacement,
+                        object: closed.object,
+                        type_tag: closed.type_tag,
+                        access: closed.access,
+                    });
+                }
+            }
+            // Every handle ever closed stays invalid after later reuses.
+            for stale_handle in stale.iter().take(stale_count.min(stale.len())) {
+                assert_eq!(
+                    handles.inspect(*stale_handle),
+                    Err(ObjectError::InvalidHandle)
+                );
+            }
+            // Reference counts equal one creator reference per object plus
+            // exactly the live handles, so no open or close leaked a
+            // reference.
+            for (index, base) in bases.iter().enumerate() {
+                let live_for_object = live
+                    .iter()
+                    .flatten()
+                    .filter(|entry| entry.object == *base && entry.type_tag == types[index])
+                    .count();
+                assert_eq!(
+                    objects.references(*base, types[index]),
+                    Ok(1 + u32::try_from(live_for_object).unwrap())
+                );
+                assert_eq!(
+                    handles.handle_count_for_object(*base, types[index]),
+                    live_for_object
+                );
+            }
+            for entry in live.iter().flatten() {
+                assert_eq!(
+                    handles.resolve(entry.handle, entry.type_tag, entry.access),
+                    Ok(entry.object)
+                );
+            }
+        }
+        assert!(opens > 500, "expected substantial opens, got {opens}");
+        assert!(closes > 500, "expected substantial closes, got {closes}");
+        for entry in live.iter_mut() {
+            if let Some(entry) = entry.take() {
+                assert_eq!(handles.close(&mut objects, entry.handle), Ok(false));
+            }
+        }
+        for (index, base) in bases.iter().enumerate() {
+            assert_eq!(objects.dereference(*base, types[index]), Ok(true));
+        }
+        assert_eq!(objects.live_object_count(), 0);
+    }
+
+    #[test]
+    fn handle_attributes_and_access_masks_survive_open_inspect_close() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let object = objects.create(ObjectTypeTag::Event).unwrap();
+        let read = handles
+            .open(&mut objects, object, ObjectTypeTag::Event, 0x1)
+            .unwrap();
+        let all = handles
+            .open(&mut objects, object, ObjectTypeTag::Event, 0xf)
+            .unwrap();
+        assert_ne!(read, all);
+        assert_eq!(
+            handles.inspect(read),
+            Ok((object, ObjectTypeTag::Event, 0x1))
+        );
+        assert_eq!(
+            handles.inspect(all),
+            Ok((object, ObjectTypeTag::Event, 0xf))
+        );
+        assert_eq!(handles.attributes(read), Ok(0));
+        assert_eq!(handles.attributes(all), Ok(0));
+        assert_eq!(handles.set_attributes(read, 0x2), Ok(()));
+        assert_eq!(handles.attributes(read), Ok(0x2));
+        assert_eq!(handles.attributes(all), Ok(0));
+        // Attributes are per handle and never alias the access mask.
+        assert_eq!(
+            handles.inspect(read),
+            Ok((object, ObjectTypeTag::Event, 0x1))
+        );
+        assert_eq!(handles.resolve(read, ObjectTypeTag::Event, 0x1), Ok(object));
+        assert_eq!(handles.resolve(read, ObjectTypeTag::Event, 0), Ok(object));
+        assert_eq!(
+            handles.resolve(read, ObjectTypeTag::Event, 0x2),
+            Err(ObjectError::AccessDenied)
+        );
+        assert_eq!(handles.resolve(all, ObjectTypeTag::Event, 0xf), Ok(object));
+        assert_eq!(
+            handles.resolve(all, ObjectTypeTag::Event, 0x10),
+            Err(ObjectError::AccessDenied)
+        );
+        // Type validation precedes the access check.
+        assert_eq!(
+            handles.resolve(read, ObjectTypeTag::Thread, 0x1),
+            Err(ObjectError::TypeMismatch)
+        );
+        // Closing one handle leaves the other's access and attributes intact.
+        assert_eq!(handles.close(&mut objects, read), Ok(false));
+        assert_eq!(
+            handles.resolve(read, ObjectTypeTag::Event, 0x1),
+            Err(ObjectError::InvalidHandle)
+        );
+        assert_eq!(handles.inspect(read), Err(ObjectError::InvalidHandle));
+        assert_eq!(handles.attributes(read), Err(ObjectError::InvalidHandle));
+        assert_eq!(
+            handles.set_attributes(read, 0x4),
+            Err(ObjectError::InvalidHandle)
+        );
+        assert_eq!(handles.attributes(all), Ok(0));
+        assert_eq!(
+            handles.inspect(all),
+            Ok((object, ObjectTypeTag::Event, 0xf))
+        );
+        assert_eq!(handles.close(&mut objects, all), Ok(false));
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(1));
+    }
+
+    #[test]
+    fn capacity_exhaustion_and_failed_opens_leave_no_orphan_references() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let first = objects.create(ObjectTypeTag::Event).unwrap();
+        let second = objects.create(ObjectTypeTag::Semaphore).unwrap();
+        assert_eq!(
+            objects.create(ObjectTypeTag::Mutant),
+            Err(ObjectError::TableFull)
+        );
+        assert_eq!(objects.live_object_count(), 2);
+
+        let first_handle = handles
+            .open(&mut objects, first, ObjectTypeTag::Event, 0x1)
+            .unwrap();
+        let second_handle = handles
+            .open(&mut objects, second, ObjectTypeTag::Semaphore, 0x2)
+            .unwrap();
+        assert_eq!(objects.references(first, ObjectTypeTag::Event), Ok(2));
+        assert_eq!(objects.references(second, ObjectTypeTag::Semaphore), Ok(2));
+
+        // A full handle table rolls back the object reference it just took.
+        assert_eq!(
+            handles.open(&mut objects, first, ObjectTypeTag::Event, 0x4),
+            Err(ObjectError::HandleTableFull)
+        );
+        assert_eq!(objects.references(first, ObjectTypeTag::Event), Ok(2));
+        assert_eq!(objects.references(second, ObjectTypeTag::Semaphore), Ok(2));
+        assert_eq!(objects.live_object_count(), 2);
+        assert_eq!(
+            handles.handle_count_for_object(first, ObjectTypeTag::Event),
+            1
+        );
+
+        // The failed open consumed no handle slot: closing one handle makes
+        // exactly one new open possible.
+        assert_eq!(handles.close(&mut objects, second_handle), Ok(false));
+        assert_eq!(objects.references(second, ObjectTypeTag::Semaphore), Ok(1));
+        let replacement = handles
+            .open(&mut objects, second, ObjectTypeTag::Semaphore, 0x8)
+            .unwrap();
+        assert_eq!(objects.references(second, ObjectTypeTag::Semaphore), Ok(2));
+        assert_eq!(
+            handles.open(&mut objects, second, ObjectTypeTag::Semaphore, 0x8),
+            Err(ObjectError::HandleTableFull)
+        );
+        assert_eq!(objects.references(second, ObjectTypeTag::Semaphore), Ok(2));
+
+        // Invalid target or type fails before any reference is taken.
+        assert_eq!(
+            handles.open(&mut objects, 99, ObjectTypeTag::Event, 0x1),
+            Err(ObjectError::InvalidObject)
+        );
+        assert_eq!(
+            handles.open(&mut objects, first, ObjectTypeTag::Thread, 0x1),
+            Err(ObjectError::TypeMismatch)
+        );
+        assert_eq!(objects.references(first, ObjectTypeTag::Event), Ok(2));
+        assert_eq!(objects.live_object_count(), 2);
+
+        // Out-of-range and zero-generation handles are rejected exactly.
+        assert_eq!(
+            handles.resolve(0x0000_0002, ObjectTypeTag::Event, 0x1),
+            Err(ObjectError::InvalidHandle)
+        );
+        assert_eq!(
+            handles.attributes(0x0000_0002),
+            Err(ObjectError::InvalidHandle)
+        );
+        assert_eq!(
+            handles.close(&mut objects, 0x0000_0002),
+            Err(ObjectError::InvalidHandle)
+        );
+        assert_eq!(
+            handles.resolve(0x0000_0000, ObjectTypeTag::Event, 0),
+            Err(ObjectError::InvalidHandle)
+        );
+
+        // Drain: only the creator references remain, then the objects die.
+        assert_eq!(handles.close(&mut objects, first_handle), Ok(false));
+        assert_eq!(handles.close(&mut objects, replacement), Ok(false));
+        assert_eq!(objects.live_object_count(), 2);
+        assert_eq!(objects.dereference(first, ObjectTypeTag::Event), Ok(true));
+        assert_eq!(
+            objects.dereference(second, ObjectTypeTag::Semaphore),
+            Ok(true)
+        );
+        assert_eq!(objects.live_object_count(), 0);
+    }
+
+    #[test]
+    fn duplicate_handle_closes_preserve_object_until_last_close() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let object = objects.create(ObjectTypeTag::Event).unwrap();
+        let first = handles
+            .open(&mut objects, object, ObjectTypeTag::Event, 0x1)
+            .unwrap();
+        let second = handles
+            .open(&mut objects, object, ObjectTypeTag::Event, 0x2)
+            .unwrap();
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(3));
+        assert_eq!(
+            handles.handle_count_for_object(object, ObjectTypeTag::Event),
+            2
+        );
+
+        assert_eq!(handles.close(&mut objects, first), Ok(false));
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(2));
+        assert_eq!(
+            handles.resolve(first, ObjectTypeTag::Event, 0x1),
+            Err(ObjectError::InvalidHandle)
+        );
+        assert_eq!(
+            handles.resolve(second, ObjectTypeTag::Event, 0x2),
+            Ok(object)
+        );
+        // Closing the same handle twice releases no second reference, and the
+        // syscall wrapper reports exactly STATUS_INVALID_HANDLE.
+        assert_eq!(
+            handles.close(&mut objects, first),
+            Err(ObjectError::InvalidHandle)
+        );
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(2));
+        assert_eq!(
+            crate::system_calls::nt_close(&mut objects, &mut handles, first),
+            crate::NtStatus::INVALID_HANDLE
+        );
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(2));
+
+        // A stale close must not release the handle that reused its slot, and
+        // the reused handle's generation is exactly one greater.
+        let replacement = handles
+            .open(&mut objects, object, ObjectTypeTag::Event, 0x4)
+            .unwrap();
+        assert_eq!(replacement & 0xffff, first & 0xffff);
+        assert_eq!(replacement >> 16, (first >> 16) + 1);
+        assert_eq!(
+            handles.close(&mut objects, first),
+            Err(ObjectError::InvalidHandle)
+        );
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(3));
+        assert_eq!(
+            handles.resolve(replacement, ObjectTypeTag::Event, 0x4),
+            Ok(object)
+        );
+
+        // Releasing the creator reference leaves the last handle owning the
+        // object; only closing that handle destroys it.
+        assert_eq!(objects.dereference(object, ObjectTypeTag::Event), Ok(false));
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(2));
+        assert_eq!(handles.close(&mut objects, second), Ok(false));
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(1));
+        assert_eq!(
+            handles.resolve(replacement, ObjectTypeTag::Event, 0x4),
+            Ok(object)
+        );
+        assert_eq!(
+            crate::system_calls::nt_close(&mut objects, &mut handles, replacement),
+            crate::NtStatus::SUCCESS
+        );
+        assert_eq!(objects.live_object_count(), 0);
+        assert_eq!(
+            objects.references(object, ObjectTypeTag::Event),
+            Err(ObjectError::InvalidObject)
+        );
+        assert_eq!(
+            handles.resolve(replacement, ObjectTypeTag::Event, 0x4),
+            Err(ObjectError::InvalidHandle)
+        );
+        assert_eq!(
+            crate::system_calls::nt_close(&mut objects, &mut handles, replacement),
+            crate::NtStatus::INVALID_HANDLE
+        );
+    }
+
     fn security_subject() -> crate::security::Sid {
         let mut subauthorities = [0; crate::security::SID_MAX_SUBAUTHORITIES];
         subauthorities[0] = 5;

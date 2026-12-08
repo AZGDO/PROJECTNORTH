@@ -1,0 +1,46 @@
+id = "NT-OB-0051"
+title = "Object name collision and permanent-object visibility"
+state = "draft"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = ""
+tests = [
+  "analysis/evidence/NT-OB-0013-blackbox-permanent.json: unprivileged permanent creation denial and permanent-flag query facts",
+  "analysis/evidence/NT-OB-0017-blackbox-namespace.json: collision statuses by type",
+  "scripts/probe_nt_directory_object.py: directory create/open and duplicate-name probes",
+  "analysis/evidence/NT-OB-0011-blackbox-directory-object.json: duplicate directory-name collision",
+  "analysis/evidence/NT-OB-0012-blackbox-symlink.json: duplicate symbolic-link-name collision",
+  "future probe: permanent object name visibility after final handle close and its removal through NtMakeTemporaryObject",
+]
+
+[behavior]
+summary = "Namespace names are unique within a parent directory. A create call that resolves to an existing name either opens the object when OBJ_OPENIF is set or fails: STATUS_OBJECT_NAME_COLLISION when the existing object has the same type, STATUS_OBJECT_TYPE_MISMATCH when the type differs. A permanent object is not removed from the namespace when its last handle closes, so its name stays occupied and a later create of the same name collides until the object is made temporary. Making a permanent object temporary with no open handles removes its name immediately while the object itself persists until its reference count reaches zero."
+preconditions = [
+  "x64 Windows object manager",
+  "a named object exists in a given parent directory",
+  "the caller either holds SeCreatePermanentPrivilege or does not",
+]
+requirements = [
+  "the object namespace maps each parent directory and name to at most one object, so duplicate names in one directory collide rather than coexist [official Object Directories hierarchy; uniqueness is inference]",
+  "same-type duplicate creation without OBJ_OPENIF returns STATUS_OBJECT_NAME_COLLISION (0xC0000035) for events, directories, and symbolic links [black-box NT-OB-0011, NT-OB-0012, NT-OB-0017]",
+  "cross-type duplicate creation returns STATUS_OBJECT_TYPE_MISMATCH (0xC0000024) [black-box NT-OB-0017]",
+  "OBJ_OPENIF converts the collision into an open of the existing object [official OBJECT_ATTRIBUTES]",
+  "OBJ_PERMANENT applies only to named objects; a permanent object is not deleted when all open handles close [official OBJECT_ATTRIBUTES]",
+  "unprivileged creation with OBJ_PERMANENT returns STATUS_PRIVILEGE_NOT_HELD (0xC0000061) [black-box NT-OB-0013, NT-OB-0018]",
+  "NtMakeTemporaryObject succeeds on both temporary and permanent objects [black-box NT-OB-0013]",
+  "a permanent object holds an object-manager reference, so closing all handles does not remove its name, and making it temporary with no handles removes the name immediately [official Life Cycle of an Object]",
+]
+uncertainty = [
+  "the exact collision status when the existing object is a symbolic link that would otherwise be followed is unprobed [inference]",
+  "whether the collision comparison happens before or after symbolic-link traversal and case-insensitive matching is unverified [inference]",
+  "the object-query attribute bit 0x10 for permanent objects is stated by NT-OB-0013 but is not present in the recorded NT-OB-0013 evidence JSON, so it remains unconfirmed [black-box gap]",
+  "the exact status and namespace state for a permanent object whose creation fails after insertion is unverified [inference]",
+  "whether OBJ_PERMANENT supplied on an open rather than a create call has any effect is unverified; the current foundation applies it to both, while the WDK describes it as a creation attribute [black-box NT-OB-0013 uncertainty, inference]",
+  "privilege-check ordering relative to name validation and collision detection is unprobed [inference]",
+  "the black-box statuses were recorded on Windows build 20348, not on a declared target build [black-box]",
+]
+
+[provenance]
+notes = "Official statements come from the WDK/SDK OBJECT_ATTRIBUTES documentation, the Life Cycle of an Object page, and the Object Directories page. Black-box statuses come from NT-OB-0011, NT-OB-0012, NT-OB-0013, NT-OB-0017, and NT-OB-0018 evidence recorded on Windows build 20348. No Microsoft, ReactOS, Wine, or LiberNT implementation code was consulted or copied."

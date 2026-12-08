@@ -1,0 +1,46 @@
+id = "NT-OB-0050"
+title = "Temporary references and named-object delete-on-close lifetime"
+state = "draft"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = ""
+tests = [
+  "scripts/probe_nt_event_named_close_lifetime.py: event final-close, duplicate-close, and waiter-pinned dispatcher evidence",
+  "scripts/probe_nt_dispatcher_named_close_lifetime.py: semaphore, mutant, and timer final-close evidence",
+  "scripts/probe_nt_lpc_named_close_lifetime.py: named connection-port final-close and pending-operation evidence",
+  "analysis/evidence/NT-KE-0103-blackbox-event-named-close.json: recorded event result",
+  "analysis/evidence/NT-KE-0104-blackbox-dispatcher-named-close.json: recorded dispatcher results",
+  "analysis/evidence/NT-OB-0038-blackbox-duplicate-null-output.json: handle-count evidence via ObjectBasicInformation",
+]
+
+[behavior]
+summary = "The object manager tracks a reference count and a separate open-handle count per object. Creation starts the reference count at one; each successful open or duplicate increments both counts, and each close decrements both. For a temporary named object, the name is removed from the namespace as soon as the open-handle count reaches zero, even if the reference count is still positive because of pointers, waiters, or other kernel pins. The object itself is freed when the reference count reaches zero. A permanent object instead holds an object-manager reference while it exists, so its name survives handle close until it is made temporary. Lookup during name resolution takes a temporary reference on each object it finds so the object cannot be deleted while the path walk holds it, and that reference is released when the walk ends or the handle is created."
+preconditions = [
+  "x64 Windows object manager",
+  "a named object in the object namespace",
+  "a temporary (default) or OBJ_PERMANENT object",
+]
+requirements = [
+  "creation sets the object reference count to one, and the object is freed once the count reaches zero [official Life Cycle of an Object]",
+  "the object manager maintains a reference count and an open-handle count; each handle open increases both by one and each close decreases both by one [official Life Cycle of an Object]",
+  "a temporary object is accessible by name only while its handle count is nonzero; when the handle count reaches zero the name is removed from the namespace even though the object may remain accessible by pointer while referenced [official Life Cycle of an Object]",
+  "a permanent object retains an object-manager reference and remains accessible by name as long as it exists, and NtMakeTemporaryObject removes that permanence; if no handles are open, the name is removed immediately and the object remains until the reference count reaches zero [official Life Cycle of an Object]",
+  "a named event stays openable while any handle, duplicate, or opened handle to it exists; after the final close, NtOpenEvent on the old name returns STATUS_OBJECT_NAME_NOT_FOUND (0xC0000034) and NtCreateEvent on the same name succeeds as a new object [black-box NT-KE-0103 via probe_nt_event_named_close_lifetime.py]",
+  "the same final-close rule holds for named semaphores, mutants, and timers: open after final close is 0xC0000034 and recreation succeeds [black-box NT-KE-0104 via probe_nt_dispatcher_named_close_lifetime.py]",
+  "a queued waiter keeps dispatcher state alive after the final handle close removes the name, so the waiter is not completed by name removal [black-box NT-KE-0103]",
+  "a named connection port follows the same namespace rule, and final close wakes blocked listeners with STATUS_PORT_CLOSED [black-box probe_nt_lpc_named_close_lifetime.py; specified in the NT-LPC series]",
+  "duplicating a handle with a null output pointer still allocates a real duplicate handle and increments the handle count, observable through ObjectBasicInformation HandleCount [black-box NT-OB-0038]",
+]
+uncertainty = [
+  "temporary references: the public documentation states that name lookup occurs while the object is referenced, but the exact temporary-reference scheme during path parsing, and how many references are held at each step, is an object-manager internal not documented in detail [inference]",
+  "delete-on-close: for file objects the create options and file share mode control deletion on close, while for kernel objects the name removal on final close is automatic; the exact interaction between an explicit delete disposition, OBJ_PERMANENT, and namespace removal is not fully specified in public documentation [inference]",
+  "whether the name is removed synchronously on the final close or by a deferred deletion worker, and what happens to concurrent opens racing that close, is unverified; concurrent race ordering remains unmeasured [inference]",
+  "whether any object type keeps its name after final close other than permanent objects is unverified [inference]",
+  "reference-count overflow and underflow behavior is not publicly documented and is outside this specification [inference]",
+  "the black-box lifetime evidence was recorded on Windows build 20348, not on a declared target build [black-box]",
+]
+
+[provenance]
+notes = "Official statements come from the WDK Life Cycle of an Object and Object Handles pages. Black-box behavior comes from the named-close-lifetime probes and the recorded NT-KE-0103 and NT-KE-0104 evidence. The fixed-capacity internal model already has its own reference and handle foundations in NT-OB-0001, and the permanent-flag syscall foundation in NT-OB-0013; this specification states the target NT rules those foundations must eventually satisfy. No Microsoft, ReactOS, Wine, or LiberNT implementation code was consulted or copied."

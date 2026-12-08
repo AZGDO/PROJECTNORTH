@@ -7,6 +7,10 @@ name = "north-abi"
 version = "0.1.0"
 
 [[package]]
+name = "north-bench"
+version = "0.1.0"
+
+[[package]]
 name = "north-boot"
 version = "0.1.0"
 dependencies = [

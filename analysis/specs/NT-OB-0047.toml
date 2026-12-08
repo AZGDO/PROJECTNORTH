@@ -1,0 +1,45 @@
+id = "NT-OB-0047"
+title = "Symbolic-link traversal during lookup and OBJ_OPENLINK"
+state = "draft"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = ""
+tests = [
+  "analysis/evidence/NT-OB-0012-blackbox-symlink.json: link create, duplicate-name collision, open, query length, and bad-handle statuses",
+  "analysis/evidence/NT-OB-0024-blackbox-symlink.json: query capacity semantics and empty target",
+  "future probe: open through a link versus OBJ_OPENLINK, link cycle depth, OBJ_DONT_REPARSE, and relative target resolution",
+]
+
+[behavior]
+summary = "By default a name lookup that reaches a symbolic-link object follows the link: the stored target string is used to continue or restart resolution, which is how MS-DOS device names such as \\DosDevices\\C: reach the underlying device. Setting OBJ_OPENLINK (0x100) in OBJECT_ATTRIBUTES.Attributes opens the symbolic-link object itself instead. Setting OBJ_DONT_REPARSE suppresses reparse traversal and fails with STATUS_REPARSE_POINT_ENCOUNTERED. Symbolic-link-specific open and query routines always operate on the link object and return its stored target verbatim."
+preconditions = [
+  "x64 Windows object manager",
+  "symbolic-link objects created in an object directory that the caller can traverse",
+  "OBJECT_ATTRIBUTES names a symbolic link or a path through one unless the requirement concerns the link object directly",
+]
+requirements = [
+  "by default a routine that opens objects follows a symbolic link to the object it refers to [official OBJECT_ATTRIBUTES]",
+  "with OBJ_OPENLINK (0x100) set, the routine opens the symbolic-link object itself rather than its target [official OBJECT_ATTRIBUTES]",
+  "with OBJ_DONT_REPARSE set, encountering any reparse point fails the attempt with STATUS_REPARSE_POINT_ENCOUNTERED [official OBJECT_ATTRIBUTES]",
+  'MS-DOS device names such as \DosDevices\COM1 and \DosDevices\C: are symbolic links in the object manager, and following them maps a DOS name to its device [official Introduction to MS-DOS Device Names]',
+  "NtOpenSymbolicLinkObject opens an existing symbolic link and returns a handle to the link object; NtQuerySymbolicLinkObject then reads the target through that handle [official ZwOpenSymbolicLinkObject]",
+  "creating a symbolic link whose name already exists without OBJ_OPENIF returns STATUS_OBJECT_NAME_COLLISION (0xC0000035) [black-box NT-OB-0012]",
+  "opening a missing symbolic link returns STATUS_OBJECT_NAME_NOT_FOUND (0xC0000034) [black-box NT-OB-0012]",
+  "query copies the target as UTF-16 and reports both the target length and a required length that includes the terminator [black-box NT-OB-0012]",
+  "an undersized query output returns STATUS_BUFFER_TOO_SMALL, and a bogus link handle returns STATUS_INVALID_HANDLE (0xC0000008) [black-box NT-OB-0012, NT-OB-0024]",
+]
+uncertainty = [
+  "the reparse recursion bound and the status returned for a link cycle or an over-deep chain are unverified; the object manager is expected to bound reparse attempts [inference]",
+  "whether OBJ_OPENLINK is honored by every typed open routine or only by generic object opens is unverified [inference]",
+  "interaction of OBJ_OPENLINK with OBJ_OPENIF on create calls and with OBJ_DONT_REPARSE is unverified [inference]",
+  "relative link targets, and the root from which they are resolved, are unverified [inference]",
+  "whether a followed target restarts at the object-manager root or continues from the current directory is unverified [inference]",
+  "reparse points other than symbolic links, such as mount points, and their reparse data are outside this specification [inference]",
+  "target storage and query are implemented verbatim while traversal during open is not yet implemented [implementation gap]",
+  "the black-box statuses were recorded on Windows build 20348, not on a declared target build [black-box]",
+]
+
+[provenance]
+notes = "Official statements come from the WDK/SDK pages for OBJECT_ATTRIBUTES (ntdef.h), Introduction to MS-DOS Device Names, and ZwOpenSymbolicLinkObject. Black-box statuses come from NT-OB-0012 and NT-OB-0024 evidence recorded on Windows build 20348. No Microsoft, ReactOS, Wine, or LiberNT implementation code was consulted or copied."

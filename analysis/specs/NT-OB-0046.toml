@@ -1,0 +1,54 @@
+id = "NT-OB-0046"
+title = "Object name path syntax and root-relative resolution"
+state = "draft"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = ""
+tests = [
+  "scripts/probe_nt_directory_object.py: directory create/open, root-relative creation, and absolute-name-with-root probes",
+  "analysis/evidence/NT-OB-0011-blackbox-directory-object.json: root-relative creation and rejection of an absolute name with a nonzero root",
+  "analysis/evidence/NT-OB-0017-blackbox-namespace.json: missing intermediate directory status",
+  "analysis/evidence/NT-OB-0018-blackbox-oa.json: odd-length and zero-length object names",
+  "analysis/evidence/NT-OB-0023-blackbox-rootdir.json: root handle type and bogus root handle statuses",
+  "analysis/evidence/NT-OB-0028-blackbox-openname.json: open-time empty-name status",
+  "future probe: separator, trailing-backslash, dot-component, embedded-NUL, and relative-with-null-root matrix",
+]
+
+[behavior]
+summary = "An object name is a counted UTF-16 string interpreted as a hierarchical path of backslash-separated components. OBJECT_ATTRIBUTES.RootDirectory selects where resolution starts: a NULL root requires a fully qualified name that begins at the object-manager root, while a non-NULL root handle makes the name relative to that directory, which may be an object-manager directory or a file-system directory. Lookup walks the hierarchy one component at a time, so a missing intermediate component fails with STATUS_OBJECT_PATH_NOT_FOUND, an absolute name combined with a nonzero root fails with STATUS_OBJECT_PATH_SYNTAX_BAD, an odd-length name fails with STATUS_OBJECT_NAME_INVALID, and a zero-length name is accepted as an unnamed object on create but is STATUS_OBJECT_PATH_SYNTAX_BAD on open."
+preconditions = [
+  "x64 Windows object manager with 48-byte OBJECT_ATTRIBUTES and counted UNICODE_STRING names",
+  "user-mode caller using Nt* object create or open routines unless a requirement cites kernel-mode WDK documentation",
+  "root-directory handles, when supplied, refer to directory-like objects",
+]
+requirements = [
+  "ObjectName is a counted UNICODE_STRING: Length is a byte count and the buffer is not required to be NUL-terminated [official UNICODE_STRING contract]",
+  "with a NULL RootDirectory the name is fully qualified and includes the full path to the target object [official OBJECT_ATTRIBUTES]",
+  "with a non-NULL RootDirectory the name is interpreted relative to that directory handle [official OBJECT_ATTRIBUTES]",
+  "RootDirectory may refer to an object-manager object directory or to a file-system directory [official OBJECT_ATTRIBUTES]",
+  "named objects form a hierarchy in which each component is preceded by a backslash and each object is named relative to a parent object; only some object types, such as object directories, device objects, and directory file objects, can have children [official Object Names]",
+  "object directories organize the namespace but are not file-system directories; file-system directories are represented as file objects [official Object Directories]",
+  'MS-DOS device names are symbolic links named \DosDevices\<DosDeviceName>, and user-mode "\\.\" file opens resolve through that namespace [official Introduction to MS-DOS Device Names]',
+  "an object without a name cannot be opened from user mode by name [official Object Names]",
+  "an absolute name combined with a nonzero root handle returns STATUS_OBJECT_PATH_SYNTAX_BAD (0xC000003B) [black-box NT-OB-0011]",
+  "a name whose intermediate directory does not exist returns STATUS_OBJECT_PATH_NOT_FOUND (0xC000003A) [black-box NT-OB-0017]",
+  "an odd UNICODE_STRING Length returns STATUS_OBJECT_NAME_INVALID (0xC0000033) [black-box NT-OB-0018, NT-OB-0028]",
+  "a zero-length name on a create call is accepted as an unnamed object, while a zero-length name on an open call returns 0xC000003B [black-box NT-OB-0018, NT-OB-0028]",
+  "a root handle that refers to a non-directory object returns STATUS_OBJECT_TYPE_MISMATCH (0xC0000024), and a bogus root handle returns STATUS_INVALID_HANDLE (0xC0000008) [black-box NT-OB-0023]",
+  "objects created with a root-directory handle become children of that directory and appear in its directory enumeration [black-box NT-OB-0011, NT-OB-0030]",
+]
+uncertainty = [
+  "relative names with a NULL root: the WDK requires a fully qualified name, but actual NT behavior may resolve such a name from the root directory; not probed here [inference]",
+  "handling of repeated separators, trailing backslashes, empty components, and dot or dot-dot components is unverified [inference]",
+  "embedded NUL code units: the object manager uses counted strings, so they are expected to be ordinary name characters, but no probe establishes this, and the internal fixed foundation NT-OB-0002 rejects them [inference]",
+  "maximum object path and component lengths are not established [inference]",
+  'the \??\ per-process DOS device alias is inferred from the documented \DosDevices namespace but is not probed in this repository [inference]',
+  "access requirements on intermediate directories, such as DIRECTORY_TRAVERSE, and the exact status when they are not met are unprobed [inference]",
+  "name comparison and case handling are specified separately in NT-OB-0048",
+  "the black-box statuses were recorded on Windows build 20348, not on a declared target build [black-box]",
+]
+
+[provenance]
+notes = "Official statements come from the WDK/SDK pages for OBJECT_ATTRIBUTES (ntdef.h), Object Names, Object Directories, and Introduction to MS-DOS Device Names. Black-box statuses come from the cited evidence files recorded on Windows build 20348. No Microsoft, ReactOS, Wine, or LiberNT implementation code was consulted or copied."

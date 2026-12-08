@@ -1,0 +1,39 @@
+id = "NT-OB-0048"
+title = "Object namespace name comparison and case sensitivity"
+state = "draft"
+owner = "object"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = ""
+tests = [
+  "analysis/evidence/NT-OB-0017-blackbox-namespace.json: case-sensitive default lookup, OBJ_CASE_INSENSITIVE success, and collision statuses",
+  "future probe: create-time duplicate detection with mixed case, non-ASCII case pairs, and per-component case behavior",
+]
+
+[behavior]
+summary = "Each name lookup compares the caller name against stored namespace names using the comparison selected by the operation's OBJECT_ATTRIBUTES. OBJ_CASE_INSENSITIVE (0x40) requests a case-insensitive match; without it the default system comparison applies, which the object-manager namespace is observed to treat as case-sensitive. The stored name keeps its original spelling, and the flag belongs to the operation rather than to the object. Creation collision statuses follow the same comparison: a same-type duplicate is STATUS_OBJECT_NAME_COLLISION and a different-type duplicate is STATUS_OBJECT_TYPE_MISMATCH."
+preconditions = [
+  "x64 Windows object manager",
+  "a named object already exists at the probed name",
+  "OBJECT_ATTRIBUTES supplies the case attribute for each call",
+]
+requirements = [
+  "OBJ_CASE_INSENSITIVE selects a case-insensitive comparison of ObjectName against the names of existing objects, while without the flag object names are compared using the default system settings [official OBJECT_ATTRIBUTES]",
+  "the flag is supplied per operation through OBJECT_ATTRIBUTES and does not change the stored object name [official flag scoping; spelling preservation is inference]",
+  "a named event created with mixed-case spelling opens with the same spelling, fails for an uppercase-only variant without OBJ_CASE_INSENSITIVE (observed STATUS_OBJECT_PATH_NOT_FOUND 0xC000003A), and succeeds with attribute 0x40 [black-box NT-OB-0017]",
+  "same-type duplicate creation without open-if returns STATUS_OBJECT_NAME_COLLISION (0xC0000035), a colliding name of a different object type returns STATUS_OBJECT_TYPE_MISMATCH (0xC0000024), and opening a wrong-type named object returns STATUS_OBJECT_TYPE_MISMATCH [black-box NT-OB-0017]",
+  "case-insensitive matching is expected to use Unicode case folding rather than ASCII-only folding [inference from the documented RtlUpcaseUnicodeString routine]",
+  "the registry namespace is case-insensitive at the configuration-manager layer independently of OBJ_CASE_INSENSITIVE [inference; registry semantics are specified under NT-CM]",
+]
+uncertainty = [
+  "the WDK phrase default system settings leaves open whether any object directory or object type can carry a different default, even though the object-manager namespace is observed case-sensitive [inference]",
+  "whether creation-time duplicate detection honors OBJ_CASE_INSENSITIVE is unprobed [inference]",
+  "non-ASCII case pairs, such as Turkish dotted and dotless I or supplementary-plane characters, are unprobed [inference]",
+  "file-system objects delegate comparison to the file system, whose case sensitivity may differ from the object-manager namespace [inference]",
+  "whether OBJ_CASE_INSENSITIVE applies to every component of a multi-component path or only to the final component is unprobed [inference]",
+  "the black-box statuses were recorded on Windows build 20348, not on a declared target build [black-box]",
+]
+
+[provenance]
+notes = "Official statements come from the WDK/SDK OBJECT_ATTRIBUTES documentation. Black-box statuses come from NT-OB-0017 evidence recorded on Windows build 20348. No Microsoft, ReactOS, Wine, or LiberNT implementation code was consulted or copied."

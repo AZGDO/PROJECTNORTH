@@ -10,6 +10,7 @@ members = [
     "crates/north-ps",
     "crates/north-kernel",
     "crates/north-boot",
+    "crates/north-bench",
 ]
 
 [workspace.package]
