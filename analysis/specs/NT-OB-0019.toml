@@ -1,18 +1,40 @@
 id = "NT-OB-0019"
-title = "NtDuplicateObject option combination and close-source probes"
+title = "ObjectHandleFlagInformation set, query, and protected-close semantics"
 state = "specified"
-owner = "ob"
-target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+owner = "object"
+target_versions = ["windows-11-24h2-x64"]
 evidence_class = "black-box"
-confidence = "low"
+confidence = "high"
 implementation = "crates/north-core/src/system_calls.rs"
-tests = ["analysis/evidence/NT-OB-0019-blackbox-dupopts.json: Windows build 20348 behavioral probes"]
+tests = [
+  "scripts/probe_nt_object_handle_flags.py: Windows validation, boolean normalization, query serialization, and protected-close evidence",
+  "cargo test --workspace: fixed-model handle flag round trip and invalid-set status coverage",
+  "scripts/run_boot_proof.py: ring3 set/query/protected-close/unprotect proof",
+]
 
 [behavior]
-summary = "DUPLICATE_SAME_ACCESS combined with a nonzero desired access succeeds with the source mask on the probe host; DUPLICATE_CLOSE_SOURCE duplication to the same process leaves the source handle valid in the probed cases; duplication to a bogus target process is STATUS_INVALID_HANDLE."
-preconditions = ["user caller"]
-requirements = ["same-access with nonzero desired access succeeds", "same-process close-source duplication leaves the source usable in probed cases", "bogus target process is STATUS_INVALID_HANDLE"]
-uncertainty = ["probe build is not a declared target build", "whether close-source is ignored only for same-process duplication or in general is unprobed", "the exact granted mask for the same-access combination is inferred as the source mask", "cross-process duplication is unprobed"]
+summary = "ObjectHandleFlagInformation is a two-byte structure of BOOLEAN Inherit followed by BOOLEAN ProtectFromClose. NtSetInformationObject requires exactly two input bytes; lengths zero, one, or three are STATUS_INFO_LENGTH_MISMATCH, and a null two-byte input is STATUS_ACCESS_VIOLATION. Any nonzero input byte is normalized to boolean true. An invalid handle passed to the set operation returns STATUS_ACCESS_DENIED rather than STATUS_INVALID_HANDLE. NtQueryObject accepts output lengths two or greater, writes only the two flag bytes, reports required length two, and returns STATUS_INFO_LENGTH_MISMATCH for lengths zero or one. A null output buffer is STATUS_ACCESS_VIOLATION. The return-length pointer is optional. ProtectFromClose makes NtClose fail STATUS_HANDLE_NOT_CLOSABLE while leaving the handle valid and queryable; clearing the flag restores closeability."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "unnamed event handle with broad access",
+  "ObjectHandleFlagInformation class 4",
+]
+requirements = [
+  "validate handle existence before class-specific query behavior",
+  "require exactly two bytes for the set operation",
+  "normalize nonzero BOOLEAN input bytes to true",
+  "return STATUS_ACCESS_DENIED for an invalid handle in the set operation",
+  "accept query output lengths greater than two while writing only two bytes",
+  "make the query return-length pointer optional and report two when present",
+  "preserve a protected handle after STATUS_HANDLE_NOT_CLOSABLE and permit close after unprotection",
+]
+uncertainty = [
+  "inheritance is metadata only until process creation inheritance is implemented",
+  "validation ordering for combinations of invalid class, malformed length, and invalid memory beyond the probed cases remains incomplete",
+  "object-type-specific restrictions outside ordinary dispatcher handles remain unprobed",
+]
 
 [provenance]
-notes = "Duplication option behaviors probed live via ctypes/ntdll on a Windows host; implementation must be clean-room Rust from this specification."
+evidence = "analysis/evidence/NT-OB-0019-blackbox-object-handle-flags.json"
+script = "scripts/probe_nt_object_handle_flags.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

@@ -3902,8 +3902,26 @@ pub fn nt_set_object_handle_flags<const H: usize>(
     let attributes = (u32::from(inherit) << 1) | u32::from(protect_from_close);
     match handles.set_attributes(handle, attributes) {
         Ok(()) => NtStatus::SUCCESS,
-        Err(_) => NtStatus::INVALID_HANDLE,
+        // Probe-corrected NT-OB-0019: even an invalid handle is reported as
+        // STATUS_ACCESS_DENIED by NtSetInformationObject for this class.
+        Err(_) => NtStatus::ACCESS_DENIED,
     }
+}
+
+/// Query the two byte-wide user-visible ObjectHandleFlagInformation flags.
+/// The handle table stores independent bit positions internally; this helper
+/// translates them back into the BOOLEAN pair serialized by NtQueryObject.
+pub fn nt_query_object_handle_flags<const H: usize>(
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> Result<(bool, bool), NtStatus> {
+    let attributes = handles
+        .attributes(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    Ok((
+        attributes & HANDLE_FLAG_INHERIT != 0,
+        attributes & HANDLE_FLAG_PROTECT_FROM_CLOSE != 0,
+    ))
 }
 
 /// Serialize the narrow fixed-layout ObjectBasicInformation query for a core
@@ -8764,6 +8782,44 @@ mod tests {
     extern crate std;
     use super::*;
     use crate::scheduler::ThreadState;
+
+    #[test]
+    fn object_handle_flags_round_trip_and_invalid_set_access_denied() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let object = objects.create(ObjectTypeTag::Event).expect("event");
+        let handle = handles
+            .open(&mut objects, object, ObjectTypeTag::Event, 0x1f0003)
+            .expect("handle");
+        assert_eq!(
+            nt_query_object_handle_flags(&handles, handle),
+            Ok((false, false))
+        );
+        assert_eq!(
+            nt_set_object_handle_flags(&mut handles, handle, true, true),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_query_object_handle_flags(&handles, handle),
+            Ok((true, true))
+        );
+        assert_eq!(
+            nt_set_object_handle_flags(&mut handles, handle, false, true),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_query_object_handle_flags(&handles, handle),
+            Ok((false, true))
+        );
+        assert_eq!(
+            nt_set_object_handle_flags(&mut handles, 0xdead, true, true),
+            NtStatus::ACCESS_DENIED
+        );
+        assert_eq!(
+            nt_query_object_handle_flags(&handles, 0xdead),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+    }
 
     #[test]
     fn core_dispatcher_wait_dispatches_by_handle_type() {
