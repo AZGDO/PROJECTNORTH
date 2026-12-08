@@ -1,0 +1,154 @@
+{
+  "access_matrix": {
+    "access_0": {
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "query48": {
+        "prefix_hex": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "query64": {
+        "prefix_hex": "40000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      }
+    },
+    "access_1000": {
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "query48": {
+        "prefix_hex": "030100000000000000d08b3b49000000ff00000000000000060000000000000068270000000000004428000000000000",
+        "return_length": "0x30",
+        "short": {
+          "affinity": "0xff",
+          "base_priority": 6,
+          "exit_status": "0x103",
+          "inherited_from_unique_process_id": 10308,
+          "peb": "0x493b8bd000",
+          "unique_process_id": 10088
+        },
+        "status": "0x0"
+      },
+      "query64": {
+        "extended": {
+          "affinity": "0xff",
+          "base_priority": 6,
+          "exit_status": "0x103",
+          "inherited_from_unique_process_id": 10308,
+          "peb": "0x493b8bd000",
+          "size": 64,
+          "unique_process_id": 10088
+        },
+        "prefix_hex": "4000000000000000030100000000000000d08b3b49000000ff000000000000000600000000000000682700000000000044280000000000000000000000000000",
+        "return_length": "0x40",
+        "status": "0x0"
+      }
+    },
+    "access_400": {
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "query48": {
+        "prefix_hex": "030100000000000000d08b3b49000000ff00000000000000060000000000000068270000000000004428000000000000",
+        "return_length": "0x30",
+        "short": {
+          "affinity": "0xff",
+          "base_priority": 6,
+          "exit_status": "0x103",
+          "inherited_from_unique_process_id": 10308,
+          "peb": "0x493b8bd000",
+          "unique_process_id": 10088
+        },
+        "status": "0x0"
+      },
+      "query64": {
+        "extended": {
+          "affinity": "0xff",
+          "base_priority": 6,
+          "exit_status": "0x103",
+          "inherited_from_unique_process_id": 10308,
+          "peb": "0x493b8bd000",
+          "size": 64,
+          "unique_process_id": 10088
+        },
+        "prefix_hex": "4000000000000000030100000000000000d08b3b49000000ff000000000000000600000000000000682700000000000044280000000000000000000000000000",
+        "return_length": "0x40",
+        "status": "0x0"
+      }
+    }
+  },
+  "length_matrix": {
+    "length_0": {
+      "prefix_hex": "",
+      "return_length": "0xdead",
+      "status": "0xc0000004"
+    },
+    "length_128": {
+      "prefix_hex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "return_length": "0xdead",
+      "status": "0xc0000004"
+    },
+    "length_47": {
+      "prefix_hex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "return_length": "0xdead",
+      "status": "0xc0000004"
+    },
+    "length_48": {
+      "prefix_hex": "030100000000000000d08b3b49000000ff00000000000000060000000000000068270000000000004428000000000000",
+      "return_length": "0x30",
+      "short": {
+        "affinity": "0xff",
+        "base_priority": 6,
+        "exit_status": "0x103",
+        "inherited_from_unique_process_id": 10308,
+        "peb": "0x493b8bd000",
+        "unique_process_id": 10088
+      },
+      "status": "0x0"
+    },
+    "length_49": {
+      "prefix_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "return_length": "0xdead",
+      "status": "0xc0000004"
+    },
+    "length_56": {
+      "prefix_hex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "return_length": "0xdead",
+      "status": "0xc0000004"
+    },
+    "length_63": {
+      "prefix_hex": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "return_length": "0xdead",
+      "status": "0xc0000004"
+    },
+    "length_64": {
+      "extended": {
+        "affinity": "0xff",
+        "base_priority": 6,
+        "exit_status": "0x103",
+        "inherited_from_unique_process_id": 10308,
+        "peb": "0x493b8bd000",
+        "size": 64,
+        "unique_process_id": 10088
+      },
+      "prefix_hex": "4000000000000000030100000000000000d08b3b49000000ff000000000000000600000000000000682700000000000044280000000000000000000000000000",
+      "return_length": "0x40",
+      "status": "0x0"
+    },
+    "length_65": {
+      "prefix_hex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "return_length": "0xdead",
+      "status": "0xc0000004"
+    },
+    "length_8": {
+      "prefix_hex": "0000000000000000",
+      "return_length": "0xdead",
+      "status": "0xc0000004"
+    },
+    "length_80": {
+      "prefix_hex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "return_length": "0xdead",
+      "status": "0xc0000004"
+    }
+  }
+}
