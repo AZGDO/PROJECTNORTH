@@ -6967,6 +6967,93 @@ pub fn nt_get_next_process<const OBJS: usize, const H: usize>(
     Ok(Some(handle))
 }
 
+pub const GET_NEXT_THREAD_GENERIC_READ_ACCESS: u32 = 0x0002_0410;
+pub const GET_NEXT_THREAD_GENERIC_WRITE_ACCESS: u32 = 0x0002_1fea;
+pub const GET_NEXT_THREAD_GENERIC_EXECUTE_ACCESS: u32 = 0x0012_1001;
+
+fn map_get_next_thread_generic_access(mut desired_access: u32) -> u32 {
+    if desired_access & access_rights::MAXIMUM_ALLOWED != 0 {
+        desired_access &= !access_rights::MAXIMUM_ALLOWED;
+        desired_access |= THREAD_ALL_ACCESS;
+    }
+    if desired_access & access_rights::GENERIC_READ != 0 {
+        desired_access &= !access_rights::GENERIC_READ;
+        desired_access |= GET_NEXT_THREAD_GENERIC_READ_ACCESS;
+    }
+    if desired_access & access_rights::GENERIC_WRITE != 0 {
+        desired_access &= !access_rights::GENERIC_WRITE;
+        desired_access |= GET_NEXT_THREAD_GENERIC_WRITE_ACCESS;
+    }
+    if desired_access & access_rights::GENERIC_EXECUTE != 0 {
+        desired_access &= !access_rights::GENERIC_EXECUTE;
+        desired_access |= GET_NEXT_THREAD_GENERIC_EXECUTE_ACCESS;
+    }
+    if desired_access & access_rights::GENERIC_ALL != 0 {
+        desired_access &= !access_rights::GENERIC_ALL;
+        desired_access |= THREAD_ALL_ACCESS;
+    }
+    desired_access
+}
+
+/// Narrow NtGetNextThread in the fixed single-process/single-thread model.
+/// A null thread cursor starts enumeration at the fixed thread object; valid
+/// thread cursors exhaust iteration.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_get_next_thread<const OBJS: usize, const H: usize>(
+    objects: &mut crate::object::ObjectTable<OBJS>,
+    handles: &mut crate::object::HandleTable<H>,
+    thread_object: usize,
+    process_handle: u32,
+    thread_handle: u32,
+    desired_access: u32,
+    handle_attributes: u32,
+    flags: u32,
+) -> Result<Option<u32>, NtStatus> {
+    if flags != 0 || handle_attributes & 0xb0 != 0 {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    if process_handle != u32::MAX {
+        if process_handle == 0 {
+            return Err(NtStatus::INVALID_HANDLE);
+        }
+        let (_, object_type, _) = handles
+            .inspect(process_handle)
+            .map_err(|_| NtStatus::INVALID_HANDLE)?;
+        if object_type != ObjectTypeTag::Process {
+            return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+        }
+    }
+    if thread_handle != 0 {
+        if thread_handle == u32::MAX - 1 {
+            return Ok(None);
+        }
+        let (_, object_type, _) = handles
+            .inspect(thread_handle)
+            .map_err(|_| NtStatus::INVALID_HANDLE)?;
+        if object_type != ObjectTypeTag::Thread {
+            return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+        }
+        return Ok(None);
+    }
+    if desired_access == 0 {
+        return Ok(None);
+    }
+    let normalized_access = map_get_next_thread_generic_access(desired_access);
+    let handle = match handles.open(
+        objects,
+        thread_object,
+        crate::object::ObjectTypeTag::Thread,
+        normalized_access,
+    ) {
+        Ok(handle) => handle,
+        Err(_) => return Err(NtStatus::INSUFFICIENT_RESOURCES),
+    };
+    if handle_attributes & 0x2 != 0 {
+        let _ = handles.set_attributes(handle, HANDLE_FLAG_INHERIT);
+    }
+    Ok(Some(handle))
+}
+
 /// Narrow NtOpenThread: validates the client id exactly as probed and opens
 /// a handle to the single identified thread object.
 pub fn nt_open_thread<const OBJS: usize, const H: usize>(
@@ -9098,6 +9185,127 @@ mod tests {
     extern crate std;
     use super::*;
     use crate::scheduler::ThreadState;
+
+    #[test]
+    fn get_next_thread_enumerates_fixed_thread_once() {
+        let mut objects = ObjectTable::<3>::new();
+        let mut handles = HandleTable::<6>::new();
+        let process = objects.create(ObjectTypeTag::Process).unwrap();
+        let thread = objects.create(ObjectTypeTag::Thread).unwrap();
+        assert_eq!(
+            nt_get_next_thread(&mut objects, &mut handles, thread, 0, 0, 0x1000, 0, 0),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+        assert_eq!(
+            nt_get_next_thread(
+                &mut objects,
+                &mut handles,
+                thread,
+                u32::MAX,
+                0,
+                0x1000,
+                0,
+                1
+            ),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            nt_get_next_thread(
+                &mut objects,
+                &mut handles,
+                thread,
+                u32::MAX,
+                0xfffc,
+                0x1000,
+                0,
+                0
+            ),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+        assert_eq!(
+            nt_get_next_thread(&mut objects, &mut handles, thread, u32::MAX, 0, 0, 0, 0),
+            Ok(None)
+        );
+        let first = nt_get_next_thread(
+            &mut objects,
+            &mut handles,
+            thread,
+            u32::MAX,
+            0,
+            access_rights::GENERIC_READ,
+            2,
+            0,
+        )
+        .unwrap()
+        .unwrap();
+        let (_, _, access) = handles.inspect(first).unwrap();
+        assert_eq!(access, GET_NEXT_THREAD_GENERIC_READ_ACCESS);
+        assert_eq!(handles.attributes(first), Ok(HANDLE_FLAG_INHERIT));
+        assert_eq!(
+            nt_get_next_thread(
+                &mut objects,
+                &mut handles,
+                thread,
+                u32::MAX,
+                first,
+                0x1000,
+                0,
+                0
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            nt_get_next_thread(
+                &mut objects,
+                &mut handles,
+                thread,
+                u32::MAX,
+                u32::MAX - 1,
+                0x1000,
+                0,
+                0
+            ),
+            Ok(None)
+        );
+        let process_handle = handles
+            .open(
+                &mut objects,
+                process,
+                ObjectTypeTag::Process,
+                PROCESS_ALL_ACCESS,
+            )
+            .unwrap();
+        let event = objects.create(ObjectTypeTag::Event).unwrap();
+        let event_handle = handles
+            .open(&mut objects, event, ObjectTypeTag::Event, EVENT_ALL_ACCESS)
+            .unwrap();
+        assert_eq!(
+            nt_get_next_thread(
+                &mut objects,
+                &mut handles,
+                thread,
+                event_handle,
+                0,
+                0x1000,
+                0,
+                0
+            ),
+            Err(NtStatus::OBJECT_TYPE_MISMATCH)
+        );
+        assert_eq!(
+            nt_get_next_thread(
+                &mut objects,
+                &mut handles,
+                thread,
+                process_handle,
+                event_handle,
+                0x1000,
+                0,
+                0
+            ),
+            Err(NtStatus::OBJECT_TYPE_MISMATCH)
+        );
+    }
 
     #[test]
     fn get_next_process_enumerates_fixed_process_once() {

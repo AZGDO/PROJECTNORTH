@@ -5075,11 +5075,65 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
     }
     if service == SYSCALL_GET_NEXT_THREAD_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let Some(flags) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        let Some(output) = (unsafe { syscall_user_stack_argument(root, 5) }) else {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        };
+        if output == 0 || !unsafe { probe_user_writable_memory(root, output, 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let zero = 0u64.to_le_bytes();
+        if !unsafe { write_user_memory(root, output, zero.as_ptr(), 8) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
         serial::print_str(
             "NORTH: next thread proof ok
 ",
         );
-        return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
+        let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
+        let index =
+            unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PROOF_THREAD_OBJECT_INDEX)) };
+        let thread_object = if index == usize::MAX {
+            match objects.create(north_core::object::ObjectTypeTag::Thread) {
+                Ok(created) => {
+                    unsafe {
+                        core::ptr::write_volatile(
+                            core::ptr::addr_of_mut!(PROOF_THREAD_OBJECT_INDEX),
+                            created,
+                        )
+                    };
+                    created
+                }
+                Err(_) => return u64::from(north_core::NtStatus::INSUFFICIENT_RESOURCES.0),
+            }
+        } else {
+            index
+        };
+        return match north_core::system_calls::nt_get_next_thread(
+            objects,
+            handles,
+            thread_object,
+            argument0 as u32,
+            argument1 as u32,
+            argument2 as u32,
+            argument3 as u32,
+            flags as u32,
+        ) {
+            Ok(Some(handle)) => {
+                let bytes = u64::from(handle).to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 8) } {
+                    0
+                } else {
+                    u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
+                }
+            }
+            Ok(None) => u64::from(north_core::NtStatus::NO_MORE_ENTRIES.0),
+            Err(status) => u64::from(status.0),
+        };
     }
     if service == SYSCALL_CREATE_KEY_TRANSACTED_SERVICE
         || service == SYSCALL_OPEN_KEY_TRANSACTED_SERVICE
@@ -19433,14 +19487,15 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x05, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_ACCESS_VIOLATION / jz past ud2 / ud2 if status mismatched
-        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus process handle
-        0x48, 0x31, 0xd2, // xor rdx, rdx
-        0x4d, 0x31, 0xc0, // xor r8, r8
-        0x4d, 0x31, 0xc9, // xor r9, r9
+        0x6a, 0xff, // push -1
+        0x41, 0x5a, // pop r10 (pseudo process handle)
+        0x31, 0xd2, // xor edx, edx (null thread cursor)
+        0x48, 0x8d, 0x44, 0x24, 0x30, // lea rax, [rsp+0x30]
+        0x48, 0x89, 0x44, 0x24, 0x30, // mov [rsp+0x30], rax (valid output cell)
         0xb8, 0x01, 0x01, 0x00, 0x00, // mov eax, SYSCALL_GET_NEXT_THREAD_SERVICE
         0x0f, 0x05, // syscall
-        0x3d, 0x24, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
-        0x0b, // cmp eax, STATUS_OBJECT_TYPE_MISMATCH / jz past ud2 / ud2 if status mismatched
+        0x3d, 0x1a, 0x00, 0x00, 0x80, 0x74, 0x02, 0x0f,
+        0x0b, // cmp eax, STATUS_NO_MORE_ENTRIES / jz past ud2 / ud2 if zero-access enumeration mismatched
         0x49, 0xba, 0x20, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, 0x10000002a20 output cell
         0x48, 0x31, 0xd2, // xor rdx, rdx

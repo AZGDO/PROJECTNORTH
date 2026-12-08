@@ -1,0 +1,18 @@
+id = "NT-PS-0084"
+title = "NtGetNextThread enumeration validation"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0084-blackbox-get-next-thread.json: Windows build 20348 behavioral probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof"]
+
+[behavior]
+summary = "NtGetNextThread probes and zeroes the pointer-sized output before flag/attribute/process/thread validation; any nonzero flags or handle-attribute bits 0x10/0x20/0x80 are STATUS_INVALID_PARAMETER; bogus process or thread cursors fail before exact-zero-access exhaustion. In the fixed single-thread model a null thread cursor opens the one thread once, and valid cursors exhaust iteration. QUIRK-PS-0001: generic access mapping uses the distinct probed NtGetNextThread masks rather than the NtOpenThread/NtDuplicateObject thread masks."
+preconditions = ["user caller", "process handle", "writable pointer-sized output"]
+requirements = ["null or unwritable output is STATUS_ACCESS_VIOLATION before other validation", "failure paths after successful output probing zero the output", "invalid flags/attributes precede source validation", "bogus process or thread cursors are STATUS_INVALID_HANDLE", "wrong-type cursors are STATUS_OBJECT_TYPE_MISMATCH", "exact zero desired access enumerates no thread after cursor validation", "generic masks map to the distinct probed enumeration masks", "attribute bit 1 marks the output handle inheritable"]
+uncertainty = ["probe build is not a declared target build", "multi-thread ordering is outside the fixed model", "process-handle access filtering and security filtering are outside this slice"]
+
+[provenance]
+notes = "Enumeration behavior probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification. QUIRK-PS-0001 records the distinct enumeration generic mapping."
