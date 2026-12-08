@@ -1,0 +1,20 @@
+id = "NT-PS-0102"
+title = "ProcessDeviceMap input validation and drive-type serialization"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_device_map.py: Windows length/input/access evidence", "cargo test --workspace: fixed device-map coverage", "scripts/run_boot_proof.py: query syscall regression proof"]
+
+[behavior]
+summary = "NtQueryInformationProcess class 23 (ProcessDeviceMap) accepts exactly 48 bytes. It treats the final eight bytes as reserved input: if any are nonzero the call fails atomically with STATUS_INVALID_PARAMETER; bytes 0..39 are ignored for the query. Success zeroes the structure, writes the drive map bitmask at offset 0 (0xc on the probed machine), writes drive-type bytes at offsets 4..35 (type 3 for C: and D: on the probed machine), zeroes the reserved tail, and returns length 48. The class requires full PROCESS_QUERY_INFORMATION; query-limited and zero access are denied. PROJECTNORTH serializes fixed proof drive metadata and validates the reserved input tail."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "proof machine exposes fixed drive letters C:/D:"]
+requirements = ["accept exactly 48 bytes", "copy and validate input tail bytes 40..47 before mutation", "serialize drive map/type layout atomically", "require full query access"]
+uncertainty = ["real device-map object/drive type enumeration, per-session devices, network/removable drives, device-map mutation, and input union/set semantics remain unimplemented"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0102-blackbox-process-device-map.json"
+script = "scripts/probe_nt_process_device_map.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied."

@@ -4325,6 +4325,8 @@ pub const PROCESS_WX86_INFORMATION_CLASS: u32 = 19;
 pub const PROCESS_HANDLE_COUNT_INFORMATION_CLASS: u32 = 20;
 pub const PROCESS_AFFINITY_MASK_INFORMATION_CLASS: u32 = 21;
 pub const PROCESS_PRIORITY_BOOST_INFORMATION_CLASS: u32 = 22;
+pub const PROCESS_DEVICE_MAP_INFORMATION_CLASS: u32 = 23;
+pub const PROCESS_DEVICE_MAP_INFORMATION_BYTES: usize = 48;
 pub const PROCESS_SESSION_INFORMATION_CLASS: u32 = 24;
 pub const PROCESS_WOW64_INFORMATION_CLASS: u32 = 26;
 pub const PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS: u32 = 28;
@@ -4497,6 +4499,10 @@ pub fn validate_process_query_class_length(
         PROCESS_PROTECTION_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_HANDLE_TABLE_INFORMATION_CLASS if length >= 4 => Ok(()),
         PROCESS_HANDLE_TABLE_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_DEVICE_MAP_INFORMATION_CLASS if length == PROCESS_DEVICE_MAP_INFORMATION_BYTES => {
+            Ok(())
+        }
+        PROCESS_DEVICE_MAP_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_KEEP_ALIVE_COUNT_INFORMATION_CLASS if length == 8 => Ok(()),
         PROCESS_KEEP_ALIVE_COUNT_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS
@@ -4929,6 +4935,20 @@ pub fn nt_query_process_information_with_handle_values(
         };
         output[0..4].copy_from_slice(&value.to_le_bytes());
         *return_length = needed;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_DEVICE_MAP_INFORMATION_CLASS {
+        if output.len() != PROCESS_DEVICE_MAP_INFORMATION_BYTES {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        if output[40..48].iter().any(|byte| *byte != 0) {
+            return NtStatus::INVALID_PARAMETER;
+        }
+        output.fill(0);
+        output[0..4].copy_from_slice(&0xcu32.to_le_bytes());
+        output[6] = 3;
+        output[7] = 3;
+        *return_length = PROCESS_DEVICE_MAP_INFORMATION_BYTES;
         return NtStatus::SUCCESS;
     }
     if information_class == PROCESS_HANDLE_TABLE_INFORMATION_CLASS {
@@ -10210,6 +10230,39 @@ mod tests {
             handles.inspect(maximum).map(|(_, _, access)| access),
             Ok(THREAD_ALL_ACCESS)
         );
+    }
+
+    #[test]
+    fn process_device_map_validates_trailing_input_and_writes_drive_types() {
+        let mut output = [0u8; PROCESS_DEVICE_MAP_INFORMATION_BYTES];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_DEVICE_MAP_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 48);
+        assert_eq!(u32::from_le_bytes(output[0..4].try_into().unwrap()), 0xc);
+        assert_eq!(output[6], 3);
+        assert_eq!(output[7], 3);
+        output.fill(0xa5);
+        output[40] = 1;
+        return_length = 0xdead;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_DEVICE_MAP_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(return_length, 0xdead);
+        assert!(output.iter().all(|byte| *byte == 0xa5 || *byte == 1));
     }
 
     #[test]

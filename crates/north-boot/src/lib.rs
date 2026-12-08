@@ -8807,6 +8807,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let mut output = [0u8; 512];
         let mut return_length = 0usize;
         let capacity = usize::try_from(argument3).unwrap_or(0).min(512);
+        if !is_thread
+            && argument1 as u32 == north_core::system_calls::PROCESS_DEVICE_MAP_INFORMATION_CLASS
+            && !unsafe { copy_user_memory(root, argument2, output.as_mut_ptr(), capacity) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
         let status = if is_thread {
             north_core::system_calls::nt_query_thread_basic_information(
                 argument1 as u32,
