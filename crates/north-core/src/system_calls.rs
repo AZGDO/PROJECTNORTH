@@ -8756,6 +8756,25 @@ pub const DUPLICATE_CLOSE_SOURCE: u32 = 0x0000_0001;
 pub const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
 pub const DUPLICATE_SAME_ATTRIBUTES: u32 = 0x0000_0004;
 
+fn normalize_event_duplicate_access(desired_access: u32) -> Result<u32, NtStatus> {
+    let accepted_input = access_rights::SPECIFIC_RIGHTS_ALL
+        | access_rights::STANDARD_RIGHTS_ALL
+        | access_rights::ACCESS_SYSTEM_SECURITY
+        | access_rights::MAXIMUM_ALLOWED
+        | access_rights::GENERIC_READ
+        | access_rights::GENERIC_WRITE
+        | access_rights::GENERIC_EXECUTE
+        | access_rights::GENERIC_ALL;
+    if desired_access & !accepted_input != 0 {
+        return Err(NtStatus::ACCESS_DENIED);
+    }
+    Ok(map_event_access(desired_access)
+        & (EVENT_QUERY_STATE
+            | EVENT_MODIFY_STATE
+            | access_rights::STANDARD_RIGHTS_ALL
+            | access_rights::ACCESS_SYSTEM_SECURITY))
+}
+
 /// Duplicate a handle inside one fixed process handle table. This internal
 /// foundation models same-process duplication only: requested access must be a
 /// subset of the source access unless DUPLICATE_SAME_ACCESS is selected, and a
@@ -8782,18 +8801,23 @@ pub fn nt_duplicate_handle<const N: usize, const H: usize>(
     let access = if options & DUPLICATE_SAME_ACCESS != 0 {
         source_access
     } else {
-        // Probe-corrected NT-OB-0016: explicit-access duplication revalidates
-        // the requested mask against the object security descriptor rather
-        // than clamping to the source handle's granted access. Objects
-        // without security descriptors grant in this layer, matching the
-        // probe outcome for caller-owned objects.
+        // Probe-corrected NT-OB-0016/NT-OB-0044: explicit-access duplication
+        // revalidates against the object security descriptor rather than
+        // clamping to the source handle's granted access. Event duplication
+        // first applies generic mapping, masks invalid low specific bits, and
+        // strips MAXIMUM_ALLOWED while rejecting invalid high bits.
+        let normalized_access = if type_tag == ObjectTypeTag::Event {
+            normalize_event_duplicate_access(desired_access)?
+        } else {
+            desired_access
+        };
         let granted = objects
-            .check_access(object, type_tag, &[], desired_access)
+            .check_access(object, type_tag, &[], normalized_access)
             .unwrap_or(false);
         if !granted {
             return Err(NtStatus::ACCESS_DENIED);
         }
-        desired_access
+        normalized_access
     };
     let duplicate = match handles.open(objects, object, type_tag, access) {
         Ok(handle) => handle,
@@ -11034,6 +11058,66 @@ mod tests {
             Ok(object)
         );
         assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(2));
+    }
+
+    #[test]
+    fn duplicate_event_access_is_normalized() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<8>::new();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let (source, object) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+
+        let low_bits =
+            nt_duplicate_handle(&mut objects, &mut handles, source, 0xffff, 0, 0).unwrap();
+        assert_eq!(
+            handles.resolve(
+                low_bits,
+                ObjectTypeTag::Event,
+                EVENT_QUERY_STATE | EVENT_MODIFY_STATE
+            ),
+            Ok(object)
+        );
+        assert_eq!(
+            handles.resolve(low_bits, ObjectTypeTag::Event, 4),
+            Err(ObjectError::AccessDenied)
+        );
+        handles.close(&mut objects, low_bits).unwrap();
+
+        let generic_read = nt_duplicate_handle(
+            &mut objects,
+            &mut handles,
+            source,
+            access_rights::GENERIC_READ,
+            0,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.resolve(
+                generic_read,
+                ObjectTypeTag::Event,
+                access_rights::READ_CONTROL | EVENT_QUERY_STATE,
+            ),
+            Ok(object)
+        );
+        assert_eq!(
+            handles.resolve(generic_read, ObjectTypeTag::Event, EVENT_MODIFY_STATE),
+            Err(ObjectError::AccessDenied)
+        );
+        handles.close(&mut objects, generic_read).unwrap();
+
+        assert_eq!(
+            nt_duplicate_handle(&mut objects, &mut handles, source, 0x0400_0000, 0, 0),
+            Err(NtStatus::ACCESS_DENIED)
+        );
     }
 
     #[test]

@@ -1,0 +1,39 @@
+id = "NT-OB-0044"
+title = "NtDuplicateObject event explicit-access normalization"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "scripts/probe_nt_duplicate_event_access.py: Windows event explicit-access matrix evidence",
+  "cargo test --workspace: event duplication normalization regression coverage",
+  "scripts/run_boot_proof.py: ring3 duplication regression proof",
+]
+
+[behavior]
+summary = "On x64 Windows, explicit-access duplication of an event does not simply copy the requested mask. GENERIC_READ maps to READ_CONTROL|EVENT_QUERY_STATE (0x20001), GENERIC_WRITE to READ_CONTROL|EVENT_MODIFY_STATE (0x20002), GENERIC_EXECUTE to READ_CONTROL|SYNCHRONIZE (0x120000), and GENERIC_ALL to EVENT_ALL_ACCESS (0x1f0003). Invalid low specific bits are silently masked: 0xffff grants only 0x3. Standard rights are preserved, ACCESS_SYSTEM_SECURITY is preserved in the probe, and MAXIMUM_ALLOWED is stripped rather than expanded. Invalid high bits such as 0x04000000 or 0x08000000 fail with STATUS_ACCESS_DENIED and produce no output handle."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "same current-process source and target pseudo-handles",
+  "event source handle with EVENT_ALL_ACCESS",
+  "DUPLICATE_SAME_ACCESS not selected",
+]
+requirements = [
+  "apply event generic-access mapping during explicit-access duplication",
+  "mask invalid low event-specific bits rather than failing",
+  "preserve standard rights and ACCESS_SYSTEM_SECURITY",
+  "strip MAXIMUM_ALLOWED rather than expanding it",
+  "reject invalid high input bits with STATUS_ACCESS_DENIED before handle allocation",
+]
+uncertainty = [
+  "exact behavior for secured objects with SACLs or deny ACEs remains governed by separate incomplete security semantics",
+  "other object types have type-specific valid masks and are outside this event slice",
+  "concurrent security-descriptor mutation is not modeled",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-OB-0044-blackbox-duplicate-event-access.json"
+script = "scripts/probe_nt_duplicate_event_access.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."
