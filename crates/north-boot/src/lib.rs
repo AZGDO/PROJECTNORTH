@@ -11671,7 +11671,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         {
             return u64::from(north_core::NtStatus::NOT_IMPLEMENTED.0);
         }
-        if argument1 > u64::from(u32::MAX) {
+        if argument1 > u64::from(u32::MAX) && argument1 != CURRENT_PROCESS_PSEUDO_HANDLE {
             return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
         }
         let Some(desired_access) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
@@ -11687,14 +11687,44 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         // tolerated; low bits are marshalled unless SAME_ATTRIBUTES is selected.
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
-        let duplicated = nt_duplicate_handle(
-            objects,
-            handles,
-            argument1 as u32,
-            desired_access as u32,
-            handle_attributes as u32,
-            options as u32,
-        );
+        let duplicated = if argument1 == CURRENT_PROCESS_PSEUDO_HANDLE {
+            let index = unsafe {
+                core::ptr::read_volatile(core::ptr::addr_of!(PROOF_PROCESS_OBJECT_INDEX))
+            };
+            let process_object = if index == usize::MAX {
+                match objects.create(north_core::object::ObjectTypeTag::Process) {
+                    Ok(created) => {
+                        unsafe {
+                            core::ptr::write_volatile(
+                                core::ptr::addr_of_mut!(PROOF_PROCESS_OBJECT_INDEX),
+                                created,
+                            )
+                        };
+                        created
+                    }
+                    Err(_) => return u64::from(north_core::NtStatus::INSUFFICIENT_RESOURCES.0),
+                }
+            } else {
+                index
+            };
+            north_core::system_calls::nt_duplicate_process_pseudo_handle(
+                objects,
+                handles,
+                process_object,
+                desired_access as u32,
+                handle_attributes as u32,
+                options as u32,
+            )
+        } else {
+            nt_duplicate_handle(
+                objects,
+                handles,
+                argument1 as u32,
+                desired_access as u32,
+                handle_attributes as u32,
+                options as u32,
+            )
+        };
         let status = match duplicated {
             Ok(handle) => {
                 if argument3 != 0

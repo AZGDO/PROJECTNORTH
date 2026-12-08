@@ -8743,6 +8743,11 @@ pub fn nt_wait_multiple_core_dispatcher_objects_zero_timeout<
     }
 }
 
+pub const PROCESS_ALL_ACCESS: u32 = 0x001f_ffff;
+pub const PROCESS_GENERIC_READ_ACCESS: u32 = 0x0002_1410;
+pub const PROCESS_GENERIC_WRITE_ACCESS: u32 = 0x0002_3bea;
+pub const PROCESS_GENERIC_EXECUTE_ACCESS: u32 = 0x0012_1001;
+
 pub const DUPLICATE_CLOSE_SOURCE: u32 = 0x0000_0001;
 pub const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
 pub const DUPLICATE_SAME_ATTRIBUTES: u32 = 0x0000_0004;
@@ -8815,6 +8820,62 @@ pub fn nt_duplicate_handle<const N: usize, const H: usize>(
                 return Err(NtStatus::INVALID_HANDLE);
             }
         }
+    }
+    Ok(duplicate)
+}
+
+fn map_process_generic_access(mut desired_access: u32) -> u32 {
+    if desired_access & access_rights::GENERIC_READ != 0 {
+        desired_access &= !access_rights::GENERIC_READ;
+        desired_access |= PROCESS_GENERIC_READ_ACCESS;
+    }
+    if desired_access & access_rights::GENERIC_WRITE != 0 {
+        desired_access &= !access_rights::GENERIC_WRITE;
+        desired_access |= PROCESS_GENERIC_WRITE_ACCESS;
+    }
+    if desired_access & access_rights::GENERIC_EXECUTE != 0 {
+        desired_access &= !access_rights::GENERIC_EXECUTE;
+        desired_access |= PROCESS_GENERIC_EXECUTE_ACCESS;
+    }
+    if desired_access & access_rights::GENERIC_ALL != 0 {
+        desired_access &= !access_rights::GENERIC_ALL;
+        desired_access |= PROCESS_ALL_ACCESS;
+    }
+    desired_access & !access_rights::MAXIMUM_ALLOWED
+}
+
+/// Duplicate the current-process pseudo-handle in the fixed single-process
+/// model. The pseudo-handle itself is not a handle-table entry: it behaves as
+/// a full-access process handle, closing it is a no-op, and duplication creates
+/// a real handle to the fixed process object.
+pub fn nt_duplicate_process_pseudo_handle<const N: usize, const H: usize>(
+    objects: &mut ObjectTable<N>,
+    handles: &mut HandleTable<H>,
+    process_object: usize,
+    desired_access: u32,
+    handle_attributes: u32,
+    options: u32,
+) -> Result<u32, NtStatus> {
+    let access = if options & DUPLICATE_SAME_ACCESS != 0 {
+        PROCESS_ALL_ACCESS
+    } else {
+        map_process_generic_access(desired_access)
+    };
+    let duplicate = match handles.open(objects, process_object, ObjectTypeTag::Process, access) {
+        Ok(handle) => handle,
+        Err(error) => return Err(object_open_status(error)),
+    };
+    let duplicate_attributes = if options & DUPLICATE_SAME_ATTRIBUTES != 0 {
+        0
+    } else {
+        handle_attributes
+    } & (HANDLE_FLAG_PROTECT_FROM_CLOSE | HANDLE_FLAG_INHERIT);
+    if handles
+        .set_attributes(duplicate, duplicate_attributes)
+        .is_err()
+    {
+        let _ = handles.close(objects, duplicate);
+        return Err(NtStatus::INVALID_HANDLE);
     }
     Ok(duplicate)
 }
@@ -10914,6 +10975,79 @@ mod tests {
             Ok(object)
         );
         assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(2));
+    }
+
+    #[test]
+    fn duplicate_process_pseudo_handle_maps_access_and_attributes() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<8>::new();
+        let process = objects.create(ObjectTypeTag::Process).unwrap();
+
+        let explicit =
+            nt_duplicate_process_pseudo_handle(&mut objects, &mut handles, process, 1, 3, 0)
+                .unwrap();
+        assert_eq!(
+            handles.resolve(explicit, ObjectTypeTag::Process, 1),
+            Ok(process)
+        );
+        assert_eq!(
+            handles.attributes(explicit),
+            Ok(HANDLE_FLAG_PROTECT_FROM_CLOSE | HANDLE_FLAG_INHERIT)
+        );
+        handles.close(&mut objects, explicit).unwrap();
+
+        let same_access = nt_duplicate_process_pseudo_handle(
+            &mut objects,
+            &mut handles,
+            process,
+            0,
+            3,
+            DUPLICATE_SAME_ACCESS | DUPLICATE_SAME_ATTRIBUTES,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.resolve(same_access, ObjectTypeTag::Process, PROCESS_ALL_ACCESS),
+            Ok(process)
+        );
+        assert_eq!(handles.attributes(same_access), Ok(0));
+        handles.close(&mut objects, same_access).unwrap();
+
+        let generic_read = nt_duplicate_process_pseudo_handle(
+            &mut objects,
+            &mut handles,
+            process,
+            access_rights::GENERIC_READ,
+            0,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.resolve(
+                generic_read,
+                ObjectTypeTag::Process,
+                PROCESS_GENERIC_READ_ACCESS,
+            ),
+            Ok(process)
+        );
+        handles.close(&mut objects, generic_read).unwrap();
+
+        let maximum_allowed = nt_duplicate_process_pseudo_handle(
+            &mut objects,
+            &mut handles,
+            process,
+            access_rights::MAXIMUM_ALLOWED | 1,
+            0,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.resolve(maximum_allowed, ObjectTypeTag::Process, 1),
+            Ok(process)
+        );
+        assert_eq!(
+            handles.resolve(maximum_allowed, ObjectTypeTag::Process, 2),
+            Err(ObjectError::AccessDenied)
+        );
     }
 
     #[test]

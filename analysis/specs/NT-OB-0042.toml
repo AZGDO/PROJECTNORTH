@@ -1,0 +1,39 @@
+id = "NT-OB-0042"
+title = "NtDuplicateObject current-process pseudo-handle duplication"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "scripts/probe_nt_duplicate_process_pseudo_handle.py: Windows pseudo-handle access and close evidence",
+  "cargo test --workspace: process pseudo-handle duplication regression coverage",
+  "scripts/run_boot_proof.py: ring3 duplication regression proof",
+]
+
+[behavior]
+summary = "On x64 Windows, the current-process pseudo-handle value -1 is itself queryable as a full-access Process handle and can be duplicated when used as the NtDuplicateObject source handle. Duplication creates a real handle to the process object. Without DUPLICATE_SAME_ACCESS the explicit DesiredAccess is retained after process generic-access mapping; GENERIC_READ maps to 0x21410, GENERIC_WRITE to 0x23bea, GENERIC_EXECUTE to 0x121001, and GENERIC_ALL to PROCESS_ALL_ACCESS 0x1fffff. MAXIMUM_ALLOWED is stripped rather than expanded in this duplication path, so 0x02000000 alone yields zero access while 0x02000001 yields access 1. DUPLICATE_SAME_ACCESS yields 0x1fffff. Null output succeeds. DUPLICATE_CLOSE_SOURCE also succeeds but has no destructive effect because NtClose on the current-process pseudo-handle itself succeeds as a no-op."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "same current-process source and target pseudo-handles",
+  "source handle value -1 denoting the current process",
+]
+requirements = [
+  "treat source handle -1 as a full-access current-process object rather than an invalid wide handle-table value",
+  "create a real process-object handle on duplication, including for null output",
+  "map process generic access bits to the probed process masks",
+  "strip MAXIMUM_ALLOWED without expanding it in this path",
+  "use PROCESS_ALL_ACCESS when DUPLICATE_SAME_ACCESS is selected",
+  "treat close-source and direct close of pseudo-handle -1 as successful no-ops",
+]
+uncertainty = [
+  "the fixed model has one process object and no cross-process handle tables",
+  "type-name serialization, exact process security validation, and object reference accounting for pseudo-handle internals remain incomplete",
+  "other pseudo-handles such as current-thread -2 are outside this slice",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-OB-0042-blackbox-duplicate-process-pseudo.json"
+script = "scripts/probe_nt_duplicate_process_pseudo_handle.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."
