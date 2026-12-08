@@ -83,12 +83,14 @@ impl NtStatus {
     pub const NOT_COMMITTED: Self = Self(0xC000_002D);
     pub const INVALID_PAGE_PROTECTION: Self = Self(0xC000_0045);
     pub const NOT_MAPPED_VIEW: Self = Self(0xC000_0019);
+    pub const INVALID_VIEW_SIZE: Self = Self(0xC000_001F);
     pub const NOT_SUPPORTED: Self = Self(0xC000_00BB);
     pub const ACCESS_DENIED: Self = Self(0xC000_0022);
     pub const UNKNOWN_REVISION: Self = Self(0xC000_0058);
     pub const INVALID_SECURITY_DESCR: Self = Self(0xC000_0079);
     pub const HANDLE_NOT_CLOSABLE: Self = Self(0xC000_0235);
     pub const INSUFFICIENT_RESOURCES: Self = Self(0xC000_009A);
+    pub const BAD_IMPERSONATION_LEVEL: Self = Self(0xC000_00A5);
     pub const INVALID_ALIGNMENT: Self = Self(0xC000_0270);
     pub const END_OF_FILE: Self = Self(0xC000_0011);
     pub const NO_MORE_ENTRIES: Self = Self(0x8000_001A);

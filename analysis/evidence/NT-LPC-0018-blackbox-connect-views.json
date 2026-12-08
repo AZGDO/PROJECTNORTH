@@ -1,0 +1,490 @@
+{
+  "probe": "NtConnectPort SecurityQos and shared views",
+  "pid": 9680,
+  "sizes": {
+    "security_quality_of_service": "0xc",
+    "port_view": "0x30",
+    "remote_port_view": "0x18"
+  },
+  "security": {
+    "null": {
+      "early": {
+        "finished": false
+      },
+      "after_close": {
+        "status": "0xc0000041",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      }
+    },
+    "length0_valid": {
+      "early": {
+        "finished": false
+      },
+      "after_close": {
+        "status": "0xc0000041",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "qos": {
+        "length": "0x0",
+        "impersonation": "0x2",
+        "tracking": "0x1",
+        "effective": "0x0"
+      }
+    },
+    "impersonation0_valid": {
+      "early": {
+        "finished": false
+      },
+      "after_close": {
+        "status": "0xc0000041",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "qos": {
+        "length": "0xc",
+        "impersonation": "0x0",
+        "tracking": "0x1",
+        "effective": "0x0"
+      }
+    },
+    "impersonation3_valid": {
+      "early": {
+        "finished": false
+      },
+      "after_close": {
+        "status": "0xc0000041",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "qos": {
+        "length": "0xc",
+        "impersonation": "0x3",
+        "tracking": "0x1",
+        "effective": "0x0"
+      }
+    },
+    "impersonation4": {
+      "early": {
+        "status": "0xc00000a5",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      },
+      "qos": {
+        "length": "0xc",
+        "impersonation": "0x4",
+        "tracking": "0x1",
+        "effective": "0x0"
+      }
+    },
+    "impersonation_max": {
+      "early": {
+        "status": "0xc00000a5",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      },
+      "qos": {
+        "length": "0xc",
+        "impersonation": "0xffffffff",
+        "tracking": "0x1",
+        "effective": "0x0"
+      }
+    },
+    "tracking0_valid": {
+      "early": {
+        "finished": false
+      },
+      "after_close": {
+        "status": "0xc0000041",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "qos": {
+        "length": "0xc",
+        "impersonation": "0x2",
+        "tracking": "0x0",
+        "effective": "0x0"
+      }
+    },
+    "tracking2": {
+      "early": {
+        "status": "0xc000000d",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      },
+      "qos": {
+        "length": "0xc",
+        "impersonation": "0x2",
+        "tracking": "0x2",
+        "effective": "0x0"
+      }
+    },
+    "effective2_valid": {
+      "early": {
+        "finished": false
+      },
+      "after_close": {
+        "status": "0xc0000041",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "qos": {
+        "length": "0xc",
+        "impersonation": "0x2",
+        "tracking": "0x1",
+        "effective": "0x2"
+      }
+    },
+    "bad_pointer": {
+      "early": {
+        "status": "0xc0000005",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      }
+    }
+  },
+  "views": {
+    "bad_client_pointer": {
+      "early": {
+        "status": "0xc0000005",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      }
+    },
+    "bad_server_pointer": {
+      "early": {
+        "status": "0xc0000005",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      }
+    },
+    "client_length0": {
+      "early": {
+        "status": "0xc000000d",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      }
+    },
+    "client_length44": {
+      "early": {
+        "status": "0xc000000d",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      }
+    },
+    "client_length52": {
+      "early": {
+        "status": "0xc000000d",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      }
+    },
+    "client_null_section": {
+      "early": {
+        "status": "0xc0000008",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      }
+    },
+    "server_length0": {
+      "early": {
+        "status": "0xc000000d",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      }
+    },
+    "server_length20": {
+      "early": {
+        "status": "0xc000000d",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      }
+    },
+    "server_length28": {
+      "early": {
+        "status": "0xc000000d",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      }
+    },
+    "server_length24_valid": {
+      "early": {
+        "finished": false
+      },
+      "after_close": {
+        "status": "0xc0000041",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      }
+    },
+    "client_size0_valid": {
+      "early": {
+        "finished": false
+      },
+      "after_close": {
+        "status": "0xc0000041",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      }
+    },
+    "client_size1000_valid": {
+      "early": {
+        "finished": false
+      },
+      "after_close": {
+        "status": "0xc0000041",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      }
+    },
+    "client_size3000": {
+      "early": {
+        "status": "0xc000009a",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      }
+    },
+    "client_offset1000": {
+      "early": {
+        "status": "0xc000001f",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      }
+    },
+    "client_offset10000": {
+      "early": {
+        "status": "0xc000009a",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      },
+      "after_close": {
+        "finished": false
+      }
+    },
+    "client_base_input_ignored": {
+      "early": {
+        "finished": false
+      },
+      "after_close": {
+        "status": "0xc0000041",
+        "client": "0xdead",
+        "max_size": "0xbeef",
+        "finished": true
+      }
+    }
+  },
+  "full_client_view": {
+    "listen": "0x0",
+    "accept": "0x0",
+    "server_comm": "0x1b0",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1c0",
+      "max_size": "0x288",
+      "finished": true
+    },
+    "client_view": {
+      "length": "0x30",
+      "section": "0x1a0",
+      "offset": "0x0",
+      "size": "0x1000",
+      "base": "0x24eb32b0000",
+      "remote_base": "0x24eb32c0000"
+    },
+    "server_view": {
+      "length": "0x0",
+      "size": "0x0",
+      "base": "0x0"
+    },
+    "accept_server_view": null,
+    "accept_client_view": {
+      "length": "0x18",
+      "size": "0x1000",
+      "base": "0x24eb32c0000"
+    },
+    "remote_matches_accept_base": true
+  },
+  "full_server_view": {
+    "listen": "0x0",
+    "accept": "0x0",
+    "server_comm": "0x1b8",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1c4",
+      "max_size": "0x288",
+      "finished": true
+    },
+    "client_view": null,
+    "server_view": {
+      "length": "0x18",
+      "size": "0x1000",
+      "base": "0x24eb32c0000"
+    },
+    "accept_server_view": {
+      "length": "0x30",
+      "section": "0x1a0",
+      "offset": "0x0",
+      "size": "0x1000",
+      "base": "0x24eb32c0000",
+      "remote_base": "0x24eb32c0000"
+    },
+    "accept_client_view": {
+      "length": "0x0",
+      "size": "0x0",
+      "base": "0x0"
+    }
+  },
+  "full_both_views": {
+    "listen": "0x0",
+    "accept": "0x0",
+    "server_comm": "0x1ac",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1bc",
+      "max_size": "0x288",
+      "finished": true
+    },
+    "client_view": {
+      "length": "0x30",
+      "section": "0x1a0",
+      "offset": "0x0",
+      "size": "0x1000",
+      "base": "0x24eb32d0000",
+      "remote_base": "0x24eb32e0000"
+    },
+    "server_view": {
+      "length": "0x18",
+      "size": "0x1000",
+      "base": "0x24eb32f0000"
+    },
+    "accept_server_view": {
+      "length": "0x30",
+      "section": "0x1a8",
+      "offset": "0x0",
+      "size": "0x1000",
+      "base": "0x24eb32f0000",
+      "remote_base": "0x24eb32f0000"
+    },
+    "accept_client_view": {
+      "length": "0x18",
+      "size": "0x1000",
+      "base": "0x24eb32e0000"
+    }
+  },
+  "accept_validation": {
+    "bad_server_pointer": {
+      "listen": "0x0",
+      "accept": "0xc0000005",
+      "server_comm": "0x0"
+    },
+    "bad_client_pointer": {
+      "listen": "0x0",
+      "accept": "0xc0000005",
+      "server_comm": "0x0"
+    },
+    "server_length0": {
+      "listen": "0x0",
+      "accept": "0xc000000d",
+      "server_comm": "0x0"
+    },
+    "server_null_section": {
+      "listen": "0x0",
+      "accept": "0xc0000008",
+      "server_comm": "0x0"
+    },
+    "server_length44": {
+      "listen": "0x0",
+      "accept": "0xc000000d",
+      "server_comm": "0x0"
+    },
+    "server_valid": {
+      "listen": "0x0",
+      "accept": "0x0",
+      "server_comm": "0x1b8"
+    },
+    "client_length0": {
+      "listen": "0x0",
+      "accept": "0xc000000d",
+      "server_comm": "0x0"
+    },
+    "client_length24": {
+      "listen": "0x0",
+      "accept": "0x0",
+      "server_comm": "0x1ac"
+    }
+  }
+}

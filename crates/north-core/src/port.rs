@@ -742,6 +742,7 @@ pub fn connection_request_envelope(
     payload: &[u8],
     message_id: u32,
     sender_identity: PortSenderIdentity,
+    client_view_size: u64,
 ) -> Result<PortMessage, NtStatus> {
     let total_length = PORT_MESSAGE_HEADER_LENGTH
         .checked_add(payload.len())
@@ -754,6 +755,7 @@ pub fn connection_request_envelope(
     write_sender_identity(&mut storage, sender_identity);
     storage[PORT_MESSAGE_ID_OFFSET..PORT_MESSAGE_ID_OFFSET + 4]
         .copy_from_slice(&message_id.to_le_bytes());
+    storage[0x20..0x28].copy_from_slice(&client_view_size.to_le_bytes());
     storage[PORT_MESSAGE_HEADER_LENGTH..total_length].copy_from_slice(payload);
     PortMessage::copy_from(&storage[..total_length])
 }
@@ -1540,6 +1542,7 @@ fn nt_connect_port_impl<
     case_insensitive: bool,
     sender_identity: PortSenderIdentity,
     connection_payload: Option<&[u8]>,
+    client_view_size: u64,
 ) -> Result<PortConnectResult, NtStatus> {
     if server_name.is_empty() {
         return Err(NtStatus::OBJECT_NAME_INVALID);
@@ -1576,14 +1579,18 @@ fn nt_connect_port_impl<
                 .saturating_sub(PORT_MESSAGE_HEADER_LENGTH);
             let payload_len = connection_payload.map_or(0, <[u8]>::len).min(max_payload);
             let payload = connection_payload.map_or(&[][..], |bytes| &bytes[..payload_len]);
-            let request =
-                match connection_request_envelope(payload, client_object as u32, sender_identity) {
-                    Ok(request) => request,
-                    Err(status) => {
-                        let _ = objects.dereference(client_object, ObjectTypeTag::Port);
-                        return Err(status);
-                    }
-                };
+            let request = match connection_request_envelope(
+                payload,
+                client_object as u32,
+                sender_identity,
+                client_view_size,
+            ) {
+                Ok(request) => request,
+                Err(status) => {
+                    let _ = objects.dereference(client_object, ObjectTypeTag::Port);
+                    return Err(status);
+                }
+            };
             if validate_port_message(request.bytes(), server_snapshot.max_message_length).is_err() {
                 let _ = objects.dereference(client_object, ObjectTypeTag::Port);
                 return Err(NtStatus::INVALID_PARAMETER);
@@ -1656,6 +1663,7 @@ pub fn nt_connect_port<
         case_insensitive,
         sender_identity,
         None,
+        0,
     )
 }
 
@@ -1752,6 +1760,7 @@ pub fn nt_connect_port_blocking<
     continuation: PortWaitContinuation,
     connection_payload: Option<&[u8]>,
     connection_info: Option<PortConnectInfoContinuation>,
+    client_view_size: u64,
 ) -> Result<PortConnectResult, NtStatus> {
     let Some(thread) = scheduler.current_thread() else {
         return Err(NtStatus::UNSUCCESSFUL);
@@ -1776,6 +1785,7 @@ pub fn nt_connect_port_blocking<
         case_insensitive,
         fixed_model_sender_identity(thread),
         connection_payload,
+        client_view_size,
     )?;
     let max_message_length = ports
         .snapshot(result.server_object)
@@ -4164,7 +4174,7 @@ mod tests {
             &mut objects,
             &mut handles,
             &mut ports,
-            &output[..len].to_vec(),
+            &output[..len],
             true,
             PORT_ALL_ACCESS,
         )
@@ -4322,6 +4332,7 @@ mod tests {
                 continuation,
                 Some(b"abc"),
                 Some(info),
+                0x1234,
             ),
             Err(NtStatus::PENDING)
         );
@@ -4335,6 +4346,10 @@ mod tests {
             (PORT_MESSAGE_HEADER_LENGTH + 3) as u16
         );
         assert_eq!(&request_bytes[PORT_MESSAGE_HEADER_LENGTH..], b"abc");
+        assert_eq!(
+            u64::from_le_bytes(request_bytes[0x20..0x28].try_into().unwrap()),
+            0x1234
+        );
 
         request_bytes[0..2].copy_from_slice(&1u16.to_le_bytes());
         request_bytes[2..4]
@@ -4393,6 +4408,7 @@ mod tests {
                 continuation,
                 Some(&large),
                 None,
+                0,
             ),
             Err(NtStatus::PENDING)
         );
@@ -4434,6 +4450,7 @@ mod tests {
                 continuation,
                 None,
                 None,
+                0,
             ),
             Err(NtStatus::PENDING)
         );
@@ -4517,6 +4534,7 @@ mod tests {
                     continuation,
                     None,
                     None,
+                    0,
                 ),
                 Err(NtStatus::PENDING)
             );
