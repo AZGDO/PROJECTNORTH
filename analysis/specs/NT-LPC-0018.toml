@@ -9,7 +9,7 @@ implementation = "crates/north-boot/src/lib.rs"
 tests = [
   "scripts/probe_nt_lpc_connect_views.py: Windows SecurityQos/view validation and structural output evidence",
   "cargo test --workspace: compile/regression and offered-server-view waiter marshalling coverage",
-  "scripts/run_boot_proof.py: ring3 invalid SecurityQos rejection, malformed accept remote-view rejection, absent-client-view zeroing, and server-view mapping/base-size/shared-memory proof",
+  "scripts/run_boot_proof.py: ring3 invalid SecurityQos rejection, malformed accept remote-view rejection, absent-client-view zeroing, server-view mapping/base-size/shared-memory proof, and client-view local-mapping/base-size/remote-base output proof",
 ]
 
 [behavior]
@@ -28,7 +28,7 @@ requirements = [
   "reject a null section handle in a present PORT_VIEW with STATUS_INVALID_HANDLE",
   "validate section offset alignment and view range against the section extent",
   "validate NtAcceptConnectPort server-view input and client-view output structures before consuming a pending connection",
-  "for valid views, create section-backed mappings and marshal the observed size/base/output accessibility fields; the fixed model currently implements server-offered views while client-offered cross-process views remain partial",
+  "for valid views, create section-backed mappings and marshal the observed size/base/output accessibility fields; the fixed model implements server-offered views plus client-offered local mappings and inaccessible same-process remote-view reservations, while true client-offered cross-process view mappings remain partial",
   "zero the corresponding remote-view output when the peer offers no view",
 ]
 uncertainty = [

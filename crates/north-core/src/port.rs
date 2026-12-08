@@ -523,6 +523,17 @@ pub struct PortConnectInfoContinuation {
     pub capacity: usize,
 }
 
+/// Syscall-layer continuation state for a client-offered PORT_VIEW. Bases are
+/// fixed-model virtual addresses; user-memory writes remain the syscall
+/// layer's responsibility after the connect completes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PortClientViewContinuation {
+    pub output_address: u64,
+    pub base: u64,
+    pub remote_base: u64,
+    pub size: u64,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PortConnectWaiter {
     thread: usize,
@@ -532,6 +543,7 @@ struct PortConnectWaiter {
     max_message_length: usize,
     continuation: PortWaitContinuation,
     connection_info: Option<PortConnectInfoContinuation>,
+    client_view: Option<PortClientViewContinuation>,
     server_view_output: u64,
     server_view_offered: bool,
     server_view_base: u64,
@@ -553,6 +565,7 @@ pub struct PortConnectWaiterSnapshot {
     pub output_address: u64,
     pub address_space_root: u64,
     pub connection_info: Option<PortConnectInfoContinuation>,
+    pub client_view: Option<PortClientViewContinuation>,
     pub server_view_output: u64,
     pub server_view_offered: bool,
     pub server_view_base: u64,
@@ -598,6 +611,7 @@ impl<const N: usize> PortConnectWaiterTable<N> {
         max_message_length: usize,
         continuation: PortWaitContinuation,
         connection_info: Option<PortConnectInfoContinuation>,
+        client_view: Option<PortClientViewContinuation>,
         server_view_output: u64,
     ) -> Result<(), NtStatus> {
         if self.contains_thread(thread) {
@@ -614,6 +628,7 @@ impl<const N: usize> PortConnectWaiterTable<N> {
             max_message_length,
             continuation,
             connection_info,
+            client_view,
             server_view_output,
             server_view_offered: false,
             server_view_base: 0,
@@ -646,6 +661,7 @@ impl<const N: usize> PortConnectWaiterTable<N> {
             output_address: waiter.continuation.output_address,
             address_space_root: waiter.continuation.address_space_root,
             connection_info: waiter.connection_info,
+            client_view: waiter.client_view,
             server_view_output: waiter.server_view_output,
             server_view_offered: waiter.server_view_offered,
             server_view_base: waiter.server_view_base,
@@ -665,6 +681,18 @@ impl<const N: usize> PortConnectWaiterTable<N> {
         })?;
         let waiter = self.entries[index].take()?;
         Some(Self::snapshot_waiter(&waiter))
+    }
+
+    #[must_use]
+    pub fn client_view_for_object(
+        &self,
+        client_object: usize,
+    ) -> Option<PortClientViewContinuation> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|waiter| waiter.client_object == client_object)
+            .and_then(|waiter| waiter.client_view)
     }
 
     /// Stage successful acceptance for the client object and wake its thread
@@ -1784,6 +1812,7 @@ pub fn nt_connect_port_blocking<
     connection_payload: Option<&[u8]>,
     connection_info: Option<PortConnectInfoContinuation>,
     client_view_size: u64,
+    client_view: Option<PortClientViewContinuation>,
     server_view_output: u64,
 ) -> Result<PortConnectResult, NtStatus> {
     let Some(thread) = scheduler.current_thread() else {
@@ -1823,6 +1852,7 @@ pub fn nt_connect_port_blocking<
         max_message_length,
         continuation,
         connection_info,
+        client_view,
         server_view_output,
     ) {
         rollback_queued_connect(objects, handles, ports, result);
@@ -4367,6 +4397,12 @@ mod tests {
                 Some(b"abc"),
                 Some(info),
                 0x1234,
+                Some(PortClientViewContinuation {
+                    output_address: 0x5555,
+                    base: 0x610000,
+                    remote_base: 0x620000,
+                    size: 0x1000,
+                }),
                 0x7777,
             ),
             Err(NtStatus::PENDING)
@@ -4408,6 +4444,15 @@ mod tests {
         assert!(matches!(outcome, PortAcceptOutcome::Accepted { .. }));
         let completed = connect_waiters.take_completed(client_thread).unwrap();
         assert_eq!(completed.connection_info, Some(info));
+        assert_eq!(
+            completed.client_view,
+            Some(PortClientViewContinuation {
+                output_address: 0x5555,
+                base: 0x610000,
+                remote_base: 0x620000,
+                size: 0x1000,
+            })
+        );
         assert_eq!(completed.server_view_output, 0x7777);
         assert!(completed.server_view_offered);
         assert_eq!(completed.server_view_base, 0x9000);
@@ -4451,6 +4496,7 @@ mod tests {
                 Some(&large),
                 None,
                 0,
+                None,
                 0,
             ),
             Err(NtStatus::PENDING)
@@ -4494,6 +4540,7 @@ mod tests {
                 None,
                 None,
                 0,
+                None,
                 0,
             ),
             Err(NtStatus::PENDING)
@@ -4582,6 +4629,7 @@ mod tests {
                     None,
                     None,
                     0,
+                    None,
                     0,
                 ),
                 Err(NtStatus::PENDING)

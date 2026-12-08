@@ -170,7 +170,7 @@ static mut PROOF_MULTIWAITS: north_core::multiwait::MultiWaitTable<2> =
     north_core::multiwait::MultiWaitTable::new();
 static mut PROOF_SECTIONS: north_core::system_calls::SectionObjectTable<8> =
     north_core::system_calls::SectionObjectTable::new();
-static mut PROOF_SECTION_VIEWS: [Option<(u64, u64)>; 4] = [None; 4];
+static mut PROOF_SECTION_VIEWS: [Option<(u64, u64)>; 8] = [None; 8];
 const PROOF_SECTION_BACKING_PAGES: usize = 16;
 
 #[derive(Clone, Copy)]
@@ -215,7 +215,7 @@ static mut FRAME_ALLOCATOR: core::mem::MaybeUninit<BitmapFrameAllocator<'static>
     core::mem::MaybeUninit::uninit();
 static mut PROOF_PROCESS_ROOT_FRAME: u64 = 0;
 static mut PROOF_VM_SPACE: Option<VirtualSpaceAllocator<8>> = None;
-static mut PROOF_VM_TABLE: VirtualMemoryTable<4, 16> = VirtualMemoryTable::new();
+static mut PROOF_VM_TABLE: VirtualMemoryTable<8, 16> = VirtualMemoryTable::new();
 static mut PROOF_VM_FRAMES: [Option<(u64, u64)>; 64] = [None; 64];
 static mut DEMAND_PAGE_DATA_FRAME: u64 = 0;
 static mut DEMAND_PAGE_TABLE_FRAME: u64 = 0;
@@ -243,8 +243,8 @@ const USER_SERVER_STACK_VIRTUAL: u64 = USER_ADDRESS_SPACE_BASE + 0xa000;
 const USER_SERVER_STACK_TOP: u64 = USER_ADDRESS_SPACE_BASE + 0xb000;
 const USER_SERVER_CONTROL: u64 = USER_SERVER_STACK_VIRTUAL + 0x10;
 
-const USER_SERVER_PROOF_CODE: [u8; 1672] = [
-    // rbx control pointer, wait for named-port unicode header, initial connect accept, blocking receive/listen proof, then shared-section and LPC server-view proof
+const USER_SERVER_PROOF_CODE: [u8; 1719] = [
+    // rbx control pointer, wait for named-port unicode header, initial connect accept, blocking receive/listen proof, then shared-section and LPC view proof
     0x48, 0x81, 0xec, 0x00, 0x01, 0x00, 0x00, 0x48, 0xbb, 0x10, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00,
     0x00, 0x48, 0xb8, 0x20, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x48, 0x81, 0x38, 0x0a, 0x00,
     0x0a, 0x00, 0x74, 0x09, 0xb8, 0x46, 0x00, 0x00, 0x00, 0x0f, 0x05, 0xeb, 0xe4, 0xc7, 0x44, 0x24,
@@ -266,8 +266,8 @@ const USER_SERVER_PROOF_CODE: [u8; 1672] = [
     0x01, 0x00, 0x00, 0x00, 0xc7, 0x44, 0x24, 0x40, 0x18, 0x00, 0x00, 0x00, 0xc7, 0x44, 0x24, 0x48,
     0x01, 0x00, 0x00, 0x00, 0xc7, 0x44, 0x24, 0x50, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x44, 0x24,
     0x40, 0x48, 0x89, 0x44, 0x24, 0x30, 0xb8, 0x02, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x85, 0xc0, 0x74,
-    0x02, 0x0f, 0x0b, 0x83, 0x7c, 0x24, 0x40, 0x00, 0x74, 0x02, 0x0f, 0x0b, 0x48, 0x83, 0x7c, 0x24,
-    0x48, 0x00, 0x74, 0x02, 0x0f, 0x0b, 0x48, 0x83, 0x7c, 0x24, 0x50, 0x00, 0x74, 0x02, 0x0f, 0x0b,
+    0x02, 0x0f, 0x0b, 0x83, 0x7c, 0x24, 0x40, 0x18, 0x74, 0x02, 0x0f, 0x0b, 0x48, 0x83, 0x7c, 0x24,
+    0x48, 0x00, 0x75, 0x02, 0x0f, 0x0b, 0x4c, 0x0b, 0x64, 0x24, 0x50, 0x75, 0x02, 0x0f, 0x0b, 0x90,
     0x48, 0xc7, 0x44, 0x24, 0x30, 0x00, 0x00, 0x00, 0x00, 0x48, 0xa1, 0x78, 0x2a, 0x00, 0x00, 0x00,
     0x01, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x75, 0x02, 0x0f, 0x0b, 0x49, 0xba, 0x78, 0x2a, 0x00, 0x00,
     0x00, 0x01, 0x00, 0x00, 0x45, 0x8b, 0x12, 0x31, 0xd2, 0x45, 0x31, 0xc0, 0x45, 0x31, 0xc9, 0xb8,
@@ -349,7 +349,10 @@ const USER_SERVER_PROOF_CODE: [u8; 1672] = [
     0x00, 0x00, 0x48, 0x85, 0xc0, 0x75, 0x02, 0x0f, 0x0b, 0x48, 0x3b, 0x84, 0x24, 0xd8, 0x00, 0x00,
     0x00, 0x74, 0x02, 0x0f, 0x0b, 0xc6, 0x00, 0x51, 0x48, 0x8b, 0x8c, 0x24, 0xd8, 0x00, 0x00, 0x00,
     0x80, 0x39, 0x51, 0x74, 0x02, 0x0f, 0x0b, 0xc6, 0x41, 0x01, 0x52, 0x80, 0x78, 0x01, 0x52, 0x74,
-    0x02, 0x0f, 0x0b, 0xe9, 0xbb, 0xfc, 0xff, 0xff,
+    0x02, 0x0f, 0x0b, 0xe9, 0x00, 0x00, 0x00, 0x00, 0x4d, 0x85, 0xe4, 0x75, 0x02, 0x0f, 0x0b, 0x48,
+    0xba, 0x30, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x4c, 0x3b, 0x22, 0x74, 0x02, 0x0f, 0x0b,
+    0xe9, 0x9e, 0xfc, 0xff, 0xff, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
 ];
 
 macro_rules! exception_stub_no_error {
@@ -2385,6 +2388,40 @@ unsafe fn map_shared_section_view(
     };
     *slot = Some((allocation.base, allocation.size));
     Ok((allocation.base, allocation.size))
+}
+
+unsafe fn reserve_inaccessible_remote_view(
+    view_size: u64,
+) -> Result<(u64, u64), north_core::NtStatus> {
+    let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_TABLE) };
+    let space_slot = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_SPACE) };
+    let Some(space) = space_slot.as_mut() else {
+        return Err(north_core::NtStatus::UNSUCCESSFUL);
+    };
+    let allocation = table.allocate(space, 0, view_size, 0x2000, 0x01)?;
+    let views = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SECTION_VIEWS) };
+    let Some(slot) = views.iter_mut().find(|slot| slot.is_none()) else {
+        let _ = table.free(space, allocation.base, 0, 0x8000);
+        return Err(north_core::NtStatus::INSUFFICIENT_RESOURCES);
+    };
+    *slot = Some((allocation.base, allocation.size));
+    Ok((allocation.base, allocation.size))
+}
+
+unsafe fn unmap_view_allocation(base: u64, size: u64) {
+    unsafe { vm_unback_range(base, size) };
+    let table = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_TABLE) };
+    let space_slot = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_VM_SPACE) };
+    if let Some(space) = space_slot.as_mut() {
+        let _ = table.free(space, base, 0, 0x8000);
+    }
+    let views = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_SECTION_VIEWS) };
+    if let Some(index) = views
+        .iter()
+        .position(|slot| slot.is_some_and(|(view_base, _)| view_base == base))
+    {
+        views[index] = None;
+    }
 }
 
 unsafe fn vm_back_page(virtual_address: u64, protection: u32) -> bool {
@@ -5083,11 +5120,51 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let client_view =
             match unsafe { validate_user_port_view(root, argument3, handles, sections) } {
                 Ok(view) => view,
-                Err(status) => return u64::from(status.0),
+                Err(status) => {
+                    return u64::from(status.0);
+                }
             };
         if let Err(status) = unsafe { validate_user_remote_port_view(root, server_view_output) } {
             return u64::from(status.0);
         }
+        let client_view_continuation = if let Some(view) = client_view {
+            let Some((section_size, protection)) = sections.state_for_object(view.section_object)
+            else {
+                return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+            };
+            let rounded_size = view
+                .view_size
+                .checked_add(north_mm::PAGE_SIZE - 1)
+                .map(|size| size / north_mm::PAGE_SIZE * north_mm::PAGE_SIZE)
+                .unwrap_or(u64::MAX);
+            let local = match unsafe {
+                map_shared_section_view(
+                    view.section_object,
+                    section_size,
+                    view.section_offset,
+                    rounded_size,
+                    protection,
+                )
+            } {
+                Ok(mapping) => mapping,
+                Err(status) => return u64::from(status.0),
+            };
+            let remote = match unsafe { reserve_inaccessible_remote_view(rounded_size) } {
+                Ok(mapping) => mapping,
+                Err(status) => {
+                    unsafe { unmap_view_allocation(local.0, local.1) };
+                    return u64::from(status.0);
+                }
+            };
+            Some(north_core::port::PortClientViewContinuation {
+                output_address: argument3,
+                base: local.0,
+                remote_base: remote.0,
+                size: local.1,
+            })
+        } else {
+            None
+        };
         let Some(current_thread) = user_threads.scheduler().current_thread() else {
             return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
         };
@@ -5111,6 +5188,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             Some(&connection_payload[..connection_payload_len]),
             connection_info,
             client_view.map_or(0, |view| view.view_size),
+            client_view_continuation,
             server_view_output,
         );
         if connected == Err(north_core::NtStatus::PENDING) {
@@ -5126,6 +5204,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
             };
             if let Some(status) = completed.terminal_status {
+                if let Some(view) = completed.client_view {
+                    unsafe { unmap_view_allocation(view.base, view.size) };
+                    unsafe { unmap_view_allocation(view.remote_base, view.size) };
+                }
                 let _ = handles.close(objects, completed.client_handle);
                 ports.remove_for_object(completed.client_object);
                 return u64::from(status.0);
@@ -5136,6 +5218,20 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             let bytes = u64::from(completed.client_handle).to_le_bytes();
             if !unsafe { write_user_memory(root, completed.output_address, bytes.as_ptr(), 8) } {
                 return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            if let Some(view) = completed.client_view {
+                let size_bytes = view.size.to_le_bytes();
+                let base_bytes = view.base.to_le_bytes();
+                let remote_bytes = view.remote_base.to_le_bytes();
+                if !unsafe {
+                    write_user_memory(root, view.output_address + 24, size_bytes.as_ptr(), 8)
+                } || !unsafe {
+                    write_user_memory(root, view.output_address + 32, base_bytes.as_ptr(), 8)
+                } || !unsafe {
+                    write_user_memory(root, view.output_address + 40, remote_bytes.as_ptr(), 8)
+                } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
             }
             if completed.server_view_output != 0 {
                 if completed.server_view_offered {
@@ -5253,7 +5349,13 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 );
                 u64::from(result.status.0)
             }
-            Err(status) => u64::from(status.0),
+            Err(status) => {
+                if let Some(view) = client_view_continuation {
+                    unsafe { unmap_view_allocation(view.base, view.size) };
+                    unsafe { unmap_view_allocation(view.remote_base, view.size) };
+                }
+                u64::from(status.0)
+            }
         };
     }
     if service == SYSCALL_COMPLETE_CONNECT_PORT_SERVICE {
@@ -6238,19 +6340,43 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             server_view_base,
             server_view_size,
         ) {
-            Ok(north_core::port::PortAcceptOutcome::Accepted { server_handle, .. }) => {
+            Ok(north_core::port::PortAcceptOutcome::Accepted {
+                server_handle,
+                client_object,
+                ..
+            }) => {
                 let bytes = u64::from(server_handle).to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 8) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
                 let client_view_size =
                     u64::from_le_bytes(request[0x20..0x28].try_into().unwrap_or([0; 8]));
-                if client_view_output != 0 && client_view_size == 0 {
-                    let zero = [0u8; 0x18];
-                    if !unsafe {
-                        write_user_memory(root, client_view_output, zero.as_ptr(), zero.len())
-                    } {
-                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                if client_view_output != 0 {
+                    if client_view_size == 0 {
+                        let zero = [0u8; 0x18];
+                        if !unsafe {
+                            write_user_memory(root, client_view_output, zero.as_ptr(), zero.len())
+                        } {
+                            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                        }
+                    } else {
+                        let client_view = connect_waiters.client_view_for_object(client_object);
+                        let mut remote = [0u8; 0x18];
+                        remote[0..4].copy_from_slice(&0x18u32.to_le_bytes());
+                        if let Some(view) = client_view {
+                            remote[8..16].copy_from_slice(&view.size.to_le_bytes());
+                            remote[16..24].copy_from_slice(&view.remote_base.to_le_bytes());
+                        }
+                        if !unsafe {
+                            write_user_memory(
+                                root,
+                                client_view_output,
+                                remote.as_ptr(),
+                                remote.len(),
+                            )
+                        } {
+                            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                        }
                     }
                 }
                 if _server_view.is_some() {
@@ -14714,195 +14840,195 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, // test eax, eax
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if reservation release failed
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
+        0xe9, // nop (page-boundary pad)
+        0xb8, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0xc7, // nop (page-boundary pad)
+        0x44, // nop (page-boundary pad)
+        0x24, // nop (page-boundary pad)
+        0x70, // nop (page-boundary pad)
+        0x30, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0xc7, // nop (page-boundary pad)
+        0x44, // nop (page-boundary pad)
+        0x24, // nop (page-boundary pad)
+        0x74, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0xa1, // nop (page-boundary pad)
+        0x40, // nop (page-boundary pad)
+        0xa0, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x01, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
+        0x89, // nop (page-boundary pad)
+        0x44, // nop (page-boundary pad)
+        0x24, // nop (page-boundary pad)
+        0x78, // nop (page-boundary pad)
+        0xc7, // nop (page-boundary pad)
+        0x84, // nop (page-boundary pad)
+        0x24, // nop (page-boundary pad)
+        0x80, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0xc7, // nop (page-boundary pad)
+        0x84, // nop (page-boundary pad)
+        0x24, // nop (page-boundary pad)
+        0x84, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
+        0xc7, // nop (page-boundary pad)
+        0x84, // nop (page-boundary pad)
+        0x24, // nop (page-boundary pad)
+        0x88, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x10, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
+        0xc7, // nop (page-boundary pad)
+        0x84, // nop (page-boundary pad)
+        0x24, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
+        0xc7, // nop (page-boundary pad)
+        0x84, // nop (page-boundary pad)
+        0x24, // nop (page-boundary pad)
+        0x98, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x4c, // nop (page-boundary pad)
+        0x8d, // nop (page-boundary pad)
+        0x4c, // nop (page-boundary pad)
+        0x24, // nop (page-boundary pad)
+        0x70, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
+        0xc7, // nop (page-boundary pad)
+        0x44, // nop (page-boundary pad)
+        0x24, // nop (page-boundary pad)
+        0x30, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0xc3, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
+        0x81, // nop (page-boundary pad)
+        0xbc, // nop (page-boundary pad)
+        0x24, // nop (page-boundary pad)
+        0x80, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x10, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x74, // nop (page-boundary pad)
+        0x02, // nop (page-boundary pad)
+        0x0f, // nop (page-boundary pad)
+        0x0b, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
+        0x8b, // nop (page-boundary pad)
+        0x84, // nop (page-boundary pad)
+        0x24, // nop (page-boundary pad)
+        0x88, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
+        0x85, // nop (page-boundary pad)
+        0xc0, // nop (page-boundary pad)
+        0x75, // nop (page-boundary pad)
+        0x02, // nop (page-boundary pad)
+        0x0f, // nop (page-boundary pad)
+        0x0b, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
+        0x8b, // nop (page-boundary pad)
+        0x8c, // nop (page-boundary pad)
+        0x24, // nop (page-boundary pad)
+        0x90, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
+        0x85, // nop (page-boundary pad)
+        0xc9, // nop (page-boundary pad)
+        0x75, // nop (page-boundary pad)
+        0x02, // nop (page-boundary pad)
+        0x0f, // nop (page-boundary pad)
+        0x0b, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
+        0x39, // nop (page-boundary pad)
+        0xc8, // nop (page-boundary pad)
+        0x75, // nop (page-boundary pad)
+        0x02, // nop (page-boundary pad)
+        0x0f, // nop (page-boundary pad)
+        0x0b, // nop (page-boundary pad)
+        0xc6, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x61, // nop (page-boundary pad)
+        0x80, // nop (page-boundary pad)
+        0x38, // nop (page-boundary pad)
+        0x61, // nop (page-boundary pad)
+        0x74, // nop (page-boundary pad)
+        0x02, // nop (page-boundary pad)
+        0x0f, // nop (page-boundary pad)
+        0x0b, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
+        0xba, // nop (page-boundary pad)
+        0x30, // nop (page-boundary pad)
+        0xa0, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x01, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x48, // nop (page-boundary pad)
+        0x89, // nop (page-boundary pad)
+        0x0a, // nop (page-boundary pad)
+        0xe9, // nop (page-boundary pad)
+        0x8b, // nop (page-boundary pad)
+        0x69, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
+        0x00, // nop (page-boundary pad)
         0x90, // nop (page-boundary pad)
         0x90, // nop (page-boundary pad)
         0x90, // nop (page-boundary pad)
@@ -17952,7 +18078,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x48, 0x89, 0x44, 0x24, 0x30, 0xc7, 0x44, 0x24, 0x30, 0x0, 0x0, 0x0,
         0x8, // mov [rsp + 0x30], rax
         0x48, 0x89, 0x44, 0x24, 0x38, // mov [rsp + 0x38], rax
-        0x49, 0xba, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x49, 0xba, 0x40, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, extend section handle output
         0xba, 0x0f, 0x00, 0x1f, 0x00, // mov edx, SECTION_ALL_ACCESS
         0x4d, 0x31, 0xc0, // xor r8, r8
@@ -17962,7 +18088,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // test eax, eax / jz past ud2 / ud2 if extend probe section creation failed
-        0xa1, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0xa1, 0x40, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [extend section handle output]
         0x41, 0x89, 0xc2, // mov r10d, eax
         0x48, 0xba, 0x10, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -17971,7 +18097,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x22, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_ACCESS_DENIED / jz past ud2 / ud2 if section extend was not denied
-        0xa1, 0x08, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0xa1, 0x40, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [extend section handle output]
         0x41, 0x89, 0xc2, // mov r10d, eax
         0x31, 0xd2, // xor edx, edx (null size pointer)
@@ -20022,7 +20148,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x00, // mov rax, [client port output cell]
         0x48, 0x85, 0xc0, 0x75, 0x02, 0x0f,
         0x0b, // test rax, rax / jnz past ud2 / ud2 if client port handle was zero
-        0xe9, 0x6c, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+        0xe9, 0x90, 0x96, 0xff, 0xff, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
         0x90, 0x90, 0x90, // jmp maximum-length/connection-information validation cave
         0x49, 0xba, 0x70, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, client port output cell
@@ -20037,7 +20163,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0xe9, 0x5c, 0x00, 0x00, 0x00, 0x4d, 0x31, 0xc0, 0x4d, 0x31, 0xc9, 0xc7, 0x44, 0x24, 0x50,
         0x61, 0x62, 0x63, 0x00, 0xc7, 0x44, 0x24, 0x54, 0x03, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x44,
         0x24, 0x50, 0x48, 0x89, 0x44, 0x24, 0x38, 0x48, 0x8d, 0x44, 0x24, 0x54, 0x48, 0x89, 0x44,
-        0x24, 0x40, 0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00, 0x00, 0xe9, 0x59, 0xff, 0xff,
+        0x24, 0x40, 0xe8, 0xc6, 0x95, 0xff, 0xff, 0x90, 0x90, 0x90, 0x90, 0xe9, 0x59, 0xff, 0xff,
         0xff, 0xa1, 0x20, 0xa0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x3d, 0x88, 0x02, 0x00, 0x00,
         0x74, 0x02, 0x0f, 0x0b, 0x8b, 0x44, 0x24, 0x50, 0x3d, 0x7a, 0x62, 0x63, 0x00, 0x74, 0x02,
         0x0f, 0x0b, 0xe9, 0x7d, 0xff, 0xff, 0xff, 0x48, 0xb8, 0x04, 0x00, 0x2c, 0x00, 0x01, 0x00,
