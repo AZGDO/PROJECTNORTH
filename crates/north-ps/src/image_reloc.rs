@@ -137,7 +137,7 @@ mod tests {
     use crate::image_layout::plan_image_layout;
     use crate::process_image::map_image_into_address_space;
     use north_abi::pe::{DOS_MAGIC, IMAGE_FILE_MACHINE_AMD64, PE32PLUS_MAGIC, PE_SIGNATURE};
-    use north_mm::address_space::AddressSpace;
+    use north_mm::address_space::{AddressSpace, PagePermissions};
     use north_mm::PAGE_SIZE;
     use std::vec;
     use std::vec::Vec;
@@ -256,6 +256,324 @@ mod tests {
         let result =
             apply_base_relocations(&pe, &layout, &space, loaded.base_address, &mut physical);
         assert_eq!(result, Err(RelocationError::UnsupportedRelocationType(9)));
+        assert_eq!(physical.bytes, before.as_slice());
+    }
+
+    // Relocation table and relocated pointer offsets inside the fixture.
+    const RELOC_DIRECTORY_SIZE_OFFSET: usize = 0x134;
+    const RELOC_BLOCK_PAGE_RVA_OFFSET: usize = 0x2d0;
+    const RELOC_BLOCK_SIZE_OFFSET: usize = 0x2d4;
+    const RELOC_TARGET_VALUE_OFFSET: usize = 0x240;
+
+    // The preferred base is outside the address space, so the allocator hands
+    // out its first free page.
+    const MAPPED_BASE: u64 = 0x0100_0000;
+    // MAPPED_BASE - PREFERRED_BASE modulo 2^64.
+    const WRAPPING_DELTA: u64 = 0xFFFF_FFFE_C100_0000;
+
+    struct MappedFixture<'a> {
+        image: PeImage64<'a>,
+        layout: ImageLayout,
+        space: AddressSpace<8, 4>,
+        physical_bytes: Vec<u8>,
+        base_address: u64,
+    }
+
+    /// Map the fixture into sparse pages exactly like the existing loader tests.
+    fn map_fixture(data: &[u8]) -> MappedFixture<'_> {
+        let image = PeImage64::parse(data).unwrap();
+        let layout = plan_image_layout(&image).unwrap();
+        let mut space = AddressSpace::<8, 4>::new(0x1000, 0x100).unwrap();
+        let mut physical_bytes = vec![0; 0x20 * PAGE_SIZE as usize];
+        let base_address = {
+            let mut physical = HostMemory {
+                bytes: &mut physical_bytes,
+            };
+            map_image_into_address_space(
+                &image,
+                data,
+                &layout,
+                &mut space,
+                &[8, 9],
+                &mut |address, bytes| {
+                    physical.write(address, bytes);
+                },
+            )
+            .unwrap()
+            .base_address
+        };
+        assert_eq!(base_address, MAPPED_BASE);
+        MappedFixture {
+            image,
+            layout,
+            space,
+            physical_bytes,
+            base_address,
+        }
+    }
+
+    /// Read a qword from the mapped image at `rva`. The fixture maps image page
+    /// `n` to physical frame `8 + n`.
+    fn mapped_qword(bytes: &[u8], rva: usize) -> u64 {
+        let start = 8 * PAGE_SIZE as usize + rva;
+        u64::from_le_bytes(bytes[start..start + 8].try_into().unwrap())
+    }
+
+    #[test]
+    fn dir64_target_accepts_the_last_eight_bytes_and_reports_exact_overflow_errors() {
+        assert_eq!(dir64_target(0x1000, 0x40, 0x2000), Ok(0x1040));
+        // A target whose end equals size_of_image is still inside.
+        assert_eq!(dir64_target(0x1ff8, 0, 0x2000), Ok(0x1ff8));
+        assert_eq!(
+            dir64_target(0x1ff8, 1, 0x2000),
+            Err(RelocationError::TargetOutsideImage)
+        );
+        assert_eq!(
+            dir64_target(0x2000, 0, 0x2000),
+            Err(RelocationError::TargetOutsideImage)
+        );
+        // page_rva + offset overflows u32.
+        assert_eq!(
+            dir64_target(u32::MAX, 1, u32::MAX),
+            Err(RelocationError::RvaOverflow)
+        );
+        // target + 8 overflows u32 after a successful page_rva + offset.
+        assert_eq!(
+            dir64_target(u32::MAX - 7, 0, u32::MAX),
+            Err(RelocationError::RvaOverflow)
+        );
+    }
+
+    #[test]
+    fn block_size_smaller_than_header_is_rejected_with_invalid_section_bounds() {
+        let mut data = fixture();
+        data[RELOC_BLOCK_SIZE_OFFSET..RELOC_BLOCK_SIZE_OFFSET + 4]
+            .copy_from_slice(&6u32.to_le_bytes());
+        let mut mapped = map_fixture(&data);
+        let before = mapped.physical_bytes.clone();
+        let mut physical = HostMemory {
+            bytes: &mut mapped.physical_bytes,
+        };
+        let result = apply_base_relocations(
+            &mapped.image,
+            &mapped.layout,
+            &mapped.space,
+            mapped.base_address,
+            &mut physical,
+        );
+        assert_eq!(
+            result,
+            Err(RelocationError::Pe(PeError::InvalidSectionBounds))
+        );
+        assert_eq!(physical.bytes, before.as_slice());
+    }
+
+    #[test]
+    fn zero_entry_block_is_handled_as_an_empty_summary() {
+        let mut data = fixture();
+        // Make the eight-byte block the entire directory so the iterator ends
+        // exactly at the block boundary instead of reading a truncated header.
+        data[RELOC_DIRECTORY_SIZE_OFFSET..RELOC_DIRECTORY_SIZE_OFFSET + 4]
+            .copy_from_slice(&8u32.to_le_bytes());
+        data[RELOC_BLOCK_SIZE_OFFSET..RELOC_BLOCK_SIZE_OFFSET + 4]
+            .copy_from_slice(&8u32.to_le_bytes());
+        let mut mapped = map_fixture(&data);
+        let before = mapped.physical_bytes.clone();
+        let mut physical = HostMemory {
+            bytes: &mut mapped.physical_bytes,
+        };
+        let result = apply_base_relocations(
+            &mapped.image,
+            &mapped.layout,
+            &mapped.space,
+            mapped.base_address,
+            &mut physical,
+        );
+        assert_eq!(
+            result,
+            Ok(RelocationSummary {
+                applied: 0,
+                skipped: 0
+            })
+        );
+        assert_eq!(physical.bytes, before.as_slice());
+    }
+
+    #[test]
+    fn relocation_beyond_size_of_image_is_rejected_before_mutation() {
+        let mut data = fixture();
+        data[RELOC_BLOCK_PAGE_RVA_OFFSET..RELOC_BLOCK_PAGE_RVA_OFFSET + 4]
+            .copy_from_slice(&0x2000u32.to_le_bytes());
+        let mut mapped = map_fixture(&data);
+        let before = mapped.physical_bytes.clone();
+        let mut physical = HostMemory {
+            bytes: &mut mapped.physical_bytes,
+        };
+        let result = apply_base_relocations(
+            &mapped.image,
+            &mapped.layout,
+            &mapped.space,
+            mapped.base_address,
+            &mut physical,
+        );
+        assert_eq!(result, Err(RelocationError::TargetOutsideImage));
+        assert_eq!(physical.bytes, before.as_slice());
+    }
+
+    #[test]
+    fn target_inside_image_but_outside_sections_is_applied() {
+        // `dir64_target` validates only `size_of_image`; it does not check
+        // section membership, and the loader maps every image page. A target in
+        // the gap after .text is therefore relocated, not rejected.
+        let mut data = fixture();
+        data[RELOC_BLOCK_PAGE_RVA_OFFSET..RELOC_BLOCK_PAGE_RVA_OFFSET + 4]
+            .copy_from_slice(&0x1800u32.to_le_bytes());
+        let mut mapped = map_fixture(&data);
+        let mut physical = HostMemory {
+            bytes: &mut mapped.physical_bytes,
+        };
+        let result = apply_base_relocations(
+            &mapped.image,
+            &mapped.layout,
+            &mapped.space,
+            mapped.base_address,
+            &mut physical,
+        );
+        assert_eq!(
+            result,
+            Ok(RelocationSummary {
+                applied: 1,
+                skipped: 1
+            })
+        );
+        // The target starts as zero, so only the delta is added.
+        assert_eq!(mapped_qword(physical.bytes, 0x1840), WRAPPING_DELTA);
+    }
+
+    #[test]
+    fn target_in_unmapped_page_is_rejected_with_unmapped() {
+        let data = fixture();
+        let image = PeImage64::parse(&data).unwrap();
+        let layout = plan_image_layout(&image).unwrap();
+        let mut space = AddressSpace::<8, 4>::new(0x1000, 0x100).unwrap();
+        let base = space.reserve_pages(2, 1).unwrap();
+        // Back only the first image page; the DIR64 target at RVA 0x1040 lives
+        // in the second page.
+        space
+            .map_reserved_pages(
+                base,
+                &[8],
+                PagePermissions {
+                    user_accessible: true,
+                    writable: true,
+                    executable: false,
+                },
+            )
+            .unwrap();
+        let mut physical_bytes = vec![0; 0x20 * PAGE_SIZE as usize];
+        let mut physical = HostMemory {
+            bytes: &mut physical_bytes,
+        };
+        let result = apply_base_relocations(&image, &layout, &space, base, &mut physical);
+        assert_eq!(
+            result,
+            Err(RelocationError::AddressSpace(AddressSpaceError::Unmapped))
+        );
+    }
+
+    #[test]
+    fn delta_and_value_addition_wrap_modulo_two_to_the_64() {
+        let mut data = fixture();
+        data[RELOC_TARGET_VALUE_OFFSET..RELOC_TARGET_VALUE_OFFSET + 8]
+            .copy_from_slice(&u64::MAX.to_le_bytes());
+        let mut mapped = map_fixture(&data);
+        let mut physical = HostMemory {
+            bytes: &mut mapped.physical_bytes,
+        };
+        let result = apply_base_relocations(
+            &mapped.image,
+            &mapped.layout,
+            &mapped.space,
+            mapped.base_address,
+            &mut physical,
+        );
+        assert_eq!(
+            result,
+            Ok(RelocationSummary {
+                applied: 1,
+                skipped: 1
+            })
+        );
+        let patched = mapped_qword(physical.bytes, 0x1040);
+        let delta = mapped.base_address.wrapping_sub(mapped.layout.image_base);
+        // The mapped base is below the preferred base, so the delta is a huge
+        // wrapped u64, and adding it to u64::MAX wraps past zero.
+        assert_eq!(delta, WRAPPING_DELTA);
+        assert_eq!(patched, u64::MAX.wrapping_add(delta));
+        assert_eq!(patched, 0xFFFF_FFFE_C0FF_FFFF);
+    }
+
+    #[test]
+    fn applying_twice_is_not_idempotent_and_shifts_by_delta_again() {
+        let data = fixture();
+        let mut mapped = map_fixture(&data);
+        let mut physical = HostMemory {
+            bytes: &mut mapped.physical_bytes,
+        };
+        let first = apply_base_relocations(
+            &mapped.image,
+            &mapped.layout,
+            &mapped.space,
+            mapped.base_address,
+            &mut physical,
+        );
+        assert_eq!(
+            first,
+            Ok(RelocationSummary {
+                applied: 1,
+                skipped: 1
+            })
+        );
+        let once = mapped_qword(physical.bytes, 0x1040);
+        assert_eq!(once, MAPPED_BASE + 0x1234);
+        let second = apply_base_relocations(
+            &mapped.image,
+            &mapped.layout,
+            &mapped.space,
+            mapped.base_address,
+            &mut physical,
+        );
+        assert_eq!(
+            second,
+            Ok(RelocationSummary {
+                applied: 1,
+                skipped: 1
+            })
+        );
+        let twice = mapped_qword(physical.bytes, 0x1040);
+        // The second apply re-reads the already-relocated value and adds the
+        // delta again; it does not detect prior relocation.
+        assert_ne!(twice, once);
+        assert_eq!(twice, once.wrapping_add(WRAPPING_DELTA));
+        assert_eq!(twice, 0xFFFF_FFFE_C200_1234);
+    }
+
+    #[test]
+    fn loaded_base_plus_target_rva_overflow_is_rejected_with_rva_overflow() {
+        let data = fixture();
+        let mut mapped = map_fixture(&data);
+        let before = mapped.physical_bytes.clone();
+        let mut physical = HostMemory {
+            bytes: &mut mapped.physical_bytes,
+        };
+        let result = apply_base_relocations(
+            &mapped.image,
+            &mapped.layout,
+            &mapped.space,
+            u64::MAX,
+            &mut physical,
+        );
+        assert_eq!(result, Err(RelocationError::RvaOverflow));
         assert_eq!(physical.bytes, before.as_slice());
     }
 }

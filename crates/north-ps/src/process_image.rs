@@ -285,7 +285,7 @@ where
 mod tests {
     extern crate std;
     use super::*;
-    use crate::image_layout::plan_image_layout;
+    use crate::image_layout::{plan_image_layout, ImageLayoutError};
     use north_abi::pe::{DOS_MAGIC, IMAGE_FILE_MACHINE_AMD64, PE32PLUS_MAGIC, PE_SIGNATURE};
     use north_mm::address_space::AddressSpace;
     use std::vec;
@@ -377,6 +377,175 @@ mod tests {
             map_image_into_address_space(&pe, truncated, &layout, &mut space, &[8, 9], &mut writer),
             Err(ProcessImageError::SourceTruncated)
         );
+    }
+
+    #[test]
+    fn non_page_aligned_size_of_image_rounds_up_to_whole_pages() {
+        let mut data = fixture();
+        // Section spans 0x1000..0x1200, so 0x1200 is the smallest legal image size.
+        data[0xd0..0xd4].copy_from_slice(&0x1200u32.to_le_bytes());
+        let pe = PeImage64::parse(&data).unwrap();
+        let layout = plan_image_layout(&pe).unwrap();
+        assert_eq!(layout.size_of_image, 0x1200);
+        let mut space = AddressSpace::<8, 4>::new(0x1000, 0x100).unwrap();
+        let mut physical = vec![0xaa; 0x20 * PAGE_SIZE as usize];
+        let loaded = map_image_into_address_space(
+            &pe,
+            &data,
+            &layout,
+            &mut space,
+            &[8, 9],
+            &mut |address, bytes| {
+                physical[address as usize..address as usize + bytes.len()].copy_from_slice(bytes);
+            },
+        )
+        .unwrap();
+        assert_eq!(loaded.page_count, 2);
+        assert!(space.is_allocated(loaded.base_address / PAGE_SIZE, 2));
+        assert_eq!(space.mapped_page_count(), 2);
+        assert_eq!(space.free_pages(), 0xfe);
+    }
+
+    #[test]
+    fn overlapping_section_destination_ranges_are_rejected_by_layout_precondition() {
+        let mut data = fixture();
+        data[0x86..0x88].copy_from_slice(&2u16.to_le_bytes());
+        // Second section header starts at 0x1b0; overlap the first section's span.
+        let second = 0x188 + 40;
+        data[second..second + 5].copy_from_slice(b".data");
+        data[second + 8..second + 12].copy_from_slice(&0x100u32.to_le_bytes());
+        // Same page-aligned start as the first section: overlap, not misalignment.
+        data[second + 12..second + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        data[second + 16..second + 20].copy_from_slice(&0x100u32.to_le_bytes());
+        data[second + 36..second + 40].copy_from_slice(&0xc000_0040u32.to_le_bytes());
+        let pe = PeImage64::parse(&data).unwrap();
+        assert_eq!(
+            plan_image_layout(&pe).err(),
+            Some(ImageLayoutError::SectionOverlap)
+        );
+    }
+
+    #[test]
+    fn zero_size_sections_are_skipped_without_copy_errors() {
+        let mut data = fixture();
+        // virtual_size = raw_size = 0: the planner admits it and the mapper must
+        // neither copy nor reject it. The entry point moves to RVA 0 because the
+        // empty section no longer contains RVA 0x1000.
+        data[0x188 + 8..0x188 + 12].copy_from_slice(&0u32.to_le_bytes());
+        data[0x188 + 16..0x188 + 20].copy_from_slice(&0u32.to_le_bytes());
+        data[0xa8..0xac].copy_from_slice(&0u32.to_le_bytes());
+        let pe = PeImage64::parse(&data).unwrap();
+        let layout = plan_image_layout(&pe).unwrap();
+        let section = layout.sections().next().unwrap();
+        assert_eq!(section.end_rva(), Some(0x1000));
+        let mut space = AddressSpace::<8, 4>::new(0x1000, 0x100).unwrap();
+        let mut physical = vec![0u8; 0x20 * PAGE_SIZE as usize];
+        let loaded = map_image_into_address_space(
+            &pe,
+            &data,
+            &layout,
+            &mut space,
+            &[8, 9],
+            &mut |address, bytes| {
+                physical[address as usize..address as usize + bytes.len()].copy_from_slice(bytes);
+            },
+        )
+        .unwrap();
+        assert_eq!(loaded.page_count, 2);
+        assert_eq!(
+            &physical[8 * PAGE_SIZE as usize..8 * PAGE_SIZE as usize + 2],
+            &DOS_MAGIC.to_le_bytes()
+        );
+        assert_eq!(physical[9 * PAGE_SIZE as usize], 0);
+    }
+
+    #[test]
+    fn unavailable_preferred_base_falls_back_to_any_range() {
+        let data = fixture();
+        let pe = PeImage64::parse(&data).unwrap();
+        let layout = plan_image_layout(&pe).unwrap();
+        // The address space does not contain the PE preferred base (0x1_4000_0000).
+        let mut space = AddressSpace::<8, 4>::new(0x1000, 0x100).unwrap();
+        let mut writer = |_address: u64, _bytes: &[u8]| {};
+        let loaded = map_image_into_address_space_with_policy(
+            &pe,
+            &data,
+            &layout,
+            &mut space,
+            &[8, 9],
+            &mut writer,
+            ImageBasePolicy::PreferredOrAny,
+        )
+        .unwrap();
+        assert!(!loaded.used_preferred_base);
+        // The address space starts at page 0x1000, i.e. byte address 0x100_0000.
+        assert_eq!(loaded.base_address, 0x100_0000);
+        assert_eq!(loaded.entry_point, 0x100_1000);
+        assert_eq!(loaded.page_count, 2);
+    }
+
+    #[test]
+    fn require_preferred_rejects_unavailable_base_before_mutation() {
+        let data = fixture();
+        let pe = PeImage64::parse(&data).unwrap();
+        let layout = plan_image_layout(&pe).unwrap();
+        let mut space = AddressSpace::<8, 4>::new(0x1000, 0x100).unwrap();
+        let mut writer = |_address: u64, _bytes: &[u8]| {};
+        assert_eq!(
+            map_image_into_address_space_with_policy(
+                &pe,
+                &data,
+                &layout,
+                &mut space,
+                &[8, 9],
+                &mut writer,
+                ImageBasePolicy::RequirePreferred,
+            ),
+            Err(ProcessImageError::PreferredBaseUnavailable)
+        );
+        assert_eq!(space.mapped_page_count(), 0);
+        assert_eq!(space.free_pages(), 0x100);
+    }
+
+    #[test]
+    fn preferred_base_is_used_when_available() {
+        let data = fixture();
+        let pe = PeImage64::parse(&data).unwrap();
+        let layout = plan_image_layout(&pe).unwrap();
+        let mut space = AddressSpace::<8, 4>::new(layout.image_base / PAGE_SIZE, 0x100).unwrap();
+        let mut writer = |_address: u64, _bytes: &[u8]| {};
+        let loaded = map_image_into_address_space_with_policy(
+            &pe,
+            &data,
+            &layout,
+            &mut space,
+            &[8, 9],
+            &mut writer,
+            ImageBasePolicy::PreferredOrAny,
+        )
+        .unwrap();
+        assert!(loaded.used_preferred_base);
+        assert_eq!(loaded.base_address, layout.image_base);
+        assert_eq!(loaded.entry_point, layout.image_base + 0x1000);
+    }
+
+    #[test]
+    fn failed_backing_map_rolls_back_every_mapped_page() {
+        let data = fixture();
+        let pe = PeImage64::parse(&data).unwrap();
+        let layout = plan_image_layout(&pe).unwrap();
+        // One address-space mapping slot for a two-page image.
+        let mut space = AddressSpace::<8, 1>::new(0x1000, 0x100).unwrap();
+        let mut writer = |_address: u64, _bytes: &[u8]| {};
+        assert_eq!(
+            map_image_into_address_space(&pe, &data, &layout, &mut space, &[8, 9], &mut writer),
+            Err(ProcessImageError::AddressSpace(
+                AddressSpaceError::MappingTableFull
+            ))
+        );
+        assert_eq!(space.mapped_page_count(), 0);
+        assert_eq!(space.free_pages(), 0x100);
+        assert!(!space.is_allocated(0x1000 / PAGE_SIZE, 2));
     }
 
     #[test]

@@ -179,8 +179,11 @@ impl<const WAITERS: usize> Event<WAITERS> {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
     use crate::scheduler::{Scheduler, ThreadState};
+    use std::vec::Vec;
 
     fn running_thread<const THREADS: usize>(scheduler: &mut Scheduler<THREADS>) -> usize {
         let thread = scheduler.spawn(8, 2).unwrap();
@@ -241,5 +244,287 @@ mod tests {
         assert_eq!(event.wait(8), Err(DispatcherError::WaitQueueFull));
         event.reset();
         assert!(!event.is_signaled());
+    }
+
+    #[test]
+    fn set_without_waiters_latches_signal() {
+        let mut scheduler = Scheduler::<2>::new();
+        for kind in [EventKind::Notification, EventKind::Synchronization] {
+            let mut event = Event::<2>::new(kind, false);
+            assert_eq!(event.set(&mut scheduler), Ok(0));
+            assert!(event.is_signaled(), "{kind:?} set must latch the signal");
+            assert_eq!(event.waiter_count(), 0);
+            assert_eq!(event.wait(0), Ok(WaitOutcome::AlreadySignaled));
+        }
+    }
+
+    #[test]
+    fn reset_with_waiters_leaves_them_queued() {
+        let mut event = Event::<4>::new(EventKind::Notification, false);
+        assert_eq!(event.wait(1), Ok(WaitOutcome::Queued));
+        assert_eq!(event.wait(2), Ok(WaitOutcome::Queued));
+        event.reset();
+        assert!(!event.is_signaled());
+        assert_eq!(event.waiter_count(), 2);
+    }
+
+    #[test]
+    fn wait_on_signaled_object_never_queues() {
+        let mut notification = Event::<2>::new(EventKind::Notification, true);
+        assert_eq!(notification.wait(5), Ok(WaitOutcome::AlreadySignaled));
+        assert!(notification.is_signaled());
+        assert_eq!(notification.waiter_count(), 0);
+        assert_eq!(notification.wait(5), Ok(WaitOutcome::AlreadySignaled));
+
+        let mut synchronization = Event::<2>::new(EventKind::Synchronization, true);
+        assert_eq!(synchronization.wait(5), Ok(WaitOutcome::AlreadySignaled));
+        assert!(!synchronization.is_signaled());
+        assert_eq!(synchronization.waiter_count(), 0);
+    }
+
+    #[test]
+    fn duplicate_waiter_rejected_and_state_unchanged() {
+        let mut event = Event::<3>::new(EventKind::Notification, false);
+        assert_eq!(event.wait(4), Ok(WaitOutcome::Queued));
+        assert_eq!(event.wait(5), Ok(WaitOutcome::Queued));
+        assert_eq!(event.wait(4), Err(DispatcherError::DuplicateWaiter));
+        assert_eq!(event.wait(5), Err(DispatcherError::DuplicateWaiter));
+        assert_eq!(event.waiter_count(), 2);
+        assert_eq!(event.queue_waiter(4), Err(DispatcherError::DuplicateWaiter));
+        assert_eq!(event.waiter_count(), 2);
+    }
+
+    #[test]
+    fn queue_capacity_exhaustion_rolls_back() {
+        let mut event = Event::<2>::new(EventKind::Notification, false);
+        assert_eq!(event.wait(1), Ok(WaitOutcome::Queued));
+        assert_eq!(event.queue_waiter(2), Ok(()));
+        assert_eq!(event.wait(3), Err(DispatcherError::WaitQueueFull));
+        assert_eq!(event.queue_waiter(3), Err(DispatcherError::WaitQueueFull));
+        assert_eq!(event.waiter_count(), 2);
+        assert!(!event.is_signaled());
+
+        // A rejected waiter is not recorded, so the same thread may retry
+        // once a slot is freed.
+        assert!(event.remove_waiter(1));
+        assert_eq!(event.wait(3), Ok(WaitOutcome::Queued));
+        assert_eq!(event.waiter_count(), 2);
+    }
+
+    #[test]
+    fn fifo_wake_order_notification_and_synchronization() {
+        let mut scheduler = Scheduler::<4>::new();
+        let first = running_thread(&mut scheduler);
+        let second = scheduler.spawn(8, 2).unwrap();
+        let third = scheduler.spawn(8, 2).unwrap();
+
+        let mut notification = Event::<4>::new(EventKind::Notification, false);
+        assert_eq!(notification.wait(first), Ok(WaitOutcome::Queued));
+        assert_eq!(scheduler.block_current(), Ok(Some(second)));
+        assert_eq!(notification.wait(second), Ok(WaitOutcome::Queued));
+        assert_eq!(scheduler.block_current(), Ok(Some(third)));
+        assert_eq!(notification.wait(third), Ok(WaitOutcome::Queued));
+        assert_eq!(scheduler.block_current(), Ok(None));
+        assert_eq!(notification.set(&mut scheduler), Ok(3));
+        assert!(notification.is_signaled());
+        assert_eq!(notification.waiter_count(), 0);
+        for thread in [first, second, third] {
+            assert_eq!(scheduler.thread(thread).unwrap().state, ThreadState::Ready);
+        }
+
+        // Re-queue in the same order; a synchronization event releases
+        // exactly one waiter per set, oldest first.
+        let mut synchronization = Event::<4>::new(EventKind::Synchronization, false);
+        for thread in [first, second, third] {
+            assert_eq!(scheduler.schedule_next(), Ok(thread));
+            assert_eq!(synchronization.wait(thread), Ok(WaitOutcome::Queued));
+            scheduler.block_current().unwrap();
+        }
+        assert_eq!(synchronization.waiter_count(), 3);
+        assert_eq!(synchronization.set(&mut scheduler), Ok(1));
+        assert_eq!(scheduler.thread(first).unwrap().state, ThreadState::Ready);
+        assert_eq!(
+            scheduler.thread(second).unwrap().state,
+            ThreadState::Waiting
+        );
+        assert_eq!(scheduler.thread(third).unwrap().state, ThreadState::Waiting);
+        assert_eq!(synchronization.set(&mut scheduler), Ok(1));
+        assert_eq!(scheduler.thread(second).unwrap().state, ThreadState::Ready);
+        assert_eq!(scheduler.thread(third).unwrap().state, ThreadState::Waiting);
+        assert_eq!(synchronization.set(&mut scheduler), Ok(1));
+        assert_eq!(scheduler.thread(third).unwrap().state, ThreadState::Ready);
+        assert_eq!(synchronization.waiter_count(), 0);
+        assert!(!synchronization.is_signaled());
+    }
+
+    #[test]
+    fn lcg_signal_reset_wait_cancel_keeps_accounting_exact() {
+        const STEPS: usize = 200;
+        const WAITERS: usize = 4;
+
+        // Shadow model of the dispatcher contract: a fixed-capacity wait
+        // queue stored in slots, a latched signal, and the synchronization
+        // rule that one set releases exactly one waiter and clears the
+        // signal. Cancellation frees a slot for reuse.
+        #[derive(Default)]
+        struct Model {
+            signaled: bool,
+            slots: [Option<usize>; WAITERS],
+        }
+
+        impl Model {
+            fn wait(
+                &mut self,
+                kind: EventKind,
+                thread: usize,
+            ) -> Result<WaitOutcome, DispatcherError> {
+                if self.signaled {
+                    if kind == EventKind::Synchronization {
+                        self.signaled = false;
+                    }
+                    return Ok(WaitOutcome::AlreadySignaled);
+                }
+                if self.slots.iter().flatten().any(|waiter| *waiter == thread) {
+                    return Err(DispatcherError::DuplicateWaiter);
+                }
+                let Some(slot) = self.slots.iter_mut().find(|slot| slot.is_none()) else {
+                    return Err(DispatcherError::WaitQueueFull);
+                };
+                *slot = Some(thread);
+                Ok(WaitOutcome::Queued)
+            }
+
+            fn set(&mut self, kind: EventKind) -> usize {
+                self.signaled = true;
+                let mut woken = 0;
+                match kind {
+                    EventKind::Notification => {
+                        for slot in &mut self.slots {
+                            if slot.take().is_some() {
+                                woken += 1;
+                            }
+                        }
+                    }
+                    EventKind::Synchronization => {
+                        if let Some(slot) = self.slots.iter_mut().find(|slot| slot.is_some()) {
+                            slot.take();
+                            self.signaled = false;
+                            woken = 1;
+                        }
+                    }
+                }
+                woken
+            }
+
+            fn cancel(&mut self, thread: usize) -> bool {
+                let Some(slot) = self.slots.iter_mut().find(|slot| **slot == Some(thread)) else {
+                    return false;
+                };
+                *slot = None;
+                true
+            }
+
+            fn waiter_count(&self) -> usize {
+                self.slots.iter().flatten().count()
+            }
+        }
+
+        // Run `thread` until the scheduler selects it so it can be blocked
+        // after it queues on a dispatcher object. A yield may find no other
+        // ready thread; the next iteration then selects the target.
+        fn make_current<const N: usize>(scheduler: &mut Scheduler<N>, thread: usize) {
+            for _ in 0..(2 * N) {
+                if scheduler.current() == Some(thread) {
+                    return;
+                }
+                if scheduler.current().is_some() {
+                    let _ = scheduler.yield_current();
+                } else {
+                    let _ = scheduler.schedule_next();
+                }
+            }
+            assert_eq!(
+                scheduler.current(),
+                Some(thread),
+                "thread never became current"
+            );
+        }
+
+        let mut lcg = 0x0bad_f00d_dead_beef_u64;
+        let mut lcg_next = move || {
+            lcg = lcg
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            lcg
+        };
+
+        for kind in [EventKind::Notification, EventKind::Synchronization] {
+            // Fresh scheduler per event kind so threads left waiting on the
+            // previous event cannot leak state into this run.
+            let mut scheduler = Scheduler::<WAITERS>::new();
+            let mut threads = Vec::new();
+            for _ in 0..WAITERS {
+                threads.push(scheduler.spawn(8, 2).unwrap());
+            }
+            let mut event = Event::<WAITERS>::new(kind, false);
+            let mut model = Model::default();
+
+            for step in 0..STEPS {
+                let op = (lcg_next() >> 33) as usize % 4;
+                let thread = threads[(lcg_next() as usize) % WAITERS];
+
+                match op {
+                    0 => {
+                        let expected = model.set(kind);
+                        assert_eq!(
+                            event.set(&mut scheduler),
+                            Ok(expected),
+                            "{kind:?} step {step}: set"
+                        );
+                    }
+                    1 => {
+                        event.reset();
+                        model.signaled = false;
+                        assert!(!event.is_signaled(), "{kind:?} step {step}: reset");
+                    }
+                    2 => {
+                        let expected = model.wait(kind, thread);
+                        if expected == Ok(WaitOutcome::Queued) {
+                            make_current(&mut scheduler, thread);
+                        }
+                        assert_eq!(
+                            event.wait(thread),
+                            expected,
+                            "{kind:?} step {step}: wait({thread})"
+                        );
+                        if expected == Ok(WaitOutcome::Queued) {
+                            scheduler.block_current().unwrap();
+                        }
+                    }
+                    _ => {
+                        let expected = model.cancel(thread);
+                        assert_eq!(
+                            event.remove_waiter(thread),
+                            expected,
+                            "{kind:?} step {step}: remove_waiter({thread})"
+                        );
+                        if expected {
+                            scheduler.wake(thread).unwrap();
+                        }
+                    }
+                }
+
+                assert_eq!(
+                    event.waiter_count(),
+                    model.waiter_count(),
+                    "{kind:?} step {step}: waiter accounting"
+                );
+                assert_eq!(
+                    event.is_signaled(),
+                    model.signaled,
+                    "{kind:?} step {step}: signal state"
+                );
+            }
+        }
     }
 }

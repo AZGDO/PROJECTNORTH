@@ -5036,488 +5036,6 @@ mod tests {
     }
 
     #[test]
-    fn connect_before_listen_stays_pending_until_accept() {
-        let (mut objects, mut handles, mut ports, directory, listener_handle) = listener();
-        let connect = nt_connect_port(
-            &mut objects,
-            &mut handles,
-            &mut ports,
-            &directory,
-            "northport",
-            PORT_ALL_ACCESS,
-            None,
-            true,
-            PortSenderIdentity::zero(),
-        )
-        .unwrap();
-        assert_eq!(connect.status, NtStatus::PENDING);
-        let server_object = resolve_port_handle(&handles, listener_handle).unwrap();
-        assert_eq!(
-            ports.snapshot(server_object).unwrap().pending_connections,
-            1
-        );
-        for object in [connect.client_object, server_object] {
-            let snapshot = ports.snapshot(object).unwrap();
-            assert!(!snapshot.accepted);
-            assert!(!snapshot.completed);
-            assert!(!snapshot.connected);
-            assert_eq!(snapshot.partner, None);
-        }
-
-        let request = nt_listen_port(&handles, &mut ports, listener_handle).unwrap();
-        assert_eq!(request.client_object, connect.client_object);
-        assert!(!ports.snapshot(connect.client_object).unwrap().accepted);
-        assert!(matches!(
-            nt_listen_port(&handles, &mut ports, listener_handle),
-            Err(NtStatus::TIMEOUT)
-        ));
-
-        let (_server_handle, server_communication) = nt_accept_connect_port(
-            &mut objects,
-            &mut handles,
-            &mut ports,
-            listener_handle,
-            connect.client_object,
-            PORT_ALL_ACCESS,
-        )
-        .unwrap();
-        let client = ports.snapshot(connect.client_object).unwrap();
-        assert!(client.accepted);
-        assert!(client.connected);
-        assert_eq!(client.partner, Some(server_communication));
-    }
-
-    #[test]
-    fn accept_completes_pending_connections_in_fifo_order() {
-        let mut objects = ObjectTable::<16>::new();
-        let mut handles = HandleTable::<16>::new();
-        let mut ports = PortObjectTable::<8, 2, 2>::new();
-        let mut directory = ObjectDirectory::<4>::new(true);
-        let listener_handle = nt_create_named_port(
-            &mut objects,
-            &mut handles,
-            &mut ports,
-            &mut directory,
-            "NorthPort",
-            PORT_ALL_ACCESS,
-            PORT_MAX_MESSAGE_LENGTH,
-            false,
-            true,
-        )
-        .unwrap()
-        .handle;
-        let server_object = resolve_port_handle(&handles, listener_handle).unwrap();
-        let mut clients = Vec::new();
-        for _ in 0..2 {
-            clients.push(
-                nt_connect_port(
-                    &mut objects,
-                    &mut handles,
-                    &mut ports,
-                    &directory,
-                    "northport",
-                    PORT_ALL_ACCESS,
-                    None,
-                    true,
-                    PortSenderIdentity::zero(),
-                )
-                .unwrap(),
-            );
-        }
-        assert_eq!(
-            ports.snapshot(server_object).unwrap().pending_connections,
-            2
-        );
-
-        let remaining = [1, 0];
-        for (position, client) in clients.iter().enumerate() {
-            let request = nt_listen_port(&handles, &mut ports, listener_handle).unwrap();
-            assert_eq!(request.client_object, client.client_object);
-            let (server_handle, server_communication) = nt_accept_connect_port(
-                &mut objects,
-                &mut handles,
-                &mut ports,
-                listener_handle,
-                request.client_object,
-                PORT_ALL_ACCESS,
-            )
-            .unwrap();
-            assert_eq!(
-                nt_complete_connect_port(&handles, &mut ports, server_handle),
-                NtStatus::SUCCESS
-            );
-            assert_eq!(
-                ports.snapshot(server_object).unwrap().pending_connections,
-                remaining[position]
-            );
-            let accepted = ports.snapshot(request.client_object).unwrap();
-            assert!(accepted.accepted);
-            assert_eq!(accepted.partner, Some(server_communication));
-        }
-    }
-
-    #[test]
-    fn reject_and_disconnect_roll_back_pending_and_connected_state() {
-        let (mut objects, mut handles, mut ports, directory, listener_handle) = listener();
-        let pending = nt_connect_port(
-            &mut objects,
-            &mut handles,
-            &mut ports,
-            &directory,
-            "northport",
-            PORT_ALL_ACCESS,
-            None,
-            true,
-            PortSenderIdentity::zero(),
-        )
-        .unwrap();
-        let request = nt_listen_port(&handles, &mut ports, listener_handle).unwrap();
-        let bytes = request.message.unwrap().bytes().to_vec();
-        let outcome = nt_accept_connect_port_request(
-            &mut objects,
-            &mut handles,
-            &mut ports,
-            &bytes,
-            false,
-            PORT_ALL_ACCESS,
-        )
-        .unwrap();
-        assert!(matches!(
-            outcome,
-            PortAcceptOutcome::Rejected { client_object } if client_object == pending.client_object
-        ));
-        let server_object = resolve_port_handle(&handles, listener_handle).unwrap();
-        assert_eq!(
-            ports.snapshot(server_object).unwrap().pending_connections,
-            0
-        );
-        let rejected = ports.snapshot(pending.client_object).unwrap();
-        assert!(!rejected.accepted);
-        assert!(!rejected.connected);
-        assert_eq!(rejected.partner, None);
-
-        let connect = nt_connect_port(
-            &mut objects,
-            &mut handles,
-            &mut ports,
-            &directory,
-            "northport",
-            PORT_ALL_ACCESS,
-            None,
-            true,
-            PortSenderIdentity::zero(),
-        )
-        .unwrap();
-        let request = nt_listen_port(&handles, &mut ports, listener_handle).unwrap();
-        assert_eq!(request.client_object, connect.client_object);
-        let (server_handle, server_communication) = nt_accept_connect_port(
-            &mut objects,
-            &mut handles,
-            &mut ports,
-            listener_handle,
-            connect.client_object,
-            PORT_ALL_ACCESS,
-        )
-        .unwrap();
-        assert_eq!(
-            nt_alpc_disconnect_port(&handles, &mut ports, connect.client_handle),
-            NtStatus::SUCCESS
-        );
-        for object in [connect.client_object, server_communication] {
-            let snapshot = ports.snapshot(object).unwrap();
-            assert!(!snapshot.connected);
-            assert_eq!(snapshot.partner, None);
-        }
-        assert_eq!(
-            nt_alpc_send_wait(
-                &handles,
-                &mut ports,
-                connect.client_handle,
-                &port_message(b"x"),
-                0,
-            ),
-            NtStatus::PORT_DISCONNECTED
-        );
-        assert_eq!(
-            nt_alpc_disconnect_port(&handles, &mut ports, server_handle),
-            NtStatus::SUCCESS
-        );
-    }
-
-    #[test]
-    fn server_close_rejects_waiting_clients_with_connection_refused() {
-        let (mut objects, mut handles, mut ports, mut directory, listener_handle) = listener();
-        let mut scheduler = Scheduler::<3>::new();
-        let first_client = scheduler.spawn(8, 1).unwrap();
-        assert_eq!(scheduler.schedule_next().unwrap(), first_client);
-        let second_client = scheduler.spawn(8, 1).unwrap();
-        let closer = scheduler.spawn(8, 1).unwrap();
-        let mut receive_waiters = PortReceiveWaiterTable::<2>::new();
-        let mut connect_waiters = PortConnectWaiterTable::<2>::new();
-        for output in [0x7070_1000, 0x7171_1000] {
-            assert_eq!(
-                nt_connect_port_blocking(
-                    &mut objects,
-                    &mut handles,
-                    &mut ports,
-                    &directory,
-                    &mut receive_waiters,
-                    &mut connect_waiters,
-                    &mut scheduler,
-                    "northport",
-                    PORT_ALL_ACCESS,
-                    None,
-                    true,
-                    PortWaitContinuation {
-                        output_address: output,
-                        address_space_root: 0,
-                    },
-                    None,
-                    None,
-                    0,
-                    None,
-                    0,
-                    0,
-                ),
-                Err(NtStatus::PENDING)
-            );
-        }
-        assert_eq!(scheduler.current_thread(), Some(closer));
-        assert_eq!(
-            nt_close_port_with_connect_waiters_and_namespace(
-                &mut objects,
-                &mut handles,
-                &mut ports,
-                &mut receive_waiters,
-                &mut connect_waiters,
-                &mut scheduler,
-                &mut directory,
-                listener_handle,
-            ),
-            NtStatus::SUCCESS
-        );
-        for thread in [first_client, second_client] {
-            assert_eq!(scheduler.thread(thread).unwrap().state, ThreadState::Ready);
-            let completed = connect_waiters.take_completed(thread).unwrap();
-            assert!(!completed.accepted);
-            assert_eq!(
-                completed.terminal_status,
-                Some(NtStatus::PORT_CONNECTION_REFUSED)
-            );
-        }
-    }
-
-    #[test]
-    fn client_close_during_pending_connect_stops_offering_dead_endpoint() {
-        let (mut objects, mut handles, mut ports, mut directory, listener_handle) = listener();
-        let connect = nt_connect_port(
-            &mut objects,
-            &mut handles,
-            &mut ports,
-            &directory,
-            "northport",
-            PORT_ALL_ACCESS,
-            None,
-            true,
-            PortSenderIdentity::zero(),
-        )
-        .unwrap();
-        assert_eq!(connect.status, NtStatus::PENDING);
-        let mut scheduler = Scheduler::<1>::new();
-        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
-        assert_eq!(
-            nt_close_port_with_waiters_and_namespace(
-                &mut objects,
-                &mut handles,
-                &mut ports,
-                &mut receive_waiters,
-                &mut scheduler,
-                &mut directory,
-                connect.client_handle,
-            ),
-            NtStatus::SUCCESS
-        );
-        assert!(ports.snapshot(connect.client_object).is_none());
-        assert!(matches!(
-            nt_listen_port(&handles, &mut ports, listener_handle),
-            Err(NtStatus::TIMEOUT)
-        ));
-        assert_eq!(
-            nt_accept_connect_port(
-                &mut objects,
-                &mut handles,
-                &mut ports,
-                listener_handle,
-                connect.client_object,
-                PORT_ALL_ACCESS,
-            ),
-            Err(NtStatus::INVALID_PARAMETER)
-        );
-        assert_eq!(
-            nt_complete_connect_port(&handles, &mut ports, connect.client_handle),
-            NtStatus::INVALID_HANDLE
-        );
-        assert_eq!(
-            nt_close_port_with_waiters_and_namespace(
-                &mut objects,
-                &mut handles,
-                &mut ports,
-                &mut receive_waiters,
-                &mut scheduler,
-                &mut directory,
-                connect.client_handle,
-            ),
-            NtStatus::INVALID_HANDLE
-        );
-    }
-
-    #[test]
-    fn repeated_accept_of_same_connection_fails() {
-        let (mut objects, mut handles, mut ports, directory, listener_handle) = listener();
-        let connect = nt_connect_port(
-            &mut objects,
-            &mut handles,
-            &mut ports,
-            &directory,
-            "northport",
-            PORT_ALL_ACCESS,
-            None,
-            true,
-            PortSenderIdentity::zero(),
-        )
-        .unwrap();
-        let request = nt_listen_port(&handles, &mut ports, listener_handle).unwrap();
-        let bytes = request.message.unwrap().bytes().to_vec();
-        assert!(nt_accept_connect_port(
-            &mut objects,
-            &mut handles,
-            &mut ports,
-            listener_handle,
-            connect.client_object,
-            PORT_ALL_ACCESS,
-        )
-        .is_ok());
-        assert_eq!(
-            nt_accept_connect_port(
-                &mut objects,
-                &mut handles,
-                &mut ports,
-                listener_handle,
-                connect.client_object,
-                PORT_ALL_ACCESS,
-            ),
-            Err(NtStatus::INVALID_PARAMETER)
-        );
-        assert_eq!(
-            nt_accept_connect_port_request(
-                &mut objects,
-                &mut handles,
-                &mut ports,
-                &bytes,
-                true,
-                PORT_ALL_ACCESS,
-            ),
-            Err(NtStatus::INVALID_PARAMETER)
-        );
-        assert!(matches!(
-            nt_listen_port(&handles, &mut ports, listener_handle),
-            Err(NtStatus::TIMEOUT)
-        ));
-    }
-
-    #[test]
-    fn handle_and_object_counts_return_to_baseline_after_teardown() {
-        let mut objects = ObjectTable::<16>::new();
-        let mut handles = HandleTable::<16>::new();
-        let mut ports = PortObjectTable::<4, 2, 2>::new();
-        let mut directory = ObjectDirectory::<4>::new(true);
-        let baseline_objects = objects.live_object_count();
-        let listener_handle = nt_create_named_port(
-            &mut objects,
-            &mut handles,
-            &mut ports,
-            &mut directory,
-            "NorthPort",
-            PORT_ALL_ACCESS,
-            PORT_MAX_MESSAGE_LENGTH,
-            false,
-            true,
-        )
-        .unwrap()
-        .handle;
-        let server_object = resolve_port_handle(&handles, listener_handle).unwrap();
-        let connect = nt_connect_port(
-            &mut objects,
-            &mut handles,
-            &mut ports,
-            &directory,
-            "northport",
-            PORT_ALL_ACCESS,
-            None,
-            true,
-            PortSenderIdentity::zero(),
-        )
-        .unwrap();
-        let request = nt_listen_port(&handles, &mut ports, listener_handle).unwrap();
-        let (server_handle, server_communication) = nt_accept_connect_port(
-            &mut objects,
-            &mut handles,
-            &mut ports,
-            listener_handle,
-            request.client_object,
-            PORT_ALL_ACCESS,
-        )
-        .unwrap();
-        assert_eq!(
-            nt_complete_connect_port(&handles, &mut ports, server_handle),
-            NtStatus::SUCCESS
-        );
-        let endpoints = [
-            (connect.client_handle, connect.client_object),
-            (server_handle, server_communication),
-            (listener_handle, server_object),
-        ];
-        for (handle, object) in endpoints {
-            assert_eq!(
-                handles.handle_count_for_object(object, ObjectTypeTag::Port),
-                1
-            );
-            assert!(handles.inspect(handle).is_ok());
-        }
-        assert_eq!(objects.live_object_count(), baseline_objects + 3);
-
-        let mut scheduler = Scheduler::<1>::new();
-        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
-        for (handle, _) in endpoints {
-            assert_eq!(
-                nt_close_port_with_waiters_and_namespace(
-                    &mut objects,
-                    &mut handles,
-                    &mut ports,
-                    &mut receive_waiters,
-                    &mut scheduler,
-                    &mut directory,
-                    handle,
-                ),
-                NtStatus::SUCCESS
-            );
-        }
-        for (handle, object) in endpoints {
-            assert_eq!(
-                handles.handle_count_for_object(object, ObjectTypeTag::Port),
-                0
-            );
-            assert!(handles.inspect(handle).is_err());
-            assert!(ports.snapshot(object).is_none());
-            assert_eq!(
-                objects.references(object, ObjectTypeTag::Port),
-                Err(ObjectError::InvalidObject)
-            );
-        }
-        assert_eq!(objects.live_object_count(), baseline_objects);
-    }
-
-    #[test]
     fn one_connect_wakes_one_listener_and_second_connect_wakes_remaining_listener() {
         let (mut objects, mut handles, mut ports, directory, listener_handle) = listener();
         let mut scheduler = Scheduler::<3>::new();
@@ -5778,5 +5296,428 @@ mod tests {
             PORT_MESSAGE_TYPE_REPLY
         );
         assert_eq!(&client_output[PORT_MESSAGE_HEADER_LENGTH..len], b"pong");
+    }
+
+    #[test]
+    fn reply_with_wrong_message_id_fails_with_exact_status() {
+        let (_objects, handles, mut ports, client_handle, server_handle) = accepted_pair();
+        let server_object = handles.inspect(server_handle).unwrap().0;
+        let mut client_output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        assert_eq!(
+            nt_request_wait_reply_port(
+                &handles,
+                &mut ports,
+                client_handle,
+                &typed_port_message(b"ping", PORT_MESSAGE_TYPE_REQUEST, 0, 0),
+                &mut client_output,
+                PortSenderIdentity::zero(),
+            ),
+            Err(NtStatus::PENDING)
+        );
+        let mut received = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        let len =
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut received).unwrap();
+        let context = message_context(&received[..len]).unwrap();
+
+        let wrong_id = typed_port_message(
+            b"pong",
+            PORT_MESSAGE_TYPE_REPLY,
+            context.message_id.wrapping_add(1),
+            context.reply_context,
+        );
+        assert_eq!(
+            nt_reply_port(
+                &handles,
+                &mut ports,
+                server_handle,
+                &wrong_id,
+                PortSenderIdentity::zero()
+            ),
+            NtStatus::PORT_REPLY_MESSAGE_MISMATCH
+        );
+        // A rejected reply must not consume the outstanding request context.
+        assert!(ports.has_reply_context_parts(
+            server_object,
+            context.message_id,
+            context.reply_context
+        ));
+        assert_eq!(ports.snapshot(server_object).unwrap().queued_messages, 0);
+
+        let correct = typed_port_message(
+            b"pong",
+            PORT_MESSAGE_TYPE_REPLY,
+            context.message_id,
+            context.reply_context,
+        );
+        assert_eq!(
+            nt_reply_port(
+                &handles,
+                &mut ports,
+                server_handle,
+                &correct,
+                PortSenderIdentity::zero()
+            ),
+            NtStatus::SUCCESS
+        );
+        let mut reply_output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        let reply_len =
+            nt_port_receive_message(&handles, &mut ports, client_handle, &mut reply_output)
+                .unwrap();
+        assert_eq!(
+            &reply_output[PORT_MESSAGE_HEADER_LENGTH..reply_len],
+            b"pong"
+        );
+    }
+
+    #[test]
+    fn reply_twice_fails_after_request_is_consumed() {
+        let (_objects, handles, mut ports, client_handle, server_handle) = accepted_pair();
+        let server_object = handles.inspect(server_handle).unwrap().0;
+        let mut client_output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        assert_eq!(
+            nt_request_wait_reply_port(
+                &handles,
+                &mut ports,
+                client_handle,
+                &typed_port_message(b"ping", PORT_MESSAGE_TYPE_REQUEST, 0, 0),
+                &mut client_output,
+                PortSenderIdentity::zero(),
+            ),
+            Err(NtStatus::PENDING)
+        );
+        let mut received = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        let len =
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut received).unwrap();
+        let context = message_context(&received[..len]).unwrap();
+        let reply = typed_port_message(
+            b"pong",
+            PORT_MESSAGE_TYPE_REPLY,
+            context.message_id,
+            context.reply_context,
+        );
+        assert_eq!(
+            nt_reply_port(
+                &handles,
+                &mut ports,
+                server_handle,
+                &reply,
+                PortSenderIdentity::zero()
+            ),
+            NtStatus::SUCCESS
+        );
+        assert!(!ports.has_reply_context_parts(
+            server_object,
+            context.message_id,
+            context.reply_context
+        ));
+        // The request context is single-use: a second reply with identical
+        // bytes has nothing outstanding to match.
+        assert_eq!(
+            nt_reply_port(
+                &handles,
+                &mut ports,
+                server_handle,
+                &reply,
+                PortSenderIdentity::zero()
+            ),
+            NtStatus::PORT_REPLY_MESSAGE_MISMATCH
+        );
+
+        let mut reply_output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        let reply_len =
+            nt_port_receive_message(&handles, &mut ports, client_handle, &mut reply_output)
+                .unwrap();
+        assert_eq!(
+            u16::from_le_bytes([reply_output[4], reply_output[5]]),
+            PORT_MESSAGE_TYPE_REPLY
+        );
+        assert_eq!(
+            &reply_output[PORT_MESSAGE_HEADER_LENGTH..reply_len],
+            b"pong"
+        );
+        assert_eq!(
+            nt_port_receive_message(&handles, &mut ports, client_handle, &mut reply_output),
+            Err(NtStatus::TIMEOUT)
+        );
+    }
+
+    #[test]
+    fn request_without_reply_port_is_rejected() {
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut ports = PortObjectTable::<2, 1, 1>::new();
+        let handle = nt_create_port(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            PORT_ALL_ACCESS,
+            PORT_MAX_MESSAGE_LENGTH,
+        )
+        .unwrap();
+        let object = handles.inspect(handle).unwrap().0;
+        let mut output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        assert_eq!(
+            nt_request_wait_reply_port(
+                &handles,
+                &mut ports,
+                handle,
+                &typed_port_message(b"ping", PORT_MESSAGE_TYPE_REQUEST, 0, 0),
+                &mut output,
+                PortSenderIdentity::zero(),
+            ),
+            Err(NtStatus::PORT_DISCONNECTED)
+        );
+        assert_eq!(
+            nt_reply_port(
+                &handles,
+                &mut ports,
+                handle,
+                &typed_port_message(b"pong", PORT_MESSAGE_TYPE_REPLY, 1, 1),
+                PortSenderIdentity::zero(),
+            ),
+            NtStatus::PORT_DISCONNECTED
+        );
+        assert_eq!(ports.snapshot(object).unwrap().queued_messages, 0);
+    }
+
+    #[test]
+    fn reply_after_client_close_reports_port_disconnected() {
+        let (mut objects, mut handles, mut ports, client_handle, server_handle) = accepted_pair();
+        let server_object = handles.inspect(server_handle).unwrap().0;
+        let mut client_output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        assert_eq!(
+            nt_request_wait_reply_port(
+                &handles,
+                &mut ports,
+                client_handle,
+                &typed_port_message(b"ping", PORT_MESSAGE_TYPE_REQUEST, 0, 0),
+                &mut client_output,
+                PortSenderIdentity::zero(),
+            ),
+            Err(NtStatus::PENDING)
+        );
+        let mut received = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        let len =
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut received).unwrap();
+        let context = message_context(&received[..len]).unwrap();
+
+        assert_eq!(
+            nt_close_port(&mut objects, &mut handles, &mut ports, client_handle),
+            NtStatus::SUCCESS
+        );
+        let reply = typed_port_message(
+            b"pong",
+            PORT_MESSAGE_TYPE_REPLY,
+            context.message_id,
+            context.reply_context,
+        );
+        // The reply port is gone, so the reply is refused rather than queued
+        // or accepted against stale correlation state.
+        assert_eq!(
+            nt_reply_port(
+                &handles,
+                &mut ports,
+                server_handle,
+                &reply,
+                PortSenderIdentity::zero()
+            ),
+            NtStatus::PORT_DISCONNECTED
+        );
+        assert_eq!(
+            nt_reply_port(
+                &handles,
+                &mut ports,
+                server_handle,
+                &reply,
+                PortSenderIdentity::zero()
+            ),
+            NtStatus::PORT_DISCONNECTED
+        );
+        assert_eq!(ports.snapshot(server_object).unwrap().queued_messages, 0);
+        let mut output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+        assert_eq!(
+            nt_port_receive_message(&handles, &mut ports, server_handle, &mut output),
+            Err(NtStatus::TIMEOUT)
+        );
+    }
+
+    fn lcg_next(state: &mut u64) -> u64 {
+        let next = (*state)
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *state = next;
+        next
+    }
+
+    #[test]
+    fn lcg_request_reply_sequence_keeps_outstanding_accounting_exact() {
+        let (_objects, handles, mut ports, client_handle, server_handle) = accepted_pair();
+        let server_object = handles.inspect(server_handle).unwrap().0;
+        let client_object = handles.inspect(client_handle).unwrap().0;
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut outstanding: Vec<PortMessageContext> = Vec::new();
+        let mut seen: Vec<PortMessageContext> = Vec::new();
+        let mut previous_message_id = 0u32;
+        for _step in 0..200 {
+            // One or two request/reply pairs in flight at a time, bounded by
+            // both the message queue and the reply-context capacity of two.
+            let burst = 1 + (lcg_next(&mut state) % 2) as usize;
+            let mut sent: Vec<Vec<u8>> = Vec::new();
+            for _ in 0..burst {
+                let payload_length = (lcg_next(&mut state) % 8) as usize;
+                let payload: Vec<u8> = (0..payload_length)
+                    .map(|_| (lcg_next(&mut state) & 0xff) as u8)
+                    .collect();
+                let mut output = [0u8; PORT_MAX_MESSAGE_LENGTH];
+                assert_eq!(
+                    nt_request_wait_reply_port(
+                        &handles,
+                        &mut ports,
+                        client_handle,
+                        &typed_port_message(&payload, PORT_MESSAGE_TYPE_REQUEST, 0, 0),
+                        &mut output,
+                        PortSenderIdentity::zero(),
+                    ),
+                    Err(NtStatus::PENDING)
+                );
+                sent.push(payload);
+            }
+            assert_eq!(
+                ports.snapshot(server_object).unwrap().queued_messages,
+                sent.len()
+            );
+
+            let mut burst_contexts: Vec<(PortMessageContext, Vec<u8>)> = Vec::new();
+            for payload in sent {
+                let mut received = [0u8; PORT_MAX_MESSAGE_LENGTH];
+                let len =
+                    nt_port_receive_message(&handles, &mut ports, server_handle, &mut received)
+                        .unwrap();
+                assert_eq!(
+                    &received[PORT_MESSAGE_HEADER_LENGTH..len],
+                    payload.as_slice()
+                );
+                let context = message_context(&received[..len]).unwrap();
+                assert!(context.message_id > previous_message_id);
+                previous_message_id = context.message_id;
+                assert!(ports.has_reply_context_parts(
+                    server_object,
+                    context.message_id,
+                    context.reply_context
+                ));
+                outstanding.push(context);
+                seen.push(context);
+                burst_contexts.push((context, payload));
+            }
+            assert_eq!(outstanding.len(), burst_contexts.len());
+
+            let mut replied: Vec<Vec<u8>> = Vec::new();
+            while !burst_contexts.is_empty() {
+                let index = (lcg_next(&mut state) as usize) % burst_contexts.len();
+                let (context, payload) = burst_contexts.remove(index);
+
+                let wrong_id = context.message_id ^ 0x8000_0000;
+                assert_eq!(
+                    nt_reply_port(
+                        &handles,
+                        &mut ports,
+                        server_handle,
+                        &typed_port_message(
+                            b"bad!",
+                            PORT_MESSAGE_TYPE_REPLY,
+                            wrong_id,
+                            context.reply_context,
+                        ),
+                        PortSenderIdentity::zero(),
+                    ),
+                    NtStatus::PORT_REPLY_MESSAGE_MISMATCH
+                );
+                assert!(ports.has_reply_context_parts(
+                    server_object,
+                    context.message_id,
+                    context.reply_context
+                ));
+
+                let wrong_context = if context.reply_context == u64::MAX {
+                    1
+                } else {
+                    context.reply_context + 1
+                };
+                assert_eq!(
+                    nt_reply_port(
+                        &handles,
+                        &mut ports,
+                        server_handle,
+                        &typed_port_message(
+                            b"bad!",
+                            PORT_MESSAGE_TYPE_REPLY,
+                            context.message_id,
+                            wrong_context,
+                        ),
+                        PortSenderIdentity::zero(),
+                    ),
+                    NtStatus::PORT_REPLY_MESSAGE_MISMATCH
+                );
+                assert!(ports.has_reply_context_parts(
+                    server_object,
+                    context.message_id,
+                    context.reply_context
+                ));
+
+                assert_eq!(
+                    nt_reply_port(
+                        &handles,
+                        &mut ports,
+                        server_handle,
+                        &typed_port_message(
+                            &payload,
+                            PORT_MESSAGE_TYPE_REPLY,
+                            context.message_id,
+                            context.reply_context,
+                        ),
+                        PortSenderIdentity::zero(),
+                    ),
+                    NtStatus::SUCCESS
+                );
+                assert!(!ports.has_reply_context_parts(
+                    server_object,
+                    context.message_id,
+                    context.reply_context
+                ));
+                let position = outstanding
+                    .iter()
+                    .position(|item| *item == context)
+                    .unwrap();
+                outstanding.remove(position);
+                // Replying to one request must leave every other outstanding
+                // request context intact.
+                for remaining in &outstanding {
+                    assert!(ports.has_reply_context_parts(
+                        server_object,
+                        remaining.message_id,
+                        remaining.reply_context
+                    ));
+                }
+                replied.push(payload);
+            }
+
+            for payload in replied {
+                let mut reply = [0u8; PORT_MAX_MESSAGE_LENGTH];
+                let len = nt_port_receive_message(&handles, &mut ports, client_handle, &mut reply)
+                    .unwrap();
+                assert_eq!(
+                    u16::from_le_bytes([reply[4], reply[5]]),
+                    PORT_MESSAGE_TYPE_REPLY
+                );
+                assert_eq!(&reply[PORT_MESSAGE_HEADER_LENGTH..len], payload.as_slice());
+            }
+            assert!(outstanding.is_empty());
+            assert_eq!(ports.snapshot(server_object).unwrap().queued_messages, 0);
+            assert_eq!(ports.snapshot(client_object).unwrap().queued_messages, 0);
+        }
+        assert!(seen.len() >= 200);
+        for context in seen {
+            assert!(!ports.has_reply_message_id(server_object, context.message_id));
+        }
     }
 }

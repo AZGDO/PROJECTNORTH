@@ -2462,6 +2462,538 @@ pub const SERVICE_NUMBER_FACTS: [ServiceNumberFact; SERVICE_NUMBER_FACT_COUNT] =
     },
 ];
 
+/// Manager that owns a system-service family in the x64 NT syscall table.
+///
+/// This is name-based ownership metadata for planning, dispatch grouping, and
+/// test coverage. It is `inference`-class evidence: it does not claim which
+/// image implements a service, nor a parameter signature, validation order,
+/// or runtime semantics.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum SyscallManager {
+    Ob,
+    Mm,
+    Ps,
+    Io,
+    Cm,
+    Se,
+    Ex,
+    Ke,
+    Alpc,
+    Ktm,
+    Etw,
+    Dbg,
+    Power,
+    Job,
+    Misc,
+}
+
+impl SyscallManager {
+    /// Every manager, in declaration order.
+    pub const ALL: [Self; 15] = [
+        Self::Ob,
+        Self::Mm,
+        Self::Ps,
+        Self::Io,
+        Self::Cm,
+        Self::Se,
+        Self::Ex,
+        Self::Ke,
+        Self::Alpc,
+        Self::Ktm,
+        Self::Etw,
+        Self::Dbg,
+        Self::Power,
+        Self::Job,
+        Self::Misc,
+    ];
+}
+
+/// One `(name prefix, owning manager)` classification rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SyscallManagerRule {
+    /// Case-sensitive prefix of an `Nt*` service name.
+    pub prefix: &'static str,
+    /// Manager that owns services whose name starts with `prefix`.
+    pub manager: SyscallManager,
+}
+
+impl SyscallManagerRule {
+    const fn new(prefix: &'static str, manager: SyscallManager) -> Self {
+        Self { prefix, manager }
+    }
+}
+
+/// Documented prefix rule table for the 489-entry x64 NT service inventory.
+///
+/// Matching is case-sensitive and the **longest** matching prefix wins, so a
+/// specific family (`NtOpenKeyedEvent`) overrides a broader one (`NtOpenKey`).
+/// The table is intentionally explicit: every entry in [`SERVICE_NUMBER_FACTS`]
+/// matches at least one rule, every rule is the longest match for at least one
+/// entry, and there is no implicit fallback. A new service family requires a
+/// deliberate rule addition.
+///
+/// The table is `inference`-class ownership metadata derived from service-name
+/// families and the NT component conventionally responsible for them. It is
+/// not `official`, `target-binary-fact`, or `black-box` evidence, and it must
+/// not be used to justify a behavioral claim.
+pub const SYSCALL_MANAGER_RULES: &[SyscallManagerRule] = &[
+    // Ob: object-manager handles, namespace directories, private namespaces,
+    // and symbolic links. Audit-alarm and token services that mention an
+    // object are Se rules below.
+    SyscallManagerRule::new("NtClose", SyscallManager::Ob),
+    SyscallManagerRule::new("NtCompareObjects", SyscallManager::Ob),
+    SyscallManagerRule::new("NtCreateDirectoryObject", SyscallManager::Ob),
+    SyscallManagerRule::new("NtCreatePrivateNamespace", SyscallManager::Ob),
+    SyscallManagerRule::new("NtCreateSymbolicLinkObject", SyscallManager::Ob),
+    SyscallManagerRule::new("NtDeletePrivateNamespace", SyscallManager::Ob),
+    SyscallManagerRule::new("NtDuplicateObject", SyscallManager::Ob),
+    SyscallManagerRule::new("NtMakePermanentObject", SyscallManager::Ob),
+    SyscallManagerRule::new("NtMakeTemporaryObject", SyscallManager::Ob),
+    SyscallManagerRule::new("NtOpenDirectoryObject", SyscallManager::Ob),
+    SyscallManagerRule::new("NtOpenPrivateNamespace", SyscallManager::Ob),
+    SyscallManagerRule::new("NtOpenSymbolicLinkObject", SyscallManager::Ob),
+    SyscallManagerRule::new("NtQueryDirectoryObject", SyscallManager::Ob),
+    SyscallManagerRule::new("NtQueryObject", SyscallManager::Ob),
+    SyscallManagerRule::new("NtQuerySymbolicLinkObject", SyscallManager::Ob),
+    SyscallManagerRule::new("NtSetInformationObject", SyscallManager::Ob),
+    SyscallManagerRule::new("NtSetInformationSymbolicLink", SyscallManager::Ob),
+    // Mm: virtual memory, sections, physical pages, memory partitions,
+    // sessions, enclaves, and cross-VM shared objects.
+    SyscallManagerRule::new("NtAcquireCrossVmMutant", SyscallManager::Mm),
+    SyscallManagerRule::new("NtAllocateReserveObject", SyscallManager::Mm),
+    SyscallManagerRule::new("NtAllocateUserPhysicalPages", SyscallManager::Mm),
+    SyscallManagerRule::new("NtAllocateVirtualMemory", SyscallManager::Mm),
+    SyscallManagerRule::new("NtAreMappedFilesTheSame", SyscallManager::Mm),
+    SyscallManagerRule::new("NtCallEnclave", SyscallManager::Mm),
+    SyscallManagerRule::new("NtCreateCrossVmEvent", SyscallManager::Mm),
+    SyscallManagerRule::new("NtCreateCrossVmMutant", SyscallManager::Mm),
+    SyscallManagerRule::new("NtCreateEnclave", SyscallManager::Mm),
+    SyscallManagerRule::new("NtCreatePagingFile", SyscallManager::Mm),
+    SyscallManagerRule::new("NtCreatePartition", SyscallManager::Mm),
+    SyscallManagerRule::new("NtCreateSection", SyscallManager::Mm),
+    SyscallManagerRule::new("NtExtendSection", SyscallManager::Mm),
+    SyscallManagerRule::new("NtFlushVirtualMemory", SyscallManager::Mm),
+    SyscallManagerRule::new("NtFreeUserPhysicalPages", SyscallManager::Mm),
+    SyscallManagerRule::new("NtFreeVirtualMemory", SyscallManager::Mm),
+    SyscallManagerRule::new("NtGetWriteWatch", SyscallManager::Mm),
+    SyscallManagerRule::new("NtInitializeEnclave", SyscallManager::Mm),
+    SyscallManagerRule::new("NtLoadEnclaveData", SyscallManager::Mm),
+    SyscallManagerRule::new("NtLockVirtualMemory", SyscallManager::Mm),
+    SyscallManagerRule::new("NtManagePartition", SyscallManager::Mm),
+    SyscallManagerRule::new("NtMapUserPhysicalPages", SyscallManager::Mm),
+    SyscallManagerRule::new("NtMapViewOfSection", SyscallManager::Mm),
+    SyscallManagerRule::new("NtOpenPartition", SyscallManager::Mm),
+    SyscallManagerRule::new("NtOpenSection", SyscallManager::Mm),
+    SyscallManagerRule::new("NtOpenSession", SyscallManager::Mm),
+    SyscallManagerRule::new("NtProtectVirtualMemory", SyscallManager::Mm),
+    SyscallManagerRule::new("NtPssCaptureVaSpaceBulk", SyscallManager::Mm),
+    SyscallManagerRule::new("NtQuerySection", SyscallManager::Mm),
+    SyscallManagerRule::new("NtQueryVirtualMemory", SyscallManager::Mm),
+    SyscallManagerRule::new("NtReadVirtualMemory", SyscallManager::Mm),
+    SyscallManagerRule::new("NtResetWriteWatch", SyscallManager::Mm),
+    SyscallManagerRule::new("NtSetInformationVirtualMemory", SyscallManager::Mm),
+    SyscallManagerRule::new("NtTerminateEnclave", SyscallManager::Mm),
+    SyscallManagerRule::new("NtUnlockVirtualMemory", SyscallManager::Mm),
+    SyscallManagerRule::new("NtUnmapViewOfSection", SyscallManager::Mm),
+    SyscallManagerRule::new("NtWriteVirtualMemory", SyscallManager::Mm),
+    // Ps: processes, threads, APCs, alerts, execution contexts, and
+    // process/thread state changes. Token handles opened through the process or
+    // thread are Se rules below.
+    SyscallManagerRule::new("NtAcquireProcessActivityReference", SyscallManager::Ps),
+    SyscallManagerRule::new("NtAlertMultipleThreadByThreadId", SyscallManager::Ps),
+    SyscallManagerRule::new("NtAlertResumeThread", SyscallManager::Ps),
+    SyscallManagerRule::new("NtAlertThread", SyscallManager::Ps),
+    SyscallManagerRule::new("NtChangeProcessState", SyscallManager::Ps),
+    SyscallManagerRule::new("NtChangeThreadState", SyscallManager::Ps),
+    SyscallManagerRule::new("NtCreateProcess", SyscallManager::Ps),
+    SyscallManagerRule::new("NtCreateThread", SyscallManager::Ps),
+    SyscallManagerRule::new("NtCreateUserProcess", SyscallManager::Ps),
+    SyscallManagerRule::new("NtGetContextThread", SyscallManager::Ps),
+    SyscallManagerRule::new("NtGetNextProcess", SyscallManager::Ps),
+    SyscallManagerRule::new("NtGetNextThread", SyscallManager::Ps),
+    SyscallManagerRule::new("NtImpersonateThread", SyscallManager::Ps),
+    SyscallManagerRule::new("NtOpenProcess", SyscallManager::Ps),
+    SyscallManagerRule::new("NtOpenThread", SyscallManager::Ps),
+    SyscallManagerRule::new("NtQueryInformationProcess", SyscallManager::Ps),
+    SyscallManagerRule::new("NtQueryInformationThread", SyscallManager::Ps),
+    SyscallManagerRule::new("NtQueueApcThread", SyscallManager::Ps),
+    SyscallManagerRule::new("NtResumeProcess", SyscallManager::Ps),
+    SyscallManagerRule::new("NtResumeThread", SyscallManager::Ps),
+    SyscallManagerRule::new("NtRevertContainerImpersonation", SyscallManager::Ps),
+    SyscallManagerRule::new("NtSetContextThread", SyscallManager::Ps),
+    SyscallManagerRule::new("NtSetInformationProcess", SyscallManager::Ps),
+    SyscallManagerRule::new("NtSetInformationThread", SyscallManager::Ps),
+    SyscallManagerRule::new("NtSuspendProcess", SyscallManager::Ps),
+    SyscallManagerRule::new("NtSuspendThread", SyscallManager::Ps),
+    SyscallManagerRule::new("NtTerminateProcess", SyscallManager::Ps),
+    SyscallManagerRule::new("NtTerminateThread", SyscallManager::Ps),
+    SyscallManagerRule::new("NtTestAlert", SyscallManager::Ps),
+    SyscallManagerRule::new("NtUmsThreadYield", SyscallManager::Ps),
+    // Io: files, devices, drivers, IRPs, I/O completion, and Plug and Play.
+    SyscallManagerRule::new("NtAssociateWaitCompletionPacket", SyscallManager::Io),
+    SyscallManagerRule::new("NtCancelIoFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtCancelSynchronousIoFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtCancelWaitCompletionPacket", SyscallManager::Io),
+    SyscallManagerRule::new("NtCopyFileChunk", SyscallManager::Io),
+    SyscallManagerRule::new("NtCreateFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtCreateIoCompletion", SyscallManager::Io),
+    SyscallManagerRule::new("NtCreateIoRing", SyscallManager::Io),
+    SyscallManagerRule::new("NtCreateMailslotFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtCreateNamedPipeFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtCreateWaitCompletionPacket", SyscallManager::Io),
+    SyscallManagerRule::new("NtDeleteFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtDeviceIoControlFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtFlushBuffersFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtFsControlFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtLoadDriver", SyscallManager::Io),
+    SyscallManagerRule::new("NtLockFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtNotifyChangeDirectoryFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtNotifyChangeSession", SyscallManager::Io),
+    SyscallManagerRule::new("NtOpenFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtOpenIoCompletion", SyscallManager::Io),
+    SyscallManagerRule::new("NtPlugPlayControl", SyscallManager::Io),
+    SyscallManagerRule::new("NtQueryAttributesFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtQueryDirectoryFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtQueryEaFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtQueryFullAttributesFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtQueryInformationByName", SyscallManager::Io),
+    SyscallManagerRule::new("NtQueryInformationFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtQueryIoCompletion", SyscallManager::Io),
+    SyscallManagerRule::new("NtQueryIoRingCapabilities", SyscallManager::Io),
+    SyscallManagerRule::new("NtQueryQuotaInformationFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtQueryVolumeInformationFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtReadFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtRemoveIoCompletion", SyscallManager::Io),
+    SyscallManagerRule::new("NtSetEaFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtSetInformationFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtSetInformationIoRing", SyscallManager::Io),
+    SyscallManagerRule::new("NtSetIoCompletion", SyscallManager::Io),
+    SyscallManagerRule::new("NtSetQuotaInformationFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtSetVolumeInformationFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtSubmitIoRing", SyscallManager::Io),
+    SyscallManagerRule::new("NtUnloadDriver", SyscallManager::Io),
+    SyscallManagerRule::new("NtUnlockFile", SyscallManager::Io),
+    SyscallManagerRule::new("NtWriteFile", SyscallManager::Io),
+    // Cm: registry keys, values, hives, and registry transactions.
+    SyscallManagerRule::new("NtCommitRegistryTransaction", SyscallManager::Cm),
+    SyscallManagerRule::new("NtCompactKeys", SyscallManager::Cm),
+    SyscallManagerRule::new("NtCompressKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtCreateKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtCreateRegistryTransaction", SyscallManager::Cm),
+    SyscallManagerRule::new("NtDeleteKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtDeleteValueKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtDisableLastKnownGood", SyscallManager::Cm),
+    SyscallManagerRule::new("NtEnableLastKnownGood", SyscallManager::Cm),
+    SyscallManagerRule::new("NtEnumerateKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtEnumerateValueKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtFlushKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtFreezeRegistry", SyscallManager::Cm),
+    SyscallManagerRule::new("NtInitializeRegistry", SyscallManager::Cm),
+    SyscallManagerRule::new("NtLoadKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtLockRegistryKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtNotifyChangeKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtNotifyChangeMultipleKeys", SyscallManager::Cm),
+    SyscallManagerRule::new("NtOpenKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtOpenRegistryTransaction", SyscallManager::Cm),
+    SyscallManagerRule::new("NtQueryKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtQueryMultipleValueKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtQueryOpenSubKeys", SyscallManager::Cm),
+    SyscallManagerRule::new("NtQueryValueKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtRenameKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtReplaceKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtRestoreKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtRollbackRegistryTransaction", SyscallManager::Cm),
+    SyscallManagerRule::new("NtSaveKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtSaveMergedKeys", SyscallManager::Cm),
+    SyscallManagerRule::new("NtSetInformationKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtSetValueKey", SyscallManager::Cm),
+    SyscallManagerRule::new("NtThawRegistry", SyscallManager::Cm),
+    SyscallManagerRule::new("NtUnloadKey", SyscallManager::Cm),
+    // Se: tokens, access checks, privileges, auditing, and signing levels.
+    SyscallManagerRule::new("NtAccessCheck", SyscallManager::Se),
+    SyscallManagerRule::new("NtAdjustGroupsToken", SyscallManager::Se),
+    SyscallManagerRule::new("NtAdjustPrivilegesToken", SyscallManager::Se),
+    SyscallManagerRule::new("NtAdjustTokenClaimsAndDeviceGroups", SyscallManager::Se),
+    SyscallManagerRule::new("NtCloseObjectAuditAlarm", SyscallManager::Se),
+    SyscallManagerRule::new("NtCompareSigningLevels", SyscallManager::Se),
+    SyscallManagerRule::new("NtCompareTokens", SyscallManager::Se),
+    SyscallManagerRule::new("NtCreateLowBoxToken", SyscallManager::Se),
+    SyscallManagerRule::new("NtCreateToken", SyscallManager::Se),
+    SyscallManagerRule::new("NtDeleteObjectAuditAlarm", SyscallManager::Se),
+    SyscallManagerRule::new("NtDuplicateToken", SyscallManager::Se),
+    SyscallManagerRule::new("NtFilterToken", SyscallManager::Se),
+    SyscallManagerRule::new("NtGetCachedSigningLevel", SyscallManager::Se),
+    SyscallManagerRule::new("NtImpersonateAnonymousToken", SyscallManager::Se),
+    SyscallManagerRule::new("NtOpenObjectAuditAlarm", SyscallManager::Se),
+    SyscallManagerRule::new("NtOpenProcessToken", SyscallManager::Se),
+    SyscallManagerRule::new("NtOpenThreadToken", SyscallManager::Se),
+    SyscallManagerRule::new("NtPrivilegeCheck", SyscallManager::Se),
+    SyscallManagerRule::new("NtPrivilegeObjectAuditAlarm", SyscallManager::Se),
+    SyscallManagerRule::new("NtPrivilegedServiceAuditAlarm", SyscallManager::Se),
+    SyscallManagerRule::new("NtQueryInformationToken", SyscallManager::Se),
+    SyscallManagerRule::new("NtQuerySecurity", SyscallManager::Se),
+    SyscallManagerRule::new("NtSetCachedSigningLevel", SyscallManager::Se),
+    SyscallManagerRule::new("NtSetInformationToken", SyscallManager::Se),
+    SyscallManagerRule::new("NtSetSecurityObject", SyscallManager::Se),
+    // Ex: atoms, NLS/MUI, worker factories, system information, UUIDs, and
+    // hard-error services.
+    SyscallManagerRule::new("NtAddAtom", SyscallManager::Ex),
+    SyscallManagerRule::new("NtAllocateLocallyUniqueId", SyscallManager::Ex),
+    SyscallManagerRule::new("NtAllocateUuids", SyscallManager::Ex),
+    SyscallManagerRule::new("NtCreateWorkerFactory", SyscallManager::Ex),
+    SyscallManagerRule::new("NtDeleteAtom", SyscallManager::Ex),
+    SyscallManagerRule::new("NtEnumerateSystemEnvironmentValuesEx", SyscallManager::Ex),
+    SyscallManagerRule::new("NtFindAtom", SyscallManager::Ex),
+    SyscallManagerRule::new("NtFlushInstallUILanguage", SyscallManager::Ex),
+    SyscallManagerRule::new("NtGetMUIRegistryInfo", SyscallManager::Ex),
+    SyscallManagerRule::new("NtGetNlsSectionPtr", SyscallManager::Ex),
+    SyscallManagerRule::new("NtInitializeNlsFiles", SyscallManager::Ex),
+    SyscallManagerRule::new("NtIsUILanguageComitted", SyscallManager::Ex),
+    SyscallManagerRule::new("NtQueryDefaultLocale", SyscallManager::Ex),
+    SyscallManagerRule::new("NtQueryDefaultUILanguage", SyscallManager::Ex),
+    SyscallManagerRule::new("NtQueryInformationAtom", SyscallManager::Ex),
+    SyscallManagerRule::new("NtQueryInformationWorkerFactory", SyscallManager::Ex),
+    SyscallManagerRule::new("NtQueryInstallUILanguage", SyscallManager::Ex),
+    SyscallManagerRule::new("NtQuerySystemEnvironmentValue", SyscallManager::Ex),
+    SyscallManagerRule::new("NtQuerySystemInformation", SyscallManager::Ex),
+    SyscallManagerRule::new("NtRaiseHardError", SyscallManager::Ex),
+    SyscallManagerRule::new("NtReleaseWorkerFactoryWorker", SyscallManager::Ex),
+    SyscallManagerRule::new("NtSetDefaultHardErrorPort", SyscallManager::Ex),
+    SyscallManagerRule::new("NtSetDefaultLocale", SyscallManager::Ex),
+    SyscallManagerRule::new("NtSetDefaultUILanguage", SyscallManager::Ex),
+    SyscallManagerRule::new("NtSetInformationWorkerFactory", SyscallManager::Ex),
+    SyscallManagerRule::new("NtSetSystemEnvironmentValue", SyscallManager::Ex),
+    SyscallManagerRule::new("NtSetSystemInformation", SyscallManager::Ex),
+    SyscallManagerRule::new("NtSetUuidSeed", SyscallManager::Ex),
+    SyscallManagerRule::new("NtShutdownWorkerFactory", SyscallManager::Ex),
+    SyscallManagerRule::new("NtWaitForWorkViaWorkerFactory", SyscallManager::Ex),
+    SyscallManagerRule::new("NtWorkerFactoryWorkerReady", SyscallManager::Ex),
+    // Ke: dispatcher objects, timers, profiles, processor state and counters,
+    // exceptions, and processor cache/buffer flushes.
+    SyscallManagerRule::new("NtCallbackReturn", SyscallManager::Ke),
+    SyscallManagerRule::new("NtCancelTimer", SyscallManager::Ke),
+    SyscallManagerRule::new("NtClearEvent", SyscallManager::Ke),
+    SyscallManagerRule::new("NtContinue", SyscallManager::Ke),
+    SyscallManagerRule::new(
+        "NtConvertBetweenAuxiliaryCounterAndPerformanceCounter",
+        SyscallManager::Ke,
+    ),
+    SyscallManagerRule::new("NtCreateCpuPartition", SyscallManager::Ke),
+    SyscallManagerRule::new("NtCreateEvent", SyscallManager::Ke),
+    SyscallManagerRule::new("NtCreateEventPair", SyscallManager::Ke),
+    SyscallManagerRule::new("NtCreateIRTimer", SyscallManager::Ke),
+    SyscallManagerRule::new("NtCreateKeyedEvent", SyscallManager::Ke),
+    SyscallManagerRule::new("NtCreateMutant", SyscallManager::Ke),
+    SyscallManagerRule::new("NtCreateProfile", SyscallManager::Ke),
+    SyscallManagerRule::new("NtCreateSemaphore", SyscallManager::Ke),
+    SyscallManagerRule::new("NtCreateTimer", SyscallManager::Ke),
+    SyscallManagerRule::new("NtDelayExecution", SyscallManager::Ke),
+    SyscallManagerRule::new("NtFlushInstructionCache", SyscallManager::Ke),
+    SyscallManagerRule::new("NtFlushProcessWriteBuffers", SyscallManager::Ke),
+    SyscallManagerRule::new("NtFlushWriteBuffer", SyscallManager::Ke),
+    SyscallManagerRule::new("NtGetCurrentProcessorNumber", SyscallManager::Ke),
+    SyscallManagerRule::new("NtOpenCpuPartition", SyscallManager::Ke),
+    SyscallManagerRule::new("NtOpenEvent", SyscallManager::Ke),
+    SyscallManagerRule::new("NtOpenEventPair", SyscallManager::Ke),
+    SyscallManagerRule::new("NtOpenKeyedEvent", SyscallManager::Ke),
+    SyscallManagerRule::new("NtOpenMutant", SyscallManager::Ke),
+    SyscallManagerRule::new("NtOpenSemaphore", SyscallManager::Ke),
+    SyscallManagerRule::new("NtOpenTimer", SyscallManager::Ke),
+    SyscallManagerRule::new("NtPulseEvent", SyscallManager::Ke),
+    SyscallManagerRule::new("NtQueryAuxiliaryCounterFrequency", SyscallManager::Ke),
+    SyscallManagerRule::new("NtQueryEvent", SyscallManager::Ke),
+    SyscallManagerRule::new("NtQueryInformationCpuPartition", SyscallManager::Ke),
+    SyscallManagerRule::new("NtQueryIntervalProfile", SyscallManager::Ke),
+    SyscallManagerRule::new("NtQueryMutant", SyscallManager::Ke),
+    SyscallManagerRule::new("NtQueryPerformanceCounter", SyscallManager::Ke),
+    SyscallManagerRule::new("NtQuerySemaphore", SyscallManager::Ke),
+    SyscallManagerRule::new("NtQuerySystemTime", SyscallManager::Ke),
+    SyscallManagerRule::new("NtQueryTimer", SyscallManager::Ke),
+    SyscallManagerRule::new("NtRaiseException", SyscallManager::Ke),
+    SyscallManagerRule::new("NtReleaseKeyedEvent", SyscallManager::Ke),
+    SyscallManagerRule::new("NtReleaseMutant", SyscallManager::Ke),
+    SyscallManagerRule::new("NtReleaseSemaphore", SyscallManager::Ke),
+    SyscallManagerRule::new("NtResetEvent", SyscallManager::Ke),
+    SyscallManagerRule::new("NtSetEvent", SyscallManager::Ke),
+    SyscallManagerRule::new("NtSetHighEventPair", SyscallManager::Ke),
+    SyscallManagerRule::new("NtSetHighWaitLowEventPair", SyscallManager::Ke),
+    SyscallManagerRule::new("NtSetIRTimer", SyscallManager::Ke),
+    SyscallManagerRule::new("NtSetInformationCpuPartition", SyscallManager::Ke),
+    SyscallManagerRule::new("NtSetIntervalProfile", SyscallManager::Ke),
+    SyscallManagerRule::new("NtSetLdtEntries", SyscallManager::Ke),
+    SyscallManagerRule::new("NtSetLowEventPair", SyscallManager::Ke),
+    SyscallManagerRule::new("NtSetLowWaitHighEventPair", SyscallManager::Ke),
+    SyscallManagerRule::new("NtSetSystemTime", SyscallManager::Ke),
+    SyscallManagerRule::new("NtSetTimer", SyscallManager::Ke),
+    SyscallManagerRule::new("NtSignalAndWaitForSingleObject", SyscallManager::Ke),
+    SyscallManagerRule::new("NtStartProfile", SyscallManager::Ke),
+    SyscallManagerRule::new("NtStopProfile", SyscallManager::Ke),
+    SyscallManagerRule::new("NtWaitForAlertByThreadId", SyscallManager::Ke),
+    SyscallManagerRule::new("NtWaitForMultipleObjects", SyscallManager::Ke),
+    SyscallManagerRule::new("NtWaitForSingleObject", SyscallManager::Ke),
+    SyscallManagerRule::new("NtWaitHighEventPair", SyscallManager::Ke),
+    SyscallManagerRule::new("NtWaitForKeyedEvent", SyscallManager::Ke),
+    SyscallManagerRule::new("NtWaitLowEventPair", SyscallManager::Ke),
+    SyscallManagerRule::new("NtYieldExecution", SyscallManager::Ke),
+    // Alpc: advanced local procedure call ports, messages, security contexts,
+    // and the legacy LPC port and port-message services they superseded.
+    SyscallManagerRule::new("NtAlpc", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtAcceptConnectPort", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtCompleteConnectPort", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtConnectPort", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtCreatePort", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtCreateWaitablePort", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtImpersonateClientOfPort", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtListenPort", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtQueryInformationPort", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtQueryPortInformationProcess", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtReadRequestData", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtRegisterThreadTerminatePort", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtReplyPort", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtReplyWaitReceivePort", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtReplyWaitReplyPort", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtRequestPort", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtRequestWaitReplyPort", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtSecureConnectPort", SyscallManager::Alpc),
+    SyscallManagerRule::new("NtWriteRequestData", SyscallManager::Alpc),
+    // Ktm: transactions, enlistments, resource managers, and transaction
+    // managers.
+    SyscallManagerRule::new("NtCommitComplete", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtCommitEnlistment", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtCommitTransaction", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtCreateEnlistment", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtCreateResourceManager", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtCreateTransaction", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtCreateTransactionManager", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtEnumerateTransactionObject", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtFreezeTransactions", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtGetNotificationResourceManager", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtOpenEnlistment", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtOpenResourceManager", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtOpenTransaction", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtOpenTransactionManager", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtPrePrepareComplete", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtPrePrepareEnlistment", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtPrepareComplete", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtPrepareEnlistment", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtPropagationComplete", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtPropagationFailed", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtQueryInformationEnlistment", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtQueryInformationResourceManager", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtQueryInformationTransaction", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtReadOnlyEnlistment", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtRecoverEnlistment", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtRecoverResourceManager", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtRecoverTransactionManager", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtRenameTransactionManager", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtRollbackComplete", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtRollbackEnlistment", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtRollbackTransaction", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtRollforwardTransactionManager", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtSetInformationEnlistment", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtSetInformationResourceManager", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtSetInformationTransaction", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtSinglePhaseReject", SyscallManager::Ktm),
+    SyscallManagerRule::new("NtThawTransactions", SyscallManager::Ktm),
+    // Etw: event tracing.
+    SyscallManagerRule::new("NtTraceControl", SyscallManager::Etw),
+    SyscallManagerRule::new("NtTraceEvent", SyscallManager::Etw),
+    // Dbg: debug objects, debugger attachment, and debug filter state.
+    SyscallManagerRule::new("NtCreateDebugObject", SyscallManager::Dbg),
+    SyscallManagerRule::new("NtDebugActiveProcess", SyscallManager::Dbg),
+    SyscallManagerRule::new("NtDebugContinue", SyscallManager::Dbg),
+    SyscallManagerRule::new("NtQueryDebugFilterState", SyscallManager::Dbg),
+    SyscallManagerRule::new("NtRemoveProcessDebug", SyscallManager::Dbg),
+    SyscallManagerRule::new("NtSetDebugFilterState", SyscallManager::Dbg),
+    SyscallManagerRule::new("NtSetInformationDebugObject", SyscallManager::Dbg),
+    SyscallManagerRule::new("NtSystemDebugControl", SyscallManager::Dbg),
+    SyscallManagerRule::new("NtWaitForDebugEvent", SyscallManager::Dbg),
+    // Power: system and device power state transitions.
+    SyscallManagerRule::new("NtGetDevicePowerState", SyscallManager::Power),
+    SyscallManagerRule::new("NtInitiatePowerAction", SyscallManager::Power),
+    SyscallManagerRule::new("NtIsSystemResumeAutomatic", SyscallManager::Power),
+    SyscallManagerRule::new("NtPowerInformation", SyscallManager::Power),
+    SyscallManagerRule::new("NtSetSystemPowerState", SyscallManager::Power),
+    SyscallManagerRule::new("NtSetThreadExecutionState", SyscallManager::Power),
+    SyscallManagerRule::new("NtShutdownSystem", SyscallManager::Power),
+    // Job: job objects.
+    SyscallManagerRule::new("NtAssignProcessToJobObject", SyscallManager::Job),
+    SyscallManagerRule::new("NtCreateJobObject", SyscallManager::Job),
+    SyscallManagerRule::new("NtCreateJobSet", SyscallManager::Job),
+    SyscallManagerRule::new("NtIsProcessInJob", SyscallManager::Job),
+    SyscallManagerRule::new("NtOpenJobObject", SyscallManager::Job),
+    SyscallManagerRule::new("NtQueryInformationJobObject", SyscallManager::Job),
+    SyscallManagerRule::new("NtSetInformationJobObject", SyscallManager::Job),
+    SyscallManagerRule::new("NtTerminateJobObject", SyscallManager::Job),
+    // Misc: services that span managers or belong to facilities outside the
+    // manager set above: boot configuration, WNF, display/VDM, apphelp, hot
+    // patching, licensing, module mapping, and partition-unit replacement.
+    SyscallManagerRule::new("NtAddBootEntry", SyscallManager::Misc),
+    SyscallManagerRule::new("NtAddDriverEntry", SyscallManager::Misc),
+    SyscallManagerRule::new("NtApphelpCacheControl", SyscallManager::Misc),
+    SyscallManagerRule::new("NtCreateWnfStateName", SyscallManager::Misc),
+    SyscallManagerRule::new("NtDeleteBootEntry", SyscallManager::Misc),
+    SyscallManagerRule::new("NtDeleteDriverEntry", SyscallManager::Misc),
+    SyscallManagerRule::new("NtDeleteWnfStateData", SyscallManager::Misc),
+    SyscallManagerRule::new("NtDeleteWnfStateName", SyscallManager::Misc),
+    SyscallManagerRule::new("NtDirectGraphicsCall", SyscallManager::Misc),
+    SyscallManagerRule::new("NtDisplayString", SyscallManager::Misc),
+    SyscallManagerRule::new("NtDrawText", SyscallManager::Misc),
+    SyscallManagerRule::new("NtEnumerateBootEntries", SyscallManager::Misc),
+    SyscallManagerRule::new("NtEnumerateDriverEntries", SyscallManager::Misc),
+    SyscallManagerRule::new("NtFilterBootOption", SyscallManager::Misc),
+    SyscallManagerRule::new("NtGetCompleteWnfStateSubscription", SyscallManager::Misc),
+    SyscallManagerRule::new("NtLockProductActivationKeys", SyscallManager::Misc),
+    SyscallManagerRule::new("NtManageHotPatch", SyscallManager::Misc),
+    SyscallManagerRule::new("NtMapCMFModule", SyscallManager::Misc),
+    SyscallManagerRule::new("NtModifyBootEntry", SyscallManager::Misc),
+    SyscallManagerRule::new("NtModifyDriverEntry", SyscallManager::Misc),
+    SyscallManagerRule::new("NtQueryBootEntryOrder", SyscallManager::Misc),
+    SyscallManagerRule::new("NtQueryBootOptions", SyscallManager::Misc),
+    SyscallManagerRule::new("NtQueryDriverEntryOrder", SyscallManager::Misc),
+    SyscallManagerRule::new("NtQueryLicenseValue", SyscallManager::Misc),
+    SyscallManagerRule::new("NtQueryWnfStateData", SyscallManager::Misc),
+    SyscallManagerRule::new("NtQueryWnfStateNameInformation", SyscallManager::Misc),
+    SyscallManagerRule::new("NtRegisterProtocolAddressInformation", SyscallManager::Misc),
+    SyscallManagerRule::new("NtReplacePartitionUnit", SyscallManager::Misc),
+    SyscallManagerRule::new("NtSerializeBoot", SyscallManager::Misc),
+    SyscallManagerRule::new("NtSetBootEntryOrder", SyscallManager::Misc),
+    SyscallManagerRule::new("NtSetBootOptions", SyscallManager::Misc),
+    SyscallManagerRule::new("NtSetDriverEntryOrder", SyscallManager::Misc),
+    SyscallManagerRule::new("NtSetWnfProcessNotificationEvent", SyscallManager::Misc),
+    SyscallManagerRule::new("NtSubscribeWnfStateChange", SyscallManager::Misc),
+    SyscallManagerRule::new("NtTranslateFilePath", SyscallManager::Misc),
+    SyscallManagerRule::new("NtUnsubscribeWnfStateChange", SyscallManager::Misc),
+    SyscallManagerRule::new("NtUpdateWnfStateData", SyscallManager::Misc),
+    SyscallManagerRule::new("NtVdmControl", SyscallManager::Misc),
+];
+
+/// Returns the longest matching rule for `name`, or `None` if no rule matches.
+fn matching_rule(name: &str) -> Option<&'static SyscallManagerRule> {
+    SYSCALL_MANAGER_RULES
+        .iter()
+        .filter(|rule| name.starts_with(rule.prefix))
+        .max_by_key(|rule| rule.prefix.len())
+}
+
+/// Classifies an `Nt*` service name by the longest matching prefix rule.
+///
+/// Matching is case-sensitive and purely name-based. `None` means the name is
+/// not covered by [`SYSCALL_MANAGER_RULES`]; the inventory tests require every
+/// entry in [`SERVICE_NUMBER_FACTS`] to classify.
+#[must_use]
+pub fn classify_syscall(name: &str) -> Option<SyscallManager> {
+    matching_rule(name).map(|rule| rule.manager)
+}
+
+impl ServiceNumberFact {
+    /// Manager classification for this service name, if a rule matches.
+    #[must_use]
+    pub fn manager(&self) -> Option<SyscallManager> {
+        classify_syscall(self.name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2485,5 +3017,95 @@ mod tests {
             .find(|fact| fact.name == "NtCreateEvent")
             .unwrap();
         assert_eq!(create_event.windows11_24h2, 0x0048);
+    }
+
+    #[test]
+    fn every_inventory_entry_is_classified() {
+        let mut classified = 0usize;
+        for fact in &SERVICE_NUMBER_FACTS {
+            assert!(
+                fact.manager().is_some(),
+                "service has no matching manager rule: {}",
+                fact.name
+            );
+            classified += 1;
+        }
+        assert_eq!(classified, SERVICE_NUMBER_FACTS.len());
+        assert_eq!(SERVICE_NUMBER_FACTS.len(), SERVICE_NUMBER_FACT_COUNT);
+        assert_eq!(SERVICE_NUMBER_FACT_COUNT, 489);
+    }
+
+    #[test]
+    fn per_manager_counts_match_the_rule_table() {
+        // Derived from SYSCALL_MANAGER_RULES with longest-prefix matching.
+        let expected = [
+            (SyscallManager::Ob, 18),
+            (SyscallManager::Mm, 44),
+            (SyscallManager::Ps, 38),
+            (SyscallManager::Io, 52),
+            (SyscallManager::Cm, 45),
+            (SyscallManager::Se, 38),
+            (SyscallManager::Ex, 35),
+            (SyscallManager::Ke, 74),
+            (SyscallManager::Alpc, 42),
+            (SyscallManager::Ktm, 39),
+            (SyscallManager::Etw, 2),
+            (SyscallManager::Dbg, 9),
+            (SyscallManager::Power, 7),
+            (SyscallManager::Job, 8),
+            (SyscallManager::Misc, 38),
+        ];
+        assert_eq!(expected.len(), SyscallManager::ALL.len());
+        let mut total = 0usize;
+        for (manager, expected_count) in expected {
+            assert!(SyscallManager::ALL.contains(&manager));
+            let actual = SERVICE_NUMBER_FACTS
+                .iter()
+                .filter(|fact| fact.manager() == Some(manager))
+                .count();
+            assert_eq!(actual, expected_count, "manager {manager:?}");
+            total += actual;
+        }
+        assert_eq!(total, SERVICE_NUMBER_FACTS.len());
+    }
+
+    #[test]
+    fn longest_prefix_wins_over_broader_family_rules() {
+        assert_eq!(classify_syscall("NtOpenKey"), Some(SyscallManager::Cm));
+        assert_eq!(
+            classify_syscall("NtOpenKeyedEvent"),
+            Some(SyscallManager::Ke)
+        );
+        assert_eq!(classify_syscall("NtOpenProcess"), Some(SyscallManager::Ps));
+        assert_eq!(
+            classify_syscall("NtOpenProcessTokenEx"),
+            Some(SyscallManager::Se)
+        );
+        assert_eq!(
+            classify_syscall("NtAlpcImpersonateClientOfPort"),
+            Some(SyscallManager::Alpc)
+        );
+        assert_eq!(classify_syscall("NtNotAService"), None);
+    }
+
+    #[test]
+    fn prefix_rules_are_unique_and_each_is_the_longest_match_for_some_entry() {
+        for (index, rule) in SYSCALL_MANAGER_RULES.iter().enumerate() {
+            let later = SYSCALL_MANAGER_RULES.get(index + 1..).unwrap_or_default();
+            assert!(
+                !later.iter().any(|other| other.prefix == rule.prefix),
+                "duplicate prefix: {}",
+                rule.prefix
+            );
+        }
+        for rule in SYSCALL_MANAGER_RULES {
+            assert!(
+                SERVICE_NUMBER_FACTS
+                    .iter()
+                    .any(|fact| matching_rule(fact.name) == Some(rule)),
+                "rule never wins for any inventory entry: {}",
+                rule.prefix
+            );
+        }
     }
 }
