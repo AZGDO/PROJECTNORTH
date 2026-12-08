@@ -1,0 +1,18 @@
+id = "NT-PS-0121"
+title = "Thread priority mutation scheduler effects"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "official"
+confidence = "medium"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["cargo test --workspace: scheduler priority ordering unit tests", "scripts/run_boot_proof.py: QEMU/OVMF regression proof"]
+
+[behavior]
+summary = "Thread priority is scheduler-visible state, not merely query-visible metadata. After a validated ThreadPriority or ThreadBasePriority mutation succeeds, future dispatcher selections for the target thread must use the resulting effective priority. Windows scheduling remains implementation-dependent and includes dynamic boosts, preemption, affinity, ideal processor, and multiprocessor policy; PROJECTNORTH's fixed proof implements only deterministic single-processor priority ordering for future cooperative selections. A mutation does not need to force an immediate context switch in this proof model."
+preconditions = ["two fixed cooperative proof scheduler threads", "single logical processor", "validated NT-PS-0112 input rules", "per-object NT-PS-0120 state resolution"]
+requirements = ["initialize the fixed proof scheduler with the same normal priority value reported by thread queries", "after successful ThreadPriority mutation, write the resulting priority into the target scheduler thread control block", "after successful ThreadBasePriority mutation, write the recomputed effective priority into the target scheduler thread control block", "preserve validation/access ordering and per-object target resolution", "do not treat priority boost, affinity, or ideal-processor state as implemented scheduler policy"]
+uncertainty = ["immediate preemption and yield behavior after priority mutation are not modeled", "dynamic priority boosts, foreground boosts, priority saturation, ideal-processor selection, affinity/group placement, and multiprocessor scheduling are not modeled", "Windows does not expose a simple deterministic ordering contract sufficient to infer exact priority evolution from black-box samples"]
+
+[provenance]
+notes = "Microsoft's public thread-priority and scheduling documentation establishes that thread priority controls dispatcher selection. Exact mutation validation/state evidence comes from NT-PS-0112 and NT-PS-0120; no target implementation code is used."

@@ -4717,6 +4717,18 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             };
             let states = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_THREAD_MUTABLE_STATES) };
             let status = states[target_thread].set_priority_affinity_value(argument1 as u32, value);
+            if status == north_core::NtStatus::SUCCESS
+                && matches!(
+                    argument1 as u32,
+                    north_core::system_calls::THREAD_PRIORITY_INFORMATION_CLASS
+                        | north_core::system_calls::THREAD_BASE_PRIORITY_INFORMATION_CLASS
+                )
+            {
+                let user_threads = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREADS) };
+                let _ = user_threads
+                    .scheduler_mut()
+                    .set_priority(target_thread, states[target_thread].priority() as u8);
+            }
             if status == north_core::NtStatus::SUCCESS {
                 serial::print_str(
                     "NORTH: thread information set proof ok
@@ -22090,10 +22102,10 @@ unsafe fn enter_syscall_user_mode_proof(
     let server_kernel_stack = unsafe { &mut *core::ptr::addr_of_mut!(USER_SERVER_KERNEL_STACK) };
     let server_kernel_top = core::ptr::addr_of_mut!(server_kernel_stack.0).cast::<u8>() as u64
         + server_kernel_stack.0.len() as u64;
-    if user_threads.bootstrap(8, 1).is_err()
+    if user_threads.bootstrap(6, 1).is_err()
         || unsafe {
             user_threads.spawn_kernel_thread(
-                8,
+                6,
                 1,
                 server_kernel_top,
                 server_kernel_stack.0.len(),
