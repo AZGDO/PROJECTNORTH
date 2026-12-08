@@ -1,0 +1,20 @@
+id = "NT-PS-0091"
+title = "Scalar NtQueryInformationThread fixed-state classes and class-specific access"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_thread_scalar_query.py: Windows length/output/access evidence", "cargo test --workspace: scalar exact-length and access coverage", "scripts/run_boot_proof.py: query syscall regression proof"]
+
+[behavior]
+summary = "Windows accepts exact scalar lengths for thread query classes 11 (eight-byte performance count), 12 (four-byte AmILastThread), 14 (four-byte priority boost), 16 (four-byte IsIoPending), 17 (one-byte HideFromDebugger), 18 (four-byte BreakOnTermination), 20 (four-byte IsTerminated), and 22 (four-byte IO priority). In the unmodified probe thread, all are zero except IO priority, which serializes one. Exact-length failures preserve output and ReturnLength. Classes 12, 14, 20, and 22 accept THREAD_QUERY_LIMITED_INFORMATION; class 12 even succeeds on a duplicated zero-access handle. Classes 11, 16, 17, and 18 require THREAD_QUERY_INFORMATION in the probe."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "live unmodified current thread duplicated with controlled access", "PROJECTNORTH fixed proof thread is live, undebugged, not terminating, and has default fixed scheduling state"]
+requirements = ["implement exact lengths and fixed proof-world values for the scalar classes", "preserve output and ReturnLength on exact-length failure", "apply class-specific full-query, limited-query, and zero-access behavior", "keep IsTerminated false only for the fixed live proof thread"]
+uncertainty = ["real per-thread performance counters, IO pending state, priority-boost mutation, debugger state, termination state transitions, actual IO priority mutation, AmILastThread accounting, and dynamic scheduler priority state remain unimplemented"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0091-blackbox-thread-scalar-query.json"
+script = "scripts/probe_nt_thread_scalar_query.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

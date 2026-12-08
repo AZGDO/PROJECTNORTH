@@ -8790,7 +8790,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 Err(status) => return u64::from(status.0),
             };
             let allowed = if is_thread {
-                north_core::system_calls::thread_query_access_allowed(access)
+                north_core::system_calls::thread_query_access_allowed(argument1 as u32, access)
             } else {
                 north_core::system_calls::process_query_access_allowed(argument1 as u32, access)
             };

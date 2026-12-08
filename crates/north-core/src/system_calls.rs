@@ -4289,6 +4289,14 @@ pub const THREAD_BASIC_INFORMATION_CLASS: u32 = 0;
 pub const THREAD_BASIC_INFORMATION_BYTES: usize = 48;
 pub const THREAD_QUERY_INFORMATION_ACCESS: u32 = 0x40;
 pub const THREAD_QUERY_LIMITED_INFORMATION_ACCESS: u32 = 0x800;
+pub const THREAD_PERFORMANCE_COUNT_INFORMATION_CLASS: u32 = 11;
+pub const THREAD_AM_I_LAST_THREAD_INFORMATION_CLASS: u32 = 12;
+pub const THREAD_PRIORITY_BOOST_INFORMATION_CLASS: u32 = 14;
+pub const THREAD_IS_IO_PENDING_INFORMATION_CLASS: u32 = 16;
+pub const THREAD_HIDE_FROM_DEBUGGER_INFORMATION_CLASS: u32 = 17;
+pub const THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS: u32 = 18;
+pub const THREAD_IS_TERMINATED_INFORMATION_CLASS: u32 = 20;
+pub const THREAD_IO_PRIORITY_INFORMATION_CLASS: u32 = 22;
 pub const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
 pub const PROCESS_BASIC_INFORMATION_BYTES: usize = 48;
 pub const PROCESS_QUERY_INFORMATION_ACCESS: u32 = 0x400;
@@ -4352,8 +4360,21 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
 }
 
 #[must_use]
-pub fn thread_query_access_allowed(access: u32) -> bool {
-    access & (THREAD_QUERY_INFORMATION_ACCESS | THREAD_QUERY_LIMITED_INFORMATION_ACCESS) != 0
+pub fn thread_query_access_allowed(information_class: u32, access: u32) -> bool {
+    if information_class == THREAD_AM_I_LAST_THREAD_INFORMATION_CLASS {
+        return true;
+    }
+    if access & THREAD_QUERY_INFORMATION_ACCESS != 0 {
+        return true;
+    }
+    matches!(
+        information_class,
+        THREAD_BASIC_INFORMATION_CLASS
+            | THREAD_TIMES_INFORMATION_CLASS
+            | THREAD_PRIORITY_BOOST_INFORMATION_CLASS
+            | THREAD_IS_TERMINATED_INFORMATION_CLASS
+            | THREAD_IO_PRIORITY_INFORMATION_CLASS
+    ) && access & THREAD_QUERY_LIMITED_INFORMATION_ACCESS != 0
 }
 
 pub fn validate_process_query_class_length(
@@ -4396,6 +4417,26 @@ pub fn validate_thread_query_class_length(
         THREAD_BASIC_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         THREAD_TIMES_INFORMATION_CLASS if length == THREAD_TIMES_INFORMATION_BYTES => Ok(()),
         THREAD_TIMES_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_PERFORMANCE_COUNT_INFORMATION_CLASS if length == 8 => Ok(()),
+        THREAD_PERFORMANCE_COUNT_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_AM_I_LAST_THREAD_INFORMATION_CLASS
+        | THREAD_PRIORITY_BOOST_INFORMATION_CLASS
+        | THREAD_IS_IO_PENDING_INFORMATION_CLASS
+        | THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS
+        | THREAD_IS_TERMINATED_INFORMATION_CLASS
+        | THREAD_IO_PRIORITY_INFORMATION_CLASS
+            if length == 4 =>
+        {
+            Ok(())
+        }
+        THREAD_AM_I_LAST_THREAD_INFORMATION_CLASS
+        | THREAD_PRIORITY_BOOST_INFORMATION_CLASS
+        | THREAD_IS_IO_PENDING_INFORMATION_CLASS
+        | THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS
+        | THREAD_IS_TERMINATED_INFORMATION_CLASS
+        | THREAD_IO_PRIORITY_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_HIDE_FROM_DEBUGGER_INFORMATION_CLASS if length == 1 => Ok(()),
+        THREAD_HIDE_FROM_DEBUGGER_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         _ => Err(NtStatus::INVALID_INFO_CLASS),
     }
 }
@@ -4405,6 +4446,32 @@ pub fn nt_query_thread_basic_information(
     output: &mut [u8],
     return_length: &mut usize,
 ) -> NtStatus {
+    if matches!(
+        information_class,
+        THREAD_PERFORMANCE_COUNT_INFORMATION_CLASS
+            | THREAD_AM_I_LAST_THREAD_INFORMATION_CLASS
+            | THREAD_PRIORITY_BOOST_INFORMATION_CLASS
+            | THREAD_IS_IO_PENDING_INFORMATION_CLASS
+            | THREAD_HIDE_FROM_DEBUGGER_INFORMATION_CLASS
+            | THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS
+            | THREAD_IS_TERMINATED_INFORMATION_CLASS
+            | THREAD_IO_PRIORITY_INFORMATION_CLASS
+    ) {
+        let needed = match information_class {
+            THREAD_PERFORMANCE_COUNT_INFORMATION_CLASS => 8,
+            THREAD_HIDE_FROM_DEBUGGER_INFORMATION_CLASS => 1,
+            _ => 4,
+        };
+        if output.len() != needed {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.fill(0);
+        if information_class == THREAD_IO_PRIORITY_INFORMATION_CLASS {
+            output[0] = 1;
+        }
+        *return_length = needed;
+        return NtStatus::SUCCESS;
+    }
     if information_class == THREAD_TIMES_INFORMATION_CLASS {
         if output.len() != THREAD_TIMES_INFORMATION_BYTES {
             return NtStatus::INFO_LENGTH_MISMATCH;
@@ -9760,6 +9827,43 @@ mod tests {
     }
 
     #[test]
+    fn thread_scalar_query_classes_write_fixed_defaults() {
+        let cases = [
+            (THREAD_PERFORMANCE_COUNT_INFORMATION_CLASS, 8usize, 0u8),
+            (THREAD_AM_I_LAST_THREAD_INFORMATION_CLASS, 4, 0),
+            (THREAD_PRIORITY_BOOST_INFORMATION_CLASS, 4, 0),
+            (THREAD_IS_IO_PENDING_INFORMATION_CLASS, 4, 0),
+            (THREAD_HIDE_FROM_DEBUGGER_INFORMATION_CLASS, 1, 0),
+            (THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS, 4, 0),
+            (THREAD_IS_TERMINATED_INFORMATION_CLASS, 4, 0),
+            (THREAD_IO_PRIORITY_INFORMATION_CLASS, 4, 1),
+        ];
+        for (class, length, first_byte) in cases {
+            let mut output = [0xa5u8; 8];
+            let mut return_length = 0xdeadusize;
+            assert_eq!(
+                nt_query_thread_basic_information(class, &mut output[..length], &mut return_length),
+                NtStatus::SUCCESS
+            );
+            assert_eq!(return_length, length);
+            assert_eq!(output[0], first_byte);
+            assert!(output[1..length].iter().all(|byte| *byte == 0));
+        }
+        assert!(thread_query_access_allowed(
+            THREAD_AM_I_LAST_THREAD_INFORMATION_CLASS,
+            0
+        ));
+        assert!(thread_query_access_allowed(
+            THREAD_IO_PRIORITY_INFORMATION_CLASS,
+            THREAD_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
+        assert!(!thread_query_access_allowed(
+            THREAD_IS_IO_PENDING_INFORMATION_CLASS,
+            THREAD_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
+    }
+
+    #[test]
     fn process_thread_query_handle_validation_matches_type_and_access() {
         let mut objects = ObjectTable::<3>::new();
         let mut handles = HandleTable::<4>::new();
@@ -9817,11 +9921,18 @@ mod tests {
             PROCESS_DEBUG_PORT_INFORMATION_CLASS,
             PROCESS_QUERY_INFORMATION_ACCESS
         ));
-        assert!(thread_query_access_allowed(THREAD_QUERY_INFORMATION_ACCESS));
         assert!(thread_query_access_allowed(
+            THREAD_TIMES_INFORMATION_CLASS,
+            THREAD_QUERY_INFORMATION_ACCESS
+        ));
+        assert!(thread_query_access_allowed(
+            THREAD_TIMES_INFORMATION_CLASS,
             THREAD_QUERY_LIMITED_INFORMATION_ACCESS
         ));
-        assert!(!thread_query_access_allowed(0));
+        assert!(!thread_query_access_allowed(
+            THREAD_TIMES_INFORMATION_CLASS,
+            0
+        ));
         assert_eq!(
             validate_process_query_class_length(PROCESS_TIMES_INFORMATION_CLASS, 31),
             Err(NtStatus::INFO_LENGTH_MISMATCH)

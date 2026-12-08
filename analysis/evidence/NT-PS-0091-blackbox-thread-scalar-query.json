@@ -1,0 +1,319 @@
+{
+  "access_matrix": {
+    "access_0": {
+      "class_11": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_12": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_14": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_16": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_17": {
+        "output_hex": "a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_18": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_20": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_22": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "close": "0x0",
+      "duplicate_status": "0x0"
+    },
+    "access_40": {
+      "class_11": {
+        "output_hex": "0000000000000000",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "class_12": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_14": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_16": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_17": {
+        "output_hex": "00",
+        "return_length": "0x1",
+        "status": "0x0"
+      },
+      "class_18": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_20": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_22": {
+        "output_hex": "01000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "close": "0x0",
+      "duplicate_status": "0x0"
+    },
+    "access_800": {
+      "class_11": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_12": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_14": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_16": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_17": {
+        "output_hex": "a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_18": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_20": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_22": {
+        "output_hex": "01000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "close": "0x0",
+      "duplicate_status": "0x0"
+    }
+  },
+  "length_matrix": {
+    "class_11": {
+      "length_4": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_7": {
+        "output_hex": "a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "0000000000000000",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_9": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_12": {
+      "length_3": {
+        "output_hex": "a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_5": {
+        "output_hex": "a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_14": {
+      "length_3": {
+        "output_hex": "a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_5": {
+        "output_hex": "a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_16": {
+      "length_3": {
+        "output_hex": "a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_5": {
+        "output_hex": "a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_17": {
+      "length_0": {
+        "output_hex": "",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_1": {
+        "output_hex": "00",
+        "return_length": "0x1",
+        "status": "0x0"
+      },
+      "length_2": {
+        "output_hex": "a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_18": {
+      "length_3": {
+        "output_hex": "a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_5": {
+        "output_hex": "a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_20": {
+      "length_3": {
+        "output_hex": "a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_5": {
+        "output_hex": "a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_22": {
+      "length_3": {
+        "output_hex": "a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "01000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_5": {
+        "output_hex": "a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    }
+  }
+}
