@@ -1,0 +1,41 @@
+id = "NT-SE-0019"
+title = "Process token identity, access mapping, and statistics semantics"
+state = "specified"
+owner = "security"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "scripts/probe_nt_process_token_identity.py: Windows access-mask, repeated-open identity, close-lifetime, and OpenEx evidence",
+  "cargo test --workspace: token object reuse, access enforcement, and TokenStatistics serialization coverage",
+  "scripts/run_boot_proof.py: ring3 repeated-open TokenStatistics identity regression proof",
+]
+
+[behavior]
+summary = "Repeated NtOpenProcessToken calls for the same process return distinct handles to the same token object: TokenStatistics TokenId, AuthenticationId, type, counts, expiration, and ModifiedId are identical across opens. Closing one handle neither invalidates nor changes another handle or the identity returned by a later open. Desired access zero is STATUS_ACCESS_DENIED. Object-specific TOKEN_QUERY is required to query TokenType or TokenStatistics; TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_QUERY_SOURCE, and standard-rights-only opens succeed but querying with no TOKEN_QUERY bit fails STATUS_ACCESS_DENIED. GENERIC_READ maps to query rights and can query, GENERIC_EXECUTE alone cannot query, GENERIC_WRITE alone cannot query, and GENERIC_ALL can query. MAXIMUM_ALLOWED succeeds and effectively receives broad access in the probe. ACCESS_SYSTEM_SECURITY without the needed privilege fails STATUS_PRIVILEGE_NOT_HELD after otherwise-valid mask validation; masks with invalid high bits fail STATUS_ACCESS_DENIED. NtOpenProcessTokenEx accepts arbitrary probed handle attribute values and preserves the same token identity. TokenStatistics is 0x38 bytes on x64 with TokenId at 0, AuthenticationId at 8, ExpirationTime at 0x10, TokenType at 0x18, ImpersonationLevel at 0x1c, DynamicCharged at 0x20, DynamicAvailable at 0x24, GroupCount at 0x28, PrivilegeCount at 0x2c, and ModifiedId at 0x30."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "current-process pseudo handle",
+  "no security privilege deliberately enabled before ACCESS_SYSTEM_SECURITY probes",
+]
+requirements = [
+  "reuse the process primary token object across repeated NtOpenProcessToken calls rather than creating a fresh identity",
+  "make returned handles independent while retaining the process-owned token object after individual handle closes",
+  "reject zero desired access with STATUS_ACCESS_DENIED",
+  "map generic token access masks before validating object-specific rights",
+  "treat MAXIMUM_ALLOWED as a broad successful open in the fixed no-security-descriptor-denial model",
+  "enforce TOKEN_QUERY for TokenType and TokenStatistics queries",
+  "serialize TokenStatistics with the probed x64 field layout and stable object-derived identity fields",
+]
+uncertainty = [
+  "exact security-descriptor-mediated MAXIMUM_ALLOWED filtering, token privilege/group contents, logon-session identity generation, and real process-to-token lifetime teardown remain unimplemented",
+  "ACCESS_SYSTEM_SECURITY behavior after SeSecurityPrivilege is enabled remains unprobed",
+  "NtOpenProcessTokenEx handle attributes were accepted for all probed values but their exact object-handle attribute semantics remain unspecified",
+  "cross-process process handles, protected processes, token duplication/filtering, and dynamic charge accounting remain outside this slice",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-SE-0019-blackbox-process-token-identity.json"
+script = "scripts/probe_nt_process_token_identity.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

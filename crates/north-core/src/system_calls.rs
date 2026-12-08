@@ -4698,8 +4698,68 @@ pub fn nt_query_directory_file<const N: usize, const H: usize, const FILES: usiz
     NtStatus::SUCCESS
 }
 
-/// Narrow NtOpenProcessToken foundation: pseudo-handle-only token object creation.
-/// Real process handles and access-check enforcement are not yet modeled.
+pub const TOKEN_ASSIGN_PRIMARY_ACCESS: u32 = 0x1;
+pub const TOKEN_DUPLICATE_ACCESS: u32 = 0x2;
+pub const TOKEN_IMPERSONATE_ACCESS: u32 = 0x4;
+pub const TOKEN_QUERY_ACCESS: u32 = 0x8;
+pub const TOKEN_QUERY_SOURCE_ACCESS: u32 = 0x10;
+pub const TOKEN_ADJUST_PRIVILEGES_ACCESS: u32 = 0x20;
+pub const TOKEN_ADJUST_GROUPS_ACCESS: u32 = 0x40;
+pub const TOKEN_ADJUST_DEFAULT_ACCESS: u32 = 0x80;
+pub const TOKEN_ADJUST_SESSIONID_ACCESS: u32 = 0x100;
+pub const TOKEN_ALL_ACCESS: u32 = 0x000f_01ff;
+pub const TOKEN_METADATA_PROCESS_PRIMARY: u64 = 1 << 16;
+
+fn map_token_access(mut desired_access: u32) -> Result<u32, NtStatus> {
+    if desired_access == 0 {
+        return Err(NtStatus::ACCESS_DENIED);
+    }
+    let requests_system_security = desired_access & access_rights::ACCESS_SYSTEM_SECURITY != 0;
+    desired_access &= !access_rights::ACCESS_SYSTEM_SECURITY;
+    if desired_access & access_rights::MAXIMUM_ALLOWED != 0 {
+        desired_access &= !access_rights::MAXIMUM_ALLOWED;
+        desired_access |= TOKEN_ALL_ACCESS;
+    }
+    if desired_access & access_rights::GENERIC_READ != 0 {
+        desired_access &= !access_rights::GENERIC_READ;
+        desired_access |= access_rights::READ_CONTROL | TOKEN_QUERY_ACCESS;
+    }
+    if desired_access & access_rights::GENERIC_WRITE != 0 {
+        desired_access &= !access_rights::GENERIC_WRITE;
+        desired_access |= access_rights::READ_CONTROL
+            | TOKEN_ADJUST_PRIVILEGES_ACCESS
+            | TOKEN_ADJUST_GROUPS_ACCESS
+            | TOKEN_ADJUST_DEFAULT_ACCESS
+            | TOKEN_ADJUST_SESSIONID_ACCESS;
+    }
+    if desired_access & access_rights::GENERIC_EXECUTE != 0 {
+        desired_access &= !access_rights::GENERIC_EXECUTE;
+        desired_access |= access_rights::READ_CONTROL | TOKEN_QUERY_SOURCE_ACCESS;
+    }
+    if desired_access & access_rights::GENERIC_ALL != 0 {
+        desired_access &= !access_rights::GENERIC_ALL;
+        desired_access |= TOKEN_ALL_ACCESS;
+    }
+    if desired_access & !TOKEN_ALL_ACCESS != 0 {
+        return Err(NtStatus::ACCESS_DENIED);
+    }
+    if requests_system_security {
+        return Err(NtStatus::PRIVILEGE_NOT_HELD);
+    }
+    Ok(desired_access)
+}
+
+fn process_primary_token<const N: usize>(objects: &ObjectTable<N>) -> Option<usize> {
+    (0..N).find(|object| {
+        objects
+            .metadata(*object, crate::object::ObjectTypeTag::Token)
+            .is_ok_and(|metadata| metadata & TOKEN_METADATA_PROCESS_PRIMARY != 0)
+    })
+}
+
+/// Narrow NtOpenProcessToken: the pseudo process owns one persistent primary
+/// token object, so repeated opens produce independent handles to the same
+/// token identity rather than fresh token objects.
 pub fn nt_open_process_token<const N: usize, const H: usize>(
     objects: &mut ObjectTable<N>,
     handles: &mut HandleTable<H>,
@@ -4709,18 +4769,34 @@ pub fn nt_open_process_token<const N: usize, const H: usize>(
     if process_handle != u32::MAX {
         return Err(NtStatus::INVALID_HANDLE);
     }
-    let object = objects
-        .create_with_security(crate::object::ObjectTypeTag::Token, None)
-        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
-    let handle = handles
+    let mapped_access = map_token_access(desired_access)?;
+    let object = if let Some(existing) = process_primary_token(objects) {
+        existing
+    } else {
+        let created = objects
+            .create_with_security(crate::object::ObjectTypeTag::Token, None)
+            .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
+        if objects
+            .set_metadata(
+                created,
+                crate::object::ObjectTypeTag::Token,
+                TOKEN_METADATA_TYPE_PRIMARY | TOKEN_METADATA_PROCESS_PRIMARY,
+            )
+            .is_err()
+        {
+            let _ = objects.dereference(created, crate::object::ObjectTypeTag::Token);
+            return Err(NtStatus::UNSUCCESSFUL);
+        }
+        created
+    };
+    handles
         .open(
             objects,
             object,
             crate::object::ObjectTypeTag::Token,
-            desired_access,
+            mapped_access,
         )
-        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)?;
-    Ok(handle)
+        .map_err(|_| NtStatus::INSUFFICIENT_RESOURCES)
 }
 
 /// Fixed token-object metadata encoding used by the narrow proof model.
@@ -4907,7 +4983,7 @@ pub fn nt_query_information_token<const N: usize, const H: usize, const SUBJECTS
     output: &mut [u8],
     user_base: u64,
 ) -> Result<usize, NtStatus> {
-    let (object, type_tag, _) = handles
+    let (object, type_tag, access) = handles
         .inspect(handle)
         .map_err(|_| NtStatus::INVALID_HANDLE)?;
     if type_tag != crate::object::ObjectTypeTag::Token {
@@ -4920,6 +4996,9 @@ pub fn nt_query_information_token<const N: usize, const H: usize, const SUBJECTS
         .is_err()
     {
         return Err(NtStatus::INVALID_HANDLE);
+    }
+    if access & TOKEN_QUERY_ACCESS == 0 {
+        return Err(NtStatus::ACCESS_DENIED);
     }
     match information_class {
         1 => {
@@ -4949,16 +5028,29 @@ pub fn nt_query_information_token<const N: usize, const H: usize, const SUBJECTS
             Ok(needed)
         }
         10 => {
-            let needed = 56;
+            let needed = 0x38;
             if output.len() < needed {
                 return Err(NtStatus::BUFFER_TOO_SMALL);
             }
             for byte in output[..needed].iter_mut() {
                 *byte = 0;
             }
+            let metadata = objects
+                .metadata(object, crate::object::ObjectTypeTag::Token)
+                .map_err(|_| NtStatus::INVALID_HANDLE)?;
+            let token_id = 0x1000u64 + object as u64;
+            output[0..8].copy_from_slice(&token_id.to_le_bytes());
             output[8..16].copy_from_slice(&token.authentication_id().to_le_bytes());
-            output[24..28].copy_from_slice(&1u32.to_le_bytes());
-            output[48..52].copy_from_slice(&1u32.to_le_bytes());
+            output[16..24].copy_from_slice(&0x7fff_ffff_ffff_ffffu64.to_le_bytes());
+            output[24..28].copy_from_slice(&(token_metadata_type(metadata) as u32).to_le_bytes());
+            let level = token_metadata_impersonation_level(metadata).unwrap_or(0);
+            output[28..32].copy_from_slice(&u32::from(level).to_le_bytes());
+            output[32..36].copy_from_slice(&0x1000u32.to_le_bytes());
+            output[36..40].copy_from_slice(&0xf8cu32.to_le_bytes());
+            let group_count = token.subject_sids().len().saturating_sub(1) as u32;
+            output[40..44].copy_from_slice(&group_count.to_le_bytes());
+            output[44..48].copy_from_slice(&token.privilege_assigned_count().to_le_bytes());
+            output[48..56].copy_from_slice(&(0x2000u64 + object as u64).to_le_bytes());
             Ok(needed)
         }
         3 => {
@@ -6224,6 +6316,101 @@ mod thread_token_tests {
                 .references(token, crate::object::ObjectTypeTag::Token)
                 .expect("token refs"),
             before
+        );
+    }
+
+    #[test]
+    fn process_token_reuses_identity_and_enforces_query_access() {
+        let mut objects = crate::object::ObjectTable::<16>::new();
+        let mut handles = crate::object::HandleTable::<16>::new();
+        assert_eq!(
+            nt_open_process_token(&mut objects, &mut handles, u32::MAX, 0),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            nt_open_process_token(&mut objects, &mut handles, u32::MAX, 0xffff_0000),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            nt_open_process_token(&mut objects, &mut handles, u32::MAX, 0x0100_0000),
+            Err(NtStatus::PRIVILEGE_NOT_HELD)
+        );
+        let first = nt_open_process_token(&mut objects, &mut handles, u32::MAX, TOKEN_QUERY_ACCESS)
+            .expect("first token");
+        let second = nt_open_process_token(
+            &mut objects,
+            &mut handles,
+            u32::MAX,
+            crate::access::GENERIC_READ,
+        )
+        .expect("generic-read token");
+        let (first_object, _, _) = handles.inspect(first).expect("first handle");
+        let (second_object, _, second_access) = handles.inspect(second).expect("second handle");
+        assert_eq!(first_object, second_object);
+        assert_ne!(first, second);
+        assert_eq!(second_access & TOKEN_QUERY_ACCESS, TOKEN_QUERY_ACCESS);
+        assert_eq!(
+            objects
+                .metadata(first_object, crate::object::ObjectTypeTag::Token)
+                .expect("metadata")
+                & TOKEN_METADATA_PROCESS_PRIMARY,
+            TOKEN_METADATA_PROCESS_PRIMARY
+        );
+        let user = crate::security::Sid::new(
+            [0, 0, 0, 0, 0, 5],
+            [21, 1001, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            2,
+        );
+        let mut token = AccessToken::<4>::new(0x3e7, user, crate::security::TokenType::Primary)
+            .expect("access token");
+        token
+            .add_group(crate::security::everyone_sid())
+            .expect("group");
+        token.assign_privilege(19, true).expect("privilege");
+        let mut stats_a = [0u8; 0x38];
+        let mut stats_b = [0u8; 0x38];
+        assert_eq!(
+            nt_query_information_token(&objects, &handles, &token, first, 10, &mut stats_a, 0,),
+            Ok(0x38)
+        );
+        assert_eq!(
+            nt_query_information_token(&objects, &handles, &token, second, 10, &mut stats_b, 0,),
+            Ok(0x38)
+        );
+        assert_eq!(stats_a, stats_b);
+        assert_eq!(
+            u64::from_le_bytes(stats_a[8..16].try_into().unwrap()),
+            0x3e7
+        );
+        assert_eq!(u32::from_le_bytes(stats_a[24..28].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(stats_a[40..44].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(stats_a[44..48].try_into().unwrap()), 1);
+        handles.close(&mut objects, first).expect("close first");
+        let mut stats_after_close = [0u8; 0x38];
+        assert_eq!(
+            nt_query_information_token(
+                &objects,
+                &handles,
+                &token,
+                second,
+                10,
+                &mut stats_after_close,
+                0,
+            ),
+            Ok(0x38)
+        );
+        assert_eq!(stats_after_close, stats_b);
+        let queryless = nt_open_process_token(
+            &mut objects,
+            &mut handles,
+            u32::MAX,
+            TOKEN_ASSIGN_PRIMARY_ACCESS,
+        )
+        .expect("queryless token");
+        let mut output = [0u8; 4];
+        assert_eq!(
+            nt_query_information_token(&objects, &handles, &token, queryless, 8, &mut output, 0),
+            Err(NtStatus::ACCESS_DENIED)
         );
     }
 }

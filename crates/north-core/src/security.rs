@@ -899,6 +899,11 @@ impl<const SUBJECTS: usize> AccessToken<SUBJECTS> {
         self.impersonation_level
     }
 
+    #[must_use]
+    pub fn privilege_assigned_count(&self) -> u32 {
+        self.privileges_assigned.count_ones()
+    }
+
     pub fn assign_privilege(
         &mut self,
         privilege_bit: u32,

@@ -1,0 +1,412 @@
+{
+  "access_matrix": {
+    "0x0": {
+      "open": "0xc0000022"
+    },
+    "0x1": {
+      "close": "0x0",
+      "open": "0x0",
+      "query_statistics": {
+        "fields": {},
+        "needed": "0x0",
+        "status": "0xc0000022"
+      },
+      "query_type": {
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "value": "0xeeeeeeee"
+      }
+    },
+    "0x10000000": {
+      "close": "0x0",
+      "open": "0x0",
+      "query_statistics": {
+        "fields": {
+          "authentication_id": "0x24a62",
+          "dynamic_available": "0xf8c",
+          "dynamic_charged": "0x1000",
+          "expiration": "0x7fffffffffffffff",
+          "group_count": "0xf",
+          "impersonation_level": "0x0",
+          "modified_id": "0x1458a45",
+          "privilege_count": "0x18",
+          "token_id": "0x1459585",
+          "type": "0x1"
+        },
+        "needed": "0x38",
+        "status": "0x0"
+      },
+      "query_type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0x2": {
+      "close": "0x0",
+      "open": "0x0",
+      "query_statistics": {
+        "fields": {},
+        "needed": "0x0",
+        "status": "0xc0000022"
+      },
+      "query_type": {
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "value": "0xeeeeeeee"
+      }
+    },
+    "0x2000000": {
+      "close": "0x0",
+      "open": "0x0",
+      "query_statistics": {
+        "fields": {
+          "authentication_id": "0x24a62",
+          "dynamic_available": "0xf8c",
+          "dynamic_charged": "0x1000",
+          "expiration": "0x7fffffffffffffff",
+          "group_count": "0xf",
+          "impersonation_level": "0x0",
+          "modified_id": "0x1458a45",
+          "privilege_count": "0x18",
+          "token_id": "0x1459585",
+          "type": "0x1"
+        },
+        "needed": "0x38",
+        "status": "0x0"
+      },
+      "query_type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0x200001f": {
+      "close": "0x0",
+      "open": "0x0",
+      "query_statistics": {
+        "fields": {
+          "authentication_id": "0x24a62",
+          "dynamic_available": "0xf8c",
+          "dynamic_charged": "0x1000",
+          "expiration": "0x7fffffffffffffff",
+          "group_count": "0xf",
+          "impersonation_level": "0x0",
+          "modified_id": "0x1458a45",
+          "privilege_count": "0x18",
+          "token_id": "0x1459585",
+          "type": "0x1"
+        },
+        "needed": "0x38",
+        "status": "0x0"
+      },
+      "query_type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0x4": {
+      "close": "0x0",
+      "open": "0x0",
+      "query_statistics": {
+        "fields": {},
+        "needed": "0x0",
+        "status": "0xc0000022"
+      },
+      "query_type": {
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "value": "0xeeeeeeee"
+      }
+    },
+    "0x40000000": {
+      "close": "0x0",
+      "open": "0x0",
+      "query_statistics": {
+        "fields": {},
+        "needed": "0x0",
+        "status": "0xc0000022"
+      },
+      "query_type": {
+        "needed": "0x0",
+        "status": "0xc0000022",
+        "value": "0xeeeeeeee"
+      }
+    },
+    "0x8": {
+      "close": "0x0",
+      "open": "0x0",
+      "query_statistics": {
+        "fields": {
+          "authentication_id": "0x24a62",
+          "dynamic_available": "0xf8c",
+          "dynamic_charged": "0x1000",
+          "expiration": "0x7fffffffffffffff",
+          "group_count": "0xf",
+          "impersonation_level": "0x0",
+          "modified_id": "0x1458a45",
+          "privilege_count": "0x18",
+          "token_id": "0x1459585",
+          "type": "0x1"
+        },
+        "needed": "0x38",
+        "status": "0x0"
+      },
+      "query_type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0x80000000": {
+      "close": "0x0",
+      "open": "0x0",
+      "query_statistics": {
+        "fields": {
+          "authentication_id": "0x24a62",
+          "dynamic_available": "0xf8c",
+          "dynamic_charged": "0x1000",
+          "expiration": "0x7fffffffffffffff",
+          "group_count": "0xf",
+          "impersonation_level": "0x0",
+          "modified_id": "0x1458a45",
+          "privilege_count": "0x18",
+          "token_id": "0x1459585",
+          "type": "0x1"
+        },
+        "needed": "0x38",
+        "status": "0x0"
+      },
+      "query_type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0xf": {
+      "close": "0x0",
+      "open": "0x0",
+      "query_statistics": {
+        "fields": {
+          "authentication_id": "0x24a62",
+          "dynamic_available": "0xf8c",
+          "dynamic_charged": "0x1000",
+          "expiration": "0x7fffffffffffffff",
+          "group_count": "0xf",
+          "impersonation_level": "0x0",
+          "modified_id": "0x1458a45",
+          "privilege_count": "0x18",
+          "token_id": "0x1459585",
+          "type": "0x1"
+        },
+        "needed": "0x38",
+        "status": "0x0"
+      },
+      "query_type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0xf01ff": {
+      "close": "0x0",
+      "open": "0x0",
+      "query_statistics": {
+        "fields": {
+          "authentication_id": "0x24a62",
+          "dynamic_available": "0xf8c",
+          "dynamic_charged": "0x1000",
+          "expiration": "0x7fffffffffffffff",
+          "group_count": "0xf",
+          "impersonation_level": "0x0",
+          "modified_id": "0x1458a45",
+          "privilege_count": "0x18",
+          "token_id": "0x1459585",
+          "type": "0x1"
+        },
+        "needed": "0x38",
+        "status": "0x0"
+      },
+      "query_type": {
+        "needed": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "0xffff0000": {
+      "open": "0xc0000022"
+    }
+  },
+  "open_ex_attributes": {
+    "0x0": {
+      "open_ex": "0x0",
+      "statistics": {
+        "fields": {
+          "authentication_id": "0x24a62",
+          "dynamic_available": "0xf8c",
+          "dynamic_charged": "0x1000",
+          "expiration": "0x7fffffffffffffff",
+          "group_count": "0xf",
+          "impersonation_level": "0x0",
+          "modified_id": "0x1458a45",
+          "privilege_count": "0x18",
+          "token_id": "0x1459585",
+          "type": "0x1"
+        },
+        "needed": "0x38",
+        "status": "0x0"
+      }
+    },
+    "0x1": {
+      "open_ex": "0x0",
+      "statistics": {
+        "fields": {
+          "authentication_id": "0x24a62",
+          "dynamic_available": "0xf8c",
+          "dynamic_charged": "0x1000",
+          "expiration": "0x7fffffffffffffff",
+          "group_count": "0xf",
+          "impersonation_level": "0x0",
+          "modified_id": "0x1458a45",
+          "privilege_count": "0x18",
+          "token_id": "0x1459585",
+          "type": "0x1"
+        },
+        "needed": "0x38",
+        "status": "0x0"
+      }
+    },
+    "0x2": {
+      "open_ex": "0x0",
+      "statistics": {
+        "fields": {
+          "authentication_id": "0x24a62",
+          "dynamic_available": "0xf8c",
+          "dynamic_charged": "0x1000",
+          "expiration": "0x7fffffffffffffff",
+          "group_count": "0xf",
+          "impersonation_level": "0x0",
+          "modified_id": "0x1458a45",
+          "privilege_count": "0x18",
+          "token_id": "0x1459585",
+          "type": "0x1"
+        },
+        "needed": "0x38",
+        "status": "0x0"
+      }
+    },
+    "0x3": {
+      "open_ex": "0x0",
+      "statistics": {
+        "fields": {
+          "authentication_id": "0x24a62",
+          "dynamic_available": "0xf8c",
+          "dynamic_charged": "0x1000",
+          "expiration": "0x7fffffffffffffff",
+          "group_count": "0xf",
+          "impersonation_level": "0x0",
+          "modified_id": "0x1458a45",
+          "privilege_count": "0x18",
+          "token_id": "0x1459585",
+          "type": "0x1"
+        },
+        "needed": "0x38",
+        "status": "0x0"
+      }
+    },
+    "0x80000000": {
+      "open_ex": "0x0",
+      "statistics": {
+        "fields": {
+          "authentication_id": "0x24a62",
+          "dynamic_available": "0xf8c",
+          "dynamic_charged": "0x1000",
+          "expiration": "0x7fffffffffffffff",
+          "group_count": "0xf",
+          "impersonation_level": "0x0",
+          "modified_id": "0x1458a45",
+          "privilege_count": "0x18",
+          "token_id": "0x1459585",
+          "type": "0x1"
+        },
+        "needed": "0x38",
+        "status": "0x0"
+      }
+    }
+  },
+  "pid": 9860,
+  "probe": "process token identity",
+  "repeated_open_identity": {
+    "close_a": "0x0",
+    "handle_a": "0x19c",
+    "handle_b": "0x1a0",
+    "open_a": "0x0",
+    "open_b": "0x0",
+    "open_c_after_close_a": "0x0",
+    "statistics_a": {
+      "fields": {
+        "authentication_id": "0x24a62",
+        "dynamic_available": "0xf8c",
+        "dynamic_charged": "0x1000",
+        "expiration": "0x7fffffffffffffff",
+        "group_count": "0xf",
+        "impersonation_level": "0x0",
+        "modified_id": "0x1458a45",
+        "privilege_count": "0x18",
+        "token_id": "0x1459585",
+        "type": "0x1"
+      },
+      "needed": "0x38",
+      "status": "0x0"
+    },
+    "statistics_b": {
+      "fields": {
+        "authentication_id": "0x24a62",
+        "dynamic_available": "0xf8c",
+        "dynamic_charged": "0x1000",
+        "expiration": "0x7fffffffffffffff",
+        "group_count": "0xf",
+        "impersonation_level": "0x0",
+        "modified_id": "0x1458a45",
+        "privilege_count": "0x18",
+        "token_id": "0x1459585",
+        "type": "0x1"
+      },
+      "needed": "0x38",
+      "status": "0x0"
+    },
+    "statistics_b_after_close_a": {
+      "fields": {
+        "authentication_id": "0x24a62",
+        "dynamic_available": "0xf8c",
+        "dynamic_charged": "0x1000",
+        "expiration": "0x7fffffffffffffff",
+        "group_count": "0xf",
+        "impersonation_level": "0x0",
+        "modified_id": "0x1458a45",
+        "privilege_count": "0x18",
+        "token_id": "0x1459585",
+        "type": "0x1"
+      },
+      "needed": "0x38",
+      "status": "0x0"
+    },
+    "statistics_c": {
+      "fields": {
+        "authentication_id": "0x24a62",
+        "dynamic_available": "0xf8c",
+        "dynamic_charged": "0x1000",
+        "expiration": "0x7fffffffffffffff",
+        "group_count": "0xf",
+        "impersonation_level": "0x0",
+        "modified_id": "0x1458a45",
+        "privilege_count": "0x18",
+        "token_id": "0x1459585",
+        "type": "0x1"
+      },
+      "needed": "0x38",
+      "status": "0x0"
+    }
+  }
+}
