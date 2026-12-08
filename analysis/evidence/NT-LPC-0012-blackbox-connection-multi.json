@@ -1,0 +1,221 @@
+{
+  "probe": "NtListenPort multi-client/multi-listener behavior",
+  "pid": 492,
+  "multi_pending_fifo": {
+    "first_listen": {
+      "status": "0x0",
+      "type": 10,
+      "lengths": "00002800",
+      "header": "000028000a000000ec010000000000004c14000000000000e4130000000000000000000000000000",
+      "finished": true
+    },
+    "first_accept": {
+      "accept": "0x0",
+      "complete": "0x0",
+      "server_comm": 428
+    },
+    "after_first_accept": {
+      "first_connect": {
+        "status": "0x0",
+        "client": 424,
+        "max_size": 648,
+        "finished": true
+      },
+      "second_connect": {
+        "finished": false
+      }
+    },
+    "fifo_first_client_first": true,
+    "second_listen": {
+      "status": "0x0",
+      "type": 10,
+      "lengths": "00002800",
+      "header": "000028000a000000ec01000000000000dc2300000000000074190000000000000000000000000000",
+      "finished": true
+    },
+    "second_accept": {
+      "accept": "0x0",
+      "complete": "0x0",
+      "server_comm": 436
+    },
+    "remaining_connect_completions": {
+      "first_connect": {
+        "finished": false
+      },
+      "second_connect": {
+        "status": "0x0",
+        "client": 432,
+        "max_size": 648,
+        "finished": true
+      }
+    }
+  },
+  "simultaneous_listeners": {
+    "initially_blocked": {
+      "a": true,
+      "b": true
+    },
+    "after_first_connect": {
+      "a": {
+        "status": "0x0",
+        "type": 10,
+        "lengths": "00002800",
+        "header": "000028000a000000ec01000000000000a40600000000000074190000000000000000000000000000",
+        "finished": true
+      },
+      "b": {
+        "finished": false
+      }
+    },
+    "first_finished_listeners": [
+      "a"
+    ],
+    "exactly_one_first_listener": true,
+    "first_accept": {
+      "accept": "0x0",
+      "complete": "0x0",
+      "server_comm": 444
+    },
+    "after_second_connect": {
+      "a": {
+        "status": "0x0",
+        "type": 10,
+        "lengths": "00002800",
+        "header": "000028000a000000ec01000000000000a40600000000000074190000000000000000000000000000",
+        "finished": true
+      },
+      "b": {
+        "status": "0x0",
+        "type": 10,
+        "lengths": "00002800",
+        "header": "000028000a000000ec01000000000000101000000000000074190000000000000000000000000000",
+        "finished": true
+      }
+    },
+    "second_newly_finished_listeners": [
+      "b"
+    ],
+    "second_accept": {
+      "accept": "0x0",
+      "complete": "0x0",
+      "server_comm": 440
+    }
+  },
+  "close_multiple_listeners": {
+    "blocked_before_close": {
+      "a": true,
+      "b": true
+    },
+    "close": "0x0",
+    "a": {
+      "status": "0xc0000700",
+      "type": 0,
+      "lengths": "00000000",
+      "header": "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "finished": true
+    },
+    "b": {
+      "status": "0xc0000700",
+      "type": 0,
+      "lengths": "00000000",
+      "header": "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "finished": true
+    }
+  },
+  "close_notification_payloads": [
+    {
+      "close": "0x0",
+      "completion": {
+        "status": "0x0",
+        "finished": true,
+        "lengths": "08003000",
+        "type": 5,
+        "payload_hex": "b6a1e27eb586dd01",
+        "message_id_hex": "801a0000",
+        "opaque_hex": "717e0b0000000000"
+      }
+    },
+    {
+      "close": "0x0",
+      "completion": {
+        "status": "0x0",
+        "finished": true,
+        "lengths": "08003000",
+        "type": 5,
+        "payload_hex": "b6a1e27eb586dd01",
+        "message_id_hex": "f41a0000",
+        "opaque_hex": "757e0b0000000000"
+      }
+    },
+    {
+      "close": "0x0",
+      "completion": {
+        "status": "0x0",
+        "finished": true,
+        "lengths": "08003000",
+        "type": 5,
+        "payload_hex": "b6a1e27eb586dd01",
+        "message_id_hex": "d80f0000",
+        "opaque_hex": "797e0b0000000000"
+      }
+    }
+  ],
+  "overlapping_close_payloads": [
+    {
+      "label": "first",
+      "server": 416,
+      "client": 464,
+      "server_comm": 456,
+      "close": "0x0",
+      "completion": {
+        "status": "0x0",
+        "finished": true,
+        "type": 5,
+        "payload_hex": "b6a1e27eb586dd01",
+        "message_id_hex": "dc190000",
+        "opaque_hex": "7d7e0b0000000000"
+      }
+    },
+    {
+      "label": "second",
+      "server": 460,
+      "client": 468,
+      "server_comm": 420,
+      "close": "0x0",
+      "completion": {
+        "status": "0x0",
+        "finished": true,
+        "type": 5,
+        "payload_hex": "b6a1e27eb586dd01",
+        "message_id_hex": "50090000",
+        "opaque_hex": "807e0b0000000000"
+      }
+    }
+  ],
+  "threaded_close_payloads": [
+    {
+      "label": "main_close",
+      "close": "0x0",
+      "completion": {
+        "status": "0x0",
+        "finished": true,
+        "type": 5,
+        "payload_hex": "b6a1e27eb586dd01",
+        "message_id_hex": "50090000",
+        "opaque_hex": "8b7e0b0000000000"
+      }
+    },
+    {
+      "label": "thread_close",
+      "close": "0x0",
+      "completion": {
+        "status": "0x0",
+        "finished": true,
+        "type": 5,
+        "payload_hex": "b6a1e27eb586dd01",
+        "message_id_hex": "f41a0000",
+        "opaque_hex": "8e7e0b0000000000"
+      }
+    }
+  ]
+}

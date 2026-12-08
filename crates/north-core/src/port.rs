@@ -3653,6 +3653,169 @@ mod tests {
     }
 
     #[test]
+    fn multiple_pending_connections_are_offered_fifo() {
+        let (mut objects, mut handles, mut ports, directory, listener_handle) = listener();
+        let first = nt_connect_port(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            &directory,
+            "northport",
+            PORT_ALL_ACCESS,
+            None,
+            true,
+        )
+        .unwrap();
+        let second = nt_connect_port(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            &directory,
+            "northport",
+            PORT_ALL_ACCESS,
+            None,
+            true,
+        )
+        .unwrap();
+        let first_offer = nt_listen_port(&handles, &mut ports, listener_handle).unwrap();
+        let second_offer = nt_listen_port(&handles, &mut ports, listener_handle).unwrap();
+        assert_eq!(first_offer.client_object, first.client_object);
+        assert_eq!(second_offer.client_object, second.client_object);
+    }
+
+    #[test]
+    fn one_connect_wakes_one_listener_and_second_connect_wakes_remaining_listener() {
+        let (mut objects, mut handles, mut ports, directory, listener_handle) = listener();
+        let mut scheduler = Scheduler::<3>::new();
+        let first_listener = scheduler.spawn(8, 1).unwrap();
+        let second_listener = scheduler.spawn(8, 1).unwrap();
+        let _client_thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next().unwrap(), first_listener);
+        let mut receive_waiters = PortReceiveWaiterTable::<2>::new();
+        let first_continuation = PortWaitContinuation {
+            output_address: 0x5757_1000,
+            address_space_root: 0,
+        };
+        let second_continuation = PortWaitContinuation {
+            output_address: 0x5858_1000,
+            address_space_root: 0,
+        };
+        assert!(matches!(
+            nt_listen_port_blocking(
+                &handles,
+                &mut ports,
+                &mut receive_waiters,
+                &mut scheduler,
+                listener_handle,
+                first_continuation,
+            ),
+            Err(NtStatus::PENDING)
+        ));
+        assert!(matches!(
+            nt_listen_port_blocking(
+                &handles,
+                &mut ports,
+                &mut receive_waiters,
+                &mut scheduler,
+                listener_handle,
+                second_continuation,
+            ),
+            Err(NtStatus::PENDING)
+        ));
+        let _first_connect = nt_connect_port_with_receive_waiters(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            &directory,
+            &mut receive_waiters,
+            &mut scheduler,
+            "northport",
+            PORT_ALL_ACCESS,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            scheduler.thread(first_listener).unwrap().state,
+            ThreadState::Ready
+        );
+        assert_eq!(
+            scheduler.thread(second_listener).unwrap().state,
+            ThreadState::Waiting
+        );
+        let _second_connect = nt_connect_port_with_receive_waiters(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            &directory,
+            &mut receive_waiters,
+            &mut scheduler,
+            "northport",
+            PORT_ALL_ACCESS,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            scheduler.thread(second_listener).unwrap().state,
+            ThreadState::Ready
+        );
+        assert_eq!(
+            receive_waiters.take(first_listener),
+            Some(first_continuation)
+        );
+        assert_eq!(
+            receive_waiters.take(second_listener),
+            Some(second_continuation)
+        );
+    }
+
+    #[test]
+    fn closing_connection_port_wakes_all_blocked_listeners() {
+        let (mut objects, mut handles, mut ports, _directory, listener_handle) = listener();
+        let mut scheduler = Scheduler::<3>::new();
+        let first_listener = scheduler.spawn(8, 1).unwrap();
+        let second_listener = scheduler.spawn(8, 1).unwrap();
+        let _closer_thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next().unwrap(), first_listener);
+        let mut receive_waiters = PortReceiveWaiterTable::<2>::new();
+        for output in [0x5959_1000, 0x5a5a_1000] {
+            assert!(matches!(
+                nt_listen_port_blocking(
+                    &handles,
+                    &mut ports,
+                    &mut receive_waiters,
+                    &mut scheduler,
+                    listener_handle,
+                    PortWaitContinuation {
+                        output_address: output,
+                        address_space_root: 0,
+                    },
+                ),
+                Err(NtStatus::PENDING)
+            ));
+        }
+        assert_eq!(
+            nt_close_port_with_waiters(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                &mut receive_waiters,
+                &mut scheduler,
+                listener_handle,
+            ),
+            NtStatus::SUCCESS
+        );
+        for thread in [first_listener, second_listener] {
+            assert_eq!(scheduler.thread(thread).unwrap().state, ThreadState::Ready);
+            assert_eq!(
+                receive_waiters.terminal_status(thread),
+                Some(NtStatus::PORT_CLOSED)
+            );
+        }
+    }
+
+    #[test]
     fn reply_requires_outstanding_request_and_rewrites_input_type() {
         let (_objects, handles, mut ports, client_handle, server_handle) = accepted_pair();
         let no_request = typed_port_message(b"free", PORT_MESSAGE_TYPE_REPLY, 0x1234, 0x5678);
