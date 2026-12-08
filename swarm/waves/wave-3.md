@@ -24,6 +24,7 @@ New items:
 
 - Namespace parsing tests
 - Retry section view lifetime tests
+- Address-space model tests
 
 Cause: `429 Concurrent requests limit exceeded for model 'subq-savant-1.4'`
 when the batch exceeded the provider's concurrent request cap.
