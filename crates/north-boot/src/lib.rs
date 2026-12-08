@@ -4988,11 +4988,16 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
     }
     if service == SYSCALL_SUSPEND_PROCESS_SERVICE || service == SYSCALL_RESUME_PROCESS_SERVICE {
+        let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
         serial::print_str(
             "NORTH: process suspend validation proof ok
 ",
         );
-        return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        return match north_core::system_calls::nt_suspend_resume_process(handles, argument0 as u32)
+        {
+            Ok(()) => 0,
+            Err(status) => u64::from(status.0),
+        };
     }
     if service == SYSCALL_GET_NEXT_PROCESS_SERVICE {
         serial::print_str(
@@ -19345,13 +19350,13 @@ unsafe fn enter_syscall_user_mode_proof(
         0x0f, 0x05, // syscall
         0x3d, 0x61, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, expected / jz past ud2 / ud2 if status mismatched
-        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus handle
+        0x49, 0xc7, 0xc2, 0xfc, 0xff, 0x00, 0x00, // mov r10, bogus handle
         0x48, 0x31, 0xd2, // xor rdx, rdx
         0xb8, 0xce, 0x01, 0x00, 0x00, // mov eax, service
         0x0f, 0x05, // syscall
         0x3d, 0x08, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, invalid handle / jz past ud2 / ud2 if status mismatched
-        0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, bogus handle
+        0x49, 0xc7, 0xc2, 0xfc, 0xff, 0x00, 0x00, // mov r10, bogus handle
         0x48, 0x31, 0xd2, // xor rdx, rdx
         0xb8, 0x8a, 0x01, 0x00, 0x00, // mov eax, service
         0x0f, 0x05, // syscall

@@ -8744,6 +8744,7 @@ pub fn nt_wait_multiple_core_dispatcher_objects_zero_timeout<
 }
 
 pub const PROCESS_ALL_ACCESS: u32 = 0x001f_ffff;
+pub const PROCESS_SUSPEND_RESUME_ACCESS: u32 = 0x0000_0800;
 pub const PROCESS_GENERIC_READ_ACCESS: u32 = 0x0002_1410;
 pub const PROCESS_GENERIC_WRITE_ACCESS: u32 = 0x0002_3bea;
 pub const PROCESS_GENERIC_EXECUTE_ACCESS: u32 = 0x0012_1001;
@@ -8751,6 +8752,28 @@ pub const THREAD_ALL_ACCESS: u32 = 0x001f_ffff;
 pub const THREAD_GENERIC_READ_ACCESS: u32 = 0x0002_0848;
 pub const THREAD_GENERIC_WRITE_ACCESS: u32 = 0x0002_1437;
 pub const THREAD_GENERIC_EXECUTE_ACCESS: u32 = 0x0012_1800;
+
+/// Narrow NtSuspendProcess/NtResumeProcess handle validation. Suspension
+/// depth and scheduler freezing are not implemented yet; successful calls are
+/// therefore no-ops beyond exact probe-visible validation in the fixed model.
+pub fn nt_suspend_resume_process<const H: usize>(
+    handles: &HandleTable<H>,
+    process_handle: u32,
+) -> Result<(), NtStatus> {
+    if process_handle == u32::MAX {
+        return Ok(());
+    }
+    match handles.resolve(
+        process_handle,
+        ObjectTypeTag::Process,
+        PROCESS_SUSPEND_RESUME_ACCESS,
+    ) {
+        Ok(_) => Ok(()),
+        Err(ObjectError::InvalidHandle) => Err(NtStatus::INVALID_HANDLE),
+        Err(ObjectError::TypeMismatch) => Err(NtStatus::OBJECT_TYPE_MISMATCH),
+        Err(_) => Err(NtStatus::ACCESS_DENIED),
+    }
+}
 
 pub const DUPLICATE_CLOSE_SOURCE: u32 = 0x0000_0001;
 pub const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
@@ -9005,6 +9028,42 @@ mod tests {
     extern crate std;
     use super::*;
     use crate::scheduler::ThreadState;
+
+    #[test]
+    fn process_suspend_resume_validates_type_and_access() {
+        let mut objects = ObjectTable::<3>::new();
+        let mut handles = HandleTable::<4>::new();
+        let process = objects.create(ObjectTypeTag::Process).unwrap();
+        let event = objects.create(ObjectTypeTag::Event).unwrap();
+        let limited = handles
+            .open(&mut objects, process, ObjectTypeTag::Process, 0x1000)
+            .unwrap();
+        let control = handles
+            .open(
+                &mut objects,
+                process,
+                ObjectTypeTag::Process,
+                PROCESS_SUSPEND_RESUME_ACCESS,
+            )
+            .unwrap();
+        let wrong_type = handles
+            .open(&mut objects, event, ObjectTypeTag::Event, EVENT_ALL_ACCESS)
+            .unwrap();
+        assert_eq!(nt_suspend_resume_process(&handles, u32::MAX), Ok(()));
+        assert_eq!(nt_suspend_resume_process(&handles, control), Ok(()));
+        assert_eq!(
+            nt_suspend_resume_process(&handles, limited),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            nt_suspend_resume_process(&handles, wrong_type),
+            Err(NtStatus::OBJECT_TYPE_MISMATCH)
+        );
+        assert_eq!(
+            nt_suspend_resume_process(&handles, 0xfffc),
+            Err(NtStatus::INVALID_HANDLE)
+        );
+    }
 
     #[test]
     fn object_handle_flags_round_trip_and_invalid_set_access_denied() {

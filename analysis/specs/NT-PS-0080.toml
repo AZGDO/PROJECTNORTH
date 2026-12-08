@@ -1,0 +1,18 @@
+id = "NT-PS-0080"
+title = "Process suspend resume access validation"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0080-blackbox-process-suspend-access.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtSuspendProcess and NtResumeProcess require PROCESS_SUSPEND_RESUME access on real process handles; query-only/generic-read/generic-execute handles are STATUS_ACCESS_DENIED, bogus handles are STATUS_INVALID_HANDLE, and wrong object types are STATUS_OBJECT_TYPE_MISMATCH."
+preconditions = ["user caller", "process handle or current-process pseudo-handle"]
+requirements = ["real handles require PROCESS_SUSPEND_RESUME access", "valid control access succeeds", "bogus handles are STATUS_INVALID_HANDLE", "wrong object types are STATUS_OBJECT_TYPE_MISMATCH", "repeated suspend/resume validation succeeds in the fixed model"]
+uncertainty = ["probe build is not a declared target build", "actual scheduler freeze and suspend depth are not implemented"]
+
+[provenance]
+notes = "Access matrix probed live via ctypes/ntdll on a Windows host using a child process; implementation is clean-room Rust from this specification."

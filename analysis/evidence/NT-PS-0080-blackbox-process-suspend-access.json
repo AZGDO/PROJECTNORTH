@@ -1,0 +1,55 @@
+{
+  "access_1000": {
+    "close": "0x0",
+    "open": "0x0",
+    "resume": "0xc0000022",
+    "suspend": "0xc0000022"
+  },
+  "access_10000000": {
+    "close": "0x0",
+    "open": "0x0",
+    "resume": "0x0",
+    "suspend": "0x0"
+  },
+  "access_1800": {
+    "close": "0x0",
+    "open": "0x0",
+    "resume": "0x0",
+    "suspend": "0x0"
+  },
+  "access_1fffff": {
+    "close": "0x0",
+    "open": "0x0",
+    "resume": "0x0",
+    "suspend": "0x0"
+  },
+  "access_20000000": {
+    "close": "0x0",
+    "open": "0x0",
+    "resume": "0xc0000022",
+    "suspend": "0xc0000022"
+  },
+  "access_40000000": {
+    "close": "0x0",
+    "open": "0x0",
+    "resume": "0x0",
+    "suspend": "0x0"
+  },
+  "access_800": {
+    "close": "0x0",
+    "open": "0x0",
+    "resume": "0x0",
+    "suspend": "0x0"
+  },
+  "access_80000000": {
+    "close": "0x0",
+    "open": "0x0",
+    "resume": "0xc0000022",
+    "suspend": "0xc0000022"
+  },
+  "bogus_suspend": "0xc0000008",
+  "child_pid": 9752,
+  "wrong_type_close": "0x0",
+  "wrong_type_create": "0x0",
+  "wrong_type_suspend": "0xc0000024"
+}
