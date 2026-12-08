@@ -162,6 +162,11 @@ static mut PROOF_MAILSLOT_DIRECTORY: ObjectDirectory<4> = ObjectDirectory::new(t
 static mut PROOF_PIPE_DIRECTORY: ObjectDirectory<4> = ObjectDirectory::new(true);
 static mut PROOF_PROCESS_OBJECT_INDEX: usize = usize::MAX;
 static mut PROOF_THREAD_OBJECT_INDICES: [usize; 2] = [usize::MAX; 2];
+static mut PROOF_THREAD_MUTABLE_STATES: [north_core::system_calls::ProofThreadMutableState; 2] =
+    [north_core::system_calls::ProofThreadMutableState::new(); 2];
+static mut PROOF_THREAD_NAME_LENGTHS: [usize; 2] = [0; 2];
+static mut PROOF_THREAD_NAME_BYTES: [[u8; north_core::system_calls::THREAD_NAME_MAX_BYTES]; 2] =
+    [[0; north_core::system_calls::THREAD_NAME_MAX_BYTES]; 2];
 static mut PROOF_DIRECTORIES: north_core::system_calls::DirectoryObjectTable<2, 16> =
     north_core::system_calls::DirectoryObjectTable::new();
 static mut PROOF_TIMER_SCHEDULER: Scheduler<1> = Scheduler::new();
@@ -1544,6 +1549,39 @@ unsafe fn current_user_thread_cycle_accumulated(thread: usize, running: bool) ->
     } else {
         base
     }
+}
+
+/// Resolve a validated thread handle or current-thread pseudo-handle to the fixed
+/// proof scheduler-thread index encoded in its object metadata.
+///
+/// # Safety
+/// Requires the proof object/handle table ownership invariants used by the
+/// surrounding syscall dispatcher. Access validation must already have been
+/// performed by the caller when a real handle is supplied.
+unsafe fn resolve_proof_thread_target(argument0: u64) -> Result<usize, north_core::NtStatus> {
+    let user_threads = unsafe { &*core::ptr::addr_of!(USER_THREADS) };
+    let current = user_threads.scheduler().current_thread().unwrap_or(0);
+    if argument0 == 0xffff_ffff_ffff_fffeu64 {
+        return Ok(current);
+    }
+    let Ok(handle) = u32::try_from(argument0) else {
+        return Err(north_core::NtStatus::INVALID_HANDLE);
+    };
+    let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+    let objects = unsafe { &*core::ptr::addr_of!(PROOF_OBJECTS) };
+    let (object, type_tag, _) = handles
+        .inspect(handle)
+        .map_err(|_| north_core::NtStatus::INVALID_HANDLE)?;
+    if type_tag != ObjectTypeTag::Thread {
+        return Err(north_core::NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    let target = objects
+        .metadata(object, ObjectTypeTag::Thread)
+        .map_err(|_| north_core::NtStatus::INVALID_HANDLE)? as usize;
+    if target >= 2 {
+        return Err(north_core::NtStatus::INVALID_PARAMETER);
+    }
+    Ok(target)
 }
 
 /// Return or lazily create the object-table identity for one fixed proof scheduler thread.
@@ -4496,12 +4534,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             if !unsafe { copy_user_memory(root, argument2, input.as_mut_ptr(), length) } {
                 return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
             }
-            if let Err(status) = north_core::system_calls::nt_validate_thread_mutable_scalar_input(
-                argument1 as u32,
-                &input[..length],
-            ) {
-                return u64::from(status.0);
-            }
+            let validated_value =
+                match north_core::system_calls::nt_validate_thread_mutable_scalar_input(
+                    argument1 as u32,
+                    &input[..length],
+                ) {
+                    Ok(value) => value,
+                    Err(status) => return u64::from(status.0),
+                };
             if argument0 == 0xffff_ffff_ffff_ffffu64 {
                 return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
             }
@@ -4520,10 +4560,13 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
                 }
             }
-            let status = north_core::system_calls::nt_set_thread_mutable_scalar(
-                argument1 as u32,
-                &input[..length],
-            );
+            let target_thread = match unsafe { resolve_proof_thread_target(argument0) } {
+                Ok(thread) => thread,
+                Err(status) => return u64::from(status.0),
+            };
+            let states = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_THREAD_MUTABLE_STATES) };
+            let status =
+                states[target_thread].set_mutable_scalar_value(argument1 as u32, validated_value);
             return u64::from(status.0);
         }
         if argument1 as u32 == north_core::system_calls::THREAD_NAME_INFORMATION_CLASS {
@@ -4551,6 +4594,10 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
                 }
             }
+            let target_thread = match unsafe { resolve_proof_thread_target(argument0) } {
+                Ok(thread) => thread,
+                Err(status) => return u64::from(status.0),
+            };
             if argument2 == 0 || !unsafe { probe_user_memory(root, argument2, 16) } {
                 return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
             }
@@ -4584,16 +4631,13 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     if !unsafe { copy_user_memory(root, source, chunk.as_mut_ptr(), count) } {
                         return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                     }
-                    if !north_core::system_calls::nt_write_thread_name_chunk(
-                        offset,
-                        &chunk[..count],
-                    ) {
-                        return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
-                    }
+                    let names = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_THREAD_NAME_BYTES) };
+                    names[target_thread][offset..offset + count].copy_from_slice(&chunk[..count]);
                     offset += count;
                 }
             }
-            north_core::system_calls::nt_commit_thread_name_length(name_length);
+            let lengths = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_THREAD_NAME_LENGTHS) };
+            lengths[target_thread] = name_length;
             serial::print_str("NORTH: thread information set proof ok\n");
             return 0;
         }
@@ -4667,8 +4711,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     Err(status) => return u64::from(status.0),
                 },
             };
-            let status =
-                north_core::system_calls::nt_set_thread_priority_affinity(argument1 as u32, value);
+            let target_thread = match unsafe { resolve_proof_thread_target(argument0) } {
+                Ok(thread) => thread,
+                Err(status) => return u64::from(status.0),
+            };
+            let states = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_THREAD_MUTABLE_STATES) };
+            let status = states[target_thread].set_priority_affinity_value(argument1 as u32, value);
             if status == north_core::NtStatus::SUCCESS {
                 serial::print_str(
                     "NORTH: thread information set proof ok
@@ -4700,7 +4748,13 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
                 }
             }
-            let status = north_core::system_calls::nt_set_thread_hide_from_debugger();
+            let target_thread = match unsafe { resolve_proof_thread_target(argument0) } {
+                Ok(thread) => thread,
+                Err(status) => return u64::from(status.0),
+            };
+            let states = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_THREAD_MUTABLE_STATES) };
+            states[target_thread].set_hide_from_debugger();
+            let status = north_core::NtStatus::SUCCESS;
             if status == north_core::NtStatus::SUCCESS {
                 serial::print_str(
                     "NORTH: thread information set proof ok
@@ -9281,7 +9335,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
                 }
             }
-            let name_length = north_core::system_calls::nt_thread_name_length();
+            let target_thread = match unsafe { resolve_proof_thread_target(argument0) } {
+                Ok(thread) => thread,
+                Err(status) => return u64::from(status.0),
+            };
+            let lengths = unsafe { &*core::ptr::addr_of!(PROOF_THREAD_NAME_LENGTHS) };
+            let name_length = lengths[target_thread];
             let required = 16 + name_length;
             let capacity = usize::try_from(argument3).unwrap_or(usize::MAX);
             let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) })
@@ -9317,7 +9376,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             let mut offset = 0usize;
             while offset < name_length {
                 let mut chunk = [0u8; 128];
-                let count = north_core::system_calls::nt_read_thread_name_chunk(offset, &mut chunk);
+                let names = unsafe { &*core::ptr::addr_of!(PROOF_THREAD_NAME_BYTES) };
+                let count = chunk.len().min(name_length - offset);
+                chunk[..count].copy_from_slice(&names[target_thread][offset..offset + count]);
                 if count == 0 {
                     break;
                 }
@@ -9566,6 +9627,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if wrong_pseudo {
             return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
         }
+        let user_threads = unsafe { &*core::ptr::addr_of!(USER_THREADS) };
+        let mut query_target_thread = user_threads.scheduler().current_thread().unwrap_or(0);
         if argument0 != pseudo {
             let Ok(handle) = u32::try_from(argument0) else {
                 return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
@@ -9587,6 +9650,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             };
             if !allowed {
                 return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+            }
+            if is_thread {
+                query_target_thread = match unsafe { resolve_proof_thread_target(argument0) } {
+                    Ok(thread) => thread,
+                    Err(status) => return u64::from(status.0),
+                };
             }
         }
         let large_length_allowed = is_thread
@@ -9617,11 +9686,15 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let status = if is_thread {
-            north_core::system_calls::nt_query_thread_basic_information(
-                argument1 as u32,
-                &mut output[..capacity],
-                &mut return_length,
-            )
+            {
+                let states = unsafe { &*core::ptr::addr_of!(PROOF_THREAD_MUTABLE_STATES) };
+                north_core::system_calls::nt_query_thread_basic_information_with_state(
+                    &states[query_target_thread],
+                    argument1 as u32,
+                    &mut output[..capacity],
+                    &mut return_length,
+                )
+            }
         } else {
             let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
             let mut handle_values = [0u32; 128];

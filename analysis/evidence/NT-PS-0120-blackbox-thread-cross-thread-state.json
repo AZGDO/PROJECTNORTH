@@ -1,0 +1,401 @@
+{
+  "after_first_mutation": {
+    "first": {
+      "actual_base_25": {
+        "bytes": "07000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x7"
+      },
+      "actual_group_41": {
+        "bytes": "01000000000000000000000000000000",
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      "basic": {
+        "affinity": "0x1",
+        "base_priority": "0x1",
+        "bytes": "030100000000000000f022923f000000f80e0000000000004c1f00000000000001000000000000000f00000001000000",
+        "priority": "0xf",
+        "return_length": "0x30",
+        "status": "0x0"
+      },
+      "group_30": {
+        "bytes": "01000000000000000000000000000000",
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      "hide_17": {
+        "bytes": "01",
+        "return_length": "0x1",
+        "status": "0x0"
+      },
+      "ideal_ex_33": {
+        "bytes": "00000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x0"
+      },
+      "io_priority_22": {
+        "bytes": "02000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x2"
+      },
+      "name_38": {
+        "length": "0xa",
+        "pointer_minus_output": "0x10",
+        "return_length": "0x1a",
+        "status": "0x0",
+        "text": "alpha"
+      },
+      "page_priority_24": {
+        "bytes": "05000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x5"
+      },
+      "priority_boost_14": {
+        "bytes": "01000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "second": {
+      "actual_base_25": {
+        "bytes": "06000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x6"
+      },
+      "actual_group_41": {
+        "bytes": "ff000000000000000000000000000000",
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      "basic": {
+        "affinity": "0xff",
+        "base_priority": "0x0",
+        "bytes": "0301000000000000001023923f000000f80e0000000000005809000000000000ff000000000000000600000000000000",
+        "priority": "0x6",
+        "return_length": "0x30",
+        "status": "0x0"
+      },
+      "group_30": {
+        "bytes": "ff000000000000000000000000000000",
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      "hide_17": {
+        "bytes": "00",
+        "return_length": "0x1",
+        "status": "0x0"
+      },
+      "ideal_ex_33": {
+        "bytes": "00000600",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x60000"
+      },
+      "io_priority_22": {
+        "bytes": "01000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      },
+      "name_38": {
+        "length": "0x0",
+        "pointer_minus_output": "0x10",
+        "return_length": "0x10",
+        "status": "0x0",
+        "text": ""
+      },
+      "page_priority_24": {
+        "bytes": "02000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x2"
+      },
+      "priority_boost_14": {
+        "bytes": "00000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x0"
+      }
+    }
+  },
+  "after_second_mutation": {
+    "first": {
+      "actual_base_25": {
+        "bytes": "07000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x7"
+      },
+      "actual_group_41": {
+        "bytes": "01000000000000000000000000000000",
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      "basic": {
+        "affinity": "0x1",
+        "base_priority": "0x1",
+        "bytes": "030100000000000000f022923f000000f80e0000000000004c1f00000000000001000000000000000f00000001000000",
+        "priority": "0xf",
+        "return_length": "0x30",
+        "status": "0x0"
+      },
+      "group_30": {
+        "bytes": "01000000000000000000000000000000",
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      "hide_17": {
+        "bytes": "01",
+        "return_length": "0x1",
+        "status": "0x0"
+      },
+      "ideal_ex_33": {
+        "bytes": "00000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x0"
+      },
+      "io_priority_22": {
+        "bytes": "02000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x2"
+      },
+      "name_38": {
+        "length": "0xa",
+        "pointer_minus_output": "0x10",
+        "return_length": "0x1a",
+        "status": "0x0",
+        "text": "alpha"
+      },
+      "page_priority_24": {
+        "bytes": "05000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x5"
+      },
+      "priority_boost_14": {
+        "bytes": "01000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      }
+    },
+    "second": {
+      "actual_base_25": {
+        "bytes": "05000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x5"
+      },
+      "actual_group_41": {
+        "bytes": "02000000000000000000000000000000",
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      "basic": {
+        "affinity": "0x2",
+        "base_priority": "0xffffffff",
+        "bytes": "0301000000000000001023923f000000f80e0000000000005809000000000000020000000000000005000000ffffffff",
+        "priority": "0x5",
+        "return_length": "0x30",
+        "status": "0x0"
+      },
+      "group_30": {
+        "bytes": "02000000000000000000000000000000",
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      "hide_17": {
+        "bytes": "00",
+        "return_length": "0x1",
+        "status": "0x0"
+      },
+      "ideal_ex_33": {
+        "bytes": "00000100",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x10000"
+      },
+      "io_priority_22": {
+        "bytes": "00000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x0"
+      },
+      "name_38": {
+        "length": "0x8",
+        "pointer_minus_output": "0x10",
+        "return_length": "0x18",
+        "status": "0x0",
+        "text": "beta"
+      },
+      "page_priority_24": {
+        "bytes": "01000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      },
+      "priority_boost_14": {
+        "bytes": "00000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x0"
+      }
+    }
+  },
+  "initial": {
+    "first": {
+      "actual_base_25": {
+        "bytes": "06000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x6"
+      },
+      "actual_group_41": {
+        "bytes": "ff000000000000000000000000000000",
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      "basic": {
+        "affinity": "0xff",
+        "base_priority": "0x0",
+        "bytes": "030100000000000000f022923f000000f80e0000000000004c1f000000000000ff000000000000000600000000000000",
+        "priority": "0x6",
+        "return_length": "0x30",
+        "status": "0x0"
+      },
+      "group_30": {
+        "bytes": "ff000000000000000000000000000000",
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      "hide_17": {
+        "bytes": "00",
+        "return_length": "0x1",
+        "status": "0x0"
+      },
+      "ideal_ex_33": {
+        "bytes": "00000500",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x50000"
+      },
+      "io_priority_22": {
+        "bytes": "01000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      },
+      "name_38": {
+        "length": "0x0",
+        "pointer_minus_output": "0x10",
+        "return_length": "0x10",
+        "status": "0x0",
+        "text": ""
+      },
+      "page_priority_24": {
+        "bytes": "02000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x2"
+      },
+      "priority_boost_14": {
+        "bytes": "00000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x0"
+      }
+    },
+    "second": {
+      "actual_base_25": {
+        "bytes": "06000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x6"
+      },
+      "actual_group_41": {
+        "bytes": "ff000000000000000000000000000000",
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      "basic": {
+        "affinity": "0xff",
+        "base_priority": "0x0",
+        "bytes": "0301000000000000001023923f000000f80e0000000000005809000000000000ff000000000000000600000000000000",
+        "priority": "0x6",
+        "return_length": "0x30",
+        "status": "0x0"
+      },
+      "group_30": {
+        "bytes": "ff000000000000000000000000000000",
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      "hide_17": {
+        "bytes": "00",
+        "return_length": "0x1",
+        "status": "0x0"
+      },
+      "ideal_ex_33": {
+        "bytes": "00000600",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x60000"
+      },
+      "io_priority_22": {
+        "bytes": "01000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x1"
+      },
+      "name_38": {
+        "length": "0x0",
+        "pointer_minus_output": "0x10",
+        "return_length": "0x10",
+        "status": "0x0",
+        "text": ""
+      },
+      "page_priority_24": {
+        "bytes": "02000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x2"
+      },
+      "priority_boost_14": {
+        "bytes": "00000000",
+        "return_length": "0x4",
+        "status": "0x0",
+        "value": "0x0"
+      }
+    }
+  },
+  "set_first": {
+    "affinity_1": "0x0",
+    "base_priority_plus1": "0x0",
+    "hide": "0x0",
+    "ideal_0": "0x0",
+    "io_priority_2": "0x0",
+    "name_alpha": "0x0",
+    "page_priority_5": "0x0",
+    "priority_15": "0x0",
+    "priority_boost_1": "0x0"
+  },
+  "set_second": {
+    "affinity_2": "0x0",
+    "base_priority_minus1": "0x0",
+    "ideal_1": "0x1",
+    "io_priority_0": "0x0",
+    "name_beta": "0x0",
+    "page_priority_1": "0x0",
+    "priority_1": "0x0",
+    "priority_boost_0": "0x0"
+  }
+}

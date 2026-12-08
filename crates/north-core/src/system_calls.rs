@@ -4332,6 +4332,149 @@ static PROOF_THREAD_BASE_PRIORITY: AtomicU32 = AtomicU32::new(0);
 static PROOF_THREAD_AFFINITY_MASK: AtomicU64 = AtomicU64::new(1);
 static PROOF_THREAD_IDEAL_PROCESSOR: AtomicU32 = AtomicU32::new(0);
 static PROOF_THREAD_HIDE_FROM_DEBUGGER: AtomicU32 = AtomicU32::new(0);
+
+/// Mutable scheduling state belonging to one proof thread object.
+///
+/// This is explicit behavioral state rather than undocumented Windows
+/// ETHREAD layout. The fixed proof scheduler owns synchronization when the
+/// table is used in the boot kernel; host tests may use local values.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProofThreadMutableState {
+    priority_boost: u32,
+    break_on_termination: u32,
+    io_priority: u32,
+    page_priority: u32,
+    priority: u32,
+    base_priority: u32,
+    affinity_mask: u64,
+    ideal_processor: u32,
+    hide_from_debugger: u32,
+}
+
+impl ProofThreadMutableState {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            priority_boost: 0,
+            break_on_termination: 0,
+            io_priority: 1,
+            page_priority: 2,
+            priority: 6,
+            base_priority: 0,
+            affinity_mask: 1,
+            ideal_processor: 0,
+            hide_from_debugger: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn priority_boost(self) -> u32 {
+        self.priority_boost
+    }
+    #[must_use]
+    pub const fn break_on_termination(self) -> u32 {
+        self.break_on_termination
+    }
+    #[must_use]
+    pub const fn io_priority(self) -> u32 {
+        self.io_priority
+    }
+    #[must_use]
+    pub const fn page_priority(self) -> u32 {
+        self.page_priority
+    }
+    #[must_use]
+    pub const fn priority(self) -> u32 {
+        self.priority
+    }
+    #[must_use]
+    pub const fn base_priority(self) -> u32 {
+        self.base_priority
+    }
+    #[must_use]
+    pub const fn actual_base_priority(self) -> u32 {
+        (6 + (self.base_priority as i32)) as u32
+    }
+    #[must_use]
+    pub const fn affinity_mask(self) -> u64 {
+        self.affinity_mask
+    }
+    #[must_use]
+    pub const fn ideal_processor(self) -> u32 {
+        self.ideal_processor
+    }
+    #[must_use]
+    pub const fn hide_from_debugger(self) -> u32 {
+        self.hide_from_debugger
+    }
+
+    pub fn set_mutable_scalar_value(&mut self, information_class: u32, value: u32) -> NtStatus {
+        match information_class {
+            THREAD_PRIORITY_BOOST_INFORMATION_CLASS => self.priority_boost = value,
+            THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS => self.break_on_termination = value,
+            THREAD_IO_PRIORITY_INFORMATION_CLASS => self.io_priority = value,
+            THREAD_PAGE_PRIORITY_INFORMATION_CLASS => self.page_priority = value,
+            _ => return NtStatus::INVALID_INFO_CLASS,
+        }
+        NtStatus::SUCCESS
+    }
+
+    pub fn set_priority_affinity_value(&mut self, information_class: u32, value: u64) -> NtStatus {
+        match information_class {
+            THREAD_PRIORITY_INFORMATION_CLASS => {
+                self.priority = value as u32;
+                NtStatus::SUCCESS
+            }
+            THREAD_BASE_PRIORITY_INFORMATION_CLASS => {
+                let base = (value as u32) as i32;
+                self.base_priority = value as u32;
+                self.priority = (6 + base) as u32;
+                NtStatus::SUCCESS
+            }
+            THREAD_AFFINITY_MASK_INFORMATION_CLASS => {
+                self.affinity_mask = value;
+                let ideal_in_mask =
+                    self.ideal_processor < 64 && value & (1u64 << self.ideal_processor) != 0;
+                if !ideal_in_mask {
+                    self.ideal_processor = value.trailing_zeros();
+                }
+                NtStatus::SUCCESS
+            }
+            THREAD_IDEAL_PROCESSOR_INFORMATION_CLASS => {
+                let previous = self.ideal_processor;
+                if value < 64 && self.affinity_mask & (1u64 << value) != 0 {
+                    self.ideal_processor = value as u32;
+                }
+                NtStatus(previous)
+            }
+            _ => NtStatus::INVALID_INFO_CLASS,
+        }
+    }
+
+    pub fn set_hide_from_debugger(&mut self) {
+        self.hide_from_debugger = 1;
+    }
+}
+
+impl Default for ProofThreadMutableState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn proof_thread_mutable_state_snapshot() -> ProofThreadMutableState {
+    let mut state = ProofThreadMutableState::new();
+    state.priority_boost = PROOF_THREAD_PRIORITY_BOOST_STATE.load(Ordering::Relaxed);
+    state.break_on_termination = PROOF_THREAD_BREAK_ON_TERMINATION.load(Ordering::Relaxed);
+    state.io_priority = PROOF_THREAD_IO_PRIORITY.load(Ordering::Relaxed);
+    state.page_priority = PROOF_THREAD_PAGE_PRIORITY.load(Ordering::Relaxed);
+    state.priority = PROOF_THREAD_PRIORITY.load(Ordering::Relaxed);
+    state.base_priority = PROOF_THREAD_BASE_PRIORITY.load(Ordering::Relaxed);
+    state.affinity_mask = PROOF_THREAD_AFFINITY_MASK.load(Ordering::Relaxed);
+    state.ideal_processor = PROOF_THREAD_IDEAL_PROCESSOR.load(Ordering::Relaxed);
+    state.hide_from_debugger = PROOF_THREAD_HIDE_FROM_DEBUGGER.load(Ordering::Relaxed);
+    state
+}
 pub const THREAD_PERFORMANCE_COUNT_INFORMATION_CLASS: u32 = 11;
 pub const THREAD_AM_I_LAST_THREAD_INFORMATION_CLASS: u32 = 12;
 pub const THREAD_PRIORITY_BOOST_INFORMATION_CLASS: u32 = 14;
@@ -5159,6 +5302,16 @@ pub fn nt_query_thread_basic_information(
     output: &mut [u8],
     return_length: &mut usize,
 ) -> NtStatus {
+    let state = proof_thread_mutable_state_snapshot();
+    nt_query_thread_basic_information_with_state(&state, information_class, output, return_length)
+}
+
+pub fn nt_query_thread_basic_information_with_state(
+    state: &ProofThreadMutableState,
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+) -> NtStatus {
     if information_class == THREAD_NAME_INFORMATION_CLASS {
         return nt_query_thread_name_information(output, return_length, 0);
     }
@@ -5181,9 +5334,8 @@ pub fn nt_query_thread_basic_information(
         output[32..40].copy_from_slice(&PROOF_THREAD_START_ADDRESS.to_le_bytes());
         output[40..48].copy_from_slice(&PROOF_THREAD_OWNER_PROCESS_UNIQUE_ID.to_le_bytes());
         output[48..56].copy_from_slice(&PROOF_THREAD_UNIQUE_ID.to_le_bytes());
-        output[56..60]
-            .copy_from_slice(&PROOF_THREAD_PRIORITY.load(Ordering::Relaxed).to_le_bytes());
-        let actual_base = (6 + (PROOF_THREAD_BASE_PRIORITY.load(Ordering::Relaxed) as i32)) as u32;
+        output[56..60].copy_from_slice(&state.priority().to_le_bytes());
+        let actual_base = state.actual_base_priority();
         output[60..64].copy_from_slice(&actual_base.to_le_bytes());
         output[64..68].copy_from_slice(&0u32.to_le_bytes());
         output[68..72].copy_from_slice(&2u32.to_le_bytes());
@@ -5221,11 +5373,7 @@ pub fn nt_query_thread_basic_information(
             return NtStatus::INFO_LENGTH_MISMATCH;
         }
         output.fill(0);
-        output[0..8].copy_from_slice(
-            &PROOF_THREAD_AFFINITY_MASK
-                .load(Ordering::Relaxed)
-                .to_le_bytes(),
-        );
+        output[0..8].copy_from_slice(&state.affinity_mask().to_le_bytes());
         *return_length = 16;
         return NtStatus::SUCCESS;
     }
@@ -5244,15 +5392,9 @@ pub fn nt_query_thread_basic_information(
             return NtStatus::INFO_LENGTH_MISMATCH;
         }
         let value: u32 = match information_class {
-            THREAD_PAGE_PRIORITY_INFORMATION_CLASS => {
-                PROOF_THREAD_PAGE_PRIORITY.load(Ordering::Relaxed)
-            }
-            THREAD_ACTUAL_BASE_PRIORITY_INFORMATION_CLASS => {
-                (6 + (PROOF_THREAD_BASE_PRIORITY.load(Ordering::Relaxed) as i32)) as u32
-            }
-            THREAD_IDEAL_PROCESSOR_EX_INFORMATION_CLASS => {
-                PROOF_THREAD_IDEAL_PROCESSOR.load(Ordering::Relaxed) << 16
-            }
+            THREAD_PAGE_PRIORITY_INFORMATION_CLASS => state.page_priority(),
+            THREAD_ACTUAL_BASE_PRIORITY_INFORMATION_CLASS => state.actual_base_priority(),
+            THREAD_IDEAL_PROCESSOR_EX_INFORMATION_CLASS => state.ideal_processor() << 16,
             THREAD_HETEROGENEOUS_CPU_POLICY_INFORMATION_CLASS => 5,
             _ => 0,
         };
@@ -5307,19 +5449,13 @@ pub fn nt_query_thread_basic_information(
         }
         output.fill(0);
         if information_class == THREAD_HIDE_FROM_DEBUGGER_INFORMATION_CLASS {
-            output[0] = PROOF_THREAD_HIDE_FROM_DEBUGGER.load(Ordering::Relaxed) as u8;
+            output[0] = state.hide_from_debugger() as u8;
         }
         if needed == 4 {
             let value = match information_class {
-                THREAD_PRIORITY_BOOST_INFORMATION_CLASS => {
-                    PROOF_THREAD_PRIORITY_BOOST_STATE.load(Ordering::Relaxed)
-                }
-                THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS => {
-                    PROOF_THREAD_BREAK_ON_TERMINATION.load(Ordering::Relaxed)
-                }
-                THREAD_IO_PRIORITY_INFORMATION_CLASS => {
-                    PROOF_THREAD_IO_PRIORITY.load(Ordering::Relaxed)
-                }
+                THREAD_PRIORITY_BOOST_INFORMATION_CLASS => state.priority_boost(),
+                THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS => state.break_on_termination(),
+                THREAD_IO_PRIORITY_INFORMATION_CLASS => state.io_priority(),
                 _ => 0,
             };
             output[0..4].copy_from_slice(&value.to_le_bytes());
@@ -5345,17 +5481,9 @@ pub fn nt_query_thread_basic_information(
     output[0..4].copy_from_slice(&0x103u32.to_le_bytes());
     output[16..24].copy_from_slice(&4u64.to_le_bytes());
     output[24..32].copy_from_slice(&2u64.to_le_bytes());
-    output[32..40].copy_from_slice(
-        &PROOF_THREAD_AFFINITY_MASK
-            .load(Ordering::Relaxed)
-            .to_le_bytes(),
-    );
-    output[40..44].copy_from_slice(&PROOF_THREAD_PRIORITY.load(Ordering::Relaxed).to_le_bytes());
-    output[44..48].copy_from_slice(
-        &PROOF_THREAD_BASE_PRIORITY
-            .load(Ordering::Relaxed)
-            .to_le_bytes(),
-    );
+    output[32..40].copy_from_slice(&state.affinity_mask().to_le_bytes());
+    output[40..44].copy_from_slice(&state.priority().to_le_bytes());
+    output[44..48].copy_from_slice(&state.base_priority().to_le_bytes());
     *return_length = THREAD_BASIC_INFORMATION_BYTES;
     NtStatus::SUCCESS
 }
@@ -19532,5 +19660,93 @@ mod tests {
             nt_set_wnf_process_notification_event_validation(&objects, &handles, 0),
             NtStatus::INVALID_HANDLE
         );
+    }
+    #[test]
+    fn mutable_thread_state_is_independent_per_state_object() {
+        let mut first = ProofThreadMutableState::new();
+        let mut second = ProofThreadMutableState::new();
+        assert_eq!(
+            first.set_mutable_scalar_value(THREAD_PRIORITY_BOOST_INFORMATION_CLASS, 1),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            first.set_mutable_scalar_value(THREAD_IO_PRIORITY_INFORMATION_CLASS, 2),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            first.set_mutable_scalar_value(THREAD_PAGE_PRIORITY_INFORMATION_CLASS, 5),
+            NtStatus::SUCCESS
+        );
+        first.set_hide_from_debugger();
+        assert_eq!(
+            second.set_mutable_scalar_value(THREAD_IO_PRIORITY_INFORMATION_CLASS, 0),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            second.set_mutable_scalar_value(THREAD_PAGE_PRIORITY_INFORMATION_CLASS, 1),
+            NtStatus::SUCCESS
+        );
+
+        let mut output = [0u8; 48];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_thread_basic_information_with_state(
+                &first,
+                THREAD_PRIORITY_BOOST_INFORMATION_CLASS,
+                &mut output[..4],
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u32::from_le_bytes(output[..4].try_into().unwrap()), 1);
+        assert_eq!(
+            nt_query_thread_basic_information_with_state(
+                &second,
+                THREAD_PRIORITY_BOOST_INFORMATION_CLASS,
+                &mut output[..4],
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u32::from_le_bytes(output[..4].try_into().unwrap()), 0);
+        assert_eq!(
+            nt_query_thread_basic_information_with_state(
+                &first,
+                THREAD_IO_PRIORITY_INFORMATION_CLASS,
+                &mut output[..4],
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u32::from_le_bytes(output[..4].try_into().unwrap()), 2);
+        assert_eq!(
+            nt_query_thread_basic_information_with_state(
+                &second,
+                THREAD_IO_PRIORITY_INFORMATION_CLASS,
+                &mut output[..4],
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u32::from_le_bytes(output[..4].try_into().unwrap()), 0);
+        assert_eq!(
+            nt_query_thread_basic_information_with_state(
+                &first,
+                THREAD_HIDE_FROM_DEBUGGER_INFORMATION_CLASS,
+                &mut output[..1],
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(output[0], 1);
+
+        assert_eq!(
+            first.set_priority_affinity_value(THREAD_AFFINITY_MASK_INFORMATION_CLASS, 2),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(first.affinity_mask(), 2);
+        assert_eq!(first.ideal_processor(), 1);
+        assert_eq!(second.affinity_mask(), 1);
+        assert_eq!(second.ideal_processor(), 0);
     }
 }
