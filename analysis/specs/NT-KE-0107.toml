@@ -1,0 +1,37 @@
+id = "NT-KE-0107"
+title = "Dispatcher object zero-access open rejection"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "cargo test --workspace: dispatcher zero-access open host differential tests",
+  "scripts/probe_nt_dispatcher_zero_access_open.py: Windows open/open-if/create-zero behavior",
+]
+
+[behavior]
+summary = "For events, semaphores, and timers, opening an existing named object with zero desired access fails with STATUS_ACCESS_DENIED. Query access bit 0x1 and other nonzero probed access masks can succeed. The open-if path of the create syscalls applies the same zero-access rejection. Creating a new object with zero desired access still succeeds, so the restriction is specific to opening an existing object. A missing object name wins over access validation and returns STATUS_OBJECT_NAME_NOT_FOUND."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "each object is created in the root fixed probe namespace with case-insensitive attributes",
+]
+requirements = [
+  "NtOpenEvent/NtOpenSemaphore/NtOpenTimer with zero desired access fail with STATUS_ACCESS_DENIED when the object exists",
+  "the same opens with query access bit 0x1 succeed",
+  "open-if creation against an existing object rejects zero desired access with STATUS_ACCESS_DENIED",
+  "open-if creation against an existing object accepts query access bit 0x1 and returns the existing-object status in Windows",
+  "creating a new object with zero desired access succeeds",
+  "opening a missing object with zero desired access returns STATUS_OBJECT_NAME_NOT_FOUND",
+]
+uncertainty = [
+  "exact generic-access mapping and ACCESS_SYSTEM_SECURITY behavior remain unmeasured",
+  "validation ordering against type mismatch, malformed attributes, security denial, and race deletion remains unmeasured",
+  "this slice does not claim a universal zero-access rule for nondispatcher object types",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-KE-0107-blackbox-dispatcher-zero-access-open.json"
+script = "scripts/probe_nt_dispatcher_zero_access_open.py"
+notes = "Windows black-box evidence covers event, semaphore, and timer open masks 0/1/2/3/SYNCHRONIZE/0x001f0003, open-if zero/query behavior, successful zero-access creation, and missing-name precedence. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

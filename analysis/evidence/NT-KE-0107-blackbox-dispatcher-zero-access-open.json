@@ -1,0 +1,210 @@
+{
+  "probe": "dispatcher zero-access opens",
+  "pid": 10196,
+  "open_cases": [
+    {
+      "kind": "event",
+      "access": "0x0",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "event",
+      "access": "0x1",
+      "create": "0x0",
+      "open": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "event",
+      "access": "0x2",
+      "create": "0x0",
+      "open": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "event",
+      "access": "0x3",
+      "create": "0x0",
+      "open": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "event",
+      "access": "0x100000",
+      "create": "0x0",
+      "open": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "event",
+      "access": "0x1f0003",
+      "create": "0x0",
+      "open": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x0",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x1",
+      "create": "0x0",
+      "open": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x2",
+      "create": "0x0",
+      "open": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x3",
+      "create": "0x0",
+      "open": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x100000",
+      "create": "0x0",
+      "open": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x1f0003",
+      "create": "0x0",
+      "open": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "timer",
+      "access": "0x0",
+      "create": "0x0",
+      "open": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "timer",
+      "access": "0x1",
+      "create": "0x0",
+      "open": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "timer",
+      "access": "0x2",
+      "create": "0x0",
+      "open": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "timer",
+      "access": "0x3",
+      "create": "0x0",
+      "open": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "timer",
+      "access": "0x100000",
+      "create": "0x0",
+      "open": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "timer",
+      "access": "0x1f0003",
+      "create": "0x0",
+      "open": "0x0",
+      "handle": true
+    }
+  ],
+  "open_if_cases": [
+    {
+      "kind": "event",
+      "access": "0x0",
+      "create": "0x0",
+      "open_if_create": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "event",
+      "access": "0x1",
+      "create": "0x0",
+      "open_if_create": "0x40000000",
+      "handle": true
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x0",
+      "create": "0x0",
+      "open_if_create": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "semaphore",
+      "access": "0x1",
+      "create": "0x0",
+      "open_if_create": "0x40000000",
+      "handle": true
+    },
+    {
+      "kind": "timer",
+      "access": "0x0",
+      "create": "0x0",
+      "open_if_create": "0xc0000022",
+      "handle": false
+    },
+    {
+      "kind": "timer",
+      "access": "0x1",
+      "create": "0x0",
+      "open_if_create": "0x40000000",
+      "handle": true
+    }
+  ],
+  "create_zero_cases": [
+    {
+      "kind": "event",
+      "create_zero": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "semaphore",
+      "create_zero": "0x0",
+      "handle": true
+    },
+    {
+      "kind": "timer",
+      "create_zero": "0x0",
+      "handle": true
+    }
+  ],
+  "missing_zero_cases": [
+    {
+      "kind": "event",
+      "open_missing_zero": "0xc0000034",
+      "handle": false
+    },
+    {
+      "kind": "semaphore",
+      "open_missing_zero": "0xc0000034",
+      "handle": false
+    },
+    {
+      "kind": "timer",
+      "open_missing_zero": "0xc0000034",
+      "handle": false
+    }
+  ]
+}

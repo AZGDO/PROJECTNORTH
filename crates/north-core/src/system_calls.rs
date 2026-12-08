@@ -765,6 +765,10 @@ pub fn nt_open_named_directory<const N: usize, const H: usize, const ENTRIES: us
     Ok((handle, object))
 }
 
+fn dispatcher_open_requires_nonzero_access(desired_access: u32) -> bool {
+    desired_access != 0
+}
+
 pub fn nt_create_named_event<
     const N: usize,
     const H: usize,
@@ -790,6 +794,9 @@ pub fn nt_create_named_event<
             let existing_synchronization = metadata & 2 != 0;
             if existing_synchronization != matches!(decoded, EventType::Synchronization) {
                 return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+            }
+            if !dispatcher_open_requires_nonzero_access(request.desired_access) {
+                return Err(NtStatus::ACCESS_DENIED);
             }
             let handle = handles
                 .open(
@@ -887,6 +894,9 @@ pub fn nt_open_named_event<const N: usize, const H: usize, const ENTRIES: usize>
     };
     if type_tag != ObjectTypeTag::Event {
         return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    if !dispatcher_open_requires_nonzero_access(desired_access) {
+        return Err(NtStatus::ACCESS_DENIED);
     }
     let handle = handles
         .open_checked(
@@ -1674,6 +1684,9 @@ pub fn nt_create_named_semaphore<
             if !request.open_if {
                 return Err(NtStatus::OBJECT_NAME_COLLISION);
             }
+            if !dispatcher_open_requires_nonzero_access(request.desired_access) {
+                return Err(NtStatus::ACCESS_DENIED);
+            }
             let handle = handles
                 .open(
                     objects,
@@ -1767,6 +1780,9 @@ pub fn nt_open_named_semaphore<const N: usize, const H: usize, const ENTRIES: us
     };
     if type_tag != ObjectTypeTag::Semaphore {
         return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    if !dispatcher_open_requires_nonzero_access(desired_access) {
+        return Err(NtStatus::ACCESS_DENIED);
     }
     let handle = handles
         .open_checked(
@@ -2992,6 +3008,9 @@ pub fn nt_create_named_timer<
             if metadata != u64::from(decoded_type as u8) {
                 return Err(NtStatus::OBJECT_TYPE_MISMATCH);
             }
+            if !dispatcher_open_requires_nonzero_access(request.desired_access) {
+                return Err(NtStatus::ACCESS_DENIED);
+            }
             let handle = handles
                 .open(
                     objects,
@@ -3082,6 +3101,9 @@ pub fn nt_open_named_timer<const N: usize, const H: usize, const ENTRIES: usize>
     };
     if type_tag != ObjectTypeTag::Timer {
         return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    if !dispatcher_open_requires_nonzero_access(desired_access) {
+        return Err(NtStatus::ACCESS_DENIED);
     }
     let handle = handles
         .open_checked(
@@ -8840,6 +8862,169 @@ mod tests {
             objects.references(created.object, ObjectTypeTag::Semaphore),
             Ok(1)
         );
+    }
+
+    #[test]
+    fn dispatcher_zero_access_open_is_rejected_while_create_zero_is_accepted() {
+        let mut objects = ObjectTable::<8>::new();
+        let mut handles = HandleTable::<16>::new();
+        let mut events = EventObjectTable::<2, 2>::new();
+        let mut semaphores = SemaphoreObjectTable::<2, 2>::new();
+        let mut timers = TimerObjectTable::<2, 2>::new();
+        let mut directory = crate::object_namespace::ObjectDirectory::<4>::new(true);
+        let event = nt_create_named_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            &mut directory,
+            named_request("ZeroEvent", 0, false),
+        )
+        .unwrap();
+        let semaphore = nt_create_named_semaphore(
+            &mut objects,
+            &mut handles,
+            &mut semaphores,
+            &mut directory,
+            named_semaphore_request("ZeroSemaphore", false),
+        )
+        .unwrap();
+        let timer = nt_create_named_timer(
+            &mut objects,
+            &mut handles,
+            &mut timers,
+            &mut directory,
+            named_timer_request("ZeroTimer", false),
+        )
+        .unwrap();
+        assert_eq!(
+            nt_open_named_event(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "ZeroEvent",
+                0,
+                true,
+                &[]
+            ),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            nt_open_named_semaphore(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "ZeroSemaphore",
+                0,
+                true,
+                &[],
+            ),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            nt_open_named_timer(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "ZeroTimer",
+                0,
+                true,
+                &[]
+            ),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        assert_eq!(
+            nt_open_named_event(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "MissingZeroEvent",
+                0,
+                true,
+                &[],
+            ),
+            Err(NtStatus::OBJECT_NAME_NOT_FOUND)
+        );
+        assert_eq!(
+            nt_open_named_event(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "ZeroEvent",
+                EVENT_QUERY_STATE,
+                true,
+                &[],
+            )
+            .unwrap()
+            .1,
+            event.object
+        );
+        assert_eq!(
+            nt_open_named_semaphore(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "ZeroSemaphore",
+                SEMAPHORE_QUERY_STATE,
+                true,
+                &[],
+            )
+            .unwrap()
+            .1,
+            semaphore.object
+        );
+        assert_eq!(
+            nt_open_named_timer(
+                &mut objects,
+                &mut handles,
+                &directory,
+                "ZeroTimer",
+                TIMER_QUERY_STATE,
+                true,
+                &[],
+            )
+            .unwrap()
+            .1,
+            timer.object
+        );
+        let mut event_open = named_request("ZeroEvent", 0, true);
+        event_open.desired_access = 0;
+        assert_eq!(
+            nt_create_named_event(
+                &mut objects,
+                &mut handles,
+                &mut events,
+                &mut directory,
+                event_open,
+            ),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        let mut semaphore_open = named_semaphore_request("ZeroSemaphore", true);
+        semaphore_open.desired_access = 0;
+        assert_eq!(
+            nt_create_named_semaphore(
+                &mut objects,
+                &mut handles,
+                &mut semaphores,
+                &mut directory,
+                semaphore_open,
+            ),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        let mut timer_open = named_timer_request("ZeroTimer", true);
+        timer_open.desired_access = 0;
+        assert_eq!(
+            nt_create_named_timer(
+                &mut objects,
+                &mut handles,
+                &mut timers,
+                &mut directory,
+                timer_open,
+            ),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        nt_create_event(&mut objects, &mut handles, &mut events, 0, 0, false).unwrap();
+        nt_create_semaphore(&mut objects, &mut handles, &mut semaphores, 0, 1, 2).unwrap();
+        nt_create_timer(&mut objects, &mut handles, &mut timers, 0, 0).unwrap();
     }
 
     #[test]
