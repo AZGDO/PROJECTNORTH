@@ -4298,6 +4298,17 @@ pub const THREAD_HIDE_FROM_DEBUGGER_INFORMATION_CLASS: u32 = 17;
 pub const THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS: u32 = 18;
 pub const THREAD_IS_TERMINATED_INFORMATION_CLASS: u32 = 20;
 pub const THREAD_IO_PRIORITY_INFORMATION_CLASS: u32 = 22;
+pub const THREAD_PAGE_PRIORITY_INFORMATION_CLASS: u32 = 24;
+pub const THREAD_ACTUAL_BASE_PRIORITY_INFORMATION_CLASS: u32 = 25;
+pub const THREAD_COUNTER_PROFILING_INFORMATION_CLASS: u32 = 32;
+pub const THREAD_IDEAL_PROCESSOR_EX_INFORMATION_CLASS: u32 = 33;
+pub const THREAD_CPU_ACCOUNTING_INFORMATION_CLASS: u32 = 34;
+pub const THREAD_SUSPEND_COUNT_INFORMATION_CLASS: u32 = 35;
+pub const THREAD_HETEROGENEOUS_CPU_POLICY_INFORMATION_CLASS: u32 = 36;
+pub const THREAD_SELECTED_CPU_SETS_INFORMATION_CLASS: u32 = 39;
+pub const THREAD_DYNAMIC_CODE_POLICY_INFORMATION_CLASS: u32 = 42;
+pub const THREAD_EXPLICIT_CASE_SENSITIVITY_INFORMATION_CLASS: u32 = 43;
+pub const THREAD_SUBSYSTEM_INFORMATION_CLASS: u32 = 45;
 pub const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
 pub const PROCESS_BASIC_INFORMATION_BYTES: usize = 48;
 pub const PROCESS_EXTENDED_BASIC_INFORMATION_BYTES: usize = 64;
@@ -4477,6 +4488,15 @@ pub fn thread_query_access_allowed(information_class: u32, access: u32) -> bool 
             | THREAD_PRIORITY_BOOST_INFORMATION_CLASS
             | THREAD_IS_TERMINATED_INFORMATION_CLASS
             | THREAD_IO_PRIORITY_INFORMATION_CLASS
+            | THREAD_PAGE_PRIORITY_INFORMATION_CLASS
+            | THREAD_ACTUAL_BASE_PRIORITY_INFORMATION_CLASS
+            | THREAD_IDEAL_PROCESSOR_EX_INFORMATION_CLASS
+            | THREAD_SUSPEND_COUNT_INFORMATION_CLASS
+            | THREAD_HETEROGENEOUS_CPU_POLICY_INFORMATION_CLASS
+            | THREAD_SELECTED_CPU_SETS_INFORMATION_CLASS
+            | THREAD_DYNAMIC_CODE_POLICY_INFORMATION_CLASS
+            | THREAD_EXPLICIT_CASE_SENSITIVITY_INFORMATION_CLASS
+            | THREAD_SUBSYSTEM_INFORMATION_CLASS
     ) && access & THREAD_QUERY_LIMITED_INFORMATION_ACCESS != 0
 }
 
@@ -4655,6 +4675,36 @@ pub fn validate_thread_query_class_length(
         | THREAD_IO_PRIORITY_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         THREAD_HIDE_FROM_DEBUGGER_INFORMATION_CLASS if length == 1 => Ok(()),
         THREAD_HIDE_FROM_DEBUGGER_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_PAGE_PRIORITY_INFORMATION_CLASS
+        | THREAD_ACTUAL_BASE_PRIORITY_INFORMATION_CLASS
+        | THREAD_IDEAL_PROCESSOR_EX_INFORMATION_CLASS
+        | THREAD_SUSPEND_COUNT_INFORMATION_CLASS
+        | THREAD_HETEROGENEOUS_CPU_POLICY_INFORMATION_CLASS
+        | THREAD_DYNAMIC_CODE_POLICY_INFORMATION_CLASS
+        | THREAD_EXPLICIT_CASE_SENSITIVITY_INFORMATION_CLASS
+        | THREAD_SUBSYSTEM_INFORMATION_CLASS
+            if length == 4 =>
+        {
+            Ok(())
+        }
+        THREAD_PAGE_PRIORITY_INFORMATION_CLASS
+        | THREAD_ACTUAL_BASE_PRIORITY_INFORMATION_CLASS
+        | THREAD_IDEAL_PROCESSOR_EX_INFORMATION_CLASS
+        | THREAD_SUSPEND_COUNT_INFORMATION_CLASS
+        | THREAD_HETEROGENEOUS_CPU_POLICY_INFORMATION_CLASS
+        | THREAD_DYNAMIC_CODE_POLICY_INFORMATION_CLASS
+        | THREAD_EXPLICIT_CASE_SENSITIVITY_INFORMATION_CLASS
+        | THREAD_SUBSYSTEM_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_COUNTER_PROFILING_INFORMATION_CLASS if length == 1 => Ok(()),
+        THREAD_COUNTER_PROFILING_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_CPU_ACCOUNTING_INFORMATION_CLASS if length != 0 => Ok(()),
+        THREAD_CPU_ACCOUNTING_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_SELECTED_CPU_SETS_INFORMATION_CLASS
+            if length == 0 || (length <= 256 && length & 7 == 0) =>
+        {
+            Ok(())
+        }
+        THREAD_SELECTED_CPU_SETS_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         _ => Err(NtStatus::INVALID_INFO_CLASS),
     }
 }
@@ -4664,6 +4714,57 @@ pub fn nt_query_thread_basic_information(
     output: &mut [u8],
     return_length: &mut usize,
 ) -> NtStatus {
+    if matches!(
+        information_class,
+        THREAD_PAGE_PRIORITY_INFORMATION_CLASS
+            | THREAD_ACTUAL_BASE_PRIORITY_INFORMATION_CLASS
+            | THREAD_IDEAL_PROCESSOR_EX_INFORMATION_CLASS
+            | THREAD_SUSPEND_COUNT_INFORMATION_CLASS
+            | THREAD_HETEROGENEOUS_CPU_POLICY_INFORMATION_CLASS
+            | THREAD_DYNAMIC_CODE_POLICY_INFORMATION_CLASS
+            | THREAD_EXPLICIT_CASE_SENSITIVITY_INFORMATION_CLASS
+            | THREAD_SUBSYSTEM_INFORMATION_CLASS
+    ) {
+        if output.len() != 4 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        let value: u32 = match information_class {
+            THREAD_PAGE_PRIORITY_INFORMATION_CLASS => 2,
+            THREAD_ACTUAL_BASE_PRIORITY_INFORMATION_CLASS => 6,
+            THREAD_IDEAL_PROCESSOR_EX_INFORMATION_CLASS => 0x1_0000,
+            THREAD_HETEROGENEOUS_CPU_POLICY_INFORMATION_CLASS => 5,
+            _ => 0,
+        };
+        output.copy_from_slice(&value.to_le_bytes());
+        *return_length = 4;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == THREAD_COUNTER_PROFILING_INFORMATION_CLASS {
+        if output.len() != 1 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[0] = 0;
+        *return_length = 1;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == THREAD_CPU_ACCOUNTING_INFORMATION_CLASS {
+        if output.is_empty() {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[0] = 0;
+        *return_length = 1;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == THREAD_SELECTED_CPU_SETS_INFORMATION_CLASS {
+        if !output.is_empty() && (output.len() > 256 || output.len() & 7 != 0) {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        if !output.is_empty() {
+            output[0..8].copy_from_slice(&0u64.to_le_bytes());
+        }
+        *return_length = 8;
+        return NtStatus::SUCCESS;
+    }
     if matches!(
         information_class,
         THREAD_PERFORMANCE_COUNT_INFORMATION_CLASS
@@ -10639,6 +10740,97 @@ mod tests {
         assert_eq!(
             nt_set_process_priority_boost(&[0; 3]),
             NtStatus::INFO_LENGTH_MISMATCH
+        );
+    }
+
+    #[test]
+    fn compact_scalar_thread_query_classes_follow_length_access_and_write_quirks() {
+        for (class, value) in [
+            (THREAD_PAGE_PRIORITY_INFORMATION_CLASS, 2u32),
+            (THREAD_ACTUAL_BASE_PRIORITY_INFORMATION_CLASS, 6),
+            (THREAD_IDEAL_PROCESSOR_EX_INFORMATION_CLASS, 0x1_0000),
+            (THREAD_SUSPEND_COUNT_INFORMATION_CLASS, 0),
+            (THREAD_HETEROGENEOUS_CPU_POLICY_INFORMATION_CLASS, 5),
+            (THREAD_DYNAMIC_CODE_POLICY_INFORMATION_CLASS, 0),
+            (THREAD_EXPLICIT_CASE_SENSITIVITY_INFORMATION_CLASS, 0),
+            (THREAD_SUBSYSTEM_INFORMATION_CLASS, 0),
+        ] {
+            let mut output = [0xa5u8; 4];
+            let mut return_length = 0usize;
+            assert_eq!(
+                nt_query_thread_basic_information(class, &mut output, &mut return_length),
+                NtStatus::SUCCESS
+            );
+            assert_eq!(output, value.to_le_bytes());
+            assert_eq!(return_length, 4);
+            assert!(thread_query_access_allowed(
+                class,
+                THREAD_QUERY_LIMITED_INFORMATION_ACCESS
+            ));
+            assert!(!thread_query_access_allowed(class, 0));
+        }
+
+        let mut output = [0xa5u8; 2];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_thread_basic_information(
+                THREAD_COUNTER_PROFILING_INFORMATION_CLASS,
+                &mut output[..1],
+                &mut return_length
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(output[0], 0);
+        assert_eq!(return_length, 1);
+        assert!(!thread_query_access_allowed(
+            THREAD_COUNTER_PROFILING_INFORMATION_CLASS,
+            THREAD_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
+        assert!(thread_query_access_allowed(
+            THREAD_COUNTER_PROFILING_INFORMATION_CLASS,
+            THREAD_QUERY_INFORMATION_ACCESS
+        ));
+
+        output.fill(0xa5);
+        return_length = 0;
+        assert_eq!(
+            nt_query_thread_basic_information(
+                THREAD_CPU_ACCOUNTING_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(output, [0, 0xa5]);
+        assert_eq!(return_length, 1);
+        assert!(!thread_query_access_allowed(
+            THREAD_CPU_ACCOUNTING_INFORMATION_CLASS,
+            THREAD_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
+
+        output.fill(0xa5);
+        return_length = 0;
+        assert_eq!(
+            nt_query_thread_basic_information(
+                THREAD_SELECTED_CPU_SETS_INFORMATION_CLASS,
+                &mut output[..0],
+                &mut return_length
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 8);
+        assert_eq!(output, [0xa5, 0xa5]);
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_SELECTED_CPU_SETS_INFORMATION_CLASS, 256),
+            Ok(())
+        );
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_SELECTED_CPU_SETS_INFORMATION_CLASS, 264),
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        );
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_SELECTED_CPU_SETS_INFORMATION_CLASS, 12),
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
         );
     }
 

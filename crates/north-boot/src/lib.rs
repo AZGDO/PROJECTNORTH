@@ -8943,8 +8943,14 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         } else {
             0xffff_ffff_ffff_ffffu64
         };
-        let unaligned_output_allowed = !is_thread
-            && argument1 as u32 == north_core::system_calls::PROCESS_UNKNOWN87_INFORMATION_CLASS;
+        let unaligned_output_allowed = (!is_thread
+            && argument1 as u32 == north_core::system_calls::PROCESS_UNKNOWN87_INFORMATION_CLASS)
+            || (is_thread
+                && matches!(
+                    argument1 as u32,
+                    north_core::system_calls::THREAD_COUNTER_PROFILING_INFORMATION_CLASS
+                        | north_core::system_calls::THREAD_CPU_ACCOUNTING_INFORMATION_CLASS
+                ));
         if !unaligned_output_allowed && argument2 & 3 != 0 {
             return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
         }
@@ -8986,10 +8992,22 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
             }
         }
-        if argument3 > 512 {
+        let large_length_allowed = is_thread
+            && argument1 as u32
+                == north_core::system_calls::THREAD_CPU_ACCOUNTING_INFORMATION_CLASS;
+        if argument3 > 512 && !large_length_allowed {
             return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
         }
-        if !unsafe { probe_user_writable_memory(root, argument2, argument3 as usize) } {
+        let thread39 = is_thread
+            && argument1 as u32
+                == north_core::system_calls::THREAD_SELECTED_CPU_SETS_INFORMATION_CLASS;
+        let output_probe_length = if large_length_allowed {
+            usize::from(argument3 != 0)
+        } else {
+            argument3 as usize
+        };
+        if !thread39 && !unsafe { probe_user_writable_memory(root, argument2, output_probe_length) }
+        {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let mut output = [0u8; 512];
@@ -9043,12 +9061,15 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             let image_pointer = argument2.wrapping_add(16).to_le_bytes();
             output[8..16].copy_from_slice(&image_pointer);
         }
-        let copyback_length = if !is_thread
-            && matches!(
-                argument1 as u32,
-                north_core::system_calls::PROCESS_UNKNOWN87_INFORMATION_CLASS
-                    | north_core::system_calls::PROCESS_UNKNOWN96_INFORMATION_CLASS
-            ) {
+        let copyback_length = if (is_thread
+            && argument1 as u32
+                == north_core::system_calls::THREAD_CPU_ACCOUNTING_INFORMATION_CLASS)
+            || (!is_thread
+                && matches!(
+                    argument1 as u32,
+                    north_core::system_calls::PROCESS_UNKNOWN87_INFORMATION_CLASS
+                        | north_core::system_calls::PROCESS_UNKNOWN96_INFORMATION_CLASS
+                )) {
             1
         } else if !is_thread
             && matches!(

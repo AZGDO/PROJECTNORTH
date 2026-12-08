@@ -1,0 +1,20 @@
+id = "NT-PS-0110"
+title = "Compact scalar thread query classes"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_thread_compact_scalar_query.py: Windows length/alignment/access evidence", "cargo test --workspace: compact scalar thread query output quirks", "scripts/run_boot_proof.py: syscall regression proof"]
+
+[behavior]
+summary = "NtQueryInformationThread classes 24 (page priority), 25 (actual base priority), 33 (ideal processor number), 35 (suspend count), 36 (heterogeneous CPU policy), 42 (dynamic code policy), 43 (explicit case sensitivity), and 45 (subsystem information) require exactly four bytes and four-byte output alignment. On the probed initial thread they respectively return 2, 6, a PROCESSOR_NUMBER encoding with processor number one in group zero, 0, 5, 0, 0, and 0, with ReturnLength four. Class 32 (counter profiling) requires exactly one byte, is byte-aligned, writes zero, and requires THREAD_QUERY_INFORMATION rather than only THREAD_QUERY_LIMITED_INFORMATION. Class 34 (CPU accounting information) accepts every nonzero length, is byte-aligned, writes only the first byte as zero, reports ReturnLength one, preserves the output tail, and likewise requires full THREAD_QUERY_INFORMATION. Class 39 (selected CPU sets) accepts length zero or a positive multiple of eight through 256 bytes. Length zero succeeds without touching even an invalid output pointer and reports eight; valid nonzero lengths write exactly the first eight bytes as zero, report eight, and preserve the tail. Nonzero class-39 output requires four-byte alignment. Null ReturnLength is accepted. An invalid ReturnLength pointer fails before output mutation. For nonzero-length class-39 output faults, Windows writes ReturnLength eight before reporting STATUS_ACCESS_VIOLATION; for the fixed scalar classes the output fault leaves ReturnLength unchanged. Incorrect lengths return STATUS_INFO_LENGTH_MISMATCH without changing ReturnLength. Real zero-access thread handles fail with STATUS_ACCESS_DENIED. Classes besides 32/34 also succeed with THREAD_QUERY_LIMITED_INFORMATION."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "single initial thread proof identity", "fixed proof processor topology"]
+requirements = ["implement exact scalar values and lengths", "implement byte-aligned classes 32/34", "write only observed bytes and preserve tails", "implement selected-CPU-set zero-length and multiple-of-eight length rules", "implement class-specific query versus limited-query access", "preserve ReturnLength mutation ordering for output and ReturnLength faults"]
+uncertainty = ["semantic class names follow public independent class-number research but behavior here is established black-box; mutable/per-thread state, real processor topology, ideal-processor semantics, dynamic code policy mutation, CPU-set mutation, SMP behavior, exact partial-page probing for overlarge class-34 lengths, and ring3 end-to-end proof remain unimplemented because the main proof image is at its eight-page cap"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0110-blackbox-thread-compact-scalar-query.json"
+script = "scripts/probe_nt_thread_compact_scalar_query.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied."
