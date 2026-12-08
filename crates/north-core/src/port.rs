@@ -514,6 +514,210 @@ impl<const N: usize> Default for PortReceiveWaiterTable<N> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PortConnectWaiter {
+    thread: usize,
+    client_object: usize,
+    server_object: usize,
+    client_handle: u32,
+    max_message_length: usize,
+    continuation: PortWaitContinuation,
+    accepted: bool,
+    terminal_status: Option<NtStatus>,
+}
+
+/// Snapshot consumed by the syscall continuation after a synchronous connect
+/// waiter resumes. Output memory remains caller-owned; the core records only
+/// the opaque continuation addresses needed by the syscall layer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PortConnectWaiterSnapshot {
+    pub thread: usize,
+    pub client_object: usize,
+    pub server_object: usize,
+    pub client_handle: u32,
+    pub max_message_length: usize,
+    pub output_address: u64,
+    pub address_space_root: u64,
+    pub accepted: bool,
+    pub terminal_status: Option<NtStatus>,
+}
+
+/// Fixed-capacity registry of threads blocked in NtConnectPort. Acceptance,
+/// rejection, and server-port destruction stage completion in kernel-owned
+/// waiter storage; the resumed client continuation performs user-memory writes.
+#[derive(Clone, Copy, Debug)]
+pub struct PortConnectWaiterTable<const N: usize> {
+    entries: [Option<PortConnectWaiter>; N],
+}
+
+impl<const N: usize> PortConnectWaiterTable<N> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { entries: [None; N] }
+    }
+
+    #[must_use]
+    pub fn contains_thread(&self, thread: usize) -> bool {
+        self.entries
+            .iter()
+            .flatten()
+            .any(|waiter| waiter.thread == thread)
+    }
+
+    #[must_use]
+    pub fn has_capacity_for(&self, thread: usize) -> bool {
+        self.contains_thread(thread) || self.entries.iter().any(Option::is_none)
+    }
+
+    pub fn insert(
+        &mut self,
+        thread: usize,
+        client_object: usize,
+        server_object: usize,
+        client_handle: u32,
+        max_message_length: usize,
+        continuation: PortWaitContinuation,
+    ) -> Result<(), NtStatus> {
+        if self.contains_thread(thread) {
+            return Err(NtStatus::UNSUCCESSFUL);
+        }
+        let Some(slot) = self.entries.iter_mut().find(|slot| slot.is_none()) else {
+            return Err(NtStatus::INSUFFICIENT_RESOURCES);
+        };
+        *slot = Some(PortConnectWaiter {
+            thread,
+            client_object,
+            server_object,
+            client_handle,
+            max_message_length,
+            continuation,
+            accepted: false,
+            terminal_status: None,
+        });
+        Ok(())
+    }
+
+    pub fn remove(&mut self, thread: usize) -> bool {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|slot| slot.is_some_and(|waiter| waiter.thread == thread))
+        else {
+            return false;
+        };
+        self.entries[index] = None;
+        true
+    }
+
+    fn snapshot_waiter(waiter: &PortConnectWaiter) -> PortConnectWaiterSnapshot {
+        PortConnectWaiterSnapshot {
+            thread: waiter.thread,
+            client_object: waiter.client_object,
+            server_object: waiter.server_object,
+            client_handle: waiter.client_handle,
+            max_message_length: waiter.max_message_length,
+            output_address: waiter.continuation.output_address,
+            address_space_root: waiter.continuation.address_space_root,
+            accepted: waiter.accepted,
+            terminal_status: waiter.terminal_status,
+        }
+    }
+
+    /// Consume a completed waiter for a resumed thread. Incomplete waiters stay
+    /// registered so a spurious scheduler resume cannot fabricate a connection.
+    pub fn take_completed(&mut self, thread: usize) -> Option<PortConnectWaiterSnapshot> {
+        let index = self.entries.iter().position(|slot| {
+            slot.is_some_and(|waiter| {
+                waiter.thread == thread && (waiter.accepted || waiter.terminal_status.is_some())
+            })
+        })?;
+        let waiter = self.entries[index].take()?;
+        Some(Self::snapshot_waiter(&waiter))
+    }
+
+    /// Stage successful acceptance for the client object and wake its thread
+    /// when it is already waiting. Staging before the wake preserves the
+    /// completion even on implementations where acceptance can race blocking.
+    pub fn complete_client<const THREADS: usize>(
+        &mut self,
+        client_object: usize,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> bool {
+        let Some(waiter) = self
+            .entries
+            .iter_mut()
+            .flatten()
+            .find(|waiter| waiter.client_object == client_object)
+        else {
+            return false;
+        };
+        waiter.accepted = true;
+        if scheduler
+            .thread(waiter.thread)
+            .is_ok_and(|thread| thread.state == ThreadState::Waiting)
+        {
+            let _ = scheduler.wake(waiter.thread);
+        }
+        true
+    }
+
+    /// Stage terminal connection failure for one client object.
+    pub fn fail_client<const THREADS: usize>(
+        &mut self,
+        client_object: usize,
+        status: NtStatus,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> bool {
+        let Some(waiter) = self
+            .entries
+            .iter_mut()
+            .flatten()
+            .find(|waiter| waiter.client_object == client_object)
+        else {
+            return false;
+        };
+        waiter.terminal_status = Some(status);
+        if scheduler
+            .thread(waiter.thread)
+            .is_ok_and(|thread| thread.state == ThreadState::Waiting)
+        {
+            let _ = scheduler.wake(waiter.thread);
+        }
+        true
+    }
+
+    /// Stage terminal connection failure for every client still pending on a
+    /// destroyed server connection port. Returns the number of affected waiters.
+    pub fn fail_server<const THREADS: usize>(
+        &mut self,
+        server_object: usize,
+        status: NtStatus,
+        scheduler: &mut Scheduler<THREADS>,
+    ) -> usize {
+        let mut completed = 0usize;
+        for waiter in self.entries.iter_mut().flatten() {
+            if waiter.server_object != server_object || waiter.accepted {
+                continue;
+            }
+            waiter.terminal_status = Some(status);
+            completed += 1;
+            if scheduler
+                .thread(waiter.thread)
+                .is_ok_and(|thread| thread.state == ThreadState::Waiting)
+            {
+                let _ = scheduler.wake(waiter.thread);
+            }
+        }
+        completed
+    }
+}
+
+impl<const N: usize> Default for PortConnectWaiterTable<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Construct the narrow x64 connection-request envelope shape observed in
 /// NT-LPC-0005: a 0x28-byte header, type 0xa, a nonzero message-id slot, and
 /// raw connection payload bytes after the header. Client identity is copied
@@ -1440,6 +1644,103 @@ pub fn nt_connect_port_with_receive_waiters<
     Ok(result)
 }
 
+fn rollback_queued_connect<
+    const OBJS: usize,
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+>(
+    objects: &mut ObjectTable<OBJS>,
+    handles: &mut HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    result: PortConnectResult,
+) {
+    let _ = ports.remove_pending_connection(result.server_object, result.client_object);
+    let _ = handles.close(objects, result.client_handle);
+    ports.remove_for_object(result.client_object);
+}
+
+/// Scheduler-integrated synchronous NtConnectPort foundation. The client
+/// endpoint and offer are created first, the waiter is registered before any
+/// listener wakeup, and the current thread blocks until accept, reject, or
+/// server-port destruction stages completion. STATUS_PENDING is internal:
+/// the syscall layer performs the cooperative switch and resumes through
+/// PortConnectWaiterTable::take_completed.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_connect_port_blocking<
+    const OBJS: usize,
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+    const ENTRIES: usize,
+    const THREADS: usize,
+    const RECEIVE_WAITERS: usize,
+    const CONNECT_WAITERS: usize,
+>(
+    objects: &mut ObjectTable<OBJS>,
+    handles: &mut HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    directory: &ObjectDirectory<ENTRIES>,
+    receive_waiters: &mut PortReceiveWaiterTable<RECEIVE_WAITERS>,
+    connect_waiters: &mut PortConnectWaiterTable<CONNECT_WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    server_name: &str,
+    desired_access: u32,
+    connect_message: Option<&[u8]>,
+    case_insensitive: bool,
+    continuation: PortWaitContinuation,
+) -> Result<PortConnectResult, NtStatus> {
+    let Some(thread) = scheduler.current_thread() else {
+        return Err(NtStatus::UNSUCCESSFUL);
+    };
+    let running = scheduler
+        .thread(thread)
+        .is_ok_and(|thread| thread.state == ThreadState::Running);
+    if !running {
+        return Err(NtStatus::UNSUCCESSFUL);
+    }
+    if !connect_waiters.has_capacity_for(thread) {
+        return Err(NtStatus::INSUFFICIENT_RESOURCES);
+    }
+    let result = nt_connect_port(
+        objects,
+        handles,
+        ports,
+        directory,
+        server_name,
+        desired_access,
+        connect_message,
+        case_insensitive,
+        fixed_model_sender_identity(thread),
+    )?;
+    let max_message_length = ports
+        .snapshot(result.server_object)
+        .map(|snapshot| snapshot.max_message_length)
+        .unwrap_or(PORT_MAX_MESSAGE_LENGTH);
+    if let Err(status) = connect_waiters.insert(
+        thread,
+        result.client_object,
+        result.server_object,
+        result.client_handle,
+        max_message_length,
+        continuation,
+    ) {
+        rollback_queued_connect(objects, handles, ports, result);
+        return Err(status);
+    }
+    let _ = receive_waiters.wake_receiver(result.server_object, scheduler);
+    match scheduler.block_current() {
+        Ok(_) => Err(NtStatus::PENDING),
+        Err(_) => {
+            connect_waiters.remove(thread);
+            rollback_queued_connect(objects, handles, ports, result);
+            Err(NtStatus::UNSUCCESSFUL)
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct PortConnectionRequest {
     pub client_object: usize,
@@ -1672,6 +1973,51 @@ pub fn nt_accept_connect_port_request<
         server_object: server_communication,
         client_object,
     })
+}
+
+/// Accept/reject variant that completes the synchronous client waiter after
+/// the deterministic port-state transition. Successful acceptance is the
+/// NT-LPC-0016 release point; rejection completes with connection-refused.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_accept_connect_port_request_with_connect_waiters<
+    const OBJS: usize,
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+    const THREADS: usize,
+    const CONNECT_WAITERS: usize,
+>(
+    objects: &mut ObjectTable<OBJS>,
+    handles: &mut HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    connect_waiters: &mut PortConnectWaiterTable<CONNECT_WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    connection_request: &[u8],
+    accept_connection: bool,
+    desired_access: u32,
+) -> Result<PortAcceptOutcome, NtStatus> {
+    let outcome = nt_accept_connect_port_request(
+        objects,
+        handles,
+        ports,
+        connection_request,
+        accept_connection,
+        desired_access,
+    )?;
+    match outcome {
+        PortAcceptOutcome::Accepted { client_object, .. } => {
+            let _ = connect_waiters.complete_client(client_object, scheduler);
+        }
+        PortAcceptOutcome::Rejected { client_object } => {
+            let _ = connect_waiters.fail_client(
+                client_object,
+                NtStatus::PORT_CONNECTION_REFUSED,
+                scheduler,
+            );
+        }
+    }
+    Ok(outcome)
 }
 
 /// Complete a client connection. NT-LPC-0003 records that completing an idle
@@ -2412,6 +2758,55 @@ pub fn nt_close_port_with_waiters_and_namespace<
         Ok(true) => NtStatus::SUCCESS,
         Err(_) => NtStatus::INVALID_HANDLE,
     }
+}
+
+/// Close variant that also completes clients still blocked in synchronous
+/// NtConnectPort when the server connection port reaches final handle close.
+/// Listener close wakeup remains STATUS_PORT_CLOSED; pending clients observe
+/// the probed connection-refused status instead.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_close_port_with_connect_waiters_and_namespace<
+    const OBJS: usize,
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+    const THREADS: usize,
+    const RECEIVE_WAITERS: usize,
+    const CONNECT_WAITERS: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut ObjectTable<OBJS>,
+    handles: &mut HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    receive_waiters: &mut PortReceiveWaiterTable<RECEIVE_WAITERS>,
+    connect_waiters: &mut PortConnectWaiterTable<CONNECT_WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    directory: &mut ObjectDirectory<ENTRIES>,
+    handle: u32,
+) -> NtStatus {
+    let object = handles.resolve(handle, ObjectTypeTag::Port, 0).ok();
+    let final_handle = object
+        .is_some_and(|object| handles.handle_count_for_object(object, ObjectTypeTag::Port) == 1);
+    let connection_port = object
+        .and_then(|object| ports.snapshot(object))
+        .is_some_and(|snapshot| snapshot.kind == PortKind::Connection);
+    let status = nt_close_port_with_waiters_and_namespace(
+        objects,
+        handles,
+        ports,
+        receive_waiters,
+        scheduler,
+        directory,
+        handle,
+    );
+    if status == NtStatus::SUCCESS && final_handle && connection_port {
+        if let Some(object) = object {
+            let _ =
+                connect_waiters.fail_server(object, NtStatus::PORT_CONNECTION_REFUSED, scheduler);
+        }
+    }
+    status
 }
 
 #[cfg(test)]
@@ -3816,6 +4211,170 @@ mod tests {
             u16::from_le_bytes([message.bytes()[4], message.bytes()[5]]),
             PORT_MESSAGE_TYPE_CONNECTION_REQUEST
         );
+    }
+
+    #[test]
+    fn synchronous_connect_releases_on_accept_not_listen_or_complete() {
+        let (mut objects, mut handles, mut ports, directory, listener_handle) = listener();
+        let mut scheduler = Scheduler::<2>::new();
+        let client_thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next().unwrap(), client_thread);
+        let server_thread = scheduler.spawn(8, 1).unwrap();
+        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
+        let mut connect_waiters = PortConnectWaiterTable::<1>::new();
+        let continuation = PortWaitContinuation {
+            output_address: 0x6161_1000,
+            address_space_root: 0x4444,
+        };
+        assert_eq!(
+            nt_connect_port_blocking(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                &directory,
+                &mut receive_waiters,
+                &mut connect_waiters,
+                &mut scheduler,
+                "northport",
+                PORT_ALL_ACCESS,
+                None,
+                true,
+                continuation,
+            ),
+            Err(NtStatus::PENDING)
+        );
+        assert_eq!(scheduler.current_thread(), Some(server_thread));
+        assert_eq!(
+            scheduler.thread(client_thread).unwrap().state,
+            ThreadState::Waiting
+        );
+
+        let request = nt_listen_port(&handles, &mut ports, listener_handle).unwrap();
+        assert_eq!(
+            scheduler.thread(client_thread).unwrap().state,
+            ThreadState::Waiting
+        );
+        assert_eq!(connect_waiters.take_completed(client_thread), None);
+        let request_bytes = request.message.unwrap().bytes().to_vec();
+        let outcome = nt_accept_connect_port_request_with_connect_waiters(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            &mut connect_waiters,
+            &mut scheduler,
+            &request_bytes,
+            true,
+            PORT_ALL_ACCESS,
+        )
+        .unwrap();
+        let PortAcceptOutcome::Accepted {
+            server_handle,
+            client_object,
+            ..
+        } = outcome
+        else {
+            panic!("accept must succeed");
+        };
+        assert_eq!(
+            scheduler.thread(client_thread).unwrap().state,
+            ThreadState::Ready
+        );
+        let completed = connect_waiters.take_completed(client_thread).unwrap();
+        assert!(completed.accepted);
+        assert_eq!(completed.terminal_status, None);
+        assert_eq!(completed.client_object, client_object);
+        assert_eq!(completed.max_message_length, PORT_MAX_MESSAGE_LENGTH);
+        assert_eq!(completed.output_address, continuation.output_address);
+        assert_ne!(completed.client_handle, 0);
+        assert_eq!(
+            nt_complete_connect_port(&handles, &mut ports, server_handle),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(connect_waiters.take_completed(client_thread), None);
+    }
+
+    #[test]
+    fn synchronous_connect_reject_and_server_close_complete_with_refusal() {
+        for reject in [true, false] {
+            let (mut objects, mut handles, mut ports, mut directory, listener_handle) = listener();
+            let mut scheduler = Scheduler::<2>::new();
+            let client_thread = scheduler.spawn(8, 1).unwrap();
+            assert_eq!(scheduler.schedule_next().unwrap(), client_thread);
+            let _server_thread = scheduler.spawn(8, 1).unwrap();
+            let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
+            let mut connect_waiters = PortConnectWaiterTable::<1>::new();
+            let continuation = PortWaitContinuation {
+                output_address: 0x6262_1000,
+                address_space_root: 0,
+            };
+            assert_eq!(
+                nt_connect_port_blocking(
+                    &mut objects,
+                    &mut handles,
+                    &mut ports,
+                    &directory,
+                    &mut receive_waiters,
+                    &mut connect_waiters,
+                    &mut scheduler,
+                    "northport",
+                    PORT_ALL_ACCESS,
+                    None,
+                    true,
+                    continuation,
+                ),
+                Err(NtStatus::PENDING)
+            );
+            if reject {
+                let request = nt_listen_port(&handles, &mut ports, listener_handle).unwrap();
+                let request_bytes = request.message.unwrap().bytes().to_vec();
+                let outcome = nt_accept_connect_port_request_with_connect_waiters(
+                    &mut objects,
+                    &mut handles,
+                    &mut ports,
+                    &mut connect_waiters,
+                    &mut scheduler,
+                    &request_bytes,
+                    false,
+                    PORT_ALL_ACCESS,
+                )
+                .unwrap();
+                assert!(matches!(outcome, PortAcceptOutcome::Rejected { .. }));
+                let completed = connect_waiters.take_completed(client_thread).unwrap();
+                assert!(!completed.accepted);
+                assert_eq!(
+                    completed.terminal_status,
+                    Some(NtStatus::PORT_CONNECTION_REFUSED)
+                );
+                assert_eq!(
+                    scheduler.thread(client_thread).unwrap().state,
+                    ThreadState::Ready
+                );
+                continue;
+            }
+            assert_eq!(
+                nt_close_port_with_connect_waiters_and_namespace(
+                    &mut objects,
+                    &mut handles,
+                    &mut ports,
+                    &mut receive_waiters,
+                    &mut connect_waiters,
+                    &mut scheduler,
+                    &mut directory,
+                    listener_handle,
+                ),
+                NtStatus::SUCCESS
+            );
+            let completed = connect_waiters.take_completed(client_thread).unwrap();
+            assert!(!completed.accepted);
+            assert_eq!(
+                completed.terminal_status,
+                Some(NtStatus::PORT_CONNECTION_REFUSED)
+            );
+            assert_eq!(
+                scheduler.thread(client_thread).unwrap().state,
+                ThreadState::Ready
+            );
+        }
     }
 
     #[test]

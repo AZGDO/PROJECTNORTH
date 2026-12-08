@@ -1,0 +1,39 @@
+id = "NT-LPC-0016"
+title = "Synchronous NtConnectPort wait completion"
+state = "specified"
+owner = "ipc"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/port.rs"
+tests = [
+  "cargo test --workspace: synchronous connect waiter host scheduler tests",
+  "scripts/probe_nt_lpc_connect_wait.py: Windows blocking connect/reject/close evidence",
+]
+
+[behavior]
+summary = "NtConnectPort blocks the calling thread while its connection offer is pending. NtListenPort receiving the offer does not release the client. A successful NtAcceptConnectPort releases the client with STATUS_SUCCESS, writes a nonzero client-port handle, and writes the server maximum message length (0x288 in the probe configuration). NtCompleteConnectPort is not the release point in the observed sequence. Rejecting the offer or final-closing the server connection port releases the client with 0xc0000041 while preserving the caller's output-handle and maximum-length memory. An invalid output-handle pointer fails immediately with STATUS_ACCESS_VIOLATION before a connection offer becomes visible to NtListenPort."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "fresh named connection ports with maximum connection message length 0x100 and maximum message length 0x288",
+  "connection calls use null security quality-of-service, views, connection information, and connection-information length",
+]
+requirements = [
+  "an unaccepted connect remains blocked before and after NtListenPort receives the offer",
+  "successful accept completes the blocked connect exactly once with STATUS_SUCCESS and nonzero client handle output",
+  "successful accept writes maximum message length 0x288 in the probed fixed configuration",
+  "NtCompleteConnectPort after accept succeeds but produces no second connect completion",
+  "rejecting a pending connection completes the client with 0xc0000041 and leaves output memory unchanged",
+  "final server-port close before accept completes the client with 0xc0000041 and leaves output memory unchanged",
+  "invalid client-handle output memory fails before queueing an offer",
+]
+uncertainty = [
+  "the probe names 0xc0000041 STATUS_PORT_CONNECTION_REFUSED from public interface facts but treats the exact numeric value as black-box evidence",
+  "full PORT_VIEW/REMOTE_PORT_VIEW, connection-information, SecurityQos, ALPC-extended connect, cancellation, alertability, and multicomputer racing remain outside this slice",
+  "the fixed model creates an internal handle before wakeup so rollback/exact handle visibility ordering remains a documented implementation approximation",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-LPC-0016-blackbox-connect-wait.json"
+script = "scripts/probe_nt_lpc_connect_wait.py"
+notes = "Controlled Windows black-box probe uses daemon threads and fresh ports. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."
