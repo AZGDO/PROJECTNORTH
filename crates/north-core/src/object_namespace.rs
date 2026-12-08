@@ -337,4 +337,204 @@ mod tests {
         );
         assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(2));
     }
+
+    #[test]
+    fn empty_nul_and_path_separator_names_are_rejected() {
+        let mut objects = ObjectTable::<2>::new();
+        let object = objects.create(ObjectTypeTag::Event).unwrap();
+        let mut directory = ObjectDirectory::<4>::new(true);
+        // Empty names, embedded NULs, and any path separator are InvalidName:
+        // this namespace stores single components, not rooted paths.
+        for name in [
+            "", "\0", "A\0B", "\\", "\\Device", "A\\B", "A\\", "A\\\\B", "\\??\\C:",
+        ] {
+            assert_eq!(
+                directory.insert(&mut objects, name, object, ObjectTypeTag::Event),
+                Err(NamespaceError::InvalidName),
+                "name {name:?} must be rejected"
+            );
+            assert_eq!(directory.lookup(name), Err(NamespaceError::InvalidName));
+            assert_eq!(
+                directory.remove(&mut objects, name),
+                Err(NamespaceError::InvalidName)
+            );
+        }
+        // Root-relative resolution is not implemented, so even a well-formed
+        // absolute path is InvalidName, never NotFound or a successful parse.
+        assert!(directory.is_empty());
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(1));
+    }
+
+    #[test]
+    fn component_length_boundary_is_exact() {
+        let mut objects = ObjectTable::<2>::new();
+        let object = objects.create(ObjectTypeTag::Event).unwrap();
+        let mut directory = ObjectDirectory::<2>::new(true);
+        let max = "a".repeat(MAX_COMPONENT_BYTES);
+        directory
+            .insert(&mut objects, &max, object, ObjectTypeTag::Event)
+            .unwrap();
+        assert_eq!(directory.lookup(&max), Ok((object, ObjectTypeTag::Event)));
+        let over = "a".repeat(MAX_COMPONENT_BYTES + 1);
+        assert_eq!(directory.lookup(&over), Err(NamespaceError::NameTooLong));
+        assert_eq!(
+            directory.insert(&mut objects, &over, object, ObjectTypeTag::Event),
+            Err(NamespaceError::NameTooLong)
+        );
+        // The overlong insert must not leak a reference.
+        assert_eq!(objects.references(object, ObjectTypeTag::Event), Ok(2));
+    }
+
+    #[test]
+    fn non_ascii_names_round_trip_and_case_folding_is_ascii_only() {
+        let mut objects = ObjectTable::<4>::new();
+        let object = objects.create(ObjectTypeTag::Event).unwrap();
+        let mut directory = ObjectDirectory::<4>::new(true);
+        for name in ["Ключ", "日本語", "Ä"] {
+            directory
+                .insert(&mut objects, name, object, ObjectTypeTag::Event)
+                .unwrap();
+            assert_eq!(directory.lookup(name), Ok((object, ObjectTypeTag::Event)));
+        }
+        // eq_ignore_ascii_case folds only ASCII: the German sharp-S and
+        // umlaut pairs are NOT equal in case-insensitive mode. This is the
+        // documented limitation ("full Unicode case mapping is not implemented").
+        assert_eq!(directory.lookup("ä"), Err(NamespaceError::NotFound));
+        assert_eq!(directory.lookup("Ä"), Ok((object, ObjectTypeTag::Event)));
+        // ASCII folding still applies in the same directory.
+        directory
+            .insert(&mut objects, "EventOne", object, ObjectTypeTag::Event)
+            .unwrap();
+        assert_eq!(
+            directory.lookup("EVENTONE"),
+            Ok((object, ObjectTypeTag::Event))
+        );
+    }
+
+    #[test]
+    fn case_sensitivity_is_per_directory_and_per_operation() {
+        let mut objects = ObjectTable::<3>::new();
+        let object = objects.create(ObjectTypeTag::Event).unwrap();
+        let mut insensitive = ObjectDirectory::<2>::new(true);
+        insensitive
+            .insert(&mut objects, "Event", object, ObjectTypeTag::Event)
+            .unwrap();
+        assert!(insensitive.lookup("EVENT").is_ok());
+        // An explicit per-operation override beats the directory default.
+        assert_eq!(
+            insensitive.lookup_with_mode("EVENT", false),
+            Err(NamespaceError::NotFound)
+        );
+
+        let mut sensitive = ObjectDirectory::<2>::new(false);
+        sensitive
+            .insert(&mut objects, "Event", object, ObjectTypeTag::Event)
+            .unwrap();
+        assert_eq!(sensitive.lookup("event"), Err(NamespaceError::NotFound));
+        assert_eq!(
+            sensitive.lookup_with_mode("event", true),
+            Ok((object, ObjectTypeTag::Event))
+        );
+        // Inserting "event" in case-sensitive mode is legal: distinct names.
+        sensitive
+            .insert(&mut objects, "event", object, ObjectTypeTag::Event)
+            .unwrap();
+        assert_eq!(sensitive.len(), 2);
+    }
+
+    #[test]
+    fn missing_entries_and_type_collisions_are_distinguished() {
+        let mut objects = ObjectTable::<4>::new();
+        let event = objects.create(ObjectTypeTag::Event).unwrap();
+        let mutant = objects.create(ObjectTypeTag::Mutant).unwrap();
+        let mut directory = ObjectDirectory::<2>::new(true);
+        directory
+            .insert(&mut objects, "Shared", event, ObjectTypeTag::Event)
+            .unwrap();
+        // Missing single component: NotFound, not InvalidName.
+        assert_eq!(directory.lookup("Shared2"), Err(NamespaceError::NotFound));
+        // Missing intermediate path is still InvalidName because paths are unsupported.
+        assert_eq!(
+            directory.lookup("Shared\\Child"),
+            Err(NamespaceError::InvalidName)
+        );
+        // Same name, different type: TypeMismatch; same type: DuplicateName.
+        assert_eq!(
+            directory.insert(&mut objects, "Shared", mutant, ObjectTypeTag::Mutant),
+            Err(NamespaceError::TypeMismatch)
+        );
+        assert_eq!(
+            directory.insert(&mut objects, "shared", event, ObjectTypeTag::Event),
+            Err(NamespaceError::DuplicateName)
+        );
+        // Failed inserts must not leak references to the rejected object.
+        assert_eq!(objects.references(mutant, ObjectTypeTag::Mutant), Ok(1));
+        assert_eq!(objects.references(event, ObjectTypeTag::Event), Ok(2));
+    }
+
+    #[test]
+    fn symbolic_links_are_stored_not_traversed() {
+        // Symbolic-link traversal and cycle rejection are not implemented:
+        // lookup returns the link object itself and never follows it.
+        let mut objects = ObjectTable::<2>::new();
+        let link = objects.create(ObjectTypeTag::SymbolicLink).unwrap();
+        let mut directory = ObjectDirectory::<2>::new(true);
+        directory
+            .insert(&mut objects, "Link", link, ObjectTypeTag::SymbolicLink)
+            .unwrap();
+        assert_eq!(
+            directory.lookup("Link"),
+            Ok((link, ObjectTypeTag::SymbolicLink))
+        );
+        // A second lookup of the same name is still a duplicate, even for a
+        // link: no traversal means no cycle can form in this model.
+        assert_eq!(
+            directory.insert(&mut objects, "Link", link, ObjectTypeTag::SymbolicLink),
+            Err(NamespaceError::DuplicateName)
+        );
+    }
+
+    #[test]
+    fn remove_requires_present_entry_and_enumeration_tracks_removal() {
+        let mut objects = ObjectTable::<2>::new();
+        let object = objects.create(ObjectTypeTag::Semaphore).unwrap();
+        let mut directory = ObjectDirectory::<2>::new(true);
+        assert_eq!(
+            directory.remove(&mut objects, "Gone"),
+            Err(NamespaceError::NotFound)
+        );
+        directory
+            .insert(&mut objects, "Keep", object, ObjectTypeTag::Semaphore)
+            .unwrap();
+        directory
+            .insert(&mut objects, "Drop", object, ObjectTypeTag::Semaphore)
+            .unwrap();
+        assert_eq!(directory.entry_count_snapshot(), 2);
+        assert_eq!(
+            directory
+                .entry_name_type(0)
+                .map(|(_, len, kind)| (len, kind)),
+            Some((4, "Semaphore"))
+        );
+        directory.remove(&mut objects, "DROP").unwrap();
+        assert_eq!(directory.entry_count_snapshot(), 1);
+        assert!(directory.entry_name_type(1).is_none());
+        assert_eq!(
+            directory.name_for_object(object, ObjectTypeTag::Semaphore),
+            Some((
+                {
+                    let mut bytes = [0u8; MAX_COMPONENT_BYTES];
+                    bytes[..4].copy_from_slice(b"Keep");
+                    bytes
+                },
+                4
+            ))
+        );
+        // Second remove of the same name is NotFound, not a double dereference.
+        assert_eq!(
+            directory.remove(&mut objects, "Drop"),
+            Err(NamespaceError::NotFound)
+        );
+        assert_eq!(objects.references(object, ObjectTypeTag::Semaphore), Ok(2));
+    }
 }

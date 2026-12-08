@@ -914,4 +914,427 @@ mod tests {
             ThreadState::Running
         );
     }
+
+    /// A wait-any over [event, semaphore] with both unsignaled blocks; then
+    /// signal the semaphore (the *second* handle) and complete: the waiter
+    /// wakes with SUCCESS and every non-winning queue entry is removed.
+    #[test]
+    fn wait_any_wakes_on_any_signaled_member_not_only_the_first() {
+        let (mut fixture, thread) = Fixture::new();
+        let (event_handle, event_object) = nt_create_event(
+            &mut fixture.objects,
+            &mut fixture.handles,
+            &mut fixture.events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+        let (semaphore_handle, semaphore_object) = nt_create_semaphore(
+            &mut fixture.objects,
+            &mut fixture.handles,
+            &mut fixture.semaphores,
+            SEMAPHORE_ALL_ACCESS,
+            0,
+            1,
+        )
+        .unwrap();
+        let mut multiwaits = MultiWaitTable::<1>::new();
+        let status = {
+            let mut tables = CoreDispatcherTables {
+                events: &mut fixture.events,
+                semaphores: &mut fixture.semaphores,
+                mutants: &mut fixture.mutants,
+                timers: &mut fixture.timers,
+            };
+            nt_wait_multiple_core_dispatcher_objects_wait_any(
+                &mut fixture.objects,
+                &fixture.handles,
+                &mut tables,
+                &mut fixture.scheduler,
+                &mut multiwaits,
+                None,
+                &[event_handle, semaphore_handle],
+            )
+        };
+        assert_eq!(status, NtStatus::PENDING);
+        // Signal the semaphore by releasing it: the second object, not the first.
+        // The release wakes the queued waiter immediately, so the prior count is 0.
+        assert_eq!(
+            crate::system_calls::nt_release_semaphore(
+                &mut fixture.objects,
+                &fixture.handles,
+                &mut fixture.semaphores,
+                &mut fixture.scheduler,
+                semaphore_handle,
+                1,
+            ),
+            Ok(0)
+        );
+        // Both objects were unsignaled at registration, so the semaphore
+        // release wakes the semaphore queue directly (count returns 0->1)
+        // rather than through the completion scan. The event queue must still
+        // hold exactly the one waiter registration.
+        assert_eq!(
+            fixture
+                .events
+                .event_for_object(event_object)
+                .unwrap()
+                .waiter_count(),
+            1
+        );
+        assert_eq!(
+            fixture
+                .semaphores
+                .semaphore_for_object(semaphore_object)
+                .unwrap()
+                .waiter_count(),
+            0
+        );
+        let completed = {
+            let mut tables = CoreDispatcherTables {
+                events: &mut fixture.events,
+                semaphores: &mut fixture.semaphores,
+                mutants: &mut fixture.mutants,
+                timers: &mut fixture.timers,
+            };
+            nt_complete_multiobject_wait_wakeups(
+                &mut fixture.objects,
+                &mut tables,
+                &fixture.scheduler,
+                &mut multiwaits,
+            )
+        };
+        assert_eq!(completed, 1);
+        assert!(multiwaits.is_empty());
+        for object in [event_object, semaphore_object] {
+            assert_eq!(
+                fixture
+                    .events
+                    .event_for_object(object)
+                    .map(|event| event.waiter_count())
+                    .or_else(|| fixture
+                        .semaphores
+                        .semaphore_for_object(object)
+                        .map(|semaphore| semaphore.waiter_count())),
+                Some(0)
+            );
+        }
+        assert_eq!(
+            fixture.scheduler.thread(thread).unwrap().state,
+            ThreadState::Ready
+        );
+    }
+
+    #[test]
+    fn pre_signaled_object_completes_without_blocking_or_registering() {
+        let (mut fixture, _thread) = Fixture::new();
+        let (event_handle, event_object) = nt_create_event(
+            &mut fixture.objects,
+            &mut fixture.handles,
+            &mut fixture.events,
+            EVENT_ALL_ACCESS,
+            0,
+            true, // initially signaled
+        )
+        .unwrap();
+        let mut multiwaits = MultiWaitTable::<1>::new();
+        let status = {
+            let mut tables = CoreDispatcherTables {
+                events: &mut fixture.events,
+                semaphores: &mut fixture.semaphores,
+                mutants: &mut fixture.mutants,
+                timers: &mut fixture.timers,
+            };
+            nt_wait_multiple_core_dispatcher_objects_wait_any(
+                &mut fixture.objects,
+                &fixture.handles,
+                &mut tables,
+                &mut fixture.scheduler,
+                &mut multiwaits,
+                None,
+                &[event_handle],
+            )
+        };
+        assert_eq!(status, NtStatus::SUCCESS);
+        assert!(multiwaits.is_empty());
+        assert_eq!(
+            fixture
+                .events
+                .event_for_object(event_object)
+                .unwrap()
+                .waiter_count(),
+            0
+        );
+    }
+
+    #[test]
+    fn duplicate_objects_in_one_wait_list_register_once_and_roll_back_fully() {
+        let (mut fixture, thread) = Fixture::new();
+        let (event_handle, event_object) = nt_create_event(
+            &mut fixture.objects,
+            &mut fixture.handles,
+            &mut fixture.events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+        let mut multiwaits = MultiWaitTable::<1>::new();
+        let status = {
+            let mut tables = CoreDispatcherTables {
+                events: &mut fixture.events,
+                semaphores: &mut fixture.semaphores,
+                mutants: &mut fixture.mutants,
+                timers: &mut fixture.timers,
+            };
+            nt_wait_multiple_core_dispatcher_objects_wait_any(
+                &mut fixture.objects,
+                &fixture.handles,
+                &mut tables,
+                &mut fixture.scheduler,
+                &mut multiwaits,
+                None,
+                &[event_handle, event_handle],
+            )
+        };
+        // The duplicate is either rejected outright or registered once; either
+        // way the event must never hold two waiter entries for one thread.
+        assert!(
+            status == NtStatus::PENDING || status == NtStatus::INVALID_PARAMETER,
+            "unexpected status {status:?}"
+        );
+        let waiters = fixture
+            .events
+            .event_for_object(event_object)
+            .unwrap()
+            .waiter_count();
+        if status == NtStatus::PENDING {
+            assert_eq!(waiters, 1);
+            assert_eq!(multiwaits.len(), 1);
+            // Cancel and ensure the single queue entry is removed exactly once.
+            let mut tables = CoreDispatcherTables {
+                events: &mut fixture.events,
+                semaphores: &mut fixture.semaphores,
+                mutants: &mut fixture.mutants,
+                timers: &mut fixture.timers,
+            };
+            assert!(nt_cancel_multiobject_wait(
+                &mut fixture.objects,
+                &mut tables,
+                &mut multiwaits,
+                thread,
+            ));
+        } else {
+            assert_eq!(waiters, 0);
+            assert!(multiwaits.is_empty());
+        }
+        assert_eq!(
+            fixture
+                .events
+                .event_for_object(event_object)
+                .unwrap()
+                .waiter_count(),
+            0
+        );
+    }
+
+    #[test]
+    fn two_waiters_on_disjoint_objects_complete_independently() {
+        // Local tables: the shared Fixture keeps event capacity 1 so the
+        // rollback test can force INSUFFICIENT_RESOURCES; this test needs two.
+        let mut objects = ObjectTable::<4>::new();
+        let mut handles = HandleTable::<4>::new();
+        let mut events = EventObjectTable::<2, 1>::new();
+        let mut semaphores = SemaphoreObjectTable::<1, 1>::new();
+        let mut mutants = MutantObjectTable::<1, 1>::new();
+        let mut timers = TimerObjectTable::<1, 1>::new();
+        let mut scheduler = Scheduler::<2>::new();
+        let first = scheduler.spawn(8, 2).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(first));
+        let second = scheduler.spawn(8, 2).unwrap();
+        let (event_a, object_a) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+        let (event_b, object_b) = nt_create_event(
+            &mut objects,
+            &mut handles,
+            &mut events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+        let mut multiwaits = MultiWaitTable::<2>::new();
+        // Register the first thread's wait, then make the second the running one.
+        {
+            let mut tables = CoreDispatcherTables {
+                events: &mut events,
+                semaphores: &mut semaphores,
+                mutants: &mut mutants,
+                timers: &mut timers,
+            };
+            assert_eq!(
+                nt_wait_multiple_core_dispatcher_objects_wait_any(
+                    &mut objects,
+                    &handles,
+                    &mut tables,
+                    &mut scheduler,
+                    &mut multiwaits,
+                    None,
+                    &[event_a],
+                ),
+                NtStatus::PENDING
+            );
+        }
+        assert_eq!(scheduler.yield_current(), Ok(second));
+        {
+            let mut tables = CoreDispatcherTables {
+                events: &mut events,
+                semaphores: &mut semaphores,
+                mutants: &mut mutants,
+                timers: &mut timers,
+            };
+            assert_eq!(
+                nt_wait_multiple_core_dispatcher_objects_wait_any(
+                    &mut objects,
+                    &handles,
+                    &mut tables,
+                    &mut scheduler,
+                    &mut multiwaits,
+                    None,
+                    &[event_b],
+                ),
+                NtStatus::PENDING
+            );
+        }
+        assert_eq!(multiwaits.len(), 2);
+        assert!(multiwaits.has_thread(first));
+        assert!(multiwaits.has_thread(second));
+        // Signaling B must complete only the second waiter.
+        assert_eq!(
+            nt_set_event(&mut objects, &handles, &mut events, &mut scheduler, event_b),
+            NtStatus::SUCCESS
+        );
+        let completed = {
+            let mut tables = CoreDispatcherTables {
+                events: &mut events,
+                semaphores: &mut semaphores,
+                mutants: &mut mutants,
+                timers: &mut timers,
+            };
+            nt_complete_multiobject_wait_wakeups(
+                &mut objects,
+                &mut tables,
+                &scheduler,
+                &mut multiwaits,
+            )
+        };
+        assert_eq!(completed, 1);
+        assert!(multiwaits.has_thread(first));
+        assert!(!multiwaits.has_thread(second));
+        assert_eq!(scheduler.thread(first).unwrap().state, ThreadState::Waiting);
+        assert_eq!(scheduler.thread(second).unwrap().state, ThreadState::Ready);
+        // A is untouched and still holds the first thread's queue entry.
+        assert_eq!(events.event_for_object(object_a).unwrap().waiter_count(), 1);
+        assert_eq!(events.event_for_object(object_b).unwrap().waiter_count(), 0);
+    }
+
+    #[test]
+    fn timeout_only_after_partial_signal_still_completes_by_timeout() {
+        // Deadline expiry while the waited object is unsignaled: the wait ends
+        // by timeout, queues are removed, and a later signal finds no waiter.
+        let (mut fixture, thread) = Fixture::new();
+        let (event_handle, event_object) = nt_create_event(
+            &mut fixture.objects,
+            &mut fixture.handles,
+            &mut fixture.events,
+            EVENT_ALL_ACCESS,
+            0,
+            false,
+        )
+        .unwrap();
+        let mut multiwaits = MultiWaitTable::<1>::new();
+        {
+            let mut tables = CoreDispatcherTables {
+                events: &mut fixture.events,
+                semaphores: &mut fixture.semaphores,
+                mutants: &mut fixture.mutants,
+                timers: &mut fixture.timers,
+            };
+            assert_eq!(
+                nt_wait_multiple_core_dispatcher_objects_wait_any(
+                    &mut fixture.objects,
+                    &fixture.handles,
+                    &mut tables,
+                    &mut fixture.scheduler,
+                    &mut multiwaits,
+                    Some(MultiWaitTimeout {
+                        current_ticks: 100,
+                        relative_ticks: 7,
+                    }),
+                    &[event_handle],
+                ),
+                NtStatus::PENDING
+            );
+        }
+        let expired = {
+            let mut tables = CoreDispatcherTables {
+                events: &mut fixture.events,
+                semaphores: &mut fixture.semaphores,
+                mutants: &mut fixture.mutants,
+                timers: &mut fixture.timers,
+            };
+            nt_expire_multiobject_wait_timeouts(
+                &mut fixture.objects,
+                &mut tables,
+                &mut fixture.scheduler,
+                &mut multiwaits,
+                107,
+            )
+        };
+        assert_eq!(expired, 1);
+        assert!(multiwaits.is_empty());
+        assert_eq!(
+            fixture
+                .events
+                .event_for_object(event_object)
+                .unwrap()
+                .waiter_count(),
+            0
+        );
+        assert_eq!(
+            fixture.scheduler.thread(thread).unwrap().state,
+            ThreadState::Ready
+        );
+        // Signal after expiry: no registration remains, completion is a no-op.
+        nt_set_event(
+            &mut fixture.objects,
+            &fixture.handles,
+            &mut fixture.events,
+            &mut fixture.scheduler,
+            event_handle,
+        );
+        let completed = {
+            let mut tables = CoreDispatcherTables {
+                events: &mut fixture.events,
+                semaphores: &mut fixture.semaphores,
+                mutants: &mut fixture.mutants,
+                timers: &mut fixture.timers,
+            };
+            nt_complete_multiobject_wait_wakeups(
+                &mut fixture.objects,
+                &mut tables,
+                &fixture.scheduler,
+                &mut multiwaits,
+            )
+        };
+        assert_eq!(completed, 0);
+    }
 }
