@@ -1,0 +1,20 @@
+id = "NT-PS-0114"
+title = "Thread name information mutation and query marshalling"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_thread_query_inventory.py: class inventory evidence", "scripts/probe_nt_thread_name_information.py: Windows mutation/query evidence", "cargo test --workspace: thread name state", "scripts/run_boot_proof.py: syscall regression proof"]
+
+[behavior]
+summary = "NtSetInformationThread class 38 (ThreadNameInformation) requires an exactly sixteen-byte, eight-byte-aligned input UNICODE_STRING-shaped structure. Length and alignment validation precede handle resolution; the thread handle and access check precede probing or copying that structure. Classes of access accepted for mutation are THREAD_SET_INFORMATION or THREAD_SET_LIMITED_INFORMATION. After copying the header, a nonzero Length with a two-byte-misaligned Buffer returns STATUS_DATATYPE_MISALIGNMENT before scalar validation. Length must be even and no greater than MaximumLength; MaximumLength itself may be odd. A zero Length ignores Buffer entirely, including null or misaligned values. Nonzero-length null or invalid buffers return STATUS_ACCESS_VIOLATION. Embedded NULs are data, no terminator is required, and even lengths through 65534 bytes are accepted. Successful mutation replaces the stored proof thread name bytes and publishes the new byte length after copying. NtQueryInformationThread class 38 requires eight-byte output alignment and either THREAD_QUERY_INFORMATION or THREAD_QUERY_LIMITED_INFORMATION. Handle type/access validation precedes output-capacity validation. The required size is sixteen plus the current name byte length. If the supplied capacity is too small, the kernel writes that required size to ReturnLength when ReturnLength is nonnull and returns STATUS_BUFFER_TOO_SMALL without probing or modifying the output buffer; this occurs even for a null output pointer at length zero. For sufficient capacity, output bytes zero through one and two through three both receive the actual name byte length, padding bytes four through seven are preserved, bytes eight through fifteen receive a pointer equal to the output base plus sixteen, and the raw UTF-16LE name bytes are written inline at output plus sixteen without a terminator. ReturnLength receives the required size when nonnull, and a null ReturnLength pointer is accepted. A null sufficient-capacity output pointer returns STATUS_ACCESS_VIOLATION. The process pseudo-handle returns STATUS_OBJECT_TYPE_MISMATCH and zero-access handles return STATUS_ACCESS_DENIED."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "single fixed proof thread", "Unicode lengths and maximum lengths are byte counts in x64 UNICODE_STRING layout"]
+requirements = ["implement exact sixteen-byte/eight-byte input validation", "implement handle-before-input-probe ordering", "implement Unicode length, maximum-length, and string-buffer alignment rules", "store embedded NUL-containing UTF-16LE byte strings through 65534 bytes", "implement variable-size query sizing, short-buffer atomicity, inline name copyback, output-plus-sixteen Buffer marshalling, padding preservation, and optional ReturnLength", "implement class-specific set and query access masks"]
+uncertainty = ["state is proof-global rather than per-thread; concurrent mutation/query tearing, object-lifetime interaction, exact multi-thread isolation, kernel pool allocation failure behavior, thread-name charging/auditing side effects, debugger visibility, and ring3 end-to-end mutation proof remain missing"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0114-blackbox-thread-name-information.json"
+script = "scripts/probe_nt_thread_name_information.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. THREADINFOCLASS naming is corroborated by the public independent phnt header inventory; no implementation code is copied."

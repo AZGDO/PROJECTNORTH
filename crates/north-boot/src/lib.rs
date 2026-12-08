@@ -4439,6 +4439,77 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             );
             return u64::from(status.0);
         }
+        if argument1 as u32 == north_core::system_calls::THREAD_NAME_INFORMATION_CLASS {
+            if length != 16 {
+                return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+            }
+            if argument2 & 7 != 0 {
+                return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
+            }
+            if argument0 == 0xffff_ffff_ffff_ffffu64 {
+                return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+            }
+            if argument0 != 0xffff_ffff_ffff_fffeu64 {
+                let Ok(handle) = u32::try_from(argument0) else {
+                    return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+                };
+                let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+                let access = match north_core::system_calls::nt_validate_thread_query_handle(
+                    handles, handle,
+                ) {
+                    Ok(access) => access,
+                    Err(status) => return u64::from(status.0),
+                };
+                if !north_core::system_calls::thread_set_access_allowed(argument1 as u32, access) {
+                    return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+                }
+            }
+            if argument2 == 0 || !unsafe { probe_user_memory(root, argument2, 16) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let mut input = [0u8; 16];
+            if !unsafe { copy_user_memory(root, argument2, input.as_mut_ptr(), 16) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let raw_length =
+                usize::from(u16::from_le_bytes(input[0..2].try_into().unwrap_or([0; 2])));
+            let raw_buffer = u64::from_le_bytes(input[8..16].try_into().unwrap_or([0; 8]));
+            if raw_length != 0 && raw_buffer & 1 != 0 {
+                return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
+            }
+            let (name_length, name_buffer) =
+                match north_core::system_calls::nt_parse_thread_name_header(&input) {
+                    Ok(parsed) => parsed,
+                    Err(status) => return u64::from(status.0),
+                };
+            if name_length != 0 {
+                if name_buffer == 0 || !unsafe { probe_user_memory(root, name_buffer, name_length) }
+                {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                let mut offset = 0usize;
+                while offset < name_length {
+                    let count = (name_length - offset).min(128);
+                    let mut chunk = [0u8; 128];
+                    let Some(source) = name_buffer.checked_add(offset as u64) else {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    };
+                    if !unsafe { copy_user_memory(root, source, chunk.as_mut_ptr(), count) } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                    if !north_core::system_calls::nt_write_thread_name_chunk(
+                        offset,
+                        &chunk[..count],
+                    ) {
+                        return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+                    }
+                    offset += count;
+                }
+            }
+            north_core::system_calls::nt_commit_thread_name_length(name_length);
+            serial::print_str("NORTH: thread information set proof ok\n");
+            return 0;
+        }
         let priority_affinity_class = matches!(
             argument1 as u32,
             north_core::system_calls::THREAD_PRIORITY_INFORMATION_CLASS
@@ -9113,6 +9184,89 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         } else {
             0xffff_ffff_ffff_ffffu64
         };
+        if is_thread && argument1 as u32 == north_core::system_calls::THREAD_NAME_INFORMATION_CLASS
+        {
+            if argument2 & 7 != 0 {
+                return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
+            }
+            if argument0 == 0xffff_ffff_ffff_ffffu64 {
+                return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+            }
+            if argument0 != pseudo {
+                let Ok(handle) = u32::try_from(argument0) else {
+                    return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+                };
+                let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+                let access = match north_core::system_calls::nt_validate_thread_query_handle(
+                    handles, handle,
+                ) {
+                    Ok(access) => access,
+                    Err(status) => return u64::from(status.0),
+                };
+                if !north_core::system_calls::thread_query_access_allowed(argument1 as u32, access)
+                {
+                    return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+                }
+            }
+            let name_length = north_core::system_calls::nt_thread_name_length();
+            let required = 16 + name_length;
+            let capacity = usize::try_from(argument3).unwrap_or(usize::MAX);
+            let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) })
+            else {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            };
+            if capacity < required {
+                if return_length_pointer != 0 {
+                    if !unsafe { probe_user_writable_memory(root, return_length_pointer, 4) } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                    let length32 = u32::try_from(required).unwrap_or(u32::MAX).to_le_bytes();
+                    if !unsafe {
+                        write_user_memory(root, return_length_pointer, length32.as_ptr(), 4)
+                    } {
+                        return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                    }
+                }
+                return u64::from(north_core::NtStatus::BUFFER_TOO_SMALL.0);
+            }
+            if argument2 == 0 || !unsafe { probe_user_writable_memory(root, argument2, required) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let name_length32 = u32::try_from(name_length).unwrap_or(u32::MAX);
+            let length_pair = (name_length32 | (name_length32 << 16)).to_le_bytes();
+            if !unsafe { write_user_memory(root, argument2, length_pair.as_ptr(), 4) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let name_pointer = argument2.checked_add(16).unwrap_or(0).to_le_bytes();
+            if !unsafe { write_user_memory(root, argument2 + 8, name_pointer.as_ptr(), 8) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let mut offset = 0usize;
+            while offset < name_length {
+                let mut chunk = [0u8; 128];
+                let count = north_core::system_calls::nt_read_thread_name_chunk(offset, &mut chunk);
+                if count == 0 {
+                    break;
+                }
+                if !unsafe {
+                    write_user_memory(root, argument2 + 16 + offset as u64, chunk.as_ptr(), count)
+                } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                offset += count;
+            }
+            if return_length_pointer != 0 {
+                if !unsafe { probe_user_writable_memory(root, return_length_pointer, 4) } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                let length32 = u32::try_from(required).unwrap_or(u32::MAX).to_le_bytes();
+                if !unsafe { write_user_memory(root, return_length_pointer, length32.as_ptr(), 4) }
+                {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+            }
+            return u64::from(north_core::NtStatus::SUCCESS.0);
+        }
         let unaligned_output_allowed = (!is_thread
             && argument1 as u32 == north_core::system_calls::PROCESS_UNKNOWN87_INFORMATION_CLASS)
             || (is_thread
