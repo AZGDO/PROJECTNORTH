@@ -4359,6 +4359,11 @@ pub const PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS: u32 = 45;
 pub const PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS: u32 = 46;
 pub const PROCESS_GROUP_INFORMATION_CLASS: u32 = 47;
 pub const PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS: u32 = 49;
+pub const PROCESS_UNKNOWN66_INFORMATION_CLASS: u32 = 66;
+pub const PROCESS_UNKNOWN67_INFORMATION_CLASS: u32 = 67;
+pub const PROCESS_UNKNOWN87_INFORMATION_CLASS: u32 = 87;
+pub const PROCESS_UNKNOWN96_INFORMATION_CLASS: u32 = 96;
+pub const PROCESS_UNKNOWN97_INFORMATION_CLASS: u32 = 97;
 pub const PROCESS_WINDOW_INFORMATION_CLASS: u32 = 50;
 pub const PROCESS_WINDOW_INFORMATION_BYTES: usize = 80;
 pub const PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS: u32 = 54;
@@ -4449,6 +4454,11 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
             | PROCESS_COMMAND_LINE_INFORMATION_CLASS
             | PROCESS_PROTECTION_INFORMATION_CLASS
             | PROCESS_HANDLE_TABLE_INFORMATION_CLASS
+            | PROCESS_UNKNOWN66_INFORMATION_CLASS
+            | PROCESS_UNKNOWN67_INFORMATION_CLASS
+            | PROCESS_UNKNOWN87_INFORMATION_CLASS
+            | PROCESS_UNKNOWN96_INFORMATION_CLASS
+            | PROCESS_UNKNOWN97_INFORMATION_CLASS
     ) && access & PROCESS_QUERY_LIMITED_INFORMATION_ACCESS != 0
 }
 
@@ -4517,6 +4527,19 @@ pub fn validate_process_query_class_length(
         PROCESS_HANDLE_TABLE_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_GROUP_INFORMATION_CLASS if length == 0 || length & 1 == 0 => Ok(()),
         PROCESS_GROUP_INFORMATION_CLASS => Err(NtStatus::INVALID_PARAMETER),
+        PROCESS_UNKNOWN66_INFORMATION_CLASS | PROCESS_UNKNOWN67_INFORMATION_CLASS
+            if length == 0 || length & 7 == 0 =>
+        {
+            Ok(())
+        }
+        PROCESS_UNKNOWN66_INFORMATION_CLASS | PROCESS_UNKNOWN67_INFORMATION_CLASS => {
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        }
+        PROCESS_UNKNOWN87_INFORMATION_CLASS if length != 0 => Ok(()),
+        PROCESS_UNKNOWN87_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_UNKNOWN96_INFORMATION_CLASS if length >= 4 => Ok(()),
+        PROCESS_UNKNOWN96_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_UNKNOWN97_INFORMATION_CLASS => Ok(()),
         PROCESS_DEVICE_MAP_INFORMATION_CLASS if length == PROCESS_DEVICE_MAP_INFORMATION_BYTES => {
             Ok(())
         }
@@ -5241,6 +5264,44 @@ pub fn nt_query_process_information_with_handle_values(
         }
         output[0..2].copy_from_slice(&0u16.to_le_bytes());
         *return_length = 2;
+        return NtStatus::SUCCESS;
+    }
+    if matches!(
+        information_class,
+        PROCESS_UNKNOWN66_INFORMATION_CLASS | PROCESS_UNKNOWN67_INFORMATION_CLASS
+    ) {
+        if output.is_empty() {
+            *return_length = 8;
+            return NtStatus::SUCCESS;
+        }
+        if output.len() & 7 != 0 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[0..8].copy_from_slice(&0u64.to_le_bytes());
+        *return_length = 8;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_UNKNOWN87_INFORMATION_CLASS {
+        if output.is_empty() {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[0] = 0;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_UNKNOWN96_INFORMATION_CLASS {
+        if output.len() < 4 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[0] = 0;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_UNKNOWN97_INFORMATION_CLASS {
+        if output.len() != 8 {
+            *return_length = 8;
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[0..8].copy_from_slice(&0u64.to_le_bytes());
+        *return_length = 8;
         return NtStatus::SUCCESS;
     }
     if information_class == PROCESS_HANDLE_TABLE_INFORMATION_CLASS {
@@ -10579,6 +10640,122 @@ mod tests {
             nt_set_process_priority_boost(&[0; 3]),
             NtStatus::INFO_LENGTH_MISMATCH
         );
+    }
+
+    #[test]
+    fn compact_post61_process_query_classes_follow_length_and_write_quirks() {
+        for class in [
+            PROCESS_UNKNOWN66_INFORMATION_CLASS,
+            PROCESS_UNKNOWN67_INFORMATION_CLASS,
+        ] {
+            let mut output = [0xa5u8; 16];
+            let mut return_length = 0xdeadusize;
+            assert_eq!(
+                nt_query_process_information_with_handle_count(
+                    class,
+                    &mut output[..0],
+                    &mut return_length,
+                    0
+                ),
+                NtStatus::SUCCESS
+            );
+            assert_eq!(return_length, 8);
+            return_length = 0xdead;
+            assert_eq!(
+                nt_query_process_information_with_handle_count(
+                    class,
+                    &mut output,
+                    &mut return_length,
+                    0
+                ),
+                NtStatus::SUCCESS
+            );
+            assert_eq!(return_length, 8);
+            assert_eq!(output[..8], [0; 8]);
+            assert!(output[8..].iter().all(|byte| *byte == 0xa5));
+            return_length = 0xdead;
+            assert_eq!(
+                nt_query_process_information_with_handle_count(
+                    class,
+                    &mut output[..9],
+                    &mut return_length,
+                    0
+                ),
+                NtStatus::INFO_LENGTH_MISMATCH
+            );
+            assert_eq!(return_length, 0xdead);
+        }
+
+        let mut output = [0xa5u8; 16];
+        let mut return_length = 0xdeadusize;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_UNKNOWN87_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 0xdead);
+        assert_eq!(output[0], 0);
+        assert!(output[1..].iter().all(|byte| *byte == 0xa5));
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_UNKNOWN87_INFORMATION_CLASS,
+                &mut output[..0],
+                &mut return_length,
+                0
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+
+        output.fill(0xa5);
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_UNKNOWN96_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 0xdead);
+        assert_eq!(output[0], 0);
+        assert!(output[1..].iter().all(|byte| *byte == 0xa5));
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_UNKNOWN96_INFORMATION_CLASS,
+                &mut output[..3],
+                &mut return_length,
+                0
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+
+        output.fill(0xa5);
+        return_length = 0xdead;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_UNKNOWN97_INFORMATION_CLASS,
+                &mut output[..9],
+                &mut return_length,
+                0
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(return_length, 8);
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_UNKNOWN97_INFORMATION_CLASS,
+                &mut output[..8],
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 8);
+        assert_eq!(output[..8], [0; 8]);
     }
 
     #[test]

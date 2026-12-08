@@ -8943,7 +8943,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         } else {
             0xffff_ffff_ffff_ffffu64
         };
-        if argument2 & 3 != 0 {
+        let unaligned_output_allowed = !is_thread
+            && argument1 as u32 == north_core::system_calls::PROCESS_UNKNOWN87_INFORMATION_CLASS;
+        if !unaligned_output_allowed && argument2 & 3 != 0 {
             return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
         }
         let length = usize::try_from(argument3).unwrap_or(usize::MAX);
@@ -8954,6 +8956,12 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         };
         if let Err(status) = class_length_status {
             return u64::from(status.0);
+        }
+        if !is_thread
+            && argument1 as u32 == north_core::system_calls::PROCESS_UNKNOWN97_INFORMATION_CLASS
+            && argument0 != pseudo
+        {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         if argument0 != pseudo {
             let Ok(handle) = u32::try_from(argument0) else {
@@ -9038,14 +9046,22 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let copyback_length = if !is_thread
             && matches!(
                 argument1 as u32,
+                north_core::system_calls::PROCESS_UNKNOWN87_INFORMATION_CLASS
+                    | north_core::system_calls::PROCESS_UNKNOWN96_INFORMATION_CLASS
+            ) {
+            1
+        } else if !is_thread
+            && matches!(
+                argument1 as u32,
                 north_core::system_calls::PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS
                     | north_core::system_calls::PROCESS_KEEP_ALIVE_COUNT_INFORMATION_CLASS
                     | north_core::system_calls::PROCESS_CHECK_STACK_EXTENTS_MODE_INFORMATION_CLASS
                     | north_core::system_calls::PROCESS_HANDLE_COUNT_INFORMATION_CLASS
-            ) {
+            )
+        {
             capacity
         } else {
-            return_length
+            return_length.min(capacity)
         };
         let copyback_on_failure = !is_thread
             && argument1 as u32
