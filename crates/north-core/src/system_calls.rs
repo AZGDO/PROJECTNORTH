@@ -4294,6 +4294,14 @@ pub const THREAD_BASE_PRIORITY_INFORMATION_CLASS: u32 = 3;
 pub const THREAD_AFFINITY_MASK_INFORMATION_CLASS: u32 = 4;
 pub const THREAD_IDEAL_PROCESSOR_INFORMATION_CLASS: u32 = 13;
 pub const THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS: u32 = 9;
+pub const THREAD_TEB_INFORMATION_CLASS: u32 = 26;
+pub const THREAD_TEB_INFORMATION_BYTES: usize = 16;
+pub const THREAD_TEB_BYTES: usize = 0x1850;
+pub const THREAD_GET_CONTEXT_ACCESS: u32 = 0x8;
+pub const THREAD_SET_CONTEXT_ACCESS: u32 = 0x10;
+pub const PROOF_THREAD_STACK_LIMIT_ADDRESS: u64 = 0x0000_0100_0000_2000;
+pub const PROOF_THREAD_STACK_BASE_ADDRESS: u64 = 0x0000_0100_0000_3000;
+pub const PROOF_THREAD_TEB_ADDRESS: u64 = 0x0000_0100_0000_d000;
 pub const THREAD_CONTAINER_ID_INFORMATION_CLASS: u32 = 37;
 pub const THREAD_SYSTEM_THREAD_INFORMATION_CLASS: u32 = 40;
 pub const THREAD_WORK_ON_BEHALF_TICKET_INFORMATION_CLASS: u32 = 44;
@@ -4794,8 +4802,47 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
     ) && access & PROCESS_QUERY_LIMITED_INFORMATION_ACCESS != 0
 }
 
+pub fn validate_thread_teb_copy(offset: u32, count: u32) -> Result<usize, NtStatus> {
+    if count == 0 {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    let end = u64::from(offset) + u64::from(count);
+    if end > THREAD_TEB_BYTES as u64 {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    Ok(count as usize)
+}
+
+pub fn proof_thread_teb_byte(offset: usize) -> u8 {
+    let field = match offset {
+        0x8..=0xf => PROOF_THREAD_STACK_BASE_ADDRESS,
+        0x10..=0x17 => PROOF_THREAD_STACK_LIMIT_ADDRESS,
+        0x20..=0x27 => 0x1e00,
+        0x30..=0x37 => PROOF_THREAD_TEB_ADDRESS,
+        0x60..=0x67 => PROOF_PROCESS_PEB_ADDRESS,
+        _ => 0,
+    };
+    if field == 0 {
+        return 0;
+    }
+    let shift = (offset & 7) * 8;
+    ((field >> shift) & 0xff) as u8
+}
+
+pub fn nt_read_thread_teb_bytes(offset: u32, output: &mut [u8]) -> usize {
+    let start = offset as usize;
+    for (index, byte) in output.iter_mut().enumerate() {
+        *byte = proof_thread_teb_byte(start + index);
+    }
+    output.len()
+}
+
 #[must_use]
 pub fn thread_query_access_allowed(information_class: u32, access: u32) -> bool {
+    if information_class == THREAD_TEB_INFORMATION_CLASS {
+        return access & (THREAD_GET_CONTEXT_ACCESS | THREAD_SET_CONTEXT_ACCESS)
+            == (THREAD_GET_CONTEXT_ACCESS | THREAD_SET_CONTEXT_ACCESS);
+    }
     if information_class == THREAD_AM_I_LAST_THREAD_INFORMATION_CLASS {
         return true;
     }
@@ -5034,6 +5081,8 @@ pub fn validate_thread_query_class_length(
         THREAD_COUNTER_PROFILING_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         THREAD_CPU_ACCOUNTING_INFORMATION_CLASS if length != 0 => Ok(()),
         THREAD_CPU_ACCOUNTING_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_TEB_INFORMATION_CLASS if length == THREAD_TEB_INFORMATION_BYTES => Ok(()),
+        THREAD_TEB_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         THREAD_CONTAINER_ID_INFORMATION_CLASS | THREAD_WORK_ON_BEHALF_TICKET_INFORMATION_CLASS
             if length == 16 =>
         {
@@ -11187,6 +11236,75 @@ mod tests {
         assert_eq!(
             nt_set_process_priority_boost(&[0; 3]),
             NtStatus::INFO_LENGTH_MISMATCH
+        );
+    }
+
+    #[test]
+    fn thread_teb_copy_validation_and_fixed_fields_match_proof_layout() {
+        assert_eq!(validate_thread_teb_copy(0, 1), Ok(1));
+        assert_eq!(
+            validate_thread_teb_copy(0, THREAD_TEB_BYTES as u32),
+            Ok(THREAD_TEB_BYTES)
+        );
+        assert_eq!(
+            validate_thread_teb_copy((THREAD_TEB_BYTES - 1) as u32, 1),
+            Ok(1)
+        );
+        assert_eq!(
+            validate_thread_teb_copy(0, 0),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            validate_thread_teb_copy(0, THREAD_TEB_BYTES as u32 + 1),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            validate_thread_teb_copy((THREAD_TEB_BYTES - 1) as u32, 2),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            validate_thread_teb_copy(u32::MAX, 1),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+
+        let mut bytes = [0u8; 8];
+        assert_eq!(nt_read_thread_teb_bytes(0x8, &mut bytes), 8);
+        assert_eq!(u64::from_le_bytes(bytes), PROOF_THREAD_STACK_BASE_ADDRESS);
+        assert_eq!(nt_read_thread_teb_bytes(0x10, &mut bytes), 8);
+        assert_eq!(u64::from_le_bytes(bytes), PROOF_THREAD_STACK_LIMIT_ADDRESS);
+        assert_eq!(nt_read_thread_teb_bytes(0x30, &mut bytes), 8);
+        assert_eq!(u64::from_le_bytes(bytes), PROOF_THREAD_TEB_ADDRESS);
+        assert_eq!(nt_read_thread_teb_bytes(0x60, &mut bytes), 8);
+        assert_eq!(u64::from_le_bytes(bytes), PROOF_PROCESS_PEB_ADDRESS);
+
+        let required = THREAD_GET_CONTEXT_ACCESS | THREAD_SET_CONTEXT_ACCESS;
+        assert!(thread_query_access_allowed(
+            THREAD_TEB_INFORMATION_CLASS,
+            required
+        ));
+        assert!(thread_query_access_allowed(
+            THREAD_TEB_INFORMATION_CLASS,
+            THREAD_ALL_ACCESS
+        ));
+        for access in [
+            0,
+            THREAD_GET_CONTEXT_ACCESS,
+            THREAD_SET_CONTEXT_ACCESS,
+            THREAD_QUERY_INFORMATION_ACCESS,
+            THREAD_QUERY_LIMITED_INFORMATION_ACCESS,
+        ] {
+            assert!(!thread_query_access_allowed(
+                THREAD_TEB_INFORMATION_CLASS,
+                access
+            ));
+        }
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_TEB_INFORMATION_CLASS, 16),
+            Ok(())
+        );
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_TEB_INFORMATION_CLASS, 15),
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
         );
     }
 

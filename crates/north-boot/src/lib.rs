@@ -9275,6 +9275,15 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                     north_core::system_calls::THREAD_COUNTER_PROFILING_INFORMATION_CLASS
                         | north_core::system_calls::THREAD_CPU_ACCOUNTING_INFORMATION_CLASS
                 ));
+        if is_thread && argument1 as u32 == north_core::system_calls::THREAD_TEB_INFORMATION_CLASS {
+            let length = usize::try_from(argument3).unwrap_or(usize::MAX);
+            if let Err(status) = north_core::system_calls::validate_thread_query_class_length(
+                argument1 as u32,
+                length,
+            ) {
+                return u64::from(status.0);
+            }
+        }
         if !unaligned_output_allowed && argument2 & 3 != 0 {
             return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
         }
@@ -9286,6 +9295,80 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         };
         if let Err(status) = class_length_status {
             return u64::from(status.0);
+        }
+        if is_thread && argument1 as u32 == north_core::system_calls::THREAD_TEB_INFORMATION_CLASS {
+            let mut input = [0u8; 16];
+            if !unsafe { copy_user_memory(root, argument2, input.as_mut_ptr(), 16) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let destination = u64::from_le_bytes(input[0..8].try_into().unwrap_or([0; 8]));
+            let teb_offset = u32::from_le_bytes(input[8..12].try_into().unwrap_or([0; 4]));
+            let byte_count = u32::from_le_bytes(input[12..16].try_into().unwrap_or([0; 4]));
+            if byte_count != 0
+                && !unsafe { probe_user_writable_memory(root, destination, byte_count as usize) }
+            {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            if argument0 == 0xffff_ffff_ffff_ffffu64 {
+                return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+            }
+            if argument0 != pseudo {
+                let Ok(handle) = u32::try_from(argument0) else {
+                    return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+                };
+                let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+                let access = match north_core::system_calls::nt_validate_thread_query_handle(
+                    handles, handle,
+                ) {
+                    Ok(access) => access,
+                    Err(status) => return u64::from(status.0),
+                };
+                if !north_core::system_calls::thread_query_access_allowed(
+                    north_core::system_calls::THREAD_TEB_INFORMATION_CLASS,
+                    access,
+                ) {
+                    return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+                }
+            }
+            let copy_count =
+                match north_core::system_calls::validate_thread_teb_copy(teb_offset, byte_count) {
+                    Ok(count) => count,
+                    Err(status) => return u64::from(status.0),
+                };
+            let mut copied = 0usize;
+            while copied < copy_count {
+                let mut chunk = [0u8; 128];
+                let chunk_count = (copy_count - copied).min(chunk.len());
+                let read_count = north_core::system_calls::nt_read_thread_teb_bytes(
+                    teb_offset.wrapping_add(copied as u32),
+                    &mut chunk[..chunk_count],
+                );
+                if read_count != chunk_count
+                    || !unsafe {
+                        write_user_memory(
+                            root,
+                            destination + copied as u64,
+                            chunk.as_ptr(),
+                            chunk_count,
+                        )
+                    }
+                {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+                copied += chunk_count;
+            }
+            let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) })
+            else {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            };
+            if return_length_pointer != 0 {
+                let length32 = u32::try_from(copy_count).unwrap_or(u32::MAX).to_le_bytes();
+                if !unsafe { write_user_memory(root, return_length_pointer, length32.as_ptr(), 4) }
+                {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+            }
+            return u64::from(north_core::NtStatus::SUCCESS.0);
         }
         if is_thread
             && matches!(

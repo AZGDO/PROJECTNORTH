@@ -1,0 +1,20 @@
+id = "NT-PS-0117"
+title = "Thread TEB information query"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_thread_teb_information.py: Windows query evidence", "cargo test --workspace: fixed proof TEB bytes", "scripts/run_boot_proof.py: syscall regression proof"]
+
+[behavior]
+summary = "NtQueryInformationThread class 26 (ThreadTebInformation) uses an exact sixteen-byte in-memory input structure containing a destination pointer, a thirty-two-bit TEB offset, and a thirty-two-bit byte count. The structure requires only four-byte alignment. Length validation precedes structure-alignment validation. The kernel reads/probes the input structure before resolving the handle. For a nonzero byte count it probes the destination as writable before resolving the handle; consequently invalid destinations produce STATUS_ACCESS_VIOLATION even for bogus handles, while a zero byte count skips that probe. Handle type/access validation precedes TEB offset/count validation. Real handles require both THREAD_GET_CONTEXT (0x8) and THREAD_SET_CONTEXT (0x10); query information rights alone are insufficient, while the current-thread pseudo-handle succeeds. The process pseudo-handle returns STATUS_OBJECT_TYPE_MISMATCH, bogus handles return STATUS_INVALID_HANDLE, and insufficient real handles return STATUS_ACCESS_DENIED. Count zero, overflow, or offset plus count beyond the probed x64 TEB size 0x1850 returns STATUS_INVALID_PARAMETER. Successful queries copy exactly count bytes into the byte-aligned destination, leave the sixteen-byte input structure unchanged, accept a null ReturnLength pointer, and write count as a thirty-two-bit ReturnLength. Failures preserve ReturnLength and leave the destination/input structure unchanged. PROJECTNORTH implements the interface and fixed proof-layout TEB fields for stack base/limit, self pointer, version field, and PEB pointer."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "single current proof thread", "fixed proof user address layout"]
+requirements = ["implement exact input structure length/alignment/probing and validation ordering", "implement THREAD_GET_CONTEXT|THREAD_SET_CONTEXT real-handle access validation", "implement count and offset bounds through 0x1850", "copy exact bytes without mutating the input structure", "write byte count as ReturnLength only on success"]
+uncertainty = ["PROJECTNORTH currently exposes fixed proof-layout TEB content rather than a real mapped per-thread TEB; most target TEB fields, dynamic stack expansion, per-thread identity/client ID fields, fiber data, WOW64 variants, and direct user-memory consistency remain missing; ring3 end-to-end proof for this class remains missing"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0117-blackbox-thread-teb-information.json"
+script = "scripts/probe_nt_thread_teb_information.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. TEB field meanings are corroborated by public debugger/header layout facts; no implementation code is copied."
