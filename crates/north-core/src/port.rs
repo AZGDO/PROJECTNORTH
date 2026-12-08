@@ -27,6 +27,12 @@ pub const PORT_CLOSE_NOTIFICATION_TOTAL_LENGTH: usize = 0x30;
 pub const PORT_CLOSE_NOTIFICATION_DATA_LENGTH: usize = 8;
 pub const PORT_MESSAGE_ID_OFFSET: usize = 0x18;
 pub const PORT_MESSAGE_REPLY_CONTEXT_OFFSET: usize = 0x20;
+// NT-LPC-0013 observes a nonzero process-wide invariant payload in type-five
+// close notifications. The exact NT meaning is unknown and the fixed kernel
+// has no process object yet, so this surrogate encodes only the externally
+// observed nonzero/process-wide structural invariant; it is not a claim of
+// exact object or cookie identity.
+pub const FIXED_MODEL_CLOSE_NOTIFICATION_PROCESS_PAYLOAD: u64 = 0x0000_0100_4e4f_5254;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PortKind {
@@ -820,13 +826,18 @@ impl<const PORTS: usize, const MESSAGES: usize, const PENDING: usize>
         storage[..2].copy_from_slice(&(PORT_CLOSE_NOTIFICATION_DATA_LENGTH as u16).to_le_bytes());
         storage[2..4].copy_from_slice(&(PORT_CLOSE_NOTIFICATION_TOTAL_LENGTH as u16).to_le_bytes());
         storage[4..6].copy_from_slice(&PORT_MESSAGE_TYPE_CLOSE_NOTIFICATION.to_le_bytes());
-        let callback = u64::from(self.next_callback_id);
-        self.next_callback_id = self.next_callback_id.wrapping_add(1);
-        if self.next_callback_id == 0 {
-            self.next_callback_id = 1;
-        }
+        // NT-LPC-0013 observes zero client identity words, nonzero generated
+        // 0x18/0x20 values, and a nonzero process-wide payload. Exact NT
+        // provenance remains unknown; the fixed model uses the same narrow
+        // nonzero generator as other messages plus an explicitly named
+        // process-payload surrogate until real process identity exists.
+        let context = self.allocate_message_context();
+        storage[PORT_MESSAGE_ID_OFFSET..PORT_MESSAGE_ID_OFFSET + 4]
+            .copy_from_slice(&context.message_id.to_le_bytes());
         storage[PORT_MESSAGE_REPLY_CONTEXT_OFFSET..PORT_MESSAGE_HEADER_LENGTH]
-            .copy_from_slice(&callback.to_le_bytes());
+            .copy_from_slice(&context.reply_context.to_le_bytes());
+        storage[PORT_MESSAGE_HEADER_LENGTH..PORT_CLOSE_NOTIFICATION_TOTAL_LENGTH]
+            .copy_from_slice(&FIXED_MODEL_CLOSE_NOTIFICATION_PROCESS_PAYLOAD.to_le_bytes());
         PortMessage::copy_from(&storage[..PORT_CLOSE_NOTIFICATION_TOTAL_LENGTH])
             .unwrap_or_else(|_| PortMessage::empty())
     }
@@ -3582,7 +3593,7 @@ mod tests {
             u16::from_le_bytes([output[4], output[5]]),
             PORT_MESSAGE_TYPE_CLOSE_NOTIFICATION
         );
-        assert_eq!(
+        assert_ne!(
             u32::from_le_bytes([
                 output[PORT_MESSAGE_ID_OFFSET],
                 output[PORT_MESSAGE_ID_OFFSET + 1],
@@ -3591,6 +3602,8 @@ mod tests {
             ]),
             0
         );
+        assert_eq!(u64::from_le_bytes(output[8..16].try_into().unwrap()), 0);
+        assert_eq!(u64::from_le_bytes(output[16..24].try_into().unwrap()), 0);
         assert_ne!(
             u64::from_le_bytes([
                 output[PORT_MESSAGE_REPLY_CONTEXT_OFFSET],
@@ -3603,6 +3616,14 @@ mod tests {
                 output[PORT_MESSAGE_REPLY_CONTEXT_OFFSET + 7],
             ]),
             0
+        );
+        assert_eq!(
+            u64::from_le_bytes(
+                output[PORT_MESSAGE_HEADER_LENGTH..PORT_CLOSE_NOTIFICATION_TOTAL_LENGTH]
+                    .try_into()
+                    .unwrap()
+            ),
+            FIXED_MODEL_CLOSE_NOTIFICATION_PROCESS_PAYLOAD
         );
     }
 

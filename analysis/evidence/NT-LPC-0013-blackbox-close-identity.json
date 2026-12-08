@@ -1,0 +1,155 @@
+{
+  "probe": "NtAlpc type-five close notification identity fields",
+  "pid": 4296,
+  "main_tid": 5064,
+  "cases": [
+    {
+      "close_in_worker": false,
+      "main_tid": 5064,
+      "connect_thread": {
+        "tid": 7792,
+        "status": "0x0",
+        "client": 424,
+        "max_size": 648
+      },
+      "close_thread": {
+        "tid": 5064,
+        "status": "0x0"
+      },
+      "receiver_tid": 4956,
+      "blocked_before_close": true,
+      "handshake": {
+        "listen": "0x0",
+        "accept": "0x0",
+        "complete": "0x0"
+      },
+      "request": {
+        "process": 4296,
+        "thread": 7792,
+        "field18": 540,
+        "opaque": 0
+      },
+      "close_notification": {
+        "status": "0x0",
+        "lengths": "08003000",
+        "type": 5,
+        "process": 0,
+        "thread": 0,
+        "field18": 3812,
+        "opaque": 762105,
+        "payload": 134411680702271535
+      }
+    },
+    {
+      "close_in_worker": true,
+      "main_tid": 5064,
+      "connect_thread": {
+        "tid": 4340,
+        "status": "0x0",
+        "client": 436,
+        "max_size": 648
+      },
+      "close_thread": {
+        "tid": 2056,
+        "status": "0x0"
+      },
+      "receiver_tid": 5160,
+      "blocked_before_close": true,
+      "handshake": {
+        "listen": "0x0",
+        "accept": "0x0",
+        "complete": "0x0"
+      },
+      "request": {
+        "process": 4296,
+        "thread": 4340,
+        "field18": 540,
+        "opaque": 0
+      },
+      "close_notification": {
+        "status": "0x0",
+        "lengths": "08003000",
+        "type": 5,
+        "process": 0,
+        "thread": 0,
+        "field18": 5680,
+        "opaque": 762109,
+        "payload": 134411680702271535
+      }
+    },
+    {
+      "close_in_worker": false,
+      "main_tid": 5064,
+      "connect_thread": {
+        "tid": 6084,
+        "status": "0x0",
+        "client": 440,
+        "max_size": 648
+      },
+      "close_thread": {
+        "tid": 5064,
+        "status": "0x0"
+      },
+      "receiver_tid": 5236,
+      "blocked_before_close": true,
+      "handshake": {
+        "listen": "0x0",
+        "accept": "0x0",
+        "complete": "0x0"
+      },
+      "request": {
+        "process": 4296,
+        "thread": 6084,
+        "field18": 540,
+        "opaque": 0
+      },
+      "close_notification": {
+        "status": "0x0",
+        "lengths": "08003000",
+        "type": 5,
+        "process": 0,
+        "thread": 0,
+        "field18": 6424,
+        "opaque": 762114,
+        "payload": 134411680702271535
+      }
+    },
+    {
+      "close_in_worker": true,
+      "main_tid": 5064,
+      "connect_thread": {
+        "tid": 7280,
+        "status": "0x0",
+        "client": 444,
+        "max_size": 648
+      },
+      "close_thread": {
+        "tid": 6820,
+        "status": "0x0"
+      },
+      "receiver_tid": 2812,
+      "blocked_before_close": true,
+      "handshake": {
+        "listen": "0x0",
+        "accept": "0x0",
+        "complete": "0x0"
+      },
+      "request": {
+        "process": 4296,
+        "thread": 7280,
+        "field18": 540,
+        "opaque": 0
+      },
+      "close_notification": {
+        "status": "0x0",
+        "lengths": "08003000",
+        "type": 5,
+        "process": 0,
+        "thread": 0,
+        "field18": 6528,
+        "opaque": 762119,
+        "payload": 134411680702271535
+      }
+    }
+  ]
+}

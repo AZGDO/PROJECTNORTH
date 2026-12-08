@@ -1,0 +1,40 @@
+id = "NT-LPC-0013"
+title = "LPC type-five close-notification identity and payload field observations"
+state = "specified"
+owner = "lpc"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/port.rs"
+tests = [
+  "analysis/evidence/NT-LPC-0013-blackbox-close-identity.json: controlled thread/process identity probe",
+  "cargo test --workspace: fixed-model close-notification structural identity invariants",
+]
+
+[behavior]
+summary = "Type-five client-endpoint close notifications observed on Windows have a 0x30-byte total length, eight bytes of data, zeroed client process/thread identity fields at offsets 0x08 and 0x10, a nonzero usually distinct value in the four-byte message-id field at 0x18, a nonzero distinct increasing-looking opaque context at 0x20, and a nonzero eight-byte payload. The payload is constant across distinct client ports and distinct closing threads within one process, including overlapping client lifetimes, but differs across probe processes. Controlled thread-id capture shows the 0x18 value is not the connecting thread id, closing thread id, receiving thread id, or the original connection-request 0x18 value in these cases; its exact provenance remains unknown. The payload is therefore process-wide in effect, but its exact semantic meaning is unknown and must not be claimed as a process object, cookie, or client-port identity."
+preconditions = [
+  "user caller",
+  "fresh named connection ports and accepted client/server communication endpoint pairs",
+  "server communication endpoint blocked in NtReplyWaitReceivePort before client endpoint close",
+  "x64 PORT_MESSAGE layout established by NT-LPC-0005 through NT-LPC-0011",
+]
+requirements = [
+  "type-five close notifications preserve total length 0x30, data length eight, and type five",
+  "client process/thread identity fields are zero in the observed close notification",
+  "the message-id field at 0x18 is nonzero and independently generated in the observed cases",
+  "the opaque context at 0x20 is nonzero and independently generated",
+  "the eight-byte payload is nonzero and process-wide invariant in the observed cases",
+  "implementations without a real NT process object model must label any process-wide payload value as a fixed-model surrogate rather than exact identity",
+]
+uncertainty = [
+  "probe build is not a declared target build",
+  "exact provenance and uniqueness domain of the 0x18 value remain unknown",
+  "exact allocator/domain and interleaving behavior of the 0x20 opaque context remain unknown",
+  "exact payload meaning remains unknown; process-wide invariance is an externally observed invariant, not a semantic identification",
+  "one earlier probe observed a zero 0x18 field, so zero may be a valid edge case or an uncontrolled measurement difference; the structural implementation uses nonzero generation because repeated controlled observations produced nonzero values",
+  "cross-session/cross-boot variability, object destruction context, close races, and kernel-version differences remain unprobed",
+]
+
+[provenance]
+notes = "Externally visible behavior probed live through ntdll with controlled thread-id capture. Specification is behavioral prose; no implementation code copied."
