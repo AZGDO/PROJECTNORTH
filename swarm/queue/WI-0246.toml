@@ -1,0 +1,37 @@
+id = "WI-0246"
+
+title = "Verify spec NT-MM-0008: Frame-backed section object and process view foundation"
+
+role = "verify"
+
+area = "mm"
+
+matrix_ids = [
+  "NT-MM-0008",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-MM-0008 (Frame-backed section object and process view foundation). Read analysis/specs/NT-MM-0008.toml, check that implementation (crates/north-ps/src/section.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-MM-0008-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-MM-0008.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: north-mm frame-section validation tests",
+  "test: cargo test --workspace: north-ps section map/read/write/unmap lifetime and rollback tests",
+]

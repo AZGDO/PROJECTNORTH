@@ -1,0 +1,38 @@
+id = "WI-0252"
+
+title = "Verify spec NT-MM-0014: NtProtectVirtualMemory per-page protection foundation"
+
+role = "verify"
+
+area = "mm"
+
+matrix_ids = [
+  "NT-MM-0014",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-MM-0014 (NtProtectVirtualMemory per-page protection foundation). Read analysis/specs/NT-MM-0014.toml, check that implementation (crates/north-mm/src/virtual_memory.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-MM-0014-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-MM-0014.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: north-mm virtual-memory protection transition unit tests",
+  "test: scripts/run_boot_proof.py: ring3 target-numbered NtProtectVirtualMemory readonly/readwrite transition evidence",
+  "test: analysis/evidence/NT-MM-0014-blackbox-protect-virtual-memory.json: Windows black-box protection transition and error facts",
+]

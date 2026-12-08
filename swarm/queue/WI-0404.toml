@@ -1,0 +1,36 @@
+id = "WI-0404"
+
+title = "Verify spec NT-SE-0002: Security descriptor set validation probes"
+
+role = "verify"
+
+area = "se"
+
+matrix_ids = [
+  "NT-SE-0002",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-SE-0002 (Security descriptor set validation probes). Read analysis/specs/NT-SE-0002.toml, check that implementation (crates/north-core/src/security.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-SE-0002-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-SE-0002.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: analysis/evidence/NT-SE-0002-blackbox-secset.json: Windows build 20348 behavioral probes",
+]

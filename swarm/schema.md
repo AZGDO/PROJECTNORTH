@@ -44,5 +44,7 @@ notes = ""
    orchestrator machine; if a command needs QEMU it must be marked
    `qemu:` and is allowed to be skipped on hosts without it (recorded as
    skipped, not passed).
-5. `matrix_ids` must exist in `analysis/compatibility-matrix.toml`; the
+5. `matrix_ids` must name a known spec: either listed by a component in
+   `analysis/compatibility-matrix.toml` or present as
+   `analysis/specs/NT-*.toml` (specs can precede their matrix entry). The
    validator checks this so the queue cannot drift from the real inventory.

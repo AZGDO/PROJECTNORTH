@@ -1,0 +1,36 @@
+id = "WI-0503"
+
+title = "Harden crates/north-cm/src/lib.rs: adversarial and boundary tests"
+
+role = "implement"
+
+area = "ke"
+
+matrix_ids = [
+  "NT-PERF-0002",
+]
+
+priority = 20
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Review crates/north-cm/src/lib.rs and add adversarial and boundary tests for every public function that lacks them: zero/one/max lengths, empty input, capacity exhaustion, invalid handle or index values, rollback after partial failure, and repeated operations on the same item. Assert exact error values, never just is_err(). If a test exposes a real bug, fix it minimally with a regression test and explain."
+
+acceptance = [
+  "cargo test -p north-cm",
+  "cargo clippy -p north-cm --all-targets -- -D warnings",
+  "cargo fmt --all -- --check",
+  "python scripts/validate_repo.py",
+]
+
+scope = [
+  "crates/north-cm/src/lib.rs",
+]
+
+evidence = [
+  "AGENTS.md section 7",
+  "docs/testing.md",
+]

@@ -1,0 +1,36 @@
+id = "WI-0321"
+
+title = "Verify spec NT-PS-0004: PE32+ virtual image-layout planning foundation"
+
+role = "verify"
+
+area = "ps"
+
+matrix_ids = [
+  "NT-PS-0004",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-PS-0004 (PE32+ virtual image-layout planning foundation). Read analysis/specs/NT-PS-0004.toml, check that implementation (crates/north-ps/src/image_layout.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-PS-0004-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-PS-0004.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: north-ps PE image-layout success and entry rejection tests",
+]

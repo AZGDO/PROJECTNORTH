@@ -1,0 +1,35 @@
+id = "WI-0425"
+
+title = "Verify spec NT-SYSCALL-DISPATCH-0001: x64 native syscall dispatch boundary"
+
+role = "verify"
+
+area = "ke"
+
+matrix_ids = [
+  "NT-SYSCALL-DISPATCH-0001",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-SYSCALL-DISPATCH-0001 (x64 native syscall dispatch boundary). Read analysis/specs/NT-SYSCALL-DISPATCH-0001.toml, check that implementation (none linked) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-SYSCALL-DISPATCH-0001-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-SYSCALL-DISPATCH-0001.toml",
+  "analysis/compatibility-matrix.toml",
+]

@@ -1,0 +1,38 @@
+id = "WI-0276"
+
+title = "Verify spec NT-OB-0004: x64 UNICODE_STRING and OBJECT_ATTRIBUTES ABI foundations"
+
+role = "verify"
+
+area = "ob"
+
+matrix_ids = [
+  "NT-OB-0004",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-OB-0004 (x64 UNICODE_STRING and OBJECT_ATTRIBUTES ABI foundations). Read analysis/specs/NT-OB-0004.toml, check that implementation (crates/north-abi/src/object_abi.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-OB-0004-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-OB-0004.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: north-abi exact x64 layout and structural-validation tests",
+  "test: cargo test --workspace: north-core UTF-16 object-name component decoding tests",
+  "test: scripts/run_boot_proof.py: ring3 OBJECT_ATTRIBUTES/UNICODE_STRING named-event and self-relative security-descriptor evidence",
+]

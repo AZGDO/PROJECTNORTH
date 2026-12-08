@@ -1,0 +1,38 @@
+id = "WI-0313"
+
+title = "Verify spec NT-OB-0041: NtDuplicateObject output-fault atomicity and validation precedence"
+
+role = "verify"
+
+area = "ob"
+
+matrix_ids = [
+  "NT-OB-0041",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-OB-0041 (NtDuplicateObject output-fault atomicity and validation precedence). Read analysis/specs/NT-OB-0041.toml, check that implementation (crates/north-boot/src/lib.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-OB-0041-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-OB-0041.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: scripts/probe_nt_duplicate_output_fault_order.py: Windows unmapped/straddling output and precedence evidence",
+  "test: cargo test --workspace: duplication regression coverage",
+  "test: scripts/run_boot_proof.py: ring3 duplication regression proof",
+]

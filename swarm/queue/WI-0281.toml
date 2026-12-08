@@ -1,0 +1,38 @@
+id = "WI-0281"
+
+title = "Verify spec NT-OB-0009: Object handle flag information foundation"
+
+role = "verify"
+
+area = "ob"
+
+matrix_ids = [
+  "NT-OB-0009",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-OB-0009 (Object handle flag information foundation). Read analysis/specs/NT-OB-0009.toml, check that implementation (crates/north-core/src/system_calls.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-OB-0009-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-OB-0009.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: north-core handle-flag reporting and protected-close tests",
+  "test: scripts/run_boot_proof.py: ring3 target-numbered NtSetInformationObject and protected-close evidence",
+  "test: analysis/evidence/NT-OB-0009-blackbox-handle-flags.json: Windows black-box length, attribute, error, and close facts",
+]

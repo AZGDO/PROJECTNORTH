@@ -1,0 +1,36 @@
+id = "WI-0040"
+
+title = "Verify spec NT-EX-0016: System information class inventory depth"
+
+role = "verify"
+
+area = "ex"
+
+matrix_ids = [
+  "NT-EX-0016",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-EX-0016 (System information class inventory depth). Read analysis/specs/NT-EX-0016.toml, check that implementation (crates/north-core/src/system_calls.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-EX-0016-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-EX-0016.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: analysis/evidence/NT-EX-0016-blackbox-sysclassdepth.json: Windows build 20348 behavioral probes",
+]

@@ -1,0 +1,36 @@
+id = "WI-0005"
+
+title = "Verify spec NT-BOOT-0001: PROJECTNORTH internal boot handoff"
+
+role = "verify"
+
+area = "boot"
+
+matrix_ids = [
+  "NT-BOOT-0001",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-BOOT-0001 (PROJECTNORTH internal boot handoff). Read analysis/specs/NT-BOOT-0001.toml, check that implementation (crates/north-kernel/src/lib.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-BOOT-0001-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-BOOT-0001.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: north-kernel unit tests",
+]

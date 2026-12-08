@@ -1,0 +1,36 @@
+id = "WI-0091"
+
+title = "Verify spec NT-IO-0038: File read write positional validation probes"
+
+role = "verify"
+
+area = "io"
+
+matrix_ids = [
+  "NT-IO-0038",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-IO-0038 (File read write positional validation probes). Read analysis/specs/NT-IO-0038.toml, check that implementation (crates/north-core/src/system_calls.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-IO-0038-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-IO-0038.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: analysis/evidence/NT-IO-0038-blackbox-filerwpos.json: Windows build 20348 behavioral probes",
+]

@@ -1,0 +1,37 @@
+id = "WI-0237"
+
+title = "Verify spec NT-LPC-0021: LPC shared-view lifetime semantics"
+
+role = "verify"
+
+area = "alpc"
+
+matrix_ids = [
+  "NT-LPC-0021",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-LPC-0021 (LPC shared-view lifetime semantics). Read analysis/specs/NT-LPC-0021.toml, check that implementation (crates/north-boot/src/lib.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-LPC-0021-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-LPC-0021.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: scripts/probe_nt_lpc_shared_view_lifetime.py: Windows close/unmap lifetime evidence",
+  "test: scripts/run_boot_proof.py: ring3 section map/unmap regression proof",
+]

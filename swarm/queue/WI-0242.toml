@@ -1,0 +1,37 @@
+id = "WI-0242"
+
+title = "Verify spec NT-MM-0004: Dynamic four-level x64 page mapping and translation"
+
+role = "verify"
+
+area = "mm"
+
+matrix_ids = [
+  "NT-MM-0004",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-MM-0004 (Dynamic four-level x64 page mapping and translation). Read analysis/specs/NT-MM-0004.toml, check that implementation (crates/north-hal-x64/src/paging.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-MM-0004-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-MM-0004.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: paging dynamic mapper, translation, and private-branch table reclamation unit tests",
+  "test: scripts/run_boot_proof.py: QEMU ring3 proof pages are mapped through dynamically allocated intermediate page-table frames",
+]

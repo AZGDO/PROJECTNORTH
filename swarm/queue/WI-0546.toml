@@ -1,0 +1,36 @@
+id = "WI-0546"
+
+title = "Host microbenchmark for north-core hot primitives"
+
+role = "bench"
+
+area = "performance"
+
+matrix_ids = [
+  "NT-PERF-0001",
+]
+
+priority = 8
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Add a host microbenchmark for north-core (criterion-free: a small std binary or #[bench]-style harness behind a `bench` feature) measuring its 3-5 hottest primitives. Label every output no-claim per docs/performance.md: no Windows baseline exists yet, so report absolute timings and distributions only."
+
+acceptance = [
+  "cargo bench -p north-core (or documented equivalent runs)",
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+]
+
+scope = [
+  "crates/north-core/",
+  "Cargo.toml",
+]
+
+evidence = [
+  "docs/performance.md",
+  "docs/benchmarks.md",
+]

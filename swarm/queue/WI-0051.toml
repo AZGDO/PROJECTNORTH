@@ -1,0 +1,37 @@
+id = "WI-0051"
+
+title = "Verify spec NT-HAL-0008: SYSCALL/SYSRET ring-transition proof"
+
+role = "verify"
+
+area = "hal"
+
+matrix_ids = [
+  "NT-HAL-0008",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-HAL-0008 (SYSCALL/SYSRET ring-transition proof). Read analysis/specs/NT-HAL-0008.toml, check that implementation (crates/north-hal-x64/src/syscall.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-HAL-0008-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-HAL-0008.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: north-hal-x64 syscall unit tests",
+  "test: python3 scripts/run_boot_proof.py",
+]

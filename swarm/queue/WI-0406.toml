@@ -1,0 +1,37 @@
+id = "WI-0406"
+
+title = "Verify spec NT-SE-0004: Fixed-capacity access-token subject and privilege foundation"
+
+role = "verify"
+
+area = "se"
+
+matrix_ids = [
+  "NT-SE-0004",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-SE-0004 (Fixed-capacity access-token subject and privilege foundation). Read analysis/specs/NT-SE-0004.toml, check that implementation (crates/north-core/src/security.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-SE-0004-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-SE-0004.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: north-core access-token subject packing, duplicate/capacity, impersonation metadata, and privilege-state tests",
+  "test: cargo test --workspace: north-core token-mediated named-event access test",
+]

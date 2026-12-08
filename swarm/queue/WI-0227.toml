@@ -1,0 +1,38 @@
+id = "WI-0227"
+
+title = "Verify spec NT-LPC-0011: LPC connection waits, consumed connection offers, close notifications, and reply type rewriting"
+
+role = "verify"
+
+area = "alpc"
+
+matrix_ids = [
+  "NT-LPC-0011",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-LPC-0011 (LPC connection waits, consumed connection offers, close notifications, and reply type rewriting). Read analysis/specs/NT-LPC-0011.toml, check that implementation (crates/north-core/src/port.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-LPC-0011-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-LPC-0011.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: analysis/evidence/NT-LPC-0011-blackbox-connection-wait.json: connection wait, offer consumption, close, and reply-type probes",
+  "test: cargo test --workspace: connection-offer consumption, blocking listen/receive wakeup, no-outstanding-reply validation, reply type rewrite, final-handle close wakeup, duplicate-handle close delay, and type-five close notification unit tests",
+  "test: scripts/run_boot_proof.py: QEMU proof that a server blocked in NtListenPort wakes from a later client connect, receives type-0xa, accepts/completes the connection, then blocks in listen again and completes with STATUS_PORT_CLOSED when the client closes the connection-port handle",
+]

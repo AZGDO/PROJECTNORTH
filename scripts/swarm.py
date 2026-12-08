@@ -32,11 +32,17 @@ ID_PATTERN = re.compile(r"^WI-\d{4}$")
 
 
 def load_matrix_ids() -> set[str]:
+    """Spec IDs that are known: listed by a matrix component or specced on disk.
+
+    Specs may be written before their owning component lists them, so a queue
+    item may reference either. It must not reference an invented ID.
+    """
     with MATRIX.open("rb") as handle:
         data = tomllib.load(handle)
     ids: set[str] = set()
     for component in data.get("component", []):
         ids.update(component.get("specs", []))
+    ids.update(path.stem for path in (ROOT / "analysis" / "specs").glob("NT-*.toml"))
     return ids
 
 

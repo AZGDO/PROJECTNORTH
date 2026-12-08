@@ -1,0 +1,36 @@
+id = "WI-0025"
+
+title = "Verify spec NT-CM-0021: Registry key rename probes"
+
+role = "verify"
+
+area = "cm"
+
+matrix_ids = [
+  "NT-CM-0021",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-CM-0021 (Registry key rename probes). Read analysis/specs/NT-CM-0021.toml, check that implementation (crates/north-cm/src/lib.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-CM-0021-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-CM-0021.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: analysis/evidence/NT-CM-0021-blackbox-rename.json: Windows build 20348 behavioral probes",
+]

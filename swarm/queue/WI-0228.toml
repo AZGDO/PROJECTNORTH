@@ -1,0 +1,37 @@
+id = "WI-0228"
+
+title = "Verify spec NT-LPC-0012: LPC multi-client FIFO, simultaneous listeners, close fanout, and close-notification payload observations"
+
+role = "verify"
+
+area = "alpc"
+
+matrix_ids = [
+  "NT-LPC-0012",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-LPC-0012 (LPC multi-client FIFO, simultaneous listeners, close fanout, and close-notification payload observations). Read analysis/specs/NT-LPC-0012.toml, check that implementation (crates/north-core/src/port.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-LPC-0012-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-LPC-0012.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: analysis/evidence/NT-LPC-0012-blackbox-connection-multi.json: multi-client FIFO, simultaneous-listener, multi-close, and close-notification payload probes",
+  "test: cargo test --workspace: fixed-model multi-client FIFO, one-waiter-per-connect wakeup, and multi-listener close fanout tests",
+]

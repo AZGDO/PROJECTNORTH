@@ -1,0 +1,37 @@
+id = "WI-0405"
+
+title = "Verify spec NT-SE-0003: Object security descriptor storage and checked handle-open foundation"
+
+role = "verify"
+
+area = "se"
+
+matrix_ids = [
+  "NT-SE-0003",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-SE-0003 (Object security descriptor storage and checked handle-open foundation). Read analysis/specs/NT-SE-0003.toml, check that implementation (crates/north-core/src/object.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-SE-0003-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-SE-0003.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: north-core ordered DACL algorithm tests",
+  "test: cargo test --workspace: north-core checked-open denial rollback and null-DACL tests",
+]

@@ -1,0 +1,36 @@
+id = "WI-0195"
+
+title = "Verify spec NT-KE-0087: Alertable wait interruption probes"
+
+role = "verify"
+
+area = "ke"
+
+matrix_ids = [
+  "NT-KE-0087",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-KE-0087 (Alertable wait interruption probes). Read analysis/specs/NT-KE-0087.toml, check that implementation (crates/north-core/src/multiwait.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-KE-0087-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-KE-0087.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: analysis/evidence/NT-KE-0087-blackbox-alertwait.json: Windows build 20348 behavioral probes",
+]

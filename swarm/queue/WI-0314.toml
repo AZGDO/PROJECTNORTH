@@ -1,0 +1,38 @@
+id = "WI-0314"
+
+title = "Verify spec NT-OB-0042: NtDuplicateObject current-process pseudo-handle duplication"
+
+role = "verify"
+
+area = "ob"
+
+matrix_ids = [
+  "NT-OB-0042",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-OB-0042 (NtDuplicateObject current-process pseudo-handle duplication). Read analysis/specs/NT-OB-0042.toml, check that implementation (crates/north-core/src/system_calls.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-OB-0042-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-OB-0042.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: scripts/probe_nt_duplicate_process_pseudo_handle.py: Windows pseudo-handle access and close evidence",
+  "test: cargo test --workspace: process pseudo-handle duplication regression coverage",
+  "test: scripts/run_boot_proof.py: ring3 duplication regression proof",
+]

@@ -156,6 +156,8 @@ def main() -> int:
         if not path.is_file() or ".git" in path.parts:
             continue
         rel = path.relative_to(ROOT)
+        if rel.parts and rel.parts[0] in {"target", ".sccache"}:
+            continue
         if path.suffix.lower() in FORBIDDEN_SUFFIXES:
             errors.append(f"forbidden binary artifact tracked in worktree: {rel}")
         if "analysis" in rel.parts:

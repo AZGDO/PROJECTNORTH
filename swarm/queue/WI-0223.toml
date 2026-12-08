@@ -1,0 +1,38 @@
+id = "WI-0223"
+
+title = "Verify spec NT-LPC-0007: NtRequestPort datagram marshalling"
+
+role = "verify"
+
+area = "alpc"
+
+matrix_ids = [
+  "NT-LPC-0007",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-LPC-0007 (NtRequestPort datagram marshalling). Read analysis/specs/NT-LPC-0007.toml, check that implementation (crates/north-core/src/port.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-LPC-0007-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-LPC-0007.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: crates/north-core/src/port.rs: host unit tests",
+  "test: scripts/probe_nt_lpc_request_port.py: live Windows request-port probe",
+  "test: analysis/evidence/NT-LPC-0007-blackbox-request-port.json: Windows build 20348 behavioral probes",
+]

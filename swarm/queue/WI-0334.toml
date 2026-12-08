@@ -1,0 +1,37 @@
+id = "WI-0334"
+
+title = "Verify spec NT-PS-0017: Hardware-committed process image loading foundation"
+
+role = "verify"
+
+area = "ps"
+
+matrix_ids = [
+  "NT-PS-0017",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-PS-0017 (Hardware-committed process image loading foundation). Read analysis/specs/NT-PS-0017.toml, check that implementation (crates/north-kernel/src/image_hardware.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-PS-0017-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-PS-0017.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: north-kernel loader pipeline hardware permission commitment test",
+  "test: cargo test --workspace: north-mm existing sparse metadata hardware commitment test",
+]

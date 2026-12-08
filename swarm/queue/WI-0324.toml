@@ -1,0 +1,37 @@
+id = "WI-0324"
+
+title = "Verify spec NT-PS-0007: PE32+ base relocation parsing and sparse-image fixup foundation"
+
+role = "verify"
+
+area = "ps"
+
+matrix_ids = [
+  "NT-PS-0007",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-PS-0007 (PE32+ base relocation parsing and sparse-image fixup foundation). Read analysis/specs/NT-PS-0007.toml, check that implementation (crates/north-abi/src/pe.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-PS-0007-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-PS-0007.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: north-abi base-relocation decode tests",
+  "test: cargo test --workspace: north-ps validated DIR64 fixup and malformed-table non-mutation tests",
+]

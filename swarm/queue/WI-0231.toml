@@ -1,0 +1,37 @@
+id = "WI-0231"
+
+title = "Verify spec NT-LPC-0015: LPC named connection-port final-close namespace lifetime"
+
+role = "verify"
+
+area = "alpc"
+
+matrix_ids = [
+  "NT-LPC-0015",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-LPC-0015 (LPC named connection-port final-close namespace lifetime). Read analysis/specs/NT-LPC-0015.toml, check that implementation (crates/north-core/src/port.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-LPC-0015-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-LPC-0015.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: analysis/evidence/NT-LPC-0015-blackbox-named-close-lifetime.json: namespace reuse, connect-after-close, pending-connect close, and duplicate-handle probes",
+  "test: cargo test --workspace: fixed-model named-port final-close namespace removal tests",
+]

@@ -1,0 +1,36 @@
+id = "WI-0320"
+
+title = "Verify spec NT-PS-0003: PE32+ kernel-image structural parser foundation"
+
+role = "verify"
+
+area = "ps"
+
+matrix_ids = [
+  "NT-PS-0003",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-PS-0003 (PE32+ kernel-image structural parser foundation). Read analysis/specs/NT-PS-0003.toml, check that implementation (crates/north-abi/src/pe.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-PS-0003-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-PS-0003.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: north-abi PE64 fixture layout and RVA translation tests",
+]

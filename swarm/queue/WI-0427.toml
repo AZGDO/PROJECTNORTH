@@ -1,0 +1,36 @@
+id = "WI-0427"
+
+title = "Verify spec NT-TM-0004: Transaction object creation and commit validation probes"
+
+role = "verify"
+
+area = "ktm-clfs"
+
+matrix_ids = [
+  "NT-TM-0004",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-TM-0004 (Transaction object creation and commit validation probes). Read analysis/specs/NT-TM-0004.toml, check that implementation (crates/north-boot/src/lib.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-TM-0004-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-TM-0004.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: analysis/evidence/NT-TM-0004-blackbox-transaction.json: Windows build 20348 behavioral probes",
+]

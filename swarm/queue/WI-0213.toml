@@ -1,0 +1,37 @@
+id = "WI-0213"
+
+title = "Verify spec NT-KE-0105: Mutant access masks and release access independence"
+
+role = "verify"
+
+area = "ke"
+
+matrix_ids = [
+  "NT-KE-0105",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-KE-0105 (Mutant access masks and release access independence). Read analysis/specs/NT-KE-0105.toml, check that implementation (crates/north-core/src/system_calls.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-KE-0105-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-KE-0105.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: mutant access-mask and release host differential tests",
+  "test: scripts/probe_nt_mutant_access.py: Windows create/open/query/wait/release access behavior",
+]

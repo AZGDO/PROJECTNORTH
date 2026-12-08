@@ -1,0 +1,36 @@
+id = "WI-0305"
+
+title = "Verify spec NT-OB-0033: Duplication access expansion probes"
+
+role = "verify"
+
+area = "ob"
+
+matrix_ids = [
+  "NT-OB-0033",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-OB-0033 (Duplication access expansion probes). Read analysis/specs/NT-OB-0033.toml, check that implementation (crates/north-core/src/object.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-OB-0033-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-OB-0033.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: analysis/evidence/NT-OB-0033-blackbox-dupexpand.json: Windows build 20348 behavioral probes",
+]

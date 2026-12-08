@@ -1,0 +1,37 @@
+id = "WI-0279"
+
+title = "Verify spec NT-OB-0007: Same-process handle duplication foundation"
+
+role = "verify"
+
+area = "ob"
+
+matrix_ids = [
+  "NT-OB-0007",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-OB-0007 (Same-process handle duplication foundation). Read analysis/specs/NT-OB-0007.toml, check that implementation (crates/north-core/src/system_calls.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-OB-0007-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-OB-0007.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: north-core duplicate-handle same-access, subset-access, close-source, and denied-access rollback tests",
+  "test: scripts/run_boot_proof.py: ring3 target-numbered duplicate argument/output-marshaling proof waits through an EVENT_SYNCHRONIZE-only duplicate and receives ACCESS_DENIED when using it for NtSetEvent",
+]

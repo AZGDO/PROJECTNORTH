@@ -1,0 +1,38 @@
+id = "WI-0131"
+
+title = "Verify spec NT-KE-0022: Finite-timeout dispatcher wait deadline machinery"
+
+role = "verify"
+
+area = "ke"
+
+matrix_ids = [
+  "NT-KE-0022",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-KE-0022 (Finite-timeout dispatcher wait deadline machinery). Read analysis/specs/NT-KE-0022.toml, check that implementation (crates/north-core/src/system_calls.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-KE-0022-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-KE-0022.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: finite-timeout event wait pending/expiry/dequeue/success tests",
+  "test: analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 finite relative-timeout wait on a signaled event returns success",
+  "test: analysis/evidence/NT-BOOT-0002-qemu-proof.txt: hardware LAPIC tick expiry dequeues and wakes a kernel thread waiting with a finite deadline (finite timeout expiry proof ok true)",
+]

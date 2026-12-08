@@ -1,0 +1,37 @@
+id = "WI-0426"
+
+title = "Verify spec NT-TM-0003: Transaction completion and recovery validation semantics"
+
+role = "verify"
+
+area = "ktm-clfs"
+
+matrix_ids = [
+  "NT-TM-0003",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-TM-0003 (Transaction completion and recovery validation semantics). Read analysis/specs/NT-TM-0003.toml, check that implementation (crates/north-boot/src/lib.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-TM-0003-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-TM-0003.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: analysis/evidence/NT-TM-0003-blackbox-tx.json: Windows build 20348 validation probes",
+  "test: analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered validation proof",
+]

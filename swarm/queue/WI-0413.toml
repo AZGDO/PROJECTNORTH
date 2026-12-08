@@ -1,0 +1,37 @@
+id = "WI-0413"
+
+title = "Verify spec NT-SE-0011: NtOpenThreadToken impersonation token semantics"
+
+role = "verify"
+
+area = "se"
+
+matrix_ids = [
+  "NT-SE-0011",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-SE-0011 (NtOpenThreadToken impersonation token semantics). Read analysis/specs/NT-SE-0011.toml, check that implementation (crates/north-core/src/system_calls.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-SE-0011-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-SE-0011.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: analysis/evidence/NT-SE-0011-blackbox-threadtoken.json: Windows build 20348 thread token probes",
+  "test: analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered thread token validation",
+]

@@ -1,0 +1,37 @@
+id = "WI-0118"
+
+title = "Verify spec NT-KE-0009: Semaphore object syscall and lifetime foundation"
+
+role = "verify"
+
+area = "ke"
+
+matrix_ids = [
+  "NT-KE-0009",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-KE-0009 (Semaphore object syscall and lifetime foundation). Read analysis/specs/NT-KE-0009.toml, check that implementation (crates/north-core/src/system_calls.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-KE-0009-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-KE-0009.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: north-core semaphore acquire/block/release/access-validation and named create/open collision/case tests",
+  "test: scripts/run_boot_proof.py: ring3 create output/count marshaling plus release count/previous-count and basic count/limit query with optional return-length output plus OBJECT_ATTRIBUTES named-create/open marshaling evidence",
+]

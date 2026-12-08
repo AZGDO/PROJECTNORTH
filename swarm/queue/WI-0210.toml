@@ -1,0 +1,38 @@
+id = "WI-0210"
+
+title = "Verify spec NT-KE-0102: Ring3 user-thread preemption and blocking syscall continuation architecture"
+
+role = "verify"
+
+area = "ke"
+
+matrix_ids = [
+  "NT-KE-0102",
+]
+
+priority = 5
+
+depends_on = [
+]
+
+status = "todo"
+
+goal = "Independently verify the claims of NT-KE-0102 (Ring3 user-thread preemption and blocking syscall continuation architecture). Read analysis/specs/NT-KE-0102.toml, check that implementation (crates/north-kernel/src/preemptive.rs) exists and actually implements the stated behavior, run the listed tests plus targeted adversarial cases of your own, and compare the compatibility-matrix entry for the owning component. If everything holds, write a short verification note under analysis/evidence/ named after the spec. If it does not, record the exact deviation (expected vs observed status or ordering) and do not change the implementation."
+
+acceptance = [
+  "cargo test --workspace",
+  "python scripts/validate_repo.py",
+  "analysis/evidence/NT-KE-0102-verification.md records pass or exact deviations",
+]
+
+scope = [
+  "analysis/evidence/",
+]
+
+evidence = [
+  "analysis/specs/NT-KE-0102.toml",
+  "analysis/compatibility-matrix.toml",
+  "test: cargo test --workspace: scheduler and cooperative kernel-thread context unit tests",
+  "test: scripts/run_boot_proof.py: two cooperative ring3 threads switch through explicit yield and one resumes exactly inside a blocking LPC syscall",
+  "test: planned scripts/run_boot_proof.py: two ring3 threads preempt through timer interrupts and one resumes exactly inside a blocking syscall",
+]
