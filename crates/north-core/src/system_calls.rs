@@ -4294,6 +4294,8 @@ pub const THREAD_BASE_PRIORITY_INFORMATION_CLASS: u32 = 3;
 pub const THREAD_AFFINITY_MASK_INFORMATION_CLASS: u32 = 4;
 pub const THREAD_IDEAL_PROCESSOR_INFORMATION_CLASS: u32 = 13;
 pub const THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS: u32 = 9;
+pub const THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS: u32 = 21;
+pub const THREAD_CYCLE_TIME_INFORMATION_CLASS: u32 = 23;
 pub const THREAD_TEB_INFORMATION_CLASS: u32 = 26;
 pub const THREAD_TEB_INFORMATION_BYTES: usize = 16;
 pub const THREAD_TEB_BYTES: usize = 0x1850;
@@ -4802,6 +4804,40 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
     ) && access & PROCESS_QUERY_LIMITED_INFORMATION_ACCESS != 0
 }
 
+pub fn nt_write_thread_last_system_call_information(
+    output: &mut [u8],
+    first_argument: u64,
+    system_call_number: u16,
+    wait_time: u64,
+    return_length: &mut usize,
+) -> NtStatus {
+    if output.len() != 16 && output.len() != 24 {
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    output[0..8].copy_from_slice(&first_argument.to_le_bytes());
+    output[8..10].copy_from_slice(&system_call_number.to_le_bytes());
+    if output.len() == 24 {
+        output[16..24].copy_from_slice(&wait_time.to_le_bytes());
+    }
+    *return_length = output.len();
+    NtStatus::SUCCESS
+}
+
+pub fn nt_write_thread_cycle_time_information(
+    output: &mut [u8],
+    accumulated_cycles: u64,
+    current_cycle_count: u64,
+    return_length: &mut usize,
+) -> NtStatus {
+    if output.len() != 16 {
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    output[0..8].copy_from_slice(&accumulated_cycles.to_le_bytes());
+    output[8..16].copy_from_slice(&current_cycle_count.to_le_bytes());
+    *return_length = 16;
+    NtStatus::SUCCESS
+}
+
 pub fn validate_thread_teb_copy(offset: u32, count: u32) -> Result<usize, NtStatus> {
     if count == 0 {
         return Err(NtStatus::INVALID_PARAMETER);
@@ -4839,6 +4875,9 @@ pub fn nt_read_thread_teb_bytes(offset: u32, output: &mut [u8]) -> usize {
 
 #[must_use]
 pub fn thread_query_access_allowed(information_class: u32, access: u32) -> bool {
+    if information_class == THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS {
+        return access & THREAD_GET_CONTEXT_ACCESS != 0;
+    }
     if information_class == THREAD_TEB_INFORMATION_CLASS {
         return access & (THREAD_GET_CONTEXT_ACCESS | THREAD_SET_CONTEXT_ACCESS)
             == (THREAD_GET_CONTEXT_ACCESS | THREAD_SET_CONTEXT_ACCESS);
@@ -4857,6 +4896,7 @@ pub fn thread_query_access_allowed(information_class: u32, access: u32) -> bool 
             | THREAD_IS_TERMINATED_INFORMATION_CLASS
             | THREAD_IO_PRIORITY_INFORMATION_CLASS
             | THREAD_PAGE_PRIORITY_INFORMATION_CLASS
+            | THREAD_CYCLE_TIME_INFORMATION_CLASS
             | THREAD_ACTUAL_BASE_PRIORITY_INFORMATION_CLASS
             | THREAD_IDEAL_PROCESSOR_EX_INFORMATION_CLASS
             | THREAD_SUSPEND_COUNT_INFORMATION_CLASS
@@ -5081,6 +5121,10 @@ pub fn validate_thread_query_class_length(
         THREAD_COUNTER_PROFILING_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         THREAD_CPU_ACCOUNTING_INFORMATION_CLASS if length != 0 => Ok(()),
         THREAD_CPU_ACCOUNTING_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS if length == 16 || length == 24 => Ok(()),
+        THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_CYCLE_TIME_INFORMATION_CLASS if length == 16 => Ok(()),
+        THREAD_CYCLE_TIME_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         THREAD_TEB_INFORMATION_CLASS if length == THREAD_TEB_INFORMATION_BYTES => Ok(()),
         THREAD_TEB_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         THREAD_CONTAINER_ID_INFORMATION_CLASS | THREAD_WORK_ON_BEHALF_TICKET_INFORMATION_CLASS
@@ -5146,6 +5190,12 @@ pub fn nt_query_thread_basic_information(
         output[72..76].copy_from_slice(&6u32.to_le_bytes());
         *return_length = THREAD_SYSTEM_THREAD_INFORMATION_BYTES;
         return NtStatus::SUCCESS;
+    }
+    if information_class == THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS {
+        return nt_write_thread_last_system_call_information(output, 0x198, 4, 0, return_length);
+    }
+    if information_class == THREAD_CYCLE_TIME_INFORMATION_CLASS {
+        return nt_write_thread_cycle_time_information(output, 0, 0, return_length);
     }
     if matches!(
         information_class,
@@ -11237,6 +11287,112 @@ mod tests {
             nt_set_process_priority_boost(&[0; 3]),
             NtStatus::INFO_LENGTH_MISMATCH
         );
+    }
+
+    #[test]
+    fn last_system_call_and_cycle_time_queries_write_exact_layouts() {
+        let mut output = [0xa5u8; 24];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_write_thread_last_system_call_information(
+                &mut output[..16],
+                0x198,
+                4,
+                0x98968,
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 16);
+        assert_eq!(u64::from_le_bytes(output[0..8].try_into().unwrap()), 0x198);
+        assert_eq!(u16::from_le_bytes(output[8..10].try_into().unwrap()), 4);
+        assert_eq!(&output[10..16], &[0xa5; 6]);
+        output = [0xa5u8; 24];
+        assert_eq!(
+            nt_write_thread_last_system_call_information(
+                &mut output[..24],
+                0x198,
+                4,
+                0x98968,
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 24);
+        assert_eq!(&output[10..16], &[0xa5; 6]);
+        assert_eq!(
+            u64::from_le_bytes(output[16..24].try_into().unwrap()),
+            0x98968
+        );
+        assert_eq!(
+            nt_write_thread_last_system_call_information(
+                &mut output[..20],
+                0x198,
+                4,
+                0x98968,
+                &mut return_length,
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS, 16),
+            Ok(())
+        );
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS, 24),
+            Ok(())
+        );
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS, 20),
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        );
+        assert!(thread_query_access_allowed(
+            THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS,
+            THREAD_GET_CONTEXT_ACCESS
+        ));
+        assert!(!thread_query_access_allowed(
+            THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS,
+            THREAD_QUERY_INFORMATION_ACCESS
+        ));
+
+        assert_eq!(
+            nt_write_thread_cycle_time_information(
+                &mut output[..16],
+                0x6065a,
+                0xf7382531706,
+                &mut return_length
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 16);
+        assert_eq!(
+            u64::from_le_bytes(output[0..8].try_into().unwrap()),
+            0x6065a
+        );
+        assert_eq!(
+            u64::from_le_bytes(output[8..16].try_into().unwrap()),
+            0xf7382531706
+        );
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_CYCLE_TIME_INFORMATION_CLASS, 16),
+            Ok(())
+        );
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_CYCLE_TIME_INFORMATION_CLASS, 24),
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        );
+        assert!(thread_query_access_allowed(
+            THREAD_CYCLE_TIME_INFORMATION_CLASS,
+            THREAD_QUERY_INFORMATION_ACCESS
+        ));
+        assert!(thread_query_access_allowed(
+            THREAD_CYCLE_TIME_INFORMATION_CLASS,
+            THREAD_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
+        assert!(!thread_query_access_allowed(
+            THREAD_CYCLE_TIME_INFORMATION_CLASS,
+            THREAD_GET_CONTEXT_ACCESS
+        ));
     }
 
     #[test]

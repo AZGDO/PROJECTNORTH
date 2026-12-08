@@ -1,0 +1,20 @@
+id = "NT-PS-0118"
+title = "Thread last-system-call and cycle-time queries"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_thread_syscall_cycle_query.py: Windows query evidence", "cargo test --workspace: exact query layouts", "scripts/run_boot_proof.py: syscall/scheduler regression proof"]
+
+[behavior]
+summary = "NtQueryInformationThread class 21 (ThreadLastSystemCall) accepts exactly sixteen or twenty-four output bytes. It writes FirstArgument at bytes zero through seven and the sixteen-bit system-call number at bytes eight through nine, preserves padding bytes ten through fifteen, writes WaitTime at bytes sixteen through twenty-three only for the twenty-four-byte form, and returns the input length. Four-byte output alignment is enforced before handle or length validation. Real handles resolve and receive access validation before length validation; THREAD_GET_CONTEXT (0x8) is required and query-information rights alone are insufficient. After handle/access validation, length validation precedes rejection of the executing thread: both the current-thread pseudo-handle and a full-access real handle to the current thread return STATUS_INVALID_PARAMETER. Null output for a valid non-current target returns STATUS_ACCESS_VIOLATION, while null ReturnLength is accepted. Class 23 (ThreadCycleTime) requires exactly sixteen bytes and standard query or limited-query access. It writes nonzero accumulated thread cycles at bytes zero through seven and the current processor cycle counter at bytes eight through fifteen. PROJECTNORTH records the service number and first argument at ring3 syscall entry per proof scheduler thread, returns a zero proof wait-time value, and implements real rdtsc-backed accumulated/current cycle reporting for the current proof thread with context-switch accounting."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "two cooperative proof scheduler threads", "single-processor invariant-TSC proof environment"]
+requirements = ["implement exact class 21 length forms, sparse padding behavior, access, ordering, and current-target rejection", "implement exact class 23 length/access/output serialization", "record per-thread syscall number and first argument in the proof kernel", "accumulate thread processor cycles across cooperative context switches and expose current rdtsc"]
+uncertainty = ["WaitTime semantics are not fully implemented and are fixed to zero; target thread object identity is still a fixed proof model rather than complete per-thread object mapping; cycles are uniprocessor cooperative-scheduler cycles rather than complete preemptive multiprocessor accounting; direct ring3 end-to-end proof for these classes, especially non-current class 21 queries, remains missing"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0118-blackbox-thread-syscall-cycle-query.json"
+script = "scripts/probe_nt_thread_syscall_cycle_query.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. Structure names and public field meanings are corroborated by the public independent phnt header; no implementation code is copied."

@@ -1,0 +1,720 @@
+{
+  "classes": [
+    21,
+    23
+  ],
+  "results": {
+    "access": {
+      "21": {
+        "0x0": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          }
+        },
+        "0x1": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          }
+        },
+        "0x10": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          }
+        },
+        "0x1fffff": {
+          "bytes": "98010000000000000400a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000005"
+          },
+          "return_length": "0x10",
+          "status": "0x0",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x2": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          }
+        },
+        "0x20": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          }
+        },
+        "0x4": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          }
+        },
+        "0x40": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          }
+        },
+        "0x400": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          }
+        },
+        "0x48": {
+          "bytes": "98010000000000000400a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000005"
+          },
+          "return_length": "0x10",
+          "status": "0x0",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x58": {
+          "bytes": "98010000000000000400a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000005"
+          },
+          "return_length": "0x10",
+          "status": "0x0",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x8": {
+          "bytes": "98010000000000000400a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000005"
+          },
+          "return_length": "0x10",
+          "status": "0x0",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x800": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          }
+        },
+        "0x840": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          }
+        }
+      },
+      "23": {
+        "0x0": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x1": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x10": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x1fffff": {
+          "bytes": "5a0606000000000094a55282730f0000",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000005"
+          },
+          "return_length": "0x10",
+          "status": "0x0",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x2": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x20": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x4": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x40": {
+          "bytes": "5a0606000000000030bd4f82730f0000",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000005"
+          },
+          "return_length": "0x10",
+          "status": "0x0",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x400": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x48": {
+          "bytes": "5a0606000000000042235182730f0000",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000005"
+          },
+          "return_length": "0x10",
+          "status": "0x0",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x58": {
+          "bytes": "5a06060000000000589e5182730f0000",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000005"
+          },
+          "return_length": "0x10",
+          "status": "0x0",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x8": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000022"
+          },
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000022",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x800": {
+          "bytes": "5a0606000000000016a75082730f0000",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000005"
+          },
+          "return_length": "0x10",
+          "status": "0x0",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        },
+        "0x840": {
+          "bytes": "5a060600000000001e215282730f0000",
+          "null_output": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000005"
+          },
+          "return_length": "0x10",
+          "status": "0x0",
+          "wrong_length": {
+            "return_length": "0xa5a5a5a5",
+            "status": "0xc0000004"
+          }
+        }
+      }
+    },
+    "alignment_and_ordering": {
+      "21": {
+        "0": {
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "1": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        },
+        "2": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        },
+        "3": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        },
+        "4": {
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "5": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        },
+        "6": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        },
+        "7": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        },
+        "bogus_misaligned": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        },
+        "bogus_wrong_length": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000008"
+        },
+        "pseudo_wrong_length_misaligned": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        }
+      },
+      "23": {
+        "0": {
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "1": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        },
+        "2": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        },
+        "3": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        },
+        "4": {
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "5": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        },
+        "6": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        },
+        "7": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        },
+        "bogus_misaligned": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        },
+        "bogus_wrong_length": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000004"
+        },
+        "pseudo_wrong_length_misaligned": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x80000002"
+        }
+      }
+    },
+    "class21_sparse_layout": {
+      "length_16": {
+        "bytes": "98010000000000000400a5a5a5a5a5a5",
+        "first_argument": "0x198",
+        "padding_10_15_preserved": true,
+        "repeat": {
+          "bytes": "98010000000000000400a5a5a5a5a5a5",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "return_length": "0x10",
+        "status": "0x0",
+        "system_call_number": "0x4",
+        "wait_time": null
+      },
+      "length_24": {
+        "bytes": "98010000000000000400a5a5a5a5a5a56889090000000000",
+        "first_argument": "0x198",
+        "padding_10_15_preserved": true,
+        "repeat": {
+          "bytes": "98010000000000000400a5a5a5a5a5a56889090000000000",
+          "return_length": "0x18",
+          "status": "0x0"
+        },
+        "return_length": "0x18",
+        "status": "0x0",
+        "system_call_number": "0x4",
+        "wait_time": "0x98968"
+      }
+    },
+    "class23_dynamic_samples": [
+      {
+        "accumulated": "0x6065a",
+        "accumulated_nondecreasing": true,
+        "bytes": "5a0606000000000006175382730f0000",
+        "current": "0xf7382531706",
+        "current_increasing": true,
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      {
+        "accumulated": "0x6065a",
+        "accumulated_nondecreasing": true,
+        "bytes": "5a060600000000006ec2a882730f0000",
+        "current": "0xf7382a8c26e",
+        "current_increasing": true,
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      {
+        "accumulated": "0x6065a",
+        "accumulated_nondecreasing": true,
+        "bytes": "5a060600000000005a570183730f0000",
+        "current": "0xf738301575a",
+        "current_increasing": true,
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      {
+        "accumulated": "0x6065a",
+        "accumulated_nondecreasing": true,
+        "bytes": "5a0606000000000024324f83730f0000",
+        "current": "0xf73834f3224",
+        "current_increasing": true,
+        "return_length": "0x10",
+        "status": "0x0"
+      },
+      {
+        "accumulated": "0x6065a",
+        "accumulated_nondecreasing": true,
+        "bytes": "5a06060000000000460b9c83730f0000",
+        "current": "0xf73839c0b46",
+        "current_increasing": true,
+        "return_length": "0x10",
+        "status": "0x0"
+      }
+    ],
+    "event_handle": "0x198",
+    "handle_forms": {
+      "21": {
+        "bogus": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000008"
+        },
+        "bogus_null_output": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000008"
+        },
+        "current_null_output": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc000000d"
+        },
+        "current_pseudo": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc000000d"
+        },
+        "current_real_full_access": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc000000d"
+        },
+        "process_pseudo": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000024"
+        },
+        "target_null_output": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000005"
+        },
+        "target_null_return_length": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x0"
+        },
+        "target_valid": {
+          "bytes": "98010000000000000400a5a5a5a5a5a5",
+          "return_length": "0x10",
+          "status": "0x0"
+        }
+      },
+      "23": {
+        "bogus": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000008"
+        },
+        "bogus_null_output": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000008"
+        },
+        "current_null_output": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000005"
+        },
+        "current_pseudo": {
+          "bytes": "d0cb9c04000000000e684482730f0000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "current_real_full_access": {
+          "bytes": "a40c9e040000000038aa4582730f0000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "process_pseudo": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000024"
+        },
+        "target_null_output": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000005"
+        },
+        "target_null_return_length": {
+          "return_length": "0xa5a5a5a5",
+          "status": "0x0"
+        },
+        "target_valid": {
+          "bytes": "5a06060000000000cedb4482730f0000",
+          "return_length": "0x10",
+          "status": "0x0"
+        }
+      }
+    },
+    "lengths": {
+      "21": {
+        "0": {
+          "bytes": "",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000004"
+        },
+        "15": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000004"
+        },
+        "16": {
+          "bytes": "98010000000000000400a5a5a5a5a5a5",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "17": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000004"
+        },
+        "20": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000004"
+        },
+        "24": {
+          "bytes": "98010000000000000400a5a5a5a5a5a56889090000000000",
+          "return_length": "0x18",
+          "status": "0x0"
+        },
+        "25": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000004"
+        },
+        "32": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000004"
+        },
+        "8": {
+          "bytes": "a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000004"
+        }
+      },
+      "23": {
+        "0": {
+          "bytes": "",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000004"
+        },
+        "15": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000004"
+        },
+        "16": {
+          "bytes": "5a060600000000009e163982730f0000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "17": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000004"
+        },
+        "24": {
+          "bytes": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000004"
+        },
+        "8": {
+          "bytes": "a5a5a5a5a5a5a5a5",
+          "return_length": "0xa5a5a5a5",
+          "status": "0xc0000004"
+        }
+      }
+    },
+    "target_thread_handle": "0x19c"
+  }
+}

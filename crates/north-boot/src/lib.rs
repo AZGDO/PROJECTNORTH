@@ -112,6 +112,11 @@ struct SyscallKernelStack([u8; 64 * 1024]);
 static mut SYSCALL_KERNEL_STACK: SyscallKernelStack = SyscallKernelStack([0; 64 * 1024]);
 static mut USER_SERVER_KERNEL_STACK: SyscallKernelStack = SyscallKernelStack([0; 64 * 1024]);
 static mut USER_THREADS: KernelThreadTable<2> = KernelThreadTable::new();
+static mut USER_THREAD_CYCLE_ACCUMULATED: [u64; 2] = [0; 2];
+static mut USER_THREAD_CYCLE_LAST_SWITCH_IN: u64 = 0;
+static mut USER_THREAD_LAST_SYSCALL_FIRST_ARGUMENT: [u64; 2] = [0; 2];
+static mut USER_THREAD_LAST_SYSCALL_NUMBER: [u16; 2] = [0; 2];
+static mut USER_THREAD_LAST_SYSCALL_WAIT_TIME: [u64; 2] = [0; 2];
 static mut USER_THREAD_USER_RSP: [u64; 2] = [0; 2];
 static mut YIELD_PROOF_LOGGED: u8 = 0;
 static mut CONTEXT_THREAD_STACK: KernelStack = KernelStack([0; 16 * 1024]);
@@ -1495,7 +1500,54 @@ unsafe fn user_thread_kernel_stack_top(index: usize) -> u64 {
 /// # Safety
 /// Must run in the single-processor kernel critical section immediately before
 /// the matching cooperative context switch.
+fn processor_cycle_count() -> u64 {
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+unsafe fn initialize_user_thread_cycle_accounting() {
+    let now = processor_cycle_count();
+    unsafe {
+        core::ptr::write_volatile(
+            core::ptr::addr_of_mut!(USER_THREAD_CYCLE_LAST_SWITCH_IN),
+            now,
+        )
+    };
+}
+
+unsafe fn account_user_thread_cycle_switch(current: usize) {
+    let now = processor_cycle_count();
+    let last =
+        unsafe { core::ptr::read_volatile(core::ptr::addr_of!(USER_THREAD_CYCLE_LAST_SWITCH_IN)) };
+    if last != 0 && now >= last && current < 2 {
+        let accumulated = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREAD_CYCLE_ACCUMULATED) };
+        accumulated[current] = accumulated[current].saturating_add(now - last);
+    }
+    unsafe {
+        core::ptr::write_volatile(
+            core::ptr::addr_of_mut!(USER_THREAD_CYCLE_LAST_SWITCH_IN),
+            now,
+        )
+    };
+}
+
+unsafe fn current_user_thread_cycle_accumulated(thread: usize, running: bool) -> u64 {
+    let accumulated = unsafe { &*core::ptr::addr_of!(USER_THREAD_CYCLE_ACCUMULATED) };
+    let base = accumulated.get(thread).copied().unwrap_or(0);
+    if !running {
+        return base;
+    }
+    let now = processor_cycle_count();
+    let last =
+        unsafe { core::ptr::read_volatile(core::ptr::addr_of!(USER_THREAD_CYCLE_LAST_SWITCH_IN)) };
+    if last != 0 && now >= last {
+        base.saturating_add(now - last)
+    } else {
+        base
+    }
+}
+
 unsafe fn prepare_user_thread_switch(current: usize, next: usize) {
+    unsafe { account_user_thread_cycle_switch(current) };
     let cpu_local = unsafe { &mut *core::ptr::addr_of_mut!(CPU_LOCAL_STATE) };
     let saved = unsafe { &mut *core::ptr::addr_of_mut!(USER_THREAD_USER_RSP) };
     saved[current] = cpu_local.user_rsp_scratch;
@@ -2536,6 +2588,21 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     argument2: u64,
     argument3: u64,
 ) -> u64 {
+    let user_threads = unsafe { &*core::ptr::addr_of!(USER_THREADS) };
+    if let Some(thread) = user_threads.scheduler().current_thread() {
+        if thread < 2 {
+            unsafe {
+                core::ptr::write_volatile(
+                    core::ptr::addr_of_mut!(USER_THREAD_LAST_SYSCALL_FIRST_ARGUMENT[thread]),
+                    argument0,
+                );
+                core::ptr::write_volatile(
+                    core::ptr::addr_of_mut!(USER_THREAD_LAST_SYSCALL_NUMBER[thread]),
+                    u16::try_from(service).unwrap_or(u16::MAX),
+                );
+            }
+        }
+    }
     if service == SYSCALL_CREATE_KEY_SERVICE
         || service == SYSCALL_OPEN_KEY_SERVICE
         || service == SYSCALL_OPEN_KEY_EX_SERVICE
@@ -9287,6 +9354,105 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if !unaligned_output_allowed && argument2 & 3 != 0 {
             return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
         }
+        if is_thread
+            && argument1 as u32
+                == north_core::system_calls::THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS
+        {
+            if argument0 == 0xffff_ffff_ffff_ffffu64 {
+                return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+            }
+            let mut target_thread = usize::MAX;
+            if argument0 != pseudo {
+                let Ok(handle) = u32::try_from(argument0) else {
+                    return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+                };
+                let objects = unsafe { &*core::ptr::addr_of!(PROOF_OBJECTS) };
+                let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+                let access = match north_core::system_calls::nt_validate_thread_query_handle(
+                    handles, handle,
+                ) {
+                    Ok(access) => access,
+                    Err(status) => return u64::from(status.0),
+                };
+                if !north_core::system_calls::thread_query_access_allowed(
+                    north_core::system_calls::THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS,
+                    access,
+                ) {
+                    return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+                }
+                if let Ok((object, _, _)) = handles.inspect(handle) {
+                    target_thread = objects
+                        .metadata(object, north_core::object::ObjectTypeTag::Thread)
+                        .unwrap_or(0) as usize;
+                }
+            }
+            let length = usize::try_from(argument3).unwrap_or(usize::MAX);
+            if let Err(status) = north_core::system_calls::validate_thread_query_class_length(
+                argument1 as u32,
+                length,
+            ) {
+                return u64::from(status.0);
+            }
+            let user_threads = unsafe { &*core::ptr::addr_of!(USER_THREADS) };
+            let current_thread = user_threads.scheduler().current_thread().unwrap_or(0);
+            if argument0 == pseudo || target_thread == current_thread || target_thread >= 2 {
+                return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+            }
+            if !unsafe { probe_user_writable_memory(root, argument2, length) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let first_argument = unsafe {
+                core::ptr::read_volatile(core::ptr::addr_of!(
+                    USER_THREAD_LAST_SYSCALL_FIRST_ARGUMENT[target_thread]
+                ))
+            };
+            let system_call_number = unsafe {
+                core::ptr::read_volatile(core::ptr::addr_of!(
+                    USER_THREAD_LAST_SYSCALL_NUMBER[target_thread]
+                ))
+            };
+            let wait_time = unsafe {
+                core::ptr::read_volatile(core::ptr::addr_of!(
+                    USER_THREAD_LAST_SYSCALL_WAIT_TIME[target_thread]
+                ))
+            };
+            let mut serialized = [0xa5u8; 24];
+            let mut return_length = 0usize;
+            let status = north_core::system_calls::nt_write_thread_last_system_call_information(
+                &mut serialized[..length],
+                first_argument,
+                system_call_number,
+                wait_time,
+                &mut return_length,
+            );
+            if status != north_core::NtStatus::SUCCESS {
+                return u64::from(status.0);
+            }
+            if !unsafe { write_user_memory(root, argument2, serialized.as_ptr(), 10) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            if length == 24
+                && !unsafe {
+                    write_user_memory(root, argument2 + 16, serialized[16..24].as_ptr(), 8)
+                }
+            {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) })
+            else {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            };
+            if return_length_pointer != 0 {
+                let length32 = u32::try_from(return_length)
+                    .unwrap_or(u32::MAX)
+                    .to_le_bytes();
+                if !unsafe { write_user_memory(root, return_length_pointer, length32.as_ptr(), 4) }
+                {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
+            }
+            return u64::from(north_core::NtStatus::SUCCESS.0);
+        }
         let length = usize::try_from(argument3).unwrap_or(usize::MAX);
         let class_length_status = if is_thread {
             north_core::system_calls::validate_thread_query_class_length(argument1 as u32, length)
@@ -9462,6 +9628,23 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 &handle_values[..value_count],
             )
         };
+        if is_thread
+            && argument1 as u32 == north_core::system_calls::THREAD_CYCLE_TIME_INFORMATION_CLASS
+            && status == north_core::NtStatus::SUCCESS
+        {
+            let user_threads = unsafe { &*core::ptr::addr_of!(USER_THREADS) };
+            let thread = user_threads.scheduler().current_thread().unwrap_or(0);
+            let accumulated = unsafe { current_user_thread_cycle_accumulated(thread, true) };
+            let current = processor_cycle_count();
+            let mut return_length_for_cycles = 0usize;
+            let _ = north_core::system_calls::nt_write_thread_cycle_time_information(
+                &mut output[..16],
+                accumulated,
+                current,
+                &mut return_length_for_cycles,
+            );
+            return_length = return_length_for_cycles;
+        }
         let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         };
@@ -21851,6 +22034,7 @@ unsafe fn enter_syscall_user_mode_proof(
         write_msr(IA32_SFMASK, syscall_proof_sfmask());
         serial::print_str("NORTH: syscall msr configured\n");
         write_cr3(process_root_frame);
+        initialize_user_thread_cycle_accounting();
         enter_user_mode_proof();
     }
 }
