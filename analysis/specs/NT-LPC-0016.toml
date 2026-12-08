@@ -9,10 +9,11 @@ implementation = "crates/north-core/src/port.rs"
 tests = [
   "cargo test --workspace: synchronous connect waiter host scheduler tests",
   "scripts/probe_nt_lpc_connect_wait.py: Windows blocking connect/reject/close evidence",
+  "scripts/run_boot_proof.py: ring3 accepted-connect maximum-length output proof",
 ]
 
 [behavior]
-summary = "NtConnectPort blocks the calling thread while its connection offer is pending. NtListenPort receiving the offer does not release the client. A successful NtAcceptConnectPort releases the client with STATUS_SUCCESS, writes a nonzero client-port handle, and writes the server maximum message length (0x288 in the probe configuration). NtCompleteConnectPort is not the release point in the observed sequence. Rejecting the offer or final-closing the server connection port releases the client with 0xc0000041 while preserving the caller's output-handle and maximum-length memory. An invalid output-handle pointer fails immediately with STATUS_ACCESS_VIOLATION before a connection offer becomes visible to NtListenPort."
+summary = "NtConnectPort blocks the calling thread while its connection offer is pending. NtListenPort receiving the offer does not release the client. A successful NtAcceptConnectPort releases the client with STATUS_SUCCESS, writes a nonzero client-port handle, and writes the server maximum message length (0x288 in the probe configuration). NtCompleteConnectPort is not the release point in the observed sequence. Rejecting the offer or final-closing the server connection port releases the client with 0xc0000041 while preserving the caller's output-handle and maximum-length memory. An invalid output-handle pointer or invalid maximum-length output pointer fails immediately with STATUS_ACCESS_VIOLATION before a connection offer becomes visible to NtListenPort. A null maximum-length output pointer is accepted and simply receives no write."
 preconditions = [
   "x64 ntdll behavior on the probed Windows build",
   "fresh named connection ports with maximum connection message length 0x100 and maximum message length 0x288",
@@ -26,6 +27,8 @@ requirements = [
   "rejecting a pending connection completes the client with 0xc0000041 and leaves output memory unchanged",
   "final server-port close before accept completes the client with 0xc0000041 and leaves output memory unchanged",
   "invalid client-handle output memory fails before queueing an offer",
+  "invalid maximum-length output memory fails before queueing an offer",
+  "a null maximum-length output pointer is valid and remains unwritten",
 ]
 uncertainty = [
   "the probe names 0xc0000041 STATUS_PORT_CONNECTION_REFUSED from public interface facts but treats the exact numeric value as black-box evidence",

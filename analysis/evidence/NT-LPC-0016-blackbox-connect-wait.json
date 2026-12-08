@@ -1,6 +1,6 @@
 {
   "probe": "NtConnectPort synchronous wait completion",
-  "pid": 4340,
+  "pid": 5048,
   "accept_release": {
     "before_listen": {
       "finished": false
@@ -14,6 +14,26 @@
       "status": "0x0",
       "client": "0x1a8",
       "max_size": "0x288",
+      "finished": true
+    },
+    "complete": "0x0",
+    "after_complete_extra_completion": {
+      "finished": false
+    }
+  },
+  "null_max_accept": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "after_listen": {
+      "finished": false
+    },
+    "accept": "0x0",
+    "after_accept": {
+      "status": "0x0",
+      "client": "0x1b0",
+      "max_size": "0xbeef",
       "finished": true
     },
     "complete": "0x0",
@@ -48,6 +68,14 @@
     }
   },
   "invalid_output": {
+    "completion": {
+      "status": "0xc0000005",
+      "client": "0xdead",
+      "max_size": "0xbeef",
+      "finished": true
+    }
+  },
+  "invalid_max_output": {
     "completion": {
       "status": "0xc0000005",
       "client": "0xdead",

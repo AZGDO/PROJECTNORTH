@@ -75,20 +75,26 @@ def create_server(index):
     return server, us, ubuf
 
 
-def start_connect(us, bad_output=False):
+def start_connect(us, bad_output=False, bad_max_output=False, null_max_output=False):
     done = Queue()
 
     def connect():
         client = HANDLE(0xDEAD)
         max_size = ULONG(0xBEEF)
         handle_output = ctypes.cast(1, ctypes.POINTER(HANDLE)) if bad_output else ctypes.byref(client)
+        if bad_max_output:
+            max_output = ctypes.cast(1, ctypes.POINTER(ULONG))
+        elif null_max_output:
+            max_output = None
+        else:
+            max_output = ctypes.byref(max_size)
         status = nt.NtConnectPort(
             handle_output,
             ctypes.pointer(us),
             None,
             None,
             None,
-            ctypes.byref(max_size),
+            max_output,
             None,
             None,
         )
@@ -117,9 +123,9 @@ def listen_request(server):
     return status, output
 
 
-def accept_case(index):
+def accept_case(index, null_max_output=False):
     server, us, _ubuf = create_server(index)
-    connect = start_connect(us)
+    connect = start_connect(us, null_max_output=null_max_output)
     time.sleep(0.15)
     result = {"before_listen": finish(connect, 0.01)}
     listen, output = listen_request(server)
@@ -170,12 +176,22 @@ def invalid_output_case(index):
     return {"completion": completion}
 
 
+def invalid_max_output_case(index):
+    server, us, _ubuf = create_server(index)
+    connect = start_connect(us, bad_max_output=True)
+    completion = finish(connect)
+    close_handle(server)
+    return {"completion": completion}
+
+
 result = {
     "probe": "NtConnectPort synchronous wait completion",
     "pid": os.getpid(),
     "accept_release": accept_case(1),
+    "null_max_accept": accept_case(6, null_max_output=True),
     "reject": terminal_case(2, "reject"),
     "server_close": terminal_case(3, "close"),
     "invalid_output": invalid_output_case(4),
+    "invalid_max_output": invalid_max_output_case(5),
 }
 print(json.dumps(result, indent=2))
