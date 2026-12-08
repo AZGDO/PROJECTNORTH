@@ -4294,15 +4294,25 @@ pub const PROCESS_BASIC_INFORMATION_BYTES: usize = 48;
 /// current-thread pseudo handle: exact-length 48-byte layout with
 /// proof-world values (exit status STILL_ACTIVE, zero TEB, fixed proof
 /// client ids, affinity mask 1, priority zero).
+pub const THREAD_TIMES_INFORMATION_CLASS: u32 = 1;
+pub const THREAD_TIMES_INFORMATION_BYTES: usize = 32;
+
 pub fn nt_query_thread_basic_information(
     information_class: u32,
     output: &mut [u8],
     return_length: &mut usize,
 ) -> NtStatus {
+    if information_class == THREAD_TIMES_INFORMATION_CLASS {
+        if output.len() != THREAD_TIMES_INFORMATION_BYTES {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.fill(0);
+        *return_length = THREAD_TIMES_INFORMATION_BYTES;
+        return NtStatus::SUCCESS;
+    }
     if information_class != THREAD_BASIC_INFORMATION_CLASS {
         return NtStatus::INVALID_INFO_CLASS;
     }
-    *return_length = THREAD_BASIC_INFORMATION_BYTES;
     if output.len() != THREAD_BASIC_INFORMATION_BYTES {
         return NtStatus::INFO_LENGTH_MISMATCH;
     }
@@ -4311,6 +4321,7 @@ pub fn nt_query_thread_basic_information(
     output[16..24].copy_from_slice(&4u64.to_le_bytes());
     output[24..32].copy_from_slice(&2u64.to_le_bytes());
     output[32..40].copy_from_slice(&1u64.to_le_bytes());
+    *return_length = THREAD_BASIC_INFORMATION_BYTES;
     NtStatus::SUCCESS
 }
 
@@ -4339,13 +4350,13 @@ pub fn nt_query_process_basic_information(
     if information_class != PROCESS_BASIC_INFORMATION_CLASS {
         return NtStatus::INVALID_INFO_CLASS;
     }
-    *return_length = PROCESS_BASIC_INFORMATION_BYTES;
     if output.len() != PROCESS_BASIC_INFORMATION_BYTES {
         return NtStatus::INFO_LENGTH_MISMATCH;
     }
     output.fill(0);
     output[0..4].copy_from_slice(&0u32.to_le_bytes());
     output[32..40].copy_from_slice(&4u64.to_le_bytes());
+    *return_length = PROCESS_BASIC_INFORMATION_BYTES;
     NtStatus::SUCCESS
 }
 
@@ -9185,6 +9196,35 @@ mod tests {
     extern crate std;
     use super::*;
     use crate::scheduler::ThreadState;
+
+    #[test]
+    fn thread_times_query_requires_exact_32_bytes() {
+        let mut return_length = 0usize;
+        let mut short = [0u8; 31];
+        assert_eq!(
+            nt_query_thread_basic_information(1, &mut short, &mut return_length),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(return_length, 0);
+        return_length = 0xdead;
+        assert_eq!(
+            nt_query_thread_basic_information(1, &mut short, &mut return_length),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(return_length, 0xdead);
+        let mut exact = [0xaa; 32];
+        assert_eq!(
+            nt_query_thread_basic_information(1, &mut exact, &mut return_length),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 32);
+        assert_eq!(exact, [0; 32]);
+        let mut large = [0u8; 33];
+        assert_eq!(
+            nt_query_thread_basic_information(1, &mut large, &mut return_length),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+    }
 
     #[test]
     fn get_next_thread_enumerates_fixed_thread_once() {

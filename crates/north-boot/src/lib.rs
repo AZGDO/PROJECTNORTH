@@ -8791,7 +8791,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         };
-        if return_length_pointer != 0 {
+        if return_length_pointer != 0 && return_length != 0 {
             if !unsafe { probe_user_writable_memory(root, return_length_pointer, 4) } {
                 return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
             }

@@ -1,0 +1,57 @@
+{
+  "class_0_length_32": {
+    "return_length": "0xdead",
+    "status": "0xc0000004"
+  },
+  "class_0_length_47": {
+    "return_length": "0xdead",
+    "status": "0xc0000004"
+  },
+  "class_0_length_48": {
+    "return_length": "0x30",
+    "status": "0x0"
+  },
+  "class_0_length_49": {
+    "return_length": "0xdead",
+    "status": "0xc0000004"
+  },
+  "class_99_length_48": {
+    "return_length": "0xdead",
+    "status": "0xc0000003"
+  },
+  "length_0": {
+    "first32": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "return_length": "0xdead",
+    "status": "0xc0000004"
+  },
+  "length_1": {
+    "first32": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "return_length": "0xdead",
+    "status": "0xc0000004"
+  },
+  "length_31": {
+    "first32": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "return_length": "0xdead",
+    "status": "0xc0000004"
+  },
+  "length_32": {
+    "first32": "b33df86cf986dd0100000000000000000000000000000000b4c4040000000000",
+    "return_length": "0x20",
+    "status": "0x0"
+  },
+  "length_33": {
+    "first32": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "return_length": "0xdead",
+    "status": "0xc0000004"
+  },
+  "length_48": {
+    "first32": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "return_length": "0xdead",
+    "status": "0xc0000004"
+  },
+  "length_64": {
+    "first32": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "return_length": "0xdead",
+    "status": "0xc0000004"
+  }
+}

@@ -1,0 +1,18 @@
+id = "NT-PS-0085"
+title = "Thread times query exact length and return-length failure atomicity"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0085-blackbox-thread-times-query.json: Windows build 20348 behavioral probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered regression proof"]
+
+[behavior]
+summary = "ThreadTimes (class 1) requires exactly 32 bytes; ThreadBasicInformation (class 0) requires exactly 48 bytes; invalid classes and exact-length failures leave the caller's ReturnLength unchanged. Successful queries write the exact byte count. Fixed-model time contents are zeroed rather than real thread accounting data."
+preconditions = ["user caller", "thread pseudo handle"]
+requirements = ["class 1 accepts exactly 32 bytes", "class 0 accepts exactly 48 bytes", "oversized exact-length buffers are STATUS_INFO_LENGTH_MISMATCH", "invalid classes are STATUS_INVALID_INFO_CLASS", "failure paths leave ReturnLength unchanged for these exact-length classes"]
+uncertainty = ["probe build is not a declared target build", "real creation/kernel/user/exit time accounting is not implemented"]
+
+[provenance]
+notes = "Exact lengths and ReturnLength preservation probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."
