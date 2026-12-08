@@ -4439,6 +4439,118 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             );
             return u64::from(status.0);
         }
+        let priority_affinity_class = matches!(
+            argument1 as u32,
+            north_core::system_calls::THREAD_PRIORITY_INFORMATION_CLASS
+                | north_core::system_calls::THREAD_BASE_PRIORITY_INFORMATION_CLASS
+                | north_core::system_calls::THREAD_AFFINITY_MASK_INFORMATION_CLASS
+                | north_core::system_calls::THREAD_IDEAL_PROCESSOR_INFORMATION_CLASS
+        );
+        if priority_affinity_class {
+            let expected_length = if argument1 as u32
+                == north_core::system_calls::THREAD_AFFINITY_MASK_INFORMATION_CLASS
+            {
+                8
+            } else {
+                4
+            };
+            if length != expected_length {
+                return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+            }
+            let alignment = if expected_length == 8 { 7 } else { 3 };
+            if argument2 & alignment != 0 {
+                return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
+            }
+            if argument2 == 0 || !unsafe { probe_user_memory(root, argument2, length) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let mut input = [0u8; 8];
+            if !unsafe { copy_user_memory(root, argument2, input.as_mut_ptr(), length) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let validate_input = || {
+                north_core::system_calls::nt_validate_thread_priority_affinity_input(
+                    argument1 as u32,
+                    &input[..length],
+                )
+            };
+            let validated = if argument1 as u32
+                == north_core::system_calls::THREAD_BASE_PRIORITY_INFORMATION_CLASS
+            {
+                None
+            } else {
+                Some(match validate_input() {
+                    Ok(value) => value,
+                    Err(status) => return u64::from(status.0),
+                })
+            };
+            if argument0 == 0xffff_ffff_ffff_ffffu64 {
+                return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+            }
+            if argument0 != 0xffff_ffff_ffff_fffeu64 {
+                let Ok(handle) = u32::try_from(argument0) else {
+                    return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+                };
+                let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+                let access = match north_core::system_calls::nt_validate_thread_query_handle(
+                    handles, handle,
+                ) {
+                    Ok(access) => access,
+                    Err(status) => return u64::from(status.0),
+                };
+                if !north_core::system_calls::thread_set_access_allowed(argument1 as u32, access) {
+                    return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+                }
+            }
+            let value = match validated {
+                Some(value) => value,
+                None => match validate_input() {
+                    Ok(value) => value,
+                    Err(status) => return u64::from(status.0),
+                },
+            };
+            let status =
+                north_core::system_calls::nt_set_thread_priority_affinity(argument1 as u32, value);
+            if status == north_core::NtStatus::SUCCESS {
+                serial::print_str(
+                    "NORTH: thread information set proof ok
+",
+                );
+            }
+            return u64::from(status.0);
+        }
+        if argument1 as u32 == north_core::system_calls::THREAD_HIDE_FROM_DEBUGGER_INFORMATION_CLASS
+        {
+            if length != 0 {
+                return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+            }
+            if argument0 == 0xffff_ffff_ffff_ffffu64 {
+                return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+            }
+            if argument0 != 0xffff_ffff_ffff_fffeu64 {
+                let Ok(handle) = u32::try_from(argument0) else {
+                    return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+                };
+                let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+                let access = match north_core::system_calls::nt_validate_thread_query_handle(
+                    handles, handle,
+                ) {
+                    Ok(access) => access,
+                    Err(status) => return u64::from(status.0),
+                };
+                if !north_core::system_calls::thread_set_access_allowed(argument1 as u32, access) {
+                    return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+                }
+            }
+            let status = north_core::system_calls::nt_set_thread_hide_from_debugger();
+            if status == north_core::NtStatus::SUCCESS {
+                serial::print_str(
+                    "NORTH: thread information set proof ok
+",
+                );
+            }
+            return u64::from(status.0);
+        }
         if argument1 as u32 == 5 {
             if length == 0 {
                 return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
