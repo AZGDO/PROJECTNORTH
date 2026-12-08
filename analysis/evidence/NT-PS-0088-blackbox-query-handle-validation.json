@@ -1,0 +1,226 @@
+{
+  "process": {
+    "access_matrix": {
+      "access_0": {
+        "bad_length": {
+          "return_length": "0xdead",
+          "status": "0xc0000004"
+        },
+        "basic": {
+          "return_length": "0xdead",
+          "status": "0xc0000022"
+        },
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "image_name": {
+          "return_length": "0xdead",
+          "status": "0xc0000022"
+        },
+        "invalid_class": {
+          "return_length": "0xdead",
+          "status": "0xc0000003"
+        },
+        "times": {
+          "return_length": "0xdead",
+          "status": "0xc0000022"
+        }
+      },
+      "access_1000": {
+        "bad_length": {
+          "return_length": "0xdead",
+          "status": "0xc0000004"
+        },
+        "basic": {
+          "return_length": "0x30",
+          "status": "0x0"
+        },
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "image_name": {
+          "return_length": "0x86",
+          "status": "0x0"
+        },
+        "invalid_class": {
+          "return_length": "0xdead",
+          "status": "0xc0000003"
+        },
+        "times": {
+          "return_length": "0x20",
+          "status": "0x0"
+        }
+      },
+      "access_1fffff": {
+        "bad_length": {
+          "return_length": "0xdead",
+          "status": "0xc0000004"
+        },
+        "basic": {
+          "return_length": "0x30",
+          "status": "0x0"
+        },
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "image_name": {
+          "return_length": "0x86",
+          "status": "0x0"
+        },
+        "invalid_class": {
+          "return_length": "0xdead",
+          "status": "0xc0000003"
+        },
+        "times": {
+          "return_length": "0x20",
+          "status": "0x0"
+        }
+      },
+      "access_400": {
+        "bad_length": {
+          "return_length": "0xdead",
+          "status": "0xc0000004"
+        },
+        "basic": {
+          "return_length": "0x30",
+          "status": "0x0"
+        },
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "image_name": {
+          "return_length": "0x86",
+          "status": "0x0"
+        },
+        "invalid_class": {
+          "return_length": "0xdead",
+          "status": "0xc0000003"
+        },
+        "times": {
+          "return_length": "0x20",
+          "status": "0x0"
+        }
+      }
+    },
+    "invalid_handle_valid_output": {
+      "return_length": "0xdead",
+      "status": "0xc0000008"
+    },
+    "thread_pseudo_type_mismatch": {
+      "return_length": "0xdead",
+      "status": "0xc0000024"
+    },
+    "unaligned_1": {
+      "return_length": "0xdead",
+      "status": "0x80000002"
+    },
+    "unaligned_2": {
+      "return_length": "0xdead",
+      "status": "0x80000002"
+    },
+    "unaligned_3": {
+      "return_length": "0xdead",
+      "status": "0x80000002"
+    }
+  },
+  "thread": {
+    "access_matrix": {
+      "access_0": {
+        "bad_length": {
+          "return_length": "0xdead",
+          "status": "0xc0000004"
+        },
+        "basic": {
+          "return_length": "0xdead",
+          "status": "0xc0000022"
+        },
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "invalid_class": {
+          "return_length": "0xdead",
+          "status": "0xc0000003"
+        },
+        "times": {
+          "return_length": "0xdead",
+          "status": "0xc0000022"
+        }
+      },
+      "access_1fffff": {
+        "bad_length": {
+          "return_length": "0xdead",
+          "status": "0xc0000004"
+        },
+        "basic": {
+          "return_length": "0x30",
+          "status": "0x0"
+        },
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "invalid_class": {
+          "return_length": "0xdead",
+          "status": "0xc0000003"
+        },
+        "times": {
+          "return_length": "0x20",
+          "status": "0x0"
+        }
+      },
+      "access_40": {
+        "bad_length": {
+          "return_length": "0xdead",
+          "status": "0xc0000004"
+        },
+        "basic": {
+          "return_length": "0x30",
+          "status": "0x0"
+        },
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "invalid_class": {
+          "return_length": "0xdead",
+          "status": "0xc0000003"
+        },
+        "times": {
+          "return_length": "0x20",
+          "status": "0x0"
+        }
+      },
+      "access_800": {
+        "bad_length": {
+          "return_length": "0xdead",
+          "status": "0xc0000004"
+        },
+        "basic": {
+          "return_length": "0x30",
+          "status": "0x0"
+        },
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "invalid_class": {
+          "return_length": "0xdead",
+          "status": "0xc0000003"
+        },
+        "times": {
+          "return_length": "0x20",
+          "status": "0x0"
+        }
+      }
+    },
+    "invalid_handle_valid_output": {
+      "return_length": "0xdead",
+      "status": "0xc0000008"
+    },
+    "process_pseudo_type_mismatch": {
+      "return_length": "0xdead",
+      "status": "0xc0000024"
+    },
+    "unaligned_1": {
+      "return_length": "0xdead",
+      "status": "0x80000002"
+    },
+    "unaligned_2": {
+      "return_length": "0xdead",
+      "status": "0x80000002"
+    },
+    "unaligned_3": {
+      "return_length": "0xdead",
+      "status": "0x80000002"
+    }
+  }
+}

@@ -1,0 +1,20 @@
+id = "NT-PS-0100"
+title = "Legacy scalar process query return-length quirks"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_legacy_scalar_query.py: Windows length/access/ReturnLength evidence", "cargo test --workspace: scalar quirk coverage", "scripts/run_boot_proof.py: query syscall regression proof"]
+
+[behavior]
+summary = "ProcessDebugFlags class 31 accepts exactly 4 bytes, writes debug flags 1, and requires full PROCESS_QUERY_INFORMATION rather than query-limited access. ProcessHandleCheckingMode class 54 and ProcessCheckStackExtentsMode class 59 accept exactly 4 bytes; ProcessKeepAliveCount class 55 accepts exactly 8 bytes. These three write zero output and return success but intentionally do not update ReturnLength, leaving the caller's sentinel unchanged. ProcessProtectionInformation class 61 accepts any nonzero buffer length, writes only one zero byte, returns length 1, leaves trailing caller bytes unchanged, and accepts full or limited query access. Exact-length failures preserve output/ReturnLength; zero access is denied."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "proof process uses fixed non-debugged/non-protected metadata"]
+requirements = ["enforce exact lengths atomically", "preserve ReturnLength for the legacy zero-output classes", "write only one byte for protection information", "enforce full-query versus limited-query access differences"]
+uncertainty = ["real debugger flags, handle checking, keep-alive accounting, stack-extents policy, and protection-level classification remain unimplemented"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0100-blackbox-process-legacy-scalar-query.json"
+script = "scripts/probe_nt_process_legacy_scalar_query.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied."

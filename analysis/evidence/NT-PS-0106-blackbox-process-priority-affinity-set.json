@@ -1,0 +1,530 @@
+{
+  "affinity_mask_21": {
+    "access_matrix": {
+      "access_0": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "set": "0xc0000022"
+      },
+      "access_1fffff": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "set": "0x0"
+      },
+      "access_200": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "set": "0x0"
+      },
+      "access_400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "set": "0xc0000022"
+      },
+      "access_600": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "set": "0x0"
+      }
+    },
+    "alignment": {
+      "offset_1": "0x80000002",
+      "offset_2": "0x80000002",
+      "offset_3": "0x80000002",
+      "offset_4": "0x80000002",
+      "offset_5": "0x80000002",
+      "offset_6": "0x80000002",
+      "offset_7": "0x80000002",
+      "offset_8": "0x0"
+    },
+    "group_forms": {
+      "group1": {
+        "query16": {
+          "bytes": "01000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "0100000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      },
+      "groupffff": {
+        "query16": {
+          "bytes": "01000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "0100000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      },
+      "outside_system_mask": {
+        "query16": {
+          "bytes": "01000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "0100000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      },
+      "reserved10": {
+        "query16": {
+          "bytes": "01000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "0100000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      },
+      "reserved11": {
+        "query16": {
+          "bytes": "01000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "0100000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      },
+      "reserved12": {
+        "query16": {
+          "bytes": "01000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "0100000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      },
+      "reserved13": {
+        "query16": {
+          "bytes": "01000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "0100000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      },
+      "reserved14": {
+        "query16": {
+          "bytes": "01000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "0100000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      },
+      "reserved15": {
+        "query16": {
+          "bytes": "01000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "0100000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      },
+      "valid_mask1": {
+        "query16": {
+          "bytes": "01000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "0100000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      },
+      "zero_mask": {
+        "query16": {
+          "bytes": "01000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "0100000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      }
+    },
+    "initial16": {
+      "bytes": "ff000000000000000000000000000000",
+      "return_length": "0x10",
+      "status": "0x0"
+    },
+    "initial8": {
+      "bytes": "ff00000000000000",
+      "return_length": "0x8",
+      "status": "0x0"
+    },
+    "length_matrix": {
+      "length_0": {
+        "set": "0xc0000004"
+      },
+      "length_1": {
+        "set": "0xc0000004"
+      },
+      "length_15": {
+        "set": "0xc0000004"
+      },
+      "length_16": {
+        "set": "0x0"
+      },
+      "length_17": {
+        "set": "0xc0000004"
+      },
+      "length_24": {
+        "set": "0xc0000004"
+      },
+      "length_32": {
+        "set": "0xc0000004"
+      },
+      "length_4": {
+        "set": "0xc0000004"
+      },
+      "length_7": {
+        "set": "0xc0000004"
+      },
+      "length_8": {
+        "set": "0x0"
+      },
+      "length_9": {
+        "set": "0xc0000004"
+      }
+    },
+    "masks": {
+      "mask_0": {
+        "query16": {
+          "bytes": "ff000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "ff00000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      },
+      "mask_1": {
+        "query16": {
+          "bytes": "01000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "0100000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      },
+      "mask_100": {
+        "query16": {
+          "bytes": "ff000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "ff00000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      },
+      "mask_2": {
+        "query16": {
+          "bytes": "02000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "0200000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      },
+      "mask_3": {
+        "query16": {
+          "bytes": "03000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "0300000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      },
+      "mask_ff": {
+        "query16": {
+          "bytes": "ff000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "ff00000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      },
+      "mask_ffffffff": {
+        "query16": {
+          "bytes": "ff000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "ff00000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      },
+      "mask_ffffffffffffffff": {
+        "query16": {
+          "bytes": "ff000000000000000000000000000000",
+          "return_length": "0x10",
+          "status": "0x0"
+        },
+        "query8": {
+          "bytes": "ff00000000000000",
+          "return_length": "0x8",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      }
+    },
+    "validation_order": {
+      "bogus_null": "0xc0000005",
+      "null_exact": "0xc0000005",
+      "null_short": "0xc0000004",
+      "valid_mask_bogus_handle": "0xc0000008",
+      "zero_mask_bogus_handle": "0xc000000d"
+    }
+  },
+  "priority_class_18": {
+    "access_matrix": {
+      "access_0": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "set": "0xc0000022"
+      },
+      "access_1fffff": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "set": "0x0"
+      },
+      "access_200": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "set": "0x0"
+      },
+      "access_400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "set": "0xc0000022"
+      },
+      "access_600": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "set": "0x0"
+      }
+    },
+    "alignment": {
+      "offset_1": "0x0",
+      "offset_2": "0x0",
+      "offset_3": "0x0",
+      "offset_4": "0x0",
+      "offset_5": "0x0"
+    },
+    "first_byte": {
+      "byte_0": {
+        "query": {
+          "bytes": "0002",
+          "return_length": "0x2",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      },
+      "byte_1": {
+        "query": {
+          "bytes": "0002",
+          "return_length": "0x2",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      },
+      "byte_2": {
+        "query": {
+          "bytes": "0002",
+          "return_length": "0x2",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      },
+      "byte_aa": {
+        "query": {
+          "bytes": "0002",
+          "return_length": "0x2",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      },
+      "byte_ff": {
+        "query": {
+          "bytes": "0002",
+          "return_length": "0x2",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      }
+    },
+    "initial": {
+      "bytes": "0005",
+      "return_length": "0x2",
+      "status": "0x0"
+    },
+    "length_matrix": {
+      "length_0": {
+        "set": "0xc0000004"
+      },
+      "length_1": {
+        "set": "0xc0000004"
+      },
+      "length_2": {
+        "set": "0x0"
+      },
+      "length_3": {
+        "set": "0xc0000004"
+      },
+      "length_4": {
+        "set": "0xc0000004"
+      },
+      "length_8": {
+        "set": "0xc0000004"
+      }
+    },
+    "validation_order": {
+      "bogus_null": "0xc0000005",
+      "invalid_value_bogus_handle": "0xc0000008",
+      "invalid_value_query_only_handle": "0xc0000022",
+      "null_exact": "0xc0000005",
+      "null_short": "0xc0000004",
+      "privileged_value_bogus_handle": "0xc0000008",
+      "valid_value_bogus_handle": "0xc0000008"
+    },
+    "values": {
+      "value_0": {
+        "query": {
+          "bytes": "0000",
+          "return_length": "0x2",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      },
+      "value_1": {
+        "query": {
+          "bytes": "0001",
+          "return_length": "0x2",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      },
+      "value_2": {
+        "query": {
+          "bytes": "0002",
+          "return_length": "0x2",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      },
+      "value_3": {
+        "query": {
+          "bytes": "0003",
+          "return_length": "0x2",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      },
+      "value_4": {
+        "query": {
+          "bytes": "0003",
+          "return_length": "0x2",
+          "status": "0x0"
+        },
+        "set": "0xc0000061"
+      },
+      "value_5": {
+        "query": {
+          "bytes": "0005",
+          "return_length": "0x2",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      },
+      "value_6": {
+        "query": {
+          "bytes": "0006",
+          "return_length": "0x2",
+          "status": "0x0"
+        },
+        "set": "0x0"
+      },
+      "value_7": {
+        "query": {
+          "bytes": "0006",
+          "return_length": "0x2",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      },
+      "value_ff": {
+        "query": {
+          "bytes": "0006",
+          "return_length": "0x2",
+          "status": "0x0"
+        },
+        "set": "0xc000000d"
+      }
+    }
+  }
+}

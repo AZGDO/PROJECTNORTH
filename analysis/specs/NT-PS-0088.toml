@@ -1,0 +1,20 @@
+id = "NT-PS-0088"
+title = "Process/thread query output alignment, handle type, class, length, and access validation"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_thread_query_handle_validation.py: Windows ordering and access evidence", "cargo test --workspace: handle/type/access/class-length validation coverage", "scripts/run_boot_proof.py: query syscall regression proof"]
+
+[behavior]
+summary = "NtQueryInformationProcess and NtQueryInformationThread reject output pointers not aligned to four bytes with STATUS_DATATYPE_MISALIGNMENT before information-class, length, or handle validation, and leave ReturnLength unchanged. With an aligned output, information-class validation precedes exact-length validation, which precedes handle validation. Invalid handles are STATUS_INVALID_HANDLE, handles of the opposite process/thread object type are STATUS_OBJECT_TYPE_MISMATCH, and otherwise valid zero-access duplicated handles are STATUS_ACCESS_DENIED only after class and exact-length validation. PROCESS_QUERY_INFORMATION or PROCESS_QUERY_LIMITED_INFORMATION grants the implemented process query classes; THREAD_QUERY_INFORMATION or THREAD_QUERY_LIMITED_INFORMATION grants the implemented thread query classes."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "duplicated real process/thread handles with controlled zero or query access"]
+requirements = ["perform four-byte output-alignment validation before class, length, or handle validation", "validate information class before exact length and before handle validation", "reject opposite object types with STATUS_OBJECT_TYPE_MISMATCH", "accept either full or limited query access for implemented query classes", "reject valid zero-access handles with STATUS_ACCESS_DENIED after class and length validation", "preserve ReturnLength on alignment/class/length/access failures"]
+uncertainty = ["exact ReturnLength pointer probing order, variable-length class memory probing order, lengths above the fixed proof 512-byte marshalling cap, debugger-dependent fields, and real per-process/per-thread contents remain unimplemented"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0088-blackbox-query-handle-validation.json"
+script = "scripts/probe_nt_process_thread_query_handle_validation.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

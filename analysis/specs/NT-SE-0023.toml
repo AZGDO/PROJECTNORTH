@@ -1,0 +1,18 @@
+id = "NT-SE-0023"
+title = "NtDuplicateObject token access normalization"
+state = "specified"
+owner = "security"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-SE-0023-blackbox-duplicate-token-access.json: Windows validation and access-matrix evidence", "cargo test --workspace: token duplication normalization coverage"]
+
+[behavior]
+summary = "Explicit NtDuplicateObject desired-access normalization for tokens differs from token opens: zero and MAXIMUM_ALLOWED strip to zero, invalid low specific bits are silently masked, standard rights are preserved, invalid high bits are STATUS_ACCESS_DENIED, ACCESS_SYSTEM_SECURITY is STATUS_PRIVILEGE_NOT_HELD without the privilege, and generic bits map to the probed token masks. The same probes correct open-time generic mappings to GENERIC_READ=0x2001a, GENERIC_WRITE=0x201e0, GENERIC_EXECUTE=0x20005, and GENERIC_ALL/MAXIMUM_ALLOWED=TOKEN_ALL_ACCESS for opens."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "source token handle with TOKEN_ALL_ACCESS"]
+requirements = ["zero desired access succeeds with zero granted access", "MAXIMUM_ALLOWED is stripped rather than expanded during NtDuplicateObject duplication", "invalid low specific bits are masked to the token-specific 0x1ff domain", "standard rights are preserved", "invalid high bits are STATUS_ACCESS_DENIED", "ACCESS_SYSTEM_SECURITY is STATUS_PRIVILEGE_NOT_HELD in the unprivileged probe", "generic bits map to the probed token masks"]
+uncertainty = ["privileged ACCESS_SYSTEM_SECURITY behavior, security-descriptor filtering, and restricted-token policy remain unimplemented"]
+
+[provenance]
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

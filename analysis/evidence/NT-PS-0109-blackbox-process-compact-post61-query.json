@@ -1,0 +1,952 @@
+{
+  "class_66": {
+    "access_matrix": {
+      "access_0": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0xc0000022"
+        }
+      },
+      "access_1000": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0x8",
+          "status": "0x0"
+        }
+      },
+      "access_1400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0x8",
+          "status": "0x0"
+        }
+      },
+      "access_1fffff": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0x8",
+          "status": "0x0"
+        }
+      },
+      "access_400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0x8",
+          "status": "0x0"
+        }
+      }
+    },
+    "alignment": {
+      "offset_0": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "offset_1": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_2": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_3": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_4": {
+        "bytes_prefix": "a5a5a5a50000000000000000a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "offset_7": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_8": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a50000000000000000a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      }
+    },
+    "length_matrix": {
+      "length_0": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_1": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_15": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_16": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_17": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_2": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_24": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_256": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_3": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_32": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_4": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_5": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_7": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_9": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "validation_order": {
+      "bogus_handle": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000008"
+      },
+      "bogus_handle_misaligned": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "bogus_handle_null_output": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000008"
+      },
+      "null_output_exact": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000005"
+      },
+      "null_return_length": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      }
+    }
+  },
+  "class_67": {
+    "access_matrix": {
+      "access_0": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0xc0000022"
+        }
+      },
+      "access_1000": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0x8",
+          "status": "0x0"
+        }
+      },
+      "access_1400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0x8",
+          "status": "0x0"
+        }
+      },
+      "access_1fffff": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0x8",
+          "status": "0x0"
+        }
+      },
+      "access_400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0x8",
+          "status": "0x0"
+        }
+      }
+    },
+    "alignment": {
+      "offset_0": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "offset_1": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_2": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_3": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_4": {
+        "bytes_prefix": "a5a5a5a50000000000000000a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "offset_7": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_8": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a50000000000000000a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      }
+    },
+    "length_matrix": {
+      "length_0": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_1": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_15": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_16": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_17": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_2": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_24": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_256": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_3": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_32": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_4": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_5": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_7": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_9": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "validation_order": {
+      "bogus_handle": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000008"
+      },
+      "bogus_handle_misaligned": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "bogus_handle_null_output": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000008"
+      },
+      "null_output_exact": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000005"
+      },
+      "null_return_length": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      }
+    }
+  },
+  "class_87": {
+    "access_matrix": {
+      "access_0": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0xc0000022"
+        }
+      },
+      "access_1000": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0x0"
+        }
+      },
+      "access_1400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0x0"
+        }
+      },
+      "access_1fffff": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0x0"
+        }
+      },
+      "access_400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0x0"
+        }
+      }
+    },
+    "alignment": {
+      "offset_0": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "offset_1": {
+        "bytes_prefix": "a500a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "offset_2": {
+        "bytes_prefix": "a5a500a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "offset_3": {
+        "bytes_prefix": "a5a5a500a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "offset_4": {
+        "bytes_prefix": "a5a5a5a500a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "offset_7": {
+        "bytes_prefix": "a5a5a5a5a5a5a500a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "offset_8": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a500a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      }
+    },
+    "length_matrix": {
+      "length_0": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_1": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_15": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_16": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_17": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_2": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_24": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_256": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_3": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_32": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_4": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_5": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_7": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_8": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_9": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      }
+    },
+    "validation_order": {
+      "bogus_handle": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000008"
+      },
+      "bogus_handle_misaligned": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000008"
+      },
+      "bogus_handle_null_output": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000008"
+      },
+      "null_output_exact": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000005"
+      },
+      "null_return_length": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      }
+    }
+  },
+  "class_96": {
+    "access_matrix": {
+      "access_0": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0xc0000022"
+        }
+      },
+      "access_1000": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0x0"
+        }
+      },
+      "access_1400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0x0"
+        }
+      },
+      "access_1fffff": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0x0"
+        }
+      },
+      "access_400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0x0"
+        }
+      }
+    },
+    "alignment": {
+      "offset_0": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "offset_1": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_2": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_3": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_4": {
+        "bytes_prefix": "a5a5a5a500a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "offset_7": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_8": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a500a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      }
+    },
+    "length_matrix": {
+      "length_0": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_1": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_15": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_16": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_17": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_2": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_24": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_256": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_3": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_32": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_4": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_5": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_7": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_8": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      },
+      "length_9": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      }
+    },
+    "validation_order": {
+      "bogus_handle": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000008"
+      },
+      "bogus_handle_misaligned": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "bogus_handle_null_output": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000008"
+      },
+      "null_output_exact": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000005"
+      },
+      "null_return_length": {
+        "bytes_prefix": "00a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      }
+    }
+  },
+  "class_97": {
+    "access_matrix": {
+      "access_0": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0xc000000d"
+        }
+      },
+      "access_1000": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0xc000000d"
+        }
+      },
+      "access_1400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0xc000000d"
+        }
+      },
+      "access_1fffff": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0xc000000d"
+        }
+      },
+      "access_400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "return_length": "0xdead",
+          "status": "0xc000000d"
+        }
+      }
+    },
+    "alignment": {
+      "offset_0": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "offset_1": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_2": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_3": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_4": {
+        "bytes_prefix": "a5a5a5a50000000000000000a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "offset_7": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "offset_8": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a50000000000000000a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      }
+    },
+    "length_matrix": {
+      "length_0": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000004"
+      },
+      "length_1": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000004"
+      },
+      "length_15": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000004"
+      },
+      "length_16": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000004"
+      },
+      "length_17": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000004"
+      },
+      "length_2": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000004"
+      },
+      "length_24": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000004"
+      },
+      "length_256": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000004"
+      },
+      "length_3": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000004"
+      },
+      "length_32": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000004"
+      },
+      "length_5": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000004"
+      },
+      "length_7": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_9": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0x8",
+        "status": "0xc0000004"
+      }
+    },
+    "validation_order": {
+      "bogus_handle": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc000000d"
+      },
+      "bogus_handle_misaligned": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x80000002"
+      },
+      "bogus_handle_null_output": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc000000d"
+      },
+      "null_output_exact": {
+        "bytes_prefix": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000005"
+      },
+      "null_return_length": {
+        "bytes_prefix": "0000000000000000a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0x0"
+      }
+    }
+  }
+}

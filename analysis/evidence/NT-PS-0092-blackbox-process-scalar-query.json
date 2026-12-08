@@ -1,0 +1,438 @@
+{
+  "access_matrix": {
+    "access_0": {
+      "class_12": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_19": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_2": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_22": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_26": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_28": {
+        "output_hex": "01000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_29": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_33": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_34": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_39": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "close": "0x0",
+      "duplicate_status": "0x0"
+    },
+    "access_1000": {
+      "class_12": {
+        "output_hex": "02000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_19": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_2": {
+        "output_hex": "3f000000000000000000000000000000f304000000000000b51c0900000000000000000000000000307a010000000000",
+        "return_length": "0x30",
+        "status": "0x0"
+      },
+      "class_22": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_26": {
+        "output_hex": "0000000000000000",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "class_28": {
+        "output_hex": "01000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_29": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_33": {
+        "output_hex": "01000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_34": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "class_39": {
+        "output_hex": "02000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "close": "0x0",
+      "duplicate_status": "0x0"
+    },
+    "access_400": {
+      "class_12": {
+        "output_hex": "02000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_19": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_2": {
+        "output_hex": "3f000000000000000000000000000000f304000000000000b51c0900000000000000000000000000307a010000000000",
+        "return_length": "0x30",
+        "status": "0x0"
+      },
+      "class_22": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_26": {
+        "output_hex": "0000000000000000",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "class_28": {
+        "output_hex": "01000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_29": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_33": {
+        "output_hex": "01000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_34": {
+        "output_hex": "0d000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "class_39": {
+        "output_hex": "02000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "close": "0x0",
+      "duplicate_status": "0x0"
+    }
+  },
+  "length_matrix": {
+    "class_12": {
+      "length_3": {
+        "output_hex": "a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "02000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_48": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_5": {
+        "output_hex": "a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_19": {
+      "length_3": {
+        "output_hex": "a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_48": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_5": {
+        "output_hex": "a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_2": {
+      "length_4": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_47": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_48": {
+        "output_hex": "3f000000000000000000000000000000f304000000000000b51c0900000000000000000000000000307a010000000000",
+        "return_length": "0x30",
+        "status": "0x0"
+      },
+      "length_49": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_22": {
+      "length_3": {
+        "output_hex": "a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_48": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_5": {
+        "output_hex": "a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_26": {
+      "length_4": {
+        "output_hex": "a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_48": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_7": {
+        "output_hex": "a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "0000000000000000",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_9": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_28": {
+      "length_3": {
+        "output_hex": "a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "01000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_48": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_5": {
+        "output_hex": "a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_29": {
+      "length_3": {
+        "output_hex": "a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "00000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_48": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_5": {
+        "output_hex": "a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_33": {
+      "length_3": {
+        "output_hex": "a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "01000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_48": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_5": {
+        "output_hex": "a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_34": {
+      "length_3": {
+        "output_hex": "a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "0d000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_48": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_5": {
+        "output_hex": "a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_39": {
+      "length_3": {
+        "output_hex": "a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_4": {
+        "output_hex": "02000000",
+        "return_length": "0x4",
+        "status": "0x0"
+      },
+      "length_48": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_5": {
+        "output_hex": "a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    }
+  }
+}

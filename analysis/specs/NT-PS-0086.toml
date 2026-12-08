@@ -1,0 +1,18 @@
+id = "NT-PS-0086"
+title = "Process image file name UNICODE_STRING marshalling"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0086-blackbox-process-image-file-name.json: Windows build 20348 behavioral probes", "analysis/evidence/NT-BOOT-0002-qemu-proof.txt: ring3 target-numbered regression proof"]
+
+[behavior]
+summary = "ProcessImageFileName (class 27) returns a variable-length inline UNICODE_STRING: the character count excludes the NUL, maximum length includes it, the pointer is output+16, and the required size is the 16-byte header plus maximum length. Short buffers are STATUS_INFO_LENGTH_MISMATCH with the required size in ReturnLength; larger buffers succeed. PROJECTNORTH uses a fixed proof image path in the fixed model."
+preconditions = ["user caller", "process pseudo handle"]
+requirements = ["short buffers report the required length", "buffers at or above the required length succeed", "the unicode pointer references inline characters at output+16", "characters are UTF-16LE and NUL-terminated", "ReturnLength equals header plus maximum byte length"]
+uncertainty = ["probe build is not a declared target build", "real per-process image identity and path lifetime are not implemented"]
+
+[provenance]
+notes = "Marshalling probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

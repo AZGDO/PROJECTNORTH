@@ -1,0 +1,20 @@
+id = "NT-PS-0096"
+title = "Remaining scalar process query classes"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_remaining_scalar_query.py: Windows length/value/access evidence", "cargo test --workspace: fixed scalar output coverage", "scripts/run_boot_proof.py: query syscall regression proof"]
+
+[behavior]
+summary = "Windows process query classes use exact fixed lengths: class 18 priority class is exactly 2 bytes (foreground byte then priority class byte, observed 00 05); class 24 session id exactly 4; class 36 cookie exactly 4; class 38 cycle-time information exactly 16; classes 45 affinity-update mode and 46 memory-allocation mode exactly 4; class 49 console-host process id exactly 8. Other lengths fail with STATUS_INFO_LENGTH_MISMATCH and preserve output/ReturnLength. Most accept full or limited query access and reject zero access. Cookie is exceptional: query/full and query/limited handles alone are denied, while PROCESS_VM_WRITE access or the current-process pseudo handle succeeds. PROJECTNORTH emits deterministic fixed proof values instead of dynamic cookies, cycle counters, console ownership, or mutable policy state."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "proof process uses fixed session/priority/policy metadata"]
+requirements = ["enforce exact lengths atomically", "serialize the fixed scalar layouts", "honor class-specific access rules including cookie VM_WRITE", "preserve output and ReturnLength on length/access failure"]
+uncertainty = ["real cookie generation/secrecy, dynamic cycle accounting, console-host ownership, priority-class state mutation, session assignment, affinity updates, and memory allocation policy transitions remain unimplemented"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0096-blackbox-process-remaining-scalar-query.json"
+script = "scripts/probe_nt_process_remaining_scalar_query.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied."

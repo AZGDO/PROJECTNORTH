@@ -1,0 +1,20 @@
+id = "NT-PS-0089"
+title = "Process debug-port query no-debugger semantics and full-query access"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_debug_query.py: Windows length/output/access evidence", "cargo test --workspace: no-debugger exact-length and access coverage", "scripts/run_boot_proof.py: query syscall regression proof"]
+
+[behavior]
+summary = "Without a debugger, NtQueryInformationProcess class 7 (ProcessDebugPort) requires exactly eight bytes, succeeds, writes eight zero bytes, and returns length eight. Class 30 (ProcessDebugObjectHandle) also requires exactly eight bytes but returns STATUS_DEBUGGER_INACTIVE (0xc0000353); it still writes eight zero bytes and returns length eight. Exact-length failures preserve output and ReturnLength. Unlike basic/times/image-name queries, these debug classes are denied for a handle with only PROCESS_QUERY_LIMITED_INFORMATION; PROCESS_QUERY_INFORMATION succeeds."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "process not being debugged", "duplicated process handles with controlled access"]
+requirements = ["implement exact eight-byte length validation for classes 7 and 30", "serialize a zero debug port for the fixed no-debugger process", "serialize a zero output and required length eight while returning STATUS_DEBUGGER_INACTIVE for class 30", "preserve output and ReturnLength on exact-length failure", "require PROCESS_QUERY_INFORMATION rather than query-limited access for debug classes"]
+uncertainty = ["debugger-present object/port values, debug-object lifetime, class-specific output probing order, and debug control semantics remain unimplemented"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0089-blackbox-process-debug-query.json"
+script = "scripts/probe_nt_process_debug_query.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

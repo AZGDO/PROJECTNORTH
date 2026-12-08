@@ -1,0 +1,82 @@
+{
+  "access_matrix": {
+    "access_0": {
+      "close": "0x0",
+      "debug_object_handle": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "debug_port": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "duplicate_status": "0x0"
+    },
+    "access_1000": {
+      "close": "0x0",
+      "debug_object_handle": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "debug_port": {
+        "output_hex": "a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000022"
+      },
+      "duplicate_status": "0x0"
+    },
+    "access_400": {
+      "close": "0x0",
+      "debug_object_handle": {
+        "output_hex": "0000000000000000",
+        "return_length": "0x8",
+        "status": "0xc0000353"
+      },
+      "debug_port": {
+        "output_hex": "0000000000000000",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "duplicate_status": "0x0"
+    }
+  },
+  "length_matrix": {
+    "class_30": {
+      "length_7": {
+        "output_hex": "a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "0000000000000000",
+        "return_length": "0x8",
+        "status": "0xc0000353"
+      },
+      "length_9": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    },
+    "class_7": {
+      "length_7": {
+        "output_hex": "a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      },
+      "length_8": {
+        "output_hex": "0000000000000000",
+        "return_length": "0x8",
+        "status": "0x0"
+      },
+      "length_9": {
+        "output_hex": "a5a5a5a5a5a5a5a5a5",
+        "return_length": "0xdead",
+        "status": "0xc0000004"
+      }
+    }
+  }
+}

@@ -4381,6 +4381,176 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     if service == SYSCALL_SET_INFORMATION_THREAD_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         let length = usize::try_from(argument3).unwrap_or(0);
+        let mutable_scalar = matches!(
+            argument1 as u32,
+            north_core::system_calls::THREAD_PRIORITY_BOOST_INFORMATION_CLASS
+                | north_core::system_calls::THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS
+                | north_core::system_calls::THREAD_IO_PRIORITY_INFORMATION_CLASS
+                | north_core::system_calls::THREAD_PAGE_PRIORITY_INFORMATION_CLASS
+        );
+        if mutable_scalar {
+            let valid_length = if argument1 as u32
+                == north_core::system_calls::THREAD_IO_PRIORITY_INFORMATION_CLASS
+            {
+                length == 4 || length == 8
+            } else {
+                length == 4
+            };
+            if !valid_length {
+                return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+            }
+            if argument2 & 3 != 0 {
+                return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
+            }
+            if argument2 == 0 || !unsafe { probe_user_memory(root, argument2, length) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let mut input = [0u8; 8];
+            if !unsafe { copy_user_memory(root, argument2, input.as_mut_ptr(), length) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            if let Err(status) = north_core::system_calls::nt_validate_thread_mutable_scalar_input(
+                argument1 as u32,
+                &input[..length],
+            ) {
+                return u64::from(status.0);
+            }
+            if argument0 == 0xffff_ffff_ffff_ffffu64 {
+                return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+            }
+            if argument0 != 0xffff_ffff_ffff_fffeu64 {
+                let Ok(handle) = u32::try_from(argument0) else {
+                    return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+                };
+                let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+                let access = match north_core::system_calls::nt_validate_thread_query_handle(
+                    handles, handle,
+                ) {
+                    Ok(access) => access,
+                    Err(status) => return u64::from(status.0),
+                };
+                if !north_core::system_calls::thread_set_access_allowed(argument1 as u32, access) {
+                    return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+                }
+            }
+            let status = north_core::system_calls::nt_set_thread_mutable_scalar(
+                argument1 as u32,
+                &input[..length],
+            );
+            return u64::from(status.0);
+        }
+        let priority_affinity_class = matches!(
+            argument1 as u32,
+            north_core::system_calls::THREAD_PRIORITY_INFORMATION_CLASS
+                | north_core::system_calls::THREAD_BASE_PRIORITY_INFORMATION_CLASS
+                | north_core::system_calls::THREAD_AFFINITY_MASK_INFORMATION_CLASS
+                | north_core::system_calls::THREAD_IDEAL_PROCESSOR_INFORMATION_CLASS
+        );
+        if priority_affinity_class {
+            let expected_length = if argument1 as u32
+                == north_core::system_calls::THREAD_AFFINITY_MASK_INFORMATION_CLASS
+            {
+                8
+            } else {
+                4
+            };
+            if length != expected_length {
+                return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+            }
+            let alignment = if expected_length == 8 { 7 } else { 3 };
+            if argument2 & alignment != 0 {
+                return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
+            }
+            if argument2 == 0 || !unsafe { probe_user_memory(root, argument2, length) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let mut input = [0u8; 8];
+            if !unsafe { copy_user_memory(root, argument2, input.as_mut_ptr(), length) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            let validate_input = || {
+                north_core::system_calls::nt_validate_thread_priority_affinity_input(
+                    argument1 as u32,
+                    &input[..length],
+                )
+            };
+            let validated = if argument1 as u32
+                == north_core::system_calls::THREAD_BASE_PRIORITY_INFORMATION_CLASS
+            {
+                None
+            } else {
+                Some(match validate_input() {
+                    Ok(value) => value,
+                    Err(status) => return u64::from(status.0),
+                })
+            };
+            if argument0 == 0xffff_ffff_ffff_ffffu64 {
+                return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+            }
+            if argument0 != 0xffff_ffff_ffff_fffeu64 {
+                let Ok(handle) = u32::try_from(argument0) else {
+                    return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+                };
+                let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+                let access = match north_core::system_calls::nt_validate_thread_query_handle(
+                    handles, handle,
+                ) {
+                    Ok(access) => access,
+                    Err(status) => return u64::from(status.0),
+                };
+                if !north_core::system_calls::thread_set_access_allowed(argument1 as u32, access) {
+                    return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+                }
+            }
+            let value = match validated {
+                Some(value) => value,
+                None => match validate_input() {
+                    Ok(value) => value,
+                    Err(status) => return u64::from(status.0),
+                },
+            };
+            let status =
+                north_core::system_calls::nt_set_thread_priority_affinity(argument1 as u32, value);
+            if status == north_core::NtStatus::SUCCESS {
+                serial::print_str(
+                    "NORTH: thread information set proof ok
+",
+                );
+            }
+            return u64::from(status.0);
+        }
+        if argument1 as u32 == north_core::system_calls::THREAD_HIDE_FROM_DEBUGGER_INFORMATION_CLASS
+        {
+            if length != 0 {
+                return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+            }
+            if argument0 == 0xffff_ffff_ffff_ffffu64 {
+                return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+            }
+            if argument0 != 0xffff_ffff_ffff_fffeu64 {
+                let Ok(handle) = u32::try_from(argument0) else {
+                    return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+                };
+                let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+                let access = match north_core::system_calls::nt_validate_thread_query_handle(
+                    handles, handle,
+                ) {
+                    Ok(access) => access,
+                    Err(status) => return u64::from(status.0),
+                };
+                if !north_core::system_calls::thread_set_access_allowed(argument1 as u32, access) {
+                    return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+                }
+            }
+            let status = north_core::system_calls::nt_set_thread_hide_from_debugger();
+            if status == north_core::NtStatus::SUCCESS {
+                serial::print_str(
+                    "NORTH: thread information set proof ok
+",
+                );
+            }
+            return u64::from(status.0);
+        }
         if argument1 as u32 == 5 {
             if length == 0 {
                 return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
@@ -6995,9 +7165,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
     }
-    if service == SYSCALL_SET_INFORMATION_PROCESS_SERVICE
-        || service == SYSCALL_QUERY_INFORMATION_BY_NAME_SERVICE
-    {
+    if service == SYSCALL_QUERY_INFORMATION_BY_NAME_SERVICE {
         serial::print_str(
             "NORTH: process information class proof ok
 ",
@@ -8753,6 +8921,188 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         }
         return u64::from(status.0);
     }
+    if service == SYSCALL_SET_INFORMATION_PROCESS_SERVICE {
+        let information_class = argument1 as u32;
+        let is_priority_class =
+            information_class == north_core::system_calls::PROCESS_PRIORITY_CLASS_INFORMATION_CLASS;
+        let is_affinity =
+            information_class == north_core::system_calls::PROCESS_AFFINITY_MASK_INFORMATION_CLASS;
+        let is_mutable_scalar = matches!(
+            information_class,
+            north_core::system_calls::PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_PRIORITY_BOOST_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_IO_PRIORITY_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_PAGE_PRIORITY_INFORMATION_CLASS
+        );
+        let is_mode_flag = matches!(
+            information_class,
+            north_core::system_calls::PROCESS_DEBUG_FLAGS_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_MEMORY_ALLOCATION_MODE_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS
+        );
+        let is_terminal_class = matches!(
+            information_class,
+            north_core::system_calls::PROCESS_WX86_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_SESSION_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_CHECK_STACK_EXTENTS_MODE_INFORMATION_CLASS
+        );
+        if !is_priority_class
+            && !is_affinity
+            && !is_mutable_scalar
+            && !is_mode_flag
+            && !is_terminal_class
+        {
+            return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
+        }
+        let valid_length = if is_priority_class {
+            argument3 == 2
+        } else if is_affinity {
+            argument3 == 8 || argument3 == 16
+        } else if information_class
+            == north_core::system_calls::PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS
+        {
+            argument3 == 8
+        } else if information_class
+            == north_core::system_calls::PROCESS_IO_PRIORITY_INFORMATION_CLASS
+        {
+            argument3 == 4 || argument3 == 8
+        } else {
+            argument3 == 4
+        };
+        if !valid_length {
+            return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
+        }
+        let misaligned = if is_priority_class {
+            false
+        } else if is_affinity
+            || information_class
+                == north_core::system_calls::PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS
+        {
+            argument2 & 7 != 0
+        } else {
+            argument2 & 3 != 0
+        };
+        if misaligned {
+            return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
+        }
+        if matches!(
+            information_class,
+            north_core::system_calls::PROCESS_AFFINITY_UPDATE_MODE_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_CONSOLE_HOST_PROCESS_INFORMATION_CLASS
+        ) && argument0 != 0xffff_ffff_ffff_ffffu64
+        {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        let mut handle_validated_before_copy = false;
+        if matches!(
+            information_class,
+            north_core::system_calls::PROCESS_DEBUG_FLAGS_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_CHECK_STACK_EXTENTS_MODE_INFORMATION_CLASS
+        ) && argument0 != 0xffff_ffff_ffff_ffffu64
+        {
+            let Ok(handle) = u32::try_from(argument0) else {
+                return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+            };
+            let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+            let access =
+                match north_core::system_calls::nt_validate_process_query_handle(handles, handle) {
+                    Ok(access) => access,
+                    Err(status) => return u64::from(status.0),
+                };
+            if access & north_core::system_calls::PROCESS_SET_INFORMATION_ACCESS == 0 {
+                return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+            }
+            handle_validated_before_copy = true;
+        }
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        let input_length = usize::try_from(argument3).unwrap_or(0);
+        let mut input = [0u8; 16];
+        if !unsafe { copy_user_memory(root, argument2, input.as_mut_ptr(), input_length) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if matches!(
+            information_class,
+            north_core::system_calls::PROCESS_WX86_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_SESSION_INFORMATION_CLASS
+        ) {
+            return u64::from(
+                north_core::system_calls::nt_set_process_terminal_information(
+                    information_class,
+                    &input[..input_length],
+                )
+                .0,
+            );
+        }
+        if is_affinity {
+            if let Err(status) = north_core::system_calls::nt_validate_process_affinity_mask_input(
+                &input[..input_length],
+            ) {
+                return u64::from(status.0);
+            }
+        } else if is_mutable_scalar {
+            if let Err(status) = north_core::system_calls::nt_validate_process_mutable_scalar_input(
+                information_class,
+                &input[..input_length],
+            ) {
+                return u64::from(status.0);
+            }
+        } else if is_mode_flag
+            && information_class != north_core::system_calls::PROCESS_DEBUG_FLAGS_INFORMATION_CLASS
+        {
+            if let Err(status) = north_core::system_calls::nt_validate_process_mode_flag_input(
+                information_class,
+                &input[..input_length],
+            ) {
+                return u64::from(status.0);
+            }
+        }
+        if argument0 != 0xffff_ffff_ffff_ffffu64 && !handle_validated_before_copy {
+            let Ok(handle) = u32::try_from(argument0) else {
+                return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+            };
+            let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+            let access =
+                match north_core::system_calls::nt_validate_process_query_handle(handles, handle) {
+                    Ok(access) => access,
+                    Err(status) => return u64::from(status.0),
+                };
+            if access & north_core::system_calls::PROCESS_SET_INFORMATION_ACCESS == 0 {
+                return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+            }
+        }
+        let status = if is_priority_class {
+            north_core::system_calls::nt_set_process_priority_class(&input[..input_length])
+        } else if is_affinity {
+            north_core::system_calls::nt_set_process_affinity_mask(&input[..input_length])
+        } else if is_mode_flag {
+            north_core::system_calls::nt_set_process_mode_flag_information(
+                information_class,
+                &input[..input_length],
+            )
+        } else if is_terminal_class {
+            north_core::system_calls::nt_set_process_terminal_information(
+                information_class,
+                &input[..input_length],
+            )
+        } else {
+            north_core::system_calls::nt_set_process_mutable_scalar_information(
+                information_class,
+                &input[..input_length],
+            )
+        };
+        if status == north_core::NtStatus::SUCCESS {
+            serial::print_str(
+                "NORTH: process mutable state set proof ok
+",
+            );
+        }
+        return u64::from(status.0);
+    }
     if service == SYSCALL_QUERY_INFORMATION_THREAD_SERVICE
         || service == SYSCALL_QUERY_INFORMATION_PROCESS_SERVICE
     {
@@ -8763,18 +9113,82 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         } else {
             0xffff_ffff_ffff_ffffu64
         };
-        if argument0 != pseudo {
-            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        let unaligned_output_allowed = (!is_thread
+            && argument1 as u32 == north_core::system_calls::PROCESS_UNKNOWN87_INFORMATION_CLASS)
+            || (is_thread
+                && matches!(
+                    argument1 as u32,
+                    north_core::system_calls::THREAD_COUNTER_PROFILING_INFORMATION_CLASS
+                        | north_core::system_calls::THREAD_CPU_ACCOUNTING_INFORMATION_CLASS
+                ));
+        if !unaligned_output_allowed && argument2 & 3 != 0 {
+            return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
         }
-        if argument2 == 0 || argument3 > 512 {
+        let length = usize::try_from(argument3).unwrap_or(usize::MAX);
+        let class_length_status = if is_thread {
+            north_core::system_calls::validate_thread_query_class_length(argument1 as u32, length)
+        } else {
+            north_core::system_calls::validate_process_query_class_length(argument1 as u32, length)
+        };
+        if let Err(status) = class_length_status {
+            return u64::from(status.0);
+        }
+        if !is_thread
+            && argument1 as u32 == north_core::system_calls::PROCESS_UNKNOWN97_INFORMATION_CLASS
+            && argument0 != pseudo
+        {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        if argument0 != pseudo {
+            let Ok(handle) = u32::try_from(argument0) else {
+                return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+            };
+            let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+            let validation = if is_thread {
+                north_core::system_calls::nt_validate_thread_query_handle(handles, handle)
+            } else {
+                north_core::system_calls::nt_validate_process_query_handle(handles, handle)
+            };
+            let access = match validation {
+                Ok(access) => access,
+                Err(status) => return u64::from(status.0),
+            };
+            let allowed = if is_thread {
+                north_core::system_calls::thread_query_access_allowed(argument1 as u32, access)
+            } else {
+                north_core::system_calls::process_query_access_allowed(argument1 as u32, access)
+            };
+            if !allowed {
+                return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+            }
+        }
+        let large_length_allowed = is_thread
+            && argument1 as u32
+                == north_core::system_calls::THREAD_CPU_ACCOUNTING_INFORMATION_CLASS;
+        if argument3 > 512 && !large_length_allowed {
             return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
         }
-        if !unsafe { probe_user_writable_memory(root, argument2, argument3 as usize) } {
+        let thread39 = is_thread
+            && argument1 as u32
+                == north_core::system_calls::THREAD_SELECTED_CPU_SETS_INFORMATION_CLASS;
+        let output_probe_length = if large_length_allowed {
+            usize::from(argument3 != 0)
+        } else {
+            argument3 as usize
+        };
+        if !thread39 && !unsafe { probe_user_writable_memory(root, argument2, output_probe_length) }
+        {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let mut output = [0u8; 512];
         let mut return_length = 0usize;
         let capacity = usize::try_from(argument3).unwrap_or(0).min(512);
+        if !is_thread
+            && argument1 as u32 == north_core::system_calls::PROCESS_DEVICE_MAP_INFORMATION_CLASS
+            && !unsafe { copy_user_memory(root, argument2, output.as_mut_ptr(), capacity) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
         let status = if is_thread {
             north_core::system_calls::nt_query_thread_basic_information(
                 argument1 as u32,
@@ -8782,10 +9196,15 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 &mut return_length,
             )
         } else {
-            north_core::system_calls::nt_query_process_basic_information(
+            let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+            let mut handle_values = [0u32; 128];
+            let value_count = handles.live_handle_values(&mut handle_values);
+            north_core::system_calls::nt_query_process_information_with_handle_values(
                 argument1 as u32,
                 &mut output[..capacity],
                 &mut return_length,
+                handles.live_handle_count(),
+                &handle_values[..value_count],
             )
         };
         let Some(return_length_pointer) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
@@ -8801,11 +9220,51 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
             }
         }
+        if !is_thread
+            && matches!(
+                argument1 as u32,
+                north_core::system_calls::PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS
+                    | north_core::system_calls::PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_CLASS
+                    | north_core::system_calls::PROCESS_COMMAND_LINE_INFORMATION_CLASS
+            )
+        {
+            let image_pointer = argument2.wrapping_add(16).to_le_bytes();
+            output[8..16].copy_from_slice(&image_pointer);
+        }
+        let copyback_length = if (is_thread
+            && argument1 as u32
+                == north_core::system_calls::THREAD_CPU_ACCOUNTING_INFORMATION_CLASS)
+            || (!is_thread
+                && matches!(
+                    argument1 as u32,
+                    north_core::system_calls::PROCESS_UNKNOWN87_INFORMATION_CLASS
+                        | north_core::system_calls::PROCESS_UNKNOWN96_INFORMATION_CLASS
+                )) {
+            1
+        } else if !is_thread
+            && matches!(
+                argument1 as u32,
+                north_core::system_calls::PROCESS_HANDLE_CHECKING_MODE_INFORMATION_CLASS
+                    | north_core::system_calls::PROCESS_KEEP_ALIVE_COUNT_INFORMATION_CLASS
+                    | north_core::system_calls::PROCESS_CHECK_STACK_EXTENTS_MODE_INFORMATION_CLASS
+                    | north_core::system_calls::PROCESS_HANDLE_COUNT_INFORMATION_CLASS
+            )
+        {
+            capacity
+        } else {
+            return_length.min(capacity)
+        };
+        let copyback_on_failure = !is_thread
+            && argument1 as u32
+                == north_core::system_calls::PROCESS_DEBUG_OBJECT_HANDLE_INFORMATION_CLASS
+            && status == north_core::NtStatus::DEBUGGER_INACTIVE;
+        if (status == north_core::NtStatus::SUCCESS || copyback_on_failure)
+            && !unsafe { write_user_memory(root, argument2, output.as_ptr(), copyback_length) }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
         if status != north_core::NtStatus::SUCCESS {
             return u64::from(status.0);
-        }
-        if !unsafe { write_user_memory(root, argument2, output.as_ptr(), return_length) } {
-            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         serial::print_str(
             "NORTH: syscall thread process query proof ok
@@ -19123,7 +19582,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if zero-length power query was not rejected
         0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, current process pseudo handle
-        0x48, 0xc7, 0xc2, 0x1b, 0x00, 0x00, 0x00, // mov rdx, process cookie class 27
+        0x48, 0xc7, 0xc2, 0x1b, 0x00, 0x00, 0x00, // mov rdx, process image file name class 27
         0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r8, process information output buffer
         0x49, 0xc7, 0xc1, 0x00, 0x01, 0x00, 0x00, // mov r9, 256 buffer length
@@ -19133,10 +19592,10 @@ unsafe fn enter_syscall_user_mode_proof(
         0xb8, 0x19, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_INFORMATION_PROCESS_SERVICE
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
-        0x0b, // test eax, eax / jz past ud2 / ud2 if process cookie query failed
+        0x0b, // test eax, eax / jz past ud2 / ud2 if process image name query failed
         0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov eax, [return length cell]
         0x3d, 0x86, 0x00, 0x00, 0x00, 0x74, 0x02, 0x0f,
-        0x0b, // cmp eax, 134 / jz past ud2 / ud2 if process cookie length was wrong
+        0x0b, // cmp eax, 134 / jz past ud2 / ud2 if process image name length was wrong
         0x49, 0xba, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, shared handle output cell
         0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS

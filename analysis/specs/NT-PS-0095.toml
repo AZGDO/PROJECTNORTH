@@ -1,0 +1,20 @@
+id = "NT-PS-0095"
+title = "ProcessBasicInformation short and extended x64 forms"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_basic_information.py: Windows length/layout/access evidence", "cargo test --workspace: fixed short/extended basic-information coverage", "scripts/run_boot_proof.py: query syscall regression proof"]
+
+[behavior]
+summary = "NtQueryInformationProcess class 0 accepts exactly 48 bytes for PROCESS_BASIC_INFORMATION or exactly 64 bytes for the extended x64 form on the probed build; intermediate, shorter, and larger lengths fail with STATUS_INFO_LENGTH_MISMATCH while preserving ReturnLength. The short form serializes ExitStatus at 0 (0x103 while running), PEB address at 8, affinity mask at 16, base priority at 24, UniqueProcessId at 32, and InheritedFromUniqueProcessId at 40. The 64-byte form serializes Size=64 at 0 and shifts the same fields by eight bytes, leaving trailing flags zero. The class accepts PROCESS_QUERY_INFORMATION or PROCESS_QUERY_LIMITED_INFORMATION and rejects zero access. PROJECTNORTH serializes fixed proof process metadata rather than a real PEB/scheduler identity."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "project proof process remains running", "fixed proof PEB/identity constants are synthetic"]
+requirements = ["accept exactly 48 or 64 bytes and reject other lengths atomically", "serialize correct x64 field offsets in both forms", "report output length as 48 or 64", "accept full or limited query access and reject zero access"]
+uncertainty = ["real PEB creation/address, process IDs, inherited process ID, dynamic base priority, exit status transitions, inherited affinity, and extended flags remain unimplemented"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0095-blackbox-process-basic-information.json"
+script = "scripts/probe_nt_process_basic_information.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; public documented field names are interface facts. No implementation source is copied."

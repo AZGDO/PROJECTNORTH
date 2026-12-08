@@ -1,0 +1,20 @@
+id = "NT-PS-0106"
+title = "Process priority-class and affinity mutation"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_priority_affinity_set.py: Windows mutation/validation/access evidence", "cargo test --workspace: priority/affinity state round trips and validation", "scripts/run_boot_proof.py: syscall regression proof"]
+
+[behavior]
+summary = "NtSetInformationProcess class 18 (ProcessPriorityClass) requires exactly two input bytes. The first byte is ignored; the second byte carries the priority-class value. Values zero through three, five, and six are accepted; value four returns STATUS_PRIVILEGE_NOT_HELD in the unprivileged probe process; other values return STATUS_INVALID_PARAMETER. Unlike the scalar classes in NT-PS-0105, priority-class range/privilege validation occurs after real-handle validation and PROCESS_SET_INFORMATION access validation. Query writes byte zero as zero and byte one as the current value. NtSetInformationProcess class 21 (ProcessAffinityMask) accepts exactly eight bytes in legacy KAFFINITY form or exactly sixteen bytes in GROUP_AFFINITY form, requires eight-byte alignment, memory-probes the complete declared input, and validates the mask/group/reserved fields before real-handle validation. Zero masks, bits outside the machine's system affinity mask, nonzero groups, and nonzero reserved bytes return STATUS_INVALID_PARAMETER. Query accepts eight or sixteen bytes; the sixteen-byte form carries the same mask with group zero and zero reserved bytes."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "single fixed proof process", "fixed proof machine model exposes a single-processor affinity mask of one"]
+requirements = ["store priority-class byte one while ignoring input byte zero", "preserve priority-class handle/access-before-value validation ordering", "accept legacy and group affinity input forms", "require eight-byte affinity alignment", "validate affinity values before handle validation", "serialize complete eight- or sixteen-byte affinity query output including zeroed group/reserved bytes", "require PROCESS_SET_INFORMATION for real handles"]
+uncertainty = ["privilege-enabled realtime priority-class behavior, multi-processor/multi-group affinity behavior, actual scheduler effects, per-process object state, cross-process mutation, inheritance/reset semantics, and ring3 end-to-end mutation proof remain unimplemented because the main proof image is at its eight-page cap"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0106-blackbox-process-priority-affinity-set.json"
+script = "scripts/probe_nt_process_priority_affinity_set.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied."

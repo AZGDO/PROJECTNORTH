@@ -1,0 +1,115 @@
+{
+  "access_matrix": {
+    "access_0": {
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "query": {
+        "return_length": "0xdead",
+        "status": "0xc0000022",
+        "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+      }
+    },
+    "access_1000": {
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "query": {
+        "extended_tail_hex": "00d06100000000000080230000000000",
+        "page_fault_count": 3440,
+        "peak_virtual_size": "0x106bf6000",
+        "private_usage": "0x7a5000",
+        "return_length": "0x70",
+        "status": "0x0",
+        "virtual_size": "0x106bf6000",
+        "working_set_offsets_hex": "0030d200000000000030d20000000000f8a402000000000048a4020000000000b826000000000000382600000000000000507a000000000000507a0000000000"
+      }
+    },
+    "access_400": {
+      "close": "0x0",
+      "duplicate_status": "0x0",
+      "query": {
+        "extended_tail_hex": "00d06100000000000080230000000000",
+        "page_fault_count": 3440,
+        "peak_virtual_size": "0x106bf6000",
+        "private_usage": "0x7a5000",
+        "return_length": "0x70",
+        "status": "0x0",
+        "virtual_size": "0x106bf6000",
+        "working_set_offsets_hex": "0030d200000000000030d20000000000f8a402000000000048a4020000000000b826000000000000382600000000000000507a000000000000507a0000000000"
+      }
+    }
+  },
+  "length_matrix": {
+    "length_0": {
+      "return_length": "0xdead",
+      "status": "0xc0000004",
+      "unchanged_prefix_hex": ""
+    },
+    "length_111": {
+      "return_length": "0xdead",
+      "status": "0xc0000004",
+      "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+    },
+    "length_112": {
+      "extended_tail_hex": "00c06100000000000080230000000000",
+      "page_fault_count": 3439,
+      "peak_virtual_size": "0x106bf6000",
+      "private_usage": "0x7a5000",
+      "return_length": "0x70",
+      "status": "0x0",
+      "virtual_size": "0x106bf6000",
+      "working_set_offsets_hex": "0020d200000000000020d20000000000f8a402000000000048a4020000000000b826000000000000382600000000000000507a000000000000507a0000000000"
+    },
+    "length_113": {
+      "return_length": "0xdead",
+      "status": "0xc0000004",
+      "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+    },
+    "length_120": {
+      "return_length": "0xdead",
+      "status": "0xc0000004",
+      "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+    },
+    "length_80": {
+      "return_length": "0xdead",
+      "status": "0xc0000004",
+      "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+    },
+    "length_87": {
+      "return_length": "0xdead",
+      "status": "0xc0000004",
+      "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+    },
+    "length_88": {
+      "page_fault_count": 3437,
+      "peak_virtual_size": "0x106bf6000",
+      "return_length": "0x58",
+      "status": "0x0",
+      "virtual_size": "0x106bf6000",
+      "working_set_offsets_hex": "0000d200000000000000d20000000000f8a402000000000048a4020000000000b826000000000000382600000000000000507a000000000000507a0000000000"
+    },
+    "length_89": {
+      "return_length": "0xdead",
+      "status": "0xc0000004",
+      "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+    },
+    "length_95": {
+      "return_length": "0xdead",
+      "status": "0xc0000004",
+      "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+    },
+    "length_96": {
+      "page_fault_count": 3438,
+      "peak_virtual_size": "0x106bf6000",
+      "private_usage": "0x7a5000",
+      "return_length": "0x60",
+      "status": "0x0",
+      "virtual_size": "0x106bf6000",
+      "working_set_offsets_hex": "0010d200000000000010d20000000000f8a402000000000048a4020000000000b826000000000000382600000000000000507a000000000000507a0000000000"
+    },
+    "length_97": {
+      "return_length": "0xdead",
+      "status": "0xc0000004",
+      "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+    }
+  }
+}

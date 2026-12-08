@@ -1,0 +1,20 @@
+id = "NT-PS-0109"
+title = "Compact post-61 process query classes"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_compact_post61_query.py: Windows length/alignment/access evidence", "cargo test --workspace: compact post-61 query output quirks", "scripts/run_boot_proof.py: syscall regression proof"]
+
+[behavior]
+summary = "NtQueryInformationProcess classes 66 and 67 accept a zero-length output buffer or a length evenly divisible by eight. Zero length succeeds without output and reports ReturnLength eight; valid nonzero lengths write exactly eight zero bytes, report eight, and leave all tail bytes unchanged. Other lengths return STATUS_INFO_LENGTH_MISMATCH without changing ReturnLength. Both require four-byte output alignment for nonzero output. Class 87 accepts any nonzero length, requires no output alignment, writes only the first byte as zero, succeeds, and leaves ReturnLength unchanged. Class 96 requires length at least four and four-byte alignment, writes only the first byte as zero, succeeds, and leaves ReturnLength unchanged. Class 97 accepts only the current-process pseudo-handle; real process handles return STATUS_INVALID_PARAMETER regardless of access. It requires exactly eight bytes and four-byte alignment, writes eight zero bytes and ReturnLength eight on success, and for every incorrect length reports ReturnLength eight while returning STATUS_INFO_LENGTH_MISMATCH. ReturnLength is optional for successful queries on the probed build."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "single fixed proof process"]
+requirements = ["implement multiple-of-eight length validation for classes 66/67", "write only observed bytes and preserve user tail bytes", "preserve unchanged-ReturnLength quirks for classes 87/96", "implement class 97 pseudo-handle restriction and failure ReturnLength behavior", "allow byte-aligned output for class 87"]
+uncertainty = ["semantic meaning of numeric classes 66, 67, 87, 96, and 97 remains unidentified; dynamic nonzero values, per-process state, SMP/NUMA behavior, exact invalid-pointer validation ordering for every length, and ring3 end-to-end proof remain unimplemented because the main proof image is at its eight-page cap"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0109-blackbox-process-compact-post61-query.json"
+script = "scripts/probe_nt_process_compact_post61_query.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied."

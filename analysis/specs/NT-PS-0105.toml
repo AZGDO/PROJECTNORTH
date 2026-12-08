@@ -1,0 +1,20 @@
+id = "NT-PS-0105"
+title = "Mutable scalar process information classes"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_mutable_scalar_set.py: Windows mutation/validation/access evidence", "cargo test --workspace: mutable scalar state round trips and validation", "scripts/run_boot_proof.py: syscall regression proof"]
+
+[behavior]
+summary = "NtSetInformationProcess classes 12 (ProcessDefaultHardErrorMode), 29 (ProcessBreakOnTermination), 33 (ProcessIoPriority), and 39 (ProcessPagePriority) mutate scalar process state read back by the corresponding NtQueryInformationProcess classes. Hard-error mode accepts and stores any 32-bit value. Break-on-termination normalizes any nonzero input to boolean one. I/O priority accepts zero through two; value three returns STATUS_PRIVILEGE_NOT_HELD in the unprivileged probe process and values above three return STATUS_INVALID_PARAMETER. Page priority accepts one through five and rejects zero or values above five. Classes 12, 29, and 39 require exactly four bytes. Class 33 accepts exactly four or exactly eight bytes; the full declared input range is memory-probed, while the first four bytes carry the priority value. Input length is validated before alignment, input-memory access, scalar range/privilege validation, process-handle validation, and finally PROCESS_SET_INFORMATION access. Query output reflects the last valid mutation."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "single fixed proof process", "fixed proof process does not hold the privilege required for I/O priority three"]
+requirements = ["serialize exact scalar state for query classes", "preserve class-specific valid input lengths", "probe the complete declared input range before mutation", "validate scalar range/privilege before real-handle validation", "require PROCESS_SET_INFORMATION for real handles", "leave prior state unchanged on failed mutation"]
+uncertainty = ["privilege-enabled I/O priority three behavior, per-process object state, cross-process mutation, scheduler/I-O/page-priority side effects, inheritance/reset semantics, and ring3 end-to-end mutation proof remain unimplemented because the main proof image is at its eight-page cap"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0105-blackbox-process-mutable-scalar-set.json"
+script = "scripts/probe_nt_process_mutable_scalar_set.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only; no implementation source is copied."
