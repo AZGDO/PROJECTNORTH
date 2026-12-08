@@ -8804,6 +8804,13 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if status != north_core::NtStatus::SUCCESS {
             return u64::from(status.0);
         }
+        if !is_thread
+            && argument1 as u32
+                == north_core::system_calls::PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS
+        {
+            let image_pointer = argument2.wrapping_add(16).to_le_bytes();
+            output[8..16].copy_from_slice(&image_pointer);
+        }
         if !unsafe { write_user_memory(root, argument2, output.as_ptr(), return_length) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
@@ -19123,7 +19130,7 @@ unsafe fn enter_syscall_user_mode_proof(
         0x3d, 0x0d, 0x00, 0x00, 0xc0, 0x74, 0x02, 0x0f,
         0x0b, // cmp eax, STATUS_INVALID_PARAMETER / jz past ud2 / ud2 if zero-length power query was not rejected
         0x49, 0xc7, 0xc2, 0xff, 0xff, 0xff, 0xff, // mov r10, current process pseudo handle
-        0x48, 0xc7, 0xc2, 0x1b, 0x00, 0x00, 0x00, // mov rdx, process cookie class 27
+        0x48, 0xc7, 0xc2, 0x1b, 0x00, 0x00, 0x00, // mov rdx, process image file name class 27
         0x49, 0xb8, 0x00, 0x21, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r8, process information output buffer
         0x49, 0xc7, 0xc1, 0x00, 0x01, 0x00, 0x00, // mov r9, 256 buffer length
@@ -19133,10 +19140,10 @@ unsafe fn enter_syscall_user_mode_proof(
         0xb8, 0x19, 0x00, 0x00, 0x00, // mov eax, SYSCALL_QUERY_INFORMATION_PROCESS_SERVICE
         0x0f, 0x05, // syscall
         0x85, 0xc0, 0x74, 0x02, 0x0f,
-        0x0b, // test eax, eax / jz past ud2 / ud2 if process cookie query failed
+        0x0b, // test eax, eax / jz past ud2 / ud2 if process image name query failed
         0xa1, 0xe0, 0x26, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, // mov eax, [return length cell]
         0x3d, 0x86, 0x00, 0x00, 0x00, 0x74, 0x02, 0x0f,
-        0x0b, // cmp eax, 134 / jz past ud2 / ud2 if process cookie length was wrong
+        0x0b, // cmp eax, 134 / jz past ud2 / ud2 if process image name length was wrong
         0x49, 0xba, 0x68, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov r10, shared handle output cell
         0xba, 0x03, 0x00, 0x1f, 0x00, // mov edx, EVENT_ALL_ACCESS

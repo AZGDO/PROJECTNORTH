@@ -1,0 +1,57 @@
+{
+  "length_0": {
+    "first16": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "return_length": "0x86",
+    "status": "0xc0000004"
+  },
+  "length_133": {
+    "first16": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "return_length": "0x86",
+    "status": "0xc0000004"
+  },
+  "length_134": {
+    "first16": "7400760000000000407aa5a912020000",
+    "inline_text": "\\Device\\HarddiskVolume3\\Program Files\\Python313\\python.exe",
+    "nul_terminator": "0000",
+    "pointer_minus_output": 16,
+    "return_length": "0x86",
+    "status": "0x0",
+    "unicode_length": 116,
+    "unicode_maximum_length": 118
+  },
+  "length_135": {
+    "first16": "740076000000000040b10ea812020000",
+    "inline_text": "\\Device\\HarddiskVolume3\\Program Files\\Python313\\python.exe",
+    "nul_terminator": "0000",
+    "pointer_minus_output": 16,
+    "return_length": "0x86",
+    "status": "0x0",
+    "unicode_length": 116,
+    "unicode_maximum_length": 118
+  },
+  "length_16": {
+    "first16": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "return_length": "0x86",
+    "status": "0xc0000004"
+  },
+  "length_256": {
+    "first16": "740076000000000040b10ea812020000",
+    "inline_text": "\\Device\\HarddiskVolume3\\Program Files\\Python313\\python.exe",
+    "nul_terminator": "0000",
+    "pointer_minus_output": 16,
+    "return_length": "0x86",
+    "status": "0x0",
+    "unicode_length": 116,
+    "unicode_maximum_length": 118
+  },
+  "length_64": {
+    "first16": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "return_length": "0x86",
+    "status": "0xc0000004"
+  },
+  "length_8": {
+    "first16": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "return_length": "0x86",
+    "status": "0xc0000004"
+  }
+}

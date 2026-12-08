@@ -4328,23 +4328,31 @@ pub fn nt_query_thread_basic_information(
 /// Narrow NtQueryInformationProcess ProcessBasicInformation foundation for
 /// the current-process pseudo handle: exact-length 48-byte layout with
 /// proof-world values (no PEB, fixed proof process id, priority class zero).
-pub const PROCESS_COOKIE_INFORMATION_CLASS: u32 = 27;
-pub const PROCESS_COOKIE_INFORMATION_BYTES: usize = 134;
+pub const PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS: u32 = 27;
+pub const PROCESS_IMAGE_FILE_NAME_INFORMATION_BYTES: usize = 134;
+pub const PROCESS_IMAGE_FILE_NAME: &[u8] =
+    b"\\Device\\HarddiskVolume0\\NORTH\\proof-image-xxxxxxxxxxxx.exe";
 
 pub fn nt_query_process_basic_information(
     information_class: u32,
     output: &mut [u8],
     return_length: &mut usize,
 ) -> NtStatus {
-    if information_class == PROCESS_COOKIE_INFORMATION_CLASS {
-        // Probed minimum-length semantics for the fixed 134-byte information
-        // class on the current-process pseudo handle, zero-filled in the
-        // proof environment.
-        *return_length = PROCESS_COOKIE_INFORMATION_BYTES;
-        if output.len() < PROCESS_COOKIE_INFORMATION_BYTES {
+    if information_class == PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS {
+        // ProcessImageFileName marshals a UNICODE_STRING followed inline by
+        // its NUL-terminated UTF-16 buffer. The fixed proof image is 58 ASCII
+        // characters: 116 bytes plus terminator, 16-byte header, total 134.
+        *return_length = PROCESS_IMAGE_FILE_NAME_INFORMATION_BYTES;
+        if output.len() < PROCESS_IMAGE_FILE_NAME_INFORMATION_BYTES {
             return NtStatus::INFO_LENGTH_MISMATCH;
         }
-        output[..PROCESS_COOKIE_INFORMATION_BYTES].fill(0);
+        output[..PROCESS_IMAGE_FILE_NAME_INFORMATION_BYTES].fill(0);
+        output[0..2].copy_from_slice(&116u16.to_le_bytes());
+        output[2..4].copy_from_slice(&118u16.to_le_bytes());
+        for (index, byte) in PROCESS_IMAGE_FILE_NAME.iter().enumerate() {
+            let offset = 16 + index * 2;
+            output[offset] = *byte;
+        }
         return NtStatus::SUCCESS;
     }
     if information_class != PROCESS_BASIC_INFORMATION_CLASS {
@@ -9196,6 +9204,31 @@ mod tests {
     extern crate std;
     use super::*;
     use crate::scheduler::ThreadState;
+
+    #[test]
+    fn process_image_file_name_query_marshals_inline_unicode_string() {
+        let mut short = [0u8; 133];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_process_basic_information(27, &mut short, &mut return_length),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(return_length, 134);
+        let mut output = [0u8; 134];
+        assert_eq!(
+            nt_query_process_basic_information(27, &mut output, &mut return_length),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 134);
+        assert_eq!(u16::from_le_bytes([output[0], output[1]]), 116);
+        assert_eq!(u16::from_le_bytes([output[2], output[3]]), 118);
+        assert_eq!(&output[8..16], &[0; 8]);
+        for (index, byte) in PROCESS_IMAGE_FILE_NAME.iter().enumerate() {
+            assert_eq!(output[16 + index * 2], *byte);
+            assert_eq!(output[17 + index * 2], 0);
+        }
+        assert_eq!(&output[132..134], &[0, 0]);
+    }
 
     #[test]
     fn thread_times_query_requires_exact_32_bytes() {
