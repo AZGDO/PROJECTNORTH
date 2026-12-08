@@ -8752,19 +8752,41 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(status.0);
     }
     if service == SYSCALL_SET_INFORMATION_PROCESS_SERVICE {
-        if argument1 as u32 != north_core::system_calls::PROCESS_PRIORITY_BOOST_INFORMATION_CLASS {
+        let information_class = argument1 as u32;
+        if !matches!(
+            information_class,
+            north_core::system_calls::PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_PRIORITY_BOOST_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_IO_PRIORITY_INFORMATION_CLASS
+                | north_core::system_calls::PROCESS_PAGE_PRIORITY_INFORMATION_CLASS
+        ) {
             return u64::from(north_core::NtStatus::INVALID_INFO_CLASS.0);
         }
-        if argument3 != 4 {
+        let valid_length = if information_class
+            == north_core::system_calls::PROCESS_IO_PRIORITY_INFORMATION_CLASS
+        {
+            argument3 == 4 || argument3 == 8
+        } else {
+            argument3 == 4
+        };
+        if !valid_length {
             return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
         }
         if argument2 & 3 != 0 {
             return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        let mut input = [0u8; 4];
-        if !unsafe { copy_user_memory(root, argument2, input.as_mut_ptr(), 4) } {
+        let input_length = usize::try_from(argument3).unwrap_or(0);
+        let mut input = [0u8; 8];
+        if !unsafe { copy_user_memory(root, argument2, input.as_mut_ptr(), input_length) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        if let Err(status) = north_core::system_calls::nt_validate_process_mutable_scalar_input(
+            information_class,
+            &input[..input_length],
+        ) {
+            return u64::from(status.0);
         }
         if argument0 != 0xffff_ffff_ffff_ffffu64 {
             let Ok(handle) = u32::try_from(argument0) else {
@@ -8780,10 +8802,13 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
             }
         }
-        let status = north_core::system_calls::nt_set_process_priority_boost(&input);
+        let status = north_core::system_calls::nt_set_process_mutable_scalar_information(
+            information_class,
+            &input[..input_length],
+        );
         if status == north_core::NtStatus::SUCCESS {
             serial::print_str(
-                "NORTH: process set priority boost proof ok
+                "NORTH: process mutable scalar set proof ok
 ",
             );
         }

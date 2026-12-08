@@ -4309,6 +4309,10 @@ pub const PROCESS_QUERY_INFORMATION_ACCESS: u32 = 0x400;
 pub const PROCESS_QUERY_LIMITED_INFORMATION_ACCESS: u32 = 0x1000;
 pub const PROCESS_SET_INFORMATION_ACCESS: u32 = 0x200;
 static PROOF_PROCESS_PRIORITY_BOOST_DISABLED: AtomicU32 = AtomicU32::new(0);
+static PROOF_PROCESS_DEFAULT_HARD_ERROR_MODE: AtomicU32 = AtomicU32::new(2);
+static PROOF_PROCESS_BREAK_ON_TERMINATION: AtomicU32 = AtomicU32::new(0);
+static PROOF_PROCESS_IO_PRIORITY: AtomicU32 = AtomicU32::new(1);
+static PROOF_PROCESS_PAGE_PRIORITY: AtomicU32 = AtomicU32::new(2);
 pub const PROCESS_QUOTA_LIMITS_INFORMATION_CLASS: u32 = 1;
 pub const PROCESS_QUOTA_LIMITS_INFORMATION_BYTES: usize = 48;
 pub const PROCESS_QUOTA_LIMITS_EX_INFORMATION_BYTES: usize = 88;
@@ -4690,13 +4694,77 @@ pub const PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_CLASS: u32 = 43;
 pub const PROCESS_IMAGE_FILE_NAME_WIN32_INFORMATION_BYTES: usize = 92;
 pub const PROCESS_IMAGE_FILE_NAME_WIN32: &[u8] = b"C:\\NORTH\\proof-image-xxxxxxxxxxxx.exe";
 
-pub fn nt_set_process_priority_boost(input: &[u8]) -> NtStatus {
-    if input.len() != 4 {
-        return NtStatus::INFO_LENGTH_MISMATCH;
+pub fn nt_validate_process_mutable_scalar_input(
+    information_class: u32,
+    input: &[u8],
+) -> Result<u32, NtStatus> {
+    let valid_length = if information_class == PROCESS_IO_PRIORITY_INFORMATION_CLASS {
+        input.len() == 4 || input.len() == 8
+    } else {
+        input.len() == 4
+    };
+    if !matches!(
+        information_class,
+        PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS
+            | PROCESS_PRIORITY_BOOST_INFORMATION_CLASS
+            | PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS
+            | PROCESS_IO_PRIORITY_INFORMATION_CLASS
+            | PROCESS_PAGE_PRIORITY_INFORMATION_CLASS
+    ) {
+        return Err(NtStatus::INVALID_INFO_CLASS);
+    }
+    if !valid_length {
+        return Err(NtStatus::INFO_LENGTH_MISMATCH);
     }
     let value = u32::from_le_bytes(input[0..4].try_into().unwrap_or([0; 4]));
-    PROOF_PROCESS_PRIORITY_BOOST_DISABLED.store(u32::from(value != 0), Ordering::SeqCst);
+    match information_class {
+        PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS => Ok(value),
+        PROCESS_PRIORITY_BOOST_INFORMATION_CLASS
+        | PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS => Ok(u32::from(value != 0)),
+        PROCESS_IO_PRIORITY_INFORMATION_CLASS => match value {
+            0..=2 => Ok(value),
+            3 => Err(NtStatus::PRIVILEGE_NOT_HELD),
+            _ => Err(NtStatus::INVALID_PARAMETER),
+        },
+        PROCESS_PAGE_PRIORITY_INFORMATION_CLASS => {
+            if (1..=5).contains(&value) {
+                Ok(value)
+            } else {
+                Err(NtStatus::INVALID_PARAMETER)
+            }
+        }
+        _ => Err(NtStatus::INVALID_INFO_CLASS),
+    }
+}
+
+pub fn nt_set_process_mutable_scalar_information(information_class: u32, input: &[u8]) -> NtStatus {
+    let value = match nt_validate_process_mutable_scalar_input(information_class, input) {
+        Ok(value) => value,
+        Err(status) => return status,
+    };
+    match information_class {
+        PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS => {
+            PROOF_PROCESS_DEFAULT_HARD_ERROR_MODE.store(value, Ordering::SeqCst)
+        }
+        PROCESS_PRIORITY_BOOST_INFORMATION_CLASS => {
+            PROOF_PROCESS_PRIORITY_BOOST_DISABLED.store(value, Ordering::SeqCst)
+        }
+        PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS => {
+            PROOF_PROCESS_BREAK_ON_TERMINATION.store(value, Ordering::SeqCst)
+        }
+        PROCESS_IO_PRIORITY_INFORMATION_CLASS => {
+            PROOF_PROCESS_IO_PRIORITY.store(value, Ordering::SeqCst)
+        }
+        PROCESS_PAGE_PRIORITY_INFORMATION_CLASS => {
+            PROOF_PROCESS_PAGE_PRIORITY.store(value, Ordering::SeqCst)
+        }
+        _ => return NtStatus::INVALID_INFO_CLASS,
+    }
     NtStatus::SUCCESS
+}
+
+pub fn nt_set_process_priority_boost(input: &[u8]) -> NtStatus {
+    nt_set_process_mutable_scalar_information(PROCESS_PRIORITY_BOOST_INFORMATION_CLASS, input)
 }
 
 pub fn nt_query_process_basic_information(
@@ -4945,11 +5013,20 @@ pub fn nt_query_process_information_with_handle_values(
             PROCESS_PRIORITY_BOOST_INFORMATION_CLASS => {
                 PROOF_PROCESS_PRIORITY_BOOST_DISABLED.load(Ordering::SeqCst)
             }
-            PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS => 2,
+            PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS => {
+                PROOF_PROCESS_DEFAULT_HARD_ERROR_MODE.load(Ordering::SeqCst)
+            }
             PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS => 1,
-            PROCESS_IO_PRIORITY_INFORMATION_CLASS => 1,
+            PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS => {
+                PROOF_PROCESS_BREAK_ON_TERMINATION.load(Ordering::SeqCst)
+            }
+            PROCESS_IO_PRIORITY_INFORMATION_CLASS => {
+                PROOF_PROCESS_IO_PRIORITY.load(Ordering::SeqCst)
+            }
             PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS => 0x0d,
-            PROCESS_PAGE_PRIORITY_INFORMATION_CLASS => 2,
+            PROCESS_PAGE_PRIORITY_INFORMATION_CLASS => {
+                PROOF_PROCESS_PAGE_PRIORITY.load(Ordering::SeqCst)
+            }
             _ => 0,
         };
         output[0..4].copy_from_slice(&value.to_le_bytes());
@@ -10316,6 +10393,139 @@ mod tests {
     }
 
     #[test]
+    fn mutable_scalar_process_classes_roundtrip_and_validate_values() {
+        let mut output = [0u8; 4];
+        let query = |information_class: u32, output: &mut [u8; 4]| {
+            let mut length = 0usize;
+            assert_eq!(
+                nt_query_process_information_with_handle_count(
+                    information_class,
+                    output,
+                    &mut length,
+                    0
+                ),
+                NtStatus::SUCCESS
+            );
+            assert_eq!(length, 4);
+            u32::from_le_bytes(*output)
+        };
+
+        assert_eq!(
+            nt_set_process_mutable_scalar_information(
+                PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS,
+                &5u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            query(
+                PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS,
+                &mut output
+            ),
+            5
+        );
+        assert_eq!(
+            nt_set_process_mutable_scalar_information(
+                PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS,
+                &2u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+
+        assert_eq!(
+            nt_set_process_mutable_scalar_information(
+                PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS,
+                &0xffff_ffffu32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            query(PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS, &mut output),
+            1
+        );
+        assert_eq!(
+            nt_set_process_mutable_scalar_information(
+                PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS,
+                &0u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+
+        let mut io_input = [0u8; 8];
+        io_input[..4].copy_from_slice(&2u32.to_le_bytes());
+        io_input[4..].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
+        assert_eq!(
+            nt_set_process_mutable_scalar_information(
+                PROCESS_IO_PRIORITY_INFORMATION_CLASS,
+                &io_input
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(query(PROCESS_IO_PRIORITY_INFORMATION_CLASS, &mut output), 2);
+        assert_eq!(
+            nt_set_process_mutable_scalar_information(
+                PROCESS_IO_PRIORITY_INFORMATION_CLASS,
+                &3u32.to_le_bytes()
+            ),
+            NtStatus::PRIVILEGE_NOT_HELD
+        );
+        assert_eq!(
+            nt_set_process_mutable_scalar_information(
+                PROCESS_IO_PRIORITY_INFORMATION_CLASS,
+                &4u32.to_le_bytes()
+            ),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(
+            nt_set_process_mutable_scalar_information(
+                PROCESS_IO_PRIORITY_INFORMATION_CLASS,
+                &[0; 5]
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(
+            nt_set_process_mutable_scalar_information(
+                PROCESS_IO_PRIORITY_INFORMATION_CLASS,
+                &1u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+
+        assert_eq!(
+            nt_set_process_mutable_scalar_information(
+                PROCESS_PAGE_PRIORITY_INFORMATION_CLASS,
+                &5u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            query(PROCESS_PAGE_PRIORITY_INFORMATION_CLASS, &mut output),
+            5
+        );
+        assert_eq!(
+            nt_set_process_mutable_scalar_information(
+                PROCESS_PAGE_PRIORITY_INFORMATION_CLASS,
+                &0u32.to_le_bytes()
+            ),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(
+            nt_set_process_mutable_scalar_information(
+                PROCESS_PAGE_PRIORITY_INFORMATION_CLASS,
+                &6u32.to_le_bytes()
+            ),
+            NtStatus::INVALID_PARAMETER
+        );
+        assert_eq!(
+            nt_set_process_mutable_scalar_information(
+                PROCESS_PAGE_PRIORITY_INFORMATION_CLASS,
+                &2u32.to_le_bytes()
+            ),
+            NtStatus::SUCCESS
+        );
+    }
+
+    #[test]
     fn process_group_information_writes_empty_group_count() {
         let mut output = [0xa5u8; 8];
         let mut return_length = 0usize;
@@ -10823,14 +11033,10 @@ mod tests {
     fn process_scalar_query_classes_write_fixed_defaults() {
         let cases = [
             (PROCESS_IO_COUNTERS_INFORMATION_CLASS, 48usize, 0u32),
-            (PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS, 4, 2),
             (PROCESS_WX86_INFORMATION_CLASS, 4, 0),
             (PROCESS_WOW64_INFORMATION_CLASS, 8, 0),
             (PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS, 4, 1),
-            (PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS, 4, 0),
-            (PROCESS_IO_PRIORITY_INFORMATION_CLASS, 4, 1),
             (PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS, 4, 0x0d),
-            (PROCESS_PAGE_PRIORITY_INFORMATION_CLASS, 4, 2),
         ];
         for (class, length, first_word) in cases {
             let mut output = [0xa5u8; 48];
