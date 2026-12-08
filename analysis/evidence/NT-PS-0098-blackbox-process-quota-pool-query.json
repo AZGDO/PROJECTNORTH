@@ -1,0 +1,206 @@
+{
+  "pooled_usage_14": {
+    "access_matrix": {
+      "access_0": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "return_length": "0xdead",
+          "status": "0xc0000022",
+          "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+        }
+      },
+      "access_1000": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "qwords": [
+            "0x55620fe",
+            "0x360ccd0",
+            "0x3621608",
+            "0x2c5115c",
+            "0x1bc9618",
+            "0x1bd77a2",
+            "0x1d470e",
+            "0x139179",
+            "0xffffffffffffffff"
+          ],
+          "return_length": "0x48",
+          "status": "0x0"
+        }
+      },
+      "access_400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "qwords": [
+            "0x55620fe",
+            "0x360ccd0",
+            "0x3621608",
+            "0x2c5115c",
+            "0x1bc9618",
+            "0x1bd77a2",
+            "0x1d470e",
+            "0x139179",
+            "0xffffffffffffffff"
+          ],
+          "return_length": "0x48",
+          "status": "0x0"
+        }
+      }
+    },
+    "length_matrix": {
+      "length_0": {
+        "return_length": "0xdead",
+        "status": "0xc0000004",
+        "unchanged_prefix_hex": ""
+      },
+      "length_48": {
+        "return_length": "0xdead",
+        "status": "0xc0000004",
+        "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+      },
+      "length_71": {
+        "return_length": "0xdead",
+        "status": "0xc0000004",
+        "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+      },
+      "length_72": {
+        "qwords": [
+          "0x55620fe",
+          "0x360ccd0",
+          "0x3621608",
+          "0x2c5115c",
+          "0x1bc9618",
+          "0x1bd77a2",
+          "0x1d470e",
+          "0x139179",
+          "0xffffffffffffffff"
+        ],
+        "return_length": "0x48",
+        "status": "0x0"
+      },
+      "length_73": {
+        "return_length": "0xdead",
+        "status": "0xc0000004",
+        "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+      },
+      "length_88": {
+        "return_length": "0xdead",
+        "status": "0xc0000004",
+        "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+      },
+      "length_96": {
+        "return_length": "0xdead",
+        "status": "0xc0000004",
+        "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+      }
+    }
+  },
+  "quota_limits_1": {
+    "access_matrix": {
+      "access_0": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "return_length": "0xdead",
+          "status": "0xc0000022",
+          "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+        }
+      },
+      "access_1000": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "qwords": [
+            "0x3621608",
+            "0x1bd77a2",
+            "0x32000",
+            "0x159000",
+            "0xffffffffffffffff",
+            "0xffffffffffffffff",
+            "0xffffffffffffffff",
+            "0x0",
+            "0x0",
+            "0x0",
+            "0xa"
+          ],
+          "return_length": "0x58",
+          "status": "0x0"
+        }
+      },
+      "access_400": {
+        "close": "0x0",
+        "duplicate_status": "0x0",
+        "query": {
+          "qwords": [
+            "0x3621608",
+            "0x1bd77a2",
+            "0x32000",
+            "0x159000",
+            "0xffffffffffffffff",
+            "0xffffffffffffffff",
+            "0xffffffffffffffff",
+            "0x0",
+            "0x0",
+            "0x0",
+            "0xa"
+          ],
+          "return_length": "0x58",
+          "status": "0x0"
+        }
+      }
+    },
+    "length_matrix": {
+      "length_0": {
+        "return_length": "0xdead",
+        "status": "0xc0000004",
+        "unchanged_prefix_hex": ""
+      },
+      "length_48": {
+        "qwords": [
+          "0x3621608",
+          "0x1bd77a2",
+          "0x32000",
+          "0x159000",
+          "0xffffffffffffffff",
+          "0xffffffffffffffff"
+        ],
+        "return_length": "0x30",
+        "status": "0x0"
+      },
+      "length_87": {
+        "return_length": "0xdead",
+        "status": "0xc0000004",
+        "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+      },
+      "length_88": {
+        "qwords": [
+          "0x3621608",
+          "0x1bd77a2",
+          "0x32000",
+          "0x159000",
+          "0xffffffffffffffff",
+          "0xffffffffffffffff",
+          "0xffffffffffffffff",
+          "0x0",
+          "0x0",
+          "0x0",
+          "0xa"
+        ],
+        "return_length": "0x58",
+        "status": "0x0"
+      },
+      "length_89": {
+        "return_length": "0xdead",
+        "status": "0xc0000004",
+        "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+      },
+      "length_96": {
+        "return_length": "0xdead",
+        "status": "0xc0000004",
+        "unchanged_prefix_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+      }
+    }
+  }
+}

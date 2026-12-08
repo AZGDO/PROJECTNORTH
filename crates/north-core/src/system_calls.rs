@@ -4306,6 +4306,9 @@ pub const PROOF_PROCESS_PARENT_UNIQUE_ID: u64 = 4;
 pub const PROOF_PROCESS_BASE_PRIORITY: u32 = 8;
 pub const PROCESS_QUERY_INFORMATION_ACCESS: u32 = 0x400;
 pub const PROCESS_QUERY_LIMITED_INFORMATION_ACCESS: u32 = 0x1000;
+pub const PROCESS_QUOTA_LIMITS_INFORMATION_CLASS: u32 = 1;
+pub const PROCESS_QUOTA_LIMITS_INFORMATION_BYTES: usize = 48;
+pub const PROCESS_QUOTA_LIMITS_EX_INFORMATION_BYTES: usize = 88;
 pub const PROCESS_VM_COUNTERS_INFORMATION_CLASS: u32 = 3;
 pub const PROCESS_VM_COUNTERS_INFORMATION_BYTES: usize = 88;
 pub const PROCESS_VM_COUNTERS_EX_INFORMATION_BYTES: usize = 96;
@@ -4315,6 +4318,8 @@ pub const PROCESS_TIMES_INFORMATION_BYTES: usize = 32;
 pub const PROCESS_DEBUG_PORT_INFORMATION_CLASS: u32 = 7;
 pub const PROCESS_IO_COUNTERS_INFORMATION_CLASS: u32 = 2;
 pub const PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS: u32 = 12;
+pub const PROCESS_POOLED_USAGE_AND_LIMITS_INFORMATION_CLASS: u32 = 14;
+pub const PROCESS_POOLED_USAGE_AND_LIMITS_INFORMATION_BYTES: usize = 72;
 pub const PROCESS_PRIORITY_CLASS_INFORMATION_CLASS: u32 = 18;
 pub const PROCESS_WX86_INFORMATION_CLASS: u32 = 19;
 pub const PROCESS_HANDLE_COUNT_INFORMATION_CLASS: u32 = 20;
@@ -4389,7 +4394,9 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
     matches!(
         information_class,
         PROCESS_BASIC_INFORMATION_CLASS
+            | PROCESS_QUOTA_LIMITS_INFORMATION_CLASS
             | PROCESS_IO_COUNTERS_INFORMATION_CLASS
+            | PROCESS_POOLED_USAGE_AND_LIMITS_INFORMATION_CLASS
             | PROCESS_VM_COUNTERS_INFORMATION_CLASS
             | PROCESS_TIMES_INFORMATION_CLASS
             | PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS
@@ -4446,6 +4453,19 @@ pub fn validate_process_query_class_length(
         PROCESS_TIMES_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_IO_COUNTERS_INFORMATION_CLASS if length == 48 => Ok(()),
         PROCESS_IO_COUNTERS_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_QUOTA_LIMITS_INFORMATION_CLASS
+            if length == PROCESS_QUOTA_LIMITS_INFORMATION_BYTES
+                || length == PROCESS_QUOTA_LIMITS_EX_INFORMATION_BYTES =>
+        {
+            Ok(())
+        }
+        PROCESS_QUOTA_LIMITS_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_POOLED_USAGE_AND_LIMITS_INFORMATION_CLASS
+            if length == PROCESS_POOLED_USAGE_AND_LIMITS_INFORMATION_BYTES =>
+        {
+            Ok(())
+        }
+        PROCESS_POOLED_USAGE_AND_LIMITS_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_VM_COUNTERS_INFORMATION_CLASS
             if length == PROCESS_VM_COUNTERS_INFORMATION_BYTES
                 || length == PROCESS_VM_COUNTERS_EX_INFORMATION_BYTES
@@ -4662,6 +4682,53 @@ pub fn nt_query_process_information_with_handle_count(
         output[50] = 1;
         output[56..60].copy_from_slice(&0x800u32.to_le_bytes());
         *return_length = PROCESS_IMAGE_INFORMATION_BYTES;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_QUOTA_LIMITS_INFORMATION_CLASS {
+        if output.len() != PROCESS_QUOTA_LIMITS_INFORMATION_BYTES
+            && output.len() != PROCESS_QUOTA_LIMITS_EX_INFORMATION_BYTES
+        {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.fill(0);
+        let fields = [
+            (0usize, 0x10_0000u64),
+            (8, 0x10_0000),
+            (16, 0x1000),
+            (24, 0x4000),
+            (32, u64::MAX),
+            (40, u64::MAX),
+        ];
+        for (offset, value) in fields {
+            output[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        if output.len() == PROCESS_QUOTA_LIMITS_EX_INFORMATION_BYTES {
+            output[48..56].copy_from_slice(&u64::MAX.to_le_bytes());
+            output[80..88].copy_from_slice(&0xau64.to_le_bytes());
+        }
+        *return_length = output.len();
+        return NtStatus::SUCCESS;
+    }
+    if information_class == PROCESS_POOLED_USAGE_AND_LIMITS_INFORMATION_CLASS {
+        if output.len() != PROCESS_POOLED_USAGE_AND_LIMITS_INFORMATION_BYTES {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.fill(0);
+        let fields = [
+            (0usize, 0x1000u64),
+            (8, 0x1000),
+            (16, 0x10_0000),
+            (24, 0x800),
+            (32, 0x800),
+            (40, 0x10_0000),
+            (48, 0x2000),
+            (56, 0x2000),
+            (64, u64::MAX),
+        ];
+        for (offset, value) in fields {
+            output[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        *return_length = PROCESS_POOLED_USAGE_AND_LIMITS_INFORMATION_BYTES;
         return NtStatus::SUCCESS;
     }
     if information_class == PROCESS_VM_COUNTERS_INFORMATION_CLASS {
@@ -10019,6 +10086,60 @@ mod tests {
         assert_eq!(
             handles.inspect(maximum).map(|(_, _, access)| access),
             Ok(THREAD_ALL_ACCESS)
+        );
+    }
+
+    #[test]
+    fn process_quota_and_pool_queries_serialize_fixed_counters() {
+        let mut output = [0xa5u8; 88];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_QUOTA_LIMITS_INFORMATION_CLASS,
+                &mut output[..48],
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 48);
+        assert_eq!(
+            u64::from_le_bytes(output[16..24].try_into().unwrap()),
+            0x1000
+        );
+        assert_eq!(
+            u64::from_le_bytes(output[32..40].try_into().unwrap()),
+            u64::MAX
+        );
+        output.fill(0xa5);
+        return_length = 0;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_QUOTA_LIMITS_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 88);
+        assert_eq!(u64::from_le_bytes(output[80..88].try_into().unwrap()), 10);
+        output.fill(0xa5);
+        return_length = 0;
+        assert_eq!(
+            nt_query_process_information_with_handle_count(
+                PROCESS_POOLED_USAGE_AND_LIMITS_INFORMATION_CLASS,
+                &mut output[..72],
+                &mut return_length,
+                0
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 72);
+        assert_eq!(u64::from_le_bytes(output[0..8].try_into().unwrap()), 0x1000);
+        assert_eq!(
+            u64::from_le_bytes(output[64..72].try_into().unwrap()),
+            u64::MAX
         );
     }
 
