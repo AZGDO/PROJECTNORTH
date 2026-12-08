@@ -4562,12 +4562,6 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument1 == 0 {
-            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
-        }
-        if !unsafe { probe_user_memory(root, argument1, 0x28) } {
-            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
-        }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let ports = unsafe { &*core::ptr::addr_of!(PROOF_PORTS) };
@@ -4577,10 +4571,40 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             Ok(found) => found,
             Err(_) => return u64::from(north_core::NtStatus::INVALID_HANDLE.0),
         };
-        if type_tag != north_core::object::ObjectTypeTag::Port
-            || ports.kind(port_object) != Some(north_core::port::PortKind::ServerCommunication)
-        {
+        if type_tag != north_core::object::ObjectTypeTag::Port {
             return u64::from(north_core::NtStatus::OBJECT_TYPE_MISMATCH.0);
+        }
+        if ports.kind(port_object) != Some(north_core::port::PortKind::ServerCommunication) {
+            return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+        }
+        if argument1 == 0 {
+            return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+        }
+        if argument1 & 7 != 0 {
+            return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
+        }
+        if !unsafe { probe_user_memory(root, argument1, 0x28) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let mut message_id_bytes = [0u8; 4];
+        let mut reply_context_bytes = [0u8; 8];
+        if !unsafe { copy_user_memory(root, argument1 + 0x18, message_id_bytes.as_mut_ptr(), 4) }
+            || !unsafe {
+                copy_user_memory(root, argument1 + 0x20, reply_context_bytes.as_mut_ptr(), 8)
+            }
+        {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
+        let message_id = u32::from_le_bytes(message_id_bytes);
+        let reply_context = u64::from_le_bytes(reply_context_bytes);
+        if message_id == 0 {
+            return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
+        }
+        if !ports.has_reply_message_id(port_object, message_id) {
+            return u64::from(north_core::NtStatus::OBJECTID_NOT_FOUND.0);
+        }
+        if !ports.has_reply_context_parts(port_object, message_id, reply_context) {
+            return u64::from(north_core::NtStatus::REPLY_MESSAGE_MISMATCH.0);
         }
         let Some(level) = ports.impersonation_level_for_server(port_object) else {
             return u64::from(north_core::NtStatus::INVALID_HANDLE.0);

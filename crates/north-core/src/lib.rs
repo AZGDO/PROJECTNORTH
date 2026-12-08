@@ -42,6 +42,8 @@ impl NtStatus {
     pub const PORT_CONNECTION_REFUSED: Self = Self(0xC000_0041);
     pub const PORT_CLOSED: Self = Self(0xC000_0700);
     pub const PORT_REPLY_MESSAGE_MISMATCH: Self = Self(0xC000_0702);
+    pub const REPLY_MESSAGE_MISMATCH: Self = Self(0xC000_021F);
+    pub const OBJECTID_NOT_FOUND: Self = Self(0xC000_02F0);
     pub const OBJECT_PATH_SYNTAX_INVALID: Self = Self(0xC000_003B);
     pub const PIPE_NOT_AVAILABLE: Self = Self(0xC000_00AB);
     pub const INVALID_CID: Self = Self(0xC000_000B);

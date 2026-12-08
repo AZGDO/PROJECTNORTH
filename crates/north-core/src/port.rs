@@ -1320,6 +1320,33 @@ impl<const PORTS: usize, const MESSAGES: usize, const PENDING: usize>
             .is_some_and(|entry| entry.has_reply_context(reply))
     }
 
+    #[must_use]
+    pub fn has_reply_message_id(&self, sender: usize, message_id: u32) -> bool {
+        self.entry(sender).is_some_and(|entry| {
+            entry
+                .reply_contexts
+                .iter()
+                .flatten()
+                .any(|context| context.message_id == message_id)
+        })
+    }
+
+    #[must_use]
+    pub fn has_reply_context_parts(
+        &self,
+        sender: usize,
+        message_id: u32,
+        reply_context: u64,
+    ) -> bool {
+        self.has_reply_context(
+            sender,
+            PortMessageContext {
+                message_id,
+                reply_context,
+            },
+        )
+    }
+
     fn consume_reply_context(&mut self, sender: usize, reply: PortMessageContext) -> bool {
         self.entry_mut(sender)
             .is_some_and(|entry| entry.consume_reply_context(reply))
@@ -3373,6 +3400,12 @@ mod tests {
         let mut received = [0u8; PORT_MAX_MESSAGE_LENGTH];
         let _ =
             nt_port_receive_message(&handles, &mut ports, server_handle, &mut received).unwrap();
+        let (server_object, _, _) = handles.inspect(server_handle).unwrap();
+        assert!(ports.has_reply_message_id(server_object, 0xabcd));
+        assert!(!ports.has_reply_message_id(server_object, 0xdead));
+        assert!(ports.has_reply_context_parts(server_object, 0xabcd, 0xef01));
+        assert!(ports.has_reply_context_parts(server_object, 0xabcd, 0));
+        assert!(!ports.has_reply_context_parts(server_object, 0xabcd, 0xef02));
         let zero_context_reply = typed_port_message(b"pong", PORT_MESSAGE_TYPE_REPLY, 0xabcd, 0);
         assert_eq!(
             nt_reply_port(

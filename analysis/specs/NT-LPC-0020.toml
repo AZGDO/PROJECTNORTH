@@ -1,0 +1,43 @@
+id = "NT-LPC-0020"
+title = "LPC impersonation message validation ordering"
+state = "specified"
+owner = "ipc"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-boot/src/lib.rs"
+tests = [
+  "scripts/probe_nt_lpc_impersonation_validation.py: Windows NtImpersonateClientOfPort validation evidence",
+  "cargo test --workspace: reply-context regression coverage",
+  "scripts/run_boot_proof.py: ring3 valid impersonation regression proof",
+]
+
+[behavior]
+summary = "NtImpersonateClientOfPort validates the port handle before probing the message. An invalid or null handle returns STATUS_INVALID_HANDLE even when the message pointer is null. A non-port pseudo-process handle returns STATUS_OBJECT_TYPE_MISMATCH. A valid connection port or client communication port returns STATUS_ACCESS_DENIED. For a valid server communication port, a null message pointer returns STATUS_ACCESS_DENIED; an eight-byte-misaligned message pointer returns STATUS_DATATYPE_MISALIGNMENT; an aligned unmapped message pointer returns STATUS_ACCESS_VIOLATION. The message type and length fields do not affect success in the probe, including mutated type zero, two, three, five, ten, zero lengths, short totals, and oversized totals. Offset 0x18 must contain a nonzero outstanding request message id: zero returns STATUS_INVALID_PARAMETER and an unknown nonzero id returns STATUS_OBJECTID_NOT_FOUND. A nonzero offset-0x20 context that does not match the outstanding request returns STATUS_REPLY_MESSAGE_MISMATCH, while zero remains accepted as a wildcard. Repeated impersonation calls with the same still-outstanding valid request succeed."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "fresh connected LPC client/server communication-port pair",
+  "server receives a type-one synchronous client request before calling NtImpersonateClientOfPort",
+]
+requirements = [
+  "validate handle existence before message memory",
+  "report STATUS_OBJECT_TYPE_MISMATCH for a valid non-port object and STATUS_ACCESS_DENIED for valid ports of the wrong LPC endpoint kind",
+  "report STATUS_ACCESS_DENIED for a null message pointer after endpoint validation",
+  "report STATUS_DATATYPE_MISALIGNMENT for eight-byte-misaligned message pointers and STATUS_ACCESS_VIOLATION for aligned inaccessible message memory",
+  "ignore message type and length fields for this operation",
+  "require a nonzero outstanding message id at offset 0x18",
+  "distinguish an unknown message id with STATUS_OBJECTID_NOT_FOUND from a mismatched nonzero context with STATUS_REPLY_MESSAGE_MISMATCH",
+  "accept zero offset-0x20 context as the same wildcard behavior used by the probed operation",
+  "permit repeated impersonation while the request remains outstanding",
+]
+uncertainty = [
+  "exact behavior for messages whose client identity fields are mutated independently of id/context remains unprobed",
+  "exact behavior after the request is replied, cancelled, or the client endpoint closes remains unprobed",
+  "the kernel-internal meaning of STATUS_OBJECTID_NOT_FOUND in this LPC path is observed but not architecturally explained",
+  "access-right requirements on the server communication handle, cross-process handle duplication, and irregular alignment widths remain unprobed",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-LPC-0020-blackbox-impersonation-validation.json"
+script = "scripts/probe_nt_lpc_impersonation_validation.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."
