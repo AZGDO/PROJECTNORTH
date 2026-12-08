@@ -4289,6 +4289,9 @@ pub const THREAD_BASIC_INFORMATION_CLASS: u32 = 0;
 pub const THREAD_BASIC_INFORMATION_BYTES: usize = 48;
 pub const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
 pub const PROCESS_BASIC_INFORMATION_BYTES: usize = 48;
+pub const PROCESS_TIMES_INFORMATION_CLASS: u32 = 4;
+pub const PROCESS_TIMES_INFORMATION_BYTES: usize = 32;
+pub const PROOF_PROCESS_CREATION_TIME: u64 = 0x01dc_c000_0000_0000;
 
 /// Narrow NtQueryInformationThread ThreadBasicInformation foundation for the
 /// current-thread pseudo handle: exact-length 48-byte layout with
@@ -4338,6 +4341,15 @@ pub fn nt_query_process_basic_information(
     output: &mut [u8],
     return_length: &mut usize,
 ) -> NtStatus {
+    if information_class == PROCESS_TIMES_INFORMATION_CLASS {
+        if output.len() != PROCESS_TIMES_INFORMATION_BYTES {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.fill(0);
+        output[0..8].copy_from_slice(&PROOF_PROCESS_CREATION_TIME.to_le_bytes());
+        *return_length = PROCESS_TIMES_INFORMATION_BYTES;
+        return NtStatus::SUCCESS;
+    }
     if information_class == PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS {
         // ProcessImageFileName marshals a UNICODE_STRING followed inline by
         // its NUL-terminated UTF-16 buffer. The fixed proof image is 58 ASCII
@@ -9515,6 +9527,36 @@ mod tests {
             handles.inspect(maximum).map(|(_, _, access)| access),
             Ok(THREAD_ALL_ACCESS)
         );
+    }
+
+    #[test]
+    fn process_times_query_requires_exact_length() {
+        let mut output = [0xa5u8; PROCESS_TIMES_INFORMATION_BYTES];
+        let mut return_length = 0xdeadusize;
+        assert_eq!(
+            nt_query_process_basic_information(
+                PROCESS_TIMES_INFORMATION_CLASS,
+                &mut output[..31],
+                &mut return_length
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(return_length, 0xdead);
+        assert!(output[..31].iter().all(|byte| *byte == 0xa5));
+        assert_eq!(
+            nt_query_process_basic_information(
+                PROCESS_TIMES_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, PROCESS_TIMES_INFORMATION_BYTES);
+        assert_eq!(
+            u64::from_le_bytes(output[0..8].try_into().unwrap()),
+            PROOF_PROCESS_CREATION_TIME
+        );
+        assert!(output[8..].iter().all(|byte| *byte == 0));
     }
 
     #[test]

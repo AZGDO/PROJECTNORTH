@@ -1,0 +1,20 @@
+id = "NT-PS-0087"
+title = "NtQueryInformationProcess ProcessTimes exact-length marshalling"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_times_query.py: Windows length/access evidence", "cargo test --workspace: exact-length and failure-atomicity coverage"]
+
+[behavior]
+summary = "NtQueryInformationProcess class 4 (ProcessTimes) requires exactly 32 bytes. Shorter and longer buffers return STATUS_INFO_LENGTH_MISMATCH, leave the caller-visible ReturnLength unchanged, and do not overwrite the caller output in the probe. Success returns 32 and writes four 64-bit FILETIME duration fields. In the probe process the creation time is nonzero while user/kernel/exit times may be zero. Handles with PROCESS_QUERY_INFORMATION or PROCESS_QUERY_LIMITED_INFORMATION can query the class; exact zero access cannot open a process handle."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "live child process opened through NtOpenProcess"]
+requirements = ["accept exactly 32 bytes and reject every other length", "preserve ReturnLength and output on exact-length failure", "write ReturnLength only on success for this exact-length class", "expose nonzero creation time for the fixed proof process", "accept query-information or query-limited-information access once real handle validation is integrated"]
+uncertainty = ["real creation wall-clock time, user/kernel time accounting, exit-time lifecycle, and real per-process identity are not implemented; PROJECTNORTH currently emits a deterministic proof-world creation timestamp and zero durations"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0087-blackbox-process-times-query.json"
+script = "scripts/probe_nt_process_times_query.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."
