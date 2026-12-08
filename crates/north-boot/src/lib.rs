@@ -4927,6 +4927,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             Some(&connection_payload[..connection_payload_len]),
             connection_info,
             client_view.map_or(0, |view| view.view_size),
+            server_view_output,
         );
         if connected == Err(north_core::NtStatus::PENDING) {
             let Some(next_thread) = user_threads.scheduler().current_thread() else {
@@ -4951,6 +4952,19 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             let bytes = u64::from(completed.client_handle).to_le_bytes();
             if !unsafe { write_user_memory(root, completed.output_address, bytes.as_ptr(), 8) } {
                 return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+            if completed.server_view_output != 0 && !completed.server_view_offered {
+                let zero = [0u8; 0x18];
+                if !unsafe {
+                    write_user_memory(
+                        root,
+                        completed.server_view_output,
+                        zero.as_ptr(),
+                        zero.len(),
+                    )
+                } {
+                    return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+                }
             }
             if max_message_output != 0 {
                 let max_bytes = (completed.max_message_length as u32).to_le_bytes();
@@ -5994,6 +6008,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             &request[..request_len],
             argument3 != 0,
             0x001f_0003,
+            _server_view.is_some(),
         ) {
             Ok(north_core::port::PortAcceptOutcome::Accepted { server_handle, .. }) => {
                 let bytes = u64::from(server_handle).to_le_bytes();

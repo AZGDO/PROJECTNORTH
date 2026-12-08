@@ -532,6 +532,8 @@ struct PortConnectWaiter {
     max_message_length: usize,
     continuation: PortWaitContinuation,
     connection_info: Option<PortConnectInfoContinuation>,
+    server_view_output: u64,
+    server_view_offered: bool,
     accepted: bool,
     terminal_status: Option<NtStatus>,
 }
@@ -549,6 +551,8 @@ pub struct PortConnectWaiterSnapshot {
     pub output_address: u64,
     pub address_space_root: u64,
     pub connection_info: Option<PortConnectInfoContinuation>,
+    pub server_view_output: u64,
+    pub server_view_offered: bool,
     pub accepted: bool,
     pub terminal_status: Option<NtStatus>,
 }
@@ -590,6 +594,7 @@ impl<const N: usize> PortConnectWaiterTable<N> {
         max_message_length: usize,
         continuation: PortWaitContinuation,
         connection_info: Option<PortConnectInfoContinuation>,
+        server_view_output: u64,
     ) -> Result<(), NtStatus> {
         if self.contains_thread(thread) {
             return Err(NtStatus::UNSUCCESSFUL);
@@ -605,6 +610,8 @@ impl<const N: usize> PortConnectWaiterTable<N> {
             max_message_length,
             continuation,
             connection_info,
+            server_view_output,
+            server_view_offered: false,
             accepted: false,
             terminal_status: None,
         });
@@ -633,6 +640,8 @@ impl<const N: usize> PortConnectWaiterTable<N> {
             output_address: waiter.continuation.output_address,
             address_space_root: waiter.continuation.address_space_root,
             connection_info: waiter.connection_info,
+            server_view_output: waiter.server_view_output,
+            server_view_offered: waiter.server_view_offered,
             accepted: waiter.accepted,
             terminal_status: waiter.terminal_status,
         }
@@ -656,6 +665,7 @@ impl<const N: usize> PortConnectWaiterTable<N> {
     pub fn complete_client<const THREADS: usize>(
         &mut self,
         client_object: usize,
+        server_view_offered: bool,
         scheduler: &mut Scheduler<THREADS>,
     ) -> bool {
         let Some(waiter) = self
@@ -666,6 +676,7 @@ impl<const N: usize> PortConnectWaiterTable<N> {
         else {
             return false;
         };
+        waiter.server_view_offered = server_view_offered;
         waiter.accepted = true;
         if scheduler
             .thread(waiter.thread)
@@ -1761,6 +1772,7 @@ pub fn nt_connect_port_blocking<
     connection_payload: Option<&[u8]>,
     connection_info: Option<PortConnectInfoContinuation>,
     client_view_size: u64,
+    server_view_output: u64,
 ) -> Result<PortConnectResult, NtStatus> {
     let Some(thread) = scheduler.current_thread() else {
         return Err(NtStatus::UNSUCCESSFUL);
@@ -1799,6 +1811,7 @@ pub fn nt_connect_port_blocking<
         max_message_length,
         continuation,
         connection_info,
+        server_view_output,
     ) {
         rollback_queued_connect(objects, handles, ports, result);
         return Err(status);
@@ -2081,6 +2094,7 @@ pub fn nt_accept_connect_port_request_with_connect_waiters<
     connection_request: &[u8],
     accept_connection: bool,
     desired_access: u32,
+    server_view_offered: bool,
 ) -> Result<PortAcceptOutcome, NtStatus> {
     let outcome = nt_accept_connect_port_request(
         objects,
@@ -2092,7 +2106,7 @@ pub fn nt_accept_connect_port_request_with_connect_waiters<
     )?;
     match outcome {
         PortAcceptOutcome::Accepted { client_object, .. } => {
-            let _ = connect_waiters.complete_client(client_object, scheduler);
+            let _ = connect_waiters.complete_client(client_object, server_view_offered, scheduler);
         }
         PortAcceptOutcome::Rejected { client_object } => {
             let _ = connect_waiters.fail_client(
@@ -4333,6 +4347,7 @@ mod tests {
                 Some(b"abc"),
                 Some(info),
                 0x1234,
+                0x7777,
             ),
             Err(NtStatus::PENDING)
         );
@@ -4365,11 +4380,14 @@ mod tests {
             &request_bytes,
             true,
             PORT_ALL_ACCESS,
+            true,
         )
         .unwrap();
         assert!(matches!(outcome, PortAcceptOutcome::Accepted { .. }));
         let completed = connect_waiters.take_completed(client_thread).unwrap();
         assert_eq!(completed.connection_info, Some(info));
+        assert_eq!(completed.server_view_output, 0x7777);
+        assert!(completed.server_view_offered);
         let response = ports.connection_message(completed.client_object).unwrap();
         assert_eq!(
             u16::from_le_bytes([response.bytes()[0], response.bytes()[1]]),
@@ -4408,6 +4426,7 @@ mod tests {
                 continuation,
                 Some(&large),
                 None,
+                0,
                 0,
             ),
             Err(NtStatus::PENDING)
@@ -4451,6 +4470,7 @@ mod tests {
                 None,
                 None,
                 0,
+                0,
             ),
             Err(NtStatus::PENDING)
         );
@@ -4476,6 +4496,7 @@ mod tests {
             &request_bytes,
             true,
             PORT_ALL_ACCESS,
+            false,
         )
         .unwrap();
         let PortAcceptOutcome::Accepted {
@@ -4535,6 +4556,7 @@ mod tests {
                     None,
                     None,
                     0,
+                    0,
                 ),
                 Err(NtStatus::PENDING)
             );
@@ -4550,6 +4572,7 @@ mod tests {
                     &request_bytes,
                     false,
                     PORT_ALL_ACCESS,
+                    false,
                 )
                 .unwrap();
                 assert!(matches!(outcome, PortAcceptOutcome::Rejected { .. }));
