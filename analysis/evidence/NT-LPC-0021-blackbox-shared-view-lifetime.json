@@ -1,0 +1,152 @@
+{
+  "client_close_section_after_accept": {
+    "accept": "0x0",
+    "complete": "0x0",
+    "completion": {
+      "client": "0x1ac",
+      "finished": true,
+      "max_size": "0x288",
+      "status": "0x0"
+    },
+    "listen": "0x0",
+    "memory": {
+      "local_reads_remote_write": "00",
+      "local_write": "ok",
+      "remote_reads_local_write": "error:exception: access violation reading 0x000001FF93C70000",
+      "remote_write": "error:exception: access violation writing 0x000001FF93C70001"
+    },
+    "unmap": null,
+    "view": {
+      "base": "0x1ff93c60000",
+      "length": "0x30",
+      "offset": "0x0",
+      "remote_base": "0x1ff93c70000",
+      "section": "0x1a0",
+      "size": "0x1000"
+    }
+  },
+  "client_close_section_before_accept": {
+    "accept": "0x0",
+    "complete": "0x0",
+    "completion": {
+      "client": "0x1b4",
+      "finished": true,
+      "max_size": "0x288",
+      "status": "0x0"
+    },
+    "listen": "0x0",
+    "memory": {
+      "local_reads_remote_write": "00",
+      "local_write": "ok",
+      "remote_reads_local_write": "error:exception: access violation reading 0x000001FF93C80000",
+      "remote_write": "error:exception: access violation writing 0x000001FF93C80001"
+    },
+    "unmap": null,
+    "view": {
+      "base": "0x1ff93c70000",
+      "length": "0x30",
+      "offset": "0x0",
+      "remote_base": "0x1ff93c80000",
+      "section": "0x19c",
+      "size": "0x1000"
+    }
+  },
+  "client_unmap_local": {
+    "accept": "0x0",
+    "complete": "0x0",
+    "completion": {
+      "client": "0x1b8",
+      "finished": true,
+      "max_size": "0x288",
+      "status": "0x0"
+    },
+    "listen": "0x0",
+    "memory": {
+      "local_reads_remote_write": "error:exception: access violation reading 0x000001FF93C80001",
+      "local_write": "error:exception: access violation writing 0x000001FF93C80000",
+      "remote_reads_local_write": "error:exception: access violation reading 0x000001FF93C90000",
+      "remote_write": "error:exception: access violation writing 0x000001FF93C90001"
+    },
+    "unmap": "0x0",
+    "view": {
+      "base": "0x1ff93c80000",
+      "length": "0x30",
+      "offset": "0x0",
+      "remote_base": "0x1ff93c90000",
+      "section": "0x19c",
+      "size": "0x1000"
+    }
+  },
+  "pid": 10432,
+  "probe": "LPC shared-view lifetime",
+  "server_close_section_after_accept": {
+    "accept": "0x0",
+    "complete": "0x0",
+    "completion": {
+      "client": "0x1bc",
+      "finished": true,
+      "max_size": "0x288",
+      "status": "0x0"
+    },
+    "listen": "0x0",
+    "memory": {
+      "local_reads_remote_write": "62",
+      "local_write": "ok",
+      "remote_reads_local_write": "61",
+      "remote_write": "ok"
+    },
+    "unmap": null,
+    "view": {
+      "base": "0x1ff93c80000",
+      "length": "0x30",
+      "offset": "0x0",
+      "remote_base": "0x1ff93c80000",
+      "section": "0x1a4",
+      "size": "0x1000"
+    }
+  },
+  "server_close_section_before_accept": {
+    "accept": "0xc0000008",
+    "complete": "0x1",
+    "completion": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "memory": null,
+    "unmap": null,
+    "view": {
+      "base": "0x0",
+      "length": "0x30",
+      "offset": "0x0",
+      "remote_base": "0x0",
+      "section": "0x1a8",
+      "size": "0x1000"
+    }
+  },
+  "server_unmap_local": {
+    "accept": "0x0",
+    "complete": "0x0",
+    "completion": {
+      "client": "0x19c",
+      "finished": true,
+      "max_size": "0x288",
+      "status": "0x0"
+    },
+    "listen": "0x0",
+    "memory": {
+      "local_reads_remote_write": "error:exception: access violation reading 0x000001FF93C90001",
+      "local_write": "error:exception: access violation writing 0x000001FF93C90000",
+      "remote_reads_local_write": "error:exception: access violation reading 0x000001FF93C90000",
+      "remote_write": "error:exception: access violation writing 0x000001FF93C90001"
+    },
+    "unmap": "0x0",
+    "view": {
+      "base": "0x1ff93c90000",
+      "length": "0x30",
+      "offset": "0x0",
+      "remote_base": "0x1ff93c90000",
+      "section": "0x1a0",
+      "size": "0x1000"
+    }
+  }
+}

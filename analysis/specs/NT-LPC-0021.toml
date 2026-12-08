@@ -1,0 +1,37 @@
+id = "NT-LPC-0021"
+title = "LPC shared-view lifetime semantics"
+state = "specified"
+owner = "ipc"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-boot/src/lib.rs"
+tests = [
+  "scripts/probe_nt_lpc_shared_view_lifetime.py: Windows close/unmap lifetime evidence",
+  "scripts/run_boot_proof.py: ring3 section map/unmap regression proof",
+]
+
+[behavior]
+summary = "LPC shared views have memory lifetime independent of the section handle and communication-port handles after their mapping is established. Closing the client section handle after the client connect has been issued—but before the server accepts—still allows the accept/connect to complete; the client local view remains writable, while the returned client remote base remains inaccessible in the same-process probe. Closing the client section handle after accept has the same result. Closing the server-offered section handle after accept leaves the server view writable and shared with the connect-side base. Closing the server-offered section handle before calling NtAcceptConnectPort makes that accept call fail with STATUS_INVALID_HANDLE because the input handle itself is validated at accept time. Explicitly unmapping a view with NtUnmapViewOfSection succeeds and subsequent access through that same-process address faults. In the same-process server-view probe the connect-side and accept-side base addresses are the same, so explicit unmap makes both access paths fault. These memory checks were performed after closing the communication-port handles, establishing that port close does not itself tear down the views."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "fresh named LPC connection ports and page-backed sections",
+  "client and server threads are in one process; remote cross-process accessibility remains outside this probe",
+]
+requirements = [
+  "retain client-view mapping lifetime after the section handle is closed once the connect input has been validated",
+  "validate the server-offered section handle during NtAcceptConnectPort and reject a closed handle with STATUS_INVALID_HANDLE",
+  "retain server-view memory after the section handle is closed following a successful accept",
+  "do not tear down shared views merely because communication-port handles close",
+  "make explicitly unmapped same-process view addresses inaccessible",
+]
+uncertainty = [
+  "cross-process remote-view lifetime, process exit teardown ordering, and handle duplication across processes remain unprobed",
+  "section-object destruction ordering relative to multiple outstanding views is inferred from memory behavior but not directly observable",
+  "readonly/copy-on-write protections, cache-control variants, partial-page unmap, and race behavior remain unprobed",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-LPC-0021-blackbox-shared-view-lifetime.json"
+script = "scripts/probe_nt_lpc_shared_view_lifetime.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."
