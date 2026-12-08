@@ -2593,33 +2593,56 @@ pub fn nt_release_mutant<
     scheduler: &mut Scheduler<THREADS>,
     handle: u32,
 ) -> NtStatus {
+    nt_release_mutant_with_previous(objects, handles, mutant_objects, scheduler, handle).0
+}
+
+/// Release one mutant recursion level and report the pre-release count using
+/// the public basic-information convention. `None` means that the release
+/// failed and callers must preserve the user's output cell unchanged.
+pub fn nt_release_mutant_with_previous<
+    const N: usize,
+    const H: usize,
+    const MUTANTS: usize,
+    const WAITERS: usize,
+    const THREADS: usize,
+>(
+    objects: &mut ObjectTable<N>,
+    handles: &HandleTable<H>,
+    mutant_objects: &mut MutantObjectTable<MUTANTS, WAITERS>,
+    scheduler: &mut Scheduler<THREADS>,
+    handle: u32,
+) -> (NtStatus, Option<i32>) {
     let object = match handles.resolve(handle, ObjectTypeTag::Mutant, 0) {
         Ok(object) => object,
-        Err(error) => return event_status_error(error),
+        Err(error) => return (event_status_error(error), None),
     };
     if objects.metadata(object, ObjectTypeTag::Mutant).is_err() {
-        return NtStatus::INVALID_HANDLE;
+        return (NtStatus::INVALID_HANDLE, None);
     }
     let Some(thread) = scheduler.current_thread() else {
-        return NtStatus::UNSUCCESSFUL;
+        return (NtStatus::UNSUCCESSFUL, None);
     };
     let Some(mutant) = mutant_objects.mutant_mut_for_object(object) else {
-        return NtStatus::INVALID_HANDLE;
+        return (NtStatus::INVALID_HANDLE, None);
     };
+    let count = mutant
+        .owner()
+        .map_or(1i64, |_| 1i64 - i64::from(mutant.recursion()));
+    let previous_count = count.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     match mutant.release(thread, scheduler) {
         Ok(woken) => {
             if woken {
                 let Ok(destroyed) = objects.dereference(object, ObjectTypeTag::Mutant) else {
-                    return NtStatus::UNSUCCESSFUL;
+                    return (NtStatus::UNSUCCESSFUL, None);
                 };
                 if destroyed {
                     let _ = mutant_objects.remove_for_object(object);
                 }
             }
-            NtStatus::SUCCESS
+            (NtStatus::SUCCESS, Some(previous_count))
         }
-        Err(crate::executive_sync::MutantError::NotOwned) => NtStatus::MUTANT_NOT_OWNED,
-        Err(_) => NtStatus::UNSUCCESSFUL,
+        Err(crate::executive_sync::MutantError::NotOwned) => (NtStatus::MUTANT_NOT_OWNED, None),
+        Err(_) => (NtStatus::UNSUCCESSFUL, None),
     }
 }
 
@@ -8922,8 +8945,67 @@ mod tests {
             Err(NtStatus::ACCESS_DENIED)
         );
         assert_eq!(
-            nt_release_mutant(&mut objects, &handles, &mut mutants, &mut scheduler, handle,),
+            nt_release_mutant_with_previous(
+                &mut objects,
+                &handles,
+                &mut mutants,
+                &mut scheduler,
+                handle,
+            ),
+            (NtStatus::SUCCESS, Some(0))
+        );
+    }
+
+    #[test]
+    fn mutant_release_previous_count_tracks_recursion_and_failure_preservation() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<2>::new();
+        let mut mutants = MutantObjectTable::<1, 1>::new();
+        let mut scheduler = Scheduler::<1>::new();
+        let thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next(), Ok(thread));
+        let (handle, _object) = nt_create_mutant(
+            &mut objects,
+            &mut handles,
+            &mut mutants,
+            &scheduler,
+            MUTANT_ALL_ACCESS,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            nt_wait_mutant(&mut objects, &handles, &mut mutants, &mut scheduler, handle),
             NtStatus::SUCCESS
+        );
+        assert_eq!(
+            nt_release_mutant_with_previous(
+                &mut objects,
+                &handles,
+                &mut mutants,
+                &mut scheduler,
+                handle,
+            ),
+            (NtStatus::SUCCESS, Some(-1))
+        );
+        assert_eq!(
+            nt_release_mutant_with_previous(
+                &mut objects,
+                &handles,
+                &mut mutants,
+                &mut scheduler,
+                handle,
+            ),
+            (NtStatus::SUCCESS, Some(0))
+        );
+        assert_eq!(
+            nt_release_mutant_with_previous(
+                &mut objects,
+                &handles,
+                &mut mutants,
+                &mut scheduler,
+                handle,
+            ),
+            (NtStatus::MUTANT_NOT_OWNED, None)
         );
     }
 

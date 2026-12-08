@@ -24,14 +24,14 @@ use north_core::system_calls::{
     nt_create_timer, nt_duplicate_handle, nt_expire_due_timers, nt_open_named_event,
     nt_open_named_mutant, nt_open_named_semaphore, nt_open_named_timer, nt_pulse_event,
     nt_query_event_state, nt_query_mutant, nt_query_object_basic_information,
-    nt_query_security_object, nt_query_semaphore_state, nt_query_timer, nt_release_mutant,
-    nt_release_semaphore, nt_reset_event, nt_set_event, nt_set_object_handle_flags,
-    nt_set_security_object, nt_set_timer, nt_signal_and_wait_core_dispatcher_object,
-    nt_wait_core_dispatcher_object, nt_wait_core_dispatcher_object_timeout,
-    nt_wait_core_dispatcher_object_zero_timeout, nt_wait_event, nt_wait_event_timeout,
-    nt_wait_multiple_core_dispatcher_objects_zero_timeout, nt_wait_timer,
-    relative_100ns_to_ticks_rounding_up, CoreDispatcherTables, EventObjectTable, MutantObjectTable,
-    NamedCreateDisposition, NamedEventCreateRequest, NamedMutantCreateRequest,
+    nt_query_security_object, nt_query_semaphore_state, nt_query_timer,
+    nt_release_mutant_with_previous, nt_release_semaphore, nt_reset_event, nt_set_event,
+    nt_set_object_handle_flags, nt_set_security_object, nt_set_timer,
+    nt_signal_and_wait_core_dispatcher_object, nt_wait_core_dispatcher_object,
+    nt_wait_core_dispatcher_object_timeout, nt_wait_core_dispatcher_object_zero_timeout,
+    nt_wait_event, nt_wait_event_timeout, nt_wait_multiple_core_dispatcher_objects_zero_timeout,
+    nt_wait_timer, relative_100ns_to_ticks_rounding_up, CoreDispatcherTables, EventObjectTable,
+    MutantObjectTable, NamedCreateDisposition, NamedEventCreateRequest, NamedMutantCreateRequest,
     NamedSemaphoreCreateRequest, NamedTimerCreateRequest, NtWaitTimeoutValue, SemaphoreObjectTable,
     TimerObjectTable, EVENT_ALL_ACCESS, TIMER_ALL_ACCESS,
 };
@@ -10389,11 +10389,25 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         return u64::from(status.0);
     }
     if service == SYSCALL_MUTANT_RELEASE_SERVICE {
+        let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
+        if argument1 != 0 && !unsafe { probe_user_writable_memory(root, argument1, 4) } {
+            return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+        }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
         let mutants = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_MUTANTS) };
         let scheduler = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_EVENT_SCHEDULER) };
-        let status = nt_release_mutant(objects, handles, mutants, scheduler, argument0 as u32);
+        let (status, previous_count) =
+            nt_release_mutant_with_previous(objects, handles, mutants, scheduler, argument0 as u32);
+        if status == north_core::NtStatus::SUCCESS && argument1 != 0 {
+            let Some(previous_count) = previous_count else {
+                return u64::from(north_core::NtStatus::UNSUCCESSFUL.0);
+            };
+            let bytes = previous_count.to_le_bytes();
+            if !unsafe { write_user_memory(root, argument1, bytes.as_ptr(), bytes.len()) } {
+                return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
+            }
+        }
         serial::print_fmt(format_args!(
             "NORTH: object syscall mutant release status {:#x}
 ",
@@ -12454,8 +12468,17 @@ unsafe fn enter_syscall_user_mode_proof(
         0xa1, 0xd0, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 48]
         0x41, 0x89, 0xc2, // mov r10d, eax
+        0x48, 0x8d, 0x54, 0x24, 0xfc, // lea rdx, [rsp - 4] (previous-count output)
+        0xc7, 0x44, 0x24, 0xfc, 0x01, 0x00, 0x00,
+        0x00, // mov dword [rsp - 4], 1 (nonzero previous-count sentinel)
         0xb8, 0x20, 0x00, 0x00, 0x00, // mov eax, SYSCALL_MUTANT_RELEASE_SERVICE
         0x0f, 0x05, // syscall
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if mutant release failed
+        0x83, 0x7c, 0x24, 0xfc, 0x00, // cmp dword [rsp - 4], 0
+        0x74, 0x02, // jz past ud2
+        0x0f, 0x0b, // ud2 if previous count was not zero
         0xa1, 0xd0, 0x2f, 0x00, 0x00, 0x00, 0x01, 0x00,
         0x00, // mov eax, [USER_STACK_TOP - 48]
         0x41, 0x89, 0xc2, // mov r10d, eax
@@ -14077,34 +14100,6 @@ unsafe fn enter_syscall_user_mode_proof(
         0x85, 0xc0, // test eax, eax
         0x74, 0x02, // jz past ud2
         0x0f, 0x0b, // ud2 if reservation release failed
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
-        0x90, // nop (page-boundary pad)
         0x90, // nop (page-boundary pad)
         0x90, // nop (page-boundary pad)
         0x90, // nop (page-boundary pad)

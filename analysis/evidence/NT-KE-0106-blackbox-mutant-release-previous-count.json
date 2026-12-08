@@ -1,0 +1,358 @@
+{
+  "probe": "NtReleaseMutant PreviousCount",
+  "pid": 8084,
+  "recursion_cases": [
+    {
+      "initial_owner": false,
+      "recursive_waits": 0,
+      "create": "0x0",
+      "waits": [],
+      "before_release": {
+        "status": "0x0",
+        "current_count": 1
+      },
+      "release": {
+        "status": "0xc0000046",
+        "previous_count": -999
+      },
+      "after_release": {
+        "status": "0x0",
+        "current_count": 1
+      }
+    },
+    {
+      "initial_owner": false,
+      "recursive_waits": 1,
+      "create": "0x0",
+      "waits": [
+        {
+          "status": "0x0",
+          "query": {
+            "status": "0x0",
+            "current_count": 0
+          }
+        }
+      ],
+      "before_release": {
+        "status": "0x0",
+        "current_count": 0
+      },
+      "release": {
+        "status": "0x0",
+        "previous_count": 0
+      },
+      "after_release": {
+        "status": "0x0",
+        "current_count": 1
+      }
+    },
+    {
+      "initial_owner": false,
+      "recursive_waits": 2,
+      "create": "0x0",
+      "waits": [
+        {
+          "status": "0x0",
+          "query": {
+            "status": "0x0",
+            "current_count": 0
+          }
+        },
+        {
+          "status": "0x0",
+          "query": {
+            "status": "0x0",
+            "current_count": -1
+          }
+        }
+      ],
+      "before_release": {
+        "status": "0x0",
+        "current_count": -1
+      },
+      "release": {
+        "status": "0x0",
+        "previous_count": -1
+      },
+      "after_release": {
+        "status": "0x0",
+        "current_count": 0
+      }
+    },
+    {
+      "initial_owner": false,
+      "recursive_waits": 3,
+      "create": "0x0",
+      "waits": [
+        {
+          "status": "0x0",
+          "query": {
+            "status": "0x0",
+            "current_count": 0
+          }
+        },
+        {
+          "status": "0x0",
+          "query": {
+            "status": "0x0",
+            "current_count": -1
+          }
+        },
+        {
+          "status": "0x0",
+          "query": {
+            "status": "0x0",
+            "current_count": -2
+          }
+        }
+      ],
+      "before_release": {
+        "status": "0x0",
+        "current_count": -2
+      },
+      "release": {
+        "status": "0x0",
+        "previous_count": -2
+      },
+      "after_release": {
+        "status": "0x0",
+        "current_count": -1
+      }
+    },
+    {
+      "initial_owner": true,
+      "recursive_waits": 0,
+      "create": "0x0",
+      "waits": [],
+      "before_release": {
+        "status": "0x0",
+        "current_count": 0
+      },
+      "release": {
+        "status": "0x0",
+        "previous_count": 0
+      },
+      "after_release": {
+        "status": "0x0",
+        "current_count": 1
+      }
+    },
+    {
+      "initial_owner": true,
+      "recursive_waits": 1,
+      "create": "0x0",
+      "waits": [
+        {
+          "status": "0x0",
+          "query": {
+            "status": "0x0",
+            "current_count": -1
+          }
+        }
+      ],
+      "before_release": {
+        "status": "0x0",
+        "current_count": -1
+      },
+      "release": {
+        "status": "0x0",
+        "previous_count": -1
+      },
+      "after_release": {
+        "status": "0x0",
+        "current_count": 0
+      }
+    },
+    {
+      "initial_owner": true,
+      "recursive_waits": 2,
+      "create": "0x0",
+      "waits": [
+        {
+          "status": "0x0",
+          "query": {
+            "status": "0x0",
+            "current_count": -1
+          }
+        },
+        {
+          "status": "0x0",
+          "query": {
+            "status": "0x0",
+            "current_count": -2
+          }
+        }
+      ],
+      "before_release": {
+        "status": "0x0",
+        "current_count": -2
+      },
+      "release": {
+        "status": "0x0",
+        "previous_count": -2
+      },
+      "after_release": {
+        "status": "0x0",
+        "current_count": -1
+      }
+    },
+    {
+      "initial_owner": true,
+      "recursive_waits": 3,
+      "create": "0x0",
+      "waits": [
+        {
+          "status": "0x0",
+          "query": {
+            "status": "0x0",
+            "current_count": -1
+          }
+        },
+        {
+          "status": "0x0",
+          "query": {
+            "status": "0x0",
+            "current_count": -2
+          }
+        },
+        {
+          "status": "0x0",
+          "query": {
+            "status": "0x0",
+            "current_count": -3
+          }
+        }
+      ],
+      "before_release": {
+        "status": "0x0",
+        "current_count": -3
+      },
+      "release": {
+        "status": "0x0",
+        "previous_count": -3
+      },
+      "after_release": {
+        "status": "0x0",
+        "current_count": -2
+      }
+    }
+  ],
+  "invalid_output_cases": [
+    {
+      "label": "low1",
+      "address": "0x1",
+      "create": "0x0",
+      "invalid_release": "0xc0000005",
+      "query_after_invalid_release": {
+        "status": "0x0",
+        "current_count": 0
+      },
+      "subsequent_valid_release": {
+        "status": "0x0",
+        "previous_count": 0
+      }
+    },
+    {
+      "label": "low2",
+      "address": "0x2",
+      "create": "0x0",
+      "invalid_release": "0xc0000005",
+      "query_after_invalid_release": {
+        "status": "0x0",
+        "current_count": 0
+      },
+      "subsequent_valid_release": {
+        "status": "0x0",
+        "previous_count": 0
+      }
+    },
+    {
+      "label": "low3",
+      "address": "0x3",
+      "create": "0x0",
+      "invalid_release": "0xc0000005",
+      "query_after_invalid_release": {
+        "status": "0x0",
+        "current_count": 0
+      },
+      "subsequent_valid_release": {
+        "status": "0x0",
+        "previous_count": 0
+      }
+    },
+    {
+      "label": "badhigh",
+      "address": "0x7fffffff0000",
+      "create": "0x0",
+      "invalid_release": "0xc0000005",
+      "query_after_invalid_release": {
+        "status": "0x0",
+        "current_count": 0
+      },
+      "subsequent_valid_release": {
+        "status": "0x0",
+        "previous_count": 0
+      }
+    },
+    {
+      "label": "kernel",
+      "address": "0xfffff80000000000",
+      "create": "0x0",
+      "invalid_release": "0xc0000005",
+      "query_after_invalid_release": {
+        "status": "0x0",
+        "current_count": 0
+      },
+      "subsequent_valid_release": {
+        "status": "0x0",
+        "previous_count": 0
+      }
+    }
+  ],
+  "valid_unaligned_cases": [
+    {
+      "delta": 1,
+      "base_alignment": 0,
+      "create": "0x0",
+      "recursive_wait": "0x0",
+      "release": "0x0",
+      "bytes_0_10": "aaffffffffaaaaaaaaaa"
+    },
+    {
+      "delta": 2,
+      "base_alignment": 0,
+      "create": "0x0",
+      "recursive_wait": "0x0",
+      "release": "0x0",
+      "bytes_0_10": "aaaaffffffffaaaaaaaa"
+    },
+    {
+      "delta": 3,
+      "base_alignment": 0,
+      "create": "0x0",
+      "recursive_wait": "0x0",
+      "release": "0x0",
+      "bytes_0_10": "aaaaaaffffffffaaaaaa"
+    }
+  ],
+  "not_owned_failure": {
+    "create": "0x0",
+    "release": {
+      "status": "0xc0000046",
+      "previous_count": -999
+    }
+  },
+  "validation_order": {
+    "invalid_handle_bad_output": "0xc0000005",
+    "create_unowned": "0x0",
+    "unowned_bad_output": "0xc0000005"
+  },
+  "null_output": {
+    "create": "0x0",
+    "release": "0x0",
+    "after_release": {
+      "status": "0x0",
+      "current_count": 1
+    }
+  }
+}

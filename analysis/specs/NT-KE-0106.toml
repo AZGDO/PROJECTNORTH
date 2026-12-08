@@ -1,0 +1,41 @@
+id = "NT-KE-0106"
+title = "Mutant release PreviousCount output semantics"
+state = "specified"
+owner = "ke"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = [
+  "cargo test --workspace: mutant release previous-count host differential tests",
+  "scripts/probe_nt_mutant_release_previous_count.py: Windows recursion/output-validation behavior",
+  "QEMU/OVMF boot proof: ring3 mutant release output-pointer marshalling",
+]
+
+[behavior]
+summary = "NtReleaseMutant accepts a nullable PreviousCount output without x64 four-byte alignment enforcement. On successful owned release it writes the mutant count immediately before release using the same public basic-information convention as NtQueryMutant: zero for recursion count one, negative one for recursion count two, and increasingly negative values for deeper recursion. Failure leaves the output untouched. Invalid, unaligned, or non-user output pointers produce STATUS_ACCESS_VIOLATION before ownership is mutated."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "each recursion case uses a fresh mutant and a handle with 0x001f0001 access",
+  "recursive waits are zero-timeout acquisitions by the owning thread",
+]
+requirements = [
+  "a null PreviousCount pointer is valid",
+  "a successful release of recursion count one writes previous count zero",
+  "a successful release of recursion count two writes previous count negative one",
+  "deeper recursion writes one minus the pre-release recursion count",
+  "a non-owned failed release leaves the output cell unchanged",
+  "unaligned but valid user output addresses succeed and receive the little-endian count bytes",
+  "invalid or kernel-mode output addresses fail with STATUS_ACCESS_VIOLATION before release mutation",
+  "output probing precedes invalid-handle and non-owned-release failures",
+  "after an output-validation failure, a subsequent valid release by the still-owning thread succeeds and reports zero",
+]
+uncertainty = [
+  "exact race behavior for output memory concurrently unmapped during the release is unmeasured",
+  "abandoned-mutant release edge cases and multiprocessor race ordering remain outside this slice",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-KE-0106-blackbox-mutant-release-previous-count.json"
+script = "scripts/probe_nt_mutant_release_previous_count.py"
+notes = "Windows black-box evidence covers recursion depths zero through three for initially owned and initially unowned mutants, null output, failure output preservation, low invalid addresses 1/2/3, valid unaligned user memory at offsets 1/2/3, invalid high user memory, a kernel-mode address, and output-validation precedence over invalid-handle/non-owned failures. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."
