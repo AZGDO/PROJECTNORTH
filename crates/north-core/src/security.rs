@@ -14,6 +14,9 @@ pub const ACCESS_ALLOWED_ACE_TYPE: u8 = 0x00;
 pub const ACCESS_DENIED_ACE_TYPE: u8 = 0x01;
 pub const SYSTEM_AUDIT_ACE_TYPE: u8 = 0x02;
 
+pub const INHERIT_ONLY_ACE: u8 = 0x08;
+pub const INHERITED_ACE: u8 = 0x10;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SecurityError {
     Truncated,
@@ -677,6 +680,11 @@ pub fn check_access_mask(
     let mut remaining = required_access;
     for ace in acl.aces() {
         let ace = ace?;
+        // An inherit-only ACE controls access to child objects, not to the
+        // object it is attached to.
+        if ace.flags & INHERIT_ONLY_ACE != 0 {
+            continue;
+        }
         let matches = subject_sids
             .iter()
             .any(|sid| sid_matches_bytes(sid, ace.sid).unwrap_or(false));
@@ -756,9 +764,11 @@ fn ace_sid_matches(sid_bytes: &[u8], subjects: &[Sid]) -> bool {
 }
 
 /// Narrow DACL access-check evaluation against a self-relative security
-/// descriptor. Deny ACEs matching any requested bit deny the whole request;
-/// allow ACEs accumulate granted bits across all matching subject SIDs plus
-/// the well-known Everyone identifier.
+/// descriptor. Matching ACEs are examined in DACL order: a deny ACE rejects
+/// pending requested bits, an allow ACE satisfies bits, and evaluation stops
+/// once every requested bit is granted. Subject SIDs plus the well-known
+/// Everyone identifier participate. Inherit-only ACEs do not control access
+/// to the object itself.
 pub fn evaluate_dacl_access(
     descriptor: &[u8],
     subjects: &[Sid],
@@ -792,30 +802,36 @@ pub fn evaluate_dacl_access(
     }
     let acl = AclView::parse(&descriptor[dacl_offset..])
         .map_err(|_| AccessCheckError::MalformedDescriptor)?;
-    let mut denied_bits = 0u32;
-    let mut granted_bits = 0u32;
+    let mut remaining = desired_access;
+    if remaining == 0 {
+        return Ok(0);
+    }
     for ace in acl.aces() {
         let Ok(ace) = ace else {
             return Err(AccessCheckError::MalformedDescriptor);
         };
+        // An inherit-only ACE controls access to child objects, not to the
+        // object it is attached to.
+        if ace.flags & INHERIT_ONLY_ACE != 0 {
+            continue;
+        }
         if !ace_sid_matches(ace.sid, subjects) {
             continue;
         }
         match ace.ace_type {
-            ACCESS_DENIED_ACE_TYPE => denied_bits |= ace.access_mask,
-            ACCESS_ALLOWED_ACE_TYPE => granted_bits |= ace.access_mask,
+            ACCESS_DENIED_ACE_TYPE if ace.access_mask & remaining != 0 => {
+                return Err(AccessCheckError::AccessDenied);
+            }
+            ACCESS_ALLOWED_ACE_TYPE => {
+                remaining &= !ace.access_mask;
+                if remaining == 0 {
+                    return Ok(desired_access);
+                }
+            }
             _ => {}
         }
     }
-    if denied_bits & desired_access != 0 {
-        return Err(AccessCheckError::AccessDenied);
-    }
-    let granted = granted_bits & desired_access;
-    if granted == desired_access {
-        Ok(granted)
-    } else {
-        Err(AccessCheckError::AccessDenied)
-    }
+    Err(AccessCheckError::AccessDenied)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1325,5 +1341,362 @@ mod tests {
         assert!(token.privilege_enabled(5));
         token.enable_privilege(5, false).unwrap();
         assert!(!token.privilege_enabled(5));
+    }
+
+    // Access-matrix fixtures. The trustee SIDs are the token subjects
+    // S-1-5-21-1000 (owner/user), S-1-5-21-2000 (member group),
+    // S-1-5-21-3000 (other user), and S-1-5-21-4000 (outsider).
+
+    const ACCESS_READ: u32 = 0x0000_0001; // FILE_READ_DATA
+    const ACCESS_WRITE: u32 = 0x0000_0002; // FILE_WRITE_DATA
+    const ACCESS_EXECUTE: u32 = 0x0000_0004; // FILE_EXECUTE
+    const ACCESS_FULL: u32 =
+        crate::access::STANDARD_RIGHTS_REQUIRED | crate::access::SYNCHRONIZE | 0x1ff; // FILE_ALL_ACCESS
+                                                                                      // FILE_GENERIC_READ as the I/O manager maps it before the access check:
+                                                                                      // READ_CONTROL | SYNCHRONIZE | FILE_READ_DATA | FILE_READ_EA | FILE_READ_ATTRIBUTES.
+    const ACCESS_GENERIC_READ_MAPPED: u32 =
+        crate::access::READ_CONTROL | crate::access::SYNCHRONIZE | 0x89;
+    // Raw generic bit: this narrow evaluator has no generic-mapping step.
+    const ACCESS_GENERIC_READ_RAW: u32 = crate::access::GENERIC_READ;
+
+    fn acl_with_flagged_aces(aces: &[(u8, u8, u32, Sid)]) -> std::vec::Vec<u8> {
+        let mut body = std::vec::Vec::new();
+        for (ace_type, flags, mask, sid) in aces {
+            let sid_len = sid.serialized_len();
+            let ace_size = (ACE_HEADER_BYTES + sid_len) as u16;
+            body.push(*ace_type);
+            body.push(*flags);
+            body.extend_from_slice(&ace_size.to_le_bytes());
+            body.extend_from_slice(&mask.to_le_bytes());
+            let start = body.len();
+            body.resize(start + sid_len, 0);
+            sid.encode_into(&mut body[start..start + sid_len]).unwrap();
+        }
+        let acl_size = (ACL_HEADER_BYTES + body.len()) as u16;
+        let mut acl = std::vec::Vec::new();
+        acl.push(ACL_REVISION);
+        acl.push(0);
+        acl.extend_from_slice(&acl_size.to_le_bytes());
+        acl.extend_from_slice(&(aces.len() as u16).to_le_bytes());
+        acl.extend_from_slice(&[0, 0]);
+        acl.extend_from_slice(&body);
+        acl
+    }
+
+    fn descriptor_with_control_and_dacl(control: u16, dacl: Option<&[u8]>) -> std::vec::Vec<u8> {
+        let owner = token_subject(1000);
+        let group = token_subject(2000);
+        let mut scratch = [0u8; 8 + SID_MAX_SUBAUTHORITIES * 4];
+        let owner_len = owner.encode_into(&mut scratch).unwrap();
+        let owner_offset = SECURITY_DESCRIPTOR_HEADER_BYTES as u32;
+        let group_offset = owner_offset + owner_len as u32;
+        let group_len = group.encode_into(&mut scratch).unwrap();
+        let dacl_offset = group_offset + group_len as u32;
+        let mut bytes = std::vec::Vec::new();
+        bytes.push(SECURITY_DESCRIPTOR_REVISION);
+        bytes.push(0);
+        bytes.extend_from_slice(&control.to_le_bytes());
+        bytes.extend_from_slice(&owner_offset.to_le_bytes());
+        bytes.extend_from_slice(&group_offset.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&dacl.map(|_| dacl_offset).unwrap_or(0).to_le_bytes());
+        let len = owner.encode_into(&mut scratch).unwrap();
+        bytes.extend_from_slice(&scratch[..len]);
+        let len = group.encode_into(&mut scratch).unwrap();
+        bytes.extend_from_slice(&scratch[..len]);
+        if let Some(dacl) = dacl {
+            bytes.extend_from_slice(dacl);
+        }
+        bytes
+    }
+
+    /// Hand-written expected matrix for one DACL.
+    ///
+    /// Rows are the subject sets a token can present, in this order: owner,
+    /// member group, other, owner+member group, owner+other, owner+member
+    /// group+other, outsider, empty token. Columns are the requested access
+    /// values: read, write, execute, full, the raw generic-read bit, and the
+    /// pre-mapped FILE_GENERIC_READ mask. Each cell is the exact result: Ok
+    /// with the granted mask, or AccessDenied.
+    type Matrix = [[Result<u32, AccessCheckError>; 6]; 8];
+
+    const MATRIX_ROWS: [u8; 8] = [0x1, 0x2, 0x4, 0x3, 0x5, 0x7, 0x8, 0x0];
+
+    const MATRIX_REQUESTS: [u32; 6] = [
+        ACCESS_READ,
+        ACCESS_WRITE,
+        ACCESS_EXECUTE,
+        ACCESS_FULL,
+        ACCESS_GENERIC_READ_RAW,
+        ACCESS_GENERIC_READ_MAPPED,
+    ];
+
+    fn subject_sids(subjects: u8) -> std::vec::Vec<Sid> {
+        [1000u32, 2000, 3000, 4000]
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| subjects & (1 << index) != 0)
+            .map(|(_, id)| token_subject(*id))
+            .collect()
+    }
+
+    fn descriptor_with_dacl(dacl: Option<&[u8]>) -> std::vec::Vec<u8> {
+        descriptor_with_control_and_dacl(SE_SELF_RELATIVE | SE_DACL_PRESENT, dacl)
+    }
+
+    fn assert_access_matrix(dacl: Option<&[u8]>, expected: &Matrix) {
+        let bytes = descriptor_with_dacl(dacl);
+        for (row, subjects) in MATRIX_ROWS.iter().enumerate() {
+            let sids = subject_sids(*subjects);
+            for (column, request) in MATRIX_REQUESTS.iter().enumerate() {
+                assert_eq!(
+                    evaluate_dacl_access(&bytes, &sids, *request),
+                    expected[row][column],
+                    "row={row} subjects={subjects:#x} request={request:#x}"
+                );
+            }
+        }
+    }
+
+    const DENIED: Result<u32, AccessCheckError> = Err(AccessCheckError::AccessDenied);
+
+    fn allow_then_deny_matrix() -> Matrix {
+        [
+            // Owner: READ allowed first, WRITE denied later.
+            [Ok(ACCESS_READ), DENIED, DENIED, DENIED, DENIED, DENIED],
+            // Member group: WRITE allowed, READ denied.
+            [DENIED, Ok(ACCESS_WRITE), DENIED, DENIED, DENIED, DENIED],
+            // Other user matches no ACE.
+            [DENIED; 6],
+            // Owner + member group.
+            [Ok(ACCESS_READ), DENIED, DENIED, DENIED, DENIED, DENIED],
+            // Owner + other.
+            [Ok(ACCESS_READ), DENIED, DENIED, DENIED, DENIED, DENIED],
+            // Owner + member group + other.
+            [Ok(ACCESS_READ), DENIED, DENIED, DENIED, DENIED, DENIED],
+            // Outsider.
+            [DENIED; 6],
+            // Empty token.
+            [DENIED; 6],
+        ]
+    }
+
+    fn deny_then_allow_matrix() -> Matrix {
+        [
+            // Owner: READ denied first, WRITE allowed later.
+            [DENIED, Ok(ACCESS_WRITE), DENIED, DENIED, DENIED, DENIED],
+            // Member group: WRITE denied, READ allowed.
+            [Ok(ACCESS_READ), DENIED, DENIED, DENIED, DENIED, DENIED],
+            // Other user matches no ACE.
+            [DENIED; 6],
+            // Owner + member group: READ denied by the first ACE; the WRITE
+            // allow completes before the later group deny.
+            [DENIED, Ok(ACCESS_WRITE), DENIED, DENIED, DENIED, DENIED],
+            // Owner + other.
+            [DENIED, Ok(ACCESS_WRITE), DENIED, DENIED, DENIED, DENIED],
+            // Owner + member group + other.
+            [DENIED, Ok(ACCESS_WRITE), DENIED, DENIED, DENIED, DENIED],
+            // Outsider.
+            [DENIED; 6],
+            // Empty token.
+            [DENIED; 6],
+        ]
+    }
+
+    #[test]
+    fn access_matrix_hand_written_tables_match_acl_order() {
+        let owner = token_subject(1000);
+        let group = token_subject(2000);
+        let allow_then_deny = acl_with_flagged_aces(&[
+            (ACCESS_ALLOWED_ACE_TYPE, 0, ACCESS_READ, owner),
+            (ACCESS_DENIED_ACE_TYPE, 0, ACCESS_WRITE, owner),
+            (ACCESS_ALLOWED_ACE_TYPE, 0, ACCESS_WRITE, group),
+            (ACCESS_DENIED_ACE_TYPE, 0, ACCESS_READ, group),
+        ]);
+        assert_access_matrix(Some(&allow_then_deny), &allow_then_deny_matrix());
+        let deny_then_allow = acl_with_flagged_aces(&[
+            (ACCESS_DENIED_ACE_TYPE, 0, ACCESS_READ, owner),
+            (ACCESS_ALLOWED_ACE_TYPE, 0, ACCESS_WRITE, owner),
+            (ACCESS_DENIED_ACE_TYPE, 0, ACCESS_WRITE, group),
+            (ACCESS_ALLOWED_ACE_TYPE, 0, ACCESS_READ, group),
+        ]);
+        assert_access_matrix(Some(&deny_then_allow), &deny_then_allow_matrix());
+    }
+
+    #[test]
+    fn access_matrix_deny_precedence_applies_to_pending_bits_in_order() {
+        let owner = token_subject(1000);
+        // READ allowed first: the request is satisfied before the later deny.
+        let allow_first = acl_with_flagged_aces(&[
+            (ACCESS_ALLOWED_ACE_TYPE, 0, ACCESS_READ, owner),
+            (ACCESS_DENIED_ACE_TYPE, 0, ACCESS_READ, owner),
+        ]);
+        // READ denied first: the later allow cannot undo the deny.
+        let deny_first = acl_with_flagged_aces(&[
+            (ACCESS_DENIED_ACE_TYPE, 0, ACCESS_READ, owner),
+            (ACCESS_ALLOWED_ACE_TYPE, 0, ACCESS_READ, owner),
+        ]);
+        let allow_first_sd = descriptor_with_dacl(Some(&allow_first));
+        let deny_first_sd = descriptor_with_dacl(Some(&deny_first));
+        assert_eq!(
+            evaluate_dacl_access(&allow_first_sd, &[owner], ACCESS_READ),
+            Ok(ACCESS_READ)
+        );
+        assert_eq!(
+            evaluate_dacl_access(&deny_first_sd, &[owner], ACCESS_READ),
+            DENIED
+        );
+        // A deny for one pending bit never revokes an already-granted bit.
+        let mixed = acl_with_flagged_aces(&[
+            (ACCESS_ALLOWED_ACE_TYPE, 0, ACCESS_WRITE, owner),
+            (ACCESS_DENIED_ACE_TYPE, 0, ACCESS_READ, owner),
+        ]);
+        let mixed_sd = descriptor_with_dacl(Some(&mixed));
+        assert_eq!(
+            evaluate_dacl_access(&mixed_sd, &[owner], ACCESS_WRITE),
+            Ok(ACCESS_WRITE)
+        );
+        assert_eq!(
+            evaluate_dacl_access(&mixed_sd, &[owner], ACCESS_READ | ACCESS_WRITE),
+            DENIED
+        );
+    }
+
+    #[test]
+    fn access_matrix_allow_completion_stops_before_later_deny() {
+        let owner = token_subject(1000);
+        let dacl = acl_with_flagged_aces(&[
+            (ACCESS_ALLOWED_ACE_TYPE, 0, ACCESS_FULL, owner),
+            (ACCESS_DENIED_ACE_TYPE, 0, ACCESS_READ, owner),
+        ]);
+        let mut expected = [[DENIED; 6]; 8];
+        // The owner ACE matches every subject set containing owner: rows 0
+        // (owner), 3 (owner+group), 4 (owner+other), 5 (owner+group+other).
+        let owner_row = [
+            Ok(ACCESS_READ),
+            Ok(ACCESS_WRITE),
+            Ok(ACCESS_EXECUTE),
+            Ok(ACCESS_FULL),
+            DENIED,
+            Ok(ACCESS_GENERIC_READ_MAPPED),
+        ];
+        for row in [0, 3, 4, 5] {
+            expected[row] = owner_row;
+        }
+        assert_access_matrix(Some(&dacl), &expected);
+    }
+
+    #[test]
+    fn access_matrix_null_dacl_grants_every_request() {
+        let bytes = descriptor_with_dacl(None);
+        let mut expected = [[DENIED; 6]; 8];
+        for row in &mut expected {
+            for (column, request) in MATRIX_REQUESTS.iter().enumerate() {
+                row[column] = Ok(*request);
+            }
+        }
+        assert_access_matrix(None, &expected);
+        // NULL and absent DACLs are structurally distinct.
+        let view = SecurityDescriptorView::parse(&bytes).unwrap();
+        assert!(matches!(view.dacl_presence().unwrap(), DaclPresence::Null));
+    }
+
+    #[test]
+    fn access_matrix_empty_dacl_denies_every_request() {
+        let dacl = acl_with_flagged_aces(&[]);
+        assert_access_matrix(Some(&dacl), &[[DENIED; 6]; 8]);
+    }
+
+    #[test]
+    fn access_matrix_absent_dacl_is_access_denied() {
+        // evaluate_dacl_access only grants through a present DACL; the
+        // object layer decides the absent-DACL policy separately.
+        let bytes = descriptor_with_control_and_dacl(SE_SELF_RELATIVE, None);
+        let view = SecurityDescriptorView::parse(&bytes).unwrap();
+        assert!(matches!(
+            view.dacl_presence().unwrap(),
+            DaclPresence::NotPresent
+        ));
+        for subjects in MATRIX_ROWS {
+            let sids = subject_sids(subjects);
+            for request in MATRIX_REQUESTS {
+                assert_eq!(evaluate_dacl_access(&bytes, &sids, request), DENIED);
+            }
+        }
+    }
+
+    #[test]
+    fn access_matrix_inherit_only_aces_do_not_control_the_object() {
+        let owner = token_subject(1000);
+        let group = token_subject(2000);
+        let other = token_subject(3000);
+        let dacl = acl_with_flagged_aces(&[
+            (
+                ACCESS_ALLOWED_ACE_TYPE,
+                INHERIT_ONLY_ACE,
+                ACCESS_READ,
+                owner,
+            ),
+            (
+                ACCESS_DENIED_ACE_TYPE,
+                INHERIT_ONLY_ACE,
+                ACCESS_WRITE,
+                owner,
+            ),
+            (ACCESS_ALLOWED_ACE_TYPE, 0, ACCESS_WRITE, group),
+            (
+                ACCESS_ALLOWED_ACE_TYPE,
+                INHERITED_ACE,
+                ACCESS_EXECUTE,
+                other,
+            ),
+            (ACCESS_DENIED_ACE_TYPE, 0, ACCESS_READ, owner),
+        ]);
+        let expected: Matrix = [
+            // Owner: the inherit-only allow/deny are skipped; READ is denied.
+            [DENIED; 6],
+            // Member group.
+            [DENIED, Ok(ACCESS_WRITE), DENIED, DENIED, DENIED, DENIED],
+            // Other user: an inherited ACE is still effective.
+            [DENIED, DENIED, Ok(ACCESS_EXECUTE), DENIED, DENIED, DENIED],
+            // Owner + member group.
+            [DENIED, Ok(ACCESS_WRITE), DENIED, DENIED, DENIED, DENIED],
+            // Owner + other.
+            [DENIED, DENIED, Ok(ACCESS_EXECUTE), DENIED, DENIED, DENIED],
+            // Owner + member group + other.
+            [
+                DENIED,
+                Ok(ACCESS_WRITE),
+                Ok(ACCESS_EXECUTE),
+                DENIED,
+                DENIED,
+                DENIED,
+            ],
+            // Outsider.
+            [DENIED; 6],
+            // Empty token.
+            [DENIED; 6],
+        ];
+        assert_access_matrix(Some(&dacl), &expected);
+    }
+
+    #[test]
+    fn check_access_mask_skips_inherit_only_aces_but_not_inherited_aces() {
+        let sid = subject();
+        let inherit_only = acl_with_flagged_aces(&[
+            (ACCESS_ALLOWED_ACE_TYPE, INHERIT_ONLY_ACE, 0x1, sid),
+            (ACCESS_DENIED_ACE_TYPE, INHERIT_ONLY_ACE, 0x2, sid),
+        ]);
+        let acl = AclView::parse(&inherit_only).unwrap();
+        assert_eq!(check_access_mask(&acl, &[sid], 0x1), Ok(false));
+        assert_eq!(check_access_mask(&acl, &[sid], 0x2), Ok(false));
+
+        let inherited = acl_with_flagged_aces(&[
+            (ACCESS_ALLOWED_ACE_TYPE, INHERITED_ACE, 0x1, sid),
+            (ACCESS_DENIED_ACE_TYPE, INHERITED_ACE, 0x2, sid),
+        ]);
+        let acl = AclView::parse(&inherited).unwrap();
+        assert_eq!(check_access_mask(&acl, &[sid], 0x1), Ok(true));
+        assert_eq!(check_access_mask(&acl, &[sid], 0x2), Ok(false));
     }
 }
