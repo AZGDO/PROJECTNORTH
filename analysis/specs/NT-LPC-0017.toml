@@ -1,0 +1,44 @@
+id = "NT-LPC-0017"
+title = "NtConnectPort connection-information marshalling"
+state = "specified"
+owner = "ipc"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/port.rs"
+tests = [
+  "cargo test --workspace: synchronous connection-information host scheduler tests",
+  "scripts/probe_nt_lpc_connect_info.py: Windows connection-information input/copyback evidence",
+  "scripts/run_boot_proof.py: ring3 connection-information input and server-mutated copyback proof",
+]
+
+[behavior]
+summary = "NtConnectPort treats ConnectionInformation and ConnectionInformationLength as an in/out byte block. When the length pointer is non-null, its input value is the input payload length and output capacity; a null length pointer makes the effective input length zero and suppresses connection-information copyback. Nonzero input bytes are copied into the type-0xa connection request immediately after the x64 0x28-byte PORT_MESSAGE header. Input is truncated to the server port's maximum message payload capacity (maximum message length minus 0x28), while the probed maximum-connection-information creation argument did not further truncate input. A server may edit the connection-request payload and data length before NtAcceptConnectPort. Accepted copyback writes min(server response data length, truncated client input capacity) bytes over the caller input bytes and writes that resulting length. Rejection performs no connection-information copyback. Invalid information or length pointers fail with STATUS_ACCESS_VIOLATION before an offer is visible. Null information with zero length is valid; null information with nonzero length is invalid."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "fresh named connection ports",
+  "baseline server maximum connection information length 0x100 and maximum message length 0x288 unless a case overrides them",
+  "connection calls use null security quality-of-service and views",
+]
+requirements = [
+  "copy a nonzero input payload into the connection request after the 0x28-byte header",
+  "treat a null connection-information length pointer as zero-length input with no copyback",
+  "accept null connection information when the input length is zero",
+  "reject invalid information or length pointers before queueing a visible connection offer",
+  "truncate input payload to maximum_message_length - 0x28 bytes",
+  "accept server-edited payload and data-length fields in the connection request envelope",
+  "copy accepted response bytes over input bytes up to the truncated client input capacity",
+  "write the copied response byte count to a non-null connection-information length pointer",
+  "perform no connection-information copyback for rejected connections",
+]
+uncertainty = [
+  "exact validation ordering relative to port-name and other output-pointer validation remains outside this slice",
+  "readonly-but-present input memory, partial-page output failure timing, cancellation, alertability, and multi-process racing remain unprobed",
+  "the probe establishes no additional truncation from the probed maximum-connection-information creation values 0, 0x10, and 0x100; broader values and versions remain unprobed",
+  "copyback capacity is inferred from truncation cases and matches all probe outputs, but pathological server length corruption remains unprobed",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-LPC-0017-blackbox-connect-info.json"
+script = "scripts/probe_nt_lpc_connect_info.py"
+notes = "Controlled Windows black-box probe uses daemon threads and fresh ports. A historical public NT design document was used only as a terminology/evidence pointer; no Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

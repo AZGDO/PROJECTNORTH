@@ -514,6 +514,15 @@ impl<const N: usize> Default for PortReceiveWaiterTable<N> {
     }
 }
 
+/// User-memory continuation state for NtConnectPort connection information.
+/// The input length is also the output capacity after server-maximum clamping.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PortConnectInfoContinuation {
+    pub output_address: u64,
+    pub length_address: u64,
+    pub capacity: usize,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PortConnectWaiter {
     thread: usize,
@@ -522,6 +531,7 @@ struct PortConnectWaiter {
     client_handle: u32,
     max_message_length: usize,
     continuation: PortWaitContinuation,
+    connection_info: Option<PortConnectInfoContinuation>,
     accepted: bool,
     terminal_status: Option<NtStatus>,
 }
@@ -538,6 +548,7 @@ pub struct PortConnectWaiterSnapshot {
     pub max_message_length: usize,
     pub output_address: u64,
     pub address_space_root: u64,
+    pub connection_info: Option<PortConnectInfoContinuation>,
     pub accepted: bool,
     pub terminal_status: Option<NtStatus>,
 }
@@ -569,6 +580,7 @@ impl<const N: usize> PortConnectWaiterTable<N> {
         self.contains_thread(thread) || self.entries.iter().any(Option::is_none)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn insert(
         &mut self,
         thread: usize,
@@ -577,6 +589,7 @@ impl<const N: usize> PortConnectWaiterTable<N> {
         client_handle: u32,
         max_message_length: usize,
         continuation: PortWaitContinuation,
+        connection_info: Option<PortConnectInfoContinuation>,
     ) -> Result<(), NtStatus> {
         if self.contains_thread(thread) {
             return Err(NtStatus::UNSUCCESSFUL);
@@ -591,6 +604,7 @@ impl<const N: usize> PortConnectWaiterTable<N> {
             client_handle,
             max_message_length,
             continuation,
+            connection_info,
             accepted: false,
             terminal_status: None,
         });
@@ -618,6 +632,7 @@ impl<const N: usize> PortConnectWaiterTable<N> {
             max_message_length: waiter.max_message_length,
             output_address: waiter.continuation.output_address,
             address_space_root: waiter.continuation.address_space_root,
+            connection_info: waiter.connection_info,
             accepted: waiter.accepted,
             terminal_status: waiter.terminal_status,
         }
@@ -1171,7 +1186,9 @@ impl<const PORTS: usize, const MESSAGES: usize, const PENDING: usize>
             (0..entry.pending_count).find_map(|position| {
                 let client = entry.pending_clients[(entry.pending_head + position) % PENDING];
                 self.connection_message(client)
-                    .filter(|message| message.bytes() == request_bytes)
+                    .filter(|message| {
+                        connection_request_identity_matches(message.bytes(), request_bytes)
+                    })
                     .map(|_| (entry.object_index, client))
             })
         })
@@ -1182,7 +1199,7 @@ impl<const PORTS: usize, const MESSAGES: usize, const PENDING: usize>
             .is_some_and(|entry| entry.remove_pending(client))
     }
 
-    fn connection_message(&self, client: usize) -> Option<PortMessage> {
+    pub fn connection_message(&self, client: usize) -> Option<PortMessage> {
         self.entry(client)
             .and_then(|entry| entry.connection_message)
     }
@@ -1505,7 +1522,7 @@ pub struct PortConnectResult {
 /// observable state as `status = STATUS_PENDING` while preserving the client
 /// endpoint in the server pending queue for accept/complete progression.
 #[allow(clippy::too_many_arguments)]
-pub fn nt_connect_port<
+fn nt_connect_port_impl<
     const OBJS: usize,
     const H: usize,
     const PORTS: usize,
@@ -1522,6 +1539,7 @@ pub fn nt_connect_port<
     connect_message: Option<&[u8]>,
     case_insensitive: bool,
     sender_identity: PortSenderIdentity,
+    connection_payload: Option<&[u8]>,
 ) -> Result<PortConnectResult, NtStatus> {
     if server_name.is_empty() {
         return Err(NtStatus::OBJECT_NAME_INVALID);
@@ -1553,8 +1571,13 @@ pub fn nt_connect_port<
     let message = match supplied_message {
         Some(message) => Some(message),
         None => {
+            let max_payload = server_snapshot
+                .max_message_length
+                .saturating_sub(PORT_MESSAGE_HEADER_LENGTH);
+            let payload_len = connection_payload.map_or(0, <[u8]>::len).min(max_payload);
+            let payload = connection_payload.map_or(&[][..], |bytes| &bytes[..payload_len]);
             let request =
-                match connection_request_envelope(&[], client_object as u32, sender_identity) {
+                match connection_request_envelope(payload, client_object as u32, sender_identity) {
                     Ok(request) => request,
                     Err(status) => {
                         let _ = objects.dereference(client_object, ObjectTypeTag::Port);
@@ -1598,6 +1621,42 @@ pub fn nt_connect_port<
         server_object,
         status: NtStatus::PENDING,
     })
+}
+
+/// Queue a connection attempt without separate connection-information input.
+/// This preserves the internal test-facing narrow form; syscall marshalling
+/// uses the payload-aware implementation through the blocking variant.
+#[allow(clippy::too_many_arguments)]
+pub fn nt_connect_port<
+    const OBJS: usize,
+    const H: usize,
+    const PORTS: usize,
+    const MESSAGES: usize,
+    const PENDING: usize,
+    const ENTRIES: usize,
+>(
+    objects: &mut ObjectTable<OBJS>,
+    handles: &mut HandleTable<H>,
+    ports: &mut PortObjectTable<PORTS, MESSAGES, PENDING>,
+    directory: &ObjectDirectory<ENTRIES>,
+    server_name: &str,
+    desired_access: u32,
+    connect_message: Option<&[u8]>,
+    case_insensitive: bool,
+    sender_identity: PortSenderIdentity,
+) -> Result<PortConnectResult, NtStatus> {
+    nt_connect_port_impl(
+        objects,
+        handles,
+        ports,
+        directory,
+        server_name,
+        desired_access,
+        connect_message,
+        case_insensitive,
+        sender_identity,
+        None,
+    )
 }
 
 /// NtConnectPort variant that wakes a listener or reply-wait receiver blocked
@@ -1691,6 +1750,8 @@ pub fn nt_connect_port_blocking<
     connect_message: Option<&[u8]>,
     case_insensitive: bool,
     continuation: PortWaitContinuation,
+    connection_payload: Option<&[u8]>,
+    connection_info: Option<PortConnectInfoContinuation>,
 ) -> Result<PortConnectResult, NtStatus> {
     let Some(thread) = scheduler.current_thread() else {
         return Err(NtStatus::UNSUCCESSFUL);
@@ -1704,7 +1765,7 @@ pub fn nt_connect_port_blocking<
     if !connect_waiters.has_capacity_for(thread) {
         return Err(NtStatus::INSUFFICIENT_RESOURCES);
     }
-    let result = nt_connect_port(
+    let result = nt_connect_port_impl(
         objects,
         handles,
         ports,
@@ -1714,6 +1775,7 @@ pub fn nt_connect_port_blocking<
         connect_message,
         case_insensitive,
         fixed_model_sender_identity(thread),
+        connection_payload,
     )?;
     let max_message_length = ports
         .snapshot(result.server_object)
@@ -1726,6 +1788,7 @@ pub fn nt_connect_port_blocking<
         result.client_handle,
         max_message_length,
         continuation,
+        connection_info,
     ) {
         rollback_queued_connect(objects, handles, ports, result);
         return Err(status);
@@ -1832,6 +1895,16 @@ pub fn nt_listen_port_blocking<
     }
 }
 
+/// Match the invariant connection-request header while ignoring the mutable
+/// length words and payload. Black-box NT-LPC-0017 evidence shows a server may
+/// edit those bytes before NtAcceptConnectPort; the edited payload is the data
+/// copied back to the client. Other header corruption remains invalid.
+fn connection_request_identity_matches(stored: &[u8], candidate: &[u8]) -> bool {
+    stored.len() >= PORT_MESSAGE_HEADER_LENGTH
+        && candidate.len() >= PORT_MESSAGE_HEADER_LENGTH
+        && stored[4..PORT_MESSAGE_HEADER_LENGTH] == candidate[4..PORT_MESSAGE_HEADER_LENGTH]
+}
+
 /// Accept a pending connection request and create the server communication
 /// endpoint. The pending queue is consumed only after all object/table/handle
 /// allocation has succeeded.
@@ -1936,6 +2009,7 @@ pub fn nt_accept_connect_port_request<
         ports.disconnect(client_object);
         return Ok(PortAcceptOutcome::Rejected { client_object });
     }
+    let response_message = PortMessage::copy_from(connection_request)?;
 
     let server_communication = objects
         .create(ObjectTypeTag::Port)
@@ -1966,6 +2040,7 @@ pub fn nt_accept_connect_port_request<
         }
     };
     let _ = objects.dereference(server_communication, ObjectTypeTag::Port);
+    ports.set_connection_message(client_object, Some(response_message));
     let _ = ports.remove_pending_connection(server_object, client_object);
     ports.link_connected(client_object, server_communication);
     Ok(PortAcceptOutcome::Accepted {
@@ -4214,6 +4289,123 @@ mod tests {
     }
 
     #[test]
+    fn synchronous_connect_connection_information_payload_and_response() {
+        let (mut objects, mut handles, mut ports, directory, listener_handle) = listener();
+        let mut scheduler = Scheduler::<2>::new();
+        let client_thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next().unwrap(), client_thread);
+        let _server_thread = scheduler.spawn(8, 1).unwrap();
+        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
+        let mut connect_waiters = PortConnectWaiterTable::<1>::new();
+        let continuation = PortWaitContinuation {
+            output_address: 0x6363_1000,
+            address_space_root: 0x4444,
+        };
+        let info = PortConnectInfoContinuation {
+            output_address: 0x6363_2000,
+            length_address: 0x6363_3000,
+            capacity: 3,
+        };
+        assert_eq!(
+            nt_connect_port_blocking(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                &directory,
+                &mut receive_waiters,
+                &mut connect_waiters,
+                &mut scheduler,
+                "northport",
+                PORT_ALL_ACCESS,
+                None,
+                true,
+                continuation,
+                Some(b"abc"),
+                Some(info),
+            ),
+            Err(NtStatus::PENDING)
+        );
+
+        let request = nt_listen_port(&handles, &mut ports, listener_handle).unwrap();
+        let mut request_bytes = request.message.unwrap().bytes().to_vec();
+        assert_eq!(request_bytes.len(), PORT_MESSAGE_HEADER_LENGTH + 3);
+        assert_eq!(u16::from_le_bytes([request_bytes[0], request_bytes[1]]), 3);
+        assert_eq!(
+            u16::from_le_bytes([request_bytes[2], request_bytes[3]]),
+            (PORT_MESSAGE_HEADER_LENGTH + 3) as u16
+        );
+        assert_eq!(&request_bytes[PORT_MESSAGE_HEADER_LENGTH..], b"abc");
+
+        request_bytes[0..2].copy_from_slice(&1u16.to_le_bytes());
+        request_bytes[2..4]
+            .copy_from_slice(&((PORT_MESSAGE_HEADER_LENGTH + 1) as u16).to_le_bytes());
+        request_bytes[PORT_MESSAGE_HEADER_LENGTH] = b'z';
+        request_bytes.truncate(PORT_MESSAGE_HEADER_LENGTH + 1);
+        let outcome = nt_accept_connect_port_request_with_connect_waiters(
+            &mut objects,
+            &mut handles,
+            &mut ports,
+            &mut connect_waiters,
+            &mut scheduler,
+            &request_bytes,
+            true,
+            PORT_ALL_ACCESS,
+        )
+        .unwrap();
+        assert!(matches!(outcome, PortAcceptOutcome::Accepted { .. }));
+        let completed = connect_waiters.take_completed(client_thread).unwrap();
+        assert_eq!(completed.connection_info, Some(info));
+        let response = ports.connection_message(completed.client_object).unwrap();
+        assert_eq!(
+            u16::from_le_bytes([response.bytes()[0], response.bytes()[1]]),
+            1
+        );
+        assert_eq!(&response.bytes()[PORT_MESSAGE_HEADER_LENGTH..], b"z");
+    }
+
+    #[test]
+    fn synchronous_connect_connection_information_truncates_to_server_message_capacity() {
+        let (mut objects, mut handles, mut ports, directory, listener_handle) = listener();
+        let mut scheduler = Scheduler::<2>::new();
+        let client_thread = scheduler.spawn(8, 1).unwrap();
+        assert_eq!(scheduler.schedule_next().unwrap(), client_thread);
+        let _server_thread = scheduler.spawn(8, 1).unwrap();
+        let mut receive_waiters = PortReceiveWaiterTable::<1>::new();
+        let mut connect_waiters = PortConnectWaiterTable::<1>::new();
+        let continuation = PortWaitContinuation {
+            output_address: 0x6464_1000,
+            address_space_root: 0,
+        };
+        let large = [0x5au8; PORT_MAX_MESSAGE_LENGTH];
+        assert_eq!(
+            nt_connect_port_blocking(
+                &mut objects,
+                &mut handles,
+                &mut ports,
+                &directory,
+                &mut receive_waiters,
+                &mut connect_waiters,
+                &mut scheduler,
+                "northport",
+                PORT_ALL_ACCESS,
+                None,
+                true,
+                continuation,
+                Some(&large),
+                None,
+            ),
+            Err(NtStatus::PENDING)
+        );
+        let request = nt_listen_port(&handles, &mut ports, listener_handle).unwrap();
+        let bytes = request.message.unwrap().bytes().to_vec();
+        assert_eq!(bytes.len(), PORT_MAX_MESSAGE_LENGTH);
+        assert_eq!(
+            u16::from_le_bytes([bytes[0], bytes[1]]),
+            (PORT_MAX_MESSAGE_LENGTH - PORT_MESSAGE_HEADER_LENGTH) as u16
+        );
+    }
+
+    #[test]
     fn synchronous_connect_releases_on_accept_not_listen_or_complete() {
         let (mut objects, mut handles, mut ports, directory, listener_handle) = listener();
         let mut scheduler = Scheduler::<2>::new();
@@ -4240,6 +4432,8 @@ mod tests {
                 None,
                 true,
                 continuation,
+                None,
+                None,
             ),
             Err(NtStatus::PENDING)
         );
@@ -4321,6 +4515,8 @@ mod tests {
                     None,
                     true,
                     continuation,
+                    None,
+                    None,
                 ),
                 Err(NtStatus::PENDING)
             );

@@ -1,0 +1,393 @@
+{
+  "probe": "NtConnectPort connection information",
+  "pid": 9448,
+  "accept_baseline": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x2b0003",
+    "request_type": "0xa",
+    "request_payload": "616263",
+    "accept": "0x0",
+    "server_comm": "0x1a4",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1a8",
+      "max_size": "0x288",
+      "info_length": "0x3",
+      "info_bytes": "61626300000000000000000000000000",
+      "finished": true
+    }
+  },
+  "accept_modified_payload": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x2b0003",
+    "request_type": "0xa",
+    "request_payload": "616263",
+    "accept": "0x0",
+    "server_comm": "0x1ac",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1b0",
+      "max_size": "0x288",
+      "info_length": "0x3",
+      "info_bytes": "78797a00000000000000000000000000",
+      "finished": true
+    }
+  },
+  "reject_baseline": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x2b0003",
+    "request_type": "0xa",
+    "request_payload": "616263",
+    "accept": "0x0",
+    "server_comm": "0x0",
+    "completion": {
+      "status": "0xc0000041",
+      "client": "0xdead",
+      "max_size": "0xbeef",
+      "info_length": "0x3",
+      "info_bytes": "61626300000000000000000000000000",
+      "finished": true
+    }
+  },
+  "zero_length": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x280000",
+    "request_type": "0xa",
+    "request_payload": "00",
+    "accept": "0x0",
+    "server_comm": "0x1a4",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1b8",
+      "max_size": "0x288",
+      "info_length": "0x0",
+      "info_bytes": "00000000000000000000000000000000",
+      "finished": true
+    }
+  },
+  "bad_info_pointer": {
+    "completion": {
+      "status": "0xc0000005",
+      "client": "0xdead",
+      "max_size": "0xbeef",
+      "info_length": "0x3",
+      "info_bytes": "61626300000000000000000000000000",
+      "finished": true
+    }
+  },
+  "bad_length_pointer": {
+    "completion": {
+      "status": "0xc0000005",
+      "client": "0xdead",
+      "max_size": "0xbeef",
+      "info_length": "0x3",
+      "info_bytes": "61626300000000000000000000000000",
+      "finished": true
+    }
+  },
+  "null_length_pointer": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x280000",
+    "request_type": "0xa",
+    "request_payload": "000000",
+    "accept": "0x0",
+    "server_comm": "0x1ac",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1b4",
+      "max_size": "0x288",
+      "info_length": "0x3",
+      "info_bytes": "61626300000000000000000000000000",
+      "finished": true
+    }
+  },
+  "null_info_length3": {
+    "completion": {
+      "status": "0xc0000005",
+      "client": "0xdead",
+      "max_size": "0xbeef",
+      "info_length": "0x3",
+      "info_bytes": "61626300000000000000000000000000",
+      "finished": true
+    }
+  },
+  "null_info_zero_length": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x280000",
+    "request_type": "0xa",
+    "request_payload": "00",
+    "accept": "0x0",
+    "server_comm": "0x1a0",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1bc",
+      "max_size": "0x288",
+      "info_length": "0x0",
+      "info_bytes": "00000000000000000000000000000000",
+      "finished": true
+    }
+  },
+  "server_length8": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x2b0003",
+    "request_type": "0xa",
+    "request_payload": "616263",
+    "accept": "0x0",
+    "server_comm": "0x1a4",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1c0",
+      "max_size": "0x288",
+      "info_length": "0x3",
+      "info_bytes": "78797a00000000000000000000000000",
+      "finished": true
+    }
+  },
+  "server_length1": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x2b0003",
+    "request_type": "0xa",
+    "request_payload": "616263",
+    "accept": "0x0",
+    "server_comm": "0x1ac",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1c4",
+      "max_size": "0x288",
+      "info_length": "0x1",
+      "info_bytes": "7a626300000000000000000000000000",
+      "finished": true
+    }
+  },
+  "zero_input_server_length4": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x280000",
+    "request_type": "0xa",
+    "request_payload": "00",
+    "accept": "0x0",
+    "server_comm": "0x1a0",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1c8",
+      "max_size": "0x288",
+      "info_length": "0x0",
+      "info_bytes": "00000000000000000000000000000000",
+      "finished": true
+    }
+  },
+  "input_length1": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x290001",
+    "request_type": "0xa",
+    "request_payload": "610000",
+    "accept": "0x0",
+    "server_comm": "0x1a4",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1ac",
+      "max_size": "0x288",
+      "info_length": "0x1",
+      "info_bytes": "61626300000000000000000000000000",
+      "finished": true
+    }
+  },
+  "input_length_max": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x1280100",
+    "request_type": "0xa",
+    "request_payload": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+    "accept": "0x0",
+    "server_comm": "0x1cc",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1d0",
+      "max_size": "0x288",
+      "info_length": "0x100",
+      "info_bytes": "000102030405060708090a0b0c0d0e0f",
+      "finished": true
+    }
+  },
+  "input_length_over_max": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x1290101",
+    "request_type": "0xa",
+    "request_payload": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff78",
+    "accept": "0x0",
+    "server_comm": "0x1d4",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1a4",
+      "max_size": "0x288",
+      "info_length": "0x101",
+      "info_bytes": "000102030405060708090a0b0c0d0e0f",
+      "finished": true
+    }
+  },
+  "input_length_message_max": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x2880260",
+    "request_type": "0xa",
+    "request_payload": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "accept": "0x0",
+    "server_comm": "0x1d8",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1e0",
+      "max_size": "0x288",
+      "info_length": "0x260",
+      "info_bytes": "000102030405060708090a0b0c0d0e0f",
+      "finished": true
+    }
+  },
+  "input_length_message_over": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x2880260",
+    "request_type": "0xa",
+    "request_payload": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f00",
+    "accept": "0x0",
+    "server_comm": "0x1cc",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1e4",
+      "max_size": "0x288",
+      "info_length": "0x260",
+      "info_bytes": "000102030405060708090a0b0c0d0e0f",
+      "finished": true
+    }
+  },
+  "input_length_large": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x2880260",
+    "request_type": "0xa",
+    "request_payload": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "accept": "0x0",
+    "server_comm": "0x1d4",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1e8",
+      "max_size": "0x288",
+      "info_length": "0x260",
+      "info_bytes": "000102030405060708090a0b0c0d0e0f",
+      "finished": true
+    }
+  },
+  "max_conn_info_0x10": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x680040",
+    "request_type": "0xa",
+    "request_payload": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "accept": "0x0",
+    "server_comm": "0x1d8",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1ec",
+      "max_size": "0x288",
+      "info_length": "0x40",
+      "info_bytes": "000102030405060708090a0b0c0d0e0f",
+      "finished": true
+    }
+  },
+  "max_conn_info_zero": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x680040",
+    "request_type": "0xa",
+    "request_payload": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "accept": "0x0",
+    "server_comm": "0x1cc",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1d4",
+      "max_size": "0x288",
+      "info_length": "0x40",
+      "info_bytes": "000102030405060708090a0b0c0d0e0f",
+      "finished": true
+    }
+  },
+  "max_message_0x40": {
+    "before_listen": {
+      "finished": false
+    },
+    "listen": "0x0",
+    "request_lengths": "0x400018",
+    "request_type": "0xa",
+    "request_payload": "000102030405060708090a0b0c0d0e0f101112131415161700000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "accept": "0x0",
+    "server_comm": "0x1f0",
+    "complete": "0x0",
+    "completion": {
+      "status": "0x0",
+      "client": "0x1a0",
+      "max_size": "0x40",
+      "info_length": "0x18",
+      "info_bytes": "000102030405060708090a0b0c0d0e0f",
+      "finished": true
+    }
+  }
+}
