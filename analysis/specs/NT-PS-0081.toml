@@ -1,0 +1,18 @@
+id = "NT-PS-0081"
+title = "Process open access-mask normalization"
+state = "specified"
+owner = "ps"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "low"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["analysis/evidence/NT-PS-0081-blackbox-process-open-access.json: Windows build 20348 behavioral probes"]
+
+[behavior]
+summary = "NtOpenProcess validates the client id before rejecting exact zero access; nonzero specific process masks are tolerated, GENERIC_READ/WRITE/EXECUTE map to the process generic masks, and MAXIMUM_ALLOWED or GENERIC_ALL produce PROCESS_ALL_ACCESS in the probe environment."
+preconditions = ["user caller", "valid process client id"]
+requirements = ["client-id validation precedes zero-access rejection", "exact zero access is STATUS_ACCESS_DENIED", "nonzero specific masks are preserved", "generic masks map to process-specific masks", "MAXIMUM_ALLOWED and GENERIC_ALL yield PROCESS_ALL_ACCESS"]
+uncertainty = ["probe build is not a declared target build", "security-descriptor filtering and privileged ACCESS_SYSTEM_SECURITY behavior are outside this slice"]
+
+[provenance]
+notes = "Access matrix probed live via ctypes/ntdll on a Windows host; implementation is clean-room Rust from this specification."

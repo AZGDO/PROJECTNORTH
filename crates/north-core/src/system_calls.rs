@@ -6875,6 +6875,14 @@ pub fn nt_create_debug_object<const OBJS: usize, const H: usize>(
         Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
     }
 }
+fn normalize_process_open_access(mut desired_access: u32) -> u32 {
+    if desired_access & access_rights::MAXIMUM_ALLOWED != 0 {
+        desired_access &= !access_rights::MAXIMUM_ALLOWED;
+        desired_access |= PROCESS_ALL_ACCESS;
+    }
+    map_process_generic_access(desired_access)
+}
+
 /// Narrow NtOpenProcess: validates the client id exactly as probed and opens
 /// a handle to the single identified process object. Process identity is the
 /// caller-supplied object index/pid pair because multi-process identity is
@@ -6891,11 +6899,15 @@ pub fn nt_open_process<const OBJS: usize, const H: usize>(
     if client_thread != 0 || client_process == 0 || client_process != process_id {
         return Err(NtStatus::INVALID_CID);
     }
+    if desired_access == 0 {
+        return Err(NtStatus::ACCESS_DENIED);
+    }
+    let normalized_access = normalize_process_open_access(desired_access);
     match handles.open(
         objects,
         process_object,
         crate::object::ObjectTypeTag::Process,
-        desired_access,
+        normalized_access,
     ) {
         Ok(handle) => Ok(handle),
         Err(_) => Err(NtStatus::INSUFFICIENT_RESOURCES),
@@ -9028,6 +9040,63 @@ mod tests {
     extern crate std;
     use super::*;
     use crate::scheduler::ThreadState;
+
+    #[test]
+    fn process_open_validates_and_maps_access() {
+        let mut objects = ObjectTable::<2>::new();
+        let mut handles = HandleTable::<5>::new();
+        let process = objects.create(ObjectTypeTag::Process).unwrap();
+        assert_eq!(
+            nt_open_process(&mut objects, &mut handles, process, 4, 5, 0, 0),
+            Err(NtStatus::INVALID_CID)
+        );
+        assert_eq!(
+            nt_open_process(&mut objects, &mut handles, process, 4, 4, 0, 0),
+            Err(NtStatus::ACCESS_DENIED)
+        );
+        let generic_read = nt_open_process(
+            &mut objects,
+            &mut handles,
+            process,
+            4,
+            4,
+            0,
+            access_rights::GENERIC_READ,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.inspect(generic_read).map(|(_, _, access)| access),
+            Ok(PROCESS_GENERIC_READ_ACCESS)
+        );
+        let generic_write = nt_open_process(
+            &mut objects,
+            &mut handles,
+            process,
+            4,
+            4,
+            0,
+            access_rights::GENERIC_WRITE,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.inspect(generic_write).map(|(_, _, access)| access),
+            Ok(PROCESS_GENERIC_WRITE_ACCESS)
+        );
+        let maximum = nt_open_process(
+            &mut objects,
+            &mut handles,
+            process,
+            4,
+            4,
+            0,
+            access_rights::MAXIMUM_ALLOWED,
+        )
+        .unwrap();
+        assert_eq!(
+            handles.inspect(maximum).map(|(_, _, access)| access),
+            Ok(PROCESS_ALL_ACCESS)
+        );
+    }
 
     #[test]
     fn process_suspend_resume_validates_type_and_access() {
