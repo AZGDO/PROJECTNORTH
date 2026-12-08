@@ -4287,8 +4287,12 @@ pub fn nt_query_directory_object_entries<const ENTRIES: usize>(
 
 pub const THREAD_BASIC_INFORMATION_CLASS: u32 = 0;
 pub const THREAD_BASIC_INFORMATION_BYTES: usize = 48;
+pub const THREAD_QUERY_INFORMATION_ACCESS: u32 = 0x40;
+pub const THREAD_QUERY_LIMITED_INFORMATION_ACCESS: u32 = 0x800;
 pub const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
 pub const PROCESS_BASIC_INFORMATION_BYTES: usize = 48;
+pub const PROCESS_QUERY_INFORMATION_ACCESS: u32 = 0x400;
+pub const PROCESS_QUERY_LIMITED_INFORMATION_ACCESS: u32 = 0x1000;
 pub const PROCESS_TIMES_INFORMATION_CLASS: u32 = 4;
 pub const PROCESS_TIMES_INFORMATION_BYTES: usize = 32;
 pub const PROOF_PROCESS_CREATION_TIME: u64 = 0x01dc_c000_0000_0000;
@@ -4299,6 +4303,74 @@ pub const PROOF_PROCESS_CREATION_TIME: u64 = 0x01dc_c000_0000_0000;
 /// client ids, affinity mask 1, priority zero).
 pub const THREAD_TIMES_INFORMATION_CLASS: u32 = 1;
 pub const THREAD_TIMES_INFORMATION_BYTES: usize = 32;
+
+pub fn nt_validate_process_query_handle<const H: usize>(
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> Result<u32, NtStatus> {
+    let (_, type_tag, access) = handles
+        .inspect(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if type_tag != ObjectTypeTag::Process {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    Ok(access)
+}
+
+pub fn nt_validate_thread_query_handle<const H: usize>(
+    handles: &HandleTable<H>,
+    handle: u32,
+) -> Result<u32, NtStatus> {
+    let (_, type_tag, access) = handles
+        .inspect(handle)
+        .map_err(|_| NtStatus::INVALID_HANDLE)?;
+    if type_tag != ObjectTypeTag::Thread {
+        return Err(NtStatus::OBJECT_TYPE_MISMATCH);
+    }
+    Ok(access)
+}
+
+#[must_use]
+pub fn process_query_access_allowed(access: u32) -> bool {
+    access & (PROCESS_QUERY_INFORMATION_ACCESS | PROCESS_QUERY_LIMITED_INFORMATION_ACCESS) != 0
+}
+
+#[must_use]
+pub fn thread_query_access_allowed(access: u32) -> bool {
+    access & (THREAD_QUERY_INFORMATION_ACCESS | THREAD_QUERY_LIMITED_INFORMATION_ACCESS) != 0
+}
+
+pub fn validate_process_query_class_length(
+    information_class: u32,
+    length: usize,
+) -> Result<(), NtStatus> {
+    match information_class {
+        PROCESS_BASIC_INFORMATION_CLASS if length == PROCESS_BASIC_INFORMATION_BYTES => Ok(()),
+        PROCESS_BASIC_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_TIMES_INFORMATION_CLASS if length == PROCESS_TIMES_INFORMATION_BYTES => Ok(()),
+        PROCESS_TIMES_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS
+            if length >= PROCESS_IMAGE_FILE_NAME_INFORMATION_BYTES =>
+        {
+            Ok(())
+        }
+        PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        _ => Err(NtStatus::INVALID_INFO_CLASS),
+    }
+}
+
+pub fn validate_thread_query_class_length(
+    information_class: u32,
+    length: usize,
+) -> Result<(), NtStatus> {
+    match information_class {
+        THREAD_BASIC_INFORMATION_CLASS if length == THREAD_BASIC_INFORMATION_BYTES => Ok(()),
+        THREAD_BASIC_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_TIMES_INFORMATION_CLASS if length == THREAD_TIMES_INFORMATION_BYTES => Ok(()),
+        THREAD_TIMES_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        _ => Err(NtStatus::INVALID_INFO_CLASS),
+    }
+}
 
 pub fn nt_query_thread_basic_information(
     information_class: u32,
@@ -9526,6 +9598,70 @@ mod tests {
         assert_eq!(
             handles.inspect(maximum).map(|(_, _, access)| access),
             Ok(THREAD_ALL_ACCESS)
+        );
+    }
+
+    #[test]
+    fn process_thread_query_handle_validation_matches_type_and_access() {
+        let mut objects = ObjectTable::<3>::new();
+        let mut handles = HandleTable::<4>::new();
+        let process = objects.create(ObjectTypeTag::Process).unwrap();
+        let thread = objects.create(ObjectTypeTag::Thread).unwrap();
+        let process_handle = handles
+            .open(
+                &mut objects,
+                process,
+                ObjectTypeTag::Process,
+                PROCESS_QUERY_INFORMATION_ACCESS,
+            )
+            .unwrap();
+        let thread_handle = handles
+            .open(
+                &mut objects,
+                thread,
+                ObjectTypeTag::Thread,
+                THREAD_QUERY_LIMITED_INFORMATION_ACCESS,
+            )
+            .unwrap();
+        assert_eq!(
+            nt_validate_process_query_handle(&handles, process_handle),
+            Ok(PROCESS_QUERY_INFORMATION_ACCESS)
+        );
+        assert_eq!(
+            nt_validate_process_query_handle(&handles, thread_handle),
+            Err(NtStatus::OBJECT_TYPE_MISMATCH)
+        );
+        assert_eq!(
+            nt_validate_thread_query_handle(&handles, thread_handle),
+            Ok(THREAD_QUERY_LIMITED_INFORMATION_ACCESS)
+        );
+        assert_eq!(
+            nt_validate_thread_query_handle(&handles, process_handle),
+            Err(NtStatus::OBJECT_TYPE_MISMATCH)
+        );
+        assert!(process_query_access_allowed(
+            PROCESS_QUERY_INFORMATION_ACCESS
+        ));
+        assert!(process_query_access_allowed(
+            PROCESS_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
+        assert!(!process_query_access_allowed(0));
+        assert!(thread_query_access_allowed(THREAD_QUERY_INFORMATION_ACCESS));
+        assert!(thread_query_access_allowed(
+            THREAD_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
+        assert!(!thread_query_access_allowed(0));
+        assert_eq!(
+            validate_process_query_class_length(PROCESS_TIMES_INFORMATION_CLASS, 31),
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        );
+        assert_eq!(
+            validate_process_query_class_length(999, 32),
+            Err(NtStatus::INVALID_INFO_CLASS)
+        );
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_TIMES_INFORMATION_CLASS, 32),
+            Ok(())
         );
     }
 

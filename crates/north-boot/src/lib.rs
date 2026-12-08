@@ -8763,10 +8763,42 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         } else {
             0xffff_ffff_ffff_ffffu64
         };
-        if argument0 != pseudo {
-            return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+        if argument2 & 3 != 0 {
+            return u64::from(north_core::NtStatus::DATATYPE_MISALIGNMENT.0);
         }
-        if argument2 == 0 || argument3 > 512 {
+        let length = usize::try_from(argument3).unwrap_or(usize::MAX);
+        let class_length_status = if is_thread {
+            north_core::system_calls::validate_thread_query_class_length(argument1 as u32, length)
+        } else {
+            north_core::system_calls::validate_process_query_class_length(argument1 as u32, length)
+        };
+        if let Err(status) = class_length_status {
+            return u64::from(status.0);
+        }
+        if argument0 != pseudo {
+            let Ok(handle) = u32::try_from(argument0) else {
+                return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
+            };
+            let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+            let validation = if is_thread {
+                north_core::system_calls::nt_validate_thread_query_handle(handles, handle)
+            } else {
+                north_core::system_calls::nt_validate_process_query_handle(handles, handle)
+            };
+            let access = match validation {
+                Ok(access) => access,
+                Err(status) => return u64::from(status.0),
+            };
+            let allowed = if is_thread {
+                north_core::system_calls::thread_query_access_allowed(access)
+            } else {
+                north_core::system_calls::process_query_access_allowed(access)
+            };
+            if !allowed {
+                return u64::from(north_core::NtStatus::ACCESS_DENIED.0);
+            }
+        }
+        if argument3 > 512 {
             return u64::from(north_core::NtStatus::INFO_LENGTH_MISMATCH.0);
         }
         if !unsafe { probe_user_writable_memory(root, argument2, argument3 as usize) } {
