@@ -1,0 +1,20 @@
+id = "NT-PS-0092"
+title = "Scalar NtQueryInformationProcess fixed-state classes and class-specific access"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_process_scalar_query.py: Windows length/output/access evidence", "cargo test --workspace: scalar exact-length and access coverage", "scripts/run_boot_proof.py: query syscall regression proof"]
+
+[behavior]
+summary = "Windows accepts exact scalar lengths for process query classes 2 (48-byte IO counters), 12 (default hard-error mode), 19 (Wx86 information), 22 (priority boost), 26 (eight-byte Wow64 information), 28 (LUID device maps enabled), 29 (break-on-termination), 33 (IO priority), 34 (execute flags), and 39 (page priority). In the probe process the fixed/default values are hard-error mode 2, LUID device maps 1, IO priority 1, execute flags 0x0d, page priority 2, Wow64/Wx86/priority-boost/break-on-termination zero, and per-process IO counters dynamic. PROJECTNORTH implements zero IO counters because the fixed proof model has no IO accounting. Exact-length failures preserve output and ReturnLength. Class 28 succeeds even on a duplicated zero-access handle. Classes 2, 12, 22, 26, 29, 33, and 39 accept query-limited access; classes 19 and 34 require full query information."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "live unmodified current process duplicated with controlled access", "PROJECTNORTH fixed proof process uses default fixed process state"]
+requirements = ["implement exact lengths and fixed proof-world default values for the scalar classes", "preserve output and ReturnLength on exact-length failure", "apply class-specific full-query, limited-query, and zero-access behavior", "return zero IO counters only as an explicit fixed proof-model approximation"]
+uncertainty = ["real IO accounting, hard-error mode mutation, priority-boost mutation, break-on-termination mutation, IO/page priority mutation, execute-policy mutation, Wx86/Wow64 execution environments, and per-process policy state remain unimplemented"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0092-blackbox-process-scalar-query.json"
+script = "scripts/probe_nt_process_scalar_query.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

@@ -4304,8 +4304,18 @@ pub const PROCESS_QUERY_LIMITED_INFORMATION_ACCESS: u32 = 0x1000;
 pub const PROCESS_TIMES_INFORMATION_CLASS: u32 = 4;
 pub const PROCESS_TIMES_INFORMATION_BYTES: usize = 32;
 pub const PROCESS_DEBUG_PORT_INFORMATION_CLASS: u32 = 7;
+pub const PROCESS_IO_COUNTERS_INFORMATION_CLASS: u32 = 2;
+pub const PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS: u32 = 12;
+pub const PROCESS_WX86_INFORMATION_CLASS: u32 = 19;
 pub const PROCESS_HANDLE_COUNT_INFORMATION_CLASS: u32 = 20;
 pub const PROCESS_AFFINITY_MASK_INFORMATION_CLASS: u32 = 21;
+pub const PROCESS_PRIORITY_BOOST_INFORMATION_CLASS: u32 = 22;
+pub const PROCESS_WOW64_INFORMATION_CLASS: u32 = 26;
+pub const PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS: u32 = 28;
+pub const PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS: u32 = 29;
+pub const PROCESS_IO_PRIORITY_INFORMATION_CLASS: u32 = 33;
+pub const PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS: u32 = 34;
+pub const PROCESS_PAGE_PRIORITY_INFORMATION_CLASS: u32 = 39;
 pub const PROCESS_DEBUG_OBJECT_HANDLE_INFORMATION_CLASS: u32 = 30;
 pub const PROOF_PROCESS_AFFINITY_MASK: u64 = 1;
 pub const PROCESS_DEBUG_HANDLE_INFORMATION_BYTES: usize = 8;
@@ -4346,15 +4356,25 @@ pub fn nt_validate_thread_query_handle<const H: usize>(
 
 #[must_use]
 pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool {
+    if information_class == PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS {
+        return true;
+    }
     if access & PROCESS_QUERY_INFORMATION_ACCESS != 0 {
         return true;
     }
     matches!(
         information_class,
         PROCESS_BASIC_INFORMATION_CLASS
+            | PROCESS_IO_COUNTERS_INFORMATION_CLASS
             | PROCESS_TIMES_INFORMATION_CLASS
+            | PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS
             | PROCESS_HANDLE_COUNT_INFORMATION_CLASS
             | PROCESS_AFFINITY_MASK_INFORMATION_CLASS
+            | PROCESS_PRIORITY_BOOST_INFORMATION_CLASS
+            | PROCESS_WOW64_INFORMATION_CLASS
+            | PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS
+            | PROCESS_IO_PRIORITY_INFORMATION_CLASS
+            | PROCESS_PAGE_PRIORITY_INFORMATION_CLASS
             | PROCESS_IMAGE_FILE_NAME_INFORMATION_CLASS
     ) && access & PROCESS_QUERY_LIMITED_INFORMATION_ACCESS != 0
 }
@@ -4386,6 +4406,30 @@ pub fn validate_process_query_class_length(
         PROCESS_BASIC_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_TIMES_INFORMATION_CLASS if length == PROCESS_TIMES_INFORMATION_BYTES => Ok(()),
         PROCESS_TIMES_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_IO_COUNTERS_INFORMATION_CLASS if length == 48 => Ok(()),
+        PROCESS_IO_COUNTERS_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS
+        | PROCESS_WX86_INFORMATION_CLASS
+        | PROCESS_PRIORITY_BOOST_INFORMATION_CLASS
+        | PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS
+        | PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS
+        | PROCESS_IO_PRIORITY_INFORMATION_CLASS
+        | PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS
+        | PROCESS_PAGE_PRIORITY_INFORMATION_CLASS
+            if length == 4 =>
+        {
+            Ok(())
+        }
+        PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS
+        | PROCESS_WX86_INFORMATION_CLASS
+        | PROCESS_PRIORITY_BOOST_INFORMATION_CLASS
+        | PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS
+        | PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS
+        | PROCESS_IO_PRIORITY_INFORMATION_CLASS
+        | PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS
+        | PROCESS_PAGE_PRIORITY_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        PROCESS_WOW64_INFORMATION_CLASS if length == 8 => Ok(()),
+        PROCESS_WOW64_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_HANDLE_COUNT_INFORMATION_CLASS if length == 4 || length == 8 => Ok(()),
         PROCESS_HANDLE_COUNT_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         PROCESS_AFFINITY_MASK_INFORMATION_CLASS if length == 8 || length == 16 => Ok(()),
@@ -4524,6 +4568,40 @@ pub fn nt_query_process_information_with_handle_count(
         output.fill(0);
         output[0..8].copy_from_slice(&PROOF_PROCESS_CREATION_TIME.to_le_bytes());
         *return_length = PROCESS_TIMES_INFORMATION_BYTES;
+        return NtStatus::SUCCESS;
+    }
+    if matches!(
+        information_class,
+        PROCESS_IO_COUNTERS_INFORMATION_CLASS
+            | PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS
+            | PROCESS_WX86_INFORMATION_CLASS
+            | PROCESS_PRIORITY_BOOST_INFORMATION_CLASS
+            | PROCESS_WOW64_INFORMATION_CLASS
+            | PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS
+            | PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS
+            | PROCESS_IO_PRIORITY_INFORMATION_CLASS
+            | PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS
+            | PROCESS_PAGE_PRIORITY_INFORMATION_CLASS
+    ) {
+        let needed = match information_class {
+            PROCESS_IO_COUNTERS_INFORMATION_CLASS => 48,
+            PROCESS_WOW64_INFORMATION_CLASS => 8,
+            _ => 4,
+        };
+        if output.len() != needed {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.fill(0);
+        let value: u32 = match information_class {
+            PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS => 2,
+            PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS => 1,
+            PROCESS_IO_PRIORITY_INFORMATION_CLASS => 1,
+            PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS => 0x0d,
+            PROCESS_PAGE_PRIORITY_INFORMATION_CLASS => 2,
+            _ => 0,
+        };
+        output[0..4].copy_from_slice(&value.to_le_bytes());
+        *return_length = needed;
         return NtStatus::SUCCESS;
     }
     if information_class == PROCESS_HANDLE_COUNT_INFORMATION_CLASS {
@@ -9741,6 +9819,55 @@ mod tests {
             handles.inspect(maximum).map(|(_, _, access)| access),
             Ok(THREAD_ALL_ACCESS)
         );
+    }
+
+    #[test]
+    fn process_scalar_query_classes_write_fixed_defaults() {
+        let cases = [
+            (PROCESS_IO_COUNTERS_INFORMATION_CLASS, 48usize, 0u32),
+            (PROCESS_DEFAULT_HARD_ERROR_MODE_INFORMATION_CLASS, 4, 2),
+            (PROCESS_WX86_INFORMATION_CLASS, 4, 0),
+            (PROCESS_PRIORITY_BOOST_INFORMATION_CLASS, 4, 0),
+            (PROCESS_WOW64_INFORMATION_CLASS, 8, 0),
+            (PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS, 4, 1),
+            (PROCESS_BREAK_ON_TERMINATION_INFORMATION_CLASS, 4, 0),
+            (PROCESS_IO_PRIORITY_INFORMATION_CLASS, 4, 1),
+            (PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS, 4, 0x0d),
+            (PROCESS_PAGE_PRIORITY_INFORMATION_CLASS, 4, 2),
+        ];
+        for (class, length, first_word) in cases {
+            let mut output = [0xa5u8; 48];
+            let mut return_length = 0xdeadusize;
+            assert_eq!(
+                nt_query_process_information_with_handle_count(
+                    class,
+                    &mut output[..length],
+                    &mut return_length,
+                    0
+                ),
+                NtStatus::SUCCESS
+            );
+            assert_eq!(return_length, length);
+            assert_eq!(
+                u32::from_le_bytes(output[..4].try_into().unwrap()),
+                first_word
+            );
+            if length > 4 {
+                assert!(output[4..length].iter().all(|byte| *byte == 0));
+            }
+        }
+        assert!(process_query_access_allowed(
+            PROCESS_LUID_DEVICE_MAPS_ENABLED_INFORMATION_CLASS,
+            0
+        ));
+        assert!(process_query_access_allowed(
+            PROCESS_IO_COUNTERS_INFORMATION_CLASS,
+            PROCESS_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
+        assert!(!process_query_access_allowed(
+            PROCESS_EXECUTE_FLAGS_INFORMATION_CLASS,
+            PROCESS_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
     }
 
     #[test]
