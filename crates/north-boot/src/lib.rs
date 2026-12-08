@@ -161,7 +161,7 @@ static mut PROOF_OBJECT_DIRECTORY: ObjectDirectory<16> = ObjectDirectory::new(tr
 static mut PROOF_MAILSLOT_DIRECTORY: ObjectDirectory<4> = ObjectDirectory::new(true);
 static mut PROOF_PIPE_DIRECTORY: ObjectDirectory<4> = ObjectDirectory::new(true);
 static mut PROOF_PROCESS_OBJECT_INDEX: usize = usize::MAX;
-static mut PROOF_THREAD_OBJECT_INDEX: usize = usize::MAX;
+static mut PROOF_THREAD_OBJECT_INDICES: [usize; 2] = [usize::MAX; 2];
 static mut PROOF_DIRECTORIES: north_core::system_calls::DirectoryObjectTable<2, 16> =
     north_core::system_calls::DirectoryObjectTable::new();
 static mut PROOF_TIMER_SCHEDULER: Scheduler<1> = Scheduler::new();
@@ -1544,6 +1544,36 @@ unsafe fn current_user_thread_cycle_accumulated(thread: usize, running: bool) ->
     } else {
         base
     }
+}
+
+/// Return or lazily create the object-table identity for one fixed proof scheduler thread.
+///
+/// # Safety
+/// Requires exclusive boot-proof access to `PROOF_THREAD_OBJECT_INDICES` and the
+/// object-table ownership invariants used by the surrounding syscall dispatcher.
+unsafe fn ensure_proof_thread_object(
+    objects: &mut ObjectTable<128>,
+    thread: usize,
+) -> Result<usize, north_core::NtStatus> {
+    if thread >= 2 {
+        return Err(north_core::NtStatus::INVALID_PARAMETER);
+    }
+    let indices = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_THREAD_OBJECT_INDICES) };
+    if indices[thread] != usize::MAX {
+        return Ok(indices[thread]);
+    }
+    let created = objects
+        .create(ObjectTypeTag::Thread)
+        .map_err(|_| north_core::NtStatus::INSUFFICIENT_RESOURCES)?;
+    if objects
+        .set_metadata(created, ObjectTypeTag::Thread, thread as u64)
+        .is_err()
+    {
+        let _ = objects.dereference(created, ObjectTypeTag::Thread);
+        return Err(north_core::NtStatus::UNSUCCESSFUL);
+    }
+    indices[thread] = created;
+    Ok(created)
 }
 
 unsafe fn prepare_user_thread_switch(current: usize, next: usize) {
@@ -4017,31 +4047,21 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let client_thread = u64::from_le_bytes(cid[8..].try_into().unwrap_or([0; 8]));
+        if !matches!(client_thread, 8 | 9) {
+            return u64::from(north_core::NtStatus::INVALID_CID.0);
+        }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
-        let index =
-            unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PROOF_THREAD_OBJECT_INDEX)) };
-        let thread_object = if index == usize::MAX {
-            match objects.create(north_core::object::ObjectTypeTag::Thread) {
-                Ok(created) => {
-                    unsafe {
-                        core::ptr::write_volatile(
-                            core::ptr::addr_of_mut!(PROOF_THREAD_OBJECT_INDEX),
-                            created,
-                        )
-                    };
-                    created
-                }
-                Err(_) => return u64::from(north_core::NtStatus::INSUFFICIENT_RESOURCES.0),
-            }
-        } else {
-            index
+        let thread_index = if client_thread == 9 { 1 } else { 0 };
+        let thread_object = match unsafe { ensure_proof_thread_object(objects, thread_index) } {
+            Ok(object) => object,
+            Err(status) => return u64::from(status.0),
         };
         return match north_core::system_calls::nt_open_thread(
             objects,
             handles,
             thread_object,
-            8,
+            8 + thread_index as u64,
             client_thread,
             argument1 as u32,
         ) {
@@ -5403,23 +5423,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
         let handles = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_HANDLES) };
-        let index =
-            unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PROOF_THREAD_OBJECT_INDEX)) };
-        let thread_object = if index == usize::MAX {
-            match objects.create(north_core::object::ObjectTypeTag::Thread) {
-                Ok(created) => {
-                    unsafe {
-                        core::ptr::write_volatile(
-                            core::ptr::addr_of_mut!(PROOF_THREAD_OBJECT_INDEX),
-                            created,
-                        )
-                    };
-                    created
-                }
-                Err(_) => return u64::from(north_core::NtStatus::INSUFFICIENT_RESOURCES.0),
-            }
-        } else {
-            index
+        let thread_object = match unsafe { ensure_proof_thread_object(objects, 0) } {
+            Ok(object) => object,
+            Err(status) => return u64::from(status.0),
         };
         return match north_core::system_calls::nt_get_next_thread(
             objects,
@@ -9633,8 +9639,26 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             && status == north_core::NtStatus::SUCCESS
         {
             let user_threads = unsafe { &*core::ptr::addr_of!(USER_THREADS) };
-            let thread = user_threads.scheduler().current_thread().unwrap_or(0);
-            let accumulated = unsafe { current_user_thread_cycle_accumulated(thread, true) };
+            let executing_thread = user_threads.scheduler().current_thread().unwrap_or(0);
+            let mut target_thread = executing_thread;
+            if argument0 != pseudo {
+                if let Ok(handle) = u32::try_from(argument0) {
+                    let objects = unsafe { &*core::ptr::addr_of!(PROOF_OBJECTS) };
+                    let handles = unsafe { &*core::ptr::addr_of!(PROOF_HANDLES) };
+                    if let Ok((object, _, _)) = handles.inspect(handle) {
+                        target_thread = objects
+                            .metadata(object, north_core::object::ObjectTypeTag::Thread)
+                            .unwrap_or(executing_thread as u64)
+                            as usize;
+                    }
+                }
+            }
+            if target_thread >= 2 {
+                target_thread = executing_thread;
+            }
+            let running = target_thread == executing_thread;
+            let accumulated =
+                unsafe { current_user_thread_cycle_accumulated(target_thread, running) };
             let current = processor_cycle_count();
             let mut return_length_for_cycles = 0usize;
             let _ = north_core::system_calls::nt_write_thread_cycle_time_information(
@@ -12737,23 +12761,11 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 options as u32,
             )
         } else if argument1 == CURRENT_THREAD_PSEUDO_HANDLE {
-            let index =
-                unsafe { core::ptr::read_volatile(core::ptr::addr_of!(PROOF_THREAD_OBJECT_INDEX)) };
-            let thread_object = if index == usize::MAX {
-                match objects.create(north_core::object::ObjectTypeTag::Thread) {
-                    Ok(created) => {
-                        unsafe {
-                            core::ptr::write_volatile(
-                                core::ptr::addr_of_mut!(PROOF_THREAD_OBJECT_INDEX),
-                                created,
-                            )
-                        };
-                        created
-                    }
-                    Err(_) => return u64::from(north_core::NtStatus::INSUFFICIENT_RESOURCES.0),
-                }
-            } else {
-                index
+            let user_threads = unsafe { &*core::ptr::addr_of!(USER_THREADS) };
+            let thread_index = user_threads.scheduler().current_thread().unwrap_or(0);
+            let thread_object = match unsafe { ensure_proof_thread_object(objects, thread_index) } {
+                Ok(object) => object,
+                Err(status) => return u64::from(status.0),
             };
             north_core::system_calls::nt_duplicate_thread_pseudo_handle(
                 objects,
