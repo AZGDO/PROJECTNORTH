@@ -1,0 +1,36 @@
+id = "NT-OB-0037"
+title = "x64 handle-output write width and high-byte zeroing"
+state = "specified"
+owner = "object"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-boot/src/lib.rs"
+tests = [
+  "scripts/probe_nt_handle_output_width.py: Windows seeded-output evidence for event, duplication, and token handles",
+  "cargo test --workspace: regression coverage",
+  "scripts/run_boot_proof.py: ring3 object/token handle-output regression proof after eight-byte writes",
+]
+
+[behavior]
+summary = "On x64 Windows, successful system calls that return a HANDLE write the complete eight-byte handle-sized output cell, not merely the low four bytes. Although the meaningful handle value is a small 32-bit integer in these probes, bytes four through seven are overwritten with zero. Seeding the output with 0x1122334455667788 produces a zero-extended 64-bit handle for NtCreateEvent, NtDuplicateObject, NtOpenProcessTokenEx, and NtDuplicateToken."
+preconditions = [
+  "x64 ntdll behavior on the probed Windows build",
+  "writable eight-byte output cell seeded with nonzero high bytes",
+  "successful handle-producing calls",
+]
+requirements = [
+  "serialize returned fixed-model handle values as zero-extended 64-bit HANDLE values",
+  "write all eight bytes of successful handle outputs rather than preserving high caller bytes",
+  "probe enough output memory for the complete handle-sized write in marshalling paths covered by this slice",
+]
+uncertainty = [
+  "exact validation ordering and transactional object-allocation behavior for partially unwritable eight-byte outputs remain service-specific and incomplete",
+  "not every handle-producing syscall has an individual black-box probe yet, although the common proof marshalling paths now use handle-sized writes",
+  "kernel handle values above 32 bits, negative pseudo-handle output behavior, and cross-process handle encoding are outside this fixed-model slice",
+]
+
+[provenance]
+evidence = "analysis/evidence/NT-OB-0037-blackbox-handle-output-width.json"
+script = "scripts/probe_nt_handle_output_width.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. No Microsoft, ReactOS, Wine, or LiberNT implementation code is copied."

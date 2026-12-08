@@ -2541,7 +2541,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         || service == SYSCALL_OPEN_KEY_EX_SERVICE
     {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let mut oa_header = [0u8; 48];
@@ -2580,8 +2580,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             );
             return match created {
                 Ok((handle, disposition)) => {
-                    let bytes = handle.to_le_bytes();
-                    if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 4) } {
+                    let bytes = u64::from(handle).to_le_bytes();
+                    if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 8) } {
                         return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                     }
                     if let Some(disposition_pointer) =
@@ -2610,8 +2610,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             north_core::system_calls::nt_open_key(objects, handles, hive, path, argument1 as u32);
         return match opened {
             Ok(handle) => {
-                let bytes = handle.to_le_bytes();
-                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 8) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
                 serial::print_str("NORTH: registry syscall open key proof ok\n");
@@ -2774,7 +2774,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     }
     if service == SYSCALL_CREATE_FILE_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let mut oa_header = [0u8; 48];
@@ -2817,8 +2817,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         return match created {
             Ok((handle, information)) => {
-                let bytes = handle.to_le_bytes();
-                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 8) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
                 if argument3 != 0 {
@@ -2842,7 +2842,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     }
     if service == SYSCALL_OPEN_FILE_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let mut oa_header = [0u8; 48];
@@ -2879,8 +2879,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         return match opened {
             Ok((handle, information)) => {
-                let bytes = handle.to_le_bytes();
-                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), 8) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
                 if argument3 != 0 {
@@ -3492,7 +3492,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         if output == 0 {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
-        if !unsafe { probe_user_memory(root, output, 4) } {
+        if !unsafe { probe_user_writable_memory(root, output, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -3509,8 +3509,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             argument1 as u32,
         ) {
             Ok(handle) => {
-                let bytes = handle.to_le_bytes();
-                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 8) } {
                     serial::print_str(
                         "NORTH: thread token open proof ok
 ",
@@ -3627,8 +3627,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             parsed.case_insensitive,
         ) {
             Ok(handle) => {
-                let bytes = handle.to_le_bytes();
-                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 8) } {
                     serial::print_str(
                         "NORTH: mailslot create proof ok
 ",
@@ -3686,8 +3686,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             max_instances,
         ) {
             Ok(handle) => {
-                let bytes = handle.to_le_bytes();
-                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 8) } {
                     serial::print_str(
                         "NORTH: named pipe create proof ok
 ",
@@ -3734,8 +3734,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             case_insensitive,
         ) {
             Ok(handle) => {
-                let bytes = handle.to_le_bytes();
-                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 8) } {
                     serial::print_str(
                         "NORTH: job create proof ok
 ",
@@ -3780,8 +3780,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             parsed.case_insensitive,
         ) {
             Ok(handle) => {
-                let bytes = handle.to_le_bytes();
-                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 8) } {
                     serial::print_str(
                         "NORTH: job open proof ok
 ",
@@ -3851,8 +3851,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             argument3 as u32,
         ) {
             Ok(handle) => {
-                let bytes = handle.to_le_bytes();
-                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 8) } {
                     serial::print_str(
                         "NORTH: debug object create proof ok
 ",
@@ -3916,8 +3916,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             argument1 as u32,
         ) {
             Ok(handle) => {
-                let bytes = handle.to_le_bytes();
-                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 8) } {
                     serial::print_str(
                         "NORTH: process open proof ok
 ",
@@ -3979,8 +3979,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             argument1 as u32,
         ) {
             Ok(handle) => {
-                let bytes = handle.to_le_bytes();
-                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 8) } {
                     serial::print_str(
                         "NORTH: thread open proof ok
 ",
@@ -4007,8 +4007,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             objects, handles, timers, argument1, argument2, argument3, access,
         ) {
             Ok(handle) => {
-                let bytes = handle.to_le_bytes();
-                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 8) } {
                     serial::print_str(
                         "NORTH: timer2 create proof ok
 ",
@@ -4122,8 +4122,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             impersonation_level,
         ) {
             Ok(handle) => {
-                let bytes = handle.to_le_bytes();
-                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 8) } {
                     serial::print_str(
                         "NORTH: token duplicate proof ok
 ",
@@ -4265,8 +4265,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             parsed.case_insensitive,
         ) {
             Ok(handle) => {
-                let bytes = handle.to_le_bytes();
-                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if unsafe { write_user_memory(root, output, bytes.as_ptr(), 8) } {
                     serial::print_str(
                         "NORTH: section open proof ok
 ",
@@ -7999,7 +7999,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
         let output_pointer = unsafe { syscall_user_stack_argument(root, 4) }.unwrap_or(0);
         let output_present = output_pointer != 0;
-        if output_present && !unsafe { probe_user_writable_memory(root, output_pointer, 4) } {
+        if output_present && !unsafe { probe_user_writable_memory(root, output_pointer, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -8018,8 +8018,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             output_present,
         ) {
             Ok(handle) => {
-                let bytes = handle.to_le_bytes();
-                if unsafe { write_user_memory(root, output_pointer, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if unsafe { write_user_memory(root, output_pointer, bytes.as_ptr(), 8) } {
                     0
                 } else {
                     u64::from(north_core::NtStatus::ACCESS_VIOLATION.0)
@@ -8038,7 +8038,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     }
     if service == SYSCALL_OPEN_PROCESS_TOKEN_EX_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument3 == 0 || !unsafe { probe_user_writable_memory(root, argument3, 4) } {
+        if argument3 == 0 || !unsafe { probe_user_writable_memory(root, argument3, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -8051,8 +8051,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             argument2 as u32,
         ) {
             Ok(handle) => {
-                let bytes = handle.to_le_bytes();
-                if !unsafe { write_user_memory(root, argument3, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if !unsafe { write_user_memory(root, argument3, bytes.as_ptr(), 8) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
                 serial::print_str(
@@ -8066,7 +8066,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
     }
     if service == SYSCALL_OPEN_PROCESS_TOKEN_SERVICE {
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument2 == 0 || !unsafe { probe_user_writable_memory(root, argument2, 4) } {
+        if argument2 == 0 || !unsafe { probe_user_writable_memory(root, argument2, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let objects = unsafe { &mut *core::ptr::addr_of_mut!(PROOF_OBJECTS) };
@@ -8078,8 +8078,8 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             argument1 as u32,
         ) {
             Ok(handle) => {
-                let bytes = handle.to_le_bytes();
-                if !unsafe { write_user_memory(root, argument2, bytes.as_ptr(), 4) } {
+                let bytes = u64::from(handle).to_le_bytes();
+                if !unsafe { write_user_memory(root, argument2, bytes.as_ptr(), 8) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
                 serial::print_str(
@@ -8874,7 +8874,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let parsed_name = match unsafe { copy_object_attributes_name(root, argument2) } {
@@ -8936,7 +8936,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 if parsed_name.handle_attributes != 0 {
                     let _ = handles.set_attributes(created.handle, parsed_name.handle_attributes);
                 }
-                let bytes = created.handle.to_le_bytes();
+                let bytes = u64::from(created.handle).to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
@@ -8952,7 +8952,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let parsed_name = match unsafe { copy_object_attributes_name(root, argument2) } {
@@ -8987,7 +8987,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 if parsed_name.handle_attributes != 0 {
                     let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
                 }
-                let bytes = handle.to_le_bytes();
+                let bytes = u64::from(handle).to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
@@ -9062,7 +9062,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         // Probe-corrected NT-MM-0017: null or zero maximum size is
@@ -9147,7 +9147,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             );
             let status = match named {
                 Ok(handle) => {
-                    let bytes = handle.to_le_bytes();
+                    let bytes = u64::from(handle).to_le_bytes();
                     if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                         return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                     }
@@ -9177,7 +9177,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                         let _ = handles.set_attributes(handle, parsed.handle_attributes);
                     }
                 }
-                let bytes = handle.to_le_bytes();
+                let bytes = u64::from(handle).to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
@@ -9694,7 +9694,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let parsed_name = if argument2 == 0 {
@@ -9762,7 +9762,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         };
         let status = match created {
             Ok((handle, _)) => {
-                let bytes = handle.to_le_bytes();
+                let bytes = u64::from(handle).to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
@@ -9781,7 +9781,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let parsed_name = match unsafe { copy_object_attributes_name(root, argument2) } {
@@ -9819,7 +9819,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 if parsed_name.handle_attributes != 0 {
                     let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
                 }
-                let bytes = handle.to_le_bytes();
+                let bytes = u64::from(handle).to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
@@ -9843,7 +9843,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let Some(initial_state) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
@@ -9928,7 +9928,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         };
         let status = match created {
             Ok((handle, opened_existing)) => {
-                let bytes = handle.to_le_bytes();
+                let bytes = u64::from(handle).to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
@@ -9964,7 +9964,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let parsed_name = match unsafe { copy_object_attributes_name(root, argument2) } {
@@ -10003,7 +10003,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 if parsed_name.handle_attributes != 0 {
                     let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
                 }
-                let bytes = handle.to_le_bytes();
+                let bytes = u64::from(handle).to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
@@ -10134,7 +10134,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::INVALID_PARAMETER_4.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let parsed_name = if argument2 == 0 {
@@ -10203,7 +10203,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         };
         let status = match created {
             Ok((handle, opened_existing)) => {
-                let bytes = handle.to_le_bytes();
+                let bytes = u64::from(handle).to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
@@ -10236,7 +10236,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let parsed_name = match unsafe { copy_object_attributes_name(root, argument2) } {
@@ -10275,7 +10275,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 if parsed_name.handle_attributes != 0 {
                     let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
                 }
-                let bytes = handle.to_le_bytes();
+                let bytes = u64::from(handle).to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
@@ -10802,7 +10802,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let Some(maximum_count) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
@@ -10889,7 +10889,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         };
         let status = match created {
             Ok((handle, opened_existing)) => {
-                let bytes = handle.to_le_bytes();
+                let bytes = u64::from(handle).to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
@@ -10922,7 +10922,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let parsed_name = match unsafe { copy_object_attributes_name(root, argument2) } {
@@ -10961,7 +10961,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 if parsed_name.handle_attributes != 0 {
                     let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
                 }
-                let bytes = handle.to_le_bytes();
+                let bytes = u64::from(handle).to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
@@ -11086,7 +11086,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let parsed_name = if argument2 == 0 {
@@ -11163,7 +11163,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         };
         let status = match created {
             Ok((handle, opened_existing)) => {
-                let bytes = handle.to_le_bytes();
+                let bytes = u64::from(handle).to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
@@ -11196,7 +11196,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::INVALID_PARAMETER.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 4) } {
+        if argument0 == 0 || !unsafe { probe_user_writable_memory(root, argument0, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let parsed_name = match unsafe { copy_object_attributes_name(root, argument2) } {
@@ -11235,7 +11235,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
                 if parsed_name.handle_attributes != 0 {
                     let _ = handles.set_attributes(handle, parsed_name.handle_attributes);
                 }
-                let bytes = handle.to_le_bytes();
+                let bytes = u64::from(handle).to_le_bytes();
                 if !unsafe { write_user_memory(root, argument0, bytes.as_ptr(), bytes.len()) } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
@@ -11667,7 +11667,7 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
             return u64::from(north_core::NtStatus::INVALID_HANDLE.0);
         }
         let root = unsafe { read_cr3() } & CR3_ADDRESS_MASK;
-        if argument3 == 0 || !unsafe { probe_user_writable_memory(root, argument3, 4) } {
+        if argument3 == 0 || !unsafe { probe_user_writable_memory(root, argument3, 8) } {
             return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
         }
         let Some(desired_access) = (unsafe { syscall_user_stack_argument(root, 4) }) else {
@@ -11694,8 +11694,9 @@ unsafe extern "sysv64" fn north_syscall_dispatch(
         );
         let status = match duplicated {
             Ok(handle) => {
-                if !unsafe { write_user_memory(root, argument3, handle.to_le_bytes().as_ptr(), 4) }
-                {
+                if !unsafe {
+                    write_user_memory(root, argument3, u64::from(handle).to_le_bytes().as_ptr(), 8)
+                } {
                     return u64::from(north_core::NtStatus::ACCESS_VIOLATION.0);
                 }
                 unsafe {

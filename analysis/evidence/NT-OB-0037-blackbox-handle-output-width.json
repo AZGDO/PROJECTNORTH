@@ -1,0 +1,18 @@
+{
+  "create_event": {
+    "bytes": "9c01000000000000",
+    "status": "0x0"
+  },
+  "duplicate_object": {
+    "bytes": "a001000000000000",
+    "status": "0x0"
+  },
+  "duplicate_token": {
+    "bytes": "a401000000000000",
+    "status": "0x0"
+  },
+  "open_process_token_ex": {
+    "bytes": "a001000000000000",
+    "status": "0x0"
+  }
+}
