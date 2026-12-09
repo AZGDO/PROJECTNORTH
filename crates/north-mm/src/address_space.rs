@@ -388,6 +388,10 @@ impl<const RANGES: usize, const PAGES: usize> AddressSpace<RANGES, PAGES> {
 
     /// Remove all mappings in an exactly reserved range, then release the
     /// virtual range. Returns the number of sparse page records removed.
+    ///
+    /// The virtual range is released first: mapping removal cannot fail, so a
+    /// failed release leaves both the reservation and its sparse mappings
+    /// untouched for the caller to retry or tear down explicitly.
     pub fn unmap_and_free(
         &mut self,
         virtual_address: u64,
@@ -400,6 +404,7 @@ impl<const RANGES: usize, const PAGES: usize> AddressSpace<RANGES, PAGES> {
         let end_page = base_page
             .checked_add(page_count)
             .ok_or(AddressSpaceError::RangeOverflow)?;
+        self.virtual_space.free(base_page, page_count)?;
         let mut removed = 0usize;
         for slot in &mut self.mappings {
             if slot.is_some_and(|mapping| {
@@ -409,7 +414,6 @@ impl<const RANGES: usize, const PAGES: usize> AddressSpace<RANGES, PAGES> {
                 removed += 1;
             }
         }
-        self.virtual_space.free(base_page, page_count)?;
         Ok(removed)
     }
 
@@ -435,6 +439,21 @@ mod tests {
     use super::*;
     use north_hal_x64::paging::translate_identity;
     use std::vec;
+    use std::vec::Vec;
+
+    const TEST_PERMISSIONS: PagePermissions = PagePermissions {
+        user_accessible: true,
+        writable: true,
+        executable: false,
+    };
+
+    /// Deterministic dependency-free pseudo-random generator for host tests.
+    fn next_random(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *state
+    }
 
     #[test]
     fn reserve_map_write_and_free_sparse_pages() {
@@ -653,13 +672,331 @@ mod tests {
             )
             .unwrap();
         let mut memory = [0u8; 0x4000];
-        let mut write_physical = |address: u64, bytes: &[u8]| {
-            memory[address as usize..address as usize + bytes.len()].copy_from_slice(bytes);
-        };
-        assert_eq!(
-            space.write_virtual(base, &[0xaa], &mut write_physical),
-            Err(AddressSpaceError::AccessDenied)
-        );
+        {
+            let mut write_physical = |address: u64, bytes: &[u8]| {
+                memory[address as usize..address as usize + bytes.len()].copy_from_slice(bytes);
+            };
+            assert_eq!(
+                space.write_virtual(base, &[0xaa], &mut write_physical),
+                Err(AddressSpaceError::AccessDenied)
+            );
+        }
         assert_eq!(memory[3 * 4096], 0);
+        // The initialization path bypasses writability but not mapping.
+        {
+            let mut write_physical = |address: u64, bytes: &[u8]| {
+                memory[address as usize..address as usize + bytes.len()].copy_from_slice(bytes);
+            };
+            space
+                .write_virtual_initialization(base, &[0xbb], &mut write_physical)
+                .unwrap();
+        }
+        assert_eq!(memory[3 * 4096], 0xbb);
+    }
+
+    #[test]
+    fn reserve_map_and_release_round_trip_preserves_accounting() {
+        let mut space = AddressSpace::<8, 4>::new(0x1000, 0x10).unwrap();
+        assert_eq!(space.free_pages(), 0x10);
+        let base = space.reserve_pages(4, 1).unwrap();
+        assert_eq!(base, 0x1000 * PAGE_SIZE);
+        assert_eq!(space.free_pages(), 0xc);
+        assert!(space.is_allocated(0x1000, 4));
+        // Commit two pages inside the reservation.
+        space
+            .map_reserved_pages(base, &[1, 2], TEST_PERMISSIONS)
+            .unwrap();
+        assert_eq!(space.mapped_page_count(), 2);
+        assert_eq!(space.free_pages(), 0xc);
+        // A subrange cannot be released: the reservation is owned whole.
+        assert_eq!(
+            space.unmap_and_free(base, 2),
+            Err(AddressSpaceError::Virtual(
+                VirtualSpaceError::AllocationNotFound
+            ))
+        );
+        // The failed release must not discard committed mappings.
+        assert_eq!(space.mapped_page_count(), 2);
+        // Release the whole reservation: mappings and pages both go away.
+        assert_eq!(space.unmap_and_free(base, 4), Ok(2));
+        assert_eq!(space.mapped_page_count(), 0);
+        assert_eq!(space.free_pages(), 0x10);
+        assert!(!space.is_allocated(0x1000, 4));
+    }
+
+    #[test]
+    fn double_reserve_and_overlapping_reserve_are_rejected() {
+        let mut space = AddressSpace::<8, 16>::new(0x1000, 0x10).unwrap();
+        space.reserve_at_pages(0x1004 * PAGE_SIZE, 4).unwrap();
+        assert_eq!(space.free_pages(), 0xc);
+        // Exact duplicate, both partial overlaps and a strict interior range.
+        for (page, count) in [(0x1004, 4), (0x1002, 4), (0x1007, 4), (0x1005, 1)] {
+            assert_eq!(
+                space.reserve_at_pages(page * PAGE_SIZE, count),
+                Err(AddressSpaceError::Virtual(VirtualSpaceError::OutOfSpace))
+            );
+        }
+        // Failed reservations must not leak pages.
+        assert_eq!(space.free_pages(), 0xc);
+        space.reserve_at_pages(0x1000 * PAGE_SIZE, 4).unwrap();
+        space.reserve_at_pages(0x1008 * PAGE_SIZE, 8).unwrap();
+        assert_eq!(space.free_pages(), 0);
+    }
+
+    #[test]
+    fn reserve_validates_alignment_and_page_count() {
+        let mut space = AddressSpace::<8, 4>::new(0x1000, 0x10).unwrap();
+        assert_eq!(
+            space.reserve_at_pages(0x1001, 1),
+            Err(AddressSpaceError::Misaligned)
+        );
+        assert_eq!(
+            space.reserve_at_pages(0x1000, 0),
+            Err(AddressSpaceError::Virtual(VirtualSpaceError::InvalidRange))
+        );
+        assert_eq!(
+            space.reserve_pages(1, 3),
+            Err(AddressSpaceError::Virtual(
+                VirtualSpaceError::InvalidAlignment
+            ))
+        );
+        assert_eq!(
+            space.reserve_pages(0, 1),
+            Err(AddressSpaceError::Virtual(VirtualSpaceError::InvalidRange))
+        );
+        assert_eq!(space.free_pages(), 0x10);
+    }
+
+    #[test]
+    fn map_requires_reservation_and_rejects_repeats_and_zero_frames() {
+        let mut space = AddressSpace::<8, 4>::new(0x1000, 0x10).unwrap();
+        let base = space.reserve_pages(2, 1).unwrap();
+        space
+            .map_reserved_pages(base, &[5, 6], TEST_PERMISSIONS)
+            .unwrap();
+        // Remapping any page of the range, even with a different frame.
+        assert_eq!(
+            space.map_reserved_pages(base, &[7], TEST_PERMISSIONS),
+            Err(AddressSpaceError::AlreadyMapped)
+        );
+        assert_eq!(
+            space.map_reserved_pages(base + PAGE_SIZE, &[8], TEST_PERMISSIONS),
+            Err(AddressSpaceError::AlreadyMapped)
+        );
+        // Frame number 0 is reserved as "no frame".
+        let other = space.reserve_pages(2, 1).unwrap();
+        assert_eq!(
+            space.map_reserved_pages(other, &[0], TEST_PERMISSIONS),
+            Err(AddressSpaceError::AlreadyMapped)
+        );
+        // Zero-length and misaligned ranges are rejected before lookup.
+        assert_eq!(
+            space.map_reserved_pages(base, &[], TEST_PERMISSIONS),
+            Err(AddressSpaceError::NotAllocated)
+        );
+        assert_eq!(
+            space.map_reserved_pages(base + 1, &[9], TEST_PERMISSIONS),
+            Err(AddressSpaceError::Misaligned)
+        );
+        assert_eq!(space.mapped_page_count(), 2);
+    }
+
+    #[test]
+    fn mapping_table_full_is_reported_without_partial_mapping() {
+        let mut space = AddressSpace::<8, 2>::new(0x1000, 0x10).unwrap();
+        let base = space.reserve_pages(4, 1).unwrap();
+        assert_eq!(
+            space.map_reserved_pages(base, &[1, 2, 3], TEST_PERMISSIONS),
+            Err(AddressSpaceError::MappingTableFull)
+        );
+        // Transactional: nothing was recorded by the failed request.
+        assert_eq!(space.mapped_page_count(), 0);
+        space
+            .map_reserved_pages(base, &[1, 2], TEST_PERMISSIONS)
+            .unwrap();
+        assert_eq!(space.mapped_page_count(), 2);
+        assert_eq!(
+            space.map_reserved_pages(base + 2 * PAGE_SIZE, &[3], TEST_PERMISSIONS),
+            Err(AddressSpaceError::MappingTableFull)
+        );
+    }
+
+    #[test]
+    fn mapping_lookup_is_exact_per_page() {
+        let mut space = AddressSpace::<4, 4>::new(0x1000, 0x10).unwrap();
+        let base = space.reserve_pages(2, 1).unwrap();
+        space
+            .map_reserved_pages_with(base, &[11, 12], |offset| PagePermissions {
+                user_accessible: offset == 0,
+                writable: offset == 1,
+                executable: false,
+            })
+            .unwrap();
+        let first = space.mapping_for_page(0x1000).unwrap();
+        let second = space.mapping_for_page(0x1001).unwrap();
+        assert_eq!(first.physical_frame, 11);
+        assert!(first.permissions.user_accessible);
+        assert!(!first.permissions.writable);
+        assert_eq!(second.physical_frame, 12);
+        assert!(!second.permissions.user_accessible);
+        assert!(second.permissions.writable);
+        assert_eq!(space.mapping_for_page(0x1002), None);
+        assert_eq!(space.mapping_for_page(0xfff), None);
+    }
+
+    #[test]
+    fn write_and_read_span_page_boundaries_across_sparse_mappings() {
+        let mut space = AddressSpace::<4, 4>::new(0x1000, 0x10).unwrap();
+        let base = space.reserve_pages(2, 1).unwrap();
+        space
+            .map_reserved_pages(base, &[20, 21], TEST_PERMISSIONS)
+            .unwrap();
+        let mut memory = vec![0u8; 0x30 * PAGE_SIZE as usize];
+        let payload: Vec<u8> = (0..PAGE_SIZE as usize + 2)
+            .map(|i| (i & 0xff) as u8)
+            .collect();
+        space
+            .write_virtual(base + PAGE_SIZE - 2, &payload, &mut |address, bytes| {
+                memory[address as usize..address as usize + bytes.len()].copy_from_slice(bytes);
+            })
+            .unwrap();
+        // Two bytes landed at the end of frame 20, the rest filled frame 21.
+        assert_eq!(memory[20 * 4096 + 4094], payload[0]);
+        assert_eq!(memory[20 * 4096 + 4095], payload[1]);
+        assert_eq!(memory[21 * 4096], payload[2]);
+        assert_eq!(memory[21 * 4096 + 4095], payload[payload.len() - 1]);
+        let mut roundtrip = vec![0u8; payload.len()];
+        space
+            .read_virtual(
+                base + PAGE_SIZE - 2,
+                &mut roundtrip,
+                &mut |address, bytes| {
+                    bytes
+                        .copy_from_slice(&memory[address as usize..address as usize + bytes.len()]);
+                },
+            )
+            .unwrap();
+        assert_eq!(roundtrip, payload);
+        // A read crossing into an unmapped page fails after filling what fit.
+        let mut crossing = [0u8; 2];
+        assert_eq!(
+            space.read_virtual(base + 2 * PAGE_SIZE - 1, &mut crossing, &mut |_, bytes| {
+                bytes.fill(0x5a);
+            }),
+            Err(AddressSpaceError::Unmapped)
+        );
+        assert_eq!(crossing, [0x5a, 0]);
+    }
+
+    #[test]
+    fn release_removes_only_mappings_inside_the_freed_range() {
+        let mut space = AddressSpace::<8, 4>::new(0x1000, 0x10).unwrap();
+        space.reserve_at_pages(0x1000 * PAGE_SIZE, 4).unwrap();
+        space.reserve_at_pages(0x1008 * PAGE_SIZE, 4).unwrap();
+        space
+            .map_reserved_pages(0x1000 * PAGE_SIZE, &[1, 2], TEST_PERMISSIONS)
+            .unwrap();
+        space
+            .map_reserved_pages(0x1008 * PAGE_SIZE, &[3, 4], TEST_PERMISSIONS)
+            .unwrap();
+        assert_eq!(space.unmap_and_free(0x1000 * PAGE_SIZE, 4), Ok(2));
+        assert_eq!(space.mapped_page_count(), 2);
+        assert!(space.is_allocated(0x1008, 4));
+        assert!(!space.is_allocated(0x1000, 4));
+        // Re-releasing the now-free range removes nothing and reports the miss.
+        assert_eq!(
+            space.unmap_and_free(0x1000 * PAGE_SIZE, 4),
+            Err(AddressSpaceError::Virtual(
+                VirtualSpaceError::AllocationNotFound
+            ))
+        );
+        assert_eq!(space.mapped_page_count(), 2);
+    }
+
+    #[test]
+    fn release_validates_alignment_and_count() {
+        let mut space = AddressSpace::<4, 2>::new(0x1000, 0x10).unwrap();
+        let base = space.reserve_pages(1, 1).unwrap();
+        assert_eq!(
+            space.unmap_and_free(base + 1, 1),
+            Err(AddressSpaceError::Misaligned)
+        );
+        assert_eq!(
+            space.unmap_and_free(base, 0),
+            Err(AddressSpaceError::Misaligned)
+        );
+        assert!(space.is_allocated(0x1000, 1));
+    }
+
+    #[test]
+    fn lcg_reserve_map_release_sequence_keeps_invariants() {
+        let total = 0x40u64;
+        let mut space = AddressSpace::<32, 16>::new(0x1000, total).unwrap();
+        // (base page, page count, pages mapped so far) per live reservation.
+        let mut live: Vec<(u64, u64, u64)> = Vec::new();
+        let mut next_frame = 1u64;
+        let mut state = 0xdead_beef_0bad_f00du64;
+        for _ in 0..400 {
+            let roll = next_random(&mut state);
+            match roll % 4 {
+                0 | 1 => {
+                    let page_count = roll % 4 + 1;
+                    let align = 1u64 << ((roll >> 8) % 4);
+                    if let Ok(base) = space.reserve_pages(page_count, align) {
+                        assert_eq!(base % (align * PAGE_SIZE), 0);
+                        let base_page = base / PAGE_SIZE;
+                        for (other_page, other_count, _) in &live {
+                            let overlaps = base_page < other_page + other_count
+                                && *other_page < base_page + page_count;
+                            assert!(!overlaps, "reservations must never overlap");
+                        }
+                        live.push((base_page, page_count, 0));
+                    }
+                }
+                2 => {
+                    if let Some((base_page, _, mapped)) = live
+                        .iter_mut()
+                        .find(|(_, page_count, mapped)| mapped < page_count)
+                    {
+                        let result = space.map_reserved_pages(
+                            *base_page * PAGE_SIZE + *mapped * PAGE_SIZE,
+                            &[next_frame],
+                            TEST_PERMISSIONS,
+                        );
+                        next_frame += 1;
+                        match result {
+                            Ok(()) => *mapped += 1,
+                            Err(error) => {
+                                assert_eq!(error, AddressSpaceError::MappingTableFull)
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    if !live.is_empty() {
+                        let index = (roll as usize >> 16) % live.len();
+                        let (base_page, page_count, mapped) = live.swap_remove(index);
+                        assert_eq!(
+                            space.unmap_and_free(base_page * PAGE_SIZE, page_count),
+                            Ok(mapped as usize)
+                        );
+                    }
+                }
+            }
+            let reserved: u64 = live.iter().map(|(_, count, _)| count).sum();
+            assert_eq!(space.free_pages(), total - reserved);
+            let mapped: u64 = live.iter().map(|(_, _, mapped)| mapped).sum();
+            assert_eq!(space.mapped_page_count() as u64, mapped);
+            for (base_page, page_count, _) in &live {
+                assert!(space.is_allocated(*base_page, *page_count));
+            }
+        }
+        for (base_page, page_count, _) in live.drain(..) {
+            space
+                .unmap_and_free(base_page * PAGE_SIZE, page_count)
+                .unwrap();
+        }
+        assert_eq!(space.free_pages(), total);
+        assert_eq!(space.mapped_page_count(), 0);
     }
 }
