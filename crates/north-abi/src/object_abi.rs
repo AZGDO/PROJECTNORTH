@@ -140,4 +140,79 @@ mod tests {
         }
         .structurally_valid());
     }
+
+    #[test]
+    fn object_attributes_field_offsets_match_wdk_x64_layout() {
+        // WDK x64: Length 0, RootDirectory 8, ObjectName 16, Attributes 24,
+        // SecurityDescriptor 32, SecurityQualityOfService 40.
+        assert_eq!(core::mem::offset_of!(ObjectAttributes, length), 0);
+        assert_eq!(core::mem::offset_of!(ObjectAttributes, root_directory), 8);
+        assert_eq!(core::mem::offset_of!(ObjectAttributes, object_name), 16);
+        assert_eq!(core::mem::offset_of!(ObjectAttributes, attributes), 24);
+        assert_eq!(
+            core::mem::offset_of!(ObjectAttributes, security_descriptor),
+            32
+        );
+        assert_eq!(
+            core::mem::offset_of!(ObjectAttributes, security_quality_of_service),
+            40
+        );
+    }
+
+    #[test]
+    fn unicode_string_field_offsets_match_wdk_x64_layout() {
+        // WDK x64: Length 0, MaximumLength 2, Buffer 8.
+        assert_eq!(core::mem::offset_of!(UnicodeString, length), 0);
+        assert_eq!(core::mem::offset_of!(UnicodeString, maximum_length), 2);
+        assert_eq!(core::mem::offset_of!(UnicodeString, buffer), 8);
+        assert_eq!(core::mem::size_of::<UnicodeString>(), 16);
+        assert_eq!(core::mem::align_of::<UnicodeString>(), 8);
+    }
+
+    #[test]
+    fn unicode_string_edge_lengths_are_validated_exactly() {
+        let mut text = [0u16; 4];
+        let max = UnicodeString {
+            length: UNICODE_STRING_MAX_BYTES,
+            maximum_length: UNICODE_STRING_MAX_BYTES,
+            buffer: text.as_mut_ptr(),
+        };
+        assert!(max.structurally_valid());
+        // Odd lengths are invalid even below the maximum.
+        assert!(!UnicodeString { length: 1, ..max }.structurally_valid());
+        // Even length below the maximum stays valid.
+        assert!(UnicodeString {
+            length: UNICODE_STRING_MAX_BYTES - 2,
+            ..max
+        }
+        .structurally_valid());
+        // max < length is rejected even when both are even.
+        assert!(!UnicodeString {
+            length: 4,
+            maximum_length: 2,
+            buffer: text.as_mut_ptr(),
+        }
+        .structurally_valid());
+        // Zero length with a non-null buffer is fine; zero with null is fine.
+        assert!(UnicodeString {
+            length: 0,
+            maximum_length: 0,
+            buffer: text.as_mut_ptr(),
+        }
+        .structurally_valid());
+    }
+
+    #[test]
+    fn object_attribute_flag_constants_match_wdk_values() {
+        assert_eq!(OBJ_INHERIT, 0x0000_0002);
+        assert_eq!(OBJ_PERMANENT, 0x0000_0010);
+        assert_eq!(OBJ_EXCLUSIVE, 0x0000_0020);
+        assert_eq!(OBJ_CASE_INSENSITIVE, 0x0000_0040);
+        assert_eq!(OBJ_OPENIF, 0x0000_0080);
+        assert_eq!(OBJ_OPENLINK, 0x0000_0100);
+        assert_eq!(OBJ_KERNEL_HANDLE, 0x0000_0200);
+        assert_eq!(OBJ_FORCE_ACCESS_CHECK, 0x0000_0400);
+        assert_eq!(OBJ_IGNORE_IMPERSONATED_DEVICEMAP, 0x0000_0800);
+        assert_eq!(OBJ_DONT_REPARSE, 0x0000_1000);
+    }
 }

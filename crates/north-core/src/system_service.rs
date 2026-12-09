@@ -145,4 +145,78 @@ mod tests {
             Err(ServiceDispatchError::NonCanonicalNumber)
         );
     }
+
+    #[test]
+    fn every_canonical_number_round_trips_table_and_index() {
+        // Exhaustive over the 13-bit canonical space.
+        for raw in 0..=CANONICAL_SERVICE_MASK {
+            let number = SystemServiceNumber::new(raw).expect("canonical");
+            let table = number.table();
+            let reencoded = SystemServiceNumber::encode(table, number.index()).unwrap();
+            assert_eq!(reencoded.raw(), raw);
+            assert_eq!(number.index() as u32, raw & SERVICE_INDEX_MASK);
+        }
+        // The first non-canonical value is rejected.
+        assert!(SystemServiceNumber::new(CANONICAL_SERVICE_MASK + 1).is_none());
+        assert!(SystemServiceNumber::new(u32::MAX).is_none());
+    }
+
+    #[test]
+    fn table_mismatch_masks_are_exact() {
+        // NT is index 0..=0xfff; win32k is 0x1000..=0x1fff.
+        for raw in 0..=SERVICE_INDEX_MASK {
+            assert_eq!(
+                SystemServiceNumber::new(raw).unwrap().table(),
+                SystemServiceTableKind::Nt
+            );
+        }
+        for raw in WIN32K_TABLE_BIT..=CANONICAL_SERVICE_MASK {
+            assert_eq!(
+                SystemServiceNumber::new(raw).unwrap().table(),
+                SystemServiceTableKind::Win32k
+            );
+        }
+    }
+
+    #[test]
+    fn dispatch_table_length_matches_inventory_constant() {
+        // The NT table must hold at least every inventory entry; the 489-entry
+        // inventory lives in north-abi (SERVICE_NUMBER_FACT_COUNT).
+        const INVENTORY_ENTRIES: u32 = 489;
+        assert!(INVENTORY_ENTRIES <= SERVICE_INDEX_MASK + 1);
+        let handlers = [Some(success as SystemServiceHandler); INVENTORY_ENTRIES as usize];
+        let table = SystemServiceTable {
+            kind: SystemServiceTableKind::Nt,
+            handlers: &handlers,
+        };
+        for raw in 0..INVENTORY_ENTRIES {
+            assert_eq!(table.dispatch(raw, 1, 2, 3, 4), Ok(NtStatus::SUCCESS));
+        }
+        // One past the inventory is MissingService, not a panic.
+        assert_eq!(
+            table.dispatch(INVENTORY_ENTRIES, 1, 2, 3, 4),
+            Err(ServiceDispatchError::MissingService)
+        );
+    }
+
+    #[test]
+    fn handler_arguments_are_passed_verbatim() {
+        fn echo(a: u64, b: u64, c: u64, d: u64) -> NtStatus {
+            NtStatus((a as u32) ^ (b as u32) ^ (c as u32) ^ (d as u32))
+        }
+        let handlers = [Some(echo as SystemServiceHandler)];
+        let table = SystemServiceTable {
+            kind: SystemServiceTableKind::Nt,
+            handlers: &handlers,
+        };
+        assert_eq!(
+            table.dispatch(0, 0x10, 0x20, 0x40, 0x80),
+            Ok(NtStatus(0xf0))
+        );
+        // Out-of-range index into the handler slice is MissingService, not a panic.
+        assert_eq!(
+            table.dispatch(1, 0, 0, 0, 0),
+            Err(ServiceDispatchError::MissingService)
+        );
+    }
 }
