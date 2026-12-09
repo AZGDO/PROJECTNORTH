@@ -284,4 +284,193 @@ mod tests {
         assert_eq!(choose_acpi_rsdp(&entries[..2]), 0x1000);
         assert_eq!(choose_acpi_rsdp(&entries[1..2]), 0);
     }
+
+    #[test]
+    fn configuration_table_layout_is_exact() {
+        assert_eq!(core::mem::size_of::<ConfigurationTableEntry>(), 24);
+        assert_eq!(
+            core::mem::offset_of!(ConfigurationTableEntry, vendor_table),
+            16
+        );
+        assert_eq!(core::mem::size_of::<TableHeader>(), 24);
+        assert_eq!(core::mem::offset_of!(TableHeader, signature), 0);
+        assert_eq!(core::mem::offset_of!(TableHeader, revision), 8);
+    }
+
+    #[test]
+    fn acpi_selection_edge_cases() {
+        // Empty table selects nothing.
+        assert_eq!(choose_acpi_rsdp(&[]), 0);
+        // Only the legacy GUID: its table is returned.
+        let legacy = [ConfigurationTableEntry {
+            vendor_guid: EFI_ACPI_TABLE_GUID,
+            vendor_table: 0x1000 as *mut c_void,
+        }];
+        assert_eq!(choose_acpi_rsdp(&legacy), 0x1000);
+        // Several legacy entries: the last one seen wins (loop overwrite).
+        let legacy_many = [
+            ConfigurationTableEntry {
+                vendor_guid: EFI_ACPI_TABLE_GUID,
+                vendor_table: 0x1000 as *mut c_void,
+            },
+            ConfigurationTableEntry {
+                vendor_guid: EFI_ACPI_TABLE_GUID,
+                vendor_table: 0x2000 as *mut c_void,
+            },
+        ];
+        assert_eq!(choose_acpi_rsdp(&legacy_many), 0x2000);
+        // Unrelated GUIDs are ignored.
+        let unrelated = [ConfigurationTableEntry {
+            vendor_guid: EFI_LOADED_IMAGE_PROTOCOL_GUID,
+            vendor_table: 0x9000 as *mut c_void,
+        }];
+        assert_eq!(choose_acpi_rsdp(&unrelated), 0);
+        // A matching ACPI 2.0 GUID with a null table returns 0 immediately and
+        // does not fall back to a later legacy entry (current behavior).
+        let null_v2_then_legacy = [
+            ConfigurationTableEntry {
+                vendor_guid: EFI_ACPI_20_TABLE_GUID,
+                vendor_table: core::ptr::null_mut(),
+            },
+            ConfigurationTableEntry {
+                vendor_guid: EFI_ACPI_TABLE_GUID,
+                vendor_table: 0x1000 as *mut c_void,
+            },
+        ];
+        assert_eq!(choose_acpi_rsdp(&null_v2_then_legacy), 0);
+    }
+
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    static MAP_SIZE: AtomicUsize = AtomicUsize::new(0);
+    static MAP_KEY: AtomicUsize = AtomicUsize::new(0);
+    static MAP_DESC_SIZE: AtomicUsize = AtomicUsize::new(0);
+    static MAP_DESC_VERSION: AtomicUsize = AtomicUsize::new(0);
+    static MAP_STATUS: AtomicUsize = AtomicUsize::new(EFI_SUCCESS);
+
+    unsafe extern "efiapi" fn fake_get_memory_map(
+        memory_map_size: *mut usize,
+        _memory_map: *mut c_void,
+        map_key: *mut usize,
+        descriptor_size: *mut usize,
+        descriptor_version: *mut u32,
+    ) -> EfiStatus {
+        unsafe {
+            *memory_map_size = MAP_SIZE.load(Ordering::SeqCst);
+            *map_key = MAP_KEY.load(Ordering::SeqCst);
+            *descriptor_size = MAP_DESC_SIZE.load(Ordering::SeqCst);
+            *descriptor_version = MAP_DESC_VERSION.load(Ordering::SeqCst) as u32;
+        }
+        MAP_STATUS.load(Ordering::SeqCst)
+    }
+
+    unsafe extern "efiapi" fn fake_handle_protocol(
+        _handle: EfiHandle,
+        _protocol: *const [u8; 16],
+        _interface: *mut *mut c_void,
+    ) -> EfiStatus {
+        EFI_LOAD_ERROR
+    }
+
+    unsafe extern "efiapi" fn fake_exit_boot_services(
+        _image_handle: EfiHandle,
+        _map_key: usize,
+    ) -> EfiStatus {
+        EFI_SUCCESS
+    }
+
+    unsafe extern "efiapi" fn fake_set_watchdog_timer(
+        _timeout: usize,
+        _watchdog_code: u64,
+        _data_size: usize,
+        _watchdog_data: *mut u16,
+    ) -> EfiStatus {
+        EFI_SUCCESS
+    }
+
+    fn fake_boot_services() -> BootServices {
+        BootServices {
+            hdr: TableHeader {
+                signature: 0,
+                revision: 0,
+                header_size: 0,
+                crc32: 0,
+                reserved: 0,
+            },
+            raise_tpl: 0,
+            restore_tpl: 0,
+            allocate_pages: 0,
+            free_pages: 0,
+            get_memory_map: fake_get_memory_map,
+            allocate_pool: 0,
+            free_pool: 0,
+            create_event: 0,
+            set_timer: 0,
+            wait_for_event: 0,
+            signal_event: 0,
+            close_event: 0,
+            check_event: 0,
+            install_protocol_interface: 0,
+            reinstall_protocol_interface: 0,
+            uninstall_protocol_interface: 0,
+            handle_protocol: fake_handle_protocol,
+            reserved: 0,
+            register_protocol_notify: 0,
+            locate_handle: 0,
+            locate_device_path: 0,
+            install_configuration_table: 0,
+            load_image: 0,
+            start_image: 0,
+            exit: 0,
+            unload_image: 0,
+            exit_boot_services: fake_exit_boot_services,
+            get_next_monotonic_count: 0,
+            stall: 0,
+            set_watchdog_timer: fake_set_watchdog_timer,
+        }
+    }
+
+    #[test]
+    fn memory_map_validates_firmware_report_exactly() {
+        let mut services = fake_boot_services();
+        let reference = BootServicesRef(&mut services);
+        let mut buf = [0u8; 128];
+        // One test function so the shared atomics cannot race other tests.
+
+        // Success: firmware reports a map that fits.
+        MAP_SIZE.store(80, Ordering::SeqCst);
+        MAP_KEY.store(0x1234, Ordering::SeqCst);
+        MAP_DESC_SIZE.store(40, Ordering::SeqCst);
+        MAP_DESC_VERSION.store(2, Ordering::SeqCst);
+        MAP_STATUS.store(EFI_SUCCESS, Ordering::SeqCst);
+        let info = unsafe { reference.memory_map(&mut buf) }.unwrap();
+        assert_eq!(info.size, 80);
+        assert_eq!(info.map_key, 0x1234);
+        assert_eq!(info.descriptor_size, 40);
+        assert_eq!(info.descriptor_version, 2);
+
+        // Exactly the buffer size is accepted.
+        MAP_SIZE.store(128, Ordering::SeqCst);
+        assert_eq!(unsafe { reference.memory_map(&mut buf) }.unwrap().size, 128);
+
+        // Firmware growth past the buffer is rejected, not truncated.
+        MAP_SIZE.store(129, Ordering::SeqCst);
+        assert_eq!(
+            unsafe { reference.memory_map(&mut buf) }.unwrap_err(),
+            EFI_LOAD_ERROR
+        );
+
+        // A descriptor smaller than the UEFI minimum is rejected.
+        MAP_SIZE.store(80, Ordering::SeqCst);
+        MAP_DESC_SIZE.store(39, Ordering::SeqCst);
+        assert_eq!(
+            unsafe { reference.memory_map(&mut buf) }.unwrap_err(),
+            EFI_LOAD_ERROR
+        );
+
+        // Firmware error status is propagated unchanged.
+        MAP_DESC_SIZE.store(40, Ordering::SeqCst);
+        MAP_STATUS.store(5, Ordering::SeqCst);
+        assert_eq!(unsafe { reference.memory_map(&mut buf) }.unwrap_err(), 5);
+    }
 }
