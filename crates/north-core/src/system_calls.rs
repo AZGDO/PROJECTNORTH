@@ -19,7 +19,8 @@ use crate::security::{
     SACL_SECURITY_INFORMATION,
 };
 use crate::NtStatus;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EventType {
@@ -4292,6 +4293,30 @@ pub const THREAD_PRIORITY_INFORMATION_CLASS: u32 = 2;
 pub const THREAD_BASE_PRIORITY_INFORMATION_CLASS: u32 = 3;
 pub const THREAD_AFFINITY_MASK_INFORMATION_CLASS: u32 = 4;
 pub const THREAD_IDEAL_PROCESSOR_INFORMATION_CLASS: u32 = 13;
+pub const THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS: u32 = 9;
+pub const THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS: u32 = 21;
+pub const THREAD_CYCLE_TIME_INFORMATION_CLASS: u32 = 23;
+pub const THREAD_TEB_INFORMATION_CLASS: u32 = 26;
+pub const THREAD_TEB_INFORMATION_BYTES: usize = 16;
+pub const THREAD_TEB_BYTES: usize = 0x1850;
+pub const THREAD_GET_CONTEXT_ACCESS: u32 = 0x8;
+pub const THREAD_SET_CONTEXT_ACCESS: u32 = 0x10;
+pub const PROOF_THREAD_STACK_LIMIT_ADDRESS: u64 = 0x0000_0100_0000_2000;
+pub const PROOF_THREAD_STACK_BASE_ADDRESS: u64 = 0x0000_0100_0000_3000;
+pub const PROOF_THREAD_TEB_ADDRESS: u64 = 0x0000_0100_0000_d000;
+pub const THREAD_CONTAINER_ID_INFORMATION_CLASS: u32 = 37;
+pub const THREAD_SYSTEM_THREAD_INFORMATION_CLASS: u32 = 40;
+pub const THREAD_WORK_ON_BEHALF_TICKET_INFORMATION_CLASS: u32 = 44;
+pub const PROOF_THREAD_CONTAINER_ID: [u8; 16] = [
+    0x37, 0x80, 0x20, 0xfa, 0x72, 0xf1, 0x11, 0xa6, 0xf1, 0x00, 0x15, 0x5d, 0x4c, 0x51, 0xa9, 0x01,
+];
+pub const PROOF_THREAD_WORK_ON_BEHALF_TICKET: [u8; 16] = [
+    0x44, 0x65, 0xfb, 0x7b, 0x21, 0x07, 0xcc, 0xe3, 0x01, 0, 0, 0, 0, 0, 0, 0,
+];
+pub const THREAD_SYSTEM_THREAD_INFORMATION_BYTES: usize = 80;
+pub const PROOF_THREAD_START_ADDRESS: u64 = 0x0000_0100_0000_0000;
+pub const PROOF_THREAD_UNIQUE_ID: u64 = 2;
+pub const PROOF_THREAD_OWNER_PROCESS_UNIQUE_ID: u64 = 4;
 pub const THREAD_GROUP_INFORMATION_CLASS: u32 = 30;
 pub const THREAD_ACTUAL_GROUP_AFFINITY_INFORMATION_CLASS: u32 = 41;
 pub const THREAD_QUERY_INFORMATION_ACCESS: u32 = 0x40;
@@ -4307,6 +4332,149 @@ static PROOF_THREAD_BASE_PRIORITY: AtomicU32 = AtomicU32::new(0);
 static PROOF_THREAD_AFFINITY_MASK: AtomicU64 = AtomicU64::new(1);
 static PROOF_THREAD_IDEAL_PROCESSOR: AtomicU32 = AtomicU32::new(0);
 static PROOF_THREAD_HIDE_FROM_DEBUGGER: AtomicU32 = AtomicU32::new(0);
+
+/// Mutable scheduling state belonging to one proof thread object.
+///
+/// This is explicit behavioral state rather than undocumented Windows
+/// ETHREAD layout. The fixed proof scheduler owns synchronization when the
+/// table is used in the boot kernel; host tests may use local values.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProofThreadMutableState {
+    priority_boost: u32,
+    break_on_termination: u32,
+    io_priority: u32,
+    page_priority: u32,
+    priority: u32,
+    base_priority: u32,
+    affinity_mask: u64,
+    ideal_processor: u32,
+    hide_from_debugger: u32,
+}
+
+impl ProofThreadMutableState {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            priority_boost: 0,
+            break_on_termination: 0,
+            io_priority: 1,
+            page_priority: 2,
+            priority: 6,
+            base_priority: 0,
+            affinity_mask: 1,
+            ideal_processor: 0,
+            hide_from_debugger: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn priority_boost(self) -> u32 {
+        self.priority_boost
+    }
+    #[must_use]
+    pub const fn break_on_termination(self) -> u32 {
+        self.break_on_termination
+    }
+    #[must_use]
+    pub const fn io_priority(self) -> u32 {
+        self.io_priority
+    }
+    #[must_use]
+    pub const fn page_priority(self) -> u32 {
+        self.page_priority
+    }
+    #[must_use]
+    pub const fn priority(self) -> u32 {
+        self.priority
+    }
+    #[must_use]
+    pub const fn base_priority(self) -> u32 {
+        self.base_priority
+    }
+    #[must_use]
+    pub const fn actual_base_priority(self) -> u32 {
+        (6 + (self.base_priority as i32)) as u32
+    }
+    #[must_use]
+    pub const fn affinity_mask(self) -> u64 {
+        self.affinity_mask
+    }
+    #[must_use]
+    pub const fn ideal_processor(self) -> u32 {
+        self.ideal_processor
+    }
+    #[must_use]
+    pub const fn hide_from_debugger(self) -> u32 {
+        self.hide_from_debugger
+    }
+
+    pub fn set_mutable_scalar_value(&mut self, information_class: u32, value: u32) -> NtStatus {
+        match information_class {
+            THREAD_PRIORITY_BOOST_INFORMATION_CLASS => self.priority_boost = value,
+            THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS => self.break_on_termination = value,
+            THREAD_IO_PRIORITY_INFORMATION_CLASS => self.io_priority = value,
+            THREAD_PAGE_PRIORITY_INFORMATION_CLASS => self.page_priority = value,
+            _ => return NtStatus::INVALID_INFO_CLASS,
+        }
+        NtStatus::SUCCESS
+    }
+
+    pub fn set_priority_affinity_value(&mut self, information_class: u32, value: u64) -> NtStatus {
+        match information_class {
+            THREAD_PRIORITY_INFORMATION_CLASS => {
+                self.priority = value as u32;
+                NtStatus::SUCCESS
+            }
+            THREAD_BASE_PRIORITY_INFORMATION_CLASS => {
+                let base = (value as u32) as i32;
+                self.base_priority = value as u32;
+                self.priority = (6 + base) as u32;
+                NtStatus::SUCCESS
+            }
+            THREAD_AFFINITY_MASK_INFORMATION_CLASS => {
+                self.affinity_mask = value;
+                let ideal_in_mask =
+                    self.ideal_processor < 64 && value & (1u64 << self.ideal_processor) != 0;
+                if !ideal_in_mask {
+                    self.ideal_processor = value.trailing_zeros();
+                }
+                NtStatus::SUCCESS
+            }
+            THREAD_IDEAL_PROCESSOR_INFORMATION_CLASS => {
+                let previous = self.ideal_processor;
+                if value < 64 && self.affinity_mask & (1u64 << value) != 0 {
+                    self.ideal_processor = value as u32;
+                }
+                NtStatus(previous)
+            }
+            _ => NtStatus::INVALID_INFO_CLASS,
+        }
+    }
+
+    pub fn set_hide_from_debugger(&mut self) {
+        self.hide_from_debugger = 1;
+    }
+}
+
+impl Default for ProofThreadMutableState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn proof_thread_mutable_state_snapshot() -> ProofThreadMutableState {
+    let mut state = ProofThreadMutableState::new();
+    state.priority_boost = PROOF_THREAD_PRIORITY_BOOST_STATE.load(Ordering::Relaxed);
+    state.break_on_termination = PROOF_THREAD_BREAK_ON_TERMINATION.load(Ordering::Relaxed);
+    state.io_priority = PROOF_THREAD_IO_PRIORITY.load(Ordering::Relaxed);
+    state.page_priority = PROOF_THREAD_PAGE_PRIORITY.load(Ordering::Relaxed);
+    state.priority = PROOF_THREAD_PRIORITY.load(Ordering::Relaxed);
+    state.base_priority = PROOF_THREAD_BASE_PRIORITY.load(Ordering::Relaxed);
+    state.affinity_mask = PROOF_THREAD_AFFINITY_MASK.load(Ordering::Relaxed);
+    state.ideal_processor = PROOF_THREAD_IDEAL_PROCESSOR.load(Ordering::Relaxed);
+    state.hide_from_debugger = PROOF_THREAD_HIDE_FROM_DEBUGGER.load(Ordering::Relaxed);
+    state
+}
 pub const THREAD_PERFORMANCE_COUNT_INFORMATION_CLASS: u32 = 11;
 pub const THREAD_AM_I_LAST_THREAD_INFORMATION_CLASS: u32 = 12;
 pub const THREAD_PRIORITY_BOOST_INFORMATION_CLASS: u32 = 14;
@@ -4326,6 +4494,131 @@ pub const THREAD_SELECTED_CPU_SETS_INFORMATION_CLASS: u32 = 39;
 pub const THREAD_DYNAMIC_CODE_POLICY_INFORMATION_CLASS: u32 = 42;
 pub const THREAD_EXPLICIT_CASE_SENSITIVITY_INFORMATION_CLASS: u32 = 43;
 pub const THREAD_SUBSYSTEM_INFORMATION_CLASS: u32 = 45;
+pub const THREAD_NAME_INFORMATION_CLASS: u32 = 38;
+pub const THREAD_NAME_MAX_BYTES: usize = 65_534;
+
+struct ProofThreadNameStorage {
+    lock: AtomicBool,
+    length: AtomicUsize,
+    bytes: UnsafeCell<[u8; THREAD_NAME_MAX_BYTES]>,
+}
+
+unsafe impl Sync for ProofThreadNameStorage {}
+
+static PROOF_THREAD_NAME: ProofThreadNameStorage = ProofThreadNameStorage {
+    lock: AtomicBool::new(false),
+    length: AtomicUsize::new(0),
+    bytes: UnsafeCell::new([0; THREAD_NAME_MAX_BYTES]),
+};
+
+fn lock_thread_name_storage() {
+    while PROOF_THREAD_NAME
+        .lock
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+}
+
+fn unlock_thread_name_storage() {
+    PROOF_THREAD_NAME.lock.store(false, Ordering::Release);
+}
+
+pub fn nt_parse_thread_name_header(input: &[u8]) -> Result<(usize, u64), NtStatus> {
+    if input.len() != 16 {
+        return Err(NtStatus::INFO_LENGTH_MISMATCH);
+    }
+    let length = usize::from(u16::from_le_bytes(input[0..2].try_into().unwrap_or([0; 2])));
+    let maximum_length = usize::from(u16::from_le_bytes(input[2..4].try_into().unwrap_or([0; 2])));
+    let buffer = u64::from_le_bytes(input[8..16].try_into().unwrap_or([0; 8]));
+    if length & 1 != 0 || length > maximum_length {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    Ok((length, buffer))
+}
+
+#[must_use]
+pub fn nt_thread_name_length() -> usize {
+    PROOF_THREAD_NAME.length.load(Ordering::Acquire)
+}
+
+pub fn nt_commit_thread_name_length(length: usize) {
+    lock_thread_name_storage();
+    PROOF_THREAD_NAME.length.store(length, Ordering::Release);
+    unlock_thread_name_storage();
+}
+
+pub fn nt_write_thread_name_chunk(offset: usize, bytes: &[u8]) -> bool {
+    let Some(end) = offset.checked_add(bytes.len()) else {
+        return false;
+    };
+    if end > THREAD_NAME_MAX_BYTES {
+        return false;
+    }
+    lock_thread_name_storage();
+    let storage = unsafe { &mut *PROOF_THREAD_NAME.bytes.get() };
+    storage[offset..end].copy_from_slice(bytes);
+    unlock_thread_name_storage();
+    true
+}
+
+pub fn nt_read_thread_name_chunk(offset: usize, output: &mut [u8]) -> usize {
+    let length = nt_thread_name_length();
+    if offset >= length {
+        return 0;
+    }
+    let count = output.len().min(length - offset);
+    lock_thread_name_storage();
+    let storage = unsafe { &*PROOF_THREAD_NAME.bytes.get() };
+    output[..count].copy_from_slice(&storage[offset..offset + count]);
+    unlock_thread_name_storage();
+    count
+}
+
+pub fn nt_set_thread_name_bytes(bytes: &[u8]) -> NtStatus {
+    if bytes.len() > THREAD_NAME_MAX_BYTES || bytes.len() & 1 != 0 {
+        return NtStatus::INVALID_PARAMETER;
+    }
+    if bytes.len() > THREAD_NAME_MAX_BYTES {
+        return NtStatus::INVALID_PARAMETER;
+    }
+    lock_thread_name_storage();
+    let storage = unsafe { &mut *PROOF_THREAD_NAME.bytes.get() };
+    storage[..bytes.len()].copy_from_slice(bytes);
+    PROOF_THREAD_NAME
+        .length
+        .store(bytes.len(), Ordering::Release);
+    unlock_thread_name_storage();
+    NtStatus::SUCCESS
+}
+
+pub fn nt_query_thread_name_information(
+    output: &mut [u8],
+    return_length: &mut usize,
+    output_base: u64,
+) -> NtStatus {
+    let name_length = nt_thread_name_length();
+    let required = 16 + name_length;
+    if output.len() < required {
+        *return_length = required;
+        return NtStatus::BUFFER_TOO_SMALL;
+    }
+    let length16 = u16::try_from(name_length).unwrap_or(u16::MAX).to_le_bytes();
+    output[0..2].copy_from_slice(&length16);
+    output[2..4].copy_from_slice(&length16);
+    output[8..16].copy_from_slice(&output_base.wrapping_add(16).to_le_bytes());
+    let mut offset = 0usize;
+    while offset < name_length {
+        let mut chunk = [0u8; 128];
+        let count = nt_read_thread_name_chunk(offset, &mut chunk);
+        output[16 + offset..16 + offset + count].copy_from_slice(&chunk[..count]);
+        offset += count;
+    }
+    *return_length = required;
+    NtStatus::SUCCESS
+}
+
 pub const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
 pub const PROCESS_BASIC_INFORMATION_BYTES: usize = 48;
 pub const PROCESS_EXTENDED_BASIC_INFORMATION_BYTES: usize = 64;
@@ -4584,6 +4877,7 @@ pub fn thread_set_access_allowed(information_class: u32, access: u32) -> bool {
             | THREAD_BASE_PRIORITY_INFORMATION_CLASS
             | THREAD_AFFINITY_MASK_INFORMATION_CLASS
             | THREAD_PRIORITY_BOOST_INFORMATION_CLASS
+            | THREAD_NAME_INFORMATION_CLASS
     ) && access & THREAD_SET_LIMITED_INFORMATION_ACCESS != 0
     {
         return true;
@@ -4653,8 +4947,84 @@ pub fn process_query_access_allowed(information_class: u32, access: u32) -> bool
     ) && access & PROCESS_QUERY_LIMITED_INFORMATION_ACCESS != 0
 }
 
+pub fn nt_write_thread_last_system_call_information(
+    output: &mut [u8],
+    first_argument: u64,
+    system_call_number: u16,
+    wait_time: u64,
+    return_length: &mut usize,
+) -> NtStatus {
+    if output.len() != 16 && output.len() != 24 {
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    output[0..8].copy_from_slice(&first_argument.to_le_bytes());
+    output[8..10].copy_from_slice(&system_call_number.to_le_bytes());
+    if output.len() == 24 {
+        output[16..24].copy_from_slice(&wait_time.to_le_bytes());
+    }
+    *return_length = output.len();
+    NtStatus::SUCCESS
+}
+
+pub fn nt_write_thread_cycle_time_information(
+    output: &mut [u8],
+    accumulated_cycles: u64,
+    current_cycle_count: u64,
+    return_length: &mut usize,
+) -> NtStatus {
+    if output.len() != 16 {
+        return NtStatus::INFO_LENGTH_MISMATCH;
+    }
+    output[0..8].copy_from_slice(&accumulated_cycles.to_le_bytes());
+    output[8..16].copy_from_slice(&current_cycle_count.to_le_bytes());
+    *return_length = 16;
+    NtStatus::SUCCESS
+}
+
+pub fn validate_thread_teb_copy(offset: u32, count: u32) -> Result<usize, NtStatus> {
+    if count == 0 {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    let end = u64::from(offset) + u64::from(count);
+    if end > THREAD_TEB_BYTES as u64 {
+        return Err(NtStatus::INVALID_PARAMETER);
+    }
+    Ok(count as usize)
+}
+
+pub fn proof_thread_teb_byte(offset: usize) -> u8 {
+    let field = match offset {
+        0x8..=0xf => PROOF_THREAD_STACK_BASE_ADDRESS,
+        0x10..=0x17 => PROOF_THREAD_STACK_LIMIT_ADDRESS,
+        0x20..=0x27 => 0x1e00,
+        0x30..=0x37 => PROOF_THREAD_TEB_ADDRESS,
+        0x60..=0x67 => PROOF_PROCESS_PEB_ADDRESS,
+        _ => 0,
+    };
+    if field == 0 {
+        return 0;
+    }
+    let shift = (offset & 7) * 8;
+    ((field >> shift) & 0xff) as u8
+}
+
+pub fn nt_read_thread_teb_bytes(offset: u32, output: &mut [u8]) -> usize {
+    let start = offset as usize;
+    for (index, byte) in output.iter_mut().enumerate() {
+        *byte = proof_thread_teb_byte(start + index);
+    }
+    output.len()
+}
+
 #[must_use]
 pub fn thread_query_access_allowed(information_class: u32, access: u32) -> bool {
+    if information_class == THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS {
+        return access & THREAD_GET_CONTEXT_ACCESS != 0;
+    }
+    if information_class == THREAD_TEB_INFORMATION_CLASS {
+        return access & (THREAD_GET_CONTEXT_ACCESS | THREAD_SET_CONTEXT_ACCESS)
+            == (THREAD_GET_CONTEXT_ACCESS | THREAD_SET_CONTEXT_ACCESS);
+    }
     if information_class == THREAD_AM_I_LAST_THREAD_INFORMATION_CLASS {
         return true;
     }
@@ -4669,11 +5039,14 @@ pub fn thread_query_access_allowed(information_class: u32, access: u32) -> bool 
             | THREAD_IS_TERMINATED_INFORMATION_CLASS
             | THREAD_IO_PRIORITY_INFORMATION_CLASS
             | THREAD_PAGE_PRIORITY_INFORMATION_CLASS
+            | THREAD_CYCLE_TIME_INFORMATION_CLASS
             | THREAD_ACTUAL_BASE_PRIORITY_INFORMATION_CLASS
             | THREAD_IDEAL_PROCESSOR_EX_INFORMATION_CLASS
             | THREAD_SUSPEND_COUNT_INFORMATION_CLASS
             | THREAD_HETEROGENEOUS_CPU_POLICY_INFORMATION_CLASS
             | THREAD_SELECTED_CPU_SETS_INFORMATION_CLASS
+            | THREAD_NAME_INFORMATION_CLASS
+            | THREAD_SYSTEM_THREAD_INFORMATION_CLASS
             | THREAD_DYNAMIC_CODE_POLICY_INFORMATION_CLASS
             | THREAD_EXPLICIT_CASE_SENSITIVITY_INFORMATION_CLASS
             | THREAD_SUBSYSTEM_INFORMATION_CLASS
@@ -4837,6 +5210,16 @@ pub fn validate_thread_query_class_length(
         THREAD_BASIC_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         THREAD_TIMES_INFORMATION_CLASS if length == THREAD_TIMES_INFORMATION_BYTES => Ok(()),
         THREAD_TIMES_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS if length == 8 => Ok(()),
+        THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS => {
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        }
+        THREAD_SYSTEM_THREAD_INFORMATION_CLASS
+            if length == THREAD_SYSTEM_THREAD_INFORMATION_BYTES =>
+        {
+            Ok(())
+        }
+        THREAD_SYSTEM_THREAD_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         THREAD_PERFORMANCE_COUNT_INFORMATION_CLASS if length == 8 => Ok(()),
         THREAD_PERFORMANCE_COUNT_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         THREAD_AM_I_LAST_THREAD_INFORMATION_CLASS
@@ -4881,6 +5264,20 @@ pub fn validate_thread_query_class_length(
         THREAD_COUNTER_PROFILING_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
         THREAD_CPU_ACCOUNTING_INFORMATION_CLASS if length != 0 => Ok(()),
         THREAD_CPU_ACCOUNTING_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS if length == 16 || length == 24 => Ok(()),
+        THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_CYCLE_TIME_INFORMATION_CLASS if length == 16 => Ok(()),
+        THREAD_CYCLE_TIME_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_TEB_INFORMATION_CLASS if length == THREAD_TEB_INFORMATION_BYTES => Ok(()),
+        THREAD_TEB_INFORMATION_CLASS => Err(NtStatus::INFO_LENGTH_MISMATCH),
+        THREAD_CONTAINER_ID_INFORMATION_CLASS | THREAD_WORK_ON_BEHALF_TICKET_INFORMATION_CLASS
+            if length == 16 =>
+        {
+            Ok(())
+        }
+        THREAD_CONTAINER_ID_INFORMATION_CLASS | THREAD_WORK_ON_BEHALF_TICKET_INFORMATION_CLASS => {
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        }
         THREAD_GROUP_INFORMATION_CLASS | THREAD_ACTUAL_GROUP_AFFINITY_INFORMATION_CLASS
             if length == 16 =>
         {
@@ -4889,6 +5286,7 @@ pub fn validate_thread_query_class_length(
         THREAD_GROUP_INFORMATION_CLASS | THREAD_ACTUAL_GROUP_AFFINITY_INFORMATION_CLASS => {
             Err(NtStatus::INFO_LENGTH_MISMATCH)
         }
+        THREAD_NAME_INFORMATION_CLASS => Ok(()),
         THREAD_SELECTED_CPU_SETS_INFORMATION_CLASS
             if length == 0 || (length <= 256 && length & 7 == 0) =>
         {
@@ -4904,6 +5302,69 @@ pub fn nt_query_thread_basic_information(
     output: &mut [u8],
     return_length: &mut usize,
 ) -> NtStatus {
+    let state = proof_thread_mutable_state_snapshot();
+    nt_query_thread_basic_information_with_state(&state, information_class, output, return_length)
+}
+
+pub fn nt_query_thread_basic_information_with_state(
+    state: &ProofThreadMutableState,
+    information_class: u32,
+    output: &mut [u8],
+    return_length: &mut usize,
+) -> NtStatus {
+    if information_class == THREAD_NAME_INFORMATION_CLASS {
+        return nt_query_thread_name_information(output, return_length, 0);
+    }
+    if information_class == THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS {
+        if output.len() != 8 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output.copy_from_slice(&PROOF_THREAD_START_ADDRESS.to_le_bytes());
+        *return_length = 8;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == THREAD_SYSTEM_THREAD_INFORMATION_CLASS {
+        if output.len() != THREAD_SYSTEM_THREAD_INFORMATION_BYTES {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        output[0..8].copy_from_slice(&0u64.to_le_bytes());
+        output[8..16].copy_from_slice(&0u64.to_le_bytes());
+        output[16..24].copy_from_slice(&PROOF_PROCESS_CREATION_TIME.to_le_bytes());
+        output[24..28].copy_from_slice(&0u32.to_le_bytes());
+        output[32..40].copy_from_slice(&PROOF_THREAD_START_ADDRESS.to_le_bytes());
+        output[40..48].copy_from_slice(&PROOF_THREAD_OWNER_PROCESS_UNIQUE_ID.to_le_bytes());
+        output[48..56].copy_from_slice(&PROOF_THREAD_UNIQUE_ID.to_le_bytes());
+        output[56..60].copy_from_slice(&state.priority().to_le_bytes());
+        let actual_base = state.actual_base_priority();
+        output[60..64].copy_from_slice(&actual_base.to_le_bytes());
+        output[64..68].copy_from_slice(&0u32.to_le_bytes());
+        output[68..72].copy_from_slice(&2u32.to_le_bytes());
+        output[72..76].copy_from_slice(&6u32.to_le_bytes());
+        *return_length = THREAD_SYSTEM_THREAD_INFORMATION_BYTES;
+        return NtStatus::SUCCESS;
+    }
+    if information_class == THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS {
+        return nt_write_thread_last_system_call_information(output, 0x198, 4, 0, return_length);
+    }
+    if information_class == THREAD_CYCLE_TIME_INFORMATION_CLASS {
+        return nt_write_thread_cycle_time_information(output, 0, 0, return_length);
+    }
+    if matches!(
+        information_class,
+        THREAD_CONTAINER_ID_INFORMATION_CLASS | THREAD_WORK_ON_BEHALF_TICKET_INFORMATION_CLASS
+    ) {
+        if output.len() != 16 {
+            return NtStatus::INFO_LENGTH_MISMATCH;
+        }
+        let value = if information_class == THREAD_CONTAINER_ID_INFORMATION_CLASS {
+            &PROOF_THREAD_CONTAINER_ID
+        } else {
+            &PROOF_THREAD_WORK_ON_BEHALF_TICKET
+        };
+        output.copy_from_slice(value);
+        *return_length = 16;
+        return NtStatus::SUCCESS;
+    }
     if matches!(
         information_class,
         THREAD_GROUP_INFORMATION_CLASS | THREAD_ACTUAL_GROUP_AFFINITY_INFORMATION_CLASS
@@ -4912,11 +5373,7 @@ pub fn nt_query_thread_basic_information(
             return NtStatus::INFO_LENGTH_MISMATCH;
         }
         output.fill(0);
-        output[0..8].copy_from_slice(
-            &PROOF_THREAD_AFFINITY_MASK
-                .load(Ordering::Relaxed)
-                .to_le_bytes(),
-        );
+        output[0..8].copy_from_slice(&state.affinity_mask().to_le_bytes());
         *return_length = 16;
         return NtStatus::SUCCESS;
     }
@@ -4935,15 +5392,9 @@ pub fn nt_query_thread_basic_information(
             return NtStatus::INFO_LENGTH_MISMATCH;
         }
         let value: u32 = match information_class {
-            THREAD_PAGE_PRIORITY_INFORMATION_CLASS => {
-                PROOF_THREAD_PAGE_PRIORITY.load(Ordering::Relaxed)
-            }
-            THREAD_ACTUAL_BASE_PRIORITY_INFORMATION_CLASS => {
-                (6 + (PROOF_THREAD_BASE_PRIORITY.load(Ordering::Relaxed) as i32)) as u32
-            }
-            THREAD_IDEAL_PROCESSOR_EX_INFORMATION_CLASS => {
-                PROOF_THREAD_IDEAL_PROCESSOR.load(Ordering::Relaxed) << 16
-            }
+            THREAD_PAGE_PRIORITY_INFORMATION_CLASS => state.page_priority(),
+            THREAD_ACTUAL_BASE_PRIORITY_INFORMATION_CLASS => state.actual_base_priority(),
+            THREAD_IDEAL_PROCESSOR_EX_INFORMATION_CLASS => state.ideal_processor() << 16,
             THREAD_HETEROGENEOUS_CPU_POLICY_INFORMATION_CLASS => 5,
             _ => 0,
         };
@@ -4998,19 +5449,13 @@ pub fn nt_query_thread_basic_information(
         }
         output.fill(0);
         if information_class == THREAD_HIDE_FROM_DEBUGGER_INFORMATION_CLASS {
-            output[0] = PROOF_THREAD_HIDE_FROM_DEBUGGER.load(Ordering::Relaxed) as u8;
+            output[0] = state.hide_from_debugger() as u8;
         }
         if needed == 4 {
             let value = match information_class {
-                THREAD_PRIORITY_BOOST_INFORMATION_CLASS => {
-                    PROOF_THREAD_PRIORITY_BOOST_STATE.load(Ordering::Relaxed)
-                }
-                THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS => {
-                    PROOF_THREAD_BREAK_ON_TERMINATION.load(Ordering::Relaxed)
-                }
-                THREAD_IO_PRIORITY_INFORMATION_CLASS => {
-                    PROOF_THREAD_IO_PRIORITY.load(Ordering::Relaxed)
-                }
+                THREAD_PRIORITY_BOOST_INFORMATION_CLASS => state.priority_boost(),
+                THREAD_BREAK_ON_TERMINATION_INFORMATION_CLASS => state.break_on_termination(),
+                THREAD_IO_PRIORITY_INFORMATION_CLASS => state.io_priority(),
                 _ => 0,
             };
             output[0..4].copy_from_slice(&value.to_le_bytes());
@@ -5036,17 +5481,9 @@ pub fn nt_query_thread_basic_information(
     output[0..4].copy_from_slice(&0x103u32.to_le_bytes());
     output[16..24].copy_from_slice(&4u64.to_le_bytes());
     output[24..32].copy_from_slice(&2u64.to_le_bytes());
-    output[32..40].copy_from_slice(
-        &PROOF_THREAD_AFFINITY_MASK
-            .load(Ordering::Relaxed)
-            .to_le_bytes(),
-    );
-    output[40..44].copy_from_slice(&PROOF_THREAD_PRIORITY.load(Ordering::Relaxed).to_le_bytes());
-    output[44..48].copy_from_slice(
-        &PROOF_THREAD_BASE_PRIORITY
-            .load(Ordering::Relaxed)
-            .to_le_bytes(),
-    );
+    output[32..40].copy_from_slice(&state.affinity_mask().to_le_bytes());
+    output[40..44].copy_from_slice(&state.priority().to_le_bytes());
+    output[44..48].copy_from_slice(&state.base_priority().to_le_bytes());
     *return_length = THREAD_BASIC_INFORMATION_BYTES;
     NtStatus::SUCCESS
 }
@@ -10978,6 +11415,338 @@ mod tests {
             nt_set_process_priority_boost(&[0; 3]),
             NtStatus::INFO_LENGTH_MISMATCH
         );
+    }
+
+    #[test]
+    fn last_system_call_and_cycle_time_queries_write_exact_layouts() {
+        let mut output = [0xa5u8; 24];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_write_thread_last_system_call_information(
+                &mut output[..16],
+                0x198,
+                4,
+                0x98968,
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 16);
+        assert_eq!(u64::from_le_bytes(output[0..8].try_into().unwrap()), 0x198);
+        assert_eq!(u16::from_le_bytes(output[8..10].try_into().unwrap()), 4);
+        assert_eq!(&output[10..16], &[0xa5; 6]);
+        output = [0xa5u8; 24];
+        assert_eq!(
+            nt_write_thread_last_system_call_information(
+                &mut output[..24],
+                0x198,
+                4,
+                0x98968,
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 24);
+        assert_eq!(&output[10..16], &[0xa5; 6]);
+        assert_eq!(
+            u64::from_le_bytes(output[16..24].try_into().unwrap()),
+            0x98968
+        );
+        assert_eq!(
+            nt_write_thread_last_system_call_information(
+                &mut output[..20],
+                0x198,
+                4,
+                0x98968,
+                &mut return_length,
+            ),
+            NtStatus::INFO_LENGTH_MISMATCH
+        );
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS, 16),
+            Ok(())
+        );
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS, 24),
+            Ok(())
+        );
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS, 20),
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        );
+        assert!(thread_query_access_allowed(
+            THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS,
+            THREAD_GET_CONTEXT_ACCESS
+        ));
+        assert!(!thread_query_access_allowed(
+            THREAD_LAST_SYSTEM_CALL_INFORMATION_CLASS,
+            THREAD_QUERY_INFORMATION_ACCESS
+        ));
+
+        assert_eq!(
+            nt_write_thread_cycle_time_information(
+                &mut output[..16],
+                0x6065a,
+                0xf7382531706,
+                &mut return_length
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 16);
+        assert_eq!(
+            u64::from_le_bytes(output[0..8].try_into().unwrap()),
+            0x6065a
+        );
+        assert_eq!(
+            u64::from_le_bytes(output[8..16].try_into().unwrap()),
+            0xf7382531706
+        );
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_CYCLE_TIME_INFORMATION_CLASS, 16),
+            Ok(())
+        );
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_CYCLE_TIME_INFORMATION_CLASS, 24),
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        );
+        assert!(thread_query_access_allowed(
+            THREAD_CYCLE_TIME_INFORMATION_CLASS,
+            THREAD_QUERY_INFORMATION_ACCESS
+        ));
+        assert!(thread_query_access_allowed(
+            THREAD_CYCLE_TIME_INFORMATION_CLASS,
+            THREAD_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
+        assert!(!thread_query_access_allowed(
+            THREAD_CYCLE_TIME_INFORMATION_CLASS,
+            THREAD_GET_CONTEXT_ACCESS
+        ));
+    }
+
+    #[test]
+    fn thread_teb_copy_validation_and_fixed_fields_match_proof_layout() {
+        assert_eq!(validate_thread_teb_copy(0, 1), Ok(1));
+        assert_eq!(
+            validate_thread_teb_copy(0, THREAD_TEB_BYTES as u32),
+            Ok(THREAD_TEB_BYTES)
+        );
+        assert_eq!(
+            validate_thread_teb_copy((THREAD_TEB_BYTES - 1) as u32, 1),
+            Ok(1)
+        );
+        assert_eq!(
+            validate_thread_teb_copy(0, 0),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            validate_thread_teb_copy(0, THREAD_TEB_BYTES as u32 + 1),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            validate_thread_teb_copy((THREAD_TEB_BYTES - 1) as u32, 2),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        assert_eq!(
+            validate_thread_teb_copy(u32::MAX, 1),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+
+        let mut bytes = [0u8; 8];
+        assert_eq!(nt_read_thread_teb_bytes(0x8, &mut bytes), 8);
+        assert_eq!(u64::from_le_bytes(bytes), PROOF_THREAD_STACK_BASE_ADDRESS);
+        assert_eq!(nt_read_thread_teb_bytes(0x10, &mut bytes), 8);
+        assert_eq!(u64::from_le_bytes(bytes), PROOF_THREAD_STACK_LIMIT_ADDRESS);
+        assert_eq!(nt_read_thread_teb_bytes(0x30, &mut bytes), 8);
+        assert_eq!(u64::from_le_bytes(bytes), PROOF_THREAD_TEB_ADDRESS);
+        assert_eq!(nt_read_thread_teb_bytes(0x60, &mut bytes), 8);
+        assert_eq!(u64::from_le_bytes(bytes), PROOF_PROCESS_PEB_ADDRESS);
+
+        let required = THREAD_GET_CONTEXT_ACCESS | THREAD_SET_CONTEXT_ACCESS;
+        assert!(thread_query_access_allowed(
+            THREAD_TEB_INFORMATION_CLASS,
+            required
+        ));
+        assert!(thread_query_access_allowed(
+            THREAD_TEB_INFORMATION_CLASS,
+            THREAD_ALL_ACCESS
+        ));
+        for access in [
+            0,
+            THREAD_GET_CONTEXT_ACCESS,
+            THREAD_SET_CONTEXT_ACCESS,
+            THREAD_QUERY_INFORMATION_ACCESS,
+            THREAD_QUERY_LIMITED_INFORMATION_ACCESS,
+        ] {
+            assert!(!thread_query_access_allowed(
+                THREAD_TEB_INFORMATION_CLASS,
+                access
+            ));
+        }
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_TEB_INFORMATION_CLASS, 16),
+            Ok(())
+        );
+        assert_eq!(
+            validate_thread_query_class_length(THREAD_TEB_INFORMATION_CLASS, 15),
+            Err(NtStatus::INFO_LENGTH_MISMATCH)
+        );
+    }
+
+    #[test]
+    fn container_and_work_ticket_queries_write_opaque_fixed_sixteen_byte_values() {
+        for (class, expected) in [
+            (
+                THREAD_CONTAINER_ID_INFORMATION_CLASS,
+                PROOF_THREAD_CONTAINER_ID,
+            ),
+            (
+                THREAD_WORK_ON_BEHALF_TICKET_INFORMATION_CLASS,
+                PROOF_THREAD_WORK_ON_BEHALF_TICKET,
+            ),
+        ] {
+            let mut output = [0xa5u8; 16];
+            let mut return_length = 0usize;
+            assert_eq!(
+                nt_query_thread_basic_information(class, &mut output, &mut return_length),
+                NtStatus::SUCCESS
+            );
+            assert_eq!(output, expected);
+            assert_eq!(return_length, 16);
+            assert!(expected.iter().any(|byte| *byte != 0));
+            assert_eq!(validate_thread_query_class_length(class, 16), Ok(()));
+            assert_eq!(
+                validate_thread_query_class_length(class, 15),
+                Err(NtStatus::INFO_LENGTH_MISMATCH)
+            );
+        }
+        assert_eq!(
+            u64::from_le_bytes(
+                PROOF_THREAD_WORK_ON_BEHALF_TICKET[8..16]
+                    .try_into()
+                    .unwrap()
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn thread_execution_metadata_queries_write_exact_sparse_layouts() {
+        let mut start = [0xa5u8; 8];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_thread_basic_information(
+                THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS,
+                &mut start,
+                &mut return_length
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(start, PROOF_THREAD_START_ADDRESS.to_le_bytes());
+        assert_eq!(return_length, 8);
+        assert!(thread_query_access_allowed(
+            THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS,
+            THREAD_QUERY_INFORMATION_ACCESS
+        ));
+        assert!(!thread_query_access_allowed(
+            THREAD_QUERY_SET_WIN32_START_ADDRESS_INFORMATION_CLASS,
+            THREAD_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
+
+        let mut output = [0xa5u8; THREAD_SYSTEM_THREAD_INFORMATION_BYTES];
+        return_length = 0;
+        assert_eq!(
+            nt_query_thread_basic_information(
+                THREAD_SYSTEM_THREAD_INFORMATION_CLASS,
+                &mut output,
+                &mut return_length
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, THREAD_SYSTEM_THREAD_INFORMATION_BYTES);
+        assert_eq!(output[0..16], [0; 16]);
+        assert_eq!(output[16..24], PROOF_PROCESS_CREATION_TIME.to_le_bytes());
+        assert_eq!(output[24..28], [0; 4]);
+        assert_eq!(output[28..32], [0xa5; 4]);
+        assert_eq!(output[32..40], PROOF_THREAD_START_ADDRESS.to_le_bytes());
+        assert_eq!(
+            output[40..48],
+            PROOF_THREAD_OWNER_PROCESS_UNIQUE_ID.to_le_bytes()
+        );
+        assert_eq!(output[48..56], PROOF_THREAD_UNIQUE_ID.to_le_bytes());
+        assert_eq!(
+            output[56..60],
+            PROOF_THREAD_PRIORITY.load(Ordering::Relaxed).to_le_bytes()
+        );
+        let actual_base = (6 + (PROOF_THREAD_BASE_PRIORITY.load(Ordering::Relaxed) as i32)) as u32;
+        assert_eq!(output[60..64], actual_base.to_le_bytes());
+        assert_eq!(output[64..68], 0u32.to_le_bytes());
+        assert_eq!(output[68..72], 2u32.to_le_bytes());
+        assert_eq!(output[72..76], 6u32.to_le_bytes());
+        assert_eq!(output[76..80], [0xa5; 4]);
+        assert!(thread_query_access_allowed(
+            THREAD_SYSTEM_THREAD_INFORMATION_CLASS,
+            THREAD_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
+    }
+
+    #[test]
+    fn thread_name_information_round_trips_unicode_bytes_and_short_buffer_behavior() {
+        let mut header = [0u8; 16];
+        header[0..2].copy_from_slice(&6u16.to_le_bytes());
+        header[2..4].copy_from_slice(&7u16.to_le_bytes());
+        header[8..16].copy_from_slice(&0x1000u64.to_le_bytes());
+        assert_eq!(nt_parse_thread_name_header(&header), Ok((6, 0x1000)));
+        header[0] = 5;
+        header[2] = 5;
+        assert_eq!(
+            nt_parse_thread_name_header(&header),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+        header[0] = 6;
+        header[2] = 2;
+        assert_eq!(
+            nt_parse_thread_name_header(&header),
+            Err(NtStatus::INVALID_PARAMETER)
+        );
+
+        let name = [0x61, 0, 0x62, 0, 0x63, 0];
+        assert_eq!(nt_set_thread_name_bytes(&name), NtStatus::SUCCESS);
+        let mut output = [0xa5u8; 32];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_thread_name_information(&mut output[..21], &mut return_length, 0x2000),
+            NtStatus::BUFFER_TOO_SMALL
+        );
+        assert_eq!(return_length, 22);
+        assert!(output[..21].iter().all(|byte| *byte == 0xa5));
+        assert_eq!(
+            nt_query_thread_name_information(&mut output, &mut return_length, 0x2000),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 22);
+        assert_eq!(output[0..4], [6, 0, 6, 0]);
+        assert_eq!(output[4..8], [0xa5; 4]);
+        assert_eq!(output[8..16], 0x2010u64.to_le_bytes());
+        assert_eq!(output[16..22], name);
+        assert!(output[22..].iter().all(|byte| *byte == 0xa5));
+        assert!(thread_set_access_allowed(
+            THREAD_NAME_INFORMATION_CLASS,
+            THREAD_SET_LIMITED_INFORMATION_ACCESS
+        ));
+        assert!(thread_query_access_allowed(
+            THREAD_NAME_INFORMATION_CLASS,
+            THREAD_QUERY_LIMITED_INFORMATION_ACCESS
+        ));
+        assert_eq!(nt_set_thread_name_bytes(&[]), NtStatus::SUCCESS);
+        return_length = 0;
+        output.fill(0xa5);
+        assert_eq!(
+            nt_query_thread_name_information(&mut output, &mut return_length, 0x2000),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(return_length, 16);
+        assert_eq!(output[0..4], [0; 4]);
+        assert_eq!(output[8..16], 0x2010u64.to_le_bytes());
     }
 
     #[test]
@@ -18891,5 +19660,93 @@ mod tests {
             nt_set_wnf_process_notification_event_validation(&objects, &handles, 0),
             NtStatus::INVALID_HANDLE
         );
+    }
+    #[test]
+    fn mutable_thread_state_is_independent_per_state_object() {
+        let mut first = ProofThreadMutableState::new();
+        let mut second = ProofThreadMutableState::new();
+        assert_eq!(
+            first.set_mutable_scalar_value(THREAD_PRIORITY_BOOST_INFORMATION_CLASS, 1),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            first.set_mutable_scalar_value(THREAD_IO_PRIORITY_INFORMATION_CLASS, 2),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            first.set_mutable_scalar_value(THREAD_PAGE_PRIORITY_INFORMATION_CLASS, 5),
+            NtStatus::SUCCESS
+        );
+        first.set_hide_from_debugger();
+        assert_eq!(
+            second.set_mutable_scalar_value(THREAD_IO_PRIORITY_INFORMATION_CLASS, 0),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(
+            second.set_mutable_scalar_value(THREAD_PAGE_PRIORITY_INFORMATION_CLASS, 1),
+            NtStatus::SUCCESS
+        );
+
+        let mut output = [0u8; 48];
+        let mut return_length = 0usize;
+        assert_eq!(
+            nt_query_thread_basic_information_with_state(
+                &first,
+                THREAD_PRIORITY_BOOST_INFORMATION_CLASS,
+                &mut output[..4],
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u32::from_le_bytes(output[..4].try_into().unwrap()), 1);
+        assert_eq!(
+            nt_query_thread_basic_information_with_state(
+                &second,
+                THREAD_PRIORITY_BOOST_INFORMATION_CLASS,
+                &mut output[..4],
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u32::from_le_bytes(output[..4].try_into().unwrap()), 0);
+        assert_eq!(
+            nt_query_thread_basic_information_with_state(
+                &first,
+                THREAD_IO_PRIORITY_INFORMATION_CLASS,
+                &mut output[..4],
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u32::from_le_bytes(output[..4].try_into().unwrap()), 2);
+        assert_eq!(
+            nt_query_thread_basic_information_with_state(
+                &second,
+                THREAD_IO_PRIORITY_INFORMATION_CLASS,
+                &mut output[..4],
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(u32::from_le_bytes(output[..4].try_into().unwrap()), 0);
+        assert_eq!(
+            nt_query_thread_basic_information_with_state(
+                &first,
+                THREAD_HIDE_FROM_DEBUGGER_INFORMATION_CLASS,
+                &mut output[..1],
+                &mut return_length,
+            ),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(output[0], 1);
+
+        assert_eq!(
+            first.set_priority_affinity_value(THREAD_AFFINITY_MASK_INFORMATION_CLASS, 2),
+            NtStatus::SUCCESS
+        );
+        assert_eq!(first.affinity_mask(), 2);
+        assert_eq!(first.ideal_processor(), 1);
+        assert_eq!(second.affinity_mask(), 1);
+        assert_eq!(second.ideal_processor(), 0);
     }
 }

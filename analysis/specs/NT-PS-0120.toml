@@ -1,0 +1,20 @@
+id = "NT-PS-0120"
+title = "Cross-thread mutable scheduling state independence"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["scripts/probe_nt_thread_cross_thread_state.py: Windows cross-thread evidence", "cargo test --workspace: mutable state validation regression", "scripts/run_boot_proof.py: QEMU/OVMF regression proof"]
+
+[behavior]
+summary = "Mutable scheduling state belongs to each thread object, not to the calling thread or a process-global slot. Mutating priority, base priority, affinity, ideal processor, hide-from-debugger, thread name, priority boost, I/O priority, or page priority through one real thread handle does not alter another suspended thread's queried state. Priority and base priority interact: setting base priority recomputes the effective priority from the process base, so a later base-priority change can overwrite a previously requested priority. Ideal-processor mutation returns the prior ideal processor as the NTSTATUS value even when nonzero, while affinity changes can reselect the ideal processor when it falls outside the new mask. PROJECTNORTH must resolve the target thread object before mutation or query and use that object's state for both pseudo-handle and real-handle operations."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "two distinct suspended thread objects", "process affinity mask containing the tested processors"]
+requirements = ["store mutable scheduling state and thread names per proof scheduler thread object", "resolve real handles through object identity metadata before query or mutation", "resolve the current-thread pseudo-handle to the executing thread", "preserve exact validation and access ordering from NT-PS-0111 and NT-PS-0112", "preserve priority/base-priority and affinity/ideal-processor interactions"]
+uncertainty = ["the fixed proof model has two cooperative uniprocessor threads and a fixed process affinity mask, so real multiprocessor group affinity and dynamic process affinity interactions remain incomplete; suspend counts, termination state, TEBs, and scheduler side effects of priority/affinity remain outside this slice"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0120-blackbox-thread-cross-thread-state.json"
+script = "scripts/probe_nt_thread_cross_thread_state.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. BreakOnTermination was not mutated because nonzero termination semantics can be system-disruptive; existing NT-PS-0111 evidence covers its validation and scalar storage behavior."

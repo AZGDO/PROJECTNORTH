@@ -1,0 +1,20 @@
+id = "NT-PS-0115"
+title = "Thread start-address and system-thread information queries"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "high"
+implementation = "crates/north-core/src/system_calls.rs"
+tests = ["scripts/probe_nt_thread_execution_metadata_query.py: Windows query evidence", "cargo test --workspace: sparse execution metadata layout", "scripts/run_boot_proof.py: syscall regression proof"]
+
+[behavior]
+summary = "NtQueryInformationThread class 9 (ThreadQuerySetWin32StartAddress) requires exactly eight output bytes and four-byte output alignment. It requires THREAD_QUERY_INFORMATION; THREAD_QUERY_LIMITED_INFORMATION alone is denied. Successful output is the fixed proof thread Win32 start address and ReturnLength is eight. Class 40 (ThreadSystemThreadInformation) requires exactly eighty output bytes and four-byte output alignment. It accepts either full or limited thread query access. Successful output serializes the x64 SYSTEM_THREAD_INFORMATION layout: kernel time at bytes zero through seven, user time at eight through fifteen, creation time at sixteen through twenty-three, wait time at twenty-four through twenty-seven, start address at thirty-two through thirty-nine, process and thread client IDs at forty through fifty-five, dynamic priority at fifty-six through fifty-nine, effective base priority at sixty through sixty-three, context-switch count at sixty-four through sixty-seven, thread state at sixty-eight through seventy-one, and wait reason at seventy-two through seventy-five. Padding bytes twenty-eight through thirty-one and seventy-six through seventy-nine are not written and retain caller memory. Dynamic and effective base priorities reflect the mutable priority and base-priority state established in NT-PS-0112. In the fixed proof model times, wait time, context switches, and accounting remain zero; state is running (two), wait reason is six, and identity/start addresses are fixed. Both classes write ReturnLength on success, accept a null ReturnLength pointer, return STATUS_ACCESS_VIOLATION for a null canonical output buffer, perform length validation before handle validation, perform alignment validation before handle validation, return STATUS_INVALID_HANDLE for bogus canonical handles, and return STATUS_OBJECT_TYPE_MISMATCH when the process pseudo-handle is used for a thread query."
+preconditions = ["x64 ntdll behavior on the probed Windows build", "single fixed running proof thread", "fixed proof thread/process identity and start address", "thread state, wait reason, timing, and context-switch accounting are proof constants rather than live scheduler data"]
+requirements = ["implement exact eight-byte class 9 serialization and full-query access requirement", "implement exact eighty-byte class 40 serialization", "preserve architecture padding bytes in class 40 output", "reflect mutable dynamic and effective base priority", "implement exact length, alignment, access, null-output, optional ReturnLength, handle-validation ordering, and pseudo-handle type mismatch behavior"]
+uncertainty = ["real per-thread start addresses, creation times, kernel/user cycle accounting, wait time, wait reasons, context switches, scheduler states, client IDs, multiple thread objects, class-40 fields for non-current handles, and ring3 end-to-end query proof remain missing; fixed proof values are structural compatibility placeholders rather than live scheduler accounting"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0115-blackbox-thread-execution-metadata-query.json"
+script = "scripts/probe_nt_thread_execution_metadata_query.py"
+notes = "Controlled Windows black-box probe uses externally visible ntdll behavior only. SYSTEM_THREAD_INFORMATION field naming is corroborated by the public independent phnt header inventory; no implementation code is copied."

@@ -1,0 +1,20 @@
+id = "NT-PS-0119"
+title = "Proof-thread object identity"
+state = "specified"
+owner = "process"
+target_versions = ["windows-11-24h2-x64"]
+evidence_class = "black-box"
+confidence = "medium"
+implementation = "crates/north-boot/src/lib.rs"
+tests = ["cargo test --workspace: object/scheduler regression tests", "scripts/run_boot_proof.py: QEMU/OVMF two-thread regression proof"]
+
+[behavior]
+summary = "A real thread handle refers to the thread identity that existed when the handle was created or opened. The current-thread pseudo-handle is resolution syntax, not an object identity: duplicating it in different cooperating threads must produce handles to different thread objects, and subsequent cross-thread queries must target the original thread rather than whichever thread happens to execute the query. PROJECTNORTH's fixed proof model therefore lazily creates one object-table thread object for each of the two cooperative ring3 scheduler threads and stores the scheduler-thread index in object metadata. Class 21 current-target rejection and class 21/23 target accounting use that object identity when a real handle is supplied. Thread identity metadata is an internal proof-model mapping and is not a claim about undocumented Windows ETHREAD layout."
+preconditions = ["two cooperative proof scheduler threads", "fixed-capacity object table", "single proof process"]
+requirements = ["create distinct lazy object-table identities for proof scheduler threads zero and one", "resolve current-thread pseudo-handle duplication using the executing scheduler thread", "use real-handle object metadata for cross-thread class 21 identity checks", "use real-handle object metadata for class 23 cycle-accounting targets", "preserve existing fixed proof behavior for classes not yet modeled per-thread"]
+uncertainty = ["NtOpenThread client IDs remain fixed proof values rather than complete process/thread ID assignment; token impersonation tables still use scheduler indexes directly; most scalar mutable thread state remains global rather than per-object; waiter pinning, thread termination lifetime, and multiprocessor identity semantics are not yet modeled"]
+
+[provenance]
+evidence = "analysis/evidence/NT-PS-0118-blackbox-thread-syscall-cycle-query.json"
+script = "scripts/probe_nt_thread_syscall_cycle_query.py"
+notes = "The controlling behavioral evidence is the NT-PS-0118 result that a real full-access handle to the executing thread is rejected like the current-thread pseudo-handle while a real handle to another thread is accepted. Public handle/pseudo-handle contracts corroborate identity semantics. No target implementation code is used."
