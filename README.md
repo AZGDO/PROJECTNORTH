@@ -66,6 +66,7 @@ analysis/              local evidence/specification workspace; binaries are not 
 ## Documentation
 
 - [ROADMAP.md](ROADMAP.md) — full phased implementation and validation plan
+- [docs/kernel-status.md](docs/kernel-status.md) — current kernel status snapshot and parallel subsystem ownership map
 - [AGENTS.md](AGENTS.md) — mandatory working rules for humans and AI agents
 - [docs/research.md](docs/research.md) — research base and source evaluation
 - [docs/architecture.md](docs/architecture.md) — target decomposition and crate boundaries
