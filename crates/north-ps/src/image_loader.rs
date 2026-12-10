@@ -223,4 +223,192 @@ mod tests {
         );
         assert_eq!(process.address_space().mapped_page_count(), 0);
     }
+
+    // Malformed images must be rejected by the pipeline stage that owns each
+    // failure, and a rejected load must leave no mapped pages or reservations.
+
+    const SPACE_PAGES: usize = 4;
+
+    fn load_with(
+        data: &[u8],
+        frames: &[u64],
+        policy: ImageBasePolicy,
+    ) -> (Result<ImageLoadSummary, ImageLoadError>, usize, u64) {
+        let mut table = crate::ProcessTable::<1, 8, 4, 2>::new();
+        let process_index = table
+            .create_process(None, PREFERRED_BASE / PAGE_SIZE, SPACE_PAGES as u64)
+            .unwrap();
+        let process = table.process_mut(process_index).unwrap();
+        let mut physical_bytes = vec![0; 0x20 * PAGE_SIZE as usize];
+        let mut physical = HostMemory {
+            bytes: &mut physical_bytes,
+        };
+        let modules = ModuleTable::<1>::new();
+        let result =
+            load_image_into_process(process, data, frames, &modules, &mut physical, policy);
+        let space = process.address_space();
+        (result, space.mapped_page_count(), space.free_pages())
+    }
+
+    fn assert_clean_rejection(data: &[u8], expected: ImageLoadError) {
+        let (result, mapped, free) = load_with(data, &[8, 9], ImageBasePolicy::RequirePreferred);
+        assert_eq!(result, Err(expected));
+        assert_eq!(mapped, 0, "rejected load must not leave mapped pages");
+        assert_eq!(
+            free, SPACE_PAGES as u64,
+            "rejected load must not leave reserved pages"
+        );
+    }
+
+    #[test]
+    fn truncated_dos_header_is_rejected_before_any_mapping() {
+        assert_clean_rejection(&[], ImageLoadError::Pe(PeError::InvalidDosMagic));
+        let short = [DOS_MAGIC.to_le_bytes()[0], DOS_MAGIC.to_le_bytes()[1], 0];
+        assert_clean_rejection(&short, ImageLoadError::Pe(PeError::InvalidDosMagic));
+    }
+
+    #[test]
+    fn bad_dos_and_pe_signatures_are_rejected_explicitly() {
+        let mut bad_dos = fixture();
+        bad_dos[0..2].copy_from_slice(&0x1234u16.to_le_bytes());
+        assert_clean_rejection(&bad_dos, ImageLoadError::Pe(PeError::InvalidDosMagic));
+
+        let mut bad_pe = fixture();
+        bad_pe[0x80..0x84].copy_from_slice(&0xdead_beefu32.to_le_bytes());
+        assert_clean_rejection(&bad_pe, ImageLoadError::Pe(PeError::InvalidPeSignature));
+    }
+
+    #[test]
+    fn non_amd64_machine_is_rejected() {
+        let mut data = fixture();
+        data[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        assert_clean_rejection(&data, ImageLoadError::Pe(PeError::UnsupportedMachine));
+    }
+
+    #[test]
+    fn unsupported_optional_header_shapes_are_rejected() {
+        let mut wrong_magic = fixture();
+        wrong_magic[0x98..0x9a].copy_from_slice(&0x010bu16.to_le_bytes());
+        assert_clean_rejection(
+            &wrong_magic,
+            ImageLoadError::Pe(PeError::UnsupportedOptionalHeader),
+        );
+
+        let mut undersized = fixture();
+        undersized[0x94..0x96].copy_from_slice(&100u16.to_le_bytes());
+        assert_clean_rejection(
+            &undersized,
+            ImageLoadError::Pe(PeError::UnsupportedOptionalHeader),
+        );
+    }
+
+    #[test]
+    fn e_lfanew_past_end_of_file_is_truncated() {
+        let mut data = fixture();
+        data[0x3c..0x40].copy_from_slice(&0xffffu32.to_le_bytes());
+        assert_clean_rejection(&data, ImageLoadError::Pe(PeError::Truncated));
+    }
+
+    #[test]
+    fn section_table_past_end_of_file_is_rejected() {
+        let mut data = fixture();
+        data[0x86..0x88].copy_from_slice(&0xffffu16.to_le_bytes());
+        assert_clean_rejection(&data, ImageLoadError::Pe(PeError::InvalidSectionTable));
+    }
+
+    #[test]
+    fn section_raw_data_beyond_file_is_rejected() {
+        let mut data = fixture();
+        let section = 0x188;
+        data[section + 20..section + 24].copy_from_slice(&0x3f0u32.to_le_bytes());
+        assert_clean_rejection(&data, ImageLoadError::Pe(PeError::InvalidSectionBounds));
+    }
+
+    #[test]
+    fn zero_sections_fail_layout_planning() {
+        let mut data = fixture();
+        data[0x86..0x88].copy_from_slice(&0u16.to_le_bytes());
+        assert_clean_rejection(
+            &data,
+            ImageLoadError::Layout(ImageLayoutError::TooManySections),
+        );
+    }
+
+    #[test]
+    fn misaligned_section_alignment_fails_layout_planning() {
+        let mut data = fixture();
+        data[0xb8..0xbc].copy_from_slice(&0x1800u32.to_le_bytes());
+        assert_clean_rejection(
+            &data,
+            ImageLoadError::Layout(ImageLayoutError::InvalidAlignment),
+        );
+    }
+
+    #[test]
+    fn section_beyond_size_of_image_is_rejected() {
+        let mut data = fixture();
+        let section = 0x188;
+        data[section + 12..section + 16].copy_from_slice(&0x2000u32.to_le_bytes());
+        assert_clean_rejection(
+            &data,
+            ImageLoadError::Layout(ImageLayoutError::InvalidImageSize),
+        );
+    }
+
+    #[test]
+    fn overlapping_sections_are_rejected_by_layout() {
+        let mut data = fixture();
+        data[0x86..0x88].copy_from_slice(&2u16.to_le_bytes());
+        let first = 0x188;
+        let second = first + 40;
+        data[second..second + 5].copy_from_slice(b".data");
+        data[second + 8..second + 12].copy_from_slice(&0x100u32.to_le_bytes());
+        // Same aligned start as .text: aligned, in-image, but overlapping.
+        data[second + 12..second + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        data[second + 16..second + 20].copy_from_slice(&0x100u32.to_le_bytes());
+        data[second + 20..second + 24].copy_from_slice(&0x200u32.to_le_bytes());
+        assert_clean_rejection(
+            &data,
+            ImageLoadError::Layout(ImageLayoutError::SectionOverlap),
+        );
+    }
+
+    #[test]
+    fn entry_point_outside_mapped_sections_is_rejected() {
+        let mut data = fixture();
+        data[0xa8..0xac].copy_from_slice(&0x1800u32.to_le_bytes());
+        assert_clean_rejection(
+            &data,
+            ImageLoadError::Layout(ImageLayoutError::EntryOutsideImage),
+        );
+    }
+
+    #[test]
+    fn insufficient_frames_is_rejected_without_mapping() {
+        let data = fixture();
+        let (result, mapped, free) = load_with(&data, &[8], ImageBasePolicy::RequirePreferred);
+        assert_eq!(
+            result,
+            Err(ImageLoadError::Mapping(
+                ProcessImageError::InsufficientFrames
+            ))
+        );
+        assert_eq!(mapped, 0);
+        assert_eq!(free, SPACE_PAGES as u64);
+    }
+
+    #[test]
+    fn source_shorter_than_headers_is_rejected_without_mapping() {
+        // The file still parses (sections are in bounds), but declares more
+        // headers than it actually contains.
+        let mut data = fixture();
+        data[0xd4..0xd8].copy_from_slice(&0x500u32.to_le_bytes());
+        let (result, mapped, free) = load_with(&data, &[8, 9], ImageBasePolicy::RequirePreferred);
+        assert_eq!(
+            result,
+            Err(ImageLoadError::Mapping(ProcessImageError::SourceTruncated))
+        );
+        assert_eq!(mapped, 0);
+        assert_eq!(free, SPACE_PAGES as u64);
+    }
 }
