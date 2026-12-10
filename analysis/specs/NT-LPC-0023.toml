@@ -1,0 +1,81 @@
+id = "NT-LPC-0023"
+title = "x64 LPC PORT_MESSAGE envelope layout, length coherence, message types, and correlation fields"
+state = "draft"
+owner = "lpc"
+target_versions = ["windows-11-24h2-x64", "windows-server-2025-x64"]
+evidence_class = "black-box"
+confidence = "medium"
+implementation = ""
+tests = [
+  "scripts/probe_nt_lpc_request_wait_reply.py: input type matrix, malformed lengths, correlation-noise, and partial-output probes",
+  "scripts/probe_nt_lpc_request_port.py: datagram type matrix, malformed lengths, and type-zero-to-three transformation",
+  "scripts/probe_nt_lpc_reply_validation.py: reply field-mutation correlation probe",
+  "scripts/probe_nt_lpc_reply_wait_receive.py: receive-output ordering, invalid reply composition, and partial-output probes",
+  "scripts/probe_nt_lpc_connect_info.py: connection-request lengths and server-edited length fields",
+  "scripts/probe_nt_lpc_sender_identity.py: sender process/thread population and request-to-reply correlation preservation",
+  "analysis/evidence/NT-LPC-0005-blackbox-accept-roundtrip.json: connection, request, and reply type and length observations",
+  "analysis/evidence/NT-LPC-0006-blackbox-reply-validation.json: reply field-mutation acceptance and rejection",
+  "analysis/evidence/NT-LPC-0007-blackbox-request-port.json: datagram transformation and malformed envelopes",
+  "analysis/evidence/NT-LPC-0008-blackbox-request-wait-reply.json: input type rewriting, message-id rejection, and malformed envelopes",
+  "analysis/evidence/NT-LPC-0010-blackbox-reply-wait-receive.json: receive-output ordering and reply composition",
+  "analysis/evidence/NT-LPC-0011-blackbox-connection-wait.json: standalone reply mismatch and optional reply type rewriting",
+  "analysis/evidence/NT-LPC-0014-blackbox-sender-identity.json: identity population and correlation preservation across request and reply",
+  "analysis/evidence/NT-LPC-0017-blackbox-connect-info.json: connection-request data and total lengths and server-edited length acceptance",
+  "analysis/evidence/NT-LPC-0020-blackbox-impersonation-validation.json: message-id and context validation on a received request",
+  "crates/north-core/src/port.rs: host unit tests for envelope validation, type rewriting, and reply correlation",
+]
+
+[behavior]
+summary = "On x64, a classic LPC message is a 0x28-byte PORT_MESSAGE header followed by payload. The header fields observed in this repository are, by offset: 0x00 a little-endian 16-bit data length, 0x02 a little-endian 16-bit total length, 0x04 a 16-bit message type, 0x06 a 16-bit data-info offset, 0x08 an eight-byte client process identifier, 0x10 an eight-byte client thread identifier, 0x18 a four-byte message id, 0x1c a four-byte padding dword, 0x20 an eight-byte context field that is the ClientViewSize union member for connection requests, and 0x28 the payload start. Across all 73 kernel-generated headers recorded in analysis/evidence/NT-LPC-*.json, total length equals data length plus 0x28, the data-info offset and the 0x1c dword are zero, and the message id at 0x18 is nonzero in the current set. Input envelopes are validated for total length at least 0x28, total length within the receiving port maximum, total length within the supplied buffer, and data length plus 0x28 not exceeding total length; violations return STATUS_INVALID_PARAMETER. The kernel-supplied message types observed are 1 request, 2 reply, 3 datagram, 5 close notification, and 10 connection request; type 0 is the caller-supplied new-message type. NtRequestPort accepts only type 0 and delivers type 3, NtRequestWaitReplyPort rewrites any input type to 1, replies are delivered as type 2 regardless of the type supplied to the reply call, and NtConnectPort generates type 10. Reply correlation uses the 0x18 message id and the 0x20 context: a different nonzero 0x18 id or a different nonzero 0x20 context is rejected with 0xc0000702, zero 0x20 is accepted as a wildcard, and the 0x08, 0x10, and 0x1c fields do not participate. The per-operation validation matrices remain in NT-LPC-0001 through NT-LPC-0022; this spec records only the shared envelope contract."
+preconditions = [
+  "x64 Windows classic LPC accessed through ntdll Nt port syscalls on the probe host, which is Windows build 20348 and not a declared target build",
+  "an accepted and completed connected communication-port pair unless a case names a connection port or another endpoint",
+  "message buffers of at least 0x300 bytes with four-byte-aligned starts unless a case deliberately varies alignment",
+  "only classic LPC PORT_MESSAGE envelopes; ALPC extended message attributes (ALPC_MESSAGE_ATTRIBUTES) are not exercised by these probes",
+]
+requirements = [
+  "the x64 PORT_MESSAGE header is 0x28 bytes and the payload begins at offset 0x28 [black-box NT-LPC-0005 through NT-LPC-0011]",
+  "offsets 0x00 and 0x02 hold little-endian 16-bit data and total lengths and offset 0x04 holds the 16-bit message type [black-box]",
+  "offset 0x06 holds a 16-bit data-info offset; it was zero in all 73 recorded headers and nonzero input semantics are unprobed [black-box]",
+  "on x64, offsets 0x08 and 0x10 hold eight-byte client process and thread identifiers populated from the sending execution context [black-box NT-LPC-0014]",
+  "offset 0x18 holds a four-byte message id, offset 0x1c is a padding dword, and offset 0x20 holds an eight-byte context field [black-box]",
+  "every kernel-generated header in the recorded evidence set satisfies total length equals data length plus 0x28 [black-box]",
+  "an input envelope with total length below 0x28 returns STATUS_INVALID_PARAMETER (0xc000000d) [black-box NT-LPC-0007, NT-LPC-0008]",
+  "an input envelope whose data length plus 0x28 exceeds its total length returns 0xc000000d [black-box NT-LPC-0007, NT-LPC-0008]",
+  "an input envelope whose total length exceeds the receiving port maximum message length is rejected [black-box NT-LPC-0001, NT-LPC-0017]",
+  "the 0x1c dword was zero in every recorded kernel-generated header, is ignored as reply input, and is ignored as NtRequestWaitReplyPort input [black-box NT-LPC-0006, NT-LPC-0008]",
+  "message types observed from the kernel are 1 request, 2 reply, 3 datagram, 5 close notification, and 10 connection request [black-box NT-LPC-0005, NT-LPC-0011, NT-LPC-0013]",
+  "NtRequestPort accepts only type 0 and the receiver observes type 3; input types 1 through 11 return 0xc000000d [black-box NT-LPC-0007]",
+  "NtRequestWaitReplyPort overwrites the input type to 1; tested inputs 0 through 4, 10, 11, and 0xffff all proceeded to a successful round trip [black-box NT-LPC-0008]",
+  "a correlated reply is delivered to the waiting client as type 2 regardless of the type supplied to the reply call; tested reply inputs were 0, 1, 2, 3, and 10 [black-box NT-LPC-0011]",
+  "NtConnectPort generates a type 10 connection request whose data length is the connection-information payload length and whose total length is that length plus 0x28 [black-box NT-LPC-0017]",
+  "NtAcceptConnectPort accepts server-edited data and total lengths in the connection request and copies back at most the client input capacity [black-box NT-LPC-0017]",
+  "a reply is correlated to an outstanding request by the four-byte message id at 0x18 and a different id is rejected with 0xc0000702 [black-box NT-LPC-0006]",
+  "a nonzero eight-byte context at 0x20 that differs from the outstanding request context is rejected with 0xc0000702 while zero context is accepted [black-box NT-LPC-0006, NT-LPC-0020]",
+  "client identity fields at 0x08 and 0x10 and the padding dword at 0x1c do not participate in reply correlation [black-box NT-LPC-0006]",
+  "a well-formed reply with no outstanding request is rejected with 0xc0000702 for every tested type [black-box NT-LPC-0011]",
+  "NtRequestWaitReplyPort rejects a nonzero input message id at 0x18 with 0xc0000702 before enqueueing [black-box NT-LPC-0008]",
+  "the correlated reply preserves the request 0x18 message id and 0x20 context in the observed synchronous round trips while rewriting identity to the replying thread [black-box NT-LPC-0014]",
+  "for NtReplyWaitReceivePort, receive-output alignment and 0x28-byte header writability are validated before the optional reply is evaluated; null output returns 0xc0000005 and two-byte-aligned output returns 0x80000002 [black-box NT-LPC-0010]",
+  "receive-output entry probing covers only the 0x28-byte header; a header-valid but message-short output completes the receiver with 0xc0000005 after message arrival [black-box NT-LPC-0010]",
+  "reply operations validate the port handle before the message buffer while listen and accept fault on the message buffer before handle validation [black-box NT-LPC-0001]",
+  "close notifications use type 5 with total length 0x30 and data length 8 [black-box NT-LPC-0011, NT-LPC-0013]",
+  "in the recorded set, connection requests carrying no client view had a zero 0x20 field while request, reply, datagram, and close headers had a nonzero 0x20; offset 0x20 in a connection request is inferred to be the ClientViewSize union member but no recorded evidence JSON captures a nonzero value there [inference]",
+]
+uncertainty = [
+  "probe build is not a declared target build",
+  "exact semantics of the 0x20 field for non-connection messages (callback id and data, view size, or correlation cookie) remain unproven; only its correlation behavior is established",
+  "whether the 0x1c dword is purely alignment padding is a layout inference; no probe shows any LPC path reading it, but not every path was probed",
+  "data length strictly less than total length minus 0x28 (undeclared slack inside the buffer) was not probed; only data exceeding the total was rejected",
+  "DataInfoOffset nonzero input values and any pointed-to data semantics were not probed",
+  "kernel-generated types 4, 6 through 9, and 11 or above were never observed; whether they can be generated is unknown",
+  "NtRequestWaitReplyPort type acceptance was tested on selected u16 values only, not exhaustively",
+  "exact ordering of port-handle resolution versus output probing for request paths is unprobed; only reply-path handle-first ordering is established",
+  "a zero 0x18 message id was observed once in an earlier close-notification probe, so nonzero generation is an observed invariant of the current set and not a proven rule; NT-LPC-0013 records this edge case",
+  "numeric client identity allocation is process-manager scope; NT-LPC-0014 covers direction-sensitive population",
+  "the exact maximum message length boundary between 0x288 and 0x290 is unprobed; NT-LPC-0001 covers the port creation bound",
+  "ALPC extended attributes, sections, and message-attribute structures are outside this spec",
+]
+
+[provenance]
+notes = "Consolidates the shared PORT_MESSAGE envelope facts observed across 73 recorded headers in analysis/evidence/NT-LPC-*.json and the probe scripts named in tests. Field names follow the publicly documented classic LPC PORT_MESSAGE interface; the installed public headers on the probe host do not contain the kernel-mode definition, so no offset or size rule here rests on a header citation and all of them are marked black-box or inference. Per-operation behavior remains authoritative in NT-LPC-0001 through NT-LPC-0022, which this draft references rather than replaces. No Microsoft, ReactOS, Wine, or LiberNT implementation code was consulted or copied."
