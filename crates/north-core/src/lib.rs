@@ -4,6 +4,7 @@
 #![no_std]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub mod contract;
 pub mod dispatcher;
 pub mod executive_sync;
 pub mod file;
