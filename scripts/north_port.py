@@ -13,6 +13,12 @@ Commands:
                     contract tables + unit tests + optional `NT-*.toml` spec.
   auto-port         One-shot pipeline: live probe -> evidence JSON -> Rust module
                     -> optional `NT-*.toml` spec.
+  harvest-all       Bulk-sweep all 5 core live Windows NT info-class families
+                    into `crates/north-kernel/src/exec/contracts/` + evidence JSON.
+  sync-ssdt         Regenerate the O(1) 489-entry Win11 24H2 SSDT jump table
+                    in `crates/north-kernel/src/exec/ssdt_table.rs` from `managers/*.rs`.
+  oracle            Run live side-by-side Windows ntdll vs NorthExecutive
+                    differential parity suite (milliseconds, zero QEMU needed).
   ssdt-gap          Show 489-syscall coverage gap by NT manager.
   scaffold-ssdt     Generate a `#![no_std]` x64 SSDT stub router table.
   fast-decomp-facts Extract clean-room structural inventory facts via fast-decomp
@@ -30,7 +36,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
-from north_port import c2rust, contract2rust, fast_decomp_bridge, prober, ssdt  # noqa: E402
+from north_port import c2rust, contract2rust, fast_decomp_bridge, oracle, prober, ssdt  # noqa: E402
 
 
 def cmd_c2rust(args: argparse.Namespace) -> int:
@@ -143,6 +149,72 @@ def cmd_auto_port(args: argparse.Namespace) -> int:
         args.spec_out.write_text(spec_text, encoding="utf-8", newline="\n")
         print(f"wrote spec {args.spec_out}")
     return 0
+
+
+def cmd_harvest_all(args: argparse.Namespace) -> int:
+    families = (
+        [f.strip() for f in args.families.split(",") if f.strip()]
+        if args.families
+        else list(prober.DEFAULT_HARVEST_RANGES.keys())
+    )
+    rust_dir: pathlib.Path = args.rust_dir
+    ev_dir: pathlib.Path = args.evidence_dir
+    rust_dir.mkdir(parents=True, exist_ok=True)
+    ev_dir.mkdir(parents=True, exist_ok=True)
+
+    total_probed = 0
+    total_supported = 0
+    generated: list[str] = []
+    for fam in families:
+        if fam not in prober.DEFAULT_HARVEST_RANGES:
+            print(f"unknown family: {fam}", file=sys.stderr)
+            return 2
+        class_ids = prober.parse_class_spec(prober.DEFAULT_HARVEST_RANGES[fam])
+        ir = prober.probe_family(fam, class_ids)
+        ev_path = ev_dir / f"{fam}_info_classes.json"
+        prober.write_probe_ir(ir, ev_path)
+
+        rust_code = contract2rust.emit_contract_rust(
+            ir,
+            table_ident=f"{fam.upper()}_INFO_CLASS_TABLE",
+            use_crate_prefix="north_core",
+        )
+        rs_path = rust_dir / f"{fam}.rs"
+        rs_path.write_text(rust_code, encoding="utf-8", newline="\n")
+        generated.append(fam)
+
+        sup = sum(1 for c in ir["contracts"] if c["supported"])
+        total_probed += len(class_ids)
+        total_supported += sup
+        print(
+            f"  [{fam:7}] probed {len(class_ids):3} classes "
+            f"({sup:3} supported, {len(class_ids) - sup:3} unsupported) -> {rs_path.relative_to(ROOT)}"
+        )
+
+    mod_path = rust_dir / "mod.rs"
+    mod_path.write_text(
+        contract2rust.emit_contracts_mod_rs(generated), encoding="utf-8", newline="\n"
+    )
+    print(
+        f"harvest-all complete: {total_probed} classes probed ({total_supported} supported) "
+        f"across {len(generated)} families -> {rust_dir.relative_to(ROOT)}"
+    )
+    return 0
+
+
+def cmd_sync_ssdt(args: argparse.Namespace) -> int:
+    dest, wired, total = ssdt.sync_executive_ssdt(args.out)
+    print(f"synced O(1) SSDT table ({wired}/{total} handlers wired) -> {dest}")
+    return 0
+
+
+def cmd_oracle(args: argparse.Namespace) -> int:
+    report = oracle.run_oracle(manager_filter=args.manager)
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print(oracle.format_oracle_report(report), end="")
+    return 0 if report["failed_checks"] == 0 else 1
 
 
 def cmd_ssdt_gap(args: argparse.Namespace) -> int:
@@ -258,6 +330,41 @@ def build_parser() -> argparse.ArgumentParser:
     p_auto.add_argument("--spec-id")
     p_auto.add_argument("--spec-state", default="draft", choices=["draft", "specified"])
     p_auto.set_defaults(func=cmd_auto_port)
+
+    p_harv = sub.add_parser(
+        "harvest-all",
+        help="Bulk live-probe all 5 Windows NT info-class families into north-kernel contracts",
+    )
+    p_harv.add_argument(
+        "--families",
+        help="Comma-separated subset of families (default: object,process,thread,token,system)",
+    )
+    p_harv.add_argument(
+        "--rust-dir",
+        type=pathlib.Path,
+        default=ROOT / "crates" / "north-kernel" / "src" / "exec" / "contracts",
+    )
+    p_harv.add_argument(
+        "--evidence-dir",
+        type=pathlib.Path,
+        default=ROOT / "analysis" / "evidence" / "contracts",
+    )
+    p_harv.set_defaults(func=cmd_harvest_all)
+
+    p_sync = sub.add_parser(
+        "sync-ssdt",
+        help="Regenerate O(1) 489-entry SSDT table from crates/north-kernel/src/exec/managers/*.rs",
+    )
+    p_sync.add_argument("--out", type=pathlib.Path)
+    p_sync.set_defaults(func=cmd_sync_ssdt)
+
+    p_ora = sub.add_parser(
+        "oracle",
+        help="Run live Windows ntdll vs NorthExecutive differential parity oracle",
+    )
+    p_ora.add_argument("--manager", help="Filter differential checks to one NT manager")
+    p_ora.add_argument("--json", action="store_true")
+    p_ora.set_defaults(func=cmd_oracle)
 
     p_gap = sub.add_parser("ssdt-gap", help="Report 489-syscall coverage gap per NT manager")
     p_gap.add_argument("--manager", help="List missing syscalls for one manager (e.g. Io, Mm, Ps)")

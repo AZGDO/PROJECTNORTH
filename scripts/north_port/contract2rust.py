@@ -95,9 +95,13 @@ def emit_contract_rust(
         lines.append("")
 
     # Emit class-ID constants for ergonomic call-sites
+    seen_cnames: set[str] = set()
     for entry in contracts:
         cid = entry["class_id"]
         cname = _sanitize_ident(entry["name"])
+        if cname in seen_cnames:
+            cname = f"{cname}_{cid}"
+        seen_cnames.add(cname)
         lines.append(f"pub const CLASS_{cname}: u32 = {cid};")
     if contracts:
         lines.append("")
@@ -320,6 +324,21 @@ def emit_spec_toml(
             "",
         ]
     )
+    return "\n".join(lines)
+
+
+def emit_contracts_mod_rs(families: list[str]) -> str:
+    """Emit `crates/north-kernel/src/exec/contracts/mod.rs` exporting all harvested contract tables."""
+    lines = [
+        "// SPDX-License-Identifier: MIT OR Apache-2.0",
+        "//! Auto-harvested live Windows black-box NT information-class contract tables.",
+        "//!",
+        "//! Regenerated in seconds via `python scripts/north_port.py harvest-all`.",
+        "",
+    ]
+    for fam in sorted(families):
+        lines.append(f"pub mod {fam};")
+    lines.append("")
     return "\n".join(lines)
 
 

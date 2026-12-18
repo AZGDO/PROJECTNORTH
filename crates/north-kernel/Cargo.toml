@@ -6,9 +6,21 @@ license.workspace = true
 rust-version.workspace = true
 description = "PROJECTNORTH kernel composition root"
 
+[[bin]]
+name = "north-oracle"
+path = "src/bin/north_oracle.rs"
+test = false
+bench = false
+required-features = ["host-oracle"]
+
+[features]
+host-oracle = []
+
 [dependencies]
 north-core = { path = "../north-core" }
 north-abi = { path = "../north-abi" }
 north-hal-x64 = { path = "../north-hal-x64" }
 north-mm = { path = "../north-mm" }
 north-ps = { path = "../north-ps" }
+north-io = { path = "../north-io" }
+north-cm = { path = "../north-cm" }

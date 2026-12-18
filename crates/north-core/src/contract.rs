@@ -185,8 +185,30 @@ pub struct InfoClassTable {
 }
 
 impl InfoClassTable {
+    #[inline(always)]
     #[must_use]
     pub const fn lookup(&self, class_id: u32) -> Option<&'static InfoClassContract> {
+        // Fast path: direct index if entries are densely ordered from 0.
+        let idx_direct = class_id as usize;
+        if idx_direct < self.entries.len() && self.entries[idx_direct].class_id == class_id {
+            return Some(&self.entries[idx_direct]);
+        }
+        // O(log N) binary search for sorted tables (prober/harvest always emits sorted IDs),
+        // with fallback scan if an ad-hoc table is unsorted.
+        let mut lo = 0usize;
+        let mut hi = self.entries.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let mid_id = self.entries[mid].class_id;
+            if mid_id == class_id {
+                return Some(&self.entries[mid]);
+            }
+            if mid_id < class_id {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
         let mut idx = 0;
         while idx < self.entries.len() {
             if self.entries[idx].class_id == class_id {

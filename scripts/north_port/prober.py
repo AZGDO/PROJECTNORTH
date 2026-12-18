@@ -25,8 +25,25 @@ STATUS_ACCESS_DENIED = 0xC000_0022
 STATUS_BUFFER_TOO_SMALL = 0xC000_0023
 STATUS_NOT_IMPLEMENTED = 0xC000_0002
 STATUS_NOT_SUPPORTED = 0xC000_00BB
+STATUS_PRIVILEGE_NOT_HELD = 0xC000_0061
 
 LENGTH_ERROR_STATUSES = {STATUS_INFO_LENGTH_MISMATCH, STATUS_BUFFER_TOO_SMALL}
+EARLY_EXIT_UNSUPPORTED_STATUSES = {
+    STATUS_INVALID_INFO_CLASS,
+    STATUS_NOT_IMPLEMENTED,
+    STATUS_NOT_SUPPORTED,
+    STATUS_PRIVILEGE_NOT_HELD,
+    STATUS_ACCESS_DENIED,
+}
+
+# Safe, fast default harvest class ranges for live Windows ntdll black-box sweeps.
+DEFAULT_HARVEST_RANGES: dict[str, str] = {
+    "object": "0..=4",
+    "process": "0..96",
+    "thread": "0..64",
+    "token": "1..50",
+    "system": "0..128",
+}
 
 DEFAULT_PROBE_LENGTHS = [
     0,
@@ -423,17 +440,55 @@ def _probe_single_class(
     default_handle: int | None,
     access_handles: list[tuple[int, int]],
     class_id: int,
+    max_hint_bytes: int = 16384,
 ) -> dict[str, Any]:
     name = KNOWN_CLASS_NAMES.get(family, {}).get(class_id, f"{family.capitalize()}Class{class_id}")
 
+    # Fast pre-check on 3 sentinel lengths (0, 4, 64) to skip unsupported/invalid classes
+    # without issuing 26 redundant syscalls per unsupported class.
+    fast_probe = [0, 4, 64]
+    results: dict[int, dict[str, Any]] = {}
+    for length in fast_probe:
+        results[length] = caller.query(family, default_handle, class_id, length)
+    fast_statuses = {results[l]["status"] for l in fast_probe}
+    if len(fast_statuses) == 1:
+        only_status = next(iter(fast_statuses))
+        if only_status in EARLY_EXIT_UNSUPPORTED_STATUSES:
+            return {
+                "class_id": class_id,
+                "name": name,
+                "supported": False,
+                "unsupported_status": only_status,
+                "unsupported_status_hex": _hx(only_status),
+                "length_rule": {"kind": "any"},
+                "length_error": STATUS_INFO_LENGTH_MISMATCH,
+                "alignment": 1,
+                "required_access_any": 0,
+                "validation_order": "AccessThenLength",
+                "null_retlen_accepted": None,
+                "written_ranges": [],
+            }
+
     # Phase 1: sweep default lengths and discover Windows-hinted return lengths
     lengths_to_try = list(DEFAULT_PROBE_LENGTHS)
-    results: dict[int, dict[str, Any]] = {}
+    for l in fast_probe:
+        res = results[l]
+        ret_len = res["return_length"]
+        if (
+            res["status"] in LENGTH_ERROR_STATUSES
+            and ret_len is not None
+            and 0 < ret_len <= max_hint_bytes
+            and ret_len != 0xDEAD_BEEF
+        ):
+            for extra in (ret_len - 1, ret_len, ret_len + 1, ret_len + 4, ret_len + 8):
+                if 0 <= extra <= max_hint_bytes and extra not in results:
+                    lengths_to_try.append(extra)
+
     idx = 0
     while idx < len(lengths_to_try):
         length = lengths_to_try[idx]
         idx += 1
-        if length in results or length < 0 or length > 65536:
+        if length in results or length < 0 or length > max_hint_bytes:
             continue
         res = caller.query(family, default_handle, class_id, length)
         results[length] = res
@@ -441,11 +496,11 @@ def _probe_single_class(
         if (
             res["status"] in LENGTH_ERROR_STATUSES
             and ret_len is not None
-            and 0 < ret_len <= 65536
+            and 0 < ret_len <= max_hint_bytes
             and ret_len != 0xDEAD_BEEF
         ):
             for extra in (ret_len - 1, ret_len, ret_len + 1, ret_len + 4, ret_len + 8):
-                if 0 <= extra <= 65536 and extra not in results:
+                if 0 <= extra <= max_hint_bytes and extra not in results:
                     lengths_to_try.append(extra)
 
     success_lengths = sorted(l for l, r in results.items() if r["status"] == STATUS_SUCCESS)

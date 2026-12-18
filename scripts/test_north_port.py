@@ -15,7 +15,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
-from north_port import c2rust, contract2rust, fast_decomp_bridge, prober, ssdt  # noqa: E402
+from north_port import c2rust, contract2rust, fast_decomp_bridge, oracle, prober, ssdt  # noqa: E402
+import north_factory  # noqa: E402
 import validate_repo  # noqa: E402
 
 
@@ -257,6 +258,33 @@ class TestProberHelpers(unittest.TestCase):
         self.assertTrue(c0["supported"])
         self.assertEqual(c0["length_rule"], {"kind": "exact", "length": 56})
         self.assertEqual(c0["alignment"], 4)
+
+
+class TestExecutiveFactoryAndOracle(unittest.TestCase):
+    def test_executive_ssdt_table_and_15_disjoint_managers(self) -> None:
+        code, wired, total = ssdt.emit_executive_ssdt_table()
+        self.assertEqual(total, 489)
+        self.assertGreaterEqual(wired, 35)
+        self.assertIn("pub static SSDT_TABLE: [SyscallMeta; SSDT_ENTRY_COUNT]", code)
+
+        inv = north_factory.build_manager_inventory()
+        self.assertEqual(len(inv), 15)
+        files = [m["file"] for m in inv.values()]
+        self.assertEqual(len(files), len(set(files)))
+        mission = north_factory.build_mission_prompt("Mm", inv["Mm"], max_batch=5)
+        self.assertIn("crates/north-kernel/src/exec/managers/mm.rs", mission)
+        self.assertIn("python scripts/north_port.py sync-ssdt", mission)
+
+    @unittest.skipUnless(sys.platform == "win32", "live Windows differential oracle runs on Windows")
+    def test_live_windows_differential_oracle_passes_zero_failures(self) -> None:
+        report = oracle.run_oracle()
+        self.assertEqual(report["ssdt_total"], 489)
+        self.assertGreaterEqual(report["total_checks"], 500)
+        self.assertEqual(
+            report["failed_checks"],
+            0,
+            f"differential oracle divergences: {report['failures'][:5]}",
+        )
 
 
 if __name__ == "__main__":

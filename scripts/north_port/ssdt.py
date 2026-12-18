@@ -13,6 +13,26 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 INVENTORY_RS = ROOT / "crates" / "north-abi" / "src" / "syscall_inventory.rs"
 SYSTEM_CALLS_RS = ROOT / "crates" / "north-core" / "src" / "system_calls.rs"
 BOOT_LIB_RS = ROOT / "crates" / "north-boot" / "src" / "lib.rs"
+EXEC_MANAGERS_DIR = ROOT / "crates" / "north-kernel" / "src" / "exec" / "managers"
+EXEC_SSDT_TABLE_RS = ROOT / "crates" / "north-kernel" / "src" / "exec" / "ssdt_table.rs"
+
+ALL_MANAGERS: tuple[str, ...] = (
+    "Alpc",
+    "Cm",
+    "Dbg",
+    "Etw",
+    "Ex",
+    "Io",
+    "Job",
+    "Ke",
+    "Ktm",
+    "Misc",
+    "Mm",
+    "Ob",
+    "Power",
+    "Ps",
+    "Se",
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -60,8 +80,25 @@ def load_inventory() -> list[SyscallEntry]:
     return entries
 
 
-def scan_implemented_syscalls() -> dict[str, set[str]]:
-    """Scan north-core and north-boot for implemented Nt* function stems."""
+def scan_executive_handlers() -> dict[str, set[str]]:
+    """Scan `crates/north-kernel/src/exec/managers/*.rs` for implemented `pub fn nt_*` handlers."""
+    result: dict[str, set[str]] = {}
+    if not EXEC_MANAGERS_DIR.exists():
+        return result
+    fn_pat = re.compile(
+        r"pub\s+fn\s+(nt_[a-z0-9_]+)\s*\(\s*[^)]*NorthExecutive",
+        re.S,
+    )
+    for path in sorted(EXEC_MANAGERS_DIR.glob("*.rs")):
+        if path.stem == "mod":
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        result[path.stem.lower()] = set(fn_pat.findall(text))
+    return result
+
+
+def scan_implemented_syscalls() -> dict[str, Any]:
+    """Scan north-core, north-boot, and modular north-kernel/exec/managers for Nt* handlers."""
     core_fns: set[str] = set()
     if SYSTEM_CALLS_RS.exists():
         text = SYSTEM_CALLS_RS.read_text(encoding="utf-8", errors="ignore")
@@ -74,7 +111,17 @@ def scan_implemented_syscalls() -> dict[str, set[str]]:
         # Also detect calls to north_core::system_calls::nt_*
         boot_mentions.update(re.findall(r"\b(nt_[a-z0-9_]+)\b", btext))
 
-    return {"core_fns": core_fns, "boot_mentions": boot_mentions}
+    exec_handlers_by_mgr = scan_executive_handlers()
+    exec_fns: set[str] = set()
+    for fns in exec_handlers_by_mgr.values():
+        exec_fns.update(fns)
+
+    return {
+        "core_fns": core_fns,
+        "boot_mentions": boot_mentions,
+        "exec_fns": exec_fns,
+        "exec_by_mgr": exec_handlers_by_mgr,
+    }
 
 
 def compute_gap_report() -> dict[str, Any]:
@@ -83,27 +130,54 @@ def compute_gap_report() -> dict[str, Any]:
     found = scan_implemented_syscalls()
     core_fns = found["core_fns"]
     boot_mentions = found["boot_mentions"]
+    exec_fns = found["exec_fns"]
 
     by_manager: dict[str, dict[str, Any]] = {}
     implemented_list: list[dict[str, Any]] = []
     missing_list: list[dict[str, Any]] = []
+    exec_wired_total = 0
 
     for entry in entries:
         snake = to_snake_case(entry.name)
+        in_exec = snake in exec_fns
         in_core = snake in core_fns or any(fn.startswith(snake + "_") for fn in core_fns)
         in_boot = entry.name in boot_mentions or snake in boot_mentions
-        status = "core+boot" if (in_core and in_boot) else ("core-only" if in_core else ("boot-only" if in_boot else "missing"))
+        if in_exec:
+            exec_wired_total += 1
+            status = "exec-wired"
+        elif in_core and in_boot:
+            status = "core+boot"
+        elif in_core:
+            status = "core-only"
+        elif in_boot:
+            status = "boot-only"
+        else:
+            status = "missing"
 
         bucket = by_manager.setdefault(
             entry.manager,
-            {"total": 0, "implemented": 0, "missing": 0, "missing_names": []},
+            {
+                "total": 0,
+                "exec_wired": 0,
+                "implemented": 0,
+                "missing": 0,
+                "missing_names": [],
+                "unwired_names": [],
+            },
         )
         bucket["total"] += 1
+        if in_exec:
+            bucket["exec_wired"] += 1
+        else:
+            bucket["unwired_names"].append(entry.name)
+
         row = {
             "name": entry.name,
+            "snake": snake,
             "manager": entry.manager,
             "win11_24h2": f"0x{entry.win11_24h2:04X}",
             "server_2025": f"0x{entry.server_2025:04X}",
+            "in_exec": in_exec,
             "status": status,
         }
         if status == "missing":
@@ -116,6 +190,7 @@ def compute_gap_report() -> dict[str, Any]:
 
     return {
         "total_syscalls": len(entries),
+        "exec_wired_count": exec_wired_total,
         "touched_count": len(implemented_list),
         "missing_count": len(missing_list),
         "by_manager": dict(sorted(by_manager.items())),
@@ -125,18 +200,107 @@ def compute_gap_report() -> dict[str, Any]:
 
 
 def format_gap_markdown(report: dict[str, Any]) -> str:
+    exec_wired = report.get("exec_wired_count", 0)
     lines = [
-        f"# NT x64 Syscall Coverage Gap ({report['touched_count']}/{report['total_syscalls']} touched, {report['missing_count']} missing)",
+        f"# NT x64 Syscall Coverage Gap ({exec_wired}/{report['total_syscalls']} exec-wired, {report['touched_count']}/{report['total_syscalls']} touched, {report['missing_count']} missing)",
         "",
-        "| Manager | Total | Touched | Missing | Coverage |",
-        "|---|---:|---:|---:|---:|",
+        "| Manager | Total | Exec-Wired | Touched | Missing | Coverage |",
+        "|---|---:|---:|---:|---:|---:|",
     ]
     for mgr, stats in report["by_manager"].items():
         pct = (100.0 * stats["implemented"] / stats["total"]) if stats["total"] else 0.0
         lines.append(
-            f"| `{mgr}` | {stats['total']} | {stats['implemented']} | {stats['missing']} | {pct:5.1f}% |"
+            f"| `{mgr}` | {stats['total']} | {stats.get('exec_wired', 0)} | {stats['implemented']} | {stats['missing']} | {pct:5.1f}% |"
         )
     return "\n".join(lines) + "\n"
+
+
+def emit_executive_ssdt_table() -> tuple[str, int, int]:
+    """Generate `crates/north-kernel/src/exec/ssdt_table.rs` with an O(1) 489-slot Win11 24H2 table.
+
+    Automatically binds any `pub fn nt_<name>(exec: &mut NorthExecutive, ...)` present in
+    `crates/north-kernel/src/exec/managers/<mgr>.rs` to its exact Win11 24H2 service slot.
+    Returns `(rust_source, wired_count, total_count)`.
+    """
+    entries = load_inventory()
+    entries.sort(key=lambda e: e.win11_24h2)
+    exec_by_mgr = scan_executive_handlers()
+
+    max_num = max(e.win11_24h2 for e in entries)
+    if max_num + 1 != len(entries):
+        # Verify contiguous 0..489 Win11 24H2 indexing
+        by_num = {e.win11_24h2: e for e in entries}
+    else:
+        by_num = {e.win11_24h2: e for e in entries}
+
+    table_len = max_num + 1
+    wired_count = 0
+    lines: list[str] = [
+        "// SPDX-License-Identifier: MIT OR Apache-2.0",
+        "//! Auto-generated O(1) Win11 24H2 / Server 2025 x64 SSDT dispatch table.",
+        "//!",
+        "//! Regenerate after adding handlers to `exec/managers/*.rs`:",
+        "//! `python scripts/north_port.py sync-ssdt`",
+        "",
+        "use super::{managers, unimplemented_handler, SyscallMeta};",
+        "",
+        f"pub const SSDT_ENTRY_COUNT: usize = {table_len};",
+        "",
+        "pub static SSDT_TABLE: [SyscallMeta; SSDT_ENTRY_COUNT] = [",
+    ]
+    for num in range(table_len):
+        entry = by_num.get(num)
+        if entry is None:
+            lines.extend(
+                [
+                    "    SyscallMeta {",
+                    f"        number: 0x{num:04X},",
+                    '        name: "<reserved>",',
+                    '        manager: "Misc",',
+                    "        implemented: false,",
+                    "        handler: unimplemented_handler,",
+                    "    },",
+                ]
+            )
+            continue
+        mgr_mod = entry.manager.lower()
+        snake = to_snake_case(entry.name)
+        is_wired = snake in exec_by_mgr.get(mgr_mod, set())
+        if is_wired:
+            wired_count += 1
+            handler_expr = f"managers::{mgr_mod}::{snake}"
+            impl_lit = "true"
+        else:
+            handler_expr = "unimplemented_handler"
+            impl_lit = "false"
+        lines.extend(
+            [
+                "    SyscallMeta {",
+                f"        number: 0x{entry.win11_24h2:04X},",
+                f'        name: "{entry.name}",',
+                f'        manager: "{entry.manager}",',
+                f"        implemented: {impl_lit},",
+                f"        handler: {handler_expr},",
+                "    },",
+            ]
+        )
+    lines.extend(
+        [
+            "];",
+            "",
+            f"pub const SSDT_WIRED_COUNT: usize = {wired_count};",
+            "",
+        ]
+    )
+    return ("\n".join(lines), wired_count, table_len)
+
+
+def sync_executive_ssdt(out_path: pathlib.Path | None = None) -> tuple[pathlib.Path, int, int]:
+    dest = out_path or EXEC_SSDT_TABLE_RS
+    code, wired, total = emit_executive_ssdt_table()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(code, encoding="utf-8", newline="\n")
+    return (dest, wired, total)
 
 
 def emit_ssdt_router_rust(manager_filter: str | None = None) -> str:

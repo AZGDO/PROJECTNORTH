@@ -1,0 +1,2579 @@
+{
+  "contracts": [
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 0,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact",
+        "length": 64
+      },
+      "name": "SystemBasicInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          28
+        ],
+        [
+          32,
+          57
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 1,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 12
+      },
+      "name": "SystemProcessorInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          12
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 2,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 375
+      },
+      "name": "SystemPerformanceInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 1,
+      "class_id": 3,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact_one_of",
+        "lengths": [
+          0,
+          1,
+          2,
+          4,
+          8,
+          12,
+          16,
+          20,
+          24,
+          28,
+          32,
+          40,
+          44,
+          47,
+          48
+        ]
+      },
+      "name": "SystemTimeOfDayInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 4,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass4",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225474,
+      "unsupported_status_hex": "0xC0000002",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 5,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemProcessInformation",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225476,
+      "unsupported_status_hex": "0xC0000004",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 6,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass6",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225659,
+      "unsupported_status_hex": "0xC00000BB",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 7,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact",
+        "length": 24
+      },
+      "name": "SystemClass7",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          24
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 8,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact_one_of",
+        "lengths": [
+          48,
+          96,
+          192,
+          576
+        ]
+      },
+      "name": "SystemProcessorPerformanceInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          44
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 9,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact",
+        "length": 4
+      },
+      "name": "SystemClass9",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          4
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 10,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass10",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225474,
+      "unsupported_status_hex": "0xC0000002",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 11,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemModuleInformation",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225476,
+      "unsupported_status_hex": "0xC0000004",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 12,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass12",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225476,
+      "unsupported_status_hex": "0xC0000004",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 13,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass13",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225474,
+      "unsupported_status_hex": "0xC0000002",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 14,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass14",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225474,
+      "unsupported_status_hex": "0xC0000002",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 15,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass15",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225474,
+      "unsupported_status_hex": "0xC0000002",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 16,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemHandleInformation",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225476,
+      "unsupported_status_hex": "0xC0000004",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 17,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass17",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225476,
+      "unsupported_status_hex": "0xC0000004",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 18,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 72
+      },
+      "name": "SystemClass18",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          72
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 19,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass19",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225474,
+      "unsupported_status_hex": "0xC0000002",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 20,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass20",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 21,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 64
+      },
+      "name": "SystemFileCacheInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          20
+        ],
+        [
+          24,
+          64
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 22,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass22",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225476,
+      "unsupported_status_hex": "0xC0000004",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 23,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 288
+      },
+      "name": "SystemInterruptInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 24,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact",
+        "length": 20
+      },
+      "name": "SystemClass24",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          4,
+          20
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 25,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass25",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225474,
+      "unsupported_status_hex": "0xC0000002",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 26,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass26",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 27,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass27",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 28,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact_one_of",
+        "lengths": [
+          12,
+          24
+        ]
+      },
+      "name": "SystemClass28",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          9
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 29,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass29",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225474,
+      "unsupported_status_hex": "0xC0000002",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 30,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass30",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 31,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass31",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225474,
+      "unsupported_status_hex": "0xC0000002",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 32,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass32",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 33,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 16
+      },
+      "name": "SystemExceptionInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          16
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 34,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass34",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 1,
+      "class_id": 35,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 2
+      },
+      "name": "SystemKernelDebuggerInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          2
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 36,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 48
+      },
+      "name": "SystemClass36",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          48
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 37,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 16
+      },
+      "name": "SystemRegistryQuotaInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          16
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 38,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass38",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 39,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass39",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 40,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass40",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 41,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass41",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 42,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 576
+      },
+      "name": "SystemClass42",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 43,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 24
+      },
+      "name": "SystemClass43",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          4
+        ],
+        [
+          8,
+          10
+        ],
+        [
+          16,
+          24
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 44,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 172
+      },
+      "name": "SystemClass44",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          172
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 1,
+      "class_id": 45,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 0
+      },
+      "name": "SystemLookasideInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 46,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass46",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 47,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass47",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 48,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass48",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 49,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass49",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 50,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact",
+        "length": 8
+      },
+      "name": "SystemClass50",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          8
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 51,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 144
+      },
+      "name": "SystemClass51",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 52,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass52",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 53,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass53",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 2147483650,
+      "unsupported_status_hex": "0x80000002",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 54,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass54",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 55,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 4
+      },
+      "name": "SystemClass55",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          4
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 56,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass56",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225506,
+      "unsupported_status_hex": "0xC0000022",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 57,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass57",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225476,
+      "unsupported_status_hex": "0xC0000004",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 58,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 4
+      },
+      "name": "SystemClass58",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          4
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 59,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact",
+        "length": 4
+      },
+      "name": "SystemClass59",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          4
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 60,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 4
+      },
+      "name": "SystemClass60",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          4
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 61,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 960
+      },
+      "name": "SystemClass61",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 62,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact",
+        "length": 64
+      },
+      "name": "SystemClass62",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          28
+        ],
+        [
+          32,
+          57
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 63,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 12
+      },
+      "name": "SystemClass63",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          12
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 64,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass64",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225476,
+      "unsupported_status_hex": "0xC0000004",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 65,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 4
+      },
+      "name": "SystemClass65",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          4
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 66,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass66",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225476,
+      "unsupported_status_hex": "0xC0000004",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 67,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass67",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 68,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass68",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 69,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass69",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225659,
+      "unsupported_status_hex": "0xC00000BB",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 70,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact",
+        "length": 4
+      },
+      "name": "SystemClass70",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          4
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 71,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass71",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 72,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass72",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225485,
+      "unsupported_status_hex": "0xC000000D",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 73,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 864
+      },
+      "name": "SystemClass73",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 74,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass74",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 75,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass75",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 76,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass76",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225474,
+      "unsupported_status_hex": "0xC0000002",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 77,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass77",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225476,
+      "unsupported_status_hex": "0xC0000004",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 78,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass78",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 79,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass79",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225476,
+      "unsupported_status_hex": "0xC0000004",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 80,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 176
+      },
+      "name": "SystemClass80",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          72
+        ],
+        [
+          73,
+          120
+        ],
+        [
+          121,
+          176
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 81,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 64
+      },
+      "name": "SystemClass81",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          20
+        ],
+        [
+          24,
+          64
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 82,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass82",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 83,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 96
+      },
+      "name": "SystemClass83",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          96
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 84,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass84",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 85,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass85",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 8,
+      "class_id": 86,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 40
+      },
+      "name": "SystemClass86",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 87,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact",
+        "length": 8
+      },
+      "name": "SystemClass87",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          8
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 88,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass88",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225476,
+      "unsupported_status_hex": "0xC0000004",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 89,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass89",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 90,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 20
+      },
+      "name": "SystemClass90",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          20
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 91,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact",
+        "length": 16
+      },
+      "name": "SystemClass91",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          16
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 92,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact",
+        "length": 40
+      },
+      "name": "SystemClass92",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          40
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 93,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass93",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 94,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass94",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 95,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass95",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225659,
+      "unsupported_status_hex": "0xC00000BB",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 96,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass96",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225474,
+      "unsupported_status_hex": "0xC0000002",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 97,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass97",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 8,
+      "class_id": 98,
+      "length_error": 3221225507,
+      "length_error_hex": "0xC0000023",
+      "length_rule": {
+        "kind": "min",
+        "min": 64
+      },
+      "name": "SystemClass98",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          4
+        ],
+        [
+          8,
+          64
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 8,
+      "class_id": 99,
+      "length_error": 3221225507,
+      "length_error_hex": "0xC0000023",
+      "length_rule": {
+        "kind": "min",
+        "min": 60
+      },
+      "name": "SystemClass99",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          4
+        ],
+        [
+          8,
+          60
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 100,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 536
+      },
+      "name": "SystemClass100",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 101,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass101",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221226021,
+      "unsupported_status_hex": "0xC0000225",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 102,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 432
+      },
+      "name": "SystemClass102",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 103,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass103",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225476,
+      "unsupported_status_hex": "0xC0000004",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 104,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass104",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 105,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 49
+      },
+      "name": "SystemClass105",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          49
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 106,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass106",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 107,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass107",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 108,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 96
+      },
+      "name": "SystemClass108",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          96
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 109,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass109",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225561,
+      "unsupported_status_hex": "0xC0000059",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 110,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass110",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 111,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass111",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 112,
+      "length_error": 3221225507,
+      "length_error_hex": "0xC0000023",
+      "length_rule": {
+        "kind": "min",
+        "min": 16
+      },
+      "name": "SystemClass112",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          16
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 113,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass113",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225897,
+      "unsupported_status_hex": "0xC00001A9",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 114,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact",
+        "length": 64
+      },
+      "name": "SystemClass114",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          28
+        ],
+        [
+          32,
+          57
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 115,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 8
+      },
+      "name": "SystemClass115",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          8
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 116,
+      "length_error": 3221225507,
+      "length_error_hex": "0xC0000023",
+      "length_rule": {
+        "kind": "min",
+        "min": 40
+      },
+      "name": "SystemClass116",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          40
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 117,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass117",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225476,
+      "unsupported_status_hex": "0xC0000004",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 118,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 272
+      },
+      "name": "SystemClass118",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 119,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 64
+      },
+      "name": "SystemClass119",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          20
+        ],
+        [
+          24,
+          64
+        ]
+      ]
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 120,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 64
+      },
+      "name": "SystemClass120",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          20
+        ],
+        [
+          24,
+          64
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 121,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass121",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 122,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass122",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225476,
+      "unsupported_status_hex": "0xC0000004",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 123,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact",
+        "length": 32
+      },
+      "name": "SystemClass123",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          32
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 124,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass124",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225659,
+      "unsupported_status_hex": "0xC00000BB",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "alignment": 1,
+      "class_id": 125,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass125",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {},
+      "alignment": 4,
+      "class_id": 126,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact",
+        "length": 32
+      },
+      "name": "SystemClass126",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          32
+        ]
+      ]
+    },
+    {
+      "alignment": 1,
+      "class_id": 127,
+      "length_error": 3221225476,
+      "length_rule": {
+        "kind": "any"
+      },
+      "name": "SystemClass127",
+      "null_retlen_accepted": null,
+      "required_access_any": 0,
+      "supported": false,
+      "unsupported_status": 3221225475,
+      "unsupported_status_hex": "0xC0000003",
+      "validation_order": "AccessThenLength",
+      "written_ranges": []
+    }
+  ],
+  "evidence_class": "black-box",
+  "family": "system",
+  "host_os": {
+    "build": 26300,
+    "major": 10,
+    "minor": 0,
+    "platform": "Windows-11-10.0.26300-SP0"
+  },
+  "probed_utc": "2026-12-18T06:44:57Z",
+  "schema_version": 1,
+  "syscall": "NtQuerySystemInformation"
+}

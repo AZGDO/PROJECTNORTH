@@ -7,14 +7,16 @@ Automatically configures sccache (on E:\Sys\SYSTEMKONSIK\.sccache when available
 and wraps cargo-nextest, clippy, repo validation, and north_port automation.
 
 .EXAMPLE
-.\scripts\dev.ps1 test north-core
+.\scripts\dev.ps1 test north-kernel
+.\scripts\dev.ps1 oracle
+.\scripts\dev.ps1 factory
+.\scripts\dev.ps1 harvest
+.\scripts\dev.ps1 sync-ssdt
 .\scripts\dev.ps1 check
-.\scripts\dev.ps1 gap Io
-.\scripts\dev.ps1 stats
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("test", "check", "fmt", "clippy", "gap", "port-tests", "stats")]
+    [ValidateSet("test", "check", "fmt", "clippy", "gap", "port-tests", "stats", "oracle", "harvest", "sync-ssdt", "factory", "missions")]
     [string]$Action = "test",
 
     [Parameter(Position = 1)]
@@ -76,6 +78,38 @@ try {
         }
         "port-tests" {
             python -m unittest discover -s scripts -p "test_north_port.py" -v
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        "oracle" {
+            if ($Target) {
+                python scripts/north_port.py oracle --manager $Target
+            } else {
+                python scripts/north_port.py oracle
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        "harvest" {
+            if ($Target) {
+                python scripts/north_port.py harvest-all --families $Target
+            } else {
+                python scripts/north_port.py harvest-all
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        "sync-ssdt" {
+            python scripts/north_port.py sync-ssdt
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        "factory" {
+            if ($Target) {
+                python scripts/north_factory.py mission --manager $Target
+            } else {
+                python scripts/north_factory.py status
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        "missions" {
+            python scripts/north_factory.py emit-all
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
         "stats" {

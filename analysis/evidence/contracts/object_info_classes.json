@@ -1,0 +1,181 @@
+{
+  "contracts": [
+    {
+      "access_observations": {
+        "0x0": "0x00000000",
+        "0x1": "0x00000000",
+        "0x1F0003": "0x00000000",
+        "0x2": "0x00000000",
+        "0x20000": "0x00000000"
+      },
+      "alignment": 4,
+      "class_id": 0,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "exact",
+        "length": 56
+      },
+      "name": "ObjectBasicInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          56
+        ]
+      ]
+    },
+    {
+      "access_observations": {
+        "0x0": "0x00000000",
+        "0x1": "0x00000000",
+        "0x1F0003": "0x00000000",
+        "0x2": "0x00000000",
+        "0x20000": "0x00000000"
+      },
+      "alignment": 4,
+      "class_id": 1,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 16
+      },
+      "name": "ObjectNameInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          16
+        ]
+      ]
+    },
+    {
+      "access_observations": {
+        "0x0": "0x00000000",
+        "0x1": "0x00000000",
+        "0x1F0003": "0x00000000",
+        "0x2": "0x00000000",
+        "0x20000": "0x00000000"
+      },
+      "alignment": 4,
+      "class_id": 2,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 120
+      },
+      "name": "ObjectTypeInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          4
+        ],
+        [
+          8,
+          16
+        ],
+        [
+          17,
+          24
+        ],
+        [
+          40,
+          48
+        ],
+        [
+          64,
+          116
+        ]
+      ]
+    },
+    {
+      "access_observations": {
+        "0x0": "0x00000000",
+        "0x1": "0x00000000",
+        "0x1F0003": "0x00000000",
+        "0x2": "0x00000000",
+        "0x20000": "0x00000000"
+      },
+      "alignment": 4,
+      "class_id": 3,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 9784
+      },
+      "name": "ObjectTypesInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AlignmentThenAccessThenLength",
+      "written_ranges": []
+    },
+    {
+      "access_observations": {
+        "0x0": "0x00000000",
+        "0x1": "0x00000000",
+        "0x1F0003": "0x00000000",
+        "0x2": "0x00000000",
+        "0x20000": "0x00000000"
+      },
+      "alignment": 1,
+      "class_id": 4,
+      "length_error": 3221225476,
+      "length_error_hex": "0xC0000004",
+      "length_rule": {
+        "kind": "min",
+        "min": 2
+      },
+      "name": "ObjectHandleFlagInformation",
+      "null_retlen_accepted": true,
+      "required_access_any": 0,
+      "required_access_any_hex": "0x0",
+      "supported": true,
+      "unsupported_status": null,
+      "unsupported_status_hex": null,
+      "validation_order": "AccessThenLength",
+      "written_ranges": [
+        [
+          0,
+          2
+        ]
+      ]
+    }
+  ],
+  "evidence_class": "black-box",
+  "family": "object",
+  "host_os": {
+    "build": 26300,
+    "major": 10,
+    "minor": 0,
+    "platform": "Windows-11-10.0.26300-SP0"
+  },
+  "probed_utc": "2026-12-18T06:44:56Z",
+  "schema_version": 1,
+  "syscall": "NtQueryObject"
+}

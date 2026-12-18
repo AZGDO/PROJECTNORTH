@@ -48,8 +48,10 @@ name = "north-kernel"
 version = "0.1.0"
 dependencies = [
  "north-abi",
+ "north-cm",
  "north-core",
  "north-hal-x64",
+ "north-io",
  "north-mm",
  "north-ps",
 ]

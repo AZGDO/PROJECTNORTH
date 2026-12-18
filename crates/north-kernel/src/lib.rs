@@ -8,6 +8,7 @@
 #![no_std]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub mod exec;
 pub mod image_hardware;
 pub mod kernel_thread;
 pub mod preemptive;
@@ -74,7 +75,6 @@ pub struct BootMemorySnapshot<const N: usize> {
 }
 
 impl<const N: usize> BootMemorySnapshot<N> {
-    #[must_use]
     pub fn from_descriptors(
         descriptors: &[BootMemoryDescriptor],
     ) -> Result<Self, BootHandoffError> {
