@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// NT Security Reference Monitor constants, NTSTATUS codes, LUIDs, and generic mapping.
+namespace north_se
+
+// ---------------------------------------------------------------------------
+// NTSTATUS values (matching crates/north-core/src/lib.rs & Windows x64 ABI)
+// ---------------------------------------------------------------------------
+pub const STATUS_SUCCESS: u32 = 0x0000_0000
+pub const STATUS_WAIT_0: u32 = 0x0000_0000
+pub const STATUS_TIMEOUT: u32 = 0x0000_0102
+pub const STATUS_PENDING: u32 = 0x0000_0103
+pub const STATUS_NOT_ALL_ASSIGNED: u32 = 0x0000_0106
+pub const STATUS_DATATYPE_MISALIGNMENT: u32 = 0x8000_0002
+pub const STATUS_UNSUCCESSFUL: u32 = 0xC000_0001
+pub const STATUS_NOT_IMPLEMENTED: u32 = 0xC000_0002
+pub const STATUS_INVALID_INFO_CLASS: u32 = 0xC000_0003
+pub const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC000_0004
+pub const STATUS_ACCESS_VIOLATION: u32 = 0xC000_0005
+pub const STATUS_INVALID_HANDLE: u32 = 0xC000_0008
+pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000D
+pub const STATUS_NO_MEMORY: u32 = 0xC000_0017
+pub const STATUS_ACCESS_DENIED: u32 = 0xC000_0022
+pub const STATUS_BUFFER_TOO_SMALL: u32 = 0xC000_0023
+pub const STATUS_OBJECT_TYPE_MISMATCH: u32 = 0xC000_0024
+pub const STATUS_UNKNOWN_REVISION: u32 = 0xC000_0058
+pub const STATUS_INVALID_OWNER: u32 = 0xC000_005A
+pub const STATUS_INVALID_PRIMARY_GROUP: u32 = 0xC000_005B
+pub const STATUS_NO_IMPERSONATION_TOKEN: u32 = 0xC000_005C
+pub const STATUS_PRIVILEGE_NOT_HELD: u32 = 0xC000_0061
+pub const STATUS_INVALID_SUB_AUTHORITY: u32 = 0xC000_0076
+pub const STATUS_INVALID_ACL: u32 = 0xC000_0077
+pub const STATUS_INVALID_SID: u32 = 0xC000_0078
+pub const STATUS_INVALID_SECURITY_DESCR: u32 = 0xC000_0079
+pub const STATUS_NO_TOKEN: u32 = 0xC000_007C
+pub const STATUS_INSUFFICIENT_RESOURCES: u32 = 0xC000_009A
+pub const STATUS_INVALID_GROUP_ATTRIBUTES: u32 = 0xC000_00A4
+pub const STATUS_BAD_IMPERSONATION_LEVEL: u32 = 0xC000_00A5
+pub const STATUS_CANT_OPEN_ANONYMOUS: u32 = 0xC000_00A6
+pub const STATUS_NOT_SUPPORTED: u32 = 0xC000_00BB
+pub const STATUS_BAD_TOKEN_TYPE: u32 = 0xC000_00BD
+pub const STATUS_CANT_DISABLE_MANDATORY: u32 = 0xC000_00E7
+pub const STATUS_TOKEN_ALREADY_IN_USE: u32 = 0xC000_013A
+pub const STATUS_INVALID_LEVEL: u32 = 0xC000_0148
+pub const STATUS_NOT_FOUND: u32 = 0xC000_0225
+pub const STATUS_AUDIT_FAILED: u32 = 0xC000_0244
+pub const STATUS_POLICY_OBJECT_NOT_FOUND: u32 = 0xC000_0304
+pub const STATUS_INVALID_IMAGE_HASH: u32 = 0xC000_0428
+pub const STATUS_BUFFER_OVERFLOW: u32 = 0x8000_0005
+
+// ---------------------------------------------------------------------------
+// Signing levels (Windows NT SE_SIGNING_LEVEL_*)
+// ---------------------------------------------------------------------------
+pub const SE_SIGNING_LEVEL_UNCHECKED: u8 = 0
+pub const SE_SIGNING_LEVEL_UNSIGNED: u8 = 1
+pub const SE_SIGNING_LEVEL_ENTERPRISE: u8 = 2
+pub const SE_SIGNING_LEVEL_DEVELOPER: u8 = 3
+pub const SE_SIGNING_LEVEL_AUTHENTICODE: u8 = 4
+pub const SE_SIGNING_LEVEL_CUSTOM_2: u8 = 5
+pub const SE_SIGNING_LEVEL_STORE: u8 = 6
+pub const SE_SIGNING_LEVEL_ANTIMALWARE: u8 = 7
+pub const SE_SIGNING_LEVEL_MICROSOFT: u8 = 8
+pub const SE_SIGNING_LEVEL_CUSTOM_4: u8 = 9
+pub const SE_SIGNING_LEVEL_CUSTOM_5: u8 = 10
+pub const SE_SIGNING_LEVEL_DYNAMIC_CODEGEN: u8 = 11
+pub const SE_SIGNING_LEVEL_WINDOWS: u8 = 12
+pub const SE_SIGNING_LEVEL_CUSTOM_7: u8 = 13
+pub const SE_SIGNING_LEVEL_WINDOWS_TCB: u8 = 14
+pub const SE_SIGNING_LEVEL_CUSTOM_6: u8 = 15
+pub const SE_SIGNING_LEVEL_MAX: u8 = 15
+
+// ---------------------------------------------------------------------------
+// Token filtering flags (NtFilterToken / NtFilterTokenEx)
+// ---------------------------------------------------------------------------
+pub const DISABLE_MAX_PRIVILEGE: u32 = 0x0000_0001
+pub const SANDBOX_INERT: u32 = 0x0000_0002
+pub const LUA_TOKEN: u32 = 0x0000_0004
+pub const WRITE_RESTRICTED: u32 = 0x0000_0008
+pub const FILTER_TOKEN_VALID_FLAGS: u32 = DISABLE_MAX_PRIVILEGE | SANDBOX_INERT | LUA_TOKEN | WRITE_RESTRICTED
+
+// Security policy categories for NtQuerySecurityPolicy
+pub const SE_POLICY_AUDIT: u32 = 1
+pub const SE_POLICY_SIGNING: u32 = 2
+pub const SE_POLICY_PRIVILEGE: u32 = 3
+pub const SE_POLICY_ISOLATION: u32 = 4
+
+// Audit event kinds recorded by Security Reference Monitor
+pub const AUDIT_KIND_OPEN: u8 = 1
+pub const AUDIT_KIND_ACCESS_CHECK: u8 = 2
+pub const AUDIT_KIND_PRIVILEGE: u8 = 3
+pub const AUDIT_KIND_CLOSE: u8 = 4
+pub const AUDIT_KIND_DELETE: u8 = 5
+pub const AUDIT_KIND_BY_TYPE: u8 = 6
+
+// Claim / Security Attribute value types
+pub const CLAIM_SECURITY_ATTRIBUTE_TYPE_INT64: u8 = 1
+pub const CLAIM_SECURITY_ATTRIBUTE_TYPE_UINT64: u8 = 2
+pub const CLAIM_SECURITY_ATTRIBUTE_TYPE_BOOLEAN: u8 = 6
+
+pub fn nt_severity(status: u32) -> u32 {
+    status >> 30
+}
+
+pub fn nt_facility(status: u32) -> u32 {
+    (status >> 16) & 0x0FFF
+}
+
+pub fn nt_code(status: u32) -> u16 {
+    (status & 0xFFFF).to_u16()
+}
+
+pub fn nt_success(status: u32) -> bool {
+    status.to_i32() >= 0
+}
+
+pub fn nt_error(status: u32) -> bool {
+    nt_severity(status) == 3
+}
+
+// ---------------------------------------------------------------------------
+// Standard & generic access mask rights
+// ---------------------------------------------------------------------------
+pub const DELETE: u32 = 0x0001_0000
+pub const READ_CONTROL: u32 = 0x0002_0000
+pub const WRITE_DAC: u32 = 0x0004_0000
+pub const WRITE_OWNER: u32 = 0x0008_0000
+pub const SYNCHRONIZE: u32 = 0x0010_0000
+pub const STANDARD_RIGHTS_REQUIRED: u32 = 0x000F_0000
+pub const STANDARD_RIGHTS_READ: u32 = READ_CONTROL
+pub const STANDARD_RIGHTS_WRITE: u32 = READ_CONTROL
+pub const STANDARD_RIGHTS_EXECUTE: u32 = READ_CONTROL
+pub const STANDARD_RIGHTS_ALL: u32 = 0x001F_0000
+pub const SPECIFIC_RIGHTS_ALL: u32 = 0x0000_FFFF
+pub const ACCESS_SYSTEM_SECURITY: u32 = 0x0100_0000
+pub const MAXIMUM_ALLOWED: u32 = 0x0200_0000
+pub const GENERIC_READ: u32 = 0x8000_0000
+pub const GENERIC_WRITE: u32 = 0x4000_0000
+pub const GENERIC_EXECUTE: u32 = 0x2000_0000
+pub const GENERIC_ALL: u32 = 0x1000_0000
+
+// ---------------------------------------------------------------------------
+// Token access rights
+// ---------------------------------------------------------------------------
+pub const TOKEN_ASSIGN_PRIMARY: u32 = 0x0001
+pub const TOKEN_DUPLICATE: u32 = 0x0002
+pub const TOKEN_IMPERSONATE: u32 = 0x0004
+pub const TOKEN_QUERY: u32 = 0x0008
+pub const TOKEN_QUERY_SOURCE: u32 = 0x0010
+pub const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020
+pub const TOKEN_ADJUST_GROUPS: u32 = 0x0040
+pub const TOKEN_ADJUST_DEFAULT: u32 = 0x0080
+pub const TOKEN_ADJUST_SESSIONID: u32 = 0x0100
+
+pub const TOKEN_ALL_ACCESS_P: u32 = STANDARD_RIGHTS_REQUIRED
+    | TOKEN_ASSIGN_PRIMARY
+    | TOKEN_DUPLICATE
+    | TOKEN_IMPERSONATE
+    | TOKEN_QUERY
+    | TOKEN_QUERY_SOURCE
+    | TOKEN_ADJUST_PRIVILEGES
+    | TOKEN_ADJUST_GROUPS
+    | TOKEN_ADJUST_DEFAULT
+pub const TOKEN_ALL_ACCESS: u32 = TOKEN_ALL_ACCESS_P | TOKEN_ADJUST_SESSIONID
+pub const TOKEN_READ: u32 = STANDARD_RIGHTS_READ | TOKEN_QUERY
+pub const TOKEN_WRITE: u32 = STANDARD_RIGHTS_WRITE
+    | TOKEN_ADJUST_PRIVILEGES
+    | TOKEN_ADJUST_GROUPS
+    | TOKEN_ADJUST_DEFAULT
+pub const TOKEN_EXECUTE: u32 = STANDARD_RIGHTS_EXECUTE
+pub const DEFAULT_TOKEN_ACCESS: u32 = TOKEN_ALL_ACCESS
+
+// ---------------------------------------------------------------------------
+// Token types, impersonation levels, and elevation types
+// ---------------------------------------------------------------------------
+pub const TOKEN_TYPE_PRIMARY: u32 = 1
+pub const TOKEN_TYPE_IMPERSONATION: u32 = 2
+
+pub const SECURITY_ANONYMOUS: u32 = 0
+pub const SECURITY_IDENTIFICATION: u32 = 1
+pub const SECURITY_IMPERSONATION: u32 = 2
+pub const SECURITY_DELEGATION: u32 = 3
+
+pub const TOKEN_ELEVATION_TYPE_DEFAULT: u32 = 1
+pub const TOKEN_ELEVATION_TYPE_FULL: u32 = 2
+pub const TOKEN_ELEVATION_TYPE_LIMITED: u32 = 3
+
+// ---------------------------------------------------------------------------
+// Group & privilege attributes
+// ---------------------------------------------------------------------------
+pub const SE_GROUP_MANDATORY: u32 = 0x0000_0001
+pub const SE_GROUP_ENABLED_BY_DEFAULT: u32 = 0x0000_0002
+pub const SE_GROUP_ENABLED: u32 = 0x0000_0004
+pub const SE_GROUP_OWNER: u32 = 0x0000_0008
+pub const SE_GROUP_USE_FOR_DENY_ONLY: u32 = 0x0000_0010
+pub const SE_GROUP_INTEGRITY: u32 = 0x0000_0020
+pub const SE_GROUP_INTEGRITY_ENABLED: u32 = 0x0000_0040
+pub const SE_GROUP_RESOURCE: u32 = 0x2000_0000
+pub const SE_GROUP_LOGON_ID: u32 = 0xC000_0000
+
+pub const SE_PRIVILEGE_ENABLED_BY_DEFAULT: u32 = 0x0000_0001
+pub const SE_PRIVILEGE_ENABLED: u32 = 0x0000_0002
+pub const SE_PRIVILEGE_REMOVED: u32 = 0x0000_0004
+pub const SE_PRIVILEGE_USED_FOR_ACCESS: u32 = 0x8000_0000
+
+pub const PRIVILEGE_SET_ALL_NECESSARY: u32 = 0x0000_0001
+
+// ---------------------------------------------------------------------------
+// Well-known NT privilege LUID values (low_part; high_part == 0)
+// ---------------------------------------------------------------------------
+pub const SE_MIN_WELL_KNOWN_PRIVILEGE: u32 = 2
+pub const SE_CREATE_TOKEN_PRIVILEGE: u32 = 2
+pub const SE_ASSIGNPRIMARYTOKEN_PRIVILEGE: u32 = 3
+pub const SE_LOCK_MEMORY_PRIVILEGE: u32 = 4
+pub const SE_INCREASE_QUOTA_PRIVILEGE: u32 = 5
+pub const SE_MACHINE_ACCOUNT_PRIVILEGE: u32 = 6
+pub const SE_TCB_PRIVILEGE: u32 = 7
+pub const SE_SECURITY_PRIVILEGE: u32 = 8
+pub const SE_TAKE_OWNERSHIP_PRIVILEGE: u32 = 9
+pub const SE_LOAD_DRIVER_PRIVILEGE: u32 = 10
+pub const SE_SYSTEM_PROFILE_PRIVILEGE: u32 = 11
+pub const SE_SYSTEMTIME_PRIVILEGE: u32 = 12
+pub const SE_PROF_SINGLE_PROCESS_PRIVILEGE: u32 = 13
+pub const SE_INC_BASE_PRIORITY_PRIVILEGE: u32 = 14
+pub const SE_CREATE_PAGEFILE_PRIVILEGE: u32 = 15
+pub const SE_CREATE_PERMANENT_PRIVILEGE: u32 = 16
+pub const SE_BACKUP_PRIVILEGE: u32 = 17
+pub const SE_RESTORE_PRIVILEGE: u32 = 18
+pub const SE_SHUTDOWN_PRIVILEGE: u32 = 19
+pub const SE_DEBUG_PRIVILEGE: u32 = 20
+pub const SE_AUDIT_PRIVILEGE: u32 = 21
+pub const SE_SYSTEM_ENVIRONMENT_PRIVILEGE: u32 = 22
+pub const SE_CHANGE_NOTIFY_PRIVILEGE: u32 = 23
+pub const SE_REMOTE_SHUTDOWN_PRIVILEGE: u32 = 24
+pub const SE_UNDOCK_PRIVILEGE: u32 = 25
+pub const SE_SYNC_AGENT_PRIVILEGE: u32 = 26
+pub const SE_ENABLE_DELEGATION_PRIVILEGE: u32 = 27
+pub const SE_MANAGE_VOLUME_PRIVILEGE: u32 = 28
+pub const SE_IMPERSONATE_PRIVILEGE: u32 = 29
+pub const SE_CREATE_GLOBAL_PRIVILEGE: u32 = 30
+pub const SE_TRUSTED_CRED_MAN_ACCESS_PRIVILEGE: u32 = 31
+pub const SE_RELABEL_PRIVILEGE: u32 = 32
+pub const SE_INC_WORKING_SET_PRIVILEGE: u32 = 33
+pub const SE_TIME_ZONE_PRIVILEGE: u32 = 34
+pub const SE_CREATE_SYMBOLIC_LINK_PRIVILEGE: u32 = 35
+pub const SE_DELEGATE_SESSION_USER_IMPERSONATE_PRIVILEGE: u32 = 36
+pub const SE_MAX_WELL_KNOWN_PRIVILEGE: u32 = 36
+
+// Well-known authentication LUIDs
+pub const SYSTEM_LUID: u64 = 0x0000_03E7
+pub const ANONYMOUS_LOGON_LUID: u64 = 0x0000_03E6
+pub const LOCAL_SERVICE_LUID: u64 = 0x0000_03E5
+pub const NETWORK_SERVICE_LUID: u64 = 0x0000_03E4
+
+// ---------------------------------------------------------------------------
+// SID, ACL, ACE, and Security Descriptor constants
+// ---------------------------------------------------------------------------
+pub const SID_REVISION: u8 = 1
+pub const SECURITY_MAX_SID_SUB_AUTHORITIES: u64 = 15
+pub const SID_HEADER_BYTES: u64 = 8
+pub const SID_MAX_BYTES: u64 = 68
+
+pub const ACL_REVISION: u8 = 2
+pub const ACL_REVISION_DS: u8 = 4
+pub const ACL_HEADER_BYTES: u64 = 8
+pub const ACE_HEADER_BYTES: u64 = 8
+
+pub const ACCESS_ALLOWED_ACE_TYPE: u8 = 0
+pub const ACCESS_DENIED_ACE_TYPE: u8 = 1
+pub const SYSTEM_AUDIT_ACE_TYPE: u8 = 2
+pub const SYSTEM_ALARM_ACE_TYPE: u8 = 3
+pub const SYSTEM_MANDATORY_LABEL_ACE_TYPE: u8 = 17
+
+pub const OBJECT_INHERIT_ACE: u8 = 0x01
+pub const CONTAINER_INHERIT_ACE: u8 = 0x02
+pub const NO_PROPAGATE_INHERIT_ACE: u8 = 0x04
+pub const INHERIT_ONLY_ACE: u8 = 0x08
+pub const INHERITED_ACE: u8 = 0x10
+pub const VALID_INHERIT_FLAGS: u8 = 0x1F
+
+pub const SECURITY_DESCRIPTOR_REVISION: u8 = 1
+pub const SECURITY_DESCRIPTOR_HEADER_BYTES: u64 = 20
+
+pub const SE_OWNER_DEFAULTED: u16 = 0x0001
+pub const SE_GROUP_DEFAULTED: u16 = 0x0002
+pub const SE_DACL_PRESENT: u16 = 0x0004
+pub const SE_DACL_DEFAULTED: u16 = 0x0008
+pub const SE_SACL_PRESENT: u16 = 0x0010
+pub const SE_SACL_DEFAULTED: u16 = 0x0020
+pub const SE_DACL_AUTO_INHERIT_REQ: u16 = 0x0100
+pub const SE_SACL_AUTO_INHERIT_REQ: u16 = 0x0200
+pub const SE_DACL_AUTO_INHERITED: u16 = 0x0400
+pub const SE_SACL_AUTO_INHERITED: u16 = 0x0800
+pub const SE_DACL_PROTECTED: u16 = 0x1000
+pub const SE_SACL_PROTECTED: u16 = 0x2000
+pub const SE_RM_CONTROL_VALID: u16 = 0x4000
+pub const SE_SELF_RELATIVE: u16 = 0x8000
+
+pub const OWNER_SECURITY_INFORMATION: u32 = 0x0000_0001
+pub const GROUP_SECURITY_INFORMATION: u32 = 0x0000_0002
+pub const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004
+pub const SACL_SECURITY_INFORMATION: u32 = 0x0000_0008
+pub const LABEL_SECURITY_INFORMATION: u32 = 0x0000_0010
+pub const QUERY_SECURITY_INFORMATION_MASK: u32 = OWNER_SECURITY_INFORMATION
+    | GROUP_SECURITY_INFORMATION
+    | DACL_SECURITY_INFORMATION
+    | SACL_SECURITY_INFORMATION
+
+// Mandatory integrity RIDs
+pub const SECURITY_MANDATORY_UNTRUSTED_RID: u32 = 0x0000
+pub const SECURITY_MANDATORY_LOW_RID: u32 = 0x1000
+pub const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x2000
+pub const SECURITY_MANDATORY_HIGH_RID: u32 = 0x3000
+pub const SECURITY_MANDATORY_SYSTEM_RID: u32 = 0x4000
+
+// ---------------------------------------------------------------------------
+// Token information class IDs (matching token_info_classes.json)
+// ---------------------------------------------------------------------------
+pub const CLASS_TOKEN_USER: u32 = 1
+pub const CLASS_TOKEN_GROUPS: u32 = 2
+pub const CLASS_TOKEN_PRIVILEGES: u32 = 3
+pub const CLASS_TOKEN_OWNER: u32 = 4
+pub const CLASS_TOKEN_PRIMARY_GROUP: u32 = 5
+pub const CLASS_TOKEN_DEFAULT_DACL: u32 = 6
+pub const CLASS_TOKEN_SOURCE: u32 = 7
+pub const CLASS_TOKEN_TYPE: u32 = 8
+pub const CLASS_TOKEN_IMPERSONATION_LEVEL: u32 = 9
+pub const CLASS_TOKEN_STATISTICS: u32 = 10
+pub const CLASS_TOKEN_RESTRICTED_SIDS: u32 = 11
+pub const CLASS_TOKEN_SESSION_ID: u32 = 12
+pub const CLASS_TOKEN_GROUPS_AND_PRIVILEGES: u32 = 13
+pub const CLASS_TOKEN_SANDBOX_INERT: u32 = 15
+pub const CLASS_TOKEN_ORIGIN: u32 = 17
+pub const CLASS_TOKEN_ELEVATION_TYPE: u32 = 18
+pub const CLASS_TOKEN_LINKED_TOKEN: u32 = 19
+pub const CLASS_TOKEN_ELEVATION: u32 = 20
+pub const CLASS_TOKEN_HAS_RESTRICTIONS: u32 = 21
+pub const CLASS_TOKEN_INTEGRITY_LEVEL: u32 = 25
+pub const CLASS_TOKEN_IS_APP_CONTAINER: u32 = 29
+
+// ---------------------------------------------------------------------------
+// LUID (8 bytes, exact Windows x64 layout)
+// ---------------------------------------------------------------------------
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct Luid {
+    pub low_part: u32
+    pub high_part: i32
+}
+
+pub fn Luid.zero() -> Luid {
+    Luid { low_part: 0, high_part: 0 }
+}
+
+pub fn Luid.from_u32(low: u32) -> Luid {
+    Luid { low_part: low, high_part: 0 }
+}
+
+pub fn Luid.from_u64(val: u64) -> Luid {
+    Luid {
+        low_part: (val & 0xFFFF_FFFF).to_u32(),
+        high_part: (val >> 32).to_u32().to_i32(),
+    }
+}
+
+pub fn Luid.to_u64(l: Luid) -> u64 {
+    l.low_part.to_u64() | (l.high_part.to_u32().to_u64() << 32)
+}
+
+pub fn Luid.eq_luid(a: Luid, b: Luid) -> bool {
+    a.low_part == b.low_part && a.high_part == b.high_part
+}
+
+// ---------------------------------------------------------------------------
+// GENERIC_MAPPING (16 bytes, exact Windows x64 layout)
+// ---------------------------------------------------------------------------
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct GenericMapping {
+    pub generic_read: u32
+    pub generic_write: u32
+    pub generic_execute: u32
+    pub generic_all: u32
+}
+
+pub fn GenericMapping.token_default() -> GenericMapping {
+    GenericMapping {
+        generic_read: TOKEN_READ,
+        generic_write: TOKEN_WRITE,
+        generic_execute: TOKEN_EXECUTE,
+        generic_all: TOKEN_ALL_ACCESS,
+    }
+}
+
+/// Expand GENERIC_READ/WRITE/EXECUTE/ALL bits using the object type's mapping.
+/// Mirrors NT `RtlMapGenericMask`.
+pub fn map_generic_mask(mask: u32, mapping: GenericMapping) -> u32 {
+    let out: u32 = mask
+    if (out & GENERIC_READ) != 0 {
+        out |= mapping.generic_read
+    }
+    if (out & GENERIC_WRITE) != 0 {
+        out |= mapping.generic_write
+    }
+    if (out & GENERIC_EXECUTE) != 0 {
+        out |= mapping.generic_execute
+    }
+    if (out & GENERIC_ALL) != 0 {
+        out |= mapping.generic_all
+    }
+    out & ~(GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL)
+}

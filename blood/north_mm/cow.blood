@@ -1,0 +1,496 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copy-on-Write (CoW) address-space fork, CoW write-fault resolution,
+// WorkingSetTracker (Clock/FIFO replacement with soft/hard limits and trimming),
+// and user-buffer probing.
+//
+// Zero-heap, pure Copy, freestanding-friendly leaf module.
+// Does NOT alter AddressSpace or VirtualMemoryTable struct layouts/sizes.
+
+namespace north_mm
+
+pub const WS_MAX_ENTRIES: u64 = 64
+
+// ---------------------------------------------------------------------------
+// Copy-on-Write address-space fork & fault resolution
+// ---------------------------------------------------------------------------
+
+/// Fork `src` into a new AddressSpace `(dst_pid, dst_cr3)` sharing backing
+/// physical frames via the PFN database. Writable mappings are installed
+/// read-only in the child and flagged `PFN_FLAG_COW` with incremented PFN
+/// share counts.
+///
+/// Note: because `src` is borrowed read-only, use `fork_address_space_symmetric`
+/// when both parent and child mappings must be downgraded to read-only together.
+pub fn fork_address_space(
+    src: AddressSpace,
+    dst_pid: u32,
+    dst_cr3: u64,
+    mut pfn: PfnDatabase,
+) -> Result<AddressSpace, u32> {
+    if src.is_torn_down() || dst_cr3 == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let base_page = src.virtual_space.base_page()
+    let total_pages = src.virtual_space.total_page_count()
+    let dst = match AddressSpace.new(dst_pid, dst_cr3, base_page, total_pages, src.enforce_wx()) {
+        .Ok(a) => a
+        .Err(_) => return .Err(STATUS_INVALID_PARAMETER)
+    }
+    // Preserve exact virtual reservations from parent.
+    dst.virtual_space = src.virtual_space
+
+    for i in 0..AS_MAX_MAPPINGS {
+        let m = src.mappings[i]
+        if m.used {
+            let child_perms = PagePermissions {
+                user_accessible: m.permissions.user_accessible,
+                writable: false,
+                executable: m.permissions.executable,
+            }
+            let effective_perms = if m.permissions.writable {
+                if pfn.increment_share(m.physical_frame) is .Err(_) {
+                    return .Err(STATUS_NO_MEMORY)
+                }
+                let _ = pfn.set_flag(m.physical_frame, PFN_FLAG_COW)
+                child_perms
+            } else {
+                if pfn.increment_share(m.physical_frame) is .Err(_) {
+                    return .Err(STATUS_NO_MEMORY)
+                }
+                m.permissions
+            }
+            let va = m.virtual_page << PAGE_SHIFT
+            if dst.map_reserved_page(va, m.physical_frame, effective_perms) is .Err(_) {
+                return .Err(STATUS_INSUFFICIENT_RESOURCES)
+            }
+        }
+    }
+    .Ok(dst)
+}
+
+/// Symmetric CoW fork: marks BOTH parent (`src`) and child (`dst`) writable
+/// private mappings read-only, flags their PFNs `PFN_FLAG_COW`, and increments
+/// PFN share counts.
+pub fn fork_address_space_symmetric(
+    mut src: AddressSpace,
+    dst_pid: u32,
+    dst_cr3: u64,
+    mut pfn: PfnDatabase,
+) -> Result<AddressSpace, u32> {
+    if src.is_torn_down() || dst_cr3 == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let base_page = src.virtual_space.base_page()
+    let total_pages = src.virtual_space.total_page_count()
+    let dst = match AddressSpace.new(dst_pid, dst_cr3, base_page, total_pages, src.enforce_wx()) {
+        .Ok(a) => a
+        .Err(_) => return .Err(STATUS_INVALID_PARAMETER)
+    }
+    dst.virtual_space = src.virtual_space
+
+    for i in 0..AS_MAX_MAPPINGS {
+        let m = src.mappings[i]
+        if m.used {
+            if pfn.increment_share(m.physical_frame) is .Err(_) {
+                return .Err(STATUS_NO_MEMORY)
+            }
+            let effective_perms = if m.permissions.writable {
+                let ro = PagePermissions {
+                    user_accessible: m.permissions.user_accessible,
+                    writable: false,
+                    executable: m.permissions.executable,
+                }
+                src.mappings[i].permissions = ro
+                let _ = pfn.set_flag(m.physical_frame, PFN_FLAG_COW)
+                ro
+            } else {
+                m.permissions
+            }
+            let va = m.virtual_page << PAGE_SHIFT
+            if dst.map_reserved_page(va, m.physical_frame, effective_perms) is .Err(_) {
+                return .Err(STATUS_INSUFFICIENT_RESOURCES)
+            }
+        }
+    }
+    .Ok(dst)
+}
+
+/// Resolve a Copy-on-Write write fault at `va`.
+/// - When `share_count == 1` (sole remaining owner): promotes the mapping in-place
+///   to writable and clears `PFN_FLAG_COW` without allocating a frame.
+/// - When `share_count > 1`: allocates a private frame from `frame_alloc`, registers
+///   it active in `pfn`, decrements the old PFN's share count, and remaps `va` to
+///   the new writable frame (enforcing W^X).
+/// Returns the resulting physical frame number mapped at `va`.
+pub fn resolve_cow_fault(
+    mut space: AddressSpace,
+    mut pfn: PfnDatabase,
+    mut frame_alloc: BitmapFrameAllocator,
+    va: u64,
+) -> Result<u64, u32> {
+    if space.is_torn_down() || !is_canonical_address(va) {
+        return .Err(STATUS_ACCESS_VIOLATION)
+    }
+    let vpage = va >> PAGE_SHIFT
+    let slot_opt: Option<u64> = loop (i: u64 = 0) {
+        if i >= AS_MAX_MAPPINGS {
+            break .None
+        }
+        let m = space.mappings[i]
+        if m.used && m.virtual_page == vpage {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let .Some(slot) = slot_opt else {
+        return .Err(STATUS_ACCESS_VIOLATION)
+    }
+    let m = space.mappings[slot]
+    let old_pfn = m.physical_frame
+    if !pfn.is_cow(old_pfn) {
+        return .Err(STATUS_ACCESS_VIOLATION)
+    }
+    let new_perms = PagePermissions {
+        user_accessible: m.permissions.user_accessible,
+        writable: true,
+        executable: m.permissions.executable,
+    }
+    if space.enforce_wx() && new_perms.is_wx_violation() {
+        return .Err(STATUS_ACCESS_VIOLATION)
+    }
+    let .Some(sc) = pfn.share_count(old_pfn) else {
+        return .Err(STATUS_ACCESS_VIOLATION)
+    }
+    if sc == 0 {
+        return .Err(STATUS_ACCESS_VIOLATION)
+    }
+    // Sole owner: upgrade in-place without allocating a copy.
+    if sc == 1 {
+        let _ = pfn.clear_flag(old_pfn, PFN_FLAG_COW)
+        space.mappings[slot].permissions = new_perms
+        return .Ok(old_pfn)
+    }
+    // Shared page: allocate private frame and split mapping.
+    let .Ok(new_paddr) = frame_alloc.allocate_one() else {
+        return .Err(STATUS_NO_MEMORY)
+    }
+    let new_pfn = new_paddr >> PAGE_SHIFT
+    if pfn.register_active(new_pfn, space.cr3_root_frame(), 0) is .Err(_) {
+        let _ = frame_alloc.free_one(new_paddr)
+        return .Err(STATUS_NO_MEMORY)
+    }
+    let dec_res = pfn.decrement_share(old_pfn)
+    if dec_res is .Err(_) {
+        let _ = pfn.decrement_share(new_pfn)
+        let _ = frame_alloc.free_one(new_paddr)
+        return .Err(STATUS_ACCESS_VIOLATION)
+    }
+    space.mappings[slot] = PageMapping {
+        virtual_page: vpage,
+        physical_frame: new_pfn,
+        permissions: new_perms,
+        used: true,
+    }
+    .Ok(new_pfn)
+}
+
+// ---------------------------------------------------------------------------
+// WorkingSetTracker (Clock/FIFO second-chance replacement + trimming)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+pub struct WorkingSetEntry {
+    pub virtual_page: u64
+    pub physical_frame: u64
+    pub referenced: bool
+    pub locked: bool
+    pub used: bool
+}
+
+fn empty_ws_entry() -> WorkingSetEntry {
+    WorkingSetEntry {
+        virtual_page: 0,
+        physical_frame: 0,
+        referenced: false,
+        locked: false,
+        used: false,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct WorkingSetTracker {
+    entries: [WorkingSetEntry; 64]
+    soft_limit: u32
+    hard_limit: u32
+    count: u32
+    clock_hand: u32
+    evictions: u64
+    page_faults: u64
+}
+
+pub fn WorkingSetTracker.new(soft_limit: u32, hard_limit: u32) -> Result<WorkingSetTracker, u32> {
+    if soft_limit == 0 || soft_limit > hard_limit || hard_limit.to_u64() > WS_MAX_ENTRIES {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(WorkingSetTracker {
+        entries: [empty_ws_entry(); 64],
+        soft_limit,
+        hard_limit,
+        count: 0,
+        clock_hand: 0,
+        evictions: 0,
+        page_faults: 0,
+    })
+}
+
+fn find_ws_slot(ws: WorkingSetTracker, virtual_page: u64) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= WS_MAX_ENTRIES {
+            break .None
+        }
+        let e = ws.entries[i]
+        if e.used && e.virtual_page == virtual_page {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+fn find_ws_victim(mut ws: WorkingSetTracker) -> Option<u64> {
+    // Two full clock sweeps: first clears referenced bits, second evicts first unlocked.
+    let limit = WS_MAX_ENTRIES * 2
+    loop (step: u64 = 0) {
+        if step >= limit {
+            break .None
+        }
+        let idx = ws.clock_hand.to_u64()
+        ws.clock_hand = ((idx + 1) % WS_MAX_ENTRIES).to_u32()
+        let e = ws.entries[idx]
+        if e.used && !e.locked {
+            if e.referenced {
+                ws.entries[idx].referenced = false
+            } else {
+                break .Some(idx)
+            }
+        }
+        continue(step + 1)
+    }
+}
+
+/// Record a page access in the working set.
+/// Returns `.Some(evicted_entry)` if hard_limit forced eviction.
+pub fn WorkingSetTracker.record_access(
+    mut ws: WorkingSetTracker,
+    virtual_page: u64,
+    physical_frame: u64,
+    locked: bool,
+) -> Option<WorkingSetEntry> {
+    if find_ws_slot(ws, virtual_page) is .Some(existing) {
+        ws.entries[existing].referenced = true
+        ws.entries[existing].physical_frame = physical_frame
+        return .None
+    }
+    ws.page_faults += 1
+    let evicted: Option<WorkingSetEntry> = if ws.count >= ws.hard_limit {
+        let victim_opt = find_ws_victim(mut ws)
+        if victim_opt is .Some(vidx) {
+            let v = ws.entries[vidx]
+            ws.entries[vidx] = WorkingSetEntry {
+                virtual_page,
+                physical_frame,
+                referenced: true,
+                locked,
+                used: true,
+            }
+            ws.evictions += 1
+            return .Some(v)
+        } else {
+            // All resident entries are locked; cannot evict.
+            return .None
+        }
+    } else {
+        .None
+    }
+    let empty_opt: Option<u64> = loop (i: u64 = 0) {
+        if i >= WS_MAX_ENTRIES {
+            break .None
+        }
+        if !ws.entries[i].used {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    if empty_opt is .Some(slot) {
+        ws.entries[slot] = WorkingSetEntry {
+            virtual_page,
+            physical_frame,
+            referenced: true,
+            locked,
+            used: true,
+        }
+        ws.count += 1
+    }
+    evicted
+}
+
+pub fn WorkingSetTracker.touch(mut ws: WorkingSetTracker, virtual_page: u64) -> bool {
+    if find_ws_slot(ws, virtual_page) is .Some(idx) {
+        ws.entries[idx].referenced = true
+        true
+    } else {
+        false
+    }
+}
+
+pub fn WorkingSetTracker.set_locked(
+    mut ws: WorkingSetTracker,
+    virtual_page: u64,
+    locked: bool,
+) -> bool {
+    if find_ws_slot(ws, virtual_page) is .Some(idx) {
+        ws.entries[idx].locked = locked
+        true
+    } else {
+        false
+    }
+}
+
+pub fn WorkingSetTracker.remove(mut ws: WorkingSetTracker, virtual_page: u64) -> bool {
+    if find_ws_slot(ws, virtual_page) is .Some(idx) {
+        ws.entries[idx] = empty_ws_entry()
+        if ws.count > 0 {
+            ws.count -= 1
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// Trim unlocked working-set entries down to `target_count`, decrementing PFN
+/// share counts so evicted pages transition to Standby/Modified/Free lists.
+pub fn WorkingSetTracker.trim_working_set(
+    mut ws: WorkingSetTracker,
+    target_count: u32,
+    mut pfn: PfnDatabase,
+) -> u32 {
+    let trimmed: u32 = 0
+    loop (step: u64 = 0) {
+        if step >= WS_MAX_ENTRIES || ws.count <= target_count {
+            break trimmed
+        }
+        let victim_opt = find_ws_victim(mut ws)
+        if victim_opt is .Some(vidx) {
+            let v = ws.entries[vidx]
+            ws.entries[vidx] = empty_ws_entry()
+            if ws.count > 0 {
+                ws.count -= 1
+            }
+            ws.evictions += 1
+            let _ = pfn.decrement_share(v.physical_frame)
+            trimmed += 1
+            continue(step + 1)
+        } else {
+            break trimmed
+        }
+    }
+}
+
+pub fn WorkingSetTracker.trim_to_soft_limit(
+    mut ws: WorkingSetTracker,
+    mut pfn: PfnDatabase,
+) -> u32 {
+    ws.trim_working_set(ws.soft_limit, mut pfn)
+}
+
+pub fn WorkingSetTracker.is_resident(ws: WorkingSetTracker, virtual_page: u64) -> bool {
+    find_ws_slot(ws, virtual_page) is .Some(_)
+}
+
+pub fn WorkingSetTracker.resident_count(ws: WorkingSetTracker) -> u32 {
+    ws.count
+}
+
+pub fn WorkingSetTracker.eviction_count(ws: WorkingSetTracker) -> u64 {
+    ws.evictions
+}
+
+pub fn WorkingSetTracker.fault_count(ws: WorkingSetTracker) -> u64 {
+    ws.page_faults
+}
+
+pub fn WorkingSetTracker.soft_limit(ws: WorkingSetTracker) -> u32 {
+    ws.soft_limit
+}
+
+pub fn WorkingSetTracker.hard_limit(ws: WorkingSetTracker) -> u32 {
+    ws.hard_limit
+}
+
+// ---------------------------------------------------------------------------
+// User-mode buffer probing (ProbeForRead / ProbeForWrite equivalent)
+// ---------------------------------------------------------------------------
+
+/// Validate that user buffer `[va, va + len)` is canonical, non-overflowing,
+/// mapped with `user_accessible == true`, and writable when `write == true`.
+/// Returns `STATUS_SUCCESS` or `STATUS_ACCESS_VIOLATION`.
+pub fn probe_user_buffer(space: AddressSpace, va: u64, len: u64, write: bool) -> u32 {
+    if len == 0 {
+        return STATUS_SUCCESS
+    }
+    if space.is_torn_down() {
+        return STATUS_ACCESS_VIOLATION
+    }
+    if !is_user_canonical_range(va, len) {
+        return STATUS_ACCESS_VIOLATION
+    }
+    let first_page = va >> PAGE_SHIFT
+    let last_byte = va + (len - 1)
+    if last_byte < va {
+        return STATUS_ACCESS_VIOLATION
+    }
+    let last_page = last_byte >> PAGE_SHIFT
+    loop (page: u64 = first_page) {
+        if page > last_page {
+            break STATUS_SUCCESS
+        }
+        let m_opt = space.mapping_for_page(page)
+        let .Some(m) = m_opt else {
+            break STATUS_ACCESS_VIOLATION
+        }
+        if !m.permissions.user_accessible {
+            break STATUS_ACCESS_VIOLATION
+        }
+        if write && !m.permissions.writable {
+            break STATUS_ACCESS_VIOLATION
+        }
+        continue(page + 1)
+    }
+}
+
+/// Validate that user code buffer `[va, va + len)` is canonical, user-accessible,
+/// and executable (NX enforcement).
+pub fn probe_user_exec(space: AddressSpace, va: u64, len: u64) -> u32 {
+    if len == 0 {
+        return STATUS_SUCCESS
+    }
+    if space.is_torn_down() || !is_user_canonical_range(va, len) {
+        return STATUS_ACCESS_VIOLATION
+    }
+    let first_page = va >> PAGE_SHIFT
+    let last_byte = va + (len - 1)
+    let last_page = last_byte >> PAGE_SHIFT
+    loop (page: u64 = first_page) {
+        if page > last_page {
+            break STATUS_SUCCESS
+        }
+        let m_opt = space.mapping_for_page(page)
+        let .Some(m) = m_opt else {
+            break STATUS_ACCESS_VIOLATION
+        }
+        if !m.permissions.user_accessible || !m.permissions.executable {
+            break STATUS_ACCESS_VIOLATION
+        }
+        continue(page + 1)
+    }
+}

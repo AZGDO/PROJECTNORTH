@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap ACPI FACP / FADT parser (ACPI spec §5.2.9).
+// Validates signature, length bounds, and wrapping 8-bit checksum; prefers
+// 64-bit X_DSDT / X_FIRMWARE_CTRL when revision >= 2 and nonzero.
+
+namespace north_drv
+
+pub const FADT_MIN_REV1_LEN: u64 = 116u64
+pub const FADT_RESET_END: u64 = 129u64
+pub const FADT_X_FW_CTRL_END: u64 = 140u64
+pub const FADT_X_DSDT_END: u64 = 148u64
+
+pub const FADT_FLAG_TMR_VAL_EXT: u32 = 1u32 << 8u32
+pub const FADT_FLAG_RESET_REG_SUP: u32 = 1u32 << 10u32
+pub const FADT_FLAG_HW_REDUCED_ACPI: u32 = 1u32 << 20u32
+
+/// ACPI Generic Address Structure (exact packed 12-byte ABI layout; address stored as two u32 halves).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct AcpiGas {
+    pub address_space_id: u8
+    pub bit_width: u8
+    pub bit_offset: u8
+    pub access_size: u8
+    pub address_lo: u32
+    pub address_hi: u32
+}
+
+pub fn AcpiGas.empty() -> AcpiGas {
+    AcpiGas {
+        address_space_id: 0u8,
+        bit_width: 0u8,
+        bit_offset: 0u8,
+        access_size: 0u8,
+        address_lo: 0u32,
+        address_hi: 0u32,
+    }
+}
+
+pub fn AcpiGas.address(g: AcpiGas) -> u64 {
+    g.address_lo.to_u64() | (g.address_hi.to_u64() << 32u64)
+}
+
+@derive(Copy, Eq)
+pub struct FadtTable {
+    pub revision: u8
+    pub checksum: u8
+    pub length: u32
+    pub firmware_ctrl: u64
+    pub dsdt: u64
+    pub sci_interrupt: u16
+    pub smi_cmd: u32
+    pub acpi_enable: u8
+    pub acpi_disable: u8
+    pub pm_tmr_blk: u32
+    pub pm_tmr_len: u8
+    pub century: u8
+    pub flags: u32
+    pub has_reset_reg: bool
+    pub reset_reg: AcpiGas
+    pub reset_value: u8
+}
+
+priv fn fadt_rd_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn fadt_rd_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn fadt_rd_u64_le(buf: [u8], off: u64) -> u64 {
+    fadt_rd_u32_le(buf, off).to_u64() | (fadt_rd_u32_le(buf, off + 4u64).to_u64() << 32u64)
+}
+
+/// Validate and parse an ACPI FADT (`FACP`) table.
+@overflow(wrap)
+pub fn parse_fadt(bytes: [u8]) -> Result<FadtTable, u32> {
+    if bytes.len() < FADT_MIN_REV1_LEN {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    if bytes[0] != 'F' || bytes[1] != 'A' || bytes[2] != 'C' || bytes[3] != 'P' {
+        return .Err(DRV_STATUS_BAD_STATE)
+    }
+    let length: u32 = fadt_rd_u32_le(bytes, 4u64)
+    if length.to_u64() < FADT_MIN_REV1_LEN || length.to_u64() > bytes.len() {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let sum: u8 = 0u8
+    for i in 0u64..length.to_u64() {
+        sum = sum + bytes[i]
+    }
+    if sum != 0u8 {
+        return .Err(DRV_STATUS_IO_ERROR)
+    }
+    let rev: u8 = bytes[8]
+    let len64: u64 = length.to_u64()
+
+    let fw_ctrl: u64 = fadt_rd_u32_le(bytes, 36u64).to_u64()
+    if rev >= 2u8 && len64 >= FADT_X_FW_CTRL_END {
+        let x_fw: u64 = fadt_rd_u64_le(bytes, 132u64)
+        if x_fw != 0u64 {
+            fw_ctrl = x_fw
+        }
+    }
+
+    let dsdt: u64 = fadt_rd_u32_le(bytes, 40u64).to_u64()
+    if rev >= 2u8 && len64 >= FADT_X_DSDT_END {
+        let x_dsdt: u64 = fadt_rd_u64_le(bytes, 140u64)
+        if x_dsdt != 0u64 {
+            dsdt = x_dsdt
+        }
+    }
+
+    let has_reset: bool = false
+    let reset_reg: AcpiGas = AcpiGas.empty()
+    let reset_val: u8 = 0u8
+    if rev >= 2u8 && len64 >= FADT_RESET_END {
+        has_reset = true
+        reset_reg = AcpiGas {
+            address_space_id: bytes[116],
+            bit_width: bytes[117],
+            bit_offset: bytes[118],
+            access_size: bytes[119],
+            address_lo: fadt_rd_u32_le(bytes, 120u64),
+            address_hi: fadt_rd_u32_le(bytes, 124u64),
+        }
+        reset_val = bytes[128]
+    }
+
+    .Ok(FadtTable {
+        revision: rev,
+        checksum: bytes[9],
+        length: length,
+        firmware_ctrl: fw_ctrl,
+        dsdt: dsdt,
+        sci_interrupt: fadt_rd_u16_le(bytes, 46u64),
+        smi_cmd: fadt_rd_u32_le(bytes, 48u64),
+        acpi_enable: bytes[52],
+        acpi_disable: bytes[53],
+        pm_tmr_blk: fadt_rd_u32_le(bytes, 76u64),
+        pm_tmr_len: bytes[91],
+        century: bytes[108],
+        flags: fadt_rd_u32_le(bytes, 112u64),
+        has_reset_reg: has_reset,
+        reset_reg: reset_reg,
+        reset_value: reset_val,
+    })
+}
+
+pub fn FadtTable.pm_timer_is_32bit(f: FadtTable) -> bool {
+    (f.flags & FADT_FLAG_TMR_VAL_EXT) != 0u32
+}
+
+pub fn FadtTable.supports_reset_reg(f: FadtTable) -> bool {
+    f.has_reset_reg && (f.flags & FADT_FLAG_RESET_REG_SUP) != 0u32
+}
+
+pub fn FadtTable.is_hw_reduced(f: FadtTable) -> bool {
+    (f.flags & FADT_FLAG_HW_REDUCED_ACPI) != 0u32
+}

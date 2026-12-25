@@ -1,0 +1,988 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap, pure Copy callable WDM/NT executive runtime bodies expanding
+// partmgr.sys and shared #153 coverage (rundown protection, SLIST, remove locks,
+// work items, IRP/WMI/power/time/MM/ETW helpers, Unicode/integer & CRT helpers).
+
+namespace north_exports
+
+// --- Rundown Protection (standard + cache-aware) ---
+
+pub const EX_RUNDOWN_ACTIVE: u64 = 1u64
+pub const EX_RUNDOWN_COUNT_INC: u64 = 2u64
+pub const RUNDOWN_CACHE_AWARE_SIZE: u32 = 128u32
+
+@derive(Copy, Eq, Show)
+pub struct WdmRundownRef {
+    pub count: u64
+    pub completed: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub pad2: u32
+}
+
+pub fn ex_initialize_rundown_protection(mut rr: WdmRundownRef) {
+    rr.count = 0u64
+    rr.completed = false
+    rr.pad0 = 0u8
+    rr.pad1 = 0u16
+    rr.pad2 = 0u32
+}
+
+pub fn ex_acquire_rundown_protection(mut rr: WdmRundownRef) -> bool {
+    if (rr.count & EX_RUNDOWN_ACTIVE) != 0u64 || rr.completed {
+        return false
+    }
+    rr.count = rr.count + EX_RUNDOWN_COUNT_INC
+    true
+}
+
+pub fn ex_release_rundown_protection(mut rr: WdmRundownRef) {
+    if rr.count >= EX_RUNDOWN_COUNT_INC {
+        rr.count = rr.count - EX_RUNDOWN_COUNT_INC
+    }
+}
+
+/// Returns true if all outstanding references have drained and rundown is active.
+pub fn ex_wait_for_rundown_protection_release(mut rr: WdmRundownRef) -> bool {
+    rr.count = rr.count | EX_RUNDOWN_ACTIVE
+    if rr.count == EX_RUNDOWN_ACTIVE {
+        rr.completed = true
+        return true
+    }
+    false
+}
+
+pub fn ex_rundown_completed(mut rr: WdmRundownRef) {
+    rr.count = EX_RUNDOWN_ACTIVE
+    rr.completed = true
+}
+
+pub fn ex_size_of_rundown_protection_cache_aware() -> u32 {
+    RUNDOWN_CACHE_AWARE_SIZE
+}
+
+pub fn ex_initialize_rundown_protection_cache_aware(mut rr: WdmRundownRef, size_bytes: u32) -> u32 {
+    if size_bytes < RUNDOWN_CACHE_AWARE_SIZE {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    ex_initialize_rundown_protection(mut rr)
+    STATUS_SUCCESS
+}
+
+pub fn ex_reinitialize_rundown_protection_cache_aware(mut rr: WdmRundownRef) {
+    ex_initialize_rundown_protection(mut rr)
+}
+
+pub fn ex_acquire_rundown_protection_cache_aware(mut rr: WdmRundownRef) -> bool {
+    ex_acquire_rundown_protection(mut rr)
+}
+
+pub fn ex_release_rundown_protection_cache_aware(mut rr: WdmRundownRef) {
+    ex_release_rundown_protection(mut rr)
+}
+
+pub fn ex_wait_for_rundown_protection_release_cache_aware(mut rr: WdmRundownRef) -> bool {
+    ex_wait_for_rundown_protection_release(mut rr)
+}
+
+// --- Lock-Free Singly Linked List (SLIST_HEADER, fixed-capacity backing) ---
+
+pub const WDM_SLIST_CAP: u64 = 16u64
+
+@derive(Copy)
+pub struct WdmSList {
+    pub depth: u16
+    pub sequence: u16
+    pub pad0: u32
+    pub entries: [u64; 16]
+}
+
+pub fn WdmSList.new() -> WdmSList {
+    WdmSList { depth: 0u16, sequence: 0u16, pad0: 0u32, entries: [0u64; 16] }
+}
+
+pub fn ex_initialize_slist_head(mut head: WdmSList) {
+    head = WdmSList.new()
+}
+
+/// ExpInterlockedPushEntrySList: pushes `entry_addr`, returns previous head (or 0).
+@overflow(wrap)
+pub fn exp_interlocked_push_entry_slist(mut head: WdmSList, entry_addr: u64) -> Result<u64, u32> {
+    if entry_addr == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let d = head.depth.to_u64()
+    if d >= WDM_SLIST_CAP {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let prev = if d == 0u64 { 0u64 } else { head.entries[d - 1u64] }
+    head.entries[d] = entry_addr
+    head.depth = head.depth + 1u16
+    head.sequence = head.sequence + 1u16
+    .Ok(prev)
+}
+
+/// ExpInterlockedPopEntrySList: pops and returns top entry (or 0 if empty).
+@overflow(wrap)
+pub fn exp_interlocked_pop_entry_slist(mut head: WdmSList) -> u64 {
+    if head.depth == 0u16 {
+        return 0u64
+    }
+    let idx = head.depth.to_u64() - 1u64
+    let val = head.entries[idx]
+    head.entries[idx] = 0u64
+    head.depth = head.depth - 1u16
+    head.sequence = head.sequence + 1u16
+    val
+}
+
+// --- IO_REMOVE_LOCK ---
+
+pub const STATUS_DELETE_PENDING: u32 = 0xC000_0056u32
+
+@derive(Copy, Eq, Show)
+pub struct WdmRemoveLock {
+    pub removed: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub allocate_tag: u32
+    pub max_locked_minutes: u32
+    pub high_watermark: u32
+    pub io_count: i32
+    pub pad2: u32
+}
+
+pub fn WdmRemoveLock.new() -> WdmRemoveLock {
+    WdmRemoveLock {
+        removed: false
+        pad0: 0u8
+        pad1: 0u16
+        allocate_tag: 0u32
+        max_locked_minutes: 0u32
+        high_watermark: 0u32
+        io_count: 0
+        pad2: 0u32
+    }
+}
+
+pub fn io_initialize_remove_lock_ex(
+    mut lock: WdmRemoveLock,
+    allocate_tag: u32,
+    max_locked_minutes: u32,
+    high_watermark: u32,
+) {
+    lock = WdmRemoveLock {
+        removed: false
+        pad0: 0u8
+        pad1: 0u16
+        allocate_tag
+        max_locked_minutes
+        high_watermark
+        io_count: 1
+        pad2: 0u32
+    }
+}
+
+pub fn io_acquire_remove_lock_ex(mut lock: WdmRemoveLock) -> u32 {
+    if lock.removed {
+        return STATUS_DELETE_PENDING
+    }
+    lock.io_count = lock.io_count + 1
+    STATUS_SUCCESS
+}
+
+pub fn io_release_remove_lock_ex(mut lock: WdmRemoveLock) {
+    if lock.io_count > 0 {
+        lock.io_count = lock.io_count - 1
+    }
+}
+
+/// Returns true once all acquired references (beyond the initial 1) have drained.
+pub fn io_release_remove_lock_and_wait_ex(mut lock: WdmRemoveLock) -> bool {
+    lock.removed = true
+    if lock.io_count > 0 {
+        lock.io_count = lock.io_count - 1
+    }
+    lock.io_count == 0
+}
+
+// --- IO_WORKITEM & WMI Registration ---
+
+pub const IO_WORKITEM_SIZE_BYTES: u32 = 88u32
+pub const WDM_MAX_WORK_ITEMS: u64 = 16u64
+
+@derive(Copy, Eq, Show)
+pub struct WdmWorkItem {
+    pub in_use: bool
+    pub queued: bool
+    pub queue_type: u16
+    pub device_index: u32
+    pub routine_addr: u64
+    pub context: u64
+}
+
+pub fn WdmWorkItem.empty() -> WdmWorkItem {
+    WdmWorkItem { in_use: false, queued: false, queue_type: 0u16, device_index: 0u32, routine_addr: 0u64, context: 0u64 }
+}
+
+@derive(Copy)
+pub struct WdmWorkQueue {
+    pub items: [WdmWorkItem; 16]
+    pub queued_count: u32
+    pub wmi_registered: bool
+    pub pad0: u8
+    pub pad1: u16
+}
+
+pub fn WdmWorkQueue.new() -> WdmWorkQueue {
+    WdmWorkQueue { items: [WdmWorkItem.empty(); 16], queued_count: 0u32, wmi_registered: false, pad0: 0u8, pad1: 0u16 }
+}
+
+pub fn io_sizeof_work_item() -> u32 {
+    IO_WORKITEM_SIZE_BYTES
+}
+
+pub fn io_initialize_work_item(mut wi: WdmWorkItem, device_index: u32) {
+    wi = WdmWorkItem { in_use: true, queued: false, queue_type: 0u16, device_index, routine_addr: 0u64, context: 0u64 }
+}
+
+pub fn io_uninitialize_work_item(mut wi: WdmWorkItem) {
+    wi = WdmWorkItem.empty()
+}
+
+pub fn io_allocate_work_item(mut wq: WdmWorkQueue, device_index: u32) -> Result<u32, u32> {
+    for i in 0u64..WDM_MAX_WORK_ITEMS {
+        if !wq.items[i].in_use {
+            io_initialize_work_item(mut wq.items[i], device_index)
+            return .Ok(i.to_u32())
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+pub fn io_free_work_item(mut wq: WdmWorkQueue, handle: u32) -> u32 {
+    let i = handle.to_u64()
+    if i >= WDM_MAX_WORK_ITEMS || !wq.items[i].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    if wq.items[i].queued && wq.queued_count > 0u32 {
+        wq.queued_count = wq.queued_count - 1u32
+    }
+    io_uninitialize_work_item(mut wq.items[i])
+    STATUS_SUCCESS
+}
+
+pub fn io_queue_work_item(mut wq: WdmWorkQueue, handle: u32, routine_addr: u64, queue_type: u16, context: u64) -> u32 {
+    let i = handle.to_u64()
+    if i >= WDM_MAX_WORK_ITEMS || !wq.items[i].in_use || routine_addr == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    if !wq.items[i].queued {
+        wq.items[i].queued = true
+        wq.queued_count = wq.queued_count + 1u32
+    }
+    wq.items[i].queue_type = queue_type
+    wq.items[i].routine_addr = routine_addr
+    wq.items[i].context = context
+    STATUS_SUCCESS
+}
+
+pub fn io_queue_work_item_ex(mut wq: WdmWorkQueue, handle: u32, routine_addr: u64, queue_type: u16, context: u64) -> u32 {
+    io_queue_work_item(mut wq, handle, routine_addr, queue_type, context)
+}
+
+pub const WMIREG_ACTION_REGISTER: u32   = 1u32
+pub const WMIREG_ACTION_DEREGISTER: u32 = 2u32
+
+pub fn io_wmi_registration_control(mut wq: WdmWorkQueue, action: u32) -> u32 {
+    match action {
+        WMIREG_ACTION_REGISTER => {
+            wq.wmi_registered = true
+            STATUS_SUCCESS
+        }
+        WMIREG_ACTION_DEREGISTER => {
+            wq.wmi_registered = false
+            STATUS_SUCCESS
+        }
+        _ => STATUS_INVALID_PARAMETER
+    }
+}
+
+// --- IRP / Power / Time / MM / ETW Helpers ---
+
+@derive(Copy, Eq, Show)
+pub struct WdmIrpObj {
+    pub in_use: bool
+    pub stack_size: u8
+    pub priority_hint: u8
+    pub charge_quota: bool
+    pub irp_id: u64
+    pub status: u32
+    pub pad0: u32
+    pub information: u64
+    pub activity_id: u64
+    pub verify_device: u64
+    pub master_status: u32
+    pub pad1: u32
+}
+
+pub fn WdmIrpObj.empty() -> WdmIrpObj {
+    WdmIrpObj {
+        in_use: false, stack_size: 0u8, priority_hint: 2u8, charge_quota: false,
+        irp_id: 0u64, status: STATUS_SUCCESS, pad0: 0u32, information: 0u64,
+        activity_id: 0u64, verify_device: 0u64, master_status: STATUS_SUCCESS, pad1: 0u32,
+    }
+}
+
+pub fn io_allocate_irp(stack_size: u8, charge_quota: bool, next_id: u64) -> Result<WdmIrpObj, u32> {
+    if stack_size == 0u8 || next_id == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(WdmIrpObj {
+        in_use: true, stack_size, priority_hint: 2u8, charge_quota,
+        irp_id: next_id, status: STATUS_SUCCESS, pad0: 0u32, information: 0u64,
+        activity_id: 0u64, verify_device: 0u64, master_status: STATUS_SUCCESS, pad1: 0u32,
+    })
+}
+
+pub fn io_free_irp(mut irp: WdmIrpObj) {
+    irp = WdmIrpObj.empty()
+}
+
+pub fn io_reuse_irp(mut irp: WdmIrpObj, status: u32) {
+    irp.status = status
+    irp.information = 0u64
+    irp.master_status = status
+}
+
+pub fn io_call_driver(mut env: WdmDriverEnv, dev_index: u32, mut irp: WdmIrpObj) -> u32 {
+    if !irp.in_use || dev_index.to_u64() >= WDM_MAX_DEVICES || !env.devices[dev_index.to_u64()].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    let st = iof_complete_request(mut env, dev_index, irp.irp_id, irp.status, irp.information)
+    st
+}
+
+pub fn io_synchronous_call_driver(mut env: WdmDriverEnv, dev_index: u32, mut irp: WdmIrpObj) -> u32 {
+    io_call_driver(mut env, dev_index, mut irp)
+}
+
+pub fn io_forward_irp_synchronously(mut env: WdmDriverEnv, dev_index: u32, mut irp: WdmIrpObj) -> bool {
+    io_call_driver(mut env, dev_index, mut irp) == STATUS_SUCCESS
+}
+
+@repr(C, nopad)
+@derive(Copy, Eq, Show)
+pub struct WdmGenericMapping {
+    pub generic_read: u32
+    pub generic_write: u32
+    pub generic_execute: u32
+    pub generic_all: u32
+}
+
+/// Returns standard WDK FILE_GENERIC_* mapping used by IoGetFileObjectGenericMapping.
+pub fn io_get_file_object_generic_mapping() -> WdmGenericMapping {
+    WdmGenericMapping {
+        generic_read: 0x0012_0089u32
+        generic_write: 0x0012_0116u32
+        generic_execute: 0x0012_00A0u32
+        generic_all: 0x001F_01FFu32
+    }
+}
+
+pub fn io_set_hard_error_or_verify_device(mut irp: WdmIrpObj, device_addr: u64) {
+    irp.verify_device = device_addr
+}
+
+pub fn io_set_activity_id_irp(mut irp: WdmIrpObj, activity_id: u64) -> u32 {
+    if !irp.in_use { return STATUS_INVALID_PARAMETER }
+    irp.activity_id = activity_id
+    STATUS_SUCCESS
+}
+
+pub fn io_get_activity_id_irp(irp: WdmIrpObj) -> Result<u64, u32> {
+    if !irp.in_use || irp.activity_id == 0u64 { return .Err(STATUS_NOT_FOUND) }
+    .Ok(irp.activity_id)
+}
+
+pub fn io_get_io_priority_hint(irp: WdmIrpObj) -> u8 {
+    irp.priority_hint
+}
+
+pub fn io_set_master_irp_status(mut irp: WdmIrpObj, status: u32) {
+    irp.master_status = status
+}
+
+pub fn ke_flush_io_buffers(mdl_byte_count: u32, _read_operation: bool, _dma_operation: bool) -> u32 {
+    if mdl_byte_count == 0u32 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn ke_query_unbiased_interrupt_time(interrupt_time_100ns: u64, bias_100ns: u64) -> u64 {
+    if interrupt_time_100ns >= bias_100ns { interrupt_time_100ns - bias_100ns } else { 0u64 }
+}
+
+pub fn ke_query_unbiased_interrupt_time_precise(interrupt_time_100ns: u64, bias_100ns: u64) -> u64 {
+    ke_query_unbiased_interrupt_time(interrupt_time_100ns, bias_100ns)
+}
+
+pub fn ke_query_performance_counter(ticks: u64, freq_hz: u64) -> (u64, u64) {
+    (ticks, freq_hz)
+}
+
+pub fn ke_query_maximum_processor_count_ex(group_number: u16) -> u32 {
+    if group_number == 0u16 || group_number == 0xFFFFu16 { 1u32 } else { 0u32 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmExTimer {
+    pub due_time: i64
+    pub period_ms: u32
+    pub armed: bool
+    pub pad0: u8
+    pub pad1: u16
+}
+
+/// ExSetTimer: arms timer, returns true if timer was already armed before this call.
+pub fn ex_set_timer(mut timer: WdmExTimer, due_time: i64, period_ms: u32) -> bool {
+    let was_armed = timer.armed
+    timer.due_time = due_time
+    timer.period_ms = period_ms
+    timer.armed = true
+    was_armed
+}
+
+pub fn ex_is_soft_boot() -> bool {
+    false
+}
+
+pub fn ob_dereference_object_defer_delete(mut ref_count: u32) -> bool {
+    if ref_count > 0u32 {
+        ref_count = ref_count - 1u32
+    }
+    ref_count == 0u32
+}
+
+pub fn po_call_driver(mut env: WdmDriverEnv, dev_index: u32, mut irp: WdmIrpObj) -> u32 {
+    io_call_driver(mut env, dev_index, mut irp)
+}
+
+pub fn po_start_next_power_irp(mut irp: WdmIrpObj) {
+    irp.status = STATUS_SUCCESS
+}
+
+pub fn po_energy_estimation_enabled() -> bool {
+    false
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmEtwState {
+    pub next_handle: u64
+    pub active_providers: u32
+    pub events_written: u32
+    pub last_info_class: u32
+    pub pad0: u32
+}
+
+pub fn WdmEtwState.new() -> WdmEtwState {
+    WdmEtwState { next_handle: 1u64, active_providers: 0u32, events_written: 0u32, last_info_class: 0u32, pad0: 0u32 }
+}
+
+pub fn etw_register(mut st: WdmEtwState, provider_guid_hash: u64) -> Result<u64, u32> {
+    if provider_guid_hash == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }
+    let h = st.next_handle
+    st.next_handle = st.next_handle + 1u64
+    st.active_providers = st.active_providers + 1u32
+    .Ok(h)
+}
+
+pub fn etw_unregister(mut st: WdmEtwState, handle: u64) -> u32 {
+    if handle == 0u64 || st.active_providers == 0u32 { return STATUS_INVALID_HANDLE }
+    st.active_providers = st.active_providers - 1u32
+    STATUS_SUCCESS
+}
+
+pub fn etw_write(mut st: WdmEtwState, handle: u64, event_id: u16) -> u32 {
+    if handle == 0u64 || st.active_providers == 0u32 { return STATUS_INVALID_HANDLE }
+    let _ = event_id
+    st.events_written = st.events_written + 1u32
+    STATUS_SUCCESS
+}
+
+pub fn etw_set_information(mut st: WdmEtwState, handle: u64, info_class: u32) -> u32 {
+    if handle == 0u64 || st.active_providers == 0u32 { return STATUS_INVALID_HANDLE }
+    st.last_info_class = info_class
+    STATUS_SUCCESS
+}
+
+// --- Unicode / String / Integer & CRT Helpers ---
+
+priv fn s2_get_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn s2_put_u16_le(mut buf: [u8], off: u64, val: u16) {
+    buf[off] = (val & 0xFFu16).to_u8()
+    buf[off + 1u64] = ((val >> 8u16) & 0xFFu16).to_u8()
+}
+
+pub fn rtl_upcase_unicode_string(src: [u8], mut dst: [u8]) -> u32 {
+    if (src.len() & 1u64) != 0u64 { return STATUS_INVALID_PARAMETER }
+    if dst.len() < src.len() { return STATUS_BUFFER_TOO_SMALL }
+    let pairs = src.len() / 2u64
+    for i in 0u64..pairs {
+        let ch = rtl_upcase_unicode_char(s2_get_u16_le(src, i * 2u64))
+        s2_put_u16_le(mut dst, i * 2u64, ch)
+    }
+    STATUS_SUCCESS
+}
+
+pub fn rtl_equal_string(a: [u8], b: [u8], case_insensitive: bool) -> bool {
+    rtl_equal_ansi_string(a, b, case_insensitive)
+}
+
+pub fn rtl_init_string(src: [u8], base_addr: u64) -> AnsiString {
+    rtl_init_ansi_string(src, base_addr)
+}
+
+pub fn rtl_free_unicode_string(mut hdr: UnicodeString) {
+    hdr.length = 0u16
+    hdr.maximum_length = 0u16
+    hdr.buffer = 0u64
+}
+
+pub fn rtl_compare_unicode_strings(a: [u8], b: [u8], case_insensitive: bool) -> i32 {
+    rtl_compare_unicode_string(a, b, case_insensitive)
+}
+
+pub fn rtl_unicode_string_to_integer(utf16_le: [u8], base_in: u32) -> Result<u32, u32> {
+    if (utf16_le.len() & 1u64) != 0u64 { return .Err(STATUS_INVALID_PARAMETER) }
+    let pairs = utf16_le.len() / 2u64
+    let i: u64 = 0u64
+    while i < pairs && s2_get_u16_le(utf16_le, i * 2u64) <= 32u16 {
+        i = i + 1u64
+    }
+    let base: u32 = if base_in == 0u32 { 10u32 } else { base_in }
+    if base != 2u32 && base != 8u32 && base != 10u32 && base != 16u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let acc: u32 = 0u32
+    while i < pairs {
+        let ch = s2_get_u16_le(utf16_le, i * 2u64)
+        let d: u32 = if ch >= '0' && ch <= '9' {
+            (ch - '0').to_u32()
+        } else if ch >= 'a' && ch <= 'f' {
+            (ch - 'a').to_u32() + 10u32
+        } else if ch >= 'A' && ch <= 'F' {
+            (ch - 'A').to_u32() + 10u32
+        } else {
+            break
+        }
+        if d >= base { break }
+        acc = acc * base + d
+        i = i + 1u64
+    }
+    .Ok(acc)
+}
+
+pub fn rtl_integer_to_unicode_string(value: u32, base_in: u32, mut dst_utf16_le: [u8]) -> Result<u16, u32> {
+    let base: u32 = if base_in == 0u32 { 10u32 } else { base_in }
+    if base != 2u32 && base != 8u32 && base != 10u32 && base != 16u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let tmp: [u16; 32] = [0u16; 32]
+    let len: u64 = 0u64
+    if value == 0u32 {
+        tmp[0u64] = '0'
+        len = 1u64
+    } else {
+        let v = value
+        while v > 0u32 {
+            let rem = (v % base).to_u16()
+            tmp[len] = if rem < 10u16 { '0' + rem } else { 'A' + (rem - 10u16) }
+            len = len + 1u64
+            v = v / base
+        }
+    }
+    let need = len * 2u64
+    if dst_utf16_le.len() < need { return .Err(STATUS_BUFFER_OVERFLOW) }
+    for i in 0u64..len {
+        s2_put_u16_le(mut dst_utf16_le, i * 2u64, tmp[len - 1u64 - i])
+    }
+    .Ok(need.to_u16())
+}
+
+pub fn rtl_ansi_string_to_unicode_size(ansi_hdr: AnsiString) -> u32 {
+    (ansi_hdr.length.to_u32() + 1u32) * 2u32
+}
+
+pub fn crt_strncmp(a: [u8], b: [u8], max_count: u64) -> i32 {
+    let lim = max_count
+    if a.len() < lim { lim = a.len() }
+    if b.len() < lim { lim = b.len() }
+    for i in 0u64..lim {
+        let ca = a[i]
+        let cb = b[i]
+        if ca != cb { return ca.to_i32() - cb.to_i32() }
+        if ca == 0u8 { return 0 }
+    }
+    0
+}
+
+pub fn crt_wcsncmp(a_utf16: [u8], b_utf16: [u8], max_chars: u64) -> i32 {
+    let pa = a_utf16.len() / 2u64
+    let pb = b_utf16.len() / 2u64
+    let lim = max_chars
+    if pa < lim { lim = pa }
+    if pb < lim { lim = pb }
+    for i in 0u64..lim {
+        let ca = s2_get_u16_le(a_utf16, i * 2u64)
+        let cb = s2_get_u16_le(b_utf16, i * 2u64)
+        if ca != cb { return ca.to_i32() - cb.to_i32() }
+        if ca == 0u16 { return 0 }
+    }
+    0
+}
+
+pub fn crt_wcscpy_s(mut dst_utf16: [u8], dst_chars: u64, src_utf16: [u8]) -> i32 {
+    if dst_chars == 0u64 || dst_utf16.len() < dst_chars * 2u64 { return 22 }
+    let src_chars = src_utf16.len() / 2u64
+    let i: u64 = 0u64
+    while i < src_chars {
+        let ch = s2_get_u16_le(src_utf16, i * 2u64)
+        if i + 1u64 >= dst_chars && ch != 0u16 {
+            s2_put_u16_le(mut dst_utf16, 0u64, 0u16)
+            return 34 // ERANGE
+        }
+        s2_put_u16_le(mut dst_utf16, i * 2u64, ch)
+        if ch == 0u16 { return 0 }
+        i = i + 1u64
+    }
+    if i >= dst_chars {
+        s2_put_u16_le(mut dst_utf16, 0u64, 0u16)
+        return 34
+    }
+    s2_put_u16_le(mut dst_utf16, i * 2u64, 0u16)
+    0
+}
+
+pub fn crt_wcsicmp(a_utf16: [u8], b_utf16: [u8]) -> i32 {
+    let pa = a_utf16.len() / 2u64
+    let pb = b_utf16.len() / 2u64
+    let lim = if pa < pb { pa } else { pb }
+    for i in 0u64..lim {
+        let ca = rtl_downcase_unicode_char(s2_get_u16_le(a_utf16, i * 2u64))
+        let cb = rtl_downcase_unicode_char(s2_get_u16_le(b_utf16, i * 2u64))
+        if ca != cb { return ca.to_i32() - cb.to_i32() }
+        if ca == 0u16 { return 0 }
+    }
+    if pa < pb { -1 } else if pa > pb { 1 } else { 0 }
+}
+
+pub fn crt_isspace(c: i32) -> bool {
+    c == 32 || (c >= 9 && c <= 13)
+}
+
+pub fn crt_wcslen(utf16_le: [u8]) -> u64 {
+    let pairs = utf16_le.len() / 2u64
+    for i in 0u64..pairs {
+        if s2_get_u16_le(utf16_le, i * 2u64) == 0u16 {
+            return i
+        }
+    }
+    pairs
+}
+
+pub fn crt_strlen(s: [u8]) -> u64 {
+    for i in 0u64..s.len() {
+        if s[i] == 0u8 {
+            return i
+        }
+    }
+    s.len()
+}
+
+pub fn crt_memcmp(a: [u8], b: [u8], len: u64) -> i32 {
+    let lim = len
+    if a.len() < lim { lim = a.len() }
+    if b.len() < lim { lim = b.len() }
+    for i in 0u64..lim {
+        if a[i] != b[i] { return a[i].to_i32() - b[i].to_i32() }
+    }
+    0
+}
+
+pub fn crt_memcpy(mut dst: [u8], src: [u8], len: u64) -> u64 {
+    rtl_copy_memory(mut dst, src, len)
+}
+
+pub fn crt_memset(mut dst: [u8], val: u8, len: u64) {
+    rtl_fill_memory(mut dst, len, val)
+}
+
+// --- Additional partmgr.sys Device Stack, IRP Builder, Registry, AVL & GUID Helpers ---
+
+pub fn ke_query_active_processor_count_ex(group_number: u16) -> u32 {
+    ke_query_maximum_processor_count_ex(group_number)
+}
+
+pub fn ke_acquire_spin_lock_at_dpc_level(mut lock: WdmSpinLock, cpu_id: u8) -> u32 {
+    if lock.locked { return STATUS_ACCESS_DENIED }
+    lock.locked = true
+    lock.owner_cpu = cpu_id
+    lock.acquire_count = lock.acquire_count + 1u32
+    STATUS_SUCCESS
+}
+
+pub fn ke_release_spin_lock_from_dpc_level(mut lock: WdmSpinLock) -> u32 {
+    if !lock.locked { return STATUS_INVALID_PARAMETER }
+    lock.locked = false
+    lock.owner_cpu = 0u8
+    STATUS_SUCCESS
+}
+
+pub fn io_attach_device_to_device_stack(
+    mut env: WdmDriverEnv,
+    source_dev: u32,
+    target_dev: u32,
+) -> Result<u32, u32> {
+    let si = source_dev.to_u64()
+    let ti = target_dev.to_u64()
+    if si >= WDM_MAX_DEVICES || ti >= WDM_MAX_DEVICES || !env.devices[si].in_use || !env.devices[ti].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    env.devices[ti].header.attached_device = si + 1u64
+    env.devices[si].header.stack_size = env.devices[ti].header.stack_size + 1
+    .Ok(target_dev)
+}
+
+pub fn io_detach_device(mut env: WdmDriverEnv, target_dev: u32) -> u32 {
+    let ti = target_dev.to_u64()
+    if ti >= WDM_MAX_DEVICES || !env.devices[ti].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    env.devices[ti].header.attached_device = 0u64
+    STATUS_SUCCESS
+}
+
+pub fn io_get_attached_device_reference(mut env: WdmDriverEnv, dev_index: u32) -> Result<u32, u32> {
+    let cur = dev_index
+    if cur.to_u64() >= WDM_MAX_DEVICES || !env.devices[cur.to_u64()].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    for _ in 0u64..WDM_MAX_DEVICES {
+        let next = env.devices[cur.to_u64()].header.attached_device
+        if next == 0u64 { break }
+        cur = (next - 1u64).to_u32()
+    }
+    env.devices[cur.to_u64()].header.reference_count = env.devices[cur.to_u64()].header.reference_count + 1
+    .Ok(cur)
+}
+
+pub fn io_get_device_attachment_base_ref(mut env: WdmDriverEnv, dev_index: u32) -> Result<u32, u32> {
+    if dev_index.to_u64() >= WDM_MAX_DEVICES || !env.devices[dev_index.to_u64()].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    env.devices[dev_index.to_u64()].header.reference_count = env.devices[dev_index.to_u64()].header.reference_count + 1
+    .Ok(dev_index)
+}
+
+pub fn io_get_requestor_process(irp: WdmIrpObj, active_process_addr: u64) -> Result<u64, u32> {
+    if !irp.in_use { return .Err(STATUS_INVALID_PARAMETER) }
+    .Ok(active_process_addr)
+}
+
+pub fn io_make_associated_irp(master: WdmIrpObj, stack_size: u8, next_id: u64) -> Result<WdmIrpObj, u32> {
+    if !master.in_use { return .Err(STATUS_INVALID_PARAMETER) }
+    io_allocate_irp(stack_size, master.charge_quota, next_id)
+}
+
+pub fn io_build_device_io_control_request(
+    _ioctl_code: u32,
+    dev_index: u32,
+    next_id: u64,
+) -> Result<WdmIrpObj, u32> {
+    let _ = dev_index
+    io_allocate_irp(1u8, false, next_id)
+}
+
+pub fn io_build_synchronous_fsd_request(major_fn: u8, dev_index: u32, next_id: u64) -> Result<WdmIrpObj, u32> {
+    let _ = major_fn
+    let _ = dev_index
+    io_allocate_irp(1u8, false, next_id)
+}
+
+pub fn io_build_asynchronous_fsd_request(major_fn: u8, dev_index: u32, next_id: u64) -> Result<WdmIrpObj, u32> {
+    io_build_synchronous_fsd_request(major_fn, dev_index, next_id)
+}
+
+pub fn io_register_driver_reinitialization(mut st: WdmPagableState, routine_addr: u64) -> u32 {
+    if routine_addr == 0u64 { return STATUS_INVALID_PARAMETER }
+    st.registered_fs_count = st.registered_fs_count + 1u32
+    STATUS_SUCCESS
+}
+
+pub fn io_invalidate_device_state(env: WdmDriverEnv, dev_index: u32) -> u32 {
+    if dev_index.to_u64() >= WDM_MAX_DEVICES || !env.devices[dev_index.to_u64()].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    STATUS_SUCCESS
+}
+
+pub fn io_create_arc_name(env: WdmDriverEnv, dev_index: u32) -> u32 {
+    if dev_index.to_u64() >= WDM_MAX_DEVICES || !env.devices[dev_index.to_u64()].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    STATUS_SUCCESS
+}
+
+pub fn fs_rtl_get_virtual_disk_nesting_level() -> u32 {
+    0u32
+}
+
+pub fn rtl_check_registry_key(relative_to: u32, path_utf16_le: [u8]) -> u32 {
+    let empty_tbl: [RtlQueryRegistryEntry; 0] = []
+    let base = relative_to & 0x3FFF_FFFFu32
+    if base >= RTL_REGISTRY_MAXIMUM || path_utf16_le.len() == 0u64 || (path_utf16_le.len() & 1u64) != 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    let _ = empty_tbl
+    STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+pub fn rtl_query_registry_values_ex(
+    relative_to: u32,
+    path_utf16_le: [u8],
+    table: [RtlQueryRegistryEntry],
+) -> u32 {
+    rtl_query_registry_values(relative_to, path_utf16_le, table)
+}
+
+// Compact sorted fixed-capacity table backing Rtl*GenericTableAvl.
+@derive(Copy)
+pub struct WdmAvlTable {
+    pub count: u32
+    pub pad0: u32
+    pub keys: [u64; 16]
+    pub values: [u64; 16]
+}
+
+pub fn rtl_initialize_generic_table_avl(mut tbl: WdmAvlTable) {
+    tbl.count = 0u32
+    tbl.pad0 = 0u32
+    for i in 0u64..16u64 {
+        tbl.keys[i] = 0u64
+        tbl.values[i] = 0u64
+    }
+}
+
+pub fn rtl_lookup_element_generic_table_avl(tbl: WdmAvlTable, key: u64) -> Option<u64> {
+    let c = tbl.count.to_u64()
+    for i in 0u64..c {
+        if tbl.keys[i] == key {
+            return .Some(tbl.values[i])
+        }
+    }
+    .None
+}
+
+pub fn rtl_insert_element_generic_table_avl(mut tbl: WdmAvlTable, key: u64, value: u64) -> Result<bool, u32> {
+    let c = tbl.count.to_u64()
+    for i in 0u64..c {
+        if tbl.keys[i] == key {
+            return .Ok(false) // already present
+        }
+    }
+    if c >= 16u64 {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    tbl.keys[c] = key
+    tbl.values[c] = value
+    tbl.count = tbl.count + 1u32
+    .Ok(true)
+}
+
+pub fn rtl_delete_element_generic_table_avl(mut tbl: WdmAvlTable, key: u64) -> bool {
+    let c = tbl.count.to_u64()
+    for i in 0u64..c {
+        if tbl.keys[i] == key {
+            for j in (i + 1u64)..c {
+                tbl.keys[j - 1u64] = tbl.keys[j]
+                tbl.values[j - 1u64] = tbl.values[j]
+            }
+            tbl.count = tbl.count - 1u32
+            return true
+        }
+    }
+    false
+}
+
+priv fn hex_nibble_u16(n: u8) -> u16 {
+    if n < 10u8 { '0' + n.to_u16() } else { 'a' + (n - 10u8).to_u16() }
+}
+
+/// RtlStringFromGUID: formats 16-byte GUID into `{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}` (76 UTF-16LE bytes).
+pub fn rtl_string_from_guid(guid: [u8], mut dst_utf16_le: [u8]) -> u32 {
+    if guid.len() < 16u64 { return STATUS_INVALID_PARAMETER }
+    if dst_utf16_le.len() < 76u64 { return STATUS_BUFFER_TOO_SMALL }
+    let pos: u64 = 0u64
+    s2_put_u16_le(mut dst_utf16_le, pos, '{')
+    pos = pos + 2u64
+    let order: [u64; 16] = [3u64, 2u64, 1u64, 0u64, 5u64, 4u64, 7u64, 6u64, 8u64, 9u64, 10u64, 11u64, 12u64, 13u64, 14u64, 15u64]
+    for k in 0u64..16u64 {
+        let b = guid[order[k]]
+        s2_put_u16_le(mut dst_utf16_le, pos, hex_nibble_u16(b >> 4u8))
+        pos = pos + 2u64
+        s2_put_u16_le(mut dst_utf16_le, pos, hex_nibble_u16(b & 0x0Fu8))
+        pos = pos + 2u64
+        if k == 3u64 || k == 5u64 || k == 7u64 || k == 9u64 {
+            s2_put_u16_le(mut dst_utf16_le, pos, '-')
+            pos = pos + 2u64
+        }
+    }
+    s2_put_u16_le(mut dst_utf16_le, pos, '}')
+    STATUS_SUCCESS
+}
+
+priv fn parse_hex_nibble_u16(ch: u16) -> Option<u8> {
+    if ch >= '0' && ch <= '9' { return .Some((ch - '0').to_u8()) }
+    if ch >= 'a' && ch <= 'f' { return .Some((ch - 'a' + 10u16).to_u8()) }
+    if ch >= 'A' && ch <= 'F' { return .Some((ch - 'A' + 10u16).to_u8()) }
+    .None
+}
+
+/// RtlGUIDFromString: parses `{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}` UTF-16LE into 16 bytes.
+pub fn rtl_guid_from_string(src_utf16_le: [u8], mut out_guid: [u8]) -> u32 {
+    if src_utf16_le.len() < 76u64 || out_guid.len() < 16u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    if s2_get_u16_le(src_utf16_le, 0u64) != '{' || s2_get_u16_le(src_utf16_le, 74u64) != '}' {
+        return STATUS_INVALID_PARAMETER
+    }
+    let order: [u64; 16] = [3u64, 2u64, 1u64, 0u64, 5u64, 4u64, 7u64, 6u64, 8u64, 9u64, 10u64, 11u64, 12u64, 13u64, 14u64, 15u64]
+    let pos: u64 = 2u64
+    for k in 0u64..16u64 {
+        let .Some(hi) = parse_hex_nibble_u16(s2_get_u16_le(src_utf16_le, pos)) else { return STATUS_INVALID_PARAMETER }
+        let .Some(lo) = parse_hex_nibble_u16(s2_get_u16_le(src_utf16_le, pos + 2u64)) else { return STATUS_INVALID_PARAMETER }
+        out_guid[order[k]] = (hi << 4u8) | lo
+        pos = pos + 4u64
+        if k == 3u64 || k == 5u64 || k == 7u64 || k == 9u64 {
+            if s2_get_u16_le(src_utf16_le, pos) != '-' { return STATUS_INVALID_PARAMETER }
+            pos = pos + 2u64
+        }
+    }
+    STATUS_SUCCESS
+}
+
+pub const SYSTEM_PROCESS_TRUST_LABEL_ACE_TYPE: u8 = 0x14u8
+
+/// RtlAddProcessTrustLabelAce: appends a SYSTEM_PROCESS_TRUST_LABEL_ACE_TYPE entry to a SACL.
+pub fn rtl_add_process_trust_label_ace(
+    mut acl_buf: [u8],
+    ace_revision: u8,
+    ace_flags: u8,
+    mandatory_policy: u32,
+    sid: [u8],
+) -> u32 {
+    append_ace(mut acl_buf, ace_revision, SYSTEM_PROCESS_TRUST_LABEL_ACE_TYPE, ace_flags, mandatory_policy, sid)
+}

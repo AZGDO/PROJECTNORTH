@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap contiguous binary buddy physical page allocator.
+// Manages up to 256 4 KiB pages (1 MiB) across orders 0..=8 (4 KiB..1 MiB),
+// with XOR buddy coalescing, exact allocated-order tracking, double-free
+// detection, and full structural integrity checking.
+//
+// Pure Copy, freestanding-friendly leaf module.
+
+namespace north_mm
+
+pub const BUDDY_ORDER_MIN: u32 = 0
+pub const BUDDY_ORDER_MAX: u32 = 8
+pub const BUDDY_ORDER_COUNT: u64 = 9
+pub const BUDDY_TOTAL_PAGES: u64 = 256
+
+const BUDDY_UNMANAGED: u8 = 0
+const BUDDY_FREE_HEAD: u8 = 1
+const BUDDY_FREE_TAIL: u8 = 2
+const BUDDY_ALLOC_HEAD: u8 = 3
+const BUDDY_ALLOC_TAIL: u8 = 4
+
+@derive(Copy, Eq)
+pub struct BuddyAllocator {
+    base_pfn: u64
+    free_pages_count: u64
+    alloc_pages_count: u64
+    managed_pages_count: u64
+    page_state: [u8; 256]
+    page_order: [u8; 256]
+    free_counts: [u16; 9]
+    pad0: u16
+    pad1: u32
+}
+
+/// Create an empty buddy allocator rooted at `base_pfn`.
+/// Call `add_free_block` to populate free power-of-two blocks.
+pub fn BuddyAllocator.new(base_pfn: u64) -> BuddyAllocator {
+    BuddyAllocator {
+        base_pfn,
+        free_pages_count: 0,
+        alloc_pages_count: 0,
+        managed_pages_count: 0,
+        page_state: [0u8; 256],
+        page_order: [0u8; 256],
+        free_counts: [0u16; 9],
+        pad0: 0,
+        pad1: 0,
+    }
+}
+
+/// Create a buddy allocator pre-populated with a single full order-8 (1 MiB)
+/// free block at `base_pfn`.
+pub fn BuddyAllocator.new_full(base_pfn: u64) -> BuddyAllocator {
+    let b = BuddyAllocator.new(base_pfn)
+    let _ = b.add_free_block(base_pfn, BUDDY_ORDER_MAX)
+    b
+}
+
+fn mark_block_state(mut b: BuddyAllocator, idx: u64, order: u32, head_st: u8, tail_st: u8) {
+    let span: u64 = 1u64 << order
+    let ord8: u8 = order.to_u8()
+    b.page_state[idx] = head_st
+    b.page_order[idx] = ord8
+    for off in 1..span {
+        b.page_state[idx + off] = tail_st
+        b.page_order[idx + off] = ord8
+    }
+}
+
+fn coalesce_free_from(mut b: BuddyAllocator, start_idx: u64, start_order: u32) {
+    let cur_idx: u64 = start_idx
+    let cur_order: u32 = start_order
+    loop (step: u32 = 0) {
+        if step > BUDDY_ORDER_MAX || cur_order >= BUDDY_ORDER_MAX {
+            break ()
+        }
+        let span: u64 = 1u64 << cur_order
+        let buddy_idx: u64 = cur_idx ^ span
+        if buddy_idx >= BUDDY_TOTAL_PAGES {
+            break ()
+        }
+        if b.page_state[buddy_idx] != BUDDY_FREE_HEAD || b.page_order[buddy_idx].to_u32() != cur_order {
+            break ()
+        }
+        // Merge with buddy block and continue upward.
+        b.free_counts[cur_order.to_u64()] -= 1
+        cur_idx = if cur_idx < buddy_idx { cur_idx } else { buddy_idx }
+        cur_order += 1
+        continue(step + 1)
+    }
+    mark_block_state(mut b, cur_idx, cur_order, BUDDY_FREE_HEAD, BUDDY_FREE_TAIL)
+    b.free_counts[cur_order.to_u64()] += 1
+}
+
+/// Add an unmanaged power-of-two aligned free block `[pfn, pfn + 2^order)`.
+/// Automatically coalesces with any adjacent free XOR buddy blocks.
+pub fn BuddyAllocator.add_free_block(
+    mut b: BuddyAllocator,
+    pfn: u64,
+    order: u32,
+) -> Result<(), u32> {
+    if order > BUDDY_ORDER_MAX {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if pfn < b.base_pfn {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let rel: u64 = pfn - b.base_pfn
+    let span: u64 = 1u64 << order
+    if (rel & (span - 1)) != 0 {
+        return .Err(STATUS_DATATYPE_MISALIGNMENT)
+    }
+    if rel >= BUDDY_TOTAL_PAGES || BUDDY_TOTAL_PAGES - rel < span {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    for off in 0..span {
+        if b.page_state[rel + off] != BUDDY_UNMANAGED {
+            return .Err(STATUS_CONFLICTING_ADDRESSES)
+        }
+    }
+    b.managed_pages_count += span
+    b.free_pages_count += span
+    coalesce_free_from(mut b, rel, order)
+    .Ok(())
+}
+
+/// Allocate a contiguous aligned block of `2^order` pages.
+/// Splits higher-order free blocks cleanly and records the allocated order.
+pub fn BuddyAllocator.alloc_order(mut b: BuddyAllocator, order: u32) -> Option<u64> {
+    if order > BUDDY_ORDER_MAX {
+        return .None
+    }
+    let found_order_opt: Option<u32> = loop (cand: u32 = order) {
+        if cand > BUDDY_ORDER_MAX {
+            break .None
+        }
+        if b.free_counts[cand.to_u64()] > 0 {
+            break .Some(cand)
+        }
+        continue(cand + 1)
+    }
+    let .Some(found_order) = found_order_opt else {
+        return .None
+    }
+    let step: u64 = 1u64 << found_order
+    let idx_opt: Option<u64> = loop (idx: u64 = 0) {
+        if idx >= BUDDY_TOTAL_PAGES {
+            break .None
+        }
+        if b.page_state[idx] == BUDDY_FREE_HEAD && b.page_order[idx].to_u32() == found_order {
+            break .Some(idx)
+        }
+        continue(idx + step)
+    }
+    let .Some(idx) = idx_opt else {
+        return .None
+    }
+    b.free_counts[found_order.to_u64()] -= 1
+
+    // Split downward, returning upper halves to the free lists.
+    let cur_order: u32 = found_order
+    loop (s: u32 = 0) {
+        if s > BUDDY_ORDER_MAX || cur_order <= order {
+            break ()
+        }
+        cur_order -= 1
+        let half: u64 = 1u64 << cur_order
+        let buddy_idx: u64 = idx + half
+        mark_block_state(mut b, buddy_idx, cur_order, BUDDY_FREE_HEAD, BUDDY_FREE_TAIL)
+        b.free_counts[cur_order.to_u64()] += 1
+        continue(s + 1)
+    }
+
+    let span: u64 = 1u64 << order
+    mark_block_state(mut b, idx, order, BUDDY_ALLOC_HEAD, BUDDY_ALLOC_TAIL)
+    b.free_pages_count -= span
+    b.alloc_pages_count += span
+    .Some(b.base_pfn + idx)
+}
+
+/// Free a previously allocated block by its base PFN.
+/// Detects unallocated/double-free and interior-page frees, coalesces with
+/// free XOR buddies up to `BUDDY_ORDER_MAX`, and returns the freed order.
+pub fn BuddyAllocator.free_order(mut b: BuddyAllocator, pfn: u64) -> Result<u32, u32> {
+    if pfn < b.base_pfn {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let rel: u64 = pfn - b.base_pfn
+    if rel >= BUDDY_TOTAL_PAGES {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let st: u8 = b.page_state[rel]
+    if st == BUDDY_UNMANAGED {
+        return .Err(STATUS_INVALID_ADDRESS)
+    }
+    if st == BUDDY_FREE_HEAD || st == BUDDY_FREE_TAIL {
+        return .Err(STATUS_MEMORY_NOT_ALLOCATED)
+    }
+    if st == BUDDY_ALLOC_TAIL {
+        return .Err(STATUS_FREE_VM_NOT_AT_BASE)
+    }
+    let order: u32 = b.page_order[rel].to_u32()
+    if order > BUDDY_ORDER_MAX {
+        return .Err(STATUS_UNSUCCESSFUL)
+    }
+    let span: u64 = 1u64 << order
+    if (rel & (span - 1)) != 0 {
+        return .Err(STATUS_DATATYPE_MISALIGNMENT)
+    }
+    b.alloc_pages_count -= span
+    b.free_pages_count += span
+    coalesce_free_from(mut b, rel, order)
+    .Ok(order)
+}
+
+/// Allocate contiguous physical memory covering at least `bytes` bytes
+/// (models `MmAllocateContiguousMemory`). Rounds up to a power-of-two page
+/// order safely without integer overflow.
+pub fn BuddyAllocator.alloc_contiguous_bytes(mut b: BuddyAllocator, bytes: u64) -> Option<u64> {
+    if bytes == 0 {
+        return .None
+    }
+    let .Some(pages) = bytes_to_frames(bytes) else {
+        return .None
+    }
+    if pages == 0 || pages > BUDDY_TOTAL_PAGES {
+        return .None
+    }
+    let order_opt: Option<u32> = loop (ord: u32 = BUDDY_ORDER_MIN) {
+        if ord > BUDDY_ORDER_MAX {
+            break .None
+        }
+        if (1u64 << ord) >= pages {
+            break .Some(ord)
+        }
+        continue(ord + 1)
+    }
+    let .Some(order) = order_opt else {
+        return .None
+    }
+    b.alloc_order(order)
+}
+
+pub fn BuddyAllocator.base_pfn(b: BuddyAllocator) -> u64 {
+    b.base_pfn
+}
+
+pub fn BuddyAllocator.free_pages(b: BuddyAllocator) -> u64 {
+    b.free_pages_count
+}
+
+pub fn BuddyAllocator.allocated_pages(b: BuddyAllocator) -> u64 {
+    b.alloc_pages_count
+}
+
+pub fn BuddyAllocator.managed_pages(b: BuddyAllocator) -> u64 {
+    b.managed_pages_count
+}
+
+pub fn BuddyAllocator.allocated_order_of(b: BuddyAllocator, pfn: u64) -> Option<u32> {
+    if pfn < b.base_pfn {
+        return .None
+    }
+    let rel: u64 = pfn - b.base_pfn
+    if rel >= BUDDY_TOTAL_PAGES {
+        return .None
+    }
+    if b.page_state[rel] == BUDDY_ALLOC_HEAD {
+        .Some(b.page_order[rel].to_u32())
+    } else {
+        .None
+    }
+}
+
+pub fn BuddyAllocator.largest_free_order(b: BuddyAllocator) -> Option<u32> {
+    loop (i: u64 = 0) {
+        if i >= BUDDY_ORDER_COUNT {
+            break .None
+        }
+        let ord: u32 = BUDDY_ORDER_MAX - i.to_u32()
+        if b.free_counts[ord.to_u64()] > 0 {
+            break .Some(ord)
+        }
+        continue(i + 1)
+    }
+}
+
+/// Independently verify all buddy invariants:
+/// - alignment, order bounds, and head/tail consistency for every block
+/// - per-order free block counts match stored `free_counts`
+/// - page totals match `free_pages_count`, `alloc_pages_count`, and `managed_pages_count`
+pub fn BuddyAllocator.integrity_check(b: BuddyAllocator) -> bool {
+    if b.free_pages_count + b.alloc_pages_count != b.managed_pages_count {
+        return false
+    }
+    let seen_free: [u16; 9] = [0u16; 9]
+    let free_total: u64 = 0
+    let alloc_total: u64 = 0
+    let ok: bool = loop (idx: u64 = 0) {
+        if idx >= BUDDY_TOTAL_PAGES {
+            break true
+        }
+        let st: u8 = b.page_state[idx]
+        if st == BUDDY_UNMANAGED {
+            continue(idx + 1)
+        }
+        if st != BUDDY_FREE_HEAD && st != BUDDY_ALLOC_HEAD {
+            break false
+        }
+        let ord: u32 = b.page_order[idx].to_u32()
+        if ord > BUDDY_ORDER_MAX {
+            break false
+        }
+        let span: u64 = 1u64 << ord
+        if (idx & (span - 1)) != 0 || idx + span > BUDDY_TOTAL_PAGES {
+            break false
+        }
+        let expected_tail: u8 = if st == BUDDY_FREE_HEAD { BUDDY_FREE_TAIL } else { BUDDY_ALLOC_TAIL }
+        let tail_ok: bool = loop (off: u64 = 1) {
+            if off >= span {
+                break true
+            }
+            if b.page_state[idx + off] != expected_tail || b.page_order[idx + off].to_u32() != ord {
+                break false
+            }
+            continue(off + 1)
+        }
+        if !tail_ok {
+            break false
+        }
+        if st == BUDDY_FREE_HEAD {
+            seen_free[ord.to_u64()] += 1
+            free_total += span
+        } else {
+            alloc_total += span
+        }
+        continue(idx + span)
+    }
+    if !ok {
+        return false
+    }
+    if free_total != b.free_pages_count || alloc_total != b.alloc_pages_count {
+        return false
+    }
+    for i in 0..BUDDY_ORDER_COUNT {
+        if seen_free[i] != b.free_counts[i] {
+            return false
+        }
+    }
+    true
+}

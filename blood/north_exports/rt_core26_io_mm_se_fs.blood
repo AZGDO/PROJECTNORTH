@@ -1,0 +1,804 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room, zero-heap, pure Copy contract coverage for pending Io / Mm / Se / FsRtl / Cc / Cm
+// exports (153 exports) informed by analysis/evidence/local/pending_export_specs.json.
+// Zero unconditional fake STATUS_SUCCESS stubs; specialized internals return
+// explicit parameter/handle-checked NTSTATUS contracts until full specs land.
+
+namespace north_exports
+
+/// CcFastCopyWrite: contract stub validating arg0 (arity_est=2, pattern=forward_wrapper).
+pub fn cc_fast_copy_write(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// CcGetFileObjectFromSectionPtrs: lookup/query contract (arity_est=6, pattern=sync_helper).
+pub fn cc_get_file_object_from_section_ptrs(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// CcGetFlushedValidData: predicate contract (arity_est=6, pattern=sync_helper).
+pub fn cc_get_flushed_valid_data(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// CcGetLsnForFileObject: lookup/query contract (arity_est=1, pattern=sync_helper).
+pub fn cc_get_lsn_for_file_object(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// CcScheduleReadAhead: contract descriptor (arity_est=0, pattern=complex, size=24B).
+pub fn cc_schedule_read_ahead() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// CcScheduleReadAheadEx: contract descriptor (arity_est=0, pattern=complex, size=21B).
+pub fn cc_schedule_read_ahead_ex() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// CcSetBcbOwnerPointer: contract stub validating arg0 (arity_est=1, pattern=sync_helper).
+pub fn cc_set_bcb_owner_pointer(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// CcSetLogHandleForFile: contract stub validating arg0 (arity_est=6, pattern=sync_helper).
+pub fn cc_set_log_handle_for_file(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// CcUnpinDataForThread: contract stub validating arg0 (arity_est=1, pattern=pool_helper).
+pub fn cc_unpin_data_for_thread(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// CcZeroDataOnDisk: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn cc_zero_data_on_disk(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlAllocatePool: contract stub validating arg0 (arity_est=2, pattern=pool_helper).
+pub fn fs_rtl_allocate_pool(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlAllocatePoolWithQuota: contract stub validating arg0 (arity_est=2, pattern=pool_helper).
+pub fn fs_rtl_allocate_pool_with_quota(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlAllocatePoolWithQuotaTag: contract stub validating arg0 (arity_est=2, pattern=pool_helper).
+pub fn fs_rtl_allocate_pool_with_quota_tag(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlAllocatePoolWithTag: contract stub validating arg0 (arity_est=2, pattern=pool_helper).
+pub fn fs_rtl_allocate_pool_with_tag(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlAllocateResource: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn fs_rtl_allocate_resource(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlCheckOplockEx2: observed NTSTATUS contract (arity_est=0, pattern=pool_helper).
+pub fn fs_rtl_check_oplock_ex2() -> u32 { 0xC000000Du32 }
+
+/// FsRtlDissectDbcs: contract stub validating arg0 (arity_est=3, pattern=complex).
+pub fn fs_rtl_dissect_dbcs(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlDoesDbcsContainWildCards: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn fs_rtl_does_dbcs_contain_wild_cards(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlGetCurrentProcessLoaderList: lookup/query contract (arity_est=1, pattern=complex).
+pub fn fs_rtl_get_current_process_loader_list(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// FsRtlGetDirectImageOriginalBase: validating NTSTATUS contract (arity_est=1, pattern=sync_helper).
+pub fn fs_rtl_get_direct_image_original_base(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC000009Au32
+}
+
+/// FsRtlGetFileNameInformation: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn fs_rtl_get_file_name_information() -> u32 { 0xC00000BBu32 }
+
+/// FsRtlGetNextMcbEntry: lookup/query contract (arity_est=1, pattern=complex).
+pub fn fs_rtl_get_next_mcb_entry(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// FsRtlInitializeBaseMcb: contract descriptor (arity_est=0, pattern=forward_wrapper, size=21B).
+pub fn fs_rtl_initialize_base_mcb() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// FsRtlInsertPerFileContext: contract descriptor (arity_est=0, pattern=forward_wrapper, size=18B).
+pub fn fs_rtl_insert_per_file_context() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// FsRtlIs32BitProcess: predicate contract (arity_est=1, pattern=complex).
+pub fn fs_rtl_is32_bit_process(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// FsRtlIsDaxVolume: predicate contract (arity_est=1, pattern=complex).
+pub fn fs_rtl_is_dax_volume(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// FsRtlIsHpfsDbcsLegal: predicate contract (arity_est=1, pattern=complex).
+pub fn fs_rtl_is_hpfs_dbcs_legal(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// FsRtlIssueDeviceIoControl: validating NTSTATUS contract (arity_est=1, pattern=sync_helper).
+pub fn fs_rtl_issue_device_io_control(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC000009Au32
+}
+
+/// FsRtlLookupLastMcbEntry: lookup/query contract (arity_est=2, pattern=complex).
+pub fn fs_rtl_lookup_last_mcb_entry(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// FsRtlLookupMcbEntry: lookup/query contract (arity_est=4, pattern=complex).
+pub fn fs_rtl_lookup_mcb_entry(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// FsRtlMdlWriteComplete: contract stub validating arg0 (arity_est=3, pattern=complex).
+pub fn fs_rtl_mdl_write_complete(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlNotifyChangeDirectory: contract stub validating arg0 (arity_est=3, pattern=complex).
+pub fn fs_rtl_notify_change_directory(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlNotifyFilterReportChangeLite: contract stub validating arg0 (arity_est=6, pattern=complex).
+pub fn fs_rtl_notify_filter_report_change_lite(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlNotifyReportChange: contract stub validating arg0 (arity_est=6, pattern=complex).
+pub fn fs_rtl_notify_report_change(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlNumberOfRunsInMcb: contract descriptor (arity_est=0, pattern=forward_wrapper, size=15B).
+pub fn fs_rtl_number_of_runs_in_mcb() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// FsRtlOplockGetAnyBreakOwnerProcess: contract descriptor (arity_est=0, pattern=sync_helper, size=109B).
+pub fn fs_rtl_oplock_get_any_break_owner_process() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// FsRtlPrepareMdlWrite: contract stub validating arg0 (arity_est=3, pattern=complex).
+pub fn fs_rtl_prepare_mdl_write(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlQueryInformationFile: lookup/query contract (arity_est=1, pattern=sync_helper).
+pub fn fs_rtl_query_information_file(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// FsRtlRegisterUncProvider: contract stub validating arg0 (arity_est=2, pattern=complex).
+pub fn fs_rtl_register_unc_provider(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlRegisterUncProviderEx: contract stub validating arg0 (arity_est=3, pattern=complex).
+pub fn fs_rtl_register_unc_provider_ex(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlReleaseFileNameInformation: contract descriptor (arity_est=0, pattern=complex, size=26B).
+pub fn fs_rtl_release_file_name_information() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// FsRtlRemoveMcbEntry: contract stub validating arg0 (arity_est=2, pattern=forward_wrapper).
+pub fn fs_rtl_remove_mcb_entry(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlRemovePerFileContext: contract stub validating arg0 (arity_est=3, pattern=complex).
+pub fn fs_rtl_remove_per_file_context(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlSplitBaseMcb: contract stub validating arg0 (arity_est=3, pattern=complex).
+pub fn fs_rtl_split_base_mcb(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlSplitLargeMcb: contract stub validating arg0 (arity_est=1, pattern=sync_helper).
+pub fn fs_rtl_split_large_mcb(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// FsRtlTruncateMcb: contract stub validating arg0 (arity_est=2, pattern=forward_wrapper).
+pub fn fs_rtl_truncate_mcb(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoAcquireKsrPersistentMemoryEx: contract descriptor (arity_est=0, pattern=complex, size=455B).
+pub fn io_acquire_ksr_persistent_memory_ex() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoAllocateAdapterChannel: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn io_allocate_adapter_channel(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoAttachDevice: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn io_attach_device(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoAttachDeviceByPointer: contract descriptor (arity_est=0, pattern=complex, size=30B).
+pub fn io_attach_device_by_pointer() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoCheckDesiredAccess: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn io_check_desired_access(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoClearIrpExtraCreateParameter: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn io_clear_irp_extra_create_parameter(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoCompleteRequest: contract descriptor (arity_est=0, pattern=forward_wrapper, size=15B).
+pub fn io_complete_request() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoCreateDeviceSecure: contract descriptor (arity_est=0, pattern=pool_helper, size=596B).
+pub fn io_create_device_secure() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoCreateDisk: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn io_create_disk(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoCreateDriverProxyExtension: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn io_create_driver_proxy_extension() -> u32 { 0xC00000BBu32 }
+
+/// IoCreateSynchronizationEvent: contract descriptor (arity_est=0, pattern=sync_helper, size=171B).
+pub fn io_create_synchronization_event() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoEnqueueIrp: contract descriptor (arity_est=0, pattern=complex, size=15B).
+pub fn io_enqueue_irp() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoEnumerateKsrPersistentMemoryEx: contract stub validating arg0 (arity_est=3, pattern=complex).
+pub fn io_enumerate_ksr_persistent_memory_ex(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoFastQueryNetworkAttributes: lookup/query contract (arity_est=5, pattern=complex).
+pub fn io_fast_query_network_attributes(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// IoGetBootDiskInformation: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn io_get_boot_disk_information() -> u32 { 0xC0000189u32 }
+
+/// IoGetContainerInformation: validating NTSTATUS contract (arity_est=2, pattern=complex).
+pub fn io_get_container_information(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC00000EFu32
+}
+
+/// IoGetDriverDirectory: lookup/query contract (arity_est=1, pattern=pool_helper).
+pub fn io_get_driver_directory(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// IoGetDriverProxyFeatures: contract descriptor (arity_est=0, pattern=complex, size=5B).
+pub fn io_get_driver_proxy_features() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoGetInitialStack: contract descriptor (arity_est=0, pattern=complex, size=15B).
+pub fn io_get_initial_stack() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoGetIommuInterface: contract descriptor (arity_est=0, pattern=complex, size=62B).
+pub fn io_get_iommu_interface() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoGetKsrPersistentMemoryBuffer: lookup/query contract (arity_est=4, pattern=complex).
+pub fn io_get_ksr_persistent_memory_buffer(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// IoGetOplockKeyContext: lookup/query contract (arity_est=2, pattern=complex).
+pub fn io_get_oplock_key_context(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// IoGetOplockKeyContextEx: lookup/query contract (arity_est=1, pattern=complex).
+pub fn io_get_oplock_key_context_ex(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// IoGetShadowFileInformation: lookup/query contract (arity_est=2, pattern=complex).
+pub fn io_get_shadow_file_information(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// IoIsFileOriginRemote: predicate contract (arity_est=0, pattern=complex).
+pub fn io_is_file_origin_remote(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// IoIsValidIrpStatus: predicate contract (arity_est=1, pattern=complex).
+pub fn io_is_valid_irp_status(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// IoIsValidNameGraftingBuffer: predicate contract (arity_est=1, pattern=pool_helper).
+pub fn io_is_valid_name_grafting_buffer(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// IoLoadCrashDumpDriver: parameter-validating NTSTATUS contract (arity_est=6, pattern=complex).
+pub fn io_load_crash_dump_driver(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC0000002u32
+}
+
+/// IoMapKsrPersistentMemoryEx: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn io_map_ksr_persistent_memory_ex() -> u32 { 0xC00000BBu32 }
+
+/// IoQueryInterface: lookup/query contract (arity_est=5, pattern=complex).
+pub fn io_query_interface(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// IoQueryKsrPersistentMemorySizeEx: contract descriptor (arity_est=0, pattern=complex, size=459B).
+pub fn io_query_ksr_persistent_memory_size_ex() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoQueueWorkItem2: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn io_queue_work_item2(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoReadDiskSignature: contract stub validating arg0 (arity_est=6, pattern=pool_helper).
+pub fn io_read_disk_signature(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoRegisterContainerNotification: validating NTSTATUS contract (arity_est=3, pattern=pool_helper).
+pub fn io_register_container_notification(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC00000EFu32
+}
+
+/// IoRegisterFsRegistrationChange: contract descriptor (arity_est=0, pattern=forward_wrapper, size=18B).
+pub fn io_register_fs_registration_change() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoRegisterIoTracking: validating NTSTATUS contract (arity_est=1, pattern=pool_helper).
+pub fn io_register_io_tracking(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC000009Au32
+}
+
+/// IoRemoveLinkShareAccess: contract descriptor (arity_est=0, pattern=forward_wrapper, size=18B).
+pub fn io_remove_link_share_access() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoReplacePartitionUnit: contract stub validating arg0 (arity_est=1, pattern=sync_helper).
+pub fn io_replace_partition_unit(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoReportHalResourceUsage: contract stub validating arg0 (arity_est=2, pattern=pool_helper).
+pub fn io_report_hal_resource_usage(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoReserveKsrPersistentMemoryEx: contract descriptor (arity_est=0, pattern=pool_helper, size=1324B).
+pub fn io_reserve_ksr_persistent_memory_ex() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoSetFileObjectIgnoreSharing: contract descriptor (arity_est=0, pattern=complex, size=20B).
+pub fn io_set_file_object_ignore_sharing() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoSetPartitionInformationEx: contract stub validating arg0 (arity_est=3, pattern=complex).
+pub fn io_set_partition_information_ex(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoSetSystemPartition: contract descriptor (arity_est=0, pattern=complex, size=374B).
+pub fn io_set_system_partition() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoStartNextPacketByKey: contract stub validating arg0 (arity_est=2, pattern=complex).
+pub fn io_start_next_packet_by_key(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoTranslateBusAddress: contract descriptor (arity_est=0, pattern=pool_helper, size=459B).
+pub fn io_translate_bus_address() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoUnregisterBootDriverCallback: contract descriptor (arity_est=0, pattern=forward_wrapper, size=15B).
+pub fn io_unregister_boot_driver_callback() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoUnregisterContainerNotification: contract stub validating arg0 (arity_est=1, pattern=pool_helper).
+pub fn io_unregister_container_notification(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoUnregisterFsRegistrationChange: contract stub validating arg0 (arity_est=1, pattern=pool_helper).
+pub fn io_unregister_fs_registration_change(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoUnregisterIoTracking: contract stub validating arg0 (arity_est=1, pattern=pool_helper).
+pub fn io_unregister_io_tracking(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoUpdateLinkShareAccess: contract descriptor (arity_est=0, pattern=forward_wrapper, size=18B).
+pub fn io_update_link_share_access() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoVerifyPartitionTable: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn io_verify_partition_table(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoVolumeDeviceNameToGuid: contract descriptor (arity_est=0, pattern=pool_helper, size=128B).
+pub fn io_volume_device_name_to_guid() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoVolumeDeviceNameToGuidPath: contract descriptor (arity_est=0, pattern=pool_helper, size=893B).
+pub fn io_volume_device_name_to_guid_path() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoWMIAllocateInstanceIds: validating NTSTATUS contract (arity_est=3, pattern=pool_helper).
+pub fn io_wmi_allocate_instance_ids(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000001u32
+}
+
+/// IoWMIDeviceObjectToInstanceName: contract stub validating arg0 (arity_est=2, pattern=pool_helper).
+pub fn io_wmi_device_object_to_instance_name(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoWMIHandleToInstanceName: contract stub validating arg0 (arity_est=2, pattern=complex).
+pub fn io_wmi_handle_to_instance_name(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoWMIQueryAllDataMultiple: lookup/query contract (arity_est=1, pattern=complex).
+pub fn io_wmi_query_all_data_multiple(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// IoWMIQuerySingleInstanceMultiple: contract descriptor (arity_est=0, pattern=complex, size=236B).
+pub fn io_wmi_query_single_instance_multiple() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoWMISetSingleInstance: contract descriptor (arity_est=0, pattern=pool_helper, size=283B).
+pub fn io_wmi_set_single_instance() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoWMISetSingleItem: contract descriptor (arity_est=0, pattern=pool_helper, size=287B).
+pub fn io_wmi_set_single_item() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// IoWMISuggestInstanceName: contract stub validating arg0 (arity_est=4, pattern=pool_helper).
+pub fn io_wmi_suggest_instance_name(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// IoWritePartitionTableEx: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn io_write_partition_table_ex(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// MmAllocateContiguousMemoryEx: contract descriptor (arity_est=0, pattern=complex, size=373B).
+pub fn mm_allocate_contiguous_memory_ex() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// MmAllocateContiguousMemorySpecifyCacheNode: contract stub validating arg0 (arity_est=5, pattern=complex).
+pub fn mm_allocate_contiguous_memory_specify_cache_node(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// MmCommitSessionMappedView: validating NTSTATUS contract (arity_est=1, pattern=sync_helper).
+pub fn mm_commit_session_mapped_view(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC00000F0u32
+}
+
+/// MmCreateMirror: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn mm_create_mirror() -> u32 { 0xC0000061u32 }
+
+/// MmGetCacheAttribute: lookup/query contract (arity_est=2, pattern=forward_wrapper).
+pub fn mm_get_cache_attribute(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// MmGetCacheAttributeEx: validating NTSTATUS contract (arity_est=2, pattern=complex).
+pub fn mm_get_cache_attribute_ex(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC00000EFu32
+}
+
+/// MmGetPageBadStatus: contract descriptor (arity_est=0, pattern=complex, size=147B).
+pub fn mm_get_page_bad_status() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// MmGetPhysicalMemoryRangesEx2: contract descriptor (arity_est=0, pattern=complex, size=111B).
+pub fn mm_get_physical_memory_ranges_ex2() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// MmGrowKernelStack: contract descriptor (arity_est=0, pattern=complex, size=21B).
+pub fn mm_grow_kernel_stack() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// MmLockPreChargedPagedPool: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn mm_lock_pre_charged_paged_pool(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// MmMapViewInSessionSpaceEx: contract stub validating arg0 (arity_est=5, pattern=complex).
+pub fn mm_map_view_in_session_space_ex(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// MmMarkPhysicalMemoryAsBad: observed NTSTATUS contract (arity_est=0, pattern=pool_helper).
+pub fn mm_mark_physical_memory_as_bad() -> u32 { 0xC0000002u32 }
+
+/// MmMarkPhysicalMemoryAsGood: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn mm_mark_physical_memory_as_good() -> u32 { 0xC00000EFu32 }
+
+/// MmObtainChargesToLockPagedPool: contract descriptor (arity_est=0, pattern=complex, size=57B).
+pub fn mm_obtain_charges_to_lock_paged_pool() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// MmPrefetchVirtualAddresses: validating NTSTATUS contract (arity_est=2, pattern=complex).
+pub fn mm_prefetch_virtual_addresses(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC00000EFu32
+}
+
+/// MmProtectDriverSection: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn mm_protect_driver_section() -> u32 { 0xC000000Du32 }
+
+/// MmReturnChargesToLockPagedPool: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn mm_return_charges_to_lock_paged_pool(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// MmSecureVirtualMemoryEx: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn mm_secure_virtual_memory_ex(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// MmSetGraphicsPtes: parameter-validating NTSTATUS contract (arity_est=3, pattern=complex).
+pub fn mm_set_graphics_ptes(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC000000Du32
+}
+
+/// MmTrimAllSystemPagableMemory: contract descriptor (arity_est=0, pattern=complex, size=15B).
+pub fn mm_trim_all_system_pagable_memory() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// MmUnlockPreChargedPagedPool: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn mm_unlock_pre_charged_paged_pool(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// SeAdjustAccessStateForTrustLabel: contract stub validating arg0 (arity_est=3, pattern=complex).
+pub fn se_adjust_access_state_for_trust_label(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// SeAuditingAnyFileEventsWithContext: contract descriptor (arity_est=0, pattern=forward_wrapper, size=18B).
+pub fn se_auditing_any_file_events_with_context() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// SeAuditingFileEvents: contract descriptor (arity_est=0, pattern=complex, size=54B).
+pub fn se_auditing_file_events() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// SeAuditingFileEventsWithContext: contract descriptor (arity_est=0, pattern=forward_wrapper, size=18B).
+pub fn se_auditing_file_events_with_context() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// SeAuditingFileOrGlobalEvents: contract descriptor (arity_est=0, pattern=complex, size=225B).
+pub fn se_auditing_file_or_global_events() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// SeAuditingHardLinkEvents: contract descriptor (arity_est=0, pattern=complex, size=81B).
+pub fn se_auditing_hard_link_events() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// SeCheckForCriticalAceRemoval: predicate contract (arity_est=0, pattern=complex).
+pub fn se_check_for_critical_ace_removal(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// SeCloseObjectAuditAlarm: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn se_close_object_audit_alarm(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// SeCloseObjectAuditAlarmForNonObObject: contract descriptor (arity_est=0, pattern=complex, size=28B).
+pub fn se_close_object_audit_alarm_for_non_ob_object() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// SeCreateAndRegisterAccessCheckDebugContext: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn se_create_and_register_access_check_debug_context() -> u32 { 0xC0000002u32 }
+
+/// SeCreateClientSecurityEx: contract descriptor (arity_est=0, pattern=complex, size=23B).
+pub fn se_create_client_security_ex() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// SeCreateClientSecurityFromSubjectContextEx: contract stub validating arg0 (arity_est=4, pattern=complex).
+pub fn se_create_client_security_from_subject_context_ex(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// SeEtwWriteKMCveEvent: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn se_etw_write_km_cve_event() -> u32 { 0xC000000Du32 }
+
+/// SeImpersonateClient: contract descriptor (arity_est=0, pattern=forward_wrapper, size=15B).
+pub fn se_impersonate_client() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// SeIsParentOfChildAppContainer: predicate contract (arity_est=0, pattern=complex).
+pub fn se_is_parent_of_child_app_container(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// SePrivilegeObjectAuditAlarm: contract descriptor (arity_est=0, pattern=complex, size=85B).
+pub fn se_privilege_object_audit_alarm() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// SeQuerySecureBootPlatformManifest: parameter-validating NTSTATUS contract (arity_est=2, pattern=complex).
+pub fn se_query_secure_boot_platform_manifest(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC000000Du32
+}
+
+/// SeQuerySecureBootPolicyValue: lookup/query contract (arity_est=2, pattern=complex).
+pub fn se_query_secure_boot_policy_value(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// SeQuerySessionIdTokenEx: lookup/query contract (arity_est=3, pattern=sync_helper).
+pub fn se_query_session_id_token_ex(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// SeRegisterImageVerificationCallback: contract stub validating arg0 (arity_est=3, pattern=complex).
+pub fn se_register_image_verification_callback(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// SeReportSecurityEvent: contract stub validating arg0 (arity_est=3, pattern=forward_wrapper).
+pub fn se_report_security_event(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// SeSetAccessStateGenericMapping: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn se_set_access_state_generic_mapping(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// SeTokenIsWriteRestricted: predicate contract (arity_est=1, pattern=complex).
+pub fn se_token_is_write_restricted(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// SeUnregisterImageVerificationCallback: contract descriptor (arity_est=0, pattern=forward_wrapper, size=22B).
+pub fn se_unregister_image_verification_callback() -> u32 { STATUS_NOT_SUPPORTED }
+
+priv fn has_callable_body_26_c0(name: [u8]) -> bool {
+    if name_eq(name, "CcGetFileObjectFromSectionPtrs") { return true }
+    if name_eq(name, "CcGetFlushedValidData") { return true }
+    if name_eq(name, "CcGetLsnForFileObject") { return true }
+    if name_eq(name, "CcScheduleReadAhead") { return true }
+    if name_eq(name, "CcScheduleReadAheadEx") { return true }
+    if name_eq(name, "CcSetBcbOwnerPointer") { return true }
+    if name_eq(name, "CcSetLogHandleForFile") { return true }
+    if name_eq(name, "CcUnpinDataForThread") { return true }
+    if name_eq(name, "CcZeroDataOnDisk") { return true }
+    if name_eq(name, "FsRtlAllocatePool") { return true }
+    if name_eq(name, "FsRtlAllocatePoolWithQuota") { return true }
+    if name_eq(name, "FsRtlAllocatePoolWithQuotaTag") { return true }
+    if name_eq(name, "FsRtlAllocatePoolWithTag") { return true }
+    if name_eq(name, "FsRtlAllocateResource") { return true }
+    if name_eq(name, "FsRtlCheckOplockEx2") { return true }
+    if name_eq(name, "FsRtlDissectDbcs") { return true }
+    if name_eq(name, "FsRtlDoesDbcsContainWildCards") { return true }
+    if name_eq(name, "FsRtlGetCurrentProcessLoaderList") { return true }
+    if name_eq(name, "FsRtlGetDirectImageOriginalBase") { return true }
+    if name_eq(name, "FsRtlGetFileNameInformation") { return true }
+    if name_eq(name, "FsRtlGetNextMcbEntry") { return true }
+    if name_eq(name, "FsRtlInitializeBaseMcb") { return true }
+    if name_eq(name, "FsRtlIs32BitProcess") { return true }
+    if name_eq(name, "FsRtlIsDaxVolume") { return true }
+    if name_eq(name, "FsRtlIsHpfsDbcsLegal") { return true }
+    if name_eq(name, "FsRtlIssueDeviceIoControl") { return true }
+    if name_eq(name, "FsRtlLookupLastMcbEntry") { return true }
+    if name_eq(name, "FsRtlLookupMcbEntry") { return true }
+    if name_eq(name, "FsRtlMdlWriteComplete") { return true }
+    if name_eq(name, "FsRtlNotifyChangeDirectory") { return true }
+    if name_eq(name, "FsRtlNotifyFilterReportChangeLite") { return true }
+    if name_eq(name, "FsRtlNotifyReportChange") { return true }
+    if name_eq(name, "FsRtlOplockGetAnyBreakOwnerProcess") { return true }
+    if name_eq(name, "FsRtlPrepareMdlWrite") { return true }
+    if name_eq(name, "FsRtlQueryInformationFile") { return true }
+    if name_eq(name, "FsRtlRegisterUncProvider") { return true }
+    if name_eq(name, "FsRtlRegisterUncProviderEx") { return true }
+    if name_eq(name, "FsRtlReleaseFileNameInformation") { return true }
+    if name_eq(name, "FsRtlRemovePerFileContext") { return true }
+    if name_eq(name, "FsRtlSplitBaseMcb") { return true }
+    if name_eq(name, "FsRtlSplitLargeMcb") { return true }
+    if name_eq(name, "IoAcquireKsrPersistentMemoryEx") { return true }
+    if name_eq(name, "IoAllocateAdapterChannel") { return true }
+    if name_eq(name, "IoAttachDevice") { return true }
+    if name_eq(name, "IoAttachDeviceByPointer") { return true }
+    if name_eq(name, "IoCheckDesiredAccess") { return true }
+    if name_eq(name, "IoClearIrpExtraCreateParameter") { return true }
+    if name_eq(name, "IoCreateDeviceSecure") { return true }
+    if name_eq(name, "IoCreateDisk") { return true }
+    if name_eq(name, "IoCreateDriverProxyExtension") { return true }
+    if name_eq(name, "IoCreateSynchronizationEvent") { return true }
+    if name_eq(name, "IoEnqueueIrp") { return true }
+    if name_eq(name, "IoEnumerateKsrPersistentMemoryEx") { return true }
+    if name_eq(name, "IoFastQueryNetworkAttributes") { return true }
+    if name_eq(name, "IoGetBootDiskInformation") { return true }
+    if name_eq(name, "IoGetContainerInformation") { return true }
+    if name_eq(name, "IoGetDriverDirectory") { return true }
+    if name_eq(name, "IoGetDriverProxyFeatures") { return true }
+    if name_eq(name, "IoGetInitialStack") { return true }
+    if name_eq(name, "IoGetIommuInterface") { return true }
+    if name_eq(name, "IoGetKsrPersistentMemoryBuffer") { return true }
+    if name_eq(name, "IoGetOplockKeyContext") { return true }
+    if name_eq(name, "IoGetOplockKeyContextEx") { return true }
+    if name_eq(name, "IoGetShadowFileInformation") { return true }
+    if name_eq(name, "IoIsFileOriginRemote") { return true }
+    if name_eq(name, "IoIsValidIrpStatus") { return true }
+    if name_eq(name, "IoIsValidNameGraftingBuffer") { return true }
+    if name_eq(name, "IoLoadCrashDumpDriver") { return true }
+    if name_eq(name, "IoMapKsrPersistentMemoryEx") { return true }
+    if name_eq(name, "IoQueryInterface") { return true }
+    if name_eq(name, "IoQueryKsrPersistentMemorySizeEx") { return true }
+    if name_eq(name, "IoQueueWorkItem2") { return true }
+    if name_eq(name, "IoReadDiskSignature") { return true }
+    if name_eq(name, "IoRegisterContainerNotification") { return true }
+    if name_eq(name, "IoRegisterIoTracking") { return true }
+    if name_eq(name, "IoRemoveLinkShareAccess") { return true }
+    if name_eq(name, "IoReplacePartitionUnit") { return true }
+    if name_eq(name, "IoReportHalResourceUsage") { return true }
+    if name_eq(name, "IoReserveKsrPersistentMemoryEx") { return true }
+    if name_eq(name, "IoSetFileObjectIgnoreSharing") { return true }
+    false
+}
+priv fn has_callable_body_26_c1(name: [u8]) -> bool {
+    if name_eq(name, "IoSetPartitionInformationEx") { return true }
+    if name_eq(name, "IoSetSystemPartition") { return true }
+    if name_eq(name, "IoStartNextPacketByKey") { return true }
+    if name_eq(name, "IoTranslateBusAddress") { return true }
+    if name_eq(name, "IoUnregisterContainerNotification") { return true }
+    if name_eq(name, "IoUnregisterFsRegistrationChange") { return true }
+    if name_eq(name, "IoUnregisterIoTracking") { return true }
+    if name_eq(name, "IoUpdateLinkShareAccess") { return true }
+    if name_eq(name, "IoVerifyPartitionTable") { return true }
+    if name_eq(name, "IoVolumeDeviceNameToGuid") { return true }
+    if name_eq(name, "IoVolumeDeviceNameToGuidPath") { return true }
+    if name_eq(name, "IoWMIAllocateInstanceIds") { return true }
+    if name_eq(name, "IoWMIDeviceObjectToInstanceName") { return true }
+    if name_eq(name, "IoWMIHandleToInstanceName") { return true }
+    if name_eq(name, "IoWMIQueryAllDataMultiple") { return true }
+    if name_eq(name, "IoWMIQuerySingleInstanceMultiple") { return true }
+    if name_eq(name, "IoWMISetSingleInstance") { return true }
+    if name_eq(name, "IoWMISetSingleItem") { return true }
+    if name_eq(name, "IoWMISuggestInstanceName") { return true }
+    if name_eq(name, "IoWritePartitionTableEx") { return true }
+    if name_eq(name, "MmAllocateContiguousMemoryEx") { return true }
+    if name_eq(name, "MmAllocateContiguousMemorySpecifyCacheNode") { return true }
+    if name_eq(name, "MmCommitSessionMappedView") { return true }
+    if name_eq(name, "MmCreateMirror") { return true }
+    if name_eq(name, "MmGetCacheAttribute") { return true }
+    if name_eq(name, "MmGetCacheAttributeEx") { return true }
+    if name_eq(name, "MmGetPageBadStatus") { return true }
+    if name_eq(name, "MmGetPhysicalMemoryRangesEx2") { return true }
+    if name_eq(name, "MmGrowKernelStack") { return true }
+    if name_eq(name, "MmLockPreChargedPagedPool") { return true }
+    if name_eq(name, "MmMapViewInSessionSpaceEx") { return true }
+    if name_eq(name, "MmMarkPhysicalMemoryAsBad") { return true }
+    if name_eq(name, "MmMarkPhysicalMemoryAsGood") { return true }
+    if name_eq(name, "MmObtainChargesToLockPagedPool") { return true }
+    if name_eq(name, "MmPrefetchVirtualAddresses") { return true }
+    if name_eq(name, "MmProtectDriverSection") { return true }
+    if name_eq(name, "MmReturnChargesToLockPagedPool") { return true }
+    if name_eq(name, "MmSecureVirtualMemoryEx") { return true }
+    if name_eq(name, "MmSetGraphicsPtes") { return true }
+    if name_eq(name, "MmTrimAllSystemPagableMemory") { return true }
+    if name_eq(name, "MmUnlockPreChargedPagedPool") { return true }
+    if name_eq(name, "SeAdjustAccessStateForTrustLabel") { return true }
+    if name_eq(name, "SeAuditingAnyFileEventsWithContext") { return true }
+    if name_eq(name, "SeAuditingFileEvents") { return true }
+    if name_eq(name, "SeAuditingFileEventsWithContext") { return true }
+    if name_eq(name, "SeAuditingFileOrGlobalEvents") { return true }
+    if name_eq(name, "SeAuditingHardLinkEvents") { return true }
+    if name_eq(name, "SeCheckForCriticalAceRemoval") { return true }
+    if name_eq(name, "SeCloseObjectAuditAlarm") { return true }
+    if name_eq(name, "SeCloseObjectAuditAlarmForNonObObject") { return true }
+    if name_eq(name, "SeCreateAndRegisterAccessCheckDebugContext") { return true }
+    if name_eq(name, "SeCreateClientSecurityEx") { return true }
+    if name_eq(name, "SeCreateClientSecurityFromSubjectContextEx") { return true }
+    if name_eq(name, "SeEtwWriteKMCveEvent") { return true }
+    if name_eq(name, "SeIsParentOfChildAppContainer") { return true }
+    if name_eq(name, "SePrivilegeObjectAuditAlarm") { return true }
+    if name_eq(name, "SeQuerySecureBootPlatformManifest") { return true }
+    if name_eq(name, "SeQuerySecureBootPolicyValue") { return true }
+    if name_eq(name, "SeQuerySessionIdTokenEx") { return true }
+    if name_eq(name, "SeRegisterImageVerificationCallback") { return true }
+    if name_eq(name, "SeSetAccessStateGenericMapping") { return true }
+    if name_eq(name, "SeTokenIsWriteRestricted") { return true }
+    false
+}
+pub fn has_callable_body_26(name: [u8]) -> bool {
+    if has_callable_body_26_c0(name) { return true }
+    if has_callable_body_26_c1(name) { return true }
+    false
+}

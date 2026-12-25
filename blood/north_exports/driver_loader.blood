@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap in-memory PE32+ `.sys` kernel driver loader, DIR64 base relocator,
+// ntoskrnl.exe/hal.dll IAT resolver, and DriverObject initializer.
+
+namespace north_exports
+
+pub const IMAGE_DOS_SIGNATURE: u16        = 0x5A4Du16
+pub const IMAGE_NT_SIGNATURE: u32         = 0x0000_4550u32
+pub const IMAGE_FILE_MACHINE_AMD64: u16   = 0x8664u16
+pub const IMAGE_OPT_HDR64_MAGIC: u16      = 0x020Bu16
+pub const IMAGE_SUBSYSTEM_NATIVE: u16     = 1u16
+
+pub const IMAGE_DIR_IMPORT: u64           = 1u64
+pub const IMAGE_DIR_BASERELOC: u64        = 5u64
+
+pub const IMAGE_REL_BASED_ABSOLUTE: u16   = 0u16
+pub const IMAGE_REL_BASED_DIR64: u16      = 10u16
+
+pub const IO_TYPE_DRIVER: u16             = 4u16
+
+priv fn ldr_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn ldr_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn ldr_u64_le(buf: [u8], off: u64) -> u64 {
+    let out: u64 = 0u64
+    for i in 0u64..8u64 {
+        out = out | (buf[off + i].to_u64() << (i * 8u64))
+    }
+    out
+}
+
+priv fn ldr_put_u64_le(mut buf: [u8], off: u64, val: u64) {
+    for i in 0u64..8u64 {
+        buf[off + i] = ((val >> (i * 8u64)) & 0xFFu64).to_u8()
+    }
+}
+
+priv fn ascii_lower_eq_cstr(buf: [u8], off: u64, target: view str) -> bool {
+    let tb: [u8] = target
+    let n = tb.len()
+    if off + n >= buf.len() {
+        return false
+    }
+    for i in 0u64..n {
+        let a = buf[off + i]
+        let al = if a >= 'A' && a <= 'Z' { a + 32u8 } else { a }
+        let b = tb[i]
+        let bl = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        if al != bl {
+            return false
+        }
+    }
+    buf[off + n] == 0u8
+}
+
+priv fn read_cstr_len(buf: [u8], off: u64, max_len: u64) -> Option<u64> {
+    if off >= buf.len() {
+        return .None
+    }
+    let lim = if buf.len() - off < max_len { buf.len() - off } else { max_len }
+    for i in 0u64..lim {
+        if buf[off + i] == 0u8 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Complete outcome of loading a PE32+ `.sys` driver into a caller-owned image buffer.
+@derive(Copy)
+pub struct DriverLoadResult {
+    pub status: u32
+    pub pad0: u32
+    pub preferred_base: u64
+    pub load_base: u64
+    pub size_of_image: u32
+    pub entry_point_rva: u32
+    pub entry_point_va: u64
+    pub section_count: u16
+    pub reloc_count: u16
+    pub resolved_imports: u32
+    pub unresolved_imports: u32
+    pub first_unresolved_len: u16
+    pub pad1: u16
+    pub first_unresolved_name: [u8; 64]
+    pub driver_object: DriverObjectHeader
+}
+
+pub fn DriverLoadResult.empty_driver_object() -> DriverObjectHeader {
+    DriverObjectHeader {
+        obj_type: 0u16
+        obj_size: 0u16
+        pad0: 0u32
+        device_object: 0u64
+        flags: 0u32
+        pad1: 0u32
+        driver_start: 0u64
+        driver_size: 0u32
+        pad2: 0u32
+        driver_section: 0u64
+        driver_extension: 0u64
+        driver_name: UnicodeString { length: 0u16, maximum_length: 0u16, pad: 0u32, buffer: 0u64 }
+        hardware_database: 0u64
+        fast_io_dispatch: 0u64
+        driver_init: 0u64
+        driver_start_io: 0u64
+        driver_unload: 0u64
+        major_function: [0u64; 28]
+    }
+}
+
+pub fn DriverLoadResult.err(status: u32) -> DriverLoadResult {
+    DriverLoadResult {
+        status
+        pad0: 0u32
+        preferred_base: 0u64
+        load_base: 0u64
+        size_of_image: 0u32
+        entry_point_rva: 0u32
+        entry_point_va: 0u64
+        section_count: 0u16
+        reloc_count: 0u16
+        resolved_imports: 0u32
+        unresolved_imports: 0u32
+        first_unresolved_len: 0u16
+        pad1: 0u16
+        first_unresolved_name: [0u8; 64]
+        driver_object: DriverLoadResult.empty_driver_object()
+    }
+}
+
+@overflow(wrap)
+priv fn wrap_add_u64(a: u64, b: u64) -> u64 {
+    a + b
+}
+
+@overflow(wrap)
+priv fn wrap_sub_u64(a: u64, b: u64) -> u64 {
+    a - b
+}
+
+/// Loads a PE32+ AMD64 NATIVE (`.sys`) driver image from `raw_pe` into `image_buf`,
+/// applies `IMAGE_REL_BASED_DIR64` base relocations for `load_base`, resolves every
+/// `ntoskrnl.exe` / `hal.dll` import into the IAT using `exports`, and returns a
+/// WDK-aligned `DriverObjectHeader`. Never reports `STATUS_SUCCESS` if any import
+/// is missing or any header/reloc/section bound is invalid.
+pub fn load_driver_image(
+    raw_pe: [u8],
+    mut image_buf: [u8],
+    load_base: u64,
+    exports: ExportTable,
+    driver_name: UnicodeString,
+) -> DriverLoadResult {
+    // 1. DOS header validation
+    if raw_pe.len() < 64u64 || ldr_u16_le(raw_pe, 0u64) != IMAGE_DOS_SIGNATURE {
+        return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    let pe_off = ldr_u32_le(raw_pe, 60u64).to_u64()
+    if pe_off < 64u64 || pe_off > raw_pe.len() || raw_pe.len() - pe_off < 24u64 {
+        return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    if ldr_u32_le(raw_pe, pe_off) != IMAGE_NT_SIGNATURE {
+        return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+
+    // 2. COFF header validation
+    let coff_off = pe_off + 4u64
+    let machine = ldr_u16_le(raw_pe, coff_off)
+    if machine != IMAGE_FILE_MACHINE_AMD64 {
+        return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    let section_count = ldr_u16_le(raw_pe, coff_off + 2u64)
+    let opt_size = ldr_u16_le(raw_pe, coff_off + 16u64).to_u64()
+    let opt_off = coff_off + 20u64
+    if opt_size < 112u64 || opt_off > raw_pe.len() || raw_pe.len() - opt_off < opt_size {
+        return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+
+    // 3. Optional header PE32+ validation (must be IMAGE_SUBSYSTEM_NATIVE)
+    if ldr_u16_le(raw_pe, opt_off) != IMAGE_OPT_HDR64_MAGIC {
+        return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    let entry_rva = ldr_u32_le(raw_pe, opt_off + 16u64)
+    let preferred_base = ldr_u64_le(raw_pe, opt_off + 24u64)
+    let size_of_image = ldr_u32_le(raw_pe, opt_off + 56u64)
+    let size_of_headers = ldr_u32_le(raw_pe, opt_off + 60u64)
+    let subsystem = ldr_u16_le(raw_pe, opt_off + 68u64)
+    let num_rva_and_sizes = ldr_u32_le(raw_pe, opt_off + 108u64)
+
+    if subsystem != IMAGE_SUBSYSTEM_NATIVE {
+        return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    let img_len = size_of_image.to_u64()
+    let hdr_len = size_of_headers.to_u64()
+    if img_len == 0u64 || img_len > image_buf.len() || hdr_len > img_len || hdr_len > raw_pe.len() {
+        return DriverLoadResult.err(STATUS_BUFFER_TOO_SMALL)
+    }
+    if entry_rva.to_u64() >= img_len {
+        return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+
+    // Zero destination image buffer and copy headers.
+    rtl_zero_memory(mut image_buf, img_len)
+    let _ = rtl_copy_memory(mut image_buf, raw_pe, hdr_len)
+
+    // 4. Validate and map section table
+    let sec_table_off = opt_off + opt_size
+    let sec_table_bytes = section_count.to_u64() * 40u64
+    if sec_table_off > raw_pe.len() || raw_pe.len() - sec_table_off < sec_table_bytes {
+        return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    for s in 0u64..section_count.to_u64() {
+        let sh = sec_table_off + s * 40u64
+        let vsize = ldr_u32_le(raw_pe, sh + 8u64).to_u64()
+        let vaddr = ldr_u32_le(raw_pe, sh + 12u64).to_u64()
+        let raw_size = ldr_u32_le(raw_pe, sh + 16u64).to_u64()
+        let raw_ptr = ldr_u32_le(raw_pe, sh + 20u64).to_u64()
+        let span = if vsize > raw_size { vsize } else { raw_size }
+        if vaddr > img_len || span > img_len - vaddr {
+            return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+        }
+        if raw_size > 0u64 {
+            if raw_ptr > raw_pe.len() || raw_size > raw_pe.len() - raw_ptr {
+                return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+            }
+            for b in 0u64..raw_size {
+                image_buf[vaddr + b] = raw_pe[raw_ptr + b]
+            }
+        }
+    }
+
+    // 5. Apply base relocations (DIR64 & ABSOLUTE)
+    let reloc_count: u16 = 0u16
+    let delta = wrap_sub_u64(load_base, preferred_base)
+    if num_rva_and_sizes.to_u64() > IMAGE_DIR_BASERELOC && opt_size >= 112u64 + (IMAGE_DIR_BASERELOC + 1u64) * 8u64 {
+        let rel_dir_off = opt_off + 112u64 + IMAGE_DIR_BASERELOC * 8u64
+        let rel_rva = ldr_u32_le(raw_pe, rel_dir_off).to_u64()
+        let rel_size = ldr_u32_le(raw_pe, rel_dir_off + 4u64).to_u64()
+        if rel_rva != 0u64 && rel_size != 0u64 {
+            if rel_rva > img_len || rel_size > img_len - rel_rva {
+                return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+            }
+            let cur = rel_rva
+            let end = rel_rva + rel_size
+            while cur < end {
+                if end - cur < 8u64 {
+                    return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+                }
+                let page_rva = ldr_u32_le(image_buf, cur).to_u64()
+                let blk_size = ldr_u32_le(image_buf, cur + 4u64).to_u64()
+                if blk_size < 8u64 || blk_size > end - cur || (blk_size & 1u64) != 0u64 {
+                    return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+                }
+                let entries = (blk_size - 8u64) / 2u64
+                for ei in 0u64..entries {
+                    let item = ldr_u16_le(image_buf, cur + 8u64 + ei * 2u64)
+                    let rtype = item >> 12u16
+                    let roff = (item & 0x0FFFu16).to_u64()
+                    if rtype == IMAGE_REL_BASED_ABSOLUTE {
+                        continue
+                    } else if rtype == IMAGE_REL_BASED_DIR64 {
+                        let target = page_rva + roff
+                        if target > img_len || img_len - target < 8u64 {
+                            return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+                        }
+                        let orig = ldr_u64_le(image_buf, target)
+                        ldr_put_u64_le(mut image_buf, target, wrap_add_u64(orig, delta))
+                        reloc_count = reloc_count + 1u16
+                    } else {
+                        return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+                    }
+                }
+                cur = cur + blk_size
+            }
+        }
+    }
+
+    // 6. Walk Import Directory and resolve ntoskrnl.exe / hal.dll IAT slots
+    let resolved_imports: u32 = 0u32
+    let unresolved_imports: u32 = 0u32
+    let first_unresolved_len: u16 = 0u16
+    let first_unresolved_name: [u8; 64] = [0u8; 64]
+
+    if num_rva_and_sizes.to_u64() > IMAGE_DIR_IMPORT && opt_size >= 112u64 + (IMAGE_DIR_IMPORT + 1u64) * 8u64 {
+        let imp_dir_off = opt_off + 112u64 + IMAGE_DIR_IMPORT * 8u64
+        let imp_rva = ldr_u32_le(raw_pe, imp_dir_off).to_u64()
+        let imp_size = ldr_u32_le(raw_pe, imp_dir_off + 4u64).to_u64()
+        if imp_rva != 0u64 && imp_size != 0u64 {
+            if imp_rva > img_len || imp_size > img_len - imp_rva {
+                return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+            }
+            let desc_off = imp_rva
+            let imp_end = imp_rva + imp_size
+            while desc_off + 20u64 <= imp_end {
+                let oft = ldr_u32_le(image_buf, desc_off).to_u64()
+                let name_rva = ldr_u32_le(image_buf, desc_off + 12u64).to_u64()
+                let ft = ldr_u32_le(image_buf, desc_off + 16u64).to_u64()
+                if oft == 0u64 && name_rva == 0u64 && ft == 0u64 {
+                    break
+                }
+                if name_rva >= img_len || ft >= img_len {
+                    return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+                }
+                let is_kernel_dll = ascii_lower_eq_cstr(image_buf[0u64..img_len], name_rva, "ntoskrnl.exe")
+                    || ascii_lower_eq_cstr(image_buf[0u64..img_len], name_rva, "hal.dll")
+                let thunk_rva = if oft != 0u64 { oft } else { ft }
+                let iat_rva = ft
+                let ti: u64 = 0u64
+                while true {
+                    let int_slot = thunk_rva + ti * 8u64
+                    let iat_slot = iat_rva + ti * 8u64
+                    if int_slot + 8u64 > img_len || iat_slot + 8u64 > img_len {
+                        return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+                    }
+                    let thunk = ldr_u64_le(image_buf, int_slot)
+                    if thunk == 0u64 {
+                        break
+                    }
+                    // Reject ordinal imports cleanly as unresolved.
+                    if (thunk & (1u64 << 63u64)) != 0u64 {
+                        unresolved_imports = unresolved_imports + 1u32
+                        ti = ti + 1u64
+                        continue
+                    }
+                    let hint_rva = thunk & 0x7FFF_FFFFu64
+                    if hint_rva + 2u64 >= img_len {
+                        return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+                    }
+                    let sym_rva = hint_rva + 2u64
+                    let .Some(sym_len) = read_cstr_len(image_buf[0u64..img_len], sym_rva, MAX_EXPORT_NAME_LEN) else {
+                        return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
+                    }
+                    if !is_kernel_dll {
+                        if unresolved_imports == 0u32 {
+                            first_unresolved_len = sym_len.to_u16()
+                            for c in 0u64..sym_len {
+                                first_unresolved_name[c] = image_buf[sym_rva + c]
+                            }
+                        }
+                        unresolved_imports = unresolved_imports + 1u32
+                        ti = ti + 1u64
+                        continue
+                    }
+                    let sym_slice = image_buf[sym_rva..(sym_rva + sym_len)]
+                    match lookup_system_routine(exports, sym_slice) {
+                        .Some(exp) => {
+                            ldr_put_u64_le(mut image_buf, iat_slot, exp.address)
+                            resolved_imports = resolved_imports + 1u32
+                        }
+                        .None => {
+                            if unresolved_imports == 0u32 {
+                                first_unresolved_len = sym_len.to_u16()
+                                for c in 0u64..sym_len {
+                                    first_unresolved_name[c] = image_buf[sym_rva + c]
+                                }
+                            }
+                            unresolved_imports = unresolved_imports + 1u32
+                        }
+                    }
+                    ti = ti + 1u64
+                }
+                desc_off = desc_off + 20u64
+            }
+        }
+    }
+
+    let entry_va = wrap_add_u64(load_base, entry_rva.to_u64())
+    let final_status = if unresolved_imports > 0u32 { STATUS_PROCEDURE_NOT_FOUND } else { STATUS_SUCCESS }
+
+    let drv = DriverLoadResult.empty_driver_object()
+    drv.obj_type = IO_TYPE_DRIVER
+    drv.obj_size = DRIVER_OBJECT_SIZE.to_u16()
+    drv.driver_start = load_base
+    drv.driver_size = size_of_image
+    drv.driver_name = driver_name
+    drv.driver_init = entry_va
+
+    DriverLoadResult {
+        status: final_status
+        pad0: 0u32
+        preferred_base
+        load_base
+        size_of_image
+        entry_point_rva: entry_rva
+        entry_point_va: entry_va
+        section_count
+        reloc_count
+        resolved_imports
+        unresolved_imports
+        first_unresolved_len
+        pad1: 0u16
+        first_unresolved_name
+        driver_object: drv
+    }
+}

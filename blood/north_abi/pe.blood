@@ -1,0 +1,534 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap PE32+ (PE64) structural parser for kernel-image loading foundations.
+// Pure Copy structs operating directly on raw byte slices; no Vec, String, or heap allocation.
+
+namespace north_abi.pe
+
+pub const DOS_MAGIC: u16 = 0x5a4d
+pub const PE_SIGNATURE: u32 = 0x0000_4550
+pub const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664
+pub const PE32PLUS_MAGIC: u16 = 0x020b
+pub const SECTION_HEADER_BYTES: u64 = 40
+
+pub const DATA_DIR_EXPORT: u32 = 0
+pub const DATA_DIR_IMPORT: u32 = 1
+pub const DATA_DIR_RESOURCE: u32 = 2
+pub const DATA_DIR_EXCEPTION: u32 = 3
+pub const DATA_DIR_SECURITY: u32 = 4
+pub const DATA_DIR_BASERELOC: u32 = 5
+pub const DATA_DIR_DEBUG: u32 = 6
+pub const DATA_DIR_TLS: u32 = 9
+pub const DATA_DIR_LOAD_CONFIG: u32 = 10
+pub const DATA_DIR_IAT: u32 = 12
+
+pub const IMPORT_ORDINAL_FLAG64: u64 = 0x8000_0000_0000_0000
+
+pub const IMAGE_REL_BASED_ABSOLUTE: u8 = 0
+pub const IMAGE_REL_BASED_HIGHLOW: u8 = 3
+pub const IMAGE_REL_BASED_DIR64: u8 = 10
+
+@derive(Copy, Eq)
+pub enum PeError {
+    Truncated
+    InvalidDosMagic
+    InvalidPeSignature
+    UnsupportedMachine
+    UnsupportedOptionalHeader
+    InvalidSectionTable
+    InvalidSectionBounds
+    RvaNotMapped
+}
+
+@derive(Copy, Eq)
+pub struct CoffHeader {
+    pub section_count: u16
+    pub timestamp: u32
+    pub optional_header_size: u16
+    pub characteristics: u16
+}
+
+@derive(Copy, Eq)
+pub struct OptionalHeader64 {
+    pub entry_point_rva: u32
+    pub image_base: u64
+    pub section_alignment: u32
+    pub file_alignment: u32
+    pub size_of_image: u32
+    pub size_of_headers: u32
+    pub subsystem: u16
+    pub dll_characteristics: u16
+    pub data_directory_count: u32
+}
+
+@derive(Copy, Eq)
+pub struct SectionHeader {
+    pub name: [u8; 8]
+    pub virtual_size: u32
+    pub virtual_address: u32
+    pub raw_size: u32
+    pub raw_pointer: u32
+    pub characteristics: u32
+}
+
+@derive(Copy, Eq)
+pub struct DataDirectory {
+    pub virtual_address: u32
+    pub size: u32
+}
+
+@derive(Copy, Eq)
+pub struct ImportDescriptor {
+    pub original_first_thunk: u32
+    pub timestamp: u32
+    pub forwarder_chain: u32
+    pub name_rva: u32
+    pub first_thunk: u32
+}
+
+pub fn ImportDescriptor.lookup_thunk_rva(d: ImportDescriptor) -> u32 {
+    if d.original_first_thunk != 0 {
+        d.original_first_thunk
+    } else {
+        d.first_thunk
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ImportThunk {
+    Name { hint: u16, name_rva: u32 }
+    Ordinal(u16)
+}
+
+@derive(Copy, Eq)
+pub struct ExportDirectory {
+    pub ordinal_base: u32
+    pub function_count: u32
+    pub name_count: u32
+    pub functions_rva: u32
+    pub names_rva: u32
+    pub ordinals_rva: u32
+    pub name_rva: u32
+}
+
+@derive(Copy, Eq)
+pub struct BaseRelocationEntry {
+    pub offset: u16
+    pub relocation_type: u8
+}
+
+/// Cursor describing a validated relocation block inside a PE image buffer.
+@derive(Copy, Eq)
+pub struct BaseRelocationBlock {
+    pub page_rva: u32
+    pub entries_offset: u64
+    pub entries_len: u64
+}
+
+pub fn BaseRelocationBlock.entry_count(b: BaseRelocationBlock) -> u64 {
+    b.entries_len / 2
+}
+
+pub fn BaseRelocationBlock.entry_at(b: BaseRelocationBlock, data: [u8], index: u64) -> Result<BaseRelocationEntry, PeError> {
+    let count: u64 = b.entries_len / 2
+    if index >= count {
+        return .Err(.InvalidSectionBounds)
+    }
+    let off: u64 = b.entries_offset + index * 2
+    let raw: u16 = read_u16_le(data, off)?
+    .Ok(BaseRelocationEntry {
+        offset: raw & 0x0fff
+        relocation_type: (raw >> 12).to_u8()
+    })
+}
+
+/// Allocation-free cursor over contiguous PE base-relocation blocks.
+@derive(Copy, Eq)
+pub struct BaseRelocationCursor {
+    pub base_offset: u64
+    pub total_len: u64
+    pub cursor: u64
+}
+
+pub fn BaseRelocationCursor.next_block(mut c: BaseRelocationCursor, data: [u8]) -> Result<Option<BaseRelocationBlock>, PeError> {
+    if c.cursor == c.total_len {
+        return .Ok(.None)
+    }
+    if c.total_len - c.cursor < 8 {
+        return .Err(.Truncated)
+    }
+    let abs_off: u64 = c.base_offset + c.cursor
+    let page_rva: u32 = read_u32_le(data, abs_off)?
+    let block_size: u64 = read_u32_le(data, abs_off + 4)?.to_u64()
+    if block_size < 8 || (block_size % 2) != 0 {
+        return .Err(.InvalidSectionBounds)
+    }
+    if block_size > c.total_len - c.cursor {
+        return .Err(.Truncated)
+    }
+    let block: BaseRelocationBlock = BaseRelocationBlock {
+        page_rva
+        entries_offset: abs_off + 8
+        entries_len: block_size - 8
+    }
+    c.cursor += block_size
+    .Ok(.Some(block))
+}
+
+/// Pure Copy metadata handle parsed from a PE64 image byte slice.
+@derive(Copy, Eq)
+pub struct PeHeaders64 {
+    pub coff: CoffHeader
+    pub optional: OptionalHeader64
+    pub optional_offset: u64
+    pub section_table_offset: u64
+}
+
+// --- Safe little-endian readers ---
+
+pub fn read_u16_le(data: [u8], offset: u64) -> Result<u16, PeError> {
+    if offset > data.len() || data.len() - offset < 2 {
+        return .Err(.Truncated)
+    }
+    let b0: u16 = data[offset].to_u16()
+    let b1: u16 = data[offset + 1].to_u16()
+    .Ok(b0 | (b1 << 8))
+}
+
+pub fn read_u32_le(data: [u8], offset: u64) -> Result<u32, PeError> {
+    if offset > data.len() || data.len() - offset < 4 {
+        return .Err(.Truncated)
+    }
+    let b0: u32 = data[offset].to_u32()
+    let b1: u32 = data[offset + 1].to_u32()
+    let b2: u32 = data[offset + 2].to_u32()
+    let b3: u32 = data[offset + 3].to_u32()
+    .Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+}
+
+pub fn read_u64_le(data: [u8], offset: u64) -> Result<u64, PeError> {
+    let lo: u64 = read_u32_le(data, offset)?.to_u64()
+    let hi: u64 = read_u32_le(data, offset + 4)?.to_u64()
+    .Ok(lo | (hi << 32))
+}
+
+/// Parse and structurally validate PE32+ (AMD64) headers from a raw byte slice.
+pub fn parse_pe64(data: [u8]) -> Result<PeHeaders64, PeError> {
+    if data.len() < 0x40 {
+        return .Err(.InvalidDosMagic)
+    }
+    let dos_magic: u16 = read_u16_le(data, 0)?
+    if dos_magic != DOS_MAGIC {
+        return .Err(.InvalidDosMagic)
+    }
+    let pe_offset: u64 = read_u32_le(data, 0x3c)?.to_u64()
+    let sig: u32 = read_u32_le(data, pe_offset)?
+    if sig != PE_SIGNATURE {
+        return .Err(.InvalidPeSignature)
+    }
+    let coff_offset: u64 = pe_offset + 4
+    let machine: u16 = read_u16_le(data, coff_offset)?
+    if machine != IMAGE_FILE_MACHINE_AMD64 {
+        return .Err(.UnsupportedMachine)
+    }
+    let coff: CoffHeader = CoffHeader {
+        section_count: read_u16_le(data, coff_offset + 2)?
+        timestamp: read_u32_le(data, coff_offset + 4)?
+        optional_header_size: read_u16_le(data, coff_offset + 16)?
+        characteristics: read_u16_le(data, coff_offset + 18)?
+    }
+    let optional_offset: u64 = coff_offset + 20
+    let opt_magic: u16 = read_u16_le(data, optional_offset)?
+    if opt_magic != PE32PLUS_MAGIC {
+        return .Err(.UnsupportedOptionalHeader)
+    }
+    let opt_size: u64 = coff.optional_header_size.to_u64()
+    if opt_size < 112 {
+        return .Err(.UnsupportedOptionalHeader)
+    }
+    let optional: OptionalHeader64 = OptionalHeader64 {
+        entry_point_rva: read_u32_le(data, optional_offset + 16)?
+        image_base: read_u64_le(data, optional_offset + 24)?
+        section_alignment: read_u32_le(data, optional_offset + 32)?
+        file_alignment: read_u32_le(data, optional_offset + 36)?
+        size_of_image: read_u32_le(data, optional_offset + 56)?
+        size_of_headers: read_u32_le(data, optional_offset + 60)?
+        subsystem: read_u16_le(data, optional_offset + 68)?
+        dll_characteristics: read_u16_le(data, optional_offset + 70)?
+        data_directory_count: read_u32_le(data, optional_offset + 108)?
+    }
+    if optional_offset > 0xffff_ffff_ffff_ffff - opt_size {
+        return .Err(.InvalidSectionTable)
+    }
+    let section_table_offset: u64 = optional_offset + opt_size
+    if section_table_offset > data.len() {
+        return .Err(.Truncated)
+    }
+    let section_count: u64 = coff.section_count.to_u64()
+    let table_bytes: u64 = section_count * SECTION_HEADER_BYTES
+    if table_bytes > data.len() - section_table_offset {
+        return .Err(.InvalidSectionTable)
+    }
+    let headers: PeHeaders64 = PeHeaders64 {
+        coff
+        optional
+        optional_offset
+        section_table_offset
+    }
+    for i in 0..section_count {
+        let sec: SectionHeader = headers.section(data, i)?
+        let raw_end: u64 = sec.raw_pointer.to_u64() + sec.raw_size.to_u64()
+        if raw_end > data.len() {
+            return .Err(.InvalidSectionBounds)
+        }
+    }
+    .Ok(headers)
+}
+
+pub fn PeHeaders64.section(h: PeHeaders64, data: [u8], index: u64) -> Result<SectionHeader, PeError> {
+    if index >= h.coff.section_count.to_u64() {
+        return .Err(.InvalidSectionTable)
+    }
+    let off: u64 = h.section_table_offset + index * SECTION_HEADER_BYTES
+    if off > data.len() || data.len() - off < SECTION_HEADER_BYTES {
+        return .Err(.InvalidSectionTable)
+    }
+    let name: [u8; 8] = [
+        data[off], data[off + 1], data[off + 2], data[off + 3],
+        data[off + 4], data[off + 5], data[off + 6], data[off + 7]
+    ]
+    .Ok(SectionHeader {
+        name
+        virtual_size: read_u32_le(data, off + 8)?
+        virtual_address: read_u32_le(data, off + 12)?
+        raw_size: read_u32_le(data, off + 16)?
+        raw_pointer: read_u32_le(data, off + 20)?
+        characteristics: read_u32_le(data, off + 36)?
+    })
+}
+
+pub fn PeHeaders64.rva_to_offset(h: PeHeaders64, data: [u8], rva: u32) -> Result<u64, PeError> {
+    let count: u64 = h.coff.section_count.to_u64()
+    for i in 0..count {
+        let sec: SectionHeader = h.section(data, i)?
+        let span: u32 = if sec.virtual_size >= sec.raw_size { sec.virtual_size } else { sec.raw_size }
+        if span == 0 || rva < sec.virtual_address {
+            continue
+        }
+        let end_u64: u64 = sec.virtual_address.to_u64() + span.to_u64()
+        if rva.to_u64() >= end_u64 {
+            continue
+        }
+        let delta: u32 = rva - sec.virtual_address
+        if delta >= sec.raw_size {
+            return .Err(.RvaNotMapped)
+        }
+        return .Ok(sec.raw_pointer.to_u64() + delta.to_u64())
+    }
+    .Err(.RvaNotMapped)
+}
+
+pub fn PeHeaders64.data_directory(h: PeHeaders64, data: [u8], index: u32) -> Result<Option<DataDirectory>, PeError> {
+    if index >= h.optional.data_directory_count {
+        return .Ok(.None)
+    }
+    let dir_off: u64 = h.optional_offset + 112 + index.to_u64() * 8
+    if dir_off > h.section_table_offset || h.section_table_offset - dir_off < 8 {
+        return .Err(.UnsupportedOptionalHeader)
+    }
+    .Ok(.Some(DataDirectory {
+        virtual_address: read_u32_le(data, dir_off)?
+        size: read_u32_le(data, dir_off + 4)?
+    }))
+}
+
+pub fn PeHeaders64.rva_span_to_offset(h: PeHeaders64, data: [u8], rva: u32, len: u32) -> Result<u64, PeError> {
+    if len == 0 {
+        return .Err(.InvalidSectionBounds)
+    }
+    let start: u64 = h.rva_to_offset(data, rva)?
+    let last_rva_u64: u64 = rva.to_u64() + (len - 1).to_u64()
+    if last_rva_u64 > 0xffff_ffff {
+        return .Err(.InvalidSectionBounds)
+    }
+    let last: u64 = h.rva_to_offset(data, last_rva_u64.to_u32())?
+    if last < start || (last - start + 1) != len.to_u64() {
+        return .Err(.InvalidSectionBounds)
+    }
+    if len.to_u64() > data.len() - start {
+        return .Err(.Truncated)
+    }
+    .Ok(start)
+}
+
+pub fn PeHeaders64.base_relocations(h: PeHeaders64, data: [u8]) -> Result<Option<BaseRelocationCursor>, PeError> {
+    let dir_opt: Option<DataDirectory> = h.data_directory(data, DATA_DIR_BASERELOC)?
+    let dir: DataDirectory = match dir_opt {
+        .Some(d) => d
+        .None => return .Ok(.None)
+    }
+    if dir.virtual_address == 0 || dir.size == 0 {
+        return .Ok(.None)
+    }
+    let offset: u64 = h.rva_span_to_offset(data, dir.virtual_address, dir.size)?
+    .Ok(.Some(BaseRelocationCursor {
+        base_offset: offset
+        total_len: dir.size.to_u64()
+        cursor: 0
+    }))
+}
+
+pub fn PeHeaders64.import_descriptor(h: PeHeaders64, data: [u8], index: u64) -> Result<Option<ImportDescriptor>, PeError> {
+    let dir_opt: Option<DataDirectory> = h.data_directory(data, DATA_DIR_IMPORT)?
+    let dir: DataDirectory = match dir_opt {
+        .Some(d) => d
+        .None => return .Ok(.None)
+    }
+    if dir.virtual_address == 0 {
+        return .Ok(.None)
+    }
+    if index > (0xffff_ffff / 20) {
+        return .Err(.InvalidSectionBounds)
+    }
+    let delta: u64 = index * 20
+    if delta >= dir.size.to_u64() {
+        return .Err(.InvalidSectionBounds)
+    }
+    let desc_rva_u64: u64 = dir.virtual_address.to_u64() + delta
+    if desc_rva_u64 > 0xffff_ffff {
+        return .Err(.InvalidSectionBounds)
+    }
+    let off: u64 = h.rva_to_offset(data, desc_rva_u64.to_u32())?
+    if off > data.len() || data.len() - off < 20 {
+        return .Err(.Truncated)
+    }
+    let desc: ImportDescriptor = ImportDescriptor {
+        original_first_thunk: read_u32_le(data, off)?
+        timestamp: read_u32_le(data, off + 4)?
+        forwarder_chain: read_u32_le(data, off + 8)?
+        name_rva: read_u32_le(data, off + 12)?
+        first_thunk: read_u32_le(data, off + 16)?
+    }
+    if desc.original_first_thunk == 0 && desc.name_rva == 0 && desc.first_thunk == 0 {
+        return .Ok(.None)
+    }
+    .Ok(.Some(desc))
+}
+
+pub fn PeHeaders64.import_thunk(h: PeHeaders64, data: [u8], thunk_table_rva: u32, index: u32) -> Result<Option<ImportThunk>, PeError> {
+    let entry_rva_u64: u64 = thunk_table_rva.to_u64() + index.to_u64() * 8
+    if entry_rva_u64 > 0xffff_ffff {
+        return .Err(.InvalidSectionBounds)
+    }
+    let off: u64 = h.rva_to_offset(data, entry_rva_u64.to_u32())?
+    let val: u64 = read_u64_le(data, off)?
+    if val == 0 {
+        return .Ok(.None)
+    }
+    if (val & IMPORT_ORDINAL_FLAG64) != 0 {
+        return .Ok(.Some(.Ordinal((val & 0xffff).to_u16())))
+    }
+    if val > 0xffff_ffff {
+        return .Err(.InvalidSectionBounds)
+    }
+    let hint_name_rva: u32 = val.to_u32()
+    let hint_off: u64 = h.rva_to_offset(data, hint_name_rva)?
+    let hint: u16 = read_u16_le(data, hint_off)?
+    if hint_name_rva > 0xffff_ffff - 2 {
+        return .Err(.InvalidSectionBounds)
+    }
+    .Ok(.Some(.Name { hint, name_rva: hint_name_rva + 2 }))
+}
+
+/// Zero-heap NUL-terminated ASCII string lookup at an RVA. Returns (file_offset, length).
+pub fn PeHeaders64.c_string_span_at_rva(h: PeHeaders64, data: [u8], rva: u32, max_len: u64) -> Result<(u64, u64), PeError> {
+    let start: u64 = h.rva_to_offset(data, rva)?
+    let avail: u64 = data.len() - start
+    let limit: u64 = if max_len < avail { max_len } else { avail }
+    for i in 0..limit {
+        if data[start + i] == 0 {
+            return .Ok((start, i))
+        }
+    }
+    .Err(.Truncated)
+}
+
+pub fn PeHeaders64.export_directory(h: PeHeaders64, data: [u8]) -> Result<Option<ExportDirectory>, PeError> {
+    let dir_opt: Option<DataDirectory> = h.data_directory(data, DATA_DIR_EXPORT)?
+    let dir: DataDirectory = match dir_opt {
+        .Some(d) => d
+        .None => return .Ok(.None)
+    }
+    if dir.virtual_address == 0 {
+        return .Ok(.None)
+    }
+    let off: u64 = h.rva_to_offset(data, dir.virtual_address)?
+    if off > data.len() || data.len() - off < 40 {
+        return .Err(.Truncated)
+    }
+    .Ok(.Some(ExportDirectory {
+        ordinal_base: read_u32_le(data, off + 16)?
+        function_count: read_u32_le(data, off + 20)?
+        name_count: read_u32_le(data, off + 24)?
+        functions_rva: read_u32_le(data, off + 28)?
+        names_rva: read_u32_le(data, off + 32)?
+        ordinals_rva: read_u32_le(data, off + 36)?
+        name_rva: read_u32_le(data, off + 12)?
+    }))
+}
+
+pub fn PeHeaders64.find_export(h: PeHeaders64, data: [u8], wanted: [u8]) -> Result<Option<u32>, PeError> {
+    let exp_opt: Option<ExportDirectory> = h.export_directory(data)?
+    let exports: ExportDirectory = match exp_opt {
+        .Some(e) => e
+        .None => return .Ok(.None)
+    }
+    let count: u64 = exports.name_count.to_u64()
+    for i in 0..count {
+        let names_off: u64 = h.rva_to_offset(data, exports.names_rva + (i * 4).to_u32())?
+        let name_rva: u32 = read_u32_le(data, names_off)?
+        let cursor: u64 = h.rva_to_offset(data, name_rva)?
+        let matched: bool = match_c_bytes(data, cursor, wanted)
+        if matched {
+            let ord_off: u64 = h.rva_to_offset(data, exports.ordinals_rva + (i * 2).to_u32())?
+            let ordinal: u32 = read_u16_le(data, ord_off)?.to_u32()
+            if ordinal >= exports.function_count {
+                return .Err(.InvalidSectionBounds)
+            }
+            let fn_off: u64 = h.rva_to_offset(data, exports.functions_rva + ordinal * 4)?
+            let fn_rva: u32 = read_u32_le(data, fn_off)?
+            return .Ok(.Some(fn_rva))
+        }
+    }
+    .Ok(.None)
+}
+
+pub fn PeHeaders64.export_by_ordinal(h: PeHeaders64, data: [u8], ordinal: u32) -> Result<Option<u32>, PeError> {
+    let exp_opt: Option<ExportDirectory> = h.export_directory(data)?
+    let exports: ExportDirectory = match exp_opt {
+        .Some(e) => e
+        .None => return .Ok(.None)
+    }
+    if ordinal < exports.ordinal_base {
+        return .Ok(.None)
+    }
+    let index: u32 = ordinal - exports.ordinal_base
+    if index >= exports.function_count {
+        return .Ok(.None)
+    }
+    let fn_off: u64 = h.rva_to_offset(data, exports.functions_rva + index * 4)?
+    let fn_rva: u32 = read_u32_le(data, fn_off)?
+    .Ok(.Some(fn_rva))
+}
+
+priv fn match_c_bytes(data: [u8], start: u64, wanted: [u8]) -> bool {
+    let wlen: u64 = wanted.len()
+    if start > data.len() || data.len() - start <= wlen {
+        return false
+    }
+    for j in 0..wlen {
+        if data[start + j] != wanted[j] {
+            return false
+        }
+    }
+    data[start + wlen] == 0
+}

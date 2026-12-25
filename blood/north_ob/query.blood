@@ -1,0 +1,294 @@
+namespace north_ob
+
+// NtQueryObject (classes 0..4) and NtSetInformationObject (class 4) serialization
+// matching the black-box contract matrix in analysis/evidence/contracts/object_info_classes.json.
+// Zero heap, pure slice output.
+
+pub const OBJECT_BASIC_INFORMATION_CLASS: u32 = 0u32
+pub const OBJECT_NAME_INFORMATION_CLASS: u32 = 1u32
+pub const OBJECT_TYPE_INFORMATION_CLASS: u32 = 2u32
+pub const OBJECT_TYPES_INFORMATION_CLASS: u32 = 3u32
+pub const OBJECT_HANDLE_FLAG_INFORMATION_CLASS: u32 = 4u32
+
+pub const OBJECT_BASIC_INFO_BYTES: u32 = 56u32
+pub const OBJECT_NAME_INFO_MIN_BYTES: u32 = 16u32
+pub const OBJECT_TYPE_INFO_MIN_BYTES: u32 = 120u32
+pub const OBJECT_TYPES_INFO_MIN_BYTES: u32 = 9784u32
+pub const OBJECT_HANDLE_FLAG_INFO_BYTES: u32 = 2u32
+
+@derive(Copy, Eq)
+pub struct QueryResult {
+    pub status: u32,
+    pub return_length: u32,
+}
+
+priv fn write_u16_le(mut buf: [u8], off: u64, val: u16) {
+    buf[off] = (val & 0x00FFu16).to_u8()
+    buf[off + 1u64] = (val >> 8u16).to_u8()
+}
+
+priv fn write_u32_le(mut buf: [u8], off: u64, val: u32) {
+    buf[off] = (val & 0xFFu32).to_u8()
+    buf[off + 1u64] = ((val >> 8u32) & 0xFFu32).to_u8()
+    buf[off + 2u64] = ((val >> 16u32) & 0xFFu32).to_u8()
+    buf[off + 3u64] = ((val >> 24u32) & 0xFFu32).to_u8()
+}
+
+priv fn write_u64_le(mut buf: [u8], off: u64, val: u64) {
+    write_u32_le(mut buf, off, (val & 0xFFFF_FFFFu64).to_u32())
+    write_u32_le(mut buf, off + 4u64, (val >> 32u64).to_u32())
+}
+
+priv fn zero_slice(mut buf: [u8], len: u64) {
+    let lim = if len < buf.len() { len } else { buf.len() }
+    for i in 0u64..lim {
+        buf[i] = 0u8
+    }
+}
+
+priv fn align_up_8(v: u64) -> u64 {
+    (v + 7u64) & (7u64 ^ 0xFFFF_FFFF_FFFF_FFFFu64)
+}
+
+priv fn count_objects_of_type(table: HandleTable, t: ObjectType) -> (u32, u32) {
+    let tidx = ObjectType.to_index(t)
+    let objs: u32 = 0u32
+    let hdls: u32 = 0u32
+    for i in 0u64..MAX_OBJECTS {
+        if table.objects[i].in_use && table.objects[i].object_type == tidx {
+            objs = objs + 1u32
+            hdls = hdls + table.objects[i].handle_count
+        }
+    }
+    (objs, hdls)
+}
+
+// Writes one OBJECT_TYPE_INFORMATION block at `off`. Returns aligned next offset.
+priv fn write_type_info_at(
+    table: HandleTable,
+    t: ObjectType,
+    buf_addr: u64,
+    mut out: [u8],
+    off: u64,
+) -> u64 {
+    let name_bytes = ObjectType.name_utf16_bytes(t).to_u64()
+    let str_off = off + 104u64
+    let end_off = align_up_8(str_off + name_bytes + 2u64)
+    if end_off > out.len() {
+        return 0u64
+    }
+    for i in off..end_off {
+        out[i] = 0u8
+    }
+    let (total_objs, total_hdls) = count_objects_of_type(table, t)
+    // UNICODE_STRING TypeName (16 bytes at off+0)
+    write_u16_le(mut out, off + 0u64, name_bytes.to_u16())
+    write_u16_le(mut out, off + 2u64, (name_bytes + 2u64).to_u16())
+    write_u64_le(mut out, off + 8u64, buf_addr + str_off)
+    // TotalNumberOfObjects (off+16), TotalNumberOfHandles (off+20)
+    write_u32_le(mut out, off + 16u64, total_objs)
+    write_u32_le(mut out, off + 20u64, total_hdls)
+    // HighWaterNumberOfObjects (off+40), HighWaterNumberOfHandles (off+44)
+    write_u32_le(mut out, off + 40u64, total_objs)
+    write_u32_le(mut out, off + 44u64, total_hdls)
+    // ValidAccessMask (off+92)
+    write_u32_le(mut out, off + 92u64, ObjectType.valid_access_mask(t))
+    // TypeName UTF-16LE buffer + trailing NUL
+    let _ = ObjectType.write_name_utf16_le_at(t, mut out, str_off)
+    end_off
+}
+
+// Implements NtQueryObject with exact contract validation ordering:
+//   - class 0: exact 56, align 4
+//   - class 1: min 16, align 4
+//   - class 2: min 120, align 4
+//   - class 3: min 9784, align 4, NULL handle allowed
+//   - class 4: min 2, align 1
+pub fn nt_query_object(
+    ns: ObjectNamespace,
+    table: HandleTable,
+    handle: u64,
+    info_class: u32,
+    buf_addr: u64,
+    mut out: [u8],
+) -> QueryResult {
+    let out_len = out.len().to_u32()
+
+    // Handle resolution (ObjectTypesInformation accepts NULL handle on Windows).
+    let is_null_types_query = info_class == OBJECT_TYPES_INFORMATION_CLASS && handle == 0u64
+    let info = HandleInspect {
+        object_id: INVALID_OBJECT_ID,
+        object_type: .Directory,
+        granted_access: FULL_OBJECT_ACCESS,
+        handle_flags: 0u32,
+        is_pseudo: false,
+    }
+    if !is_null_types_query {
+        info = match HandleTable.inspect_handle(table, handle) {
+            .Ok(v) => v,
+            .Err(st) => { return QueryResult { status: st, return_length: 0u32 } },
+        }
+    }
+
+    match info_class {
+        0u32 => {
+            if (buf_addr & 3u64) != 0u64 {
+                return QueryResult { status: STATUS_DATATYPE_MISALIGNMENT, return_length: 0u32 }
+            }
+            if out_len != OBJECT_BASIC_INFO_BYTES {
+                return QueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: OBJECT_BASIC_INFO_BYTES }
+            }
+            if buf_addr == 0u64 {
+                return QueryResult { status: STATUS_ACCESS_VIOLATION, return_length: 0u32 }
+            }
+            zero_slice(mut out, 56u64)
+            let attrs = handle_flags_to_obj_attrs(info.handle_flags)
+            let handle_count: u32 = if info.is_pseudo {
+                1u32
+            } else {
+                match HandleTable.object_handle_count(table, info.object_id) {
+                    .Ok(v) => v,
+                    .Err(_) => 0u32,
+                }
+            }
+            let ref_count: u32 = if info.is_pseudo {
+                1u32
+            } else {
+                match HandleTable.object_ref_count(table, info.object_id) {
+                    .Ok(v) => v,
+                    .Err(_) => 1u32,
+                }
+            }
+            let name_path = FixedPath.empty()
+            let name_info_size: u32 = if !info.is_pseudo && ObjectNamespace.object_full_path(ns, table, info.object_id, mut name_path) {
+                16u32 + FixedPath.byte_len(name_path) + 2u32
+            } else {
+                0u32
+            }
+            let type_info_size: u32 = 104u32 + ObjectType.name_utf16_bytes(info.object_type).to_u32() + 2u32
+            write_u32_le(mut out, 0u64, attrs)
+            write_u32_le(mut out, 4u64, info.granted_access)
+            write_u32_le(mut out, 8u64, handle_count)
+            write_u32_le(mut out, 12u64, ref_count)
+            write_u32_le(mut out, 32u64, name_info_size)
+            write_u32_le(mut out, 36u64, type_info_size)
+            QueryResult { status: STATUS_SUCCESS, return_length: OBJECT_BASIC_INFO_BYTES }
+        },
+        1u32 => {
+            if (buf_addr & 3u64) != 0u64 {
+                return QueryResult { status: STATUS_DATATYPE_MISALIGNMENT, return_length: 0u32 }
+            }
+            if out_len < OBJECT_NAME_INFO_MIN_BYTES {
+                return QueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: OBJECT_NAME_INFO_MIN_BYTES }
+            }
+            if buf_addr == 0u64 {
+                return QueryResult { status: STATUS_ACCESS_VIOLATION, return_length: 0u32 }
+            }
+            let path = FixedPath.empty()
+            let has_name = !info.is_pseudo && ObjectNamespace.object_full_path(ns, table, info.object_id, mut path)
+            if !has_name {
+                zero_slice(mut out, 16u64)
+                return QueryResult { status: STATUS_SUCCESS, return_length: 16u32 }
+            }
+            let name_bytes = FixedPath.byte_len(path)
+            let req = 16u32 + name_bytes + 2u32
+            if out_len < req {
+                return QueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: req }
+            }
+            zero_slice(mut out, req.to_u64())
+            write_u16_le(mut out, 0u64, name_bytes.to_u16())
+            write_u16_le(mut out, 2u64, (name_bytes + 2u32).to_u16())
+            write_u64_le(mut out, 8u64, buf_addr + 16u64)
+            let _ = FixedPath.to_utf16_le_bytes_at(path, mut out, 16u64)
+            QueryResult { status: STATUS_SUCCESS, return_length: req }
+        },
+        2u32 => {
+            if (buf_addr & 3u64) != 0u64 {
+                return QueryResult { status: STATUS_DATATYPE_MISALIGNMENT, return_length: 0u32 }
+            }
+            if out_len < OBJECT_TYPE_INFO_MIN_BYTES {
+                return QueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: OBJECT_TYPE_INFO_MIN_BYTES }
+            }
+            if buf_addr == 0u64 {
+                return QueryResult { status: STATUS_ACCESS_VIOLATION, return_length: 0u32 }
+            }
+            let name_bytes = ObjectType.name_utf16_bytes(info.object_type).to_u64()
+            let req = align_up_8(104u64 + name_bytes + 2u64).to_u32()
+            let min_req: u32 = if req < OBJECT_TYPE_INFO_MIN_BYTES { OBJECT_TYPE_INFO_MIN_BYTES } else { req }
+            if out_len < min_req {
+                return QueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: min_req }
+            }
+            let end_off = write_type_info_at(table, info.object_type, buf_addr, mut out, 0u64)
+            if end_off == 0u64 {
+                return QueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: min_req }
+            }
+            QueryResult { status: STATUS_SUCCESS, return_length: end_off.to_u32() }
+        },
+        3u32 => {
+            if (buf_addr & 3u64) != 0u64 {
+                return QueryResult { status: STATUS_DATATYPE_MISALIGNMENT, return_length: 0u32 }
+            }
+            if out_len < OBJECT_TYPES_INFO_MIN_BYTES {
+                return QueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: OBJECT_TYPES_INFO_MIN_BYTES }
+            }
+            if buf_addr == 0u64 {
+                return QueryResult { status: STATUS_ACCESS_VIOLATION, return_length: 0u32 }
+            }
+            write_u32_le(mut out, 0u64, OBJECT_TYPE_COUNT)
+            write_u32_le(mut out, 4u64, 0u32)
+            let off: u64 = 8u64
+            for ti in 0u8..17u8 {
+                if ObjectType.from_index(ti) is .Some(ot) {
+                    let next = write_type_info_at(table, ot, buf_addr, mut out, off)
+                    if next == 0u64 {
+                        return QueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: OBJECT_TYPES_INFO_MIN_BYTES }
+                    }
+                    off = next
+                }
+            }
+            QueryResult { status: STATUS_SUCCESS, return_length: off.to_u32() }
+        },
+        4u32 => {
+            // Class 4 has alignment 1 (AccessThenLength).
+            if out_len < OBJECT_HANDLE_FLAG_INFO_BYTES {
+                return QueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: OBJECT_HANDLE_FLAG_INFO_BYTES }
+            }
+            if buf_addr == 0u64 {
+                return QueryResult { status: STATUS_ACCESS_VIOLATION, return_length: 0u32 }
+            }
+            out[0u64] = if (info.handle_flags & HANDLE_FLAG_INHERIT) != 0u32 { 1u8 } else { 0u8 }
+            out[1u64] = if (info.handle_flags & HANDLE_FLAG_PROTECT_FROM_CLOSE) != 0u32 { 1u8 } else { 0u8 }
+            QueryResult { status: STATUS_SUCCESS, return_length: OBJECT_HANDLE_FLAG_INFO_BYTES }
+        },
+        _ => QueryResult { status: STATUS_INVALID_INFO_CLASS, return_length: 0u32 },
+    }
+}
+
+// Implements NtSetInformationObject (only class 4 ObjectHandleFlagInformation, exact 2 bytes).
+pub fn nt_set_information_object(
+    mut table: HandleTable,
+    handle: u64,
+    info_class: u32,
+    input: [u8],
+) -> u32 {
+    if is_pseudo_handle(handle) {
+        return STATUS_INVALID_HANDLE
+    }
+    if HandleTable.inspect_handle(table, handle) is .Err(st) {
+        return st
+    }
+    if info_class != OBJECT_HANDLE_FLAG_INFORMATION_CLASS {
+        return STATUS_INVALID_INFO_CLASS
+    }
+    if input.len() != 2u64 {
+        return STATUS_INFO_LENGTH_MISMATCH
+    }
+    let flags: u32 = 0u32
+    if input[0u64] != 0u8 {
+        flags = flags | HANDLE_FLAG_INHERIT
+    }
+    if input[1u64] != 0u8 {
+        flags = flags | HANDLE_FLAG_PROTECT_FROM_CLOSE
+    }
+    HandleTable.set_handle_flags(mut table, handle, flags)
+}

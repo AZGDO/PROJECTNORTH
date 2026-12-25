@@ -1,0 +1,437 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap, freestanding read-only exFAT filesystem parser.
+// Supports "EXFAT   " VBR validation (LBA 0 or MBR 0x07), shift-based cluster
+// geometry, 32-bit FAT chain traversal with cycle detection, directory entry-set
+// decoding (File 0x85 + StreamExtension 0xC0 + FileName 0xC1 UTF-16LE), and both
+// contiguous (NoFatChain) and FAT-chained file reads.
+
+namespace north_io
+
+pub const EXFAT_SECTOR_SIZE_MIN: u64 = 512
+pub const EXFAT_BOOT_SIGNATURE: u16 = 0xAA55
+pub const EXFAT_STATUS_DISK_CORRUPT: u32 = 0xC000_0032
+
+pub const EXFAT_FAT_FREE: u32 = 0x0000_0000
+pub const EXFAT_FAT_BAD: u32 = 0xFFFF_FFF7
+pub const EXFAT_FAT_EOC_MIN: u32 = 0xFFFF_FFF8
+
+pub const EXFAT_ENTRY_EOD: u8 = 0x00
+pub const EXFAT_ENTRY_FILE: u8 = 0x85
+pub const EXFAT_ENTRY_STREAM_EXT: u8 = 0xC0
+pub const EXFAT_ENTRY_FILE_NAME: u8 = 0xC1
+pub const EXFAT_ENTRY_SIZE: u64 = 32
+
+pub const EXFAT_ATTR_DIRECTORY: u16 = 0x0010
+pub const EXFAT_FLAG_NO_FAT_CHAIN: u8 = 0x02
+
+pub const EXFAT_MAX_NAME_CHARS: u64 = 64
+pub const EXFAT_MAX_CHAIN_STEPS: u64 = 65_536
+
+@derive(Copy, Eq)
+pub struct ExfatVolume {
+    pub partition_lba: u64
+    pub volume_length_sectors: u64
+    pub bytes_per_sector_shift: u8
+    pub sectors_per_cluster_shift: u8
+    pub number_of_fats: u8
+    pub pad0: u8 = 0
+    pub bytes_per_sector: u32
+    pub sectors_per_cluster: u32
+    pub bytes_per_cluster: u32
+    pub fat_offset_sectors: u32
+    pub fat_length_sectors: u32
+    pub cluster_heap_offset_sectors: u32
+    pub cluster_count: u32
+    pub root_dir_cluster: u32
+    pub volume_serial: u32
+    pub fs_revision: u16
+    pub volume_flags: u16
+}
+
+@derive(Copy, Eq)
+pub struct ExfatDirEntry {
+    pub file_attributes: u16
+    pub name_len: u8
+    pub no_fat_chain: bool
+    pub first_cluster: u32
+    pub data_length: u64
+    pub valid_data_length: u64
+    pub name_utf16: [u16; 64]
+}
+
+pub fn ExfatDirEntry.empty() -> ExfatDirEntry {
+    ExfatDirEntry {
+        file_attributes: 0,
+        name_len: 0,
+        no_fat_chain: false,
+        first_cluster: 0,
+        data_length: 0,
+        valid_data_length: 0,
+        name_utf16: [0; 64],
+    }
+}
+
+priv fn has_exfat_oem(vbr: [u8]) -> bool {
+    if vbr.len() < 11 {
+        return false
+    }
+    vbr[3] == 'E'
+        && vbr[4] == 'X'
+        && vbr[5] == 'F'
+        && vbr[6] == 'A'
+        && vbr[7] == 'T'
+        && vbr[8] == ' '
+        && vbr[9] == ' '
+        && vbr[10] == ' '
+}
+
+priv fn parse_exfat_vbr(disk: [u8], part_lba: u64, part_sectors: u64) -> Result<ExfatVolume, u32> {
+    let disk_sectors: u64 = disk.len() / EXFAT_SECTOR_SIZE_MIN
+    if part_sectors == 0 || part_lba >= disk_sectors {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    if part_sectors > disk_sectors - part_lba {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    let vbr_off: u64 = part_lba * EXFAT_SECTOR_SIZE_MIN
+    if disk.len() - vbr_off < 512 {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    let vbr: [u8] = disk[vbr_off..(vbr_off + 512)]
+    if !has_exfat_oem(vbr) {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    if read_u16_le(vbr, 510) != EXFAT_BOOT_SIGNATURE {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    // Microsoft exFAT spec: bytes 11..64 MustBeZero.
+    for i in 11..64 {
+        if vbr[i] != 0 {
+            return .Err(EXFAT_STATUS_DISK_CORRUPT)
+        }
+    }
+    let bps_shift: u8 = vbr[108]
+    let spc_shift: u8 = vbr[109]
+    let num_fats: u8 = vbr[110]
+    if bps_shift < 9 || bps_shift > 12 {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    if spc_shift.to_u32() > (25 - bps_shift.to_u32()) {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    if num_fats != 1 && num_fats != 2 {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    let bps: u32 = 1u32 << bps_shift.to_u32()
+    let spc: u32 = 1u32 << spc_shift.to_u32()
+    let bpc: u32 = bps * spc
+
+    let vol_len_sectors: u64 = read_u64_le(vbr, 72)
+    let fat_offset: u32 = read_u32_le(vbr, 80)
+    let fat_length: u32 = read_u32_le(vbr, 84)
+    let heap_offset: u32 = read_u32_le(vbr, 88)
+    let cluster_count: u32 = read_u32_le(vbr, 92)
+    let root_cluster: u32 = read_u32_le(vbr, 96)
+    let vol_serial: u32 = read_u32_le(vbr, 100)
+    let fs_rev: u16 = read_u16_le(vbr, 104)
+    let vol_flags: u16 = read_u16_le(vbr, 106)
+
+    if vol_len_sectors == 0 || fat_length == 0 || cluster_count == 0 {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    if root_cluster < 2 || root_cluster >= cluster_count + 2 {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    if fat_offset.to_u64() >= vol_len_sectors || heap_offset.to_u64() >= vol_len_sectors {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    if fat_offset.to_u64() + fat_length.to_u64() > heap_offset.to_u64() {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+
+    .Ok(ExfatVolume {
+        partition_lba: part_lba,
+        volume_length_sectors: vol_len_sectors,
+        bytes_per_sector_shift: bps_shift,
+        sectors_per_cluster_shift: spc_shift,
+        number_of_fats: num_fats,
+        pad0: 0,
+        bytes_per_sector: bps,
+        sectors_per_cluster: spc,
+        bytes_per_cluster: bpc,
+        fat_offset_sectors: fat_offset,
+        fat_length_sectors: fat_length,
+        cluster_heap_offset_sectors: heap_offset,
+        cluster_count: cluster_count,
+        root_dir_cluster: root_cluster,
+        volume_serial: vol_serial,
+        fs_revision: fs_rev,
+        volume_flags: vol_flags,
+    })
+}
+
+/// Mounts a read-only exFAT volume from either a VBR at LBA 0 or an MBR `0x07` partition.
+pub fn exfat_mount(disk: [u8]) -> Result<ExfatVolume, u32> {
+    if disk.len() < 512 {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    if read_u16_le(disk, 510) != EXFAT_BOOT_SIGNATURE {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    let disk_sectors: u64 = disk.len() / EXFAT_SECTOR_SIZE_MIN
+    if has_exfat_oem(disk[0..512]) {
+        return parse_exfat_vbr(disk, 0, disk_sectors)
+    }
+    for i in 0..4 {
+        let p_off: u64 = MBR_PARTITION_TABLE_OFFSET + i * 16
+        if disk[p_off + 4] == 0x07 {
+            let start_lba: u64 = read_u32_le(disk, p_off + 8).to_u64()
+            let sector_count: u64 = read_u32_le(disk, p_off + 12).to_u64()
+            if start_lba > 0 && sector_count > 0 {
+                return parse_exfat_vbr(disk, start_lba, sector_count)
+            }
+        }
+    }
+    .Err(EXFAT_STATUS_DISK_CORRUPT)
+}
+
+/// Returns byte offset of cluster `cluster` within `disk`.
+pub fn exfat_cluster_to_offset(vol: ExfatVolume, cluster: u32) -> Result<u64, u32> {
+    if cluster < 2 || cluster >= vol.cluster_count + 2 {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    let part_byte_base: u64 = vol.partition_lba * EXFAT_SECTOR_SIZE_MIN
+    let heap_byte_base: u64 = part_byte_base + vol.cluster_heap_offset_sectors.to_u64() * vol.bytes_per_sector.to_u64()
+    let rel: u64 = (cluster - 2).to_u64() * vol.bytes_per_cluster.to_u64()
+    .Ok(heap_byte_base + rel)
+}
+
+/// Reads the next cluster in a FAT-chained exFAT stream (`Ok(None)` at EOC).
+pub fn exfat_next_cluster(disk: [u8], vol: ExfatVolume, cluster: u32) -> Result<Option<u32>, u32> {
+    if cluster < 2 || cluster >= vol.cluster_count + 2 {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    let part_byte_base: u64 = vol.partition_lba * EXFAT_SECTOR_SIZE_MIN
+    let fat_byte_base: u64 = part_byte_base + vol.fat_offset_sectors.to_u64() * vol.bytes_per_sector.to_u64()
+    let off: u64 = fat_byte_base + cluster.to_u64() * 4
+    if off > disk.len() || disk.len() - off < 4 {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    let val: u32 = read_u32_le(disk, off)
+    if val >= EXFAT_FAT_EOC_MIN {
+        return .Ok(.None)
+    }
+    if val == EXFAT_FAT_BAD || val < 2 || val >= vol.cluster_count + 2 {
+        return .Err(EXFAT_STATUS_DISK_CORRUPT)
+    }
+    .Ok(.Some(val))
+}
+
+priv fn exfat_cluster_seen(seen: [u32; 64], count: u64, cluster: u32) -> bool {
+    let lim: u64 = if count < 64 { count } else { 64 }
+    for i in 0..lim {
+        if seen[i] == cluster {
+            return true
+        }
+    }
+    false
+}
+
+/// Lists directory entry sets (`File 0x85` + `StreamExtension 0xC0` + `FileName 0xC1`)
+/// starting at `cluster`. Supports both contiguous (`no_fat_chain`) and FAT-chained dirs.
+pub fn exfat_list_dir(
+    disk: [u8],
+    vol: ExfatVolume,
+    cluster: u32,
+    no_fat_chain: bool,
+    mut out: [ExfatDirEntry],
+) -> Result<u64, u32> {
+    let bpc: u64 = vol.bytes_per_cluster.to_u64()
+    let entries_per_cluster: u64 = bpc / EXFAT_ENTRY_SIZE
+    let max_out: u64 = out.len()
+    let max_steps: u64 = if vol.cluster_count.to_u64() < EXFAT_MAX_CHAIN_STEPS {
+        vol.cluster_count.to_u64()
+    } else {
+        EXFAT_MAX_CHAIN_STEPS
+    }
+
+    let written: u64 = 0
+    // Entry-set assembly state: 0=idle, 1=expecting 0xC0, 2=collecting 0xC1
+    let state: u8 = 0
+    let remaining_sec: u8 = 0
+    let name_pos: u64 = 0
+    let cur_entry: ExfatDirEntry = ExfatDirEntry.empty()
+
+    let seen: [u32; 64] = [0; 64]
+    let seen_count: u64 = 0
+
+    loop (cur_c: u32 = cluster, steps: u64 = 0) {
+        if steps >= max_steps || exfat_cluster_seen(seen, seen_count, cur_c) {
+            return .Err(EXFAT_STATUS_DISK_CORRUPT)
+        }
+        seen[seen_count % 64] = cur_c
+        seen_count += 1
+
+        let base_off: u64 = exfat_cluster_to_offset(vol, cur_c)?
+        if base_off > disk.len() || disk.len() - base_off < bpc {
+            return .Err(EXFAT_STATUS_DISK_CORRUPT)
+        }
+
+        for ei in 0..entries_per_cluster {
+            let off: u64 = base_off + ei * EXFAT_ENTRY_SIZE
+            let etype: u8 = disk[off]
+            if etype == EXFAT_ENTRY_EOD {
+                if state == 2 && remaining_sec == 0 && written < max_out {
+                    out[written] = cur_entry
+                    written += 1
+                }
+                return .Ok(written)
+            }
+            if etype == EXFAT_ENTRY_FILE {
+                cur_entry = ExfatDirEntry.empty()
+                remaining_sec = disk[off + 1]
+                cur_entry.file_attributes = read_u16_le(disk, off + 4)
+                name_pos = 0
+                state = if remaining_sec >= 2 { 1 } else { 0 }
+                continue
+            }
+            if state == 1 && etype == EXFAT_ENTRY_STREAM_EXT {
+                cur_entry.no_fat_chain = (disk[off + 1] & EXFAT_FLAG_NO_FAT_CHAIN) != 0
+                cur_entry.name_len = disk[off + 3]
+                cur_entry.valid_data_length = read_u64_le(disk, off + 8)
+                cur_entry.first_cluster = read_u32_le(disk, off + 20)
+                cur_entry.data_length = read_u64_le(disk, off + 24)
+                remaining_sec -= 1
+                state = 2
+                continue
+            }
+            if state == 2 && etype == EXFAT_ENTRY_FILE_NAME {
+                let target_len: u64 = cur_entry.name_len.to_u64()
+                for k in 0..15 {
+                    if name_pos < target_len && name_pos < EXFAT_MAX_NAME_CHARS {
+                        cur_entry.name_utf16[name_pos] = read_u16_le(disk, off + 2 + k * 2)
+                        name_pos += 1
+                    }
+                }
+                remaining_sec -= 1
+                if remaining_sec == 0 {
+                    state = 0
+                    if written < max_out {
+                        out[written] = cur_entry
+                        written += 1
+                    } else {
+                        return .Ok(written)
+                    }
+                }
+                continue
+            }
+            // Any other entry (deleted, bitmap, up-case, volume label) resets partial state.
+            state = 0
+            remaining_sec = 0
+        }
+
+        if no_fat_chain {
+            let next_c: u32 = cur_c + 1
+            if next_c >= vol.cluster_count + 2 {
+                return .Ok(written)
+            }
+            continue(next_c, steps + 1)
+        }
+        match exfat_next_cluster(disk, vol, cur_c)? {
+            .Some(next_c) => continue(next_c, steps + 1)
+            .None => return .Ok(written)
+        }
+    }
+}
+
+/// Reads bytes from an exFAT file entry starting at `offset`.
+/// Honors both `no_fat_chain` (contiguous) and FAT-chained streams, and zero-fills
+/// bytes between `valid_data_length` and `data_length` per the exFAT specification.
+pub fn exfat_read_file(
+    disk: [u8],
+    vol: ExfatVolume,
+    entry: ExfatDirEntry,
+    offset: u64,
+    mut out: [u8],
+) -> Result<u64, u32> {
+    if (entry.file_attributes & EXFAT_ATTR_DIRECTORY) != 0 {
+        return .Err(STATUS_FILE_IS_A_DIRECTORY)
+    }
+    if offset >= entry.data_length || out.len() == 0 {
+        return .Ok(0)
+    }
+    let rem_file: u64 = entry.data_length - offset
+    let target: u64 = if out.len() < rem_file { out.len() } else { rem_file }
+    let valid_len: u64 = if entry.valid_data_length < entry.data_length {
+        entry.valid_data_length
+    } else {
+        entry.data_length
+    }
+    let bpc: u64 = vol.bytes_per_cluster.to_u64()
+    let max_steps: u64 = if vol.cluster_count.to_u64() < EXFAT_MAX_CHAIN_STEPS {
+        vol.cluster_count.to_u64()
+    } else {
+        EXFAT_MAX_CHAIN_STEPS
+    }
+
+    // Read up to valid_data_length from clusters, then zero-fill any tail past valid_data_length.
+    let data_target: u64 = if offset >= valid_len {
+        0
+    } else {
+        let valid_rem: u64 = valid_len - offset
+        if target < valid_rem { target } else { valid_rem }
+    }
+
+    let copied: u64 = 0
+    if data_target > 0 {
+        if entry.first_cluster < 2 {
+            return .Err(EXFAT_STATUS_DISK_CORRUPT)
+        }
+        let skip: u64 = offset
+        let seen: [u32; 64] = [0; 64]
+        let seen_count: u64 = 0
+        loop (cur_c: u32 = entry.first_cluster, steps: u64 = 0) {
+            if steps >= max_steps || exfat_cluster_seen(seen, seen_count, cur_c) {
+                return .Err(EXFAT_STATUS_DISK_CORRUPT)
+            }
+            seen[seen_count % 64] = cur_c
+            seen_count += 1
+
+            if skip >= bpc {
+                skip -= bpc
+            } else {
+                let base_off: u64 = exfat_cluster_to_offset(vol, cur_c)?
+                if base_off > disk.len() || disk.len() - base_off < bpc {
+                    return .Err(EXFAT_STATUS_DISK_CORRUPT)
+                }
+                let in_off: u64 = skip
+                skip = 0
+                let avail: u64 = bpc - in_off
+                let need: u64 = data_target - copied
+                let n: u64 = if need < avail { need } else { avail }
+                for i in 0..n {
+                    out[copied + i] = disk[base_off + in_off + i]
+                }
+                copied += n
+                if copied >= data_target {
+                    break
+                }
+            }
+
+            if entry.no_fat_chain {
+                continue(cur_c + 1, steps + 1)
+            } else {
+                match exfat_next_cluster(disk, vol, cur_c)? {
+                    .Some(next_c) => continue(next_c, steps + 1)
+                    .None => return .Err(EXFAT_STATUS_DISK_CORRUPT)
+                }
+            }
+        }
+    }
+
+    // Zero-fill uninitialized tail (valid_data_length .. data_length).
+    for i in copied..target {
+        out[i] = 0
+    }
+    .Ok(target)
+}

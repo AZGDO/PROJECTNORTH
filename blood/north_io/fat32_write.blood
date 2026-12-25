@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap, freestanding writable FAT32 helpers.
+// Supports updating all FAT copies (preserving top 4 reserved bits), cluster
+// allocation with zero-fill, chain freeing, 8.3 formatting, and atomic-rollback
+// file creation (`fat32_write_file_new`) compatible with `fat32_find_file` / `fat32_read_file`.
+
+namespace north_io
+
+pub const FAT32_EOC_VALUE: u32 = 0x0FFF_FFFF
+pub const FAT32_RESERVED_MASK: u32 = 0xF000_0000
+
+/// Updates `cluster` across ALL FAT copies, preserving the top 4 reserved bits
+/// per the Microsoft FAT32 specification.
+pub fn fat32_set_fat_entry(
+    mut disk: [u8],
+    vol: Fat32Volume,
+    cluster: u32,
+    value: u32,
+) -> Result<(), u32> {
+    if cluster < 2 || cluster >= vol.cluster_count + 2 {
+        return .Err(FAT32_STATUS_DISK_CORRUPT)
+    }
+    let bps: u64 = vol.bytes_per_sector.to_u64()
+    let fat_sz: u64 = vol.fat_size_sectors.to_u64()
+    let num_fats: u64 = vol.num_fats.to_u64()
+    let entry_rel: u64 = cluster.to_u64() * 4
+    if entry_rel + 4 > fat_sz * bps {
+        return .Err(FAT32_STATUS_DISK_CORRUPT)
+    }
+    // Validate every FAT copy offset before mutating any copy.
+    for fi in 0..num_fats {
+        let off: u64 = (vol.fat_start_lba + fi * fat_sz) * bps + entry_rel
+        if off > disk.len() || disk.len() - off < 4 {
+            return .Err(FAT32_STATUS_DISK_CORRUPT)
+        }
+    }
+    let new_low: u32 = value & FAT32_ENTRY_MASK
+    for fi in 0..num_fats {
+        let off: u64 = (vol.fat_start_lba + fi * fat_sz) * bps + entry_rel
+        let old_val: u32 = read_u32_le(disk, off)
+        let merged: u32 = (old_val & FAT32_RESERVED_MASK) | new_low
+        write_u32_le(mut disk, off, merged)
+    }
+    .Ok(())
+}
+
+/// Allocates the first free cluster (`entry & 0x0FFF_FFFF == 0`), marks it EOC
+/// across all FAT copies, and zeroes its data bytes.
+pub fn fat32_alloc_cluster(mut disk: [u8], vol: Fat32Volume) -> Result<u32, u32> {
+    let bps: u64 = vol.bytes_per_sector.to_u64()
+    let cluster_bytes: u64 = vol.sectors_per_cluster.to_u64() * bps
+    let fat0_byte_base: u64 = vol.fat_start_lba * bps
+    let max_clust: u32 = vol.cluster_count + 2
+
+    loop (c: u32 = 2) {
+        if c >= max_clust {
+            return .Err(STATUS_INSUFFICIENT_RESOURCES)
+        }
+        let off: u64 = fat0_byte_base + c.to_u64() * 4
+        if off > disk.len() || disk.len() - off < 4 {
+            return .Err(FAT32_STATUS_DISK_CORRUPT)
+        }
+        let cur: u32 = read_u32_le(disk, off) & FAT32_ENTRY_MASK
+        if cur == 0 {
+            let data_off: u64 = fat32_cluster_to_offset(vol, c)?
+            if data_off > disk.len() || disk.len() - data_off < cluster_bytes {
+                return .Err(FAT32_STATUS_DISK_CORRUPT)
+            }
+            fat32_set_fat_entry(mut disk, vol, c, FAT32_EOC_VALUE)?
+            zero_slice(mut disk, data_off, cluster_bytes)
+            return .Ok(c)
+        }
+        continue(c + 1)
+    }
+}
+
+/// Frees every cluster in a FAT32 chain back to `0` across all FAT copies.
+pub fn fat32_free_chain(mut disk: [u8], vol: Fat32Volume, start_cluster: u32) -> Result<(), u32> {
+    if start_cluster < 2 {
+        return .Ok(())
+    }
+    let max_steps: u64 = if vol.cluster_count.to_u64() < FAT32_MAX_CHAIN_STEPS {
+        vol.cluster_count.to_u64()
+    } else {
+        FAT32_MAX_CHAIN_STEPS
+    }
+    loop (cur: u32 = start_cluster, steps: u64 = 0) {
+        if steps >= max_steps {
+            return .Err(FAT32_STATUS_DISK_CORRUPT)
+        }
+        let next_opt: Option<u32> = fat32_next_cluster(disk, vol, cur)?
+        fat32_set_fat_entry(mut disk, vol, cur, 0)?
+        match next_opt {
+            .Some(next) => continue(next, steps + 1)
+            .None => return .Ok(())
+        }
+    }
+}
+
+priv fn is_legal_83_char(b: u8) -> bool {
+    if b <= 0x20 || b >= 0x7F {
+        return false
+    }
+    if b == '\\' || b == '/' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|' || b == '.' || b == ',' || b == ';' || b == '=' || b == '+' || b == '[' || b == ']' {
+        return false
+    }
+    true
+}
+
+/// Formats an ASCII filename into an uppercase space-padded 11-byte FAT 8.3 name.
+pub fn fat32_format_83_name(name: [u8]) -> Result<[u8; 11], u32> {
+    let nlen: u64 = name.len()
+    if nlen == 0 {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    let dot_idx: u64 = nlen
+    for i in 0..nlen {
+        if name[i] == '.' {
+            if dot_idx != nlen {
+                return .Err(STATUS_OBJECT_NAME_INVALID)
+            }
+            dot_idx = i
+        }
+    }
+    let base_len: u64 = dot_idx
+    let ext_start: u64 = if dot_idx < nlen { dot_idx + 1 } else { nlen }
+    let ext_len: u64 = nlen - ext_start
+    if base_len == 0 || base_len > 8 || ext_len > 3 {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    let out: [u8; 11] = [' '; 11]
+    for i in 0..base_len {
+        let c: u8 = name[i]
+        if !is_legal_83_char(c) {
+            return .Err(STATUS_OBJECT_NAME_INVALID)
+        }
+        out[i] = ascii_to_upper(c)
+    }
+    for i in 0..ext_len {
+        let c: u8 = name[ext_start + i]
+        if !is_legal_83_char(c) {
+            return .Err(STATUS_OBJECT_NAME_INVALID)
+        }
+        out[8 + i] = ascii_to_upper(c)
+    }
+    .Ok(out)
+}
+
+priv fn raw_83_eq(ent: [u8], target: [u8; 11]) -> bool {
+    for i in 0..11 {
+        if ent[i] != target[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn find_or_alloc_dir_slot(
+    mut disk: [u8],
+    vol: Fat32Volume,
+    dir_cluster: u32,
+    raw83: [u8; 11],
+) -> Result<u64, u32> {
+    let cluster_bytes: u64 = vol.sectors_per_cluster.to_u64() * vol.bytes_per_sector.to_u64()
+    let entries_per_cluster: u64 = cluster_bytes / FAT32_DIR_ENTRY_SIZE
+    let max_steps: u64 = if vol.cluster_count.to_u64() < FAT32_MAX_CHAIN_STEPS {
+        vol.cluster_count.to_u64()
+    } else {
+        FAT32_MAX_CHAIN_STEPS
+    }
+    let has_free: bool = false
+    let free_off: u64 = 0
+
+    loop (cur: u32 = dir_cluster, steps: u64 = 0) {
+        if steps >= max_steps {
+            return .Err(FAT32_STATUS_DISK_CORRUPT)
+        }
+        let base_off: u64 = fat32_cluster_to_offset(vol, cur)?
+        if base_off > disk.len() || disk.len() - base_off < cluster_bytes {
+            return .Err(FAT32_STATUS_DISK_CORRUPT)
+        }
+        for ei in 0..entries_per_cluster {
+            let off: u64 = base_off + ei * FAT32_DIR_ENTRY_SIZE
+            let first: u8 = disk[off]
+            if first == 0x00 {
+                if !has_free {
+                    return .Ok(off)
+                }
+                return .Ok(free_off)
+            }
+            if first == 0xE5 {
+                if !has_free {
+                    has_free = true
+                    free_off = off
+                }
+                continue
+            }
+            let attr: u8 = disk[off + 11]
+            if attr != FAT32_ATTR_LFN && (attr & FAT32_ATTR_VOLUME_ID) == 0 {
+                if raw_83_eq(disk[off..(off + 11)], raw83) {
+                    return .Err(STATUS_OBJECT_NAME_COLLISION)
+                }
+            }
+        }
+        match fat32_next_cluster(disk, vol, cur)? {
+            .Some(next) => continue(next, steps + 1)
+            .None => {
+                if has_free {
+                    return .Ok(free_off)
+                }
+                // Extend directory by allocating and chaining a fresh zeroed cluster.
+                let new_c: u32 = fat32_alloc_cluster(mut disk, vol)?
+                fat32_set_fat_entry(mut disk, vol, cur, new_c)?
+                return fat32_cluster_to_offset(vol, new_c)
+            }
+        }
+    }
+}
+
+/// Creates a new 8.3 file inside `dir_cluster`, allocates & writes its full
+/// multi-cluster chain across all FAT copies, and records its directory entry.
+/// Rolls back allocated clusters on disk-full.
+pub fn fat32_write_file_new(
+    mut disk: [u8],
+    vol: Fat32Volume,
+    dir_cluster: u32,
+    short_name_ascii: [u8],
+    data: [u8],
+) -> Result<Fat32DirEntry, u32> {
+    let raw83: [u8; 11] = fat32_format_83_name(short_name_ascii)?
+    let slot_off: u64 = find_or_alloc_dir_slot(mut disk, vol, dir_cluster, raw83)?
+
+    let dlen: u64 = data.len()
+    let bps: u64 = vol.bytes_per_sector.to_u64()
+    let cluster_bytes: u64 = vol.sectors_per_cluster.to_u64() * bps
+
+    let first_cluster: u32 = 0
+    if dlen > 0 {
+        let prev_cluster: u32 = 0
+        let written: u64 = 0
+        loop {
+            if written >= dlen {
+                break
+            }
+            let c: u32 = match fat32_alloc_cluster(mut disk, vol) {
+                .Ok(nc) => nc
+                .Err(e) => {
+                    if first_cluster >= 2 {
+                        let _ = fat32_free_chain(mut disk, vol, first_cluster)
+                    }
+                    return .Err(e)
+                }
+            }
+            if first_cluster == 0 {
+                first_cluster = c
+            } else {
+                let _ = fat32_set_fat_entry(mut disk, vol, prev_cluster, c)
+            }
+            let data_off: u64 = fat32_cluster_to_offset(vol, c)?
+            let rem: u64 = dlen - written
+            let chunk: u64 = if rem < cluster_bytes { rem } else { cluster_bytes }
+            for i in 0..chunk {
+                disk[data_off + i] = data[written + i]
+            }
+            written += chunk
+            prev_cluster = c
+        }
+    }
+
+    zero_slice(mut disk, slot_off, FAT32_DIR_ENTRY_SIZE)
+    for i in 0..11 {
+        disk[slot_off + i] = raw83[i]
+    }
+    disk[slot_off + 11] = FAT32_ATTR_ARCHIVE
+    write_u16_le(mut disk, slot_off + 20, ((first_cluster >> 16) & 0xFFFF).to_u16())
+    write_u16_le(mut disk, slot_off + 26, (first_cluster & 0xFFFF).to_u16())
+    write_u32_le(mut disk, slot_off + 28, dlen.to_u32())
+
+    let entry: Fat32DirEntry = Fat32DirEntry.empty()
+    entry.attr = FAT32_ATTR_ARCHIVE
+    entry.first_cluster = first_cluster
+    entry.file_size = dlen.to_u32()
+    entry.is_lfn = false
+    let name_buf: [u8; 64] = [0; 64]
+    let nlen: u64 = decode_short_name(disk[slot_off..(slot_off + FAT32_DIR_ENTRY_SIZE)], mut name_buf)
+    entry.name_len = nlen.to_u8()
+    for i in 0..nlen {
+        entry.name[i] = name_buf[i]
+    }
+    .Ok(entry)
+}

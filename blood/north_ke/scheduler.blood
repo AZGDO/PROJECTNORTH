@@ -1,0 +1,620 @@
+namespace north_ke
+
+// Fixed-capacity, 32-priority NT ready-bitmap scheduler and thread tables.
+// Mirrors crates/north-core/src/scheduler.rs plus KernelThreadTable /
+// PreemptiveThreadTable state (hardware context-switch instructions live in
+// blood/rt/hal_stubs.S and are invoked by north_boot).
+
+@derive(Copy, Eq)
+pub enum ThreadState {
+    Free
+    Ready
+    Running
+    Waiting
+    Terminated
+}
+
+@derive(Copy, Eq)
+pub struct ThreadControlBlock {
+    pub state: ThreadState
+    pub priority: u8
+    pub base_priority: u8
+    pub quantum_ticks: u32
+    pub base_quantum_ticks: u32
+    pub total_ticks: u64
+    pub suspend_count: u32
+    pub wake_deadline: u64
+    pub alerted: bool
+    pub alertable_wait: bool
+    pub wait_status: u32
+    pub wait_slot: u32
+    pub thread_id: u32
+    pub process_id: u32
+}
+
+pub fn ThreadControlBlock.empty() -> ThreadControlBlock {
+    ThreadControlBlock {
+        state: .Free,
+        priority: 0u8,
+        base_priority: 0u8,
+        quantum_ticks: 0u32,
+        base_quantum_ticks: 0u32,
+        total_ticks: 0u64,
+        suspend_count: 0u32,
+        wake_deadline: NO_DEADLINE,
+        alerted: false,
+        alertable_wait: false,
+        wait_status: STATUS_SUCCESS,
+        wait_slot: NO_SLOT,
+        thread_id: 0u32,
+        process_id: 0u32,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Scheduler {
+    pub threads: [ThreadControlBlock; 16]
+    pub ready_bitmap: u32
+    pub current: u32
+    pub scan_cursor: u32
+    pub next_tid: u32
+    pub ticks: u64
+}
+
+pub fn Scheduler.new() -> Scheduler {
+    Scheduler {
+        threads: [ThreadControlBlock.empty(); 16],
+        ready_bitmap: 0u32,
+        current: NO_SLOT,
+        scan_cursor: 0u32,
+        next_tid: 4u32,
+        ticks: 0u64,
+    }
+}
+
+priv fn recompute_ready_bitmap(mut s: Scheduler) {
+    let bm: u32 = 0u32
+    for i in 0u64..MAX_THREADS {
+        let t = s.threads[i]
+        if t.state is .Ready && t.suspend_count == 0u32 {
+            bm |= 1u32 << t.priority.to_u32()
+        }
+    }
+    s.ready_bitmap = bm
+}
+
+priv fn highest_priority_bit(bitmap: u32) -> i32 {
+    if bitmap == 0u32 {
+        return -1i32
+    }
+    let p: i32 = 31i32
+    loop (cur: i32 = p) {
+        if cur < 0i32 { break -1i32 }
+        if (bitmap & (1u32 << cur.to_u32())) != 0u32 {
+            break cur
+        }
+        continue(cur - 1i32)
+    }
+}
+
+pub fn Scheduler.spawn_with_suspend(mut s: Scheduler, priority: u8, quantum_ticks: u32, suspend_count: u32) -> Result<u32, u32> {
+    if priority >= PRIORITY_LEVELS {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if quantum_ticks == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    for i in 0u64..MAX_THREADS {
+        if s.threads[i].state is .Free {
+            let tid = s.next_tid
+            s.next_tid += 4u32
+            s.threads[i] = ThreadControlBlock {
+                state: .Ready,
+                priority: priority,
+                base_priority: priority,
+                quantum_ticks: quantum_ticks,
+                base_quantum_ticks: quantum_ticks,
+                total_ticks: 0u64,
+                suspend_count: suspend_count,
+                wake_deadline: NO_DEADLINE,
+                alerted: false,
+                alertable_wait: false,
+                wait_status: STATUS_SUCCESS,
+                wait_slot: NO_SLOT,
+                thread_id: tid,
+                process_id: 4u32,
+            }
+            if suspend_count == 0u32 {
+                s.ready_bitmap |= 1u32 << priority.to_u32()
+            }
+            return .Ok(i.to_u32())
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+pub fn Scheduler.spawn(mut s: Scheduler, priority: u8, quantum_ticks: u32) -> Result<u32, u32> {
+    s.spawn_with_suspend(priority, quantum_ticks, 0u32)
+}
+
+pub fn Scheduler.spawn_suspended(mut s: Scheduler, priority: u8, quantum_ticks: u32) -> Result<u32, u32> {
+    s.spawn_with_suspend(priority, quantum_ticks, 1u32)
+}
+
+pub fn Scheduler.current_thread(s: Scheduler) -> u32 {
+    s.current
+}
+
+pub fn Scheduler.is_valid_slot(s: Scheduler, slot: u32) -> bool {
+    if slot.to_u64() >= MAX_THREADS {
+        return false
+    }
+    !(s.threads[slot].state is .Free)
+}
+
+pub fn Scheduler.thread_state(s: Scheduler, slot: u32) -> Result<ThreadState, u32> {
+    if !s.is_valid_slot(slot) {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(s.threads[slot].state)
+}
+
+pub fn Scheduler.schedule_next(mut s: Scheduler) -> Result<u32, u32> {
+    if s.current != NO_SLOT {
+        if s.threads[s.current].state is .Running {
+            return .Ok(s.current)
+        }
+    }
+    let prio_i = highest_priority_bit(s.ready_bitmap)
+    if prio_i < 0i32 {
+        return .Err(STATUS_NOT_FOUND)
+    }
+    let prio = prio_i.to_u8()
+    for off in 0u64..MAX_THREADS {
+        let idx = (s.scan_cursor.to_u64() + off) % MAX_THREADS
+        let t = s.threads[idx]
+        if t.state is .Ready && t.priority == prio && t.suspend_count == 0u32 {
+            s.threads[idx].state = .Running
+            s.current = idx.to_u32()
+            s.scan_cursor = ((idx + 1u64) % MAX_THREADS).to_u32()
+            recompute_ready_bitmap(mut s)
+            return .Ok(idx.to_u32())
+        }
+    }
+    // Defensive rebuild if bitmap drifted
+    recompute_ready_bitmap(mut s)
+    .Err(STATUS_NOT_FOUND)
+}
+
+pub fn Scheduler.yield_current(mut s: Scheduler) -> Result<u32, u32> {
+    let cur = s.current
+    if cur == NO_SLOT || cur.to_u64() >= MAX_THREADS {
+        return .Err(STATUS_NO_YIELD_PERFORMED)
+    }
+    if !(s.threads[cur].state is .Running) {
+        return .Err(STATUS_NO_YIELD_PERFORMED)
+    }
+    s.threads[cur].quantum_ticks = s.threads[cur].base_quantum_ticks
+    s.threads[cur].state = .Ready
+    s.current = NO_SLOT
+    recompute_ready_bitmap(mut s)
+    match s.schedule_next() {
+        .Ok(next) => .Ok(next),
+        .Err(e) => .Err(e),
+    }
+}
+
+pub fn Scheduler.tick(mut s: Scheduler) -> Result<u32, u32> {
+    s.ticks += 1u64
+    let cur = s.current
+    if cur == NO_SLOT {
+        return .Ok(NO_SLOT)
+    }
+    if !(s.threads[cur].state is .Running) {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    s.threads[cur].total_ticks += 1u64
+    if s.threads[cur].quantum_ticks > 0u32 {
+        s.threads[cur].quantum_ticks -= 1u32
+    }
+    if s.threads[cur].quantum_ticks == 0u32 {
+        return s.yield_current()
+    }
+    .Ok(cur)
+}
+
+pub fn Scheduler.tick_preemptive(mut s: Scheduler) -> Result<u32, u32> {
+    s.ticks += 1u64
+    let cur = s.current
+    if cur == NO_SLOT {
+        return .Ok(NO_SLOT)
+    }
+    if !(s.threads[cur].state is .Running) {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    s.threads[cur].total_ticks += 1u64
+    if s.threads[cur].quantum_ticks > 0u32 {
+        s.threads[cur].quantum_ticks -= 1u32
+    }
+    if s.threads[cur].quantum_ticks != 0u32 {
+        return .Ok(cur)
+    }
+    s.threads[cur].quantum_ticks = s.threads[cur].base_quantum_ticks
+    s.threads[cur].state = .Ready
+    s.current = NO_SLOT
+    recompute_ready_bitmap(mut s)
+    match s.schedule_next() {
+        .Ok(next) => .Ok(next),
+        .Err(_) => {
+            s.threads[cur].state = .Running
+            s.current = cur
+            recompute_ready_bitmap(mut s)
+            .Ok(cur)
+        }
+    }
+}
+
+pub fn Scheduler.block_current(mut s: Scheduler) -> Result<u32, u32> {
+    let cur = s.current
+    if cur == NO_SLOT || cur.to_u64() >= MAX_THREADS {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if !(s.threads[cur].state is .Running) {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    s.threads[cur].state = .Waiting
+    s.current = NO_SLOT
+    recompute_ready_bitmap(mut s)
+    match s.schedule_next() {
+        .Ok(next) => .Ok(next),
+        .Err(_) => .Ok(NO_SLOT),
+    }
+}
+
+pub fn Scheduler.block_current_with_deadline(mut s: Scheduler, deadline_tick: u64, alertable: bool) -> Result<u32, u32> {
+    let cur = s.current
+    if cur == NO_SLOT || cur.to_u64() >= MAX_THREADS {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if !(s.threads[cur].state is .Running) {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if alertable && s.threads[cur].alerted {
+        s.threads[cur].alerted = false
+        s.threads[cur].wait_status = STATUS_ALERTED
+        return .Err(STATUS_ALERTED)
+    }
+    s.threads[cur].wake_deadline = deadline_tick
+    s.threads[cur].alertable_wait = alertable
+    s.block_current()
+}
+
+pub fn Scheduler.wake_with_status(mut s: Scheduler, slot: u32, status: u32) -> u32 {
+    if !s.is_valid_slot(slot) {
+        return STATUS_INVALID_PARAMETER
+    }
+    if !(s.threads[slot].state is .Waiting) {
+        return STATUS_INVALID_PARAMETER
+    }
+    s.threads[slot].wake_deadline = NO_DEADLINE
+    s.threads[slot].alertable_wait = false
+    s.threads[slot].wait_status = status
+    s.threads[slot].quantum_ticks = s.threads[slot].base_quantum_ticks
+    s.threads[slot].state = .Ready
+    recompute_ready_bitmap(mut s)
+    STATUS_SUCCESS
+}
+
+pub fn Scheduler.wake(mut s: Scheduler, slot: u32) -> u32 {
+    s.wake_with_status(slot, STATUS_WAIT_0)
+}
+
+pub fn Scheduler.wake_expired(mut s: Scheduler, current_tick: u64) -> u32 {
+    let woken: u32 = 0u32
+    for i in 0u64..MAX_THREADS {
+        let t = s.threads[i]
+        if t.state is .Waiting && t.wake_deadline != NO_DEADLINE && t.wake_deadline <= current_tick {
+            s.threads[i].wake_deadline = NO_DEADLINE
+            s.threads[i].alertable_wait = false
+            s.threads[i].wait_status = STATUS_TIMEOUT
+            s.threads[i].quantum_ticks = t.base_quantum_ticks
+            s.threads[i].state = .Ready
+            woken += 1u32
+        }
+    }
+    if woken > 0u32 {
+        recompute_ready_bitmap(mut s)
+    }
+    woken
+}
+
+/// NtAlertThread semantics: if waiting alertably, wake immediately with STATUS_ALERTED;
+/// otherwise latch the alerted flag for the next alertable wait / NtTestAlert.
+pub fn Scheduler.alert(mut s: Scheduler, slot: u32) -> u32 {
+    if !s.is_valid_slot(slot) {
+        return STATUS_INVALID_PARAMETER
+    }
+    if s.threads[slot].state is .Terminated {
+        return STATUS_INVALID_PARAMETER
+    }
+    if s.threads[slot].state is .Waiting && s.threads[slot].alertable_wait {
+        return s.wake_with_status(slot, STATUS_ALERTED)
+    }
+    s.threads[slot].alerted = true
+    STATUS_SUCCESS
+}
+
+/// NtTestAlert semantics: atomically consume and report the alerted flag.
+pub fn Scheduler.test_alert(mut s: Scheduler, slot: u32) -> u32 {
+    if !s.is_valid_slot(slot) {
+        return STATUS_INVALID_PARAMETER
+    }
+    if s.threads[slot].alerted {
+        s.threads[slot].alerted = false
+        return STATUS_ALERTED
+    }
+    STATUS_SUCCESS
+}
+
+/// NtDelayExecution semantics: relative delay in logical ticks (0 yields).
+pub fn Scheduler.delay_current(mut s: Scheduler, now: u64, delay_ticks: u64, alertable: bool) -> u32 {
+    let cur = s.current
+    if cur == NO_SLOT || cur.to_u64() >= MAX_THREADS {
+        return STATUS_INVALID_PARAMETER
+    }
+    if alertable && s.threads[cur].alerted {
+        s.threads[cur].alerted = false
+        return STATUS_ALERTED
+    }
+    if delay_ticks == 0u64 {
+        match s.yield_current() {
+            .Ok(_) => return STATUS_SUCCESS,
+            .Err(_) => return STATUS_SUCCESS,
+        }
+    }
+    let deadline = if delay_ticks > (NO_DEADLINE - 1u64 - now) {
+        NO_DEADLINE - 1u64
+    } else {
+        now + delay_ticks
+    }
+    match s.block_current_with_deadline(deadline, alertable) {
+        .Ok(_) => STATUS_SUCCESS,
+        .Err(e) => e,
+    }
+}
+
+pub fn Scheduler.set_priority(mut s: Scheduler, slot: u32, priority: u8) -> Result<u8, u32> {
+    if priority >= PRIORITY_LEVELS {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if !s.is_valid_slot(slot) || (s.threads[slot].state is .Terminated) {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let old = s.threads[slot].priority
+    s.threads[slot].priority = priority
+    recompute_ready_bitmap(mut s)
+    .Ok(old)
+}
+
+pub fn Scheduler.suspend(mut s: Scheduler, slot: u32) -> Result<u32, u32> {
+    if !s.is_valid_slot(slot) || (s.threads[slot].state is .Terminated) {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if s.threads[slot].suspend_count == 0xFFFF_FFFFu32 {
+        return .Err(STATUS_SUSPEND_COUNT_EXCEEDED)
+    }
+    s.threads[slot].suspend_count += 1u32
+    let cnt = s.threads[slot].suspend_count
+    if s.threads[slot].state is .Running {
+        s.threads[slot].state = .Ready
+        if s.current == slot {
+            s.current = NO_SLOT
+        }
+    }
+    recompute_ready_bitmap(mut s)
+    .Ok(cnt)
+}
+
+pub fn Scheduler.resume(mut s: Scheduler, slot: u32) -> Result<u32, u32> {
+    if !s.is_valid_slot(slot) || (s.threads[slot].state is .Terminated) {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let prev = s.threads[slot].suspend_count
+    if prev == 0u32 {
+        return .Ok(0u32)
+    }
+    s.threads[slot].suspend_count = prev - 1u32
+    recompute_ready_bitmap(mut s)
+    .Ok(prev)
+}
+
+pub fn Scheduler.remove_ready(mut s: Scheduler, slot: u32) -> u32 {
+    if !s.is_valid_slot(slot) || s.current == slot {
+        return STATUS_INVALID_PARAMETER
+    }
+    if !(s.threads[slot].state is .Ready) {
+        return STATUS_INVALID_PARAMETER
+    }
+    s.threads[slot] = ThreadControlBlock.empty()
+    recompute_ready_bitmap(mut s)
+    STATUS_SUCCESS
+}
+
+pub fn Scheduler.terminate(mut s: Scheduler, slot: u32) -> u32 {
+    if !s.is_valid_slot(slot) || (s.threads[slot].state is .Terminated) {
+        return STATUS_INVALID_PARAMETER
+    }
+    s.threads[slot].state = .Terminated
+    s.threads[slot].wake_deadline = NO_DEADLINE
+    if s.current == slot {
+        s.current = NO_SLOT
+    }
+    recompute_ready_bitmap(mut s)
+    STATUS_SUCCESS
+}
+
+// Kernel-thread cooperative context metadata (callee-saved RSP/RIP words;
+// actual register swap executes in blood/rt/hal_stubs.S).
+@derive(Copy, Eq)
+pub struct KernelContextSlot {
+    pub active: bool
+    pub stack_top: u64
+    pub stack_len: u64
+    pub entry_rip: u64
+    pub saved_rsp: u64
+}
+
+pub fn KernelContextSlot.empty() -> KernelContextSlot {
+    KernelContextSlot {
+        active: false,
+        stack_top: 0u64,
+        stack_len: 0u64,
+        entry_rip: 0u64,
+        saved_rsp: 0u64,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct KernelThreadTable {
+    pub scheduler: Scheduler
+    pub contexts: [KernelContextSlot; 16]
+}
+
+pub fn KernelThreadTable.new() -> KernelThreadTable {
+    KernelThreadTable {
+        scheduler: Scheduler.new(),
+        contexts: [KernelContextSlot.empty(); 16],
+    }
+}
+
+pub fn KernelThreadTable.bootstrap(mut t: KernelThreadTable, priority: u8, quantum_ticks: u32) -> Result<u32, u32> {
+    if t.scheduler.current != NO_SLOT {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    match t.scheduler.spawn(priority, quantum_ticks) {
+        .Err(e) => .Err(e),
+        .Ok(idx) => {
+            match t.scheduler.schedule_next() {
+                .Err(e) => .Err(e),
+                .Ok(picked) => {
+                    t.contexts[picked] = KernelContextSlot {
+                        active: true,
+                        stack_top: 0u64,
+                        stack_len: 0u64,
+                        entry_rip: 0u64,
+                        saved_rsp: 0u64,
+                    }
+                    .Ok(picked)
+                }
+            }
+        }
+    }
+}
+
+pub fn KernelThreadTable.spawn_kernel_thread(
+    mut t: KernelThreadTable,
+    priority: u8,
+    quantum_ticks: u32,
+    stack_top: u64,
+    stack_len: u64,
+    entry_rip: u64,
+) -> Result<u32, u32> {
+    if stack_top == 0u64 || stack_len < 128u64 || (stack_top & 15u64) != 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    match t.scheduler.spawn(priority, quantum_ticks) {
+        .Err(e) => .Err(e),
+        .Ok(idx) => {
+            t.contexts[idx] = KernelContextSlot {
+                active: true,
+                stack_top: stack_top,
+                stack_len: stack_len,
+                entry_rip: entry_rip,
+                saved_rsp: stack_top - 80u64,
+            }
+            .Ok(idx)
+        }
+    }
+}
+
+pub fn KernelThreadTable.select_yield_pair(mut t: KernelThreadTable) -> Result<(u32, u32), u32> {
+    let cur = t.scheduler.current
+    if cur == NO_SLOT {
+        return .Err(STATUS_NO_YIELD_PERFORMED)
+    }
+    match t.scheduler.yield_current() {
+        .Err(e) => .Err(e),
+        .Ok(next) => .Ok((cur, next)),
+    }
+}
+
+// Preemptive timer-interrupt frame table (ring-0 frame RSP per thread slot).
+pub const PREEMPTIVE_FRAME_BYTES: u64 = 168u64
+
+@derive(Copy, Eq)
+pub struct PreemptiveThreadTable {
+    pub scheduler: Scheduler
+    pub frame_rsp: [u64; 16]
+}
+
+pub fn PreemptiveThreadTable.new() -> PreemptiveThreadTable {
+    PreemptiveThreadTable {
+        scheduler: Scheduler.new(),
+        frame_rsp: [0u64; 16],
+    }
+}
+
+pub fn PreemptiveThreadTable.bootstrap(mut t: PreemptiveThreadTable, priority: u8, quantum_ticks: u32) -> Result<u32, u32> {
+    if t.scheduler.current != NO_SLOT {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    match t.scheduler.spawn(priority, quantum_ticks) {
+        .Err(e) => .Err(e),
+        .Ok(idx) => {
+            match t.scheduler.schedule_next() {
+                .Err(e) => .Err(e),
+                .Ok(picked) => .Ok(picked),
+            }
+        }
+    }
+}
+
+pub fn PreemptiveThreadTable.spawn_kernel_thread(
+    mut t: PreemptiveThreadTable,
+    priority: u8,
+    quantum_ticks: u32,
+    stack_top: u64,
+    stack_len: u64,
+) -> Result<u32, u32> {
+    if stack_top == 0u64 || stack_len < PREEMPTIVE_FRAME_BYTES || (stack_top & 15u64) != 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    match t.scheduler.spawn(priority, quantum_ticks) {
+        .Err(e) => .Err(e),
+        .Ok(idx) => {
+            t.frame_rsp[idx] = stack_top - PREEMPTIVE_FRAME_BYTES
+            .Ok(idx)
+        }
+    }
+}
+
+pub fn PreemptiveThreadTable.timer_interrupt_frame(mut t: PreemptiveThreadTable, frame_rsp: u64) -> Result<u64, u32> {
+    let cur = t.scheduler.current
+    if cur == NO_SLOT {
+        return .Ok(frame_rsp)
+    }
+    t.frame_rsp[cur] = frame_rsp
+    match t.scheduler.tick_preemptive() {
+        .Err(e) => .Err(e),
+        .Ok(next) => {
+            if next == cur || next == NO_SLOT {
+                return .Ok(frame_rsp)
+            }
+            let target = t.frame_rsp[next]
+            if target == 0u64 {
+                return .Err(STATUS_INVALID_PARAMETER)
+            }
+            .Ok(target)
+        }
+    }
+}

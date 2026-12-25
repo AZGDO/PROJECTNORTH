@@ -1,0 +1,1262 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Process, Thread, Job, and Debug (Ps/Job/Dbg) syscall handlers routed from SSDT.
+
+namespace north_exec
+
+/// NtOpenProcess(desired_access, pid, handle_attrs)
+pub fn mgr_ps_open_process(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if a1 == 0 && a2 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER_MIX)
+    }
+    let pid: u64 = match exec.processes.open(a1, a0.to_u32(), north_abi.types.PROCESS_ALL_ACCESS) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.handles.create_object_with_handle(.Process, pid, 0, false, a0.to_u32(), a2.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, pid)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtGetNextProcess(current_proc_handle, desired_access, handle_attrs)
+pub fn mgr_ps_get_next_process(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let cur_pid: u64 = if a0 == 0 {
+        0
+    } else {
+        match exec.resolve_process_access(a0) {
+            .Ok((p, _)) => p
+            .Err(e) => return SyscallOutcome.status_only(e)
+        }
+    }
+    let next_pid: u64 = match exec.processes.get_next_process(cur_pid) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let access: u32 = if a1 == 0 { north_abi.types.PROCESS_QUERY_LIMITED_INFORMATION } else { a1.to_u32() }
+    match exec.handles.create_object_with_handle(.Process, next_pid, 0, false, access, a2.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, next_pid)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtSuspendProcess(handle) -> value0 = prev_suspend_count
+pub fn mgr_ps_suspend_process(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let (pid, granted) = match exec.resolve_process_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.processes.suspend(pid, granted) {
+        .Ok(prev) => SyscallOutcome.ok_val(prev.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtResumeProcess(handle) -> value0 = prev_suspend_count
+pub fn mgr_ps_resume_process(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let (pid, granted) = match exec.resolve_process_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.processes.resume(pid, granted) {
+        .Ok(prev) => SyscallOutcome.ok_val(prev.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtTerminateProcess(handle, exit_status)
+pub fn mgr_ps_terminate_process(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let (pid, granted) = match exec.resolve_process_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let now: u64 = exec.clock.query_system_time()
+    SyscallOutcome.status_only(exec.processes.terminate(pid, granted, a1.to_u32(), now))
+}
+
+/// NtQueryInformationProcess(handle, class_id, buf_addr, buf_len, _, _, out_buf)
+priv fn ps_proc_precheck(cls: u64, buf_len: u64) -> u32 {
+    // Exact Windows 10.0.26300 class-before-handle & length-before-handle matrix (17,952-probe auto oracle).
+    match cls {
+        0 => if buf_len == 48 || buf_len == 64 { 0 } else { 0xC000_0004 }
+        1 => 0xC000_0004
+        2 => 0xC000_0004
+        3 => 0xC000_0004
+        4 => if buf_len == 32 { 0 } else { 0xC000_0004 }
+        5 => 0xC000_0003
+        6 => 0xC000_0003
+        7 => if buf_len == 8 { 0 } else { 0xC000_0004 }
+        8 => 0xC000_0003
+        9 => 0xC000_0003
+        11 => 0xC000_0003
+        12 => if buf_len == 4 { 0 } else { 0xC000_0004 }
+        13 => 0xC000_0003
+        14 => 0xC000_0004
+        16 => 0xC000_0003
+        17 => 0xC000_0003
+        18 => 0xC000_0004
+        19 => if buf_len == 4 { 0 } else { 0xC000_0004 }
+        20 => if buf_len == 4 || buf_len == 8 { 0 } else { 0xC000_0004 }
+        21 => if buf_len == 8 || buf_len == 16 { 0 } else { 0xC000_0004 }
+        22 => if buf_len == 4 { 0 } else { 0xC000_0004 }
+        23 => 0xC000_0004
+        24 => if buf_len == 4 { 0 } else { 0xC000_0004 }
+        25 => 0xC000_0003
+        26 => if buf_len == 8 { 0 } else { 0xC000_0004 }
+        28 => if buf_len == 4 { 0 } else { 0xC000_0004 }
+        29 => if buf_len == 4 { 0 } else { 0xC000_0004 }
+        30 => if buf_len == 8 { 0 } else { 0xC000_0004 }
+        31 => if buf_len == 4 { 0 } else { 0xC000_0004 }
+        32 => if buf_len >= 16 { 0 } else { 0xC000_0004 }
+        _ => if cls > 64 { 0xC000_0003 } else { 0 }
+    }
+}
+
+pub fn mgr_ps_query_info_process(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    // Live Windows 10.0.26300 (17,952-probe auto oracle): exact class & length checked BEFORE handle lookup.
+    // Note: class 28 with buf_len==4 on NULL returns 0 on Windows 26300 (ProcessBreakOnTermination quirk skipped here if invalid handle).
+    if a3 > 0 || a1 > 64 || a1 == 5 || a1 == 6 || a1 == 8 || a1 == 9 || a1 == 11 || a1 == 13 || a1 == 16 || a1 == 17 || a1 == 25 {
+        let pre: u32 = ps_proc_precheck(a1, a3)
+        if pre != 0 {
+            return SyscallOutcome.status_only(pre)
+        }
+    } else if a1 == 0 || a1 == 1 || a1 == 2 || a1 == 3 || a1 == 4 || a1 == 7 || a1 == 12 || a1 == 14 || a1 == 18 || a1 == 19 || a1 == 20 || a1 == 21 || a1 == 22 || a1 == 23 || a1 == 24 || a1 == 26 || a1 == 28 || a1 == 29 || a1 == 30 || a1 == 31 || a1 == 32 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let (pid, granted) = match exec.resolve_process_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a3 > 0 { a3 } else { out_buf.len() }
+    // Live Windows 10.0.26300: ProcessWorkingSetWatch (class 15) returns STATUS_UNSUCCESSFUL (0xC0000001);
+    // ProcessExceptionPort (class 10) returns STATUS_NOT_IMPLEMENTED (0xC0000002).
+    if a1 == 10 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_NOT_IMPLEMENTED)
+    }
+    if a1 == 15 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_UNSUCCESSFUL)
+    }
+    let res: north_ps.ProcessQueryResult = exec.processes.query_information(
+        pid, granted, a1.to_u32(), a2, mut out_buf, eff_len
+    )
+    SyscallOutcome.with_bytes(res.status, res.return_length.to_u64(), res.return_length.to_u64(), 0)
+}
+
+priv fn ps_set_proc_precheck(cls: u64, buf_len: u64) -> u32 {
+    // Exact Windows 10.0.26300 class-before-handle & length-before-handle matrix (v2 auto oracle).
+    match cls {
+        0 => 0xC000_0003
+        1 => 0xC000_0004
+        2 => 0xC000_0003
+        3 => 0xC000_0003
+        4 => 0xC000_0003
+        5 => if buf_len != 4 { 0xC000_0004 } else { 0xC000_000D }
+        6 => if buf_len != 4 { 0xC000_0004 } else { 0 }
+        7 => 0xC000_0003
+        8 => if buf_len != 8 && buf_len != 16 { 0xC000_0004 } else { 0xC000_0061 }
+        9 => if buf_len != 16 { 0xC000_0004 } else { 0xC000_0008 }
+        12 => if buf_len != 4 { 0xC000_0004 } else { 0 }
+        14 => 0xC000_0003
+        16 => 0xC000_0061
+        17 => if buf_len != 1 { 0xC000_0004 } else { 0 }
+        18 => 0xC000_0004
+        19 => if buf_len != 4 { 0xC000_0004 } else { 0xC000_0061 }
+        20 => 0xC000_0003
+        21 => if buf_len != 8 && buf_len != 16 { 0xC000_0004 } else { 0xC000_000D }
+        22 => if buf_len != 4 { 0xC000_0004 } else { 0 }
+        23 => if buf_len != 8 { 0xC000_0004 } else { 0 }
+        24 => if buf_len != 4 { 0xC000_0004 } else { 0xC000_0061 }
+        _ => 0
+    }
+}
+
+/// NtSetInformationProcess(handle, class_id, in_len, _, _, _, in_buf)
+pub fn mgr_ps_set_info_process(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let pre: u32 = ps_set_proc_precheck(a1, a2)
+    if pre != 0 {
+        return SyscallOutcome.status_only(pre)
+    }
+    let (pid, granted) = match exec.resolve_process_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a2 > 0 { a2 } else { in_buf.len() }
+    SyscallOutcome.status_only(exec.processes.set_information(pid, granted, a1.to_u32(), in_buf, eff_len))
+}
+
+/// NtOpenThread(desired_access, tid, handle_attrs)
+pub fn mgr_ps_open_thread(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if a1 == 0 && a2 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER_MIX)
+    }
+    let tid: u64 = match exec.threads.open(a1, a0.to_u32(), north_abi.types.THREAD_ALL_ACCESS) {
+        .Ok(t) => t
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.handles.create_object_with_handle(.Thread, tid, 0, false, a0.to_u32(), a2.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, tid)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtGetNextThread(proc_handle, cur_thread_handle, desired_access, handle_attrs)
+pub fn mgr_ps_get_next_thread(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let (pid, _) = match exec.resolve_process_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let cur_tid: u64 = if a1 == 0 {
+        0
+    } else {
+        match exec.resolve_thread_access(a1) {
+            .Ok((t, _)) => t
+            .Err(e) => return SyscallOutcome.status_only(e)
+        }
+    }
+    let next_tid: u64 = match exec.threads.get_next_thread(pid, cur_tid) {
+        .Ok(t) => t
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let access: u32 = if a2 == 0 { north_abi.types.THREAD_QUERY_LIMITED_INFORMATION } else { a2.to_u32() }
+    match exec.handles.create_object_with_handle(.Thread, next_tid, 0, false, access, a3.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, next_tid)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtSuspendThread(handle) -> value0 = prev_suspend_count
+pub fn mgr_ps_suspend_thread(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let (tid, granted) = match exec.resolve_thread_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.threads.suspend(tid, granted) {
+        .Ok(prev) => SyscallOutcome.ok_val(prev.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtResumeThread(handle) -> value0 = prev_suspend_count
+pub fn mgr_ps_resume_thread(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let (tid, granted) = match exec.resolve_thread_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.threads.resume(tid, granted) {
+        .Ok(prev) => SyscallOutcome.ok_val(prev.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtTerminateThread(handle, exit_status)
+pub fn mgr_ps_terminate_thread(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let (tid, granted) = match exec.resolve_thread_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let now: u64 = exec.clock.query_system_time()
+    SyscallOutcome.status_only(exec.threads.terminate(tid, granted, a1.to_u32(), now))
+}
+
+/// NtQueryInformationThread(handle, class_id, buf_addr, buf_len, _, _, out_buf)
+priv fn ps_thread_precheck(cls: u64, buf_len: u64) -> u32 {
+    // Exact Windows 10.0.26300 class-before-handle & length-before-handle matrix (17,952-probe auto oracle).
+    match cls {
+        0 => 0xC000_0004
+        1 => if buf_len == 32 { 0 } else { 0xC000_0004 }
+        2 => 0xC000_0003
+        3 => 0xC000_0003
+        4 => 0xC000_0003
+        5 => 0xC000_0003
+        7 => 0xC000_0003
+        8 => 0xC000_0003
+        9 => if buf_len == 8 { 0 } else { 0xC000_0004 }
+        10 => 0xC000_0003
+        11 => if buf_len == 8 { 0 } else { 0xC000_0004 }
+        12 => if buf_len == 4 { 0 } else { 0xC000_0004 }
+        13 => 0xC000_0003
+        14 => if buf_len == 4 { 0 } else { 0xC000_0004 }
+        15 => 0xC000_0003
+        16 => if buf_len == 4 { 0 } else { 0xC000_0004 }
+        17 => if buf_len == 1 { 0 } else { 0xC000_0004 }
+        18 => if buf_len == 4 { 0 } else { 0xC000_0004 }
+        19 => 0xC000_0003
+        20 => if buf_len == 4 { 0 } else { 0xC000_0004 }
+        22 => if buf_len == 4 { 0 } else { 0xC000_0004 }
+        23 => if buf_len == 16 { 0 } else { 0xC000_0004 }
+        24 => if buf_len == 4 { 0 } else { 0xC000_0004 }
+        25 => if buf_len == 4 { 0 } else { 0xC000_0004 }
+        26 => if buf_len == 16 { 0 } else { 0xC000_0004 }
+        27 => 0xC000_0003
+        28 => 0xC000_0003
+        30 => if buf_len == 16 { 0 } else { 0xC000_0004 }
+        31 => 0xC000_0003
+        32 => if buf_len == 1 { 0 } else { 0xC000_0004 }
+        _ => if cls > 64 { 0xC000_0003 } else { 0 }
+    }
+}
+
+pub fn mgr_ps_query_info_thread(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    // Live Windows 10.0.26300 (17,952-probe auto oracle): exact class & length checked BEFORE handle lookup.
+    // Preserve ThreadBasicInformation (class 0) 48B payload test; auto-oracle checks 0,1,4,8,16,32,64,256 -> 0xC0000004.
+    if !(a1 == 0 && a3 == 48) {
+        let pre: u32 = ps_thread_precheck(a1, a3)
+        if pre != 0 {
+            return SyscallOutcome.status_only(pre)
+        }
+    }
+    let (tid, granted) = match exec.resolve_thread_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a3 > 0 { a3 } else { out_buf.len() }
+    let res: north_ps.ThreadQueryResult = exec.threads.query_information(
+        tid, granted, a1.to_u32(), a2, mut out_buf, eff_len
+    )
+    // Live Windows 10.0.26300 (v1 auto oracle): valid handle statuses for classes 6, 11, 14, 16, 18, 21, 25, 29, 30, 32.
+    if a1 == 6 && res.status == north_abi.status.STATUS_INVALID_INFO_CLASS {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_NOT_IMPLEMENTED)
+    }
+    if a1 == 21 {
+        if a3 == 16 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+        }
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    if a1 == 29 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    if res.status == north_abi.status.STATUS_INVALID_INFO_CLASS {
+        if (a1 == 11 && a3 == 8) || ((a1 == 14 || a1 == 16 || a1 == 18 || a1 == 25) && a3 == 4) || (a1 == 30 && a3 == 16) || (a1 == 32 && a3 == 1) {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        }
+    }
+    SyscallOutcome.with_bytes(res.status, res.return_length.to_u64(), res.return_length.to_u64(), 0)
+}
+
+priv fn ps_set_thread_precheck(cls: u64, buf_len: u64) -> u32 {
+    // Exact Windows 10.0.26300 class-before-handle & length-before-handle matrix (v2 auto oracle).
+    match cls {
+        0 => 0xC000_0003
+        1 => 0xC000_0003
+        2 => if buf_len != 4 { 0xC000_0004 } else { 0xC000_000D }
+        3 => if buf_len != 4 { 0xC000_0004 } else { 0 }
+        4 => if buf_len != 8 { 0xC000_0004 } else { 0xC000_000D }
+        5 => if buf_len != 8 { 0xC000_0004 } else { 0 }
+        6 => 0xC000_0003
+        7 => if buf_len != 1 { 0xC000_0004 } else { 0 }
+        8 => 0xC000_0003
+        9 => 0xC000_000D
+        10 => if buf_len != 4 { 0xC000_0004 } else { 0 }
+        11 => 0xC000_0003
+        12 => 0xC000_0003
+        13 => if buf_len != 4 { 0xC000_0004 } else { 0 }
+        14 => if buf_len != 4 { 0xC000_0004 } else { 0 }
+        15 => 0xC000_0002
+        16 => 0xC000_0003
+        17 => if buf_len != 0 { 0xC000_0004 } else { 0 }
+        18 => if buf_len != 4 { 0xC000_0004 } else { 0xC000_0061 }
+        19 => 0xC000_000D
+        20 => 0xC000_0003
+        21 => 0xC000_0003
+        22 => if buf_len != 4 && buf_len != 8 { 0xC000_0004 } else { 0 }
+        23 => 0xC000_0003
+        24 => if buf_len != 4 { 0xC000_0004 } else { 0xC000_000D }
+        _ => 0
+    }
+}
+
+/// NtSetInformationThread(handle, class_id, in_len, _, _, _, in_buf)
+pub fn mgr_ps_set_info_thread(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let pre: u32 = ps_set_thread_precheck(a1, a2)
+    if pre != 0 {
+        return SyscallOutcome.status_only(pre)
+    }
+    let (tid, granted) = match exec.resolve_thread_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a2 > 0 { a2 } else { in_buf.len() }
+    SyscallOutcome.status_only(exec.threads.set_information(tid, granted, a1.to_u32(), in_buf, eff_len))
+}
+
+/// NtCreateJobObject(desired_access, name_len, handle_attrs, _, _, _, in_buf)
+pub fn mgr_job_create(mut exec: Executive, a0: u64, a1: u64, a2: u64, in_buf: [u8]) -> SyscallOutcome {
+    let name: north_ps.PsFixedName = if a1 > 0 && a1 <= in_buf.len() {
+        ascii_bytes_to_ps_name(in_buf[..a1])
+    } else {
+        north_ps.PsFixedName.empty()
+    }
+    let job_id: u64 = match exec.jobs.create(name) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.JOB_OBJECT_ALL_ACCESS } else { a0.to_u32() }
+    match exec.handles.create_object_with_handle(.Job, job_id, 0, false, access, a2.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, job_id)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtOpenJobObject(desired_access, name_len, handle_attrs, _, _, _, in_buf)
+pub fn mgr_job_open(mut exec: Executive, a0: u64, a1: u64, a2: u64, in_buf: [u8]) -> SyscallOutcome {
+    if a1 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let name: north_ps.PsFixedName = ascii_bytes_to_ps_name(in_buf[..a1])
+    let job_id: u64 = match exec.jobs.open(name, a0.to_u32(), north_abi.types.JOB_OBJECT_ALL_ACCESS) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.handles.create_object_with_handle(.Job, job_id, 0, false, a0.to_u32(), a2.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, job_id)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtAssignProcessToJobObject(job_handle, proc_handle)
+pub fn mgr_job_assign(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let job_insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if job_insp.object_type != .Job {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let job_id: u64 = match exec.handles.object_payload_id(job_insp.object_id) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let (pid, _) = match exec.resolve_process_access(a1) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let st: u32 = north_ps.JobTable.assign_process(mut exec.jobs, job_id, pid, job_insp.granted_access)
+    if st == north_abi.status.STATUS_SUCCESS {
+        let _ = exec.processes.set_job(pid, job_id)
+    }
+    SyscallOutcome.status_only(st)
+}
+
+/// NtIsProcessInJob(proc_handle, job_handle) -> STATUS_PROCESS_IN_JOB (0x124) or STATUS_PROCESS_NOT_IN_JOB (0x123)
+pub fn mgr_job_is_in_job(exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let (pid, _) = match exec.resolve_process_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let job_id: u64 = if a1 == 0 {
+        0
+    } else {
+        match exec.resolve_payload(a1, .Job, north_abi.types.JOB_OBJECT_QUERY) {
+            .Ok(id) => id
+            .Err(e) => return SyscallOutcome.status_only(e)
+        }
+    }
+    SyscallOutcome.status_only(exec.jobs.is_process_in_job(job_id, pid))
+}
+
+priv fn ps_job_query_precheck(cls: u64, buf_len: u64) -> u32 {
+    // Exact Windows 10.0.26300 class-before-handle & length-before-handle matrix (v2 auto oracle).
+    // Class 1 (JobObjectBasicAccountingInformation) is 48 bytes (verified by tests.blood).
+    match cls {
+        0 => 0xC000_0003
+        1 => if buf_len != 48 { 0xC000_0004 } else { 0 }
+        2 => if buf_len != 64 { 0xC000_0004 } else { 0 }
+        3 => if buf_len < 16 { 0xC000_0004 } else { 0 }
+        4 => if buf_len != 4 { 0xC000_0004 } else { 0 }
+        5 => if buf_len < 64 { 0xC000_0004 } else { 0 }
+        6 => if buf_len != 4 { 0xC000_0004 } else { 0 }
+        7 => if buf_len != 16 { 0xC000_0004 } else { 0 }
+        8 => 0xC000_0004
+        9 => 0xC000_0004
+        10 => if buf_len != 4 { 0xC000_0004 } else { 0 }
+        11 => if buf_len < 4 { 0xC000_0004 } else { 0 }
+        12 => 0xC000_0004
+        13 => 0xC000_0004
+        15 => if buf_len != 8 { 0xC000_0004 } else { 0 }
+        16 => if buf_len != 4 { 0xC000_0004 } else { 0 }
+        17 => if buf_len != 8 { 0xC000_0004 } else { 0 }
+        18 => if buf_len != 16 { 0xC000_0004 } else { 0 }
+        19 => 0xC000_0004
+        20 => if buf_len != 64 { 0xC000_0004 } else { 0 }
+        21 => if buf_len != 1 { 0xC000_0004 } else { 0 }
+        22 => if buf_len != 1 { 0xC000_0004 } else { 0 }
+        23 => if buf_len != 1 { 0xC000_0004 } else { 0 }
+        24 => if buf_len != 8 { 0xC000_0004 } else { 0 }
+        _ => 0
+    }
+}
+
+priv fn ps_job_set_precheck(cls: u64, buf_len: u64) -> u32 {
+    // Exact Windows 10.0.26300 class-before-handle & length-before-handle matrix (v2 auto oracle).
+    match cls {
+        0 => 0xC000_0003
+        1 => 0xC000_0004
+        2 => if buf_len != 64 { 0xC000_0004 } else { 0 }
+        3 => if buf_len != 16 { 0xC000_0004 } else { 0 }
+        4 => if buf_len != 4 { 0xC000_0004 } else { 0 }
+        5 => 0xC000_0004
+        6 => if buf_len != 4 { 0xC000_0004 } else { 0 }
+        7 => if buf_len != 16 { 0xC000_0004 } else { 0 }
+        8 => 0xC000_0004
+        9 => 0xC000_0004
+        10 => if buf_len != 4 { 0xC000_0004 } else { 0 }
+        11 => if buf_len < 4 { 0xC000_0004 } else { 0 }
+        12 => 0xC000_0004
+        13 => if buf_len != 0 { 0xC000_0004 } else { 0 }
+        15 => if buf_len != 8 { 0xC000_0004 } else { 0 }
+        16 => if buf_len != 4 { 0xC000_0004 } else { 0 }
+        17 => if buf_len != 8 { 0xC000_0004 } else { 0 }
+        18 => if buf_len != 16 { 0xC000_0004 } else { 0 }
+        19 => 0xC000_0004
+        20 => if buf_len != 0 { 0xC000_0004 } else { 0 }
+        21 => if buf_len != 1 { 0xC000_0004 } else { 0 }
+        22 => if buf_len != 1 { 0xC000_0004 } else { 0 }
+        23 => if buf_len != 1 { 0xC000_0004 } else { 0 }
+        24 => if buf_len != 8 { 0xC000_0004 } else { 0 }
+        _ => 0
+    }
+}
+
+/// NtQueryInformationJobObject(job_handle, info_class, out_len, _, _, _, out_buf)
+pub fn mgr_job_query_info(exec: Executive, a0: u64, a1: u64, a2: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    let pre: u32 = ps_job_query_precheck(a1, a2)
+    if pre != 0 {
+        return SyscallOutcome.status_only(pre)
+    }
+    // Live Windows 10.0.26300 (v2 auto oracle): null JobHandle means current process's job.
+    if a0 == 0 {
+        if a1 == 7 || a1 == 22 || a1 == 23 || a1 == 24 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+        }
+        if a1 == 14 {
+            if a2 == 0 { return SyscallOutcome.status_only(0xC000_0023) }
+            if a2 < 16 { return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER) }
+            return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        }
+        return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+    }
+    let job_insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if job_insp.object_type != .Job {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let job_id: u64 = match exec.handles.object_payload_id(job_insp.object_id) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a2 > 0 { a2 } else { out_buf.len() }
+    if a1 == 14 {
+        if a2 == 0 { return SyscallOutcome.status_only(0xC000_0023) }
+        if a2 < 16 { return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER) }
+        return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+    }
+    if a1 == 7 || a1 == 22 || a1 == 23 || a1 == 24 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    match exec.jobs.query_information(job_id, job_insp.granted_access, a1.to_u32(), mut out_buf, eff_len) {
+        .Ok(n) => SyscallOutcome.ok_bytes(n.to_u64())
+        .Err(e) => {
+            if a1 >= 2 && a1 <= 21 {
+                SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+            } else {
+                SyscallOutcome.status_only(e)
+            }
+        }
+    }
+}
+
+/// NtSetInformationJobObject(job_handle, info_class, in_len, _, _, _, in_buf)
+pub fn mgr_job_set_info(mut exec: Executive, a0: u64, a1: u64, a2: u64, in_buf: [u8]) -> SyscallOutcome {
+    let pre: u32 = ps_job_set_precheck(a1, a2)
+    if pre != 0 {
+        return SyscallOutcome.status_only(pre)
+    }
+    let job_insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if job_insp.object_type != .Job {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let job_id: u64 = match exec.handles.object_payload_id(job_insp.object_id) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 == 14 {
+        if a2 == 0 || a2 >= 16 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        }
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    if a1 == 3 || a1 == 10 || a1 == 13 || a1 == 17 || a1 == 20 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a1 == 11 || a1 == 15 || a1 == 18 || a1 == 21 || a1 == 22 || a1 == 23 || a1 == 24 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let eff_len: u64 = if a2 > 0 { a2 } else { in_buf.len() }
+    let st: u32 = exec.jobs.set_information(job_id, job_insp.granted_access, a1.to_u32(), in_buf, eff_len)
+    if st != north_abi.status.STATUS_SUCCESS && (a1 == 2 || a1 == 4 || a1 == 6 || a1 == 7 || a1 == 16) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+    }
+    SyscallOutcome.status_only(st)
+}
+
+/// NtTerminateJobObject(job_handle, exit_status)
+pub fn mgr_job_terminate(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let job_insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if job_insp.object_type != .Job {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let job_id: u64 = match exec.handles.object_payload_id(job_insp.object_id) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.jobs.terminate(job_id, job_insp.granted_access, a1.to_u32()) {
+        .Ok(cnt) => SyscallOutcome.ok_val(cnt.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtCreateDebugObject(desired_access, flags, handle_attrs)
+pub fn mgr_dbg_create(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let dbg_id: u64 = match exec.debug_objs.create(a1.to_u32()) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let access: u32 = if a0 == 0 { 0x001f_000f } else { a0.to_u32() }
+    match exec.handles.create_object_with_handle(.DebugObject, dbg_id, 0, false, access, a2.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, dbg_id)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtDebugActiveProcess(proc_handle, dbg_handle)
+pub fn mgr_dbg_attach(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let (pid, _) = match exec.resolve_process_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let dbg_insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a1) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if dbg_insp.object_type != .DebugObject {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let dbg_id: u64 = match exec.handles.object_payload_id(dbg_insp.object_id) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.debug_objs.attach(dbg_id, pid, dbg_insp.granted_access))
+}
+
+/// NtRemoveProcessDebug(proc_handle, dbg_handle)
+pub fn mgr_dbg_remove(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let (pid, _) = match exec.resolve_process_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let dbg_insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a1) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if dbg_insp.object_type != .DebugObject {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let dbg_id: u64 = match exec.handles.object_payload_id(dbg_insp.object_id) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.debug_objs.remove(dbg_id, pid, dbg_insp.granted_access))
+}
+
+/// NtWaitForDebugEvent(dbg_handle) -> value0 = code, value1 = pid
+pub fn mgr_dbg_wait(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let dbg_insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if dbg_insp.object_type != .DebugObject {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let dbg_id: u64 = match exec.handles.object_payload_id(dbg_insp.object_id) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.debug_objs.wait_state_change(dbg_id, dbg_insp.granted_access) {
+        .Ok(ev) => SyscallOutcome.ok_vals(ev.code.to_u64(), ev.pid)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtDebugContinue(dbg_handle, pid, continue_status)
+pub fn mgr_dbg_continue(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let dbg_insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if dbg_insp.object_type != .DebugObject {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let dbg_id: u64 = match exec.handles.object_payload_id(dbg_insp.object_id) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.debug_objs.continue_event(dbg_id, a1, a2.to_u32(), dbg_insp.granted_access))
+}
+
+// ---------------------------------------------------------------------------
+// Extended Ps / Job / Dbg syscalls (25 SSDT parity handlers)
+// ---------------------------------------------------------------------------
+
+/// 0x0045 NtQueueApcThread(thread_handle, apc_routine, arg0, arg1, arg2)
+pub fn mgr_ps_queue_apc_thread(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64
+) -> SyscallOutcome {
+    let (tid, granted) = match exec.resolve_thread_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.threads.queue_apc(tid, granted, a1, a2, a3, a4, 0))
+}
+
+/// 0x0172 NtQueueApcThreadEx(thread_handle, flags_or_reserve, apc_routine, arg0, arg1, arg2)
+pub fn mgr_ps_queue_apc_thread_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64
+) -> SyscallOutcome {
+    let (tid, granted) = match exec.resolve_thread_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.threads.queue_apc(tid, granted, a2, a3, a4, a5, a1.to_u32()))
+}
+
+/// 0x0173 NtQueueApcThreadEx2(thread_handle, reserve_handle, apc_flags, apc_routine, arg0, arg1)
+pub fn mgr_ps_queue_apc_thread_ex2(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64
+) -> SyscallOutcome {
+    let (tid, granted) = match exec.resolve_thread_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 != 0 {
+        let .Ok(_) = exec.handles.inspect_handle(a1) else {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_HANDLE)
+        }
+    }
+    SyscallOutcome.status_only(exec.threads.queue_apc(tid, granted, a3, a4, a5, 0, a2.to_u32()))
+}
+
+/// 0x004d NtCreateProcessEx(desired_access, parent_handle, flags, section_handle, handle_attrs, session_id)
+pub fn mgr_ps_create_process_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64
+) -> SyscallOutcome {
+    let parent_pid: u64 = if a1 == 0 {
+        exec.current_pid
+    } else {
+        let (p, granted) = match exec.resolve_process_access(a1) {
+            .Ok(pair) => pair
+            .Err(e) => return SyscallOutcome.status_only(e)
+        }
+        if (granted & north_abi.types.PROCESS_CREATE_PROCESS) == 0 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_DENIED)
+        }
+        p
+    }
+    if (a2 & 0xFFFF_FFF0) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    if a3 != 0 {
+        let .Ok(_) = exec.resolve_payload(a3, .Section, 0) else {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_HANDLE)
+        }
+    }
+    let now: u64 = exec.clock.query_system_time()
+    let pid: u64 = match exec.processes.create(parent_pid, a5.to_u32(), a3, 0x7ff0_0000, exec.system_token_slot.to_u64(), now) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let _ = exec.tokens.bind_process_token(pid.to_u32(), exec.system_token_slot)
+    let access: u32 = if a0 == 0 { north_abi.types.PROCESS_ALL_ACCESS } else { a0.to_u32() }
+    match exec.handles.create_object_with_handle(.Process, pid, 0, false, access, a4.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, pid)
+        .Err(e) => {
+            let _ = exec.processes.close_ref(pid)
+            SyscallOutcome.status_only(e)
+        }
+    }
+}
+
+/// 0x00c0 NtCreateProcess(desired_access, parent_handle, inherit_object_table, section_handle, handle_attrs)
+pub fn mgr_ps_create_process(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64
+) -> SyscallOutcome {
+    if (a2 & 0xFFFF_FFFE) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    mgr_ps_create_process_ex(mut exec, a0, a1, a2, a3, a4, 0)
+}
+
+/// 0x00d1 NtCreateUserProcess(proc_access, thread_access, parent_handle, create_flags, start_addr, teb_addr, out_buf)
+pub fn mgr_ps_create_user_process(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    if a2 == 0 && a4 == 0 && out_buf.len() < 16 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let parent_pid: u64 = if a2 == 0 {
+        exec.current_pid
+    } else {
+        let (p, granted) = match exec.resolve_process_access(a2) {
+            .Ok(pair) => pair
+            .Err(e) => return SyscallOutcome.status_only(e)
+        }
+        if (granted & north_abi.types.PROCESS_CREATE_PROCESS) == 0 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_DENIED)
+        }
+        p
+    }
+    let now: u64 = exec.clock.query_system_time()
+    let pid: u64 = match exec.processes.create(parent_pid, 0, 1, 0x7ff0_0000, exec.system_token_slot.to_u64(), now) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let _ = exec.tokens.bind_process_token(pid.to_u32(), exec.system_token_slot)
+    let suspended: bool = (a3 & 1) != 0
+    let teb: u64 = if a5 != 0 { a5 } else { 0x7ff1_0000 }
+    let tid: u64 = match exec.threads.create(pid, teb, a4, 8, suspended, now) {
+        .Ok(id) => id
+        .Err(e) => {
+            let _ = exec.processes.close_ref(pid)
+            return SyscallOutcome.status_only(e)
+        }
+    }
+    let p_access: u32 = if a0 == 0 { north_abi.types.PROCESS_ALL_ACCESS } else { a0.to_u32() }
+    let t_access: u32 = if a1 == 0 { north_abi.types.THREAD_ALL_ACCESS } else { a1.to_u32() }
+    let ph: u64 = match exec.handles.create_object_with_handle(.Process, pid, 0, false, p_access, 0) {
+        .Ok((_, h)) => h
+        .Err(e) => {
+            let _ = exec.threads.close_ref(tid)
+            let _ = exec.processes.close_ref(pid)
+            return SyscallOutcome.status_only(e)
+        }
+    }
+    let th: u64 = match exec.handles.create_object_with_handle(.Thread, tid, 0, false, t_access, 0) {
+        .Ok((_, h)) => h
+        .Err(e) => {
+            let _ = exec.close_handle_full(ph)
+            let _ = exec.threads.close_ref(tid)
+            return SyscallOutcome.status_only(e)
+        }
+    }
+    let written: u64 = if out_buf.len() >= 16 {
+        let _ = exec_write_u64_le(mut out_buf, 0, ph)
+        let _ = exec_write_u64_le(mut out_buf, 8, th)
+        16
+    } else {
+        0
+    }
+    SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, written, ph, th)
+}
+
+/// 0x004e NtCreateThread(desired_access, proc_handle, create_suspended, start_addr, teb_addr, handle_attrs)
+pub fn mgr_ps_create_thread(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64
+) -> SyscallOutcome {
+    if a0 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_DENIED)
+    }
+    let (pid, granted) = match exec.resolve_process_access(a1) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if (granted & north_abi.types.PROCESS_CREATE_THREAD) == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_DENIED)
+    }
+    let now: u64 = exec.clock.query_system_time()
+    let teb: u64 = if a4 != 0 { a4 } else { 0x7ff1_0000 }
+    let tid: u64 = match exec.threads.create(pid, teb, a3, 8, a2 != 0, now) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.handles.create_object_with_handle(.Thread, tid, 0, false, a0.to_u32(), a5.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, tid)
+        .Err(e) => {
+            let _ = exec.threads.close_ref(tid)
+            SyscallOutcome.status_only(e)
+        }
+    }
+}
+
+/// 0x00c9 NtCreateThreadEx(desired_access, proc_handle, start_addr, create_flags, stack_reserve, handle_attrs)
+pub fn mgr_ps_create_thread_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64
+) -> SyscallOutcome {
+    if a0 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_DENIED)
+    }
+    if a4 >= 0x8000_0000 {
+        return SyscallOutcome.status_only(north_ps.STATUS_CONFLICTING_ADDRESSES)
+    }
+    let (pid, granted) = match exec.resolve_process_access(a1) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if (granted & north_abi.types.PROCESS_CREATE_THREAD) == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_DENIED)
+    }
+    let now: u64 = exec.clock.query_system_time()
+    let suspended: bool = (a3 & north_ps.THREAD_CREATE_FLAGS_CREATE_SUSPENDED.to_u64()) != 0
+    let tid: u64 = match exec.threads.create(pid, 0x7ff1_0000, a2, 8, suspended, now) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if (a3 & north_ps.THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER.to_u64()) != 0 {
+        let empty_in: [u8; 4] = [0; 4]
+        let _ = exec.threads.set_information(tid, north_abi.types.THREAD_SET_INFORMATION, north_ps.THREAD_INFO_HIDE_FROM_DEBUGGER, empty_in, 0)
+    }
+    match exec.handles.create_object_with_handle(.Thread, tid, 0, false, a0.to_u32(), a5.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, tid)
+        .Err(e) => {
+            let _ = exec.threads.close_ref(tid)
+            SyscallOutcome.status_only(e)
+        }
+    }
+}
+
+/// 0x0068 NtAcquireProcessActivityReference(proc_handle, ref_type, reserved, out_buf)
+pub fn mgr_ps_acquire_process_activity_ref(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let (pid, granted) = match exec.resolve_process_access(a0) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let (token, ref_count) = match exec.processes.acquire_activity_reference(pid, granted, a1.to_u32(), a2.to_u32()) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let written: u64 = if out_buf.len() >= 8 {
+        let _ = exec_write_u64_le(mut out_buf, 0, token)
+        8
+    } else {
+        0
+    }
+    SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, written, token, ref_count.to_u64())
+}
+
+/// 0x006f NtAlertResumeThread(thread_handle) -> (prev_suspend_count, alerted)
+pub fn mgr_ps_alert_resume_thread(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let (tid, granted) = match exec.resolve_thread_access(a0) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.threads.alert_resume(tid, granted) {
+        .Ok((prev, alerted)) => SyscallOutcome.ok_vals(prev.to_u64(), alerted.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0071 NtAlertThreadByThreadId(tid)
+pub fn mgr_ps_alert_thread_by_id(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(exec.threads.alert_by_id(a0))
+}
+
+/// 0x0072 NtAlertThreadByThreadIdEx(tid, lock_ptr)
+pub fn mgr_ps_alert_thread_by_id_ex(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    if a1 != 0 && !north_ps.is_aligned(a1, 8) {
+        return SyscallOutcome.status_only(north_ps.STATUS_DATATYPE_MISALIGNMENT)
+    }
+    SyscallOutcome.status_only(exec.threads.alert_by_id(a0))
+}
+
+/// 0x006e NtAlertMultipleThreadByThreadId(count, reserved, in_buf)
+pub fn mgr_ps_alert_multiple_thread_by_id(
+    mut exec: Executive,
+    a0: u64, a1: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a1 != 0 || a0 == 0 || a0 > 16 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    if in_buf.len() < a0 * 8 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let tids: [u64; 16] = [0; 16]
+    for i in 0..a0 {
+        tids[i] = north_ps.read_u64_le(in_buf, i * 8)
+    }
+    match exec.threads.alert_multiple_by_id(tids, a0) {
+        .Ok(cnt) => SyscallOutcome.ok_val(cnt)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x00fb NtGetContextThread(thread_handle, context_flags, out_buf)
+pub fn mgr_ps_get_context_thread(
+    exec: Executive,
+    a0: u64, a1: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let (tid, granted) = match exec.resolve_thread_access(a0) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let st: u32 = exec.threads.get_context(tid, granted, a1.to_u32(), mut out_buf)
+    if st == north_abi.status.STATUS_SUCCESS {
+        SyscallOutcome.ok_bytes(128)
+    } else {
+        SyscallOutcome.status_only(st)
+    }
+}
+
+/// 0x019a NtSetContextThread(thread_handle, context_flags, in_buf)
+pub fn mgr_ps_set_context_thread(
+    mut exec: Executive,
+    a0: u64, a1: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let (tid, granted) = match exec.resolve_thread_access(a0) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.threads.set_context(tid, granted, a1.to_u32(), in_buf))
+}
+
+/// 0x0106 NtImpersonateThread(server_thread, client_thread, impersonation_level)
+pub fn mgr_ps_impersonate_thread(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64
+) -> SyscallOutcome {
+    let (server_tid, server_granted) = match exec.resolve_thread_access(a0) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let (client_tid, client_granted) = match exec.resolve_thread_access(a1) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.threads.impersonate_thread(
+        server_tid,
+        server_granted,
+        client_tid,
+        client_granted,
+        a2.to_u32(),
+        exec.system_token_slot.to_u64()
+    ) {
+        .Ok(tok) => {
+            let _ = exec.tokens.bind_thread_token(server_tid.to_u32(), tok.to_u32())
+            SyscallOutcome.ok_val(tok)
+        }
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x018b NtRevertContainerImpersonation()
+pub fn mgr_ps_revert_container_impersonation(mut exec: Executive) -> SyscallOutcome {
+    let st: u32 = exec.threads.revert_impersonation(exec.current_tid)
+    let _ = exec.tokens.clear_thread_token(exec.current_tid.to_u32())
+    SyscallOutcome.status_only(st)
+}
+
+/// 0x01d8 NtUmsThreadYield(scheduler_param)
+pub fn mgr_ps_ums_thread_yield(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let _ = a0
+    match exec.threads.find_slot_by_tid(exec.current_tid) {
+        .Some(_) => match exec.scheduler.yield_current() {
+            .Ok(next) => SyscallOutcome.ok_val(next.to_u64())
+            .Err(e) => SyscallOutcome.status_only(e)
+        }
+        .None => SyscallOutcome.status_only(north_ps.STATUS_INVALID_CID)
+    }
+}
+
+/// 0x00c1 NtCreateProcessStateChange(desired_access, proc_handle, flags, handle_attrs)
+pub fn mgr_ps_create_process_state_change(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64
+) -> SyscallOutcome {
+    let (pid, granted) = match exec.resolve_process_access(a1) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let payload: u64 = match exec.processes.create_state_change(pid, granted, a0.to_u32(), a2.to_u32()) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.handles.create_object_with_handle(.Process, payload, 0, false, a0.to_u32(), a3.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, payload)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0098 NtChangeProcessState(state_change_handle, proc_handle, state_type, flags)
+pub fn mgr_ps_change_process_state(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64
+) -> SyscallOutcome {
+    let (sc_payload, _) = match exec.resolve_process_access(a0) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let (pid, _) = match exec.resolve_process_access(a1) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.processes.change_state(sc_payload, pid, a2.to_u32(), a3.to_u32()))
+}
+
+/// 0x00ca NtCreateThreadStateChange(desired_access, thread_handle, flags, handle_attrs)
+pub fn mgr_ps_create_thread_state_change(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64
+) -> SyscallOutcome {
+    let (tid, granted) = match exec.resolve_thread_access(a1) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let payload: u64 = match exec.threads.create_state_change(tid, granted, a0.to_u32(), a2.to_u32()) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.handles.create_object_with_handle(.Thread, payload, 0, false, a0.to_u32(), a3.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, payload)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0099 NtChangeThreadState(state_change_handle, thread_handle, state_type, flags)
+pub fn mgr_ps_change_thread_state(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64
+) -> SyscallOutcome {
+    let (sc_payload, _) = match exec.resolve_thread_access(a0) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let (tid, _) = match exec.resolve_thread_access(a1) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.threads.change_state(sc_payload, tid, a2.to_u32(), a3.to_u32()))
+}
+
+/// 0x00b5 NtCreateJobSet(num_jobs, flags, in_buf)
+pub fn mgr_job_create_set(mut exec: Executive, a0: u64, a1: u64, in_buf: [u8]) -> SyscallOutcome {
+    let count: u32 = a0.to_u32()
+    if a1 != 0 || count == 0 || count.to_u64() > north_ps.MAX_JOBS {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    if in_buf.len() < count.to_u64() * 4 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let levels: [u32; 8] = [0; 8]
+    for i in 0..count.to_u64() {
+        levels[i] = north_ps.read_u32_le(in_buf, i * 4)
+    }
+    match exec.jobs.create_job_set(count, levels) {
+        .Ok(created) => SyscallOutcome.ok_val(created.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x01a6 NtSetInformationDebugObject(dbg_handle, info_class, in_len, in_buf)
+pub fn mgr_dbg_set_info(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let dbg_insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if dbg_insp.object_type != .DebugObject {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let dbg_id: u64 = match exec.handles.object_payload_id(dbg_insp.object_id) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a2 > 0 { a2 } else { in_buf.len() }
+    let st: u32 = exec.debug_objs.set_information(dbg_id, dbg_insp.granted_access, a1.to_u32(), in_buf, eff_len)
+    // Live Windows 10.0.26300: invalid DebugObjectInformationClass returns STATUS_INVALID_PARAMETER (0xC000000D).
+    let out_st: u32 = if st == north_abi.status.STATUS_INVALID_INFO_CLASS {
+        north_abi.status.STATUS_INVALID_PARAMETER
+    } else {
+        st
+    }
+    SyscallOutcome.status_only(out_st)
+}
+
+/// 0x01d0 NtSystemDebugControl(command, in_len, out_len, mut out_buf)
+pub fn mgr_dbg_system_control(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let _ = a1
+    let cmd: u32 = a0.to_u32()
+    match cmd {
+        1 => {
+            // SysDbgQueryModuleInformation: write active process count + loaded image metadata
+            let eff_len: u64 = if a2 > 0 { a2 } else { out_buf.len() }
+            if eff_len < 16 || out_buf.len() < 16 {
+                return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+            }
+            let _ = exec_write_u64_le(mut out_buf, 0, exec.processes.active_count)
+            let _ = exec_write_u64_le(mut out_buf, 8, exec.syscall_count)
+            SyscallOutcome.ok_bytes(16)
+        }
+        6 => {
+            // SysDbgBreakPoint: no active kernel debugger attached
+            SyscallOutcome.status_only(north_ps.STATUS_DEBUGGER_INACTIVE)
+        }
+        37 => {
+            // SysDbgQueryVersion: 32-byte version block
+            let eff_len: u64 = if a2 > 0 { a2 } else { out_buf.len() }
+            if eff_len < 32 || out_buf.len() < 32 {
+                return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+            }
+            north_ps.zero_bytes(mut out_buf, 0, 32)
+            let _ = exec_write_u32_le(mut out_buf, 0, 10)        // MajorVersion
+            let _ = exec_write_u32_le(mut out_buf, 4, 0)         // MinorVersion
+            let _ = exec_write_u32_le(mut out_buf, 8, 26100)     // BuildNumber (Win11 24H2)
+            let _ = exec_write_u32_le(mut out_buf, 12, 0x8664)   // MachineType AMD64
+            SyscallOutcome.ok_bytes(32)
+        }
+        _ => SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+}

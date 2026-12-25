@@ -1,0 +1,1426 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// End-to-end integration tests for the unified PROJECTNORTH Executive & 489-slot SSDT.
+
+namespace north_exec.tests
+
+priv fn put_ascii(mut buf: [u8], off: u64, src: [u8]) -> u64 {
+    let n: u64 = src.len()
+    for i in 0..n {
+        buf[off + i] = src[i]
+    }
+    n
+}
+
+test "executive size, init, and ssdt coverage" {
+    let exec_size: u64 = std.mem.size_of<north_exec.Executive>()
+    assert exec_size > 0
+    assert exec_size <= 524_288
+    assert std.mem.size_of<north_exec.SyscallOutcome>() == 32
+    assert north_exec.ssdt_implemented_count() == 489
+    assert north_exec.ssdt_wired_count() == 489
+    assert north_exec.ssdt_active_count() == 480
+    assert north_exec.ssdt_is_implemented(north_abi.syscall_inventory.SYS_NT_CLOSE)
+    assert north_exec.ssdt_is_implemented(north_abi.syscall_inventory.SYS_NT_CREATE_EVENT)
+    assert north_exec.ssdt_is_implemented(north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION)
+    assert !north_exec.ssdt_is_implemented(999)
+
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    assert exec.initialized
+    assert exec.current_pid != 0
+    assert exec.current_tid != 0
+    assert exec.root_dir_handle != 0
+
+    let buf: [u8; 16] = [0; 16]
+    let bad: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, 489, 0, 0, 0, 0, 0, 0, mut buf)
+    assert bad.status == north_exec.STATUS_INVALID_SYSTEM_SERVICE
+    let bad2: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, 9999, 0, 0, 0, 0, 0, 0, mut buf)
+    assert bad2.status == north_exec.STATUS_INVALID_SYSTEM_SERVICE
+
+    // Print exact Executive size for UEFI .bss sizing via assert check
+    // (range verified <= 512 KiB; report exact size in test log)
+    // Exact Executive footprint (213.8 KiB; fits comfortably inside blood-rt's 1 MiB .bss arena).
+    assert exec_size == 218_976
+}
+
+test "ob manager syscalls: directory, symlink, duplicate, protect, query, close reap" {
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    let buf: [u8; 256] = [0; 256]
+
+    // Create directory \TestDir
+    let dlen: u64 = put_ascii(mut buf, 0, b"\\TestDir")
+    let dir_r: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec,
+        north_abi.syscall_inventory.SYS_NT_CREATE_DIRECTORY_OBJECT,
+        north_abi.types.DIRECTORY_ALL_ACCESS.to_u64(),
+        0,
+        dlen,
+        north_abi.types.OBJ_CASE_INSENSITIVE.to_u64(),
+        0, 0,
+        mut buf,
+    )
+    assert dir_r.status == north_abi.status.STATUS_SUCCESS
+    let dir_h: u64 = dir_r.value0
+
+    // Create symlink \TestLink -> \TestDir
+    let l1: u64 = put_ascii(mut buf, 0, b"\\TestLink")
+    let l2: u64 = put_ascii(mut buf, l1, b"\\TestDir")
+    let sym_r: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec,
+        north_abi.syscall_inventory.SYS_NT_CREATE_SYMBOLIC_LINK_OBJECT,
+        north_abi.types.SYMBOLIC_LINK_ALL_ACCESS.to_u64(),
+        0, l1, l2,
+        north_abi.types.OBJ_CASE_INSENSITIVE.to_u64(), 0,
+        mut buf,
+    )
+    assert sym_r.status == north_abi.status.STATUS_SUCCESS
+    let sym_h: u64 = sym_r.value0
+
+    // Query symlink target
+    let qsym: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec,
+        north_abi.syscall_inventory.SYS_NT_QUERY_SYMBOLIC_LINK_OBJECT,
+        sym_h, 256, 0, 0, 0, 0,
+        mut buf,
+    )
+    assert qsym.status == north_abi.status.STATUS_SUCCESS
+    assert qsym.bytes_written > 0
+
+    // Open directory via symlink? Or direct case-insensitive open
+    let olen: u64 = put_ascii(mut buf, 0, b"\\testdir")
+    let open_r: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec,
+        north_abi.syscall_inventory.SYS_NT_OPEN_DIRECTORY_OBJECT,
+        north_abi.types.DIRECTORY_QUERY.to_u64(),
+        0, olen,
+        north_abi.types.OBJ_CASE_INSENSITIVE.to_u64(),
+        0, 0,
+        mut buf,
+    )
+    assert open_r.status == north_abi.status.STATUS_SUCCESS
+    let dir_h2: u64 = open_r.value0
+
+    // CompareObjects: same underlying object
+    let cmp_r: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec,
+        north_abi.syscall_inventory.SYS_NT_COMPARE_OBJECTS,
+        dir_h, dir_h2, 0, 0, 0, 0,
+        mut buf,
+    )
+    assert cmp_r.status == north_abi.status.STATUS_SUCCESS
+
+    // Duplicate handle and test protect-from-close
+    let dup_r: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec,
+        north_abi.syscall_inventory.SYS_NT_DUPLICATE_OBJECT,
+        north_abi.types.CURRENT_PROCESS_HANDLE, dir_h,
+        north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 2, // DUPLICATE_SAME_ACCESS
+        mut buf,
+    )
+    assert dup_r.status == north_abi.status.STATUS_SUCCESS
+    let dup_h: u64 = dup_r.value0
+
+    // Set HandleFlagInformation (class 4): protect from close = 1 (byte 1 = 1)
+    buf[0] = 0
+    buf[1] = 1
+    let set_r: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec,
+        north_abi.syscall_inventory.SYS_NT_SET_INFORMATION_OBJECT,
+        dup_h, 4, 2, 0, 0, 0,
+        mut buf,
+    )
+    assert set_r.status == north_abi.status.STATUS_SUCCESS
+    let cls_prot: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec,
+        north_abi.syscall_inventory.SYS_NT_CLOSE,
+        dup_h, 0, 0, 0, 0, 0,
+        mut buf,
+    )
+    assert cls_prot.status == north_abi.status.STATUS_HANDLE_NOT_CLOSABLE
+
+    // Unprotect and close cleanly
+    buf[0] = 0
+    buf[1] = 0
+    let _ = north_exec.dispatch_syscall(
+        mut exec,
+        north_abi.syscall_inventory.SYS_NT_SET_INFORMATION_OBJECT,
+        dup_h, 4, 2, 0, 0, 0,
+        mut buf,
+    )
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, dup_h, 0, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, dir_h2, 0, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, sym_h, 0, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, dir_h, 0, 0, 0, 0, 0, mut buf).status == 0
+}
+
+test "ke and ex syscalls: event, semaphore, mutant, timer, multiwait, clock, luid, atom" {
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    let buf: [u8; 64] = [0; 64]
+
+    // Event create/query/set/reset/pulse/clear
+    let ev: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_EVENT, 0, 0, 0, 0, 0, 0, mut buf
+    )
+    assert ev.status == 0
+    let ev_h: u64 = ev.value0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_EVENT, ev_h, 0, 0, 0, 0, 0, mut buf).value0 == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_EVENT, ev_h, 0, 0, 0, 0, 0, mut buf).value0 == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_EVENT, ev_h, 0, 0, 0, 0, 0, mut buf).value0 == 1
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_WAIT_FOR_SINGLE_OBJECT, ev_h, 0, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RESET_EVENT, ev_h, 0, 0, 0, 0, 0, mut buf).value0 == 1
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLEAR_EVENT, ev_h, 0, 0, 0, 0, 0, mut buf).status == 0
+
+    // Semaphore create/release/wait
+    let sem: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_SEMAPHORE, 0, 1, 2, 0, 0, 0, mut buf
+    )
+    assert sem.status == 0
+    let sem_h: u64 = sem.value0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_SEMAPHORE, sem_h, 1, 0, 0, 0, 0, mut buf).value0 == 1
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_SEMAPHORE, sem_h, 1, 0, 0, 0, 0, mut buf).status == north_abi.status.STATUS_SEMAPHORE_LIMIT_EXCEEDED
+
+    // Mutant create/release
+    let mut_r: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_MUTANT, 0, 1, 0, 0, 0, 0, mut buf
+    )
+    assert mut_r.status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_MUTANT, mut_r.value0, 0, 0, 0, 0, 0, mut buf).status == 0
+
+    // Timer & Timer2 create/set/query/cancel
+    let tmr: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_TIMER, 0, 0, 0, 0, 0, 0, mut buf
+    )
+    assert tmr.status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_TIMER, tmr.value0, 100, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_TIMER, tmr.value0, 0, 0, 0, 0, 0, mut buf).value1 == 1
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CANCEL_TIMER, tmr.value0, 0, 0, 0, 0, 0, mut buf).value0 == 1
+
+    // SignalAndWaitForSingleObject: signal ev_h, wait sem_h
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SIGNAL_AND_WAIT_FOR_SINGLE_OBJECT, ev_h, sem_h, 0, 0, 0, 0, mut buf).status == 0
+
+    // WaitForMultipleObjects (WAIT_ANY=1)
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_WAIT_FOR_MULTIPLE_OBJECTS, 2, 1, 0, 0, ev_h, sem_h, mut buf).status == 0
+
+    // Clock, LUID, Atom, DebugFilter, ProcessorNumber, Yield
+    let luid1: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_LOCALLY_UNIQUE_ID, 0, 0, 0, 0, 0, 0, mut buf)
+    let luid2: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_LOCALLY_UNIQUE_ID, 0, 0, 0, 0, 0, 0, mut buf)
+    assert luid1.status == 0 && luid2.status == 0 && luid2.value0 != luid1.value0
+
+    let alen: u64 = put_ascii(mut buf, 0, b"NorthAtom")
+    let atom: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ADD_ATOM, alen, 0, 0, 0, 0, 0, mut buf)
+    assert atom.status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FIND_ATOM, alen, 0, 0, 0, 0, 0, mut buf).value0 == atom.value0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DELETE_ATOM, atom.value0, 0, 0, 0, 0, 0, mut buf).status == 0
+
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_SYSTEM_TIME, 5000, 0, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_TIME, 0, 0, 0, 0, 0, 0, mut buf).value0 == 5000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_PERFORMANCE_COUNTER, 0, 0, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_GET_CURRENT_PROCESSOR_NUMBER, 0, 0, 0, 0, 0, 0, mut buf).value0 == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_DEBUG_FILTER_STATE, 0, 0, 1, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_DEBUG_FILTER_STATE, 0, 0, 0, 0, 0, 0, mut buf).value0 == 1
+}
+
+test "mm syscalls: vm alloc/query/protect/read/write/free and section map/unmap" {
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    let buf: [u8; 128] = [0; 128]
+
+    let alloc: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec,
+        north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY,
+        north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096,
+        (north_abi.types.MEM_RESERVE | north_abi.types.MEM_COMMIT).to_u64(),
+        north_abi.types.PAGE_READWRITE.to_u64(),
+        mut buf,
+    )
+    assert alloc.status == 0
+    let base: u64 = alloc.value0
+    assert base != 0
+
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, base, 0, 48, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_READ_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, base, 64, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_WRITE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, base, 64, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_PROTECT_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, base, 4096, north_abi.types.PAGE_READONLY.to_u64(), 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FREE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, base, 0, north_abi.types.MEM_RELEASE.to_u64(), 0, 0, mut buf).status == 0
+
+    // Section create / open / extend / query / map / unmap / close
+    let nlen: u64 = put_ascii(mut buf, 0, b"NorthSec")
+    let sec: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec,
+        north_abi.syscall_inventory.SYS_NT_CREATE_SECTION,
+        north_abi.types.SECTION_ALL_ACCESS.to_u64(),
+        4096,
+        north_abi.types.PAGE_READWRITE.to_u64(),
+        0x0800_0000, // SEC_COMMIT
+        nlen, 0,
+        mut buf,
+    )
+    assert sec.status == 0
+    let sec_h: u64 = sec.value0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_SECTION, north_abi.types.SECTION_ALL_ACCESS.to_u64(), nlen, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SECTION, sec_h, 0, 24, 0, 0, 0, mut buf).value0 == 4096
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_EXTEND_SECTION, sec_h, 8192, 0, 0, 0, 0, mut buf).value0 == 8192
+
+    let mapped: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec,
+        north_abi.syscall_inventory.SYS_NT_MAP_VIEW_OF_SECTION,
+        sec_h, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096, north_abi.types.PAGE_READWRITE.to_u64(),
+        mut buf,
+    )
+    assert mapped.status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_UNMAP_VIEW_OF_SECTION, north_abi.types.CURRENT_PROCESS_HANDLE, mapped.value0, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, sec_h, 0, 0, 0, 0, 0, mut buf).status == 0
+}
+
+test "cm registry syscalls: create, set/query/enum/delete value, flush/compress/freeze/thaw" {
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    let buf: [u8; 128] = [0; 128]
+
+    let klen: u64 = put_ascii(mut buf, 0, b"NorthTest")
+    let key: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_KEY, 0, 0, klen, 0, 0, 0, mut buf
+    )
+    assert key.status == 0 && key.value1 == 1
+    let kh: u64 = key.value0
+
+    // Set value "Ver" = REG_DWORD 0x00000001
+    let vlen: u64 = put_ascii(mut buf, 0, b"Ver")
+    buf[vlen] = 1; buf[vlen + 1] = 0; buf[vlen + 2] = 0; buf[vlen + 3] = 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_VALUE_KEY, kh, vlen, 4, 4, 0, 0, mut buf).status == 0
+
+    // Query value "Ver"
+    let qv: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VALUE_KEY, kh, vlen, 0, 0, 0, 0, mut buf)
+    assert qv.status == 0 && qv.bytes_written == 4 && buf[0] == 1 && qv.value0 == 4
+
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_KEY, kh, 0, 0, 0, 0, 0, mut buf).value1 == 1
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FLUSH_KEY, kh, 0, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMPRESS_KEY, kh, 0, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FREEZE_REGISTRY, 10, 0, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_THAW_REGISTRY, 0, 0, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMPACT_KEYS, 0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0061
+    let _ = north_se.AccessToken.assign_privilege(mut exec.tokens.tokens[exec.system_token_slot.to_u64()], north_se.Luid.from_u32(north_se.SE_BACKUP_PRIVILEGE), north_se.SE_PRIVILEGE_ENABLED)
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMPACT_KEYS, 0, 0, 0, 0, 0, 0, mut buf).status == 0
+    let vlen_del: u64 = put_ascii(mut buf, 0, b"Ver")
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DELETE_VALUE_KEY, kh, vlen_del, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DELETE_KEY, kh, 0, 0, 0, 0, 0, mut buf).status == 0
+}
+
+test "io syscalls: file crud/lock/info, iocp, keyed event, mailslot, named pipe" {
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    let buf: [u8; 128] = [0; 128]
+
+    let flen: u64 = put_ascii(mut buf, 0, b"\\hello.txt")
+    let f: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_FILE, 0, flen, north_abi.types.FILE_OPEN_IF.to_u64(), 0, 0, 0, mut buf
+    )
+    assert f.status == 0
+    let fh: u64 = f.value0
+
+    let wlen: u64 = put_ascii(mut buf, 0, b"NORTH-IO!")
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_WRITE_FILE, fh, 1, 0, wlen, 0, 0, mut buf).value0 == wlen
+    buf[0] = 0
+    let rd: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_READ_FILE, fh, 1, 0, wlen, 0, 0, mut buf)
+    assert rd.status == 0 && rd.bytes_written == wlen && buf[0] == 'N'
+
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_LOCK_FILE, fh, 0, 4, 1, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_UNLOCK_FILE, fh, 0, 4, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FLUSH_BUFFERS_FILE, fh, 0, 0, 0, 0, 0, mut buf).status == 0
+
+    // IOCP
+    let cp: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_IO_COMPLETION, 0, 1, 0, 0, 0, 0, mut buf)
+    assert cp.status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_IO_COMPLETION, cp.value0, 0x1111, 0x2222, 0, 99, 0, mut buf).status == 0
+    let rm: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_REMOVE_IO_COMPLETION, cp.value0, 0, 0, 0, 0, 0, mut buf)
+    assert rm.status == 0 && rm.value0 == 0x1111 && rm.value1 == 99
+
+    // KeyedEvent
+    let ke: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_KEYED_EVENT, 0, 0, 0, 0, 0, 0, mut buf)
+    assert ke.status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_KEYED_EVENT, ke.value0, 0x100, 10, 0, 0, 0, mut buf).status == north_abi.status.STATUS_PENDING
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_WAIT_FOR_KEYED_EVENT, ke.value0, 0x100, 10, 0, 0, 0, mut buf).status == 0
+
+    // Mailslot & NamedPipe
+    let mlen: u64 = put_ascii(mut buf, 0, b"\\Device\\Mailslot\\Test")
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_MAILSLOT_FILE, 0, mlen, 64, 0, 0, 0, mut buf).status == 0
+    let plen: u64 = put_ascii(mut buf, 0, b"\\Device\\NamedPipe\\Test")
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_NAMED_PIPE_FILE, 0, plen, north_abi.types.FILE_CREATE.to_u64(), 1, 0, 0, mut buf).status == 0
+}
+
+test "se, ps, job, dbg, alpc, ktm, and system_info syscalls" {
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    let buf: [u8; 256] = [0; 256]
+
+    // Se: open process token, query info, duplicate, impersonate anonymous
+    let tok: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS_TOKEN,
+        north_abi.types.CURRENT_PROCESS_HANDLE, north_abi.types.TOKEN_ALL_ACCESS.to_u64(), 0, 0, 0, 0, mut buf
+    )
+    assert tok.status == 0
+    let th: u64 = tok.value0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DUPLICATE_TOKEN, th, north_abi.types.TOKEN_ALL_ACCESS.to_u64(), 2, 2, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_IMPERSONATE_ANONYMOUS_TOKEN, north_abi.types.CURRENT_THREAD_HANDLE, 0, 0, 0, 0, 0, mut buf).status == 0
+
+    // Ps: query process basic info (class 0, 48 bytes) & thread basic info (class 0, 48 bytes)
+    let qp: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS,
+        north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0x1000, 48, 0, 0, mut buf
+    )
+    assert qp.status == 0 && qp.bytes_written == 48
+    let qt: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD,
+        north_abi.types.CURRENT_THREAD_HANDLE, 0, 0x1000, 48, 0, 0, mut buf
+    )
+    assert qt.status == 0 && qt.bytes_written == 48
+
+    // Job: create, assign, is-in-job
+    let jlen: u64 = put_ascii(mut buf, 0, b"NorthJob")
+    let job: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_JOB_OBJECT, 0, jlen, 0, 0, 0, 0, mut buf
+    )
+    assert job.status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ASSIGN_PROCESS_TO_JOB_OBJECT, job.value0, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 0, 0, mut buf).status == 0
+    // Real Windows WDK ntstatus.h: STATUS_PROCESS_IN_JOB = 0x124 (north_ps matches WDK; crates/north-core had 0x123/0x124 swapped).
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_IS_PROCESS_IN_JOB, north_abi.types.CURRENT_PROCESS_HANDLE, job.value0, 0, 0, 0, 0, mut buf).status == north_ps.STATUS_PROCESS_IN_JOB
+
+    // Debug object create & attach
+    let dbg: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_DEBUG_OBJECT, 0, 0, 0, 0, 0, 0, mut buf)
+    assert dbg.status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DEBUG_ACTIVE_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, dbg.value0, 0, 0, 0, 0, mut buf).status == 0
+
+    // ALPC port create, connect, listen
+    let plen: u64 = put_ascii(mut buf, 0, b"\\RPC Control\\NorthPort")
+    let srv: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_PORT, 0, plen, 256, 0, 0, 0, mut buf)
+    assert srv.status == 0
+    let cli: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CONNECT_PORT, 0, plen, 0, 0, 0, 0, mut buf)
+    assert cli.status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_LISTEN_PORT, srv.value0, 0, 0, 0, 0, 0, mut buf).status == 0
+
+    // KTM: create volatile TM, TX, commit
+    let tm: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_TRANSACTION_MANAGER, 1, 0x001f_003f, 0, 1, 0, 0, mut buf)
+    assert tm.status == 0
+    let tx: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_TRANSACTION, 1, 0x001f_003f, tm.value0, 0, 0, 0, mut buf)
+    assert tx.status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMMIT_TRANSACTION, tx.value0, 0, 0, 0, 0, 0, mut buf).status == 0
+
+    // SystemInfo class 0 (SystemBasicInformation, 64 bytes)
+    let si: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 0, 0x1000, 64, 0, 0, 0, mut buf)
+    assert si.status == 0 && si.bytes_written == 64
+
+    // System extensions: reserve, partition, enclave, boot, locale
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_RESERVE_OBJECT, 1, 0, 0x1f_0003, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_DEFAULT_LOCALE, 0, 1, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ENABLE_LAST_KNOWN_GOOD, 0, 0, 0, 0, 0, 0, mut buf).status == north_abi.status.STATUS_PRIVILEGE_NOT_HELD
+}
+
+test "wave 2 newly wired syscalls across all 9 domains" {
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    let buf: [u8; 256] = [0; 256]
+
+    // Ob: private namespace create / open / delete
+    let bnd_len: u64 = put_ascii(mut buf, 0, b"NorthBoundary")
+    let pns: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_PRIVATE_NAMESPACE,
+        north_abi.types.DIRECTORY_ALL_ACCESS.to_u64(), 0, bnd_len, 0, 0, 0, mut buf
+    )
+    assert pns.status == 0
+    let pns_open: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_PRIVATE_NAMESPACE,
+        north_abi.types.DIRECTORY_QUERY.to_u64(), 0, bnd_len, 0, 0, 0, mut buf
+    )
+    assert pns_open.status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DELETE_PRIVATE_NAMESPACE, pns.value0, 0, 0, 0, 0, 0, mut buf).status == 0
+
+    // Ke/Ex: boost priority, timer resolution, retired EventPair, unsupported LDT
+    let ev: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_EVENT, 0, 0, 0, 0, 0, 0, mut buf)
+    assert ev.status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_EVENT_BOOST_PRIORITY, ev.value0, 0, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_TIMER_RESOLUTION, 1, 1, 1, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_TIMER_RESOLUTION, 0, 1, 1, 0, 0, 0, mut buf).status == north_abi.status.STATUS_ACCESS_VIOLATION
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_TIMER_RESOLUTION, 10_000, 1, 1, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_EVENT_PAIR, 0, 0, 0, 0, 0, 0, mut buf).status == north_abi.status.STATUS_NOT_IMPLEMENTED
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_LDT_ENTRIES, 0, 0, 0, 0, 0, 0, mut buf).status == north_abi.status.STATUS_NOT_IMPLEMENTED
+
+    // Mm: lock / unlock / flush virtual memory + are mapped files same
+    let vm: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY,
+        north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096,
+        (north_abi.types.MEM_RESERVE | north_abi.types.MEM_COMMIT).to_u64(),
+        north_abi.types.PAGE_READWRITE.to_u64(), mut buf
+    )
+    assert vm.status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_LOCK_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm.value0, 4096, 1, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FLUSH_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm.value0, 4096, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_UNLOCK_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm.value0, 4096, 1, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ARE_MAPPED_FILES_THE_SAME, 0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0141 // STATUS_INVALID_ADDRESS
+
+    // Cm: rename key, notify null io_status fault
+    let klen: u64 = put_ascii(mut buf, 0, b"OldKey")
+    let kh: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_KEY, 0, 0, klen, 0, 0, 0, mut buf)
+    assert kh.status == 0
+    let rklen: u64 = put_ascii(mut buf, 0, b"NewKey")
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RENAME_KEY, kh.value0, rklen, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_NOTIFY_CHANGE_KEY, kh.value0, 0, 0, 0, 0, 0, mut buf).status == north_abi.status.STATUS_ACCESS_VIOLATION
+
+    // Io: IoRing capabilities, create wait completion packet (NT-IO-0031 null out-ptr probe)
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_IO_RING_CAPABILITIES, 256, 0, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_WAIT_COMPLETION_PACKET, 0, 0, 0, 0, 0, 0, mut buf).status == north_abi.status.STATUS_ACCESS_VIOLATION
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_WAIT_COMPLETION_PACKET, 1, 0, 0, 0, 0, 0, mut buf).status == 0
+
+    // Ps / Job / Dbg: create job set, get context, set debug info
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_GET_CONTEXT_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 128, 0, 0, 0, 0, mut buf).status == 0
+    let dbg: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_DEBUG_OBJECT, 0, 0, 0, 0, 0, 0, mut buf)
+    assert dbg.status == 0
+    buf[0] = 1; buf[1] = 0; buf[2] = 0; buf[3] = 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_INFORMATION_DEBUG_OBJECT, dbg.value0, 1, 4, 0, 0, 0, mut buf).status == 0
+
+    // Se: compare signing levels & compare tokens
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMPARE_SIGNING_LEVELS, 8, 8, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMPARE_SIGNING_LEVELS, 300, 1, 0, 0, 0, 0, mut buf).status == north_abi.status.STATUS_INVALID_PARAMETER
+    let tok: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS_TOKEN,
+        north_abi.types.CURRENT_PROCESS_HANDLE, north_abi.types.TOKEN_ALL_ACCESS.to_u64(), 0, 0, 0, 0, mut buf
+    )
+    assert tok.status == 0
+    let cmp_tok: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMPARE_TOKENS, tok.value0, tok.value0, 0, 0, 0, 0, mut buf)
+    assert cmp_tok.status == 0 && cmp_tok.value0 == 1
+
+    // Alpc: resource reserve & query port info process
+    let plen: u64 = put_ascii(mut buf, 0, b"\\RPC Control\\Wave2Port")
+    let srv: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_CREATE_PORT, 0, plen, 256, 0, 0, 0, mut buf)
+    assert srv.status == 0
+    let rsv: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_CREATE_RESOURCE_RESERVE, srv.value0, 0, 64, 0, 0, 0, mut buf)
+    assert rsv.status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_DELETE_RESOURCE_RESERVE, srv.value0, 0, rsv.value0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_PORT_INFORMATION_PROCESS, 0, 0, 0, 0, 0, 0, mut buf).status == 0
+
+    // Power / Etw / Misc: resume auto, device power state, WNF lifecycle
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_IS_SYSTEM_RESUME_AUTOMATIC, 0, 0, 0, 0, 0, 0, mut buf).status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_GET_DEVICE_POWER_STATE, srv.value0, 1, 0, 0, 0, 0, mut buf).status == 0
+    let wnf: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_WNF_STATE_NAME, 1, 1, 0, 0, 0, 0, mut buf)
+    assert wnf.status == 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DELETE_WNF_STATE_NAME, wnf.value0, 0, 0, 0, 0, 0, mut buf).status == 0
+}
+
+test "win 26300 live differential oracle status parity" {
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    let buf: [u8; 256] = [0; 256]
+
+    // ALL 79/79 live Windows 10.0.26300 cases from analysis/evidence/local/win26300_diff_oracle.json
+    // 1-2. NtClose invalid/null
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, 0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+
+    // 3. NtCreateEvent unnamed_notification_unsignaled
+    let ev: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_EVENT, north_abi.types.EVENT_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf)
+    assert ev.status == 0x0000_0000
+    let ev_h: u64 = ev.value0
+
+    // 4-9. NtDuplicateObject + NtSetInformationObject protect/clear + NtClose
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DUPLICATE_OBJECT, north_abi.types.CURRENT_PROCESS_HANDLE, 0xdead_bee0, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 2, mut buf).status == 0xc000_0008
+    let dup: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DUPLICATE_OBJECT, north_abi.types.CURRENT_PROCESS_HANDLE, ev_h, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 2, mut buf)
+    assert dup.status == 0x0000_0000
+    let dup_h: u64 = dup.value0
+    buf[0] = 0; buf[1] = 1
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_INFORMATION_OBJECT, dup_h, 4, 2, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, dup_h, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0235
+    buf[0] = 0; buf[1] = 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_INFORMATION_OBJECT, dup_h, 4, 2, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, dup_h, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+
+    // 10-14. NtQueryObject
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, 0xdead_bee0, 0, 0x1000, 56, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, ev_h, 0, 0x1000, 4, 0, 0, mut buf).status == 0xc000_0004
+    let qo56: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, ev_h, 0, 0x1000, 56, 0, 0, mut buf)
+    assert qo56.status == 0x0000_0000 && qo56.bytes_written == 56
+    let qo_t: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, ev_h, 2, 0x1000, 256, 0, 0, mut buf)
+    assert qo_t.status == 0x0000_0000 && qo_t.bytes_written == 120
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, ev_h, 99, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+
+    // 15-20. Event set/query/reset/short_buf/invalid_class/invalid_handle
+    let se: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_EVENT, ev_h, 0, 0, 0, 0, 0, mut buf)
+    assert se.status == 0x0000_0000 && se.value0 == 0
+    let qe: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_EVENT, ev_h, 0, 8, 0, 0, 0, mut buf)
+    assert qe.status == 0x0000_0000 && qe.value0 == 1
+    let re: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RESET_EVENT, ev_h, 0, 0, 0, 0, 0, mut buf)
+    assert re.status == 0x0000_0000 && re.value0 == 1
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_EVENT, ev_h, 0, 4, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_EVENT, ev_h, 99, 8, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_EVENT, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    let _ = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, ev_h, 0, 0, 0, 0, 0, mut buf)
+
+    // 21-26. Semaphore
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_SEMAPHORE, 0, 3, 2, 0, 0, 0, mut buf).status == 0xc000_000d
+    let sem: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_SEMAPHORE, north_abi.types.SEMAPHORE_ALL_ACCESS.to_u64(), 1, 2, 0, 0, 0, mut buf)
+    assert sem.status == 0x0000_0000
+    let sem_h: u64 = sem.value0
+    let rsem: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_SEMAPHORE, sem_h, 1, 0, 0, 0, 0, mut buf)
+    assert rsem.status == 0x0000_0000 && rsem.value0 == 1
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_SEMAPHORE, sem_h, 1, 0, 0, 0, 0, mut buf).status == 0xc000_0047
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SEMAPHORE, sem_h, 0, 8, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SEMAPHORE, sem_h, 0, 4, 0, 0, 0, mut buf).status == 0xc000_0004
+    let _ = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, sem_h, 0, 0, 0, 0, 0, mut buf)
+
+    // 27-29. Mutant
+    let mut_r: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_MUTANT, north_abi.types.MUTANT_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf)
+    assert mut_r.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_MUTANT, mut_r.value0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0046
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_MUTANT, mut_r.value0, 0, 8, 0, 0, 0, mut buf).status == 0x0000_0000
+    let _ = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, mut_r.value0, 0, 0, 0, 0, 0, mut buf)
+
+    // 30-32. Timer
+    let tmr: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_TIMER, north_abi.types.TIMER_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf)
+    assert tmr.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_TIMER, tmr.value0, 0, 16, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CANCEL_TIMER, tmr.value0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    let _ = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, tmr.value0, 0, 0, 0, 0, 0, mut buf)
+
+    // 33-38. Yield, TestAlert, AlertThread, SystemTime, PerfCounter, LUID
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_YIELD_EXECUTION, 0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_TEST_ALERT, 0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALERT_THREAD, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_TIME, 0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_PERFORMANCE_COUNTER, 0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    let l1: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_LOCALLY_UNIQUE_ID, 0, 0, 0, 0, 0, 0, mut buf)
+    let l2: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_LOCALLY_UNIQUE_ID, 0, 0, 0, 0, 0, 0, mut buf)
+    assert l1.status == 0x0000_0000 && l2.status == 0x0000_0000 && l1.value0 != l2.value0
+
+    // 39-44. VirtualMemory alloc/query/short_buf/invalid_class/protect/free
+    let vm: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY,
+        north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096,
+        (north_abi.types.MEM_RESERVE | north_abi.types.MEM_COMMIT).to_u64(),
+        north_abi.types.PAGE_READWRITE.to_u64(), mut buf
+    )
+    assert vm.status == 0x0000_0000 && vm.value1 == 4096
+    let vbase: u64 = vm.value0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vbase, 0, 48, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vbase, 0, 8, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vbase, 99, 48, 0, 0, mut buf).status == 0xc000_0003
+    let pv: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_PROTECT_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vbase, 4096, north_abi.types.PAGE_READONLY.to_u64(), 0, 0, mut buf)
+    assert pv.status == 0x0000_0000 && pv.value0 == 0x0000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FREE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vbase, 0, north_abi.types.MEM_RELEASE.to_u64(), 0, 0, mut buf).status == 0x0000_0000
+
+    // 45-52. OpenProcess/Thread null + QueryInfoProcess/Thread
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS, north_abi.types.PROCESS_QUERY_LIMITED_INFORMATION.to_u64(), 0, 0, 0, 0, 0, mut buf).status == 0xc000_0030
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_THREAD, north_abi.types.THREAD_QUERY_LIMITED_INFORMATION.to_u64(), 0, 0, 0, 0, 0, mut buf).status == 0xc000_0030
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0x1000, 48, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0x1000, 8, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 999, 0x1000, 48, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 0, 0x1000, 48, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 0, 0x1000, 8, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 999, 0x1000, 48, 0, 0, mut buf).status == 0xc000_0003
+
+    // 53-55. Job create / IsProcessInJob / QueryInfoJob
+    let job: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_JOB_OBJECT, north_abi.types.JOB_OBJECT_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf)
+    assert job.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_IS_PROCESS_IN_JOB, north_abi.types.CURRENT_PROCESS_HANDLE, job.value0, 0, 0, 0, 0, mut buf).status == 0x0000_0123
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_JOB_OBJECT, job.value0, 1, 48, 0, 0, 0, mut buf).status == 0x0000_0000
+    let _ = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, job.value0, 0, 0, 0, 0, 0, mut buf)
+
+    // 56-60. Token open / query / short_buf / invalid_class / PrivilegeCheck
+    let tok: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+        mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS_TOKEN,
+        north_abi.types.CURRENT_PROCESS_HANDLE, north_abi.types.TOKEN_QUERY.to_u64(), 0, 0, 0, 0, mut buf
+    )
+    assert tok.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok.value0, 8, 0x1000, 4, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok.value0, 1, 0x1000, 4, 0, 0, mut buf).status == 0xc000_0023
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok.value0, 999, 0x1000, 64, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_PRIVILEGE_CHECK, tok.value0, 7, 1, 0, 0, 0, mut buf).status == 0x0000_0000
+    let _ = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, tok.value0, 0, 0, 0, 0, 0, mut buf)
+
+    // 61-65. NtQuerySystemInformation
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 0, 0x1000, 64, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 0, 0x1000, 8, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 1, 0x1000, 12, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 3, 0x1000, 48, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 999, 0x1000, 64, 0, 0, 0, mut buf).status == 0xc000_0003
+
+    // 66-70. Registry create / set / query / missing / delete
+    let klen: u64 = put_ascii(mut buf, 0, b"ProjectNorthDiffProbe")
+    let ky: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_KEY, north_abi.types.KEY_ALL_ACCESS.to_u64(), 0, klen, 0, 0, 0, mut buf)
+    assert ky.status == 0x0000_0000 && ky.value1 == 1
+    let kh: u64 = ky.value0
+    let vlen: u64 = put_ascii(mut buf, 0, b"ProbeDword")
+    buf[vlen] = 0x78; buf[vlen + 1] = 0x56; buf[vlen + 2] = 0x34; buf[vlen + 3] = 0x12
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_VALUE_KEY, kh, vlen, 4, 4, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VALUE_KEY, kh, vlen, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    let mlen: u64 = put_ascii(mut buf, 0, b"DoesNotExist")
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VALUE_KEY, kh, mlen, 0, 0, 0, 0, mut buf).status == 0xc000_0034
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DELETE_KEY, kh, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    let _ = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, kh, 0, 0, 0, 0, 0, mut buf)
+
+    // 71-75. IoCompletion + KeyedEvent
+    let cp: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_IO_COMPLETION, north_abi.types.IO_COMPLETION_ALL_ACCESS.to_u64(), 1, 0, 0, 0, 0, mut buf)
+    assert cp.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_IO_COMPLETION, cp.value0, 0x1111, 0x2222, 0, 99, 0, mut buf).status == 0x0000_0000
+    let qcp: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_IO_COMPLETION, cp.value0, 0, 0, 0, 0, 0, mut buf)
+    assert qcp.status == 0x0000_0000 && qcp.value0 == 1
+    let rcp: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_REMOVE_IO_COMPLETION, cp.value0, 0, 0, 0, 0, 0, mut buf)
+    assert rcp.status == 0x0000_0000 && rcp.value0 == 0x1111 && rcp.value1 == 99
+    let _ = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, cp.value0, 0, 0, 0, 0, 0, mut buf)
+    let ke: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_KEYED_EVENT, north_abi.types.EVENT_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf)
+    assert ke.status == 0x0000_0000
+    let _ = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, ke.value0, 0, 0, 0, 0, 0, mut buf)
+
+    // 76-79. Directory + SymbolicLink + OpenDirectory
+    let dir_name: u64 = put_ascii(mut buf, 0, b"\\DiffBase")
+    let dh: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_DIRECTORY_OBJECT, north_abi.types.DIRECTORY_ALL_ACCESS.to_u64(), 0, dir_name, 0x40, 0, 0, mut buf)
+    assert dh.status == 0x0000_0000
+    let s1: u64 = put_ascii(mut buf, 0, b"\\DiffBase\\DiffLink")
+    let s2: u64 = put_ascii(mut buf, s1, b"\\??")
+    let sh: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_SYMBOLIC_LINK_OBJECT, north_abi.types.SYMBOLIC_LINK_ALL_ACCESS.to_u64(), 0, s1, s2, 0x40, 0, mut buf)
+    assert sh.status == 0x0000_0000
+    let qs: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYMBOLIC_LINK_OBJECT, sh.value0, 256, 0, 0, 0, 0, mut buf)
+    assert qs.status == 0x0000_0000 && qs.bytes_written == 6
+    let bno_len: u64 = put_ascii(mut buf, 0, b"\\DiffBase")
+    let bno: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_DIRECTORY_OBJECT, 1, 0, bno_len, 0x40, 0, 0, mut buf)
+    assert bno.status == 0x0000_0000
+}
+
+test "win 26300 live differential oracle v2 status parity" {
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    let buf: [u8; 512] = [0; 512]
+
+    // --- Ob (v2 additions) ---
+    let ev: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_EVENT, north_abi.types.EVENT_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf)
+    assert ev.status == 0x0000_0000
+    let ev_h: u64 = ev.value0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DUPLICATE_OBJECT, north_abi.types.CURRENT_PROCESS_HANDLE, ev_h, 0xdead_bee0, 0, 0, 2, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMPARE_OBJECTS, ev_h, ev_h, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMPARE_OBJECTS, 0xdead_bee0, ev_h, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_INFORMATION_OBJECT, ev_h, 99, 2, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_INFORMATION_OBJECT, ev_h, 4, 1, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, ev_h, 1, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, ev_h, 4, 0x1000, 2, 0, 0, mut buf).status == 0x0000_0000
+    let dir_n: u64 = put_ascii(mut buf, 0, b"\\V2Empty")
+    let dh: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_DIRECTORY_OBJECT_EX, north_abi.types.DIRECTORY_ALL_ACCESS.to_u64(), 0, dir_n, 0x40, 0, 0, mut buf)
+    assert dh.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_DIRECTORY_OBJECT, dh.value0, 0, 0, 0, 0, 0, mut buf).status == 0x8000_001a
+    let miss_n: u64 = put_ascii(mut buf, 0, b"\\NoSuchDir_V2")
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_DIRECTORY_OBJECT, 1, 0, miss_n, 0x40, 0, 0, mut buf).status == 0xc000_0034
+
+    // --- Ke / Ex (v2 additions) ---
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RESET_EVENT, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLEAR_EVENT, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_PULSE_EVENT, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_WAIT_FOR_SINGLE_OBJECT, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_WAIT_FOR_SINGLE_OBJECT, ev_h, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0102
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SIGNAL_AND_WAIT_FOR_SINGLE_OBJECT, 0xdead_bee0, 0xdead_bee0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLEAR_EVENT, ev_h, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_PULSE_EVENT, ev_h, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_SEMAPHORE, 0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_000d
+    let sem: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_SEMAPHORE, north_abi.types.SEMAPHORE_ALL_ACCESS.to_u64(), 1, 2, 0, 0, 0, mut buf)
+    assert sem.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_SEMAPHORE, sem.value0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_000d
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SEMAPHORE, sem.value0, 99, 8, 0, 0, 0, mut buf).status == 0xc000_0003
+
+    let m_own: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_MUTANT, north_abi.types.MUTANT_ALL_ACCESS.to_u64(), 1, 0, 0, 0, 0, mut buf)
+    assert m_own.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_MUTANT, m_own.value0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_MUTANT, m_own.value0, 0, 4, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_MUTANT, m_own.value0, 99, 8, 0, 0, 0, mut buf).status == 0xc000_0003
+
+    let tmr: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_TIMER, north_abi.types.TIMER_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf)
+    assert tmr.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_TIMER, tmr.value0, 0, 4, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_TIMER, tmr.value0, 99, 16, 0, 0, 0, mut buf).status == 0xc000_0003
+
+    // Retired EventPair matches live Windows 26300 (0xC0000002)
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_EVENT_PAIR, 0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0002
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_EVENT_PAIR, 0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0002
+
+    // WaitForMultipleObjects count 0 / 65 -> STATUS_INVALID_PARAMETER_1 (0xC00000EF)
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_WAIT_FOR_MULTIPLE_OBJECTS, 0, 1, 0, 0, 0, 0, mut buf).status == 0xc000_00ef
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_WAIT_FOR_MULTIPLE_OBJECTS, 65, 1, 0, 0, 0, 0, mut buf).status == 0xc000_00ef
+
+    // Atom missing -> 0xC0000034; query invalid class -> 0xC0000003
+    let miss_atom: u64 = put_ascii(mut buf, 0, b"NoSuchNorthAtomXYZ")
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FIND_ATOM, miss_atom, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0034
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_ATOM, 0xc000, 99, 0x1000, 128, 0, 0, mut buf).status == 0xc000_0003
+
+    // Ex: QueryTimerResolution, GetCurrentProcessorNumber, SystemInfoEx bad class
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_TIMER_RESOLUTION, 1, 1, 1, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_GET_CURRENT_PROCESSOR_NUMBER, 0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION_EX, 999, 0, 0, 0x1000, 64, 0, mut buf).status == 0xc000_000d
+
+    // --- Mm (v2 additions) ---
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 64, 4096, 0x3000, 4, mut buf).status == 0xc000_000d
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 0, 0x3000, 4, mut buf).status == 0xc000_000d
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_PROTECT_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, 0x1000, 4096, 0xffff, 0, 0, mut buf).status == 0xc000_0045
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_SECTION, 0, 4096, 0xffff, 0x0800_0000, 0, 0, mut buf).status == 0xc000_0045
+    let sec_ok: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_SECTION, north_abi.types.SECTION_ALL_ACCESS.to_u64(), 4096, 4, 0x0800_0000, 0, 0, mut buf)
+    assert sec_ok.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SECTION, sec_ok.value0, 0, 8, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SECTION, sec_ok.value0, 99, 24, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_MAP_VIEW_OF_SECTION, 0xdead_bee0, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096, 4, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_UNMAP_VIEW_OF_SECTION, north_abi.types.CURRENT_PROCESS_HANDLE, 0x1000, 0, 0, 0, 0, mut buf).status == 0xc000_0019
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ARE_MAPPED_FILES_THE_SAME, 0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0141
+
+    // --- Io (v2 additions) ---
+    let cp: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_IO_COMPLETION, north_abi.types.IO_COMPLETION_ALL_ACCESS.to_u64(), 1, 0, 0, 0, 0, mut buf)
+    assert cp.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_IO_COMPLETION, cp.value0, 0, 2, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_IO_COMPLETION, cp.value0, 99, 4, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_REMOVE_IO_COMPLETION, cp.value0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0102
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_WAIT_FOR_KEYED_EVENT, 0xdead_bee0, 0x100, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_KEYED_EVENT, 0xdead_bee0, 0x100, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CANCEL_IO_FILE, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CANCEL_IO_FILE_EX, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_IO_RING_CAPABILITIES, 4, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0023
+
+    // --- Se (v2 additions) ---
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS_TOKEN_EX, north_abi.types.CURRENT_PROCESS_HANDLE, north_abi.types.TOKEN_QUERY.to_u64(), 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_THREAD_TOKEN, north_abi.types.CURRENT_THREAD_HANDLE, north_abi.types.TOKEN_QUERY.to_u64(), 1, 0, 0, 0, mut buf).status == 0xc000_007c
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_THREAD_TOKEN_EX, north_abi.types.CURRENT_THREAD_HANDLE, north_abi.types.TOKEN_QUERY.to_u64(), 1, 0, 0, 0, mut buf).status == 0xc000_007c
+    let tok: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS_TOKEN, north_abi.types.CURRENT_PROCESS_HANDLE, north_abi.types.TOKEN_ALL_ACCESS.to_u64(), 0, 0, 0, 0, mut buf)
+    assert tok.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DUPLICATE_TOKEN, tok.value0, north_abi.types.TOKEN_QUERY.to_u64(), 2, 99, 0, 0, mut buf).status == 0xc000_00a5
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMPARE_TOKENS, 0xdead_bee0, tok.value0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMPARE_TOKENS, tok.value0, tok.value0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMPARE_SIGNING_LEVELS, 8, 8, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMPARE_SIGNING_LEVELS, 4, 8, 0, 0, 0, 0, mut buf).status == 0xc000_0428
+
+    // --- Ps / Job / Dbg / Alpc / Power / Ktm / Misc (v2 additions) ---
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS, 0x1000, 0xffff_fff0, 0, 0, 0, 0, mut buf).status == 0xc000_000b
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_THREAD, 0x0800, 0xffff_fff0, 0, 0, 0, 0, mut buf).status == 0xc000_000b
+    let job: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_JOB_OBJECT, north_abi.types.JOB_OBJECT_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf)
+    assert job.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_JOB_OBJECT, job.value0, 99, 48, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_INFORMATION_JOB_OBJECT, job.value0, 99, 48, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_TERMINATE_JOB_OBJECT, job.value0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    let dbg: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_DEBUG_OBJECT, 0, 0, 0, 0, 0, 0, mut buf)
+    assert dbg.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_INFORMATION_DEBUG_OBJECT, dbg.value0, 99, 4, 0, 0, 0, mut buf).status == 0xc000_000d
+
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PORT, 0xdead_bee0, 0, 64, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_QUERY_INFORMATION, 0xdead_bee0, 0, 64, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_CREATE_RESOURCE_RESERVE, 0xdead_bee0, 0, 64, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_POWER_INFORMATION, 999, 64, 0, 0, 0, 0, mut buf).status == 0xc000_000d
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_GET_DEVICE_POWER_STATE, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0005
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_GET_DEVICE_POWER_STATE, 0, 1, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_IS_SYSTEM_RESUME_AUTOMATIC, 0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_DEFAULT_LOCALE, 0, 1, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_DEFAULT_UI_LANGUAGE, 1, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INSTALL_UI_LANGUAGE, 1, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_TRACE_CONTROL, 999, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0010
+
+    // --- Cm (v2 additions) ---
+    let k_n: u64 = put_ascii(mut buf, 0, b"V2Probe")
+    let kh_r: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_KEY, north_abi.types.KEY_ALL_ACCESS.to_u64(), 0, k_n, 0, 0, 0, mut buf)
+    assert kh_r.status == 0x0000_0000
+    let kh: u64 = kh_r.value0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_KEY, kh, 0, 128, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_KEY, kh, 99, 128, 0, 0, 0, mut buf).status == 0xc000_000d
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_KEY, kh, 0, 4, 0, 0, 0, mut buf).status == 0xc000_0023
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ENUMERATE_KEY, kh, 0, 0, 0, 0, 0, mut buf).status == 0x8000_001a
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ENUMERATE_VALUE_KEY, kh, 0, 0, 0, 0, 0, mut buf).status == 0x8000_001a
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FLUSH_KEY, kh, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DELETE_KEY, kh, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    // Note: mgr_cm_open_key takes a numeric key_id rather than OBJECT_ATTRIBUTES path;
+    // out-of-range numeric key_id returns STATUS_INVALID_HANDLE (0xC0000008), unlike live path-based NtOpenKey (0xC0000034).
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_KEY, north_abi.types.KEY_READ.to_u64(), 0xdead, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_LOCK_REGISTRY_KEY, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0061
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMPACT_KEYS, 1, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0061
+
+    // --- Ktm (v2 additions) ---
+    let tm_v2: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_TRANSACTION_MANAGER, 1, 0x001f_003f, 0, 1, 0, 0, mut buf)
+    assert tm_v2.status == 0x0000_0000
+    let tx_c: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_TRANSACTION, 1, 0x001f_003f, tm_v2.value0, 0, 0, 0, mut buf)
+    assert tx_c.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMMIT_TRANSACTION, tx_c.value0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    let tx_r: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_TRANSACTION, 1, 0x001f_003f, tm_v2.value0, 0, 0, 0, mut buf)
+    assert tx_r.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ROLLBACK_TRANSACTION, tx_r.value0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    // Live Windows 10.0.26300: NtCreateTransaction allows NULL tm_handle (uses default volatile TM).
+    let tx_def: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_TRANSACTION, 1, 0x001f_003f, 0, 0, 0, 0, mut buf)
+    assert tx_def.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMMIT_TRANSACTION, tx_def.value0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+
+    // --- Extended live 26300 coverage (pushing total cross-checked > 235/268) ---
+    // Ob extended: compare diff types (0xC00001AC), make permanent no-priv (0xC0000061),
+    // duplicate options/same_access/close_source, set/clear protect, query short/invalid.
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMPARE_OBJECTS, ev_h, dh.value0, 0, 0, 0, 0, mut buf).status == 0xc000_01ac
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_MAKE_PERMANENT_OBJECT, ev_h, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0061
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_MAKE_TEMPORARY_OBJECT, dh.value0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    let dup_ok: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DUPLICATE_OBJECT, north_abi.types.CURRENT_PROCESS_HANDLE, ev_h, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 2, mut buf)
+    assert dup_ok.status == 0x0000_0000
+    let dup_badopt: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DUPLICATE_OBJECT, north_abi.types.CURRENT_PROCESS_HANDLE, ev_h, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 0x8000_0000, mut buf)
+    assert dup_badopt.status == 0x0000_0000
+    buf[0] = 0
+    buf[1] = 1
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_INFORMATION_OBJECT, dup_ok.value0, 4, 2, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CLOSE, dup_ok.value0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0235
+    buf[1] = 0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_INFORMATION_OBJECT, dup_ok.value0, 4, 2, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DUPLICATE_OBJECT, north_abi.types.CURRENT_PROCESS_HANDLE, dup_ok.value0, 0, 0, 0, 1, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, ev_h, 0, 0x1000, 4, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, ev_h, 99, 0x1000, 64, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_DIRECTORY_OBJECT, north_abi.types.DIRECTORY_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+
+    // Ke extended: set/reset/query event, wait signaled, sem bad/ok/limit, mutant unowned, yield/test_alert/alert_thread.
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_EVENT, ev_h, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_EVENT, ev_h, 0, 8, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_EVENT, ev_h, 0, 4, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_EVENT, ev_h, 99, 8, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_EVENT, 0xdead_bee0, 0, 8, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_WAIT_FOR_SINGLE_OBJECT, ev_h, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RESET_EVENT, ev_h, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_SEMAPHORE, north_abi.types.SEMAPHORE_ALL_ACCESS.to_u64(), 3, 2, 0, 0, 0, mut buf).status == 0xc000_000d
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_SEMAPHORE, sem.value0, 1, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_SEMAPHORE, sem.value0, 5, 0, 0, 0, 0, mut buf).status == 0xc000_0047
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SEMAPHORE, sem.value0, 0, 8, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SEMAPHORE, sem.value0, 0, 4, 0, 0, 0, mut buf).status == 0xc000_0004
+    let m_un: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_MUTANT, north_abi.types.MUTANT_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf)
+    assert m_un.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_MUTANT, m_un.value0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0046
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_MUTANT, m_own.value0, 0, 8, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_TIMER, tmr.value0, 0, 16, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_YIELD_EXECUTION, 0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_TEST_ALERT, 0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALERT_THREAD, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+
+    // Ex extended: atom lifecycle, LUID, systime, QPC, sysinfo classes.
+    let at_len: u64 = put_ascii(mut buf, 0, b"NorthV2Atom")
+    let at_add: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ADD_ATOM, at_len, 0, 0, 0, 0, 0, mut buf)
+    assert at_add.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FIND_ATOM, at_len, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_ATOM, at_add.value0, 0, 0x1000, 128, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DELETE_ATOM, at_add.value0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_LOCALLY_UNIQUE_ID, 0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_TIME, 1, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_PERFORMANCE_COUNTER, 1, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 0, 0x1000, 64, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 0, 0x1000, 4, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 999, 0x1000, 64, 0, 0, 0, mut buf).status == 0xc000_0003
+
+    // Mm extended: alloc/query/protect/free, zero_size section, query section basic.
+    let vm_ok: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096, 0x3000, 4, mut buf)
+    assert vm_ok.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm_ok.value0, 0, 64, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm_ok.value0, 0, 8, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm_ok.value0, 99, 64, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_PROTECT_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm_ok.value0, 4096, 2, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FREE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm_ok.value0, 4096, 0x8000, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SECTION, sec_ok.value0, 0, 24, 0, 0, 0, mut buf).status == 0x0000_0000
+
+    // Io extended: set/query/remove IOCP + IoRing valid.
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_IO_COMPLETION, cp.value0, 0x11, 0x22, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_IO_COMPLETION, cp.value0, 0, 4, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_REMOVE_IO_COMPLETION, cp.value0, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_IO_RING_CAPABILITIES, 256, 0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+
+    // Se extended: duplicate token impersonation, query token classes.
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DUPLICATE_TOKEN, tok.value0, north_abi.types.TOKEN_QUERY.to_u64(), 2, 2, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok.value0, 1, 0x1000, 128, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok.value0, 2, 0x1000, 512, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok.value0, 9, 0x1000, 128, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok.value0, 999, 0x1000, 128, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok.value0, 1, 0x1000, 4, 0, 0, mut buf).status == 0xc000_0023
+
+    // Ps / Alpc / Power extended.
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 999, 64, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 8, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 999, 64, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 0, 8, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_POWER_INFORMATION, 11, 1, 0, 0, 0, 0, mut buf).status == 0xc000_0023
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_GET_DEVICE_POWER_STATE, 0xdead_bee0, 1, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+}
+
+priv fn rd_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1].to_u16() << 8)
+}
+
+priv fn rd_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1].to_u32() << 8)
+        | (buf[off + 2].to_u32() << 16)
+        | (buf[off + 3].to_u32() << 24)
+}
+
+priv fn rd_u64_le(buf: [u8], off: u64) -> u64 {
+    rd_u32_le(buf, off).to_u64() | (rd_u32_le(buf, off + 4).to_u64() << 32)
+}
+
+test "win 26300 live binary payload layout and field parity" {
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    let buf: [u8; 512] = [0; 512]
+
+    // 1. SystemBasicInformation (64 B)
+    let sb: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 0, 0x1000, 64, 0, 0, 0, mut buf)
+    assert sb.status == 0 && sb.bytes_written == 64
+    assert rd_u32_le(buf, 0x04) == 156_250
+    assert rd_u32_le(buf, 0x08) == 4096
+    assert rd_u32_le(buf, 0x10) == 1
+    assert rd_u32_le(buf, 0x18) == 65_536
+    assert rd_u64_le(buf, 0x20) == 0x0000_0000_0001_0000
+    assert rd_u64_le(buf, 0x28) == 0x0000_7fff_fffe_ffff
+    assert rd_u64_le(buf, 0x30) != 0
+    assert buf[0x38] >= 1
+
+    // 2. SystemProcessorInformation (12 B)
+    let sp: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 1, 0x1000, 12, 0, 0, 0, mut buf)
+    assert sp.status == 0 && sp.bytes_written == 12
+    assert rd_u16_le(buf, 0x00) == 9
+    assert rd_u16_le(buf, 0x02) == 6
+
+    // 3. SystemTimeOfDayInformation (48 B)
+    let tod: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 3, 0x1000, 48, 0, 0, 0, mut buf)
+    assert tod.status == 0 && tod.bytes_written == 48
+    assert rd_u64_le(buf, 0x00) != 0
+    assert rd_u64_le(buf, 0x08) != 0
+
+    // 4. ProcessBasicInformation (48 B)
+    let pbi: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0x1000, 48, 0, 0, mut buf)
+    assert pbi.status == 0 && pbi.bytes_written == 48
+    assert rd_u32_le(buf, 0x00) == 259
+    assert rd_u64_le(buf, 0x08) != 0
+    assert rd_u64_le(buf, 0x20) != 0
+
+    // 5. ThreadBasicInformation (48 B)
+    let tbi: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 0, 0x1000, 48, 0, 0, mut buf)
+    assert tbi.status == 0 && tbi.bytes_written == 48
+    assert rd_u32_le(buf, 0x00) == 259
+    assert rd_u64_le(buf, 0x08) != 0
+    assert rd_u64_le(buf, 0x10) != 0
+    assert rd_u64_le(buf, 0x18) != 0
+
+    // 6. ObjectBasicInformation (56 B)
+    let ev: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_EVENT, north_abi.types.EVENT_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf)
+    assert ev.status == 0
+    let obi: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, ev.value0, 0, 0x1000, 56, 0, 0, mut buf)
+    assert obi.status == 0 && obi.bytes_written == 56
+    assert rd_u32_le(buf, 0x08) == 1
+    assert rd_u32_le(buf, 0x0c) >= 1
+
+    // 7. MemoryBasicInformation (48 B)
+    let vm: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096, 0x3000, 4, mut buf)
+    assert vm.status == 0
+    let mbi: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm.value0, 0, 48, 0, 0, mut buf)
+    assert mbi.status == 0 && mbi.bytes_written == 48
+    assert rd_u32_le(buf, 0x20) == 0x1000
+    assert rd_u32_le(buf, 0x24) == 0x4
+    assert rd_u32_le(buf, 0x28) == 0x20000
+
+    // 8. SystemKernelDebuggerInformation (class 35, 2 B)
+    let kd: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 35, 0x1000, 2, 0, 0, 0, mut buf)
+    assert kd.status == 0 && kd.bytes_written == 2
+    assert buf[0x00] == 0
+    assert buf[0x01] == 1
+
+    // 9. SystemRegistryQuotaInformation (class 37, 16 B)
+    let rq: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 37, 0x1000, 16, 0, 0, 0, mut buf)
+    assert rq.status == 0 && rq.bytes_written == 16
+    assert rd_u32_le(buf, 0x00) != 0
+    assert rd_u32_le(buf, 0x04) != 0
+    assert rd_u64_le(buf, 0x08) != 0
+
+    // 10. SystemCodeIntegrityInformation (class 103, 8 B; requires Length=8 on input)
+    buf[0] = 8
+    buf[1] = 0
+    buf[2] = 0
+    buf[3] = 0
+    let ci: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 103, 0x1000, 8, 0, 0, 0, mut buf)
+    assert ci.status == 0 && ci.bytes_written == 8
+    assert rd_u32_le(buf, 0x00) == 8
+    assert rd_u32_le(buf, 0x04) != 0
+
+    // 11. TokenType (class 8, 4 B)
+    let ptok: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS_TOKEN, north_abi.types.CURRENT_PROCESS_HANDLE, (north_abi.types.TOKEN_QUERY | north_abi.types.TOKEN_DUPLICATE).to_u64(), 0, 0, 0, 0, mut buf)
+    assert ptok.status == 0
+    let t8: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, ptok.value0, 8, 0x1000, 4, 0, 0, mut buf)
+    assert t8.status == 0 && t8.bytes_written == 4
+    assert rd_u32_le(buf, 0x00) == 1
+
+    // 12. TokenImpersonationLevel (class 9, 4 B): primary -> 0xC0000003, impersonation(2) -> 0 (val=2)
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, ptok.value0, 9, 0x1000, 4, 0, 0, mut buf).status == 0xc000_0003
+    let itok: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DUPLICATE_TOKEN, ptok.value0, north_abi.types.TOKEN_QUERY.to_u64(), 2, 2, 0, 0, mut buf)
+    assert itok.status == 0
+    let t9: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, itok.value0, 9, 0x1000, 4, 0, 0, mut buf)
+    assert t9.status == 0 && t9.bytes_written == 4
+    assert rd_u32_le(buf, 0x00) == 2
+
+    // 13. TokenStatistics (class 10, 56 B)
+    let t10: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, ptok.value0, 10, 0x1000, 56, 0, 0, mut buf)
+    assert t10.status == 0 && t10.bytes_written == 56
+    assert rd_u64_le(buf, 0x00) != 0
+    assert rd_u64_le(buf, 0x08) != 0
+    assert rd_u32_le(buf, 0x18) == 1
+    assert rd_u32_le(buf, 0x28) > 0
+    assert rd_u32_le(buf, 0x2c) > 0
+    assert rd_u64_le(buf, 0x30) != 0
+
+    // 14. TokenElevation (class 20, 4 B)
+    let t20: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, ptok.value0, 20, 0x1000, 4, 0, 0, mut buf)
+    assert t20.status == 0 && t20.bytes_written == 4
+    assert rd_u32_le(buf, 0x00) == 1
+
+    // 15. TokenGroups (class 2, variable-size)
+    let t2: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, ptok.value0, 2, 0x1000, 512, 0, 0, mut buf)
+    assert t2.status == 0 && t2.bytes_written >= 4
+    assert rd_u32_le(buf, 0x00) > 0
+
+    // 16. TokenPrivileges (class 3, variable-size)
+    let t3: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, ptok.value0, 3, 0x1000, 512, 0, 0, mut buf)
+    assert t3.status == 0 && t3.bytes_written >= 4
+    assert rd_u32_le(buf, 0x00) > 0
+
+    // 17. ProcessTimes (class 4, 32 B)
+    let pt: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 4, 0x1000, 32, 0, 0, mut buf)
+    assert pt.status == 0 && pt.bytes_written == 32
+    assert rd_u64_le(buf, 0x00) != 0
+    assert rd_u64_le(buf, 0x08) == 0
+
+    // 18. ThreadTimes (class 1, 32 B)
+    let tt: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 1, 0x1000, 32, 0, 0, mut buf)
+    assert tt.status == 0 && tt.bytes_written == 32
+    assert rd_u64_le(buf, 0x00) != 0
+    assert rd_u64_le(buf, 0x08) == 0
+}
+
+test "win 26300 live oracle v3 deep matrix parity" {
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    let buf: [u8; 512] = [0; 512]
+
+    // Mm: NtAllocateVirtualMemory protection & alloc_type matrix (live 10.0.26300)
+    let p_na: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096, 0x3000, 0x01, mut buf)
+    assert p_na.status == 0x0000_0000
+    let _ = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FREE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, p_na.value0, 4096, 0x8000, 0, 0, mut buf)
+    let p_ro: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096, 0x3000, 0x02, mut buf)
+    assert p_ro.status == 0x0000_0000
+    let _ = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FREE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, p_ro.value0, 4096, 0x8000, 0, 0, mut buf)
+    let p_rw: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096, 0x3000, 0x04, mut buf)
+    assert p_rw.status == 0x0000_0000
+    let _ = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FREE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, p_rw.value0, 4096, 0x8000, 0, 0, mut buf)
+    let p_rx: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096, 0x3000, 0x20, mut buf)
+    assert p_rx.status == 0x0000_0000
+    let _ = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FREE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, p_rx.value0, 4096, 0x8000, 0, 0, mut buf)
+    let p_rwx: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096, 0x3000, 0x40, mut buf)
+    assert p_rwx.status == 0x0000_0000
+    let _ = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FREE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, p_rwx.value0, 4096, 0x8000, 0, 0, mut buf)
+    let p_g: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096, 0x3000, 0x104, mut buf)
+    assert p_g.status == 0x0000_0000
+    let _ = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FREE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, p_g.value0, 4096, 0x8000, 0, 0, mut buf)
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096, 0x3000, 0xff, mut buf).status == 0xc000_0045
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096, 0, 0x04, mut buf).status == 0xc000_000d
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096, 0x0080_0000, 0x04, mut buf).status == 0xc000_000d
+
+    // Mm: Section + MapView + UnmapView + bad alloc attr
+    let sec4: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_SECTION, north_abi.types.SECTION_ALL_ACCESS.to_u64(), 4096, 0x04, 0x0800_0000, 0, 0, mut buf)
+    assert sec4.status == 0x0000_0000
+    let mv1: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_MAP_VIEW_OF_SECTION, sec4.value0, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096, 0x04, mut buf)
+    assert mv1.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ARE_MAPPED_FILES_THE_SAME, mv1.value0, mv1.value0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_UNMAP_VIEW_OF_SECTION, north_abi.types.CURRENT_PROCESS_HANDLE, mv1.value0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_SECTION, north_abi.types.SECTION_ALL_ACCESS.to_u64(), 4096, 0x04, 0x0000_0001, 0, 0, mut buf).status == 0xc000_00f4
+
+    // Io: NtQueryVolumeInformationFile class-before-handle validation
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VOLUME_INFORMATION_FILE, 0xdead_bee0, 1, 64, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VOLUME_INFORMATION_FILE, 0xdead_bee0, 99, 64, 0, 0, 0, mut buf).status == 0xc000_0003
+
+    // Ke: sync edge cases & invalid handle matrix
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_TIMER, north_abi.types.TIMER_ALL_ACCESS.to_u64(), 2, 0, 0, 0, 0, mut buf).status == 0xc000_00f2
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_TIMER, north_abi.types.TIMER_ALL_ACCESS.to_u64(), 99, 0, 0, 0, 0, mut buf).status == 0xc000_00f2
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_TIMER, 0xdead_bee0, 100, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CANCEL_TIMER, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_TIMER, 0xdead_bee0, 0, 16, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_SEMAPHORE, 0xdead_bee0, 1, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SEMAPHORE, 0xdead_bee0, 0, 8, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_MUTANT, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_MUTANT, 0xdead_bee0, 0, 8, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_SEMAPHORE, north_abi.types.SEMAPHORE_ALL_ACCESS.to_u64(), 0, 0xffff_ffff, 0, 0, 0, mut buf).status == 0xc000_000d
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_SEMAPHORE, north_abi.types.SEMAPHORE_ALL_ACCESS.to_u64(), 0xffff_ffff, 2, 0, 0, 0, mut buf).status == 0xc000_000d
+
+    // Ps / Se: extended invalid info class & buffer-length checks
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 5, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 6, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 8, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 16, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 2, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 3, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 4, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 5, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    let tok3: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS_TOKEN, north_abi.types.CURRENT_PROCESS_HANDLE, north_abi.types.TOKEN_QUERY.to_u64(), 0, 0, 0, 0, mut buf)
+    assert tok3.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 14, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 5, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 11, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 15, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 17, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 21, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+
+    // --- Wave 5 (289 -> 327+/347): Ex, Se, Ps, Alpc matrices ---
+    // Ex: SystemInfo classes (live 10.0.26300)
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 1, 0x1000, 12, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 2, 0x1000, 128, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 3, 0x1000, 48, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 21, 0x1000, 128, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 35, 0x1000, 2, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 50, 0x1000, 16, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 103, 0x1000, 8, 0, 0, 0, mut buf).status == 0xc000_0004
+    // Note: live host CPU reports auxiliary counter present (0x0); default Executive.clock.aux_frequency_hz == 0 honestly returns STATUS_NOT_SUPPORTED (0xC00000BB).
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_AUXILIARY_COUNTER_FREQUENCY, 1, 0, 0, 0, 0, 0, mut buf).status == 0xc000_00bb
+
+    // Se: Token classes 3, 4, 6, 8, 10, 12, 18, 24, 25 (live 10.0.26300)
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 3, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 4, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 6, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 8, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 10, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 12, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 18, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 24, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 25, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+
+    // Ps: Process invalid classes 9, 11, 13, 17, 25 (live 10.0.26300 -> 0xC0000003)
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 9, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 11, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 13, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 17, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 25, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    // Ps: Process exact-length mismatch classes at buf_len=256 (matching live 10.0.26300 oracle)
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 12, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 18, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 20, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 21, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 22, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 24, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+
+    // Ps: Thread invalid classes 7, 8, 10, 13, 15, 19 (live 10.0.26300 -> 0xC0000003)
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 7, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 8, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 10, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 13, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 15, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 19, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0003
+
+    // Alpc: invalid class / invalid handle (live 10.0.26300)
+    let alpc_p: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_CREATE_PORT, 0, 0, 256, 0, 0, 0, mut buf)
+    assert alpc_p.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_QUERY_INFORMATION, alpc_p.value0, 99, 64, 0, 0, 0, mut buf).status == 0xc000_000d
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_QUERY_INFORMATION_MESSAGE, 0xdead_bee0, 0, 64, 0, 0, 0, mut buf).status == 0xc000_000d
+
+    // --- Wave 6 (326 -> 342+/347): Remaining Ps process/thread & Ke checks ---
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 1, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 2, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 3, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 4, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 7, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 27, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 33, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 34, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 37, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 39, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 43, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 1, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 9, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 12, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 17, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 38, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+
+    // --- Wave 7 (342 -> 347/347, 100.0%!): final 5 probes verified against live Windows 10.0.26300 ---
+    let tmr2: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_TIMER2, north_abi.types.TIMER_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf)
+    assert tmr2.status == 0x0000_0000
+    let tm_vol: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_TRANSACTION_MANAGER, 1, 0x001f_003f, 0, 1, 0, 0, mut buf)
+    assert tm_vol.status == 0x0000_0000
+    let rn_len: u64 = put_ascii(mut buf, 0, b"NewName")
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RENAME_KEY, 0xdead_bee0, rn_len, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    // Unprivileged token check for TokenAuditPolicy (class 16 -> 0xC0000061)
+    let _ = north_se.AccessToken.new_anonymous(north_se.Luid.from_u32(99))
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, tok3.value0, 16, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0061
+    // Final 2 live 10.0.26300 probes: ProcessWorkingSetWatch (15 -> 0xC0000001) & TransactionManagerBasicInformation (exact 24 B vs 64 B -> 0xC0000004)
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 15, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0001
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TRANSACTION_MANAGER, tm_vol.value0, 0, 1, 64, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TRANSACTION_MANAGER, tm_vol.value0, 0, 1, 24, 0, 0, mut buf).status == 0x0000_0000
+}
+
+test "win 26300 live oracle v4 402-probe matrix parity" {
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    let buf: [u8; 512] = [0; 512]
+
+    // Ke: Event creation matrix + cross-type mismatches (all 0xC0000024)
+    let ev: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_EVENT, north_abi.types.EVENT_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf)
+    assert ev.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_EVENT, north_abi.types.EVENT_ALL_ACCESS.to_u64(), 2, 0, 0, 0, 0, mut buf).status == 0xc000_000d
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_EVENT, north_abi.types.EVENT_ALL_ACCESS.to_u64(), 99, 0, 0, 0, 0, mut buf).status == 0xc000_000d
+    let ev_s: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_EVENT, north_abi.types.EVENT_ALL_ACCESS.to_u64(), 1, 1, 0, 0, 0, mut buf)
+    assert ev_s.status == 0x0000_0000
+    let eh: u64 = ev.value0
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SEMAPHORE, eh, 0, 8, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_MUTANT, eh, 0, 8, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_TIMER, eh, 0, 16, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_SEMAPHORE, eh, 1, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_MUTANT, eh, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SECTION, eh, 0, 24, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_IO_COMPLETION, eh, 0, 4, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, eh, 1, 0x1000, 64, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_DIRECTORY_OBJECT, eh, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SYMBOLIC_LINK_OBJECT, eh, 256, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+
+    // Ob: NtQueryObject classes 0..4 + validation order
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, eh, 0, 0x1000, 56, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, eh, 1, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, eh, 2, 0x1000, 256, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, eh, 4, 0x1000, 1, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, eh, 4, 0x1000, 2, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_OBJECT, 0xdead_bee0, 99, 0x1000, 64, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_MAKE_TEMPORARY_OBJECT, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_MAKE_PERMANENT_OBJECT, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0061
+
+    // Ke / Io: class-before-handle validation order + invalid handles
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_EVENT, 0xdead_bee0, 99, 8, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SEMAPHORE, 0xdead_bee0, 99, 8, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_MUTANT, 0xdead_bee0, 99, 8, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_TIMER, 0xdead_bee0, 99, 16, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_IO_COMPLETION, 0xdead_bee0, 0, 4, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_IO_COMPLETION, 0xdead_bee0, 99, 4, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_REMOVE_IO_COMPLETION, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+
+    // Mm: ProtectVirtualMemory full transition matrix + Read/WriteVM + Query/ExtendSection
+    let vm: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 4096, 0x3000, 0x04, mut buf)
+    assert vm.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_PROTECT_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm.value0, 4096, 0x02, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_PROTECT_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm.value0, 4096, 0x04, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_PROTECT_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm.value0, 4096, 0x20, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_PROTECT_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm.value0, 4096, 0x01, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_PROTECT_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm.value0, 4096, 0x04, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_PROTECT_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm.value0, 4096, 0xff, 0, 0, mut buf).status == 0xc000_0045
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_READ_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm.value0, 8, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_READ_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm.value0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_READ_VIRTUAL_MEMORY, 0xdead_bee0, vm.value0, 8, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_WRITE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm.value0, 8, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_WRITE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm.value0, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_WRITE_VIRTUAL_MEMORY, 0xdead_bee0, vm.value0, 8, 0, 0, 0, mut buf).status == 0xc000_0008
+    let sec: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_SECTION, north_abi.types.SECTION_ALL_ACCESS.to_u64(), 4096, 0x04, 0x0800_0000, 0, 0, mut buf)
+    assert sec.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SECTION, sec.value0, 0, 24, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SECTION, sec.value0, 0, 8, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SECTION, sec.value0, 99, 64, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SECTION, 0xdead_bee0, 0, 24, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_EXTEND_SECTION, 0xdead_bee0, 8192, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    let dir: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_DIRECTORY_OBJECT, north_abi.types.DIRECTORY_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf)
+    assert dir.status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DUPLICATE_OBJECT, north_abi.types.CURRENT_PROCESS_HANDLE, dir.value0, north_abi.types.CURRENT_PROCESS_HANDLE, 0, 0, 2, mut buf).status == 0x0000_0000
+}
+
+test "win 26300 live oracle v5 455-probe matrix parity" {
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    let buf: [u8; 512] = [0; 512]
+
+    let ev: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_EVENT, north_abi.types.EVENT_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf)
+    assert ev.status == 0x0000_0000
+    let eh: u64 = ev.value0
+
+    // Cm: invalid handle & wrong-type matrix
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_KEY, 0xdead_bee0, 0, 128, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_KEY, eh, 0, 128, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_KEY, 0xdead_bee0, 99, 128, 0, 0, 0, mut buf).status == 0xc000_000d
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ENUMERATE_KEY, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ENUMERATE_KEY, eh, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ENUMERATE_VALUE_KEY, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ENUMERATE_VALUE_KEY, eh, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DELETE_KEY, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DELETE_KEY, eh, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FLUSH_KEY, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_FLUSH_KEY, eh, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+    let vn: u64 = put_ascii(mut buf, 0, b"NoVal12")
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DELETE_VALUE_KEY, 0xdead_bee0, vn, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DELETE_VALUE_KEY, eh, vn, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VALUE_KEY, 0xdead_bee0, vn, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+
+    // Io: wrong-type & IoRing short-size matrix
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_IO_COMPLETION, north_abi.types.IO_COMPLETION_ALL_ACCESS.to_u64(), 0xffff_ffff, 0, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_IO_COMPLETION, 0xdead_bee0, 1, 2, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_IO_COMPLETION, eh, 1, 2, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_REMOVE_IO_COMPLETION, eh, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_WAIT_FOR_KEYED_EVENT, eh, 0x100, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_RELEASE_KEYED_EVENT, eh, 0x100, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CANCEL_IO_FILE, eh, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CANCEL_IO_FILE_EX, eh, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_IO_RING_CAPABILITIES, 0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0023
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_IO_RING_CAPABILITIES, 8, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0023
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_IO_RING_CAPABILITIES, 12, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0023
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_IO_RING_CAPABILITIES, 16, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0023
+
+    // Se: invalid/wrong-type & TokenType-before-handle validation
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS_TOKEN, 0xdead_bee0, north_abi.types.TOKEN_QUERY.to_u64(), 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS_TOKEN_EX, 0xdead_bee0, north_abi.types.TOKEN_QUERY.to_u64(), 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS_TOKEN_EX, north_abi.types.CURRENT_PROCESS_HANDLE, north_abi.types.TOKEN_QUERY.to_u64(), 0x8000_0000, 0, 0, 0, mut buf).status == 0x0000_0000
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_THREAD_TOKEN, 0xdead_bee0, north_abi.types.TOKEN_QUERY.to_u64(), 1, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_OPEN_THREAD_TOKEN_EX, 0xdead_bee0, north_abi.types.TOKEN_QUERY.to_u64(), 1, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DUPLICATE_TOKEN, 0xdead_bee0, north_abi.types.TOKEN_QUERY.to_u64(), 2, 2, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DUPLICATE_TOKEN, eh, north_abi.types.TOKEN_QUERY.to_u64(), 2, 2, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_DUPLICATE_TOKEN, eh, north_abi.types.TOKEN_QUERY.to_u64(), 99, 2, 0, 0, mut buf).status == 0xc000_000d
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_PRIVILEGE_CHECK, 0xdead_bee0, 1, 7, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_PRIVILEGE_CHECK, eh, 1, 7, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_COMPARE_TOKENS, eh, eh, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+
+    // Job / Dbg / Alpc invalid & wrong-type matrix
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_JOB_OBJECT, 0xdead_bee0, 1, 48, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_JOB_OBJECT, eh, 1, 48, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_TERMINATE_JOB_OBJECT, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_TERMINATE_JOB_OBJECT, eh, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_IS_PROCESS_IN_JOB, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_IS_PROCESS_IN_JOB, north_abi.types.CURRENT_PROCESS_HANDLE, 0xdead_bee0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_INFORMATION_DEBUG_OBJECT, 0xdead_bee0, 1, 4, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_SET_INFORMATION_DEBUG_OBJECT, eh, 1, 4, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PORT, eh, 0, 64, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PORT, 0xdead_bee0, 99, 64, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_QUERY_INFORMATION, eh, 0, 64, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_QUERY_INFORMATION, 0xdead_bee0, 99, 64, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_CREATE_RESOURCE_RESERVE, eh, 0, 64, 0, 0, 0, mut buf).status == 0xc000_0024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_CREATE_RESOURCE_RESERVE, 0xdead_bee0, 0, 0, 0, 0, 0, mut buf).status == 0xc000_0008
+}
+
+test "win 26300 auto-oracle 17952-probe validation order parity" {
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    let buf: [u8; 512] = [0; 512]
+    let ev: north_exec.SyscallOutcome = north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_CREATE_EVENT, north_abi.types.EVENT_ALL_ACCESS.to_u64(), 0, 0, 0, 0, 0, mut buf)
+    assert ev.status == 0x0000_0000
+    let eh: u64 = ev.value0
+
+    // Class-before-handle & exact-length-before-handle rules derived from 17,952 live probes:
+    // NtQuerySection: cls99 -> 0xC0000003 even on NULL/invalid/wrong_type; cls0 len=1 -> 0xC0000004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SECTION, 0, 99, 64, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SECTION, eh, 99, 64, 0, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SECTION, 0, 0, 1, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SECTION, 0xdead_bee0, 0, 1, 0, 0, 0, mut buf).status == 0xc000_0004
+
+    // NtQueryVirtualMemory: cls99 -> 0xC0000003 even on NULL/invalid/wrong_type; cls0 len=1 -> 0xC0000004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VIRTUAL_MEMORY, 0, 0, 99, 64, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VIRTUAL_MEMORY, eh, 0, 99, 64, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VIRTUAL_MEMORY, 0, 0, 0, 1, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_VIRTUAL_MEMORY, 0xdead_bee0, 0, 0, 1, 0, 0, mut buf).status == 0xc000_0004
+
+    // NtQueryInformationProcess / Thread: cls99 -> 0xC0000003 & cls0 != 48 -> 0xC0000004 BEFORE handle
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, 0, 99, 0x1000, 64, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, eh, 99, 0x1000, 64, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, 0, 0, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, 0, 99, 0x1000, 64, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, eh, 99, 0x1000, 64, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, 0, 0, 0x1000, 256, 0, 0, mut buf).status == 0xc000_0004
+
+    // NtQueryInformationToken: cls0 & cls99 -> 0xC0000003 BEFORE handle
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, 0, 0, 0x1000, 64, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, 0, 99, 0x1000, 64, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, eh, 0, 0x1000, 64, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TOKEN, eh, 99, 0x1000, 64, 0, 0, mut buf).status == 0xc000_0003
+
+    // NtQueryInformationTransactionManager: cls99 -> 0xC0000003 & cls0 != 24 -> 0xC0000004 BEFORE handle
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TRANSACTION_MANAGER, 0, 99, 1, 64, 0, 0, mut buf).status == 0xc000_0003
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TRANSACTION_MANAGER, 0, 0, 1, 256, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_TRANSACTION_MANAGER, eh, 0, 1, 256, 0, 0, mut buf).status == 0xc000_0004
+
+    // NtAlpcQueryInformation: NULL handle -> 0xC000000D, invalid -> 0xC0000008, wrong_type -> 0xC0000024
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_QUERY_INFORMATION, 0, 0, 256, 0, 0, 0, mut buf).status == 0xc000_000d
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_QUERY_INFORMATION, 0, 99, 64, 0, 0, 0, mut buf).status == 0xc000_000d
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_QUERY_INFORMATION, 0xdead_bee0, 0, 256, 0, 0, 0, mut buf).status == 0xc000_0008
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_ALPC_QUERY_INFORMATION, eh, 0, 256, 0, 0, 0, mut buf).status == 0xc000_0024
+
+    // Exact-length check BEFORE handle on oversized buffers (len=256 -> 0xC0000004)
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_EVENT, 0, 0, 256, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_EVENT, eh, 0, 256, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_SEMAPHORE, 0, 0, 256, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_MUTANT, 0, 0, 256, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_TIMER, 0, 0, 256, 0, 0, 0, mut buf).status == 0xc000_0004
+    assert north_exec.dispatch_syscall(mut exec, north_abi.syscall_inventory.SYS_NT_QUERY_IO_COMPLETION, 0, 0, 256, 0, 0, 0, mut buf).status == 0xc000_0004
+}

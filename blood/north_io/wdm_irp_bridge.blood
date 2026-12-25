@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// WDM IRP -> FileStore bridge.
+// Translates real IRP major functions (CREATE, CLOSE, READ, WRITE, DEVICE_CONTROL,
+// QUERY_INFORMATION) into validated FileStore operations, updating IRP completion
+// status (IoStatus.Status) and bytes/disposition (IoStatus.Information).
+
+namespace north_io
+
+/// Builds a fresh single-stack WDM IRP targeting a FileStore file index.
+pub fn wdm_build_file_irp(
+    major_function: u8,
+    file_index: u32,
+    user_length: u64,
+    param0: u64,
+    param1: u64,
+    param2: u64,
+    param3: u64,
+) -> Result<Irp, IoError> {
+    let irp: Irp = Irp.new(major_function, 0, 0, user_length)?
+    irp.file_handle = file_index
+    irp.stack[0].file_id = file_index
+    irp.stack[0].param0 = param0
+    irp.stack[0].param1 = param1
+    irp.stack[0].param2 = param2
+    irp.stack[0].param3 = param3
+    .Ok(irp)
+}
+
+/// Dispatches a WDM IRP directly onto `store`, updating `irp.status`,
+/// `irp.information`, and `irp.completed`, and returning `IoStatusBlock`.
+///
+/// Stack parameter conventions (in `irp.stack[irp.current_location]`):
+/// - `IRP_MJ_CREATE`:            `user_length=path_len`, `param0=disposition`, `param1=attrs`, `param2=is_dir`, `param3=now_100ns`
+/// - `IRP_MJ_CLOSE`:             `file_handle=file_index`
+/// - `IRP_MJ_READ`:              `file_handle=file_index`, `user_length=req_len`, `param0=has_offset`, `param1=offset`
+/// - `IRP_MJ_WRITE`:             `file_handle=file_index`, `user_length=write_len`, `param0=has_offset`, `param1=offset`, `param2=now_100ns`
+/// - `IRP_MJ_DEVICE_CONTROL`:    `file_handle=file_index`, `param0=ioctl_code`, `param1=in_len`
+/// - `IRP_MJ_QUERY_INFORMATION`: `file_handle=file_index`, `user_length=out_len`, `param0=info_class`
+pub fn wdm_dispatch_irp_to_filestore(
+    mut store: FileStore,
+    mut irp: Irp,
+    mut data_buf: [u8],
+) -> IoStatusBlock {
+    if irp.major_function > IRP_MJ_MAXIMUM {
+        irp.complete(STATUS_INVALID_PARAMETER, 0)
+        return IoStatusBlock.new(STATUS_INVALID_PARAMETER, 0)
+    }
+    if irp.cancelled {
+        irp.complete(STATUS_CANCELLED, 0)
+        return IoStatusBlock.new(STATUS_CANCELLED, 0)
+    }
+    if irp.completed {
+        return IoStatusBlock.new(STATUS_INVALID_PARAMETER, 0)
+    }
+    if irp.current_location >= MAX_IRP_STACK_LOCATIONS {
+        irp.complete(STATUS_INVALID_PARAMETER, 0)
+        return IoStatusBlock.new(STATUS_INVALID_PARAMETER, 0)
+    }
+
+    let loc: IoStackLocation = irp.stack[irp.current_location]
+    let major: u8 = irp.major_function
+
+    if major == IRP_MJ_CREATE {
+        let plen: u64 = irp.user_length
+        if plen == 0 || plen > data_buf.len() {
+            irp.complete(STATUS_OBJECT_NAME_INVALID, 0)
+            return IoStatusBlock.new(STATUS_OBJECT_NAME_INVALID, 0)
+        }
+        let disp: u32 = loc.param0.to_u32()
+        let attrs: u32 = if loc.param1 == 0 { FILE_ATTRIBUTE_NORMAL } else { loc.param1.to_u32() }
+        let is_dir: bool = loc.param2 != 0
+        let now: u64 = loc.param3
+        match store.create_entry(data_buf[0..plen], disp, attrs, is_dir, now) {
+            .Ok(res) => {
+                irp.file_handle = res.index.to_u32()
+                irp.stack[irp.current_location].file_id = res.index.to_u32()
+                store.record_open_full(
+                    res.index,
+                    FILE_ACCESS_BIT_READ | FILE_ACCESS_BIT_WRITE,
+                    FILE_SHARE_ALL.to_u8(),
+                    false,
+                    res.index.to_u32(),
+                )
+                let info: u64 = res.information.to_u64()
+                irp.complete(STATUS_SUCCESS, info)
+                return IoStatusBlock.new(STATUS_SUCCESS, info)
+            }
+            .Err(e) => {
+                let st: u32 = e.to_ntstatus()
+                irp.complete(st, 0)
+                return IoStatusBlock.new(st, 0)
+            }
+        }
+    }
+
+    let file_idx: u64 = irp.file_handle.to_u64()
+
+    if major == IRP_MJ_CLOSE {
+        let st: u32 = store.close_open(file_idx, irp.file_handle, true)
+        irp.complete(st, 0)
+        return IoStatusBlock.new(st, 0)
+    }
+
+    if major == IRP_MJ_READ {
+        let req_len: u64 = irp.user_length
+        if req_len > data_buf.len() {
+            irp.complete(STATUS_INVALID_PARAMETER, 0)
+            return IoStatusBlock.new(STATUS_INVALID_PARAMETER, 0)
+        }
+        let has_off: bool = loc.param0 != 0
+        let off: u64 = loc.param1
+        match store.read_file_nt(file_idx, has_off, off, mut data_buf[0..req_len]) {
+            .Ok(n) => {
+                irp.complete(STATUS_SUCCESS, n)
+                return IoStatusBlock.new(STATUS_SUCCESS, n)
+            }
+            .Err(st) => {
+                irp.complete(st, 0)
+                return IoStatusBlock.new(st, 0)
+            }
+        }
+    }
+
+    if major == IRP_MJ_WRITE {
+        let wlen: u64 = irp.user_length
+        if wlen > data_buf.len() {
+            irp.complete(STATUS_INVALID_PARAMETER, 0)
+            return IoStatusBlock.new(STATUS_INVALID_PARAMETER, 0)
+        }
+        let has_off: bool = loc.param0 != 0
+        let off: u64 = loc.param1
+        let now: u64 = loc.param2
+        match store.write_file(file_idx, has_off, off, data_buf[0..wlen], now) {
+            .Ok(n) => {
+                irp.complete(STATUS_SUCCESS, n)
+                return IoStatusBlock.new(STATUS_SUCCESS, n)
+            }
+            .Err(e) => {
+                let st: u32 = e.to_ntstatus()
+                irp.complete(st, 0)
+                return IoStatusBlock.new(st, 0)
+            }
+        }
+    }
+
+    if major == IRP_MJ_DEVICE_CONTROL {
+        let ioctl: u32 = loc.param0.to_u32()
+        let in_len: u64 = loc.param1
+        if in_len > data_buf.len() {
+            irp.complete(STATUS_INVALID_PARAMETER, 0)
+            return IoStatusBlock.new(STATUS_INVALID_PARAMETER, 0)
+        }
+        let in_copy: [u8; 64] = [0; 64]
+        let clen: u64 = if in_len > 64 { 64 } else { in_len }
+        for i in 0..clen {
+            in_copy[i] = data_buf[i]
+        }
+        match store.device_io_control(file_idx, ioctl, in_copy[0..clen], mut data_buf) {
+            .Ok(n) => {
+                irp.complete(STATUS_SUCCESS, n)
+                return IoStatusBlock.new(STATUS_SUCCESS, n)
+            }
+            .Err(st) => {
+                irp.complete(st, 0)
+                return IoStatusBlock.new(st, 0)
+            }
+        }
+    }
+
+    if major == IRP_MJ_QUERY_INFORMATION {
+        let info_cls: u32 = loc.param0.to_u32()
+        let out_len: u64 = if irp.user_length > 0 { irp.user_length } else { data_buf.len() }
+        if out_len > data_buf.len() {
+            irp.complete(STATUS_INVALID_PARAMETER, 0)
+            return IoStatusBlock.new(STATUS_INVALID_PARAMETER, 0)
+        }
+        match store.query_information_file(file_idx, info_cls, mut data_buf[0..out_len]) {
+            .Ok(n) => {
+                irp.complete(STATUS_SUCCESS, n)
+                return IoStatusBlock.new(STATUS_SUCCESS, n)
+            }
+            .Err(st) => {
+                irp.complete(st, 0)
+                return IoStatusBlock.new(st, 0)
+            }
+        }
+    }
+
+    irp.complete(STATUS_NOT_IMPLEMENTED, 0)
+    IoStatusBlock.new(STATUS_NOT_IMPLEMENTED, 0)
+}

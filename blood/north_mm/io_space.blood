@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Kernel MMIO mapping table (MmMapIoSpace / MmUnmapIoSpace) and compact
+// pagefile swap-slot allocator/backing store.
+//
+// Zero-heap, pure Copy, freestanding-friendly leaf module.
+// Does NOT alter VirtualMemoryTable or AddressSpace struct layouts/sizes.
+
+namespace north_mm
+
+pub const MAX_MMIO_MAPPINGS: u64 = 32
+pub const MMIO_WINDOW_BASE: u64 = 0xFFFF_F000_0000_0000
+pub const MMIO_WINDOW_LIMIT: u64 = 0xFFFF_FFFF_FFFF_F000
+
+pub const MAX_SWAP_SLOTS: u64 = 64
+pub const SWAP_SLOT_BYTES: u64 = 128
+
+// ---------------------------------------------------------------------------
+// MemoryCachingType & MmioMappingTable
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+pub enum MemoryCachingType {
+    NonCached
+    Cached
+    WriteCombined
+}
+
+pub fn memory_caching_type_to_u32(ct: MemoryCachingType) -> u32 {
+    match ct {
+        .NonCached => 0
+        .Cached => 1
+        .WriteCombined => 2
+    }
+}
+
+pub fn memory_caching_type_from_u32(raw: u32) -> Option<MemoryCachingType> {
+    match raw {
+        0 => .Some(.NonCached)
+        1 => .Some(.Cached)
+        2 => .Some(.WriteCombined)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct MmioMapping {
+    pub virt_base: u64
+    pub phys_base: u64
+    pub mapped_size: u64
+    pub cache_type: MemoryCachingType
+    pub used: bool
+}
+
+fn empty_mmio_mapping() -> MmioMapping {
+    MmioMapping {
+        virt_base: 0,
+        phys_base: 0,
+        mapped_size: 0,
+        cache_type: .NonCached,
+        used: false,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct MmioMappingTable {
+    entries: [MmioMapping; 32]
+    active: u32
+    pad: u32
+}
+
+pub fn MmioMappingTable.new() -> MmioMappingTable {
+    MmioMappingTable {
+        entries: [empty_mmio_mapping(); 32],
+        active: 0,
+        pad: 0,
+    }
+}
+
+fn ranges_overlap_mmio(a_start: u64, a_size: u64, b_start: u64, b_size: u64) -> bool {
+    let a_end = a_start + a_size
+    let b_end = b_start + b_size
+    a_start < b_end && b_start < a_end
+}
+
+fn find_free_mmio_va(tbl: MmioMappingTable, mapped_size: u64) -> Option<u64> {
+    let candidate: u64 = MMIO_WINDOW_BASE
+    loop (attempt: u64 = 0) {
+        if attempt > MAX_MMIO_MAPPINGS {
+            break .None
+        }
+        if candidate > MMIO_WINDOW_LIMIT || MMIO_WINDOW_LIMIT - candidate < mapped_size {
+            break .None
+        }
+        let conflict_end_opt: Option<u64> = loop (i: u64 = 0) {
+            if i >= MAX_MMIO_MAPPINGS {
+                break .None
+            }
+            let e = tbl.entries[i]
+            if e.used && ranges_overlap_mmio(candidate, mapped_size, e.virt_base, e.mapped_size) {
+                break .Some(e.virt_base + e.mapped_size)
+            }
+            continue(i + 1)
+        }
+        if conflict_end_opt is .Some(end_va) {
+            candidate = end_va
+            continue(attempt + 1)
+        } else {
+            break .Some(candidate)
+        }
+    }
+}
+
+/// Map a physical MMIO range `[phys_addr, phys_addr + bytes)` into kernel
+/// virtual space (models `MmMapIoSpace`).
+/// - Aligns physical base down to 4 KiB and rounds span up to 4 KiB.
+/// - Rejects zero length, arithmetic overflow, and conflicting cache types
+///   on overlapping physical ranges.
+/// - Preserves sub-page offset in the returned virtual address.
+pub fn MmioMappingTable.map_io_space(
+    mut tbl: MmioMappingTable,
+    phys_addr: u64,
+    bytes: u64,
+    cache_type: MemoryCachingType,
+) -> Result<u64, u32> {
+    if bytes == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if bytes > 0xFFFF_FFFF_FFFF_FFFF - phys_addr {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let phys_base: u64 = align_down(phys_addr, PAGE_SIZE)
+    let .Some(phys_end) = align_up(phys_addr + bytes, PAGE_SIZE) else {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let page_offset: u64 = phys_addr - phys_base
+    let mapped_size: u64 = phys_end - phys_base
+
+    // Reject overlapping physical ranges with conflicting cache attributes.
+    for i in 0..MAX_MMIO_MAPPINGS {
+        let e = tbl.entries[i]
+        if e.used && ranges_overlap_mmio(phys_base, mapped_size, e.phys_base, e.mapped_size) {
+            if e.cache_type != cache_type {
+                return .Err(STATUS_CONFLICTING_ADDRESSES)
+            }
+        }
+    }
+
+    let slot_opt: Option<u64> = loop (i: u64 = 0) {
+        if i >= MAX_MMIO_MAPPINGS {
+            break .None
+        }
+        if !tbl.entries[i].used {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let .Some(slot) = slot_opt else {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let .Some(virt_base) = find_free_mmio_va(tbl, mapped_size) else {
+        return .Err(STATUS_NO_MEMORY)
+    }
+
+    tbl.entries[slot] = MmioMapping {
+        virt_base,
+        phys_base,
+        mapped_size,
+        cache_type,
+        used: true,
+    }
+    tbl.active += 1
+    .Ok(virt_base + page_offset)
+}
+
+/// Unmap an active MMIO mapping (models `MmUnmapIoSpace`).
+pub fn MmioMappingTable.unmap_io_space(
+    mut tbl: MmioMappingTable,
+    va: u64,
+    bytes: u64,
+) -> Result<(), u32> {
+    if va == 0 || bytes == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let idx_opt: Option<u64> = loop (i: u64 = 0) {
+        if i >= MAX_MMIO_MAPPINGS {
+            break .None
+        }
+        let e = tbl.entries[i]
+        if e.used && va >= e.virt_base && va < e.virt_base + e.mapped_size {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let .Some(idx) = idx_opt else {
+        return .Err(STATUS_NOT_MAPPED_VIEW)
+    }
+    let e = tbl.entries[idx]
+    let remaining: u64 = (e.virt_base + e.mapped_size) - va
+    if bytes > remaining {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    tbl.entries[idx] = empty_mmio_mapping()
+    if tbl.active > 0 {
+        tbl.active -= 1
+    }
+    .Ok(())
+}
+
+pub fn MmioMappingTable.lookup_phys(tbl: MmioMappingTable, va: u64) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= MAX_MMIO_MAPPINGS {
+            break .None
+        }
+        let e = tbl.entries[i]
+        if e.used && va >= e.virt_base && va < e.virt_base + e.mapped_size {
+            break .Some(e.phys_base + (va - e.virt_base))
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn MmioMappingTable.lookup_cache_type(tbl: MmioMappingTable, va: u64) -> Option<MemoryCachingType> {
+    loop (i: u64 = 0) {
+        if i >= MAX_MMIO_MAPPINGS {
+            break .None
+        }
+        let e = tbl.entries[i]
+        if e.used && va >= e.virt_base && va < e.virt_base + e.mapped_size {
+            break .Some(e.cache_type)
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn MmioMappingTable.active_count(tbl: MmioMappingTable) -> u64 {
+    tbl.active.to_u64()
+}
+
+// ---------------------------------------------------------------------------
+// PagefileSwapTable (compact zero-heap swap-slot allocator & backing store)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+pub struct SwapSlotMeta {
+    pub page_va: u64
+    pub owner_pid: u32
+    pub data_len: u32
+    pub used: bool
+    pub written: bool
+    pub pad0: u16
+    pub pad1: u32
+}
+
+fn empty_swap_meta() -> SwapSlotMeta {
+    SwapSlotMeta {
+        page_va: 0,
+        owner_pid: 0,
+        data_len: 0,
+        used: false,
+        written: false,
+        pad0: 0,
+        pad1: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct PagefileSwapTable {
+    meta: [SwapSlotMeta; 64]
+    data: [u8; 8192]
+    used_count: u32
+    pad: u32
+}
+
+pub fn PagefileSwapTable.new() -> PagefileSwapTable {
+    PagefileSwapTable {
+        meta: [empty_swap_meta(); 64],
+        data: [0u8; 8192],
+        used_count: 0,
+        pad: 0,
+    }
+}
+
+pub fn PagefileSwapTable.alloc_slot(
+    mut tbl: PagefileSwapTable,
+    page_va: u64,
+    owner_pid: u32,
+) -> Result<u32, u32> {
+    if page_va == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let slot_opt: Option<u64> = loop (i: u64 = 0) {
+        if i >= MAX_SWAP_SLOTS {
+            break .None
+        }
+        if !tbl.meta[i].used {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let .Some(slot) = slot_opt else {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    tbl.meta[slot] = SwapSlotMeta {
+        page_va,
+        owner_pid,
+        data_len: 0,
+        used: true,
+        written: false,
+        pad0: 0,
+        pad1: 0,
+    }
+    tbl.used_count += 1
+    .Ok(slot.to_u32())
+}
+
+pub fn PagefileSwapTable.write_slot(
+    mut tbl: PagefileSwapTable,
+    slot: u32,
+    bytes: [u8],
+) -> Result<u64, u32> {
+    let idx: u64 = slot.to_u64()
+    if idx >= MAX_SWAP_SLOTS {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if !tbl.meta[idx].used {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let n: u64 = bytes.len()
+    if n > SWAP_SLOT_BYTES {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let base_off: u64 = idx * SWAP_SLOT_BYTES
+    for i in 0..n {
+        tbl.data[base_off + i] = bytes[i]
+    }
+    for i in n..SWAP_SLOT_BYTES {
+        tbl.data[base_off + i] = 0
+    }
+    tbl.meta[idx].data_len = n.to_u32()
+    tbl.meta[idx].written = true
+    .Ok(n)
+}
+
+pub fn PagefileSwapTable.read_slot(
+    tbl: PagefileSwapTable,
+    slot: u32,
+    mut out: [u8],
+) -> Result<u64, u32> {
+    let idx: u64 = slot.to_u64()
+    if idx >= MAX_SWAP_SLOTS {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if !tbl.meta[idx].used {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if !tbl.meta[idx].written {
+        return .Err(STATUS_END_OF_FILE)
+    }
+    let n: u64 = tbl.meta[idx].data_len.to_u64()
+    if out.len() < n {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let base_off: u64 = idx * SWAP_SLOT_BYTES
+    for i in 0..n {
+        out[i] = tbl.data[base_off + i]
+    }
+    .Ok(n)
+}
+
+pub fn PagefileSwapTable.free_slot(
+    mut tbl: PagefileSwapTable,
+    slot: u32,
+) -> Result<(), u32> {
+    let idx: u64 = slot.to_u64()
+    if idx >= MAX_SWAP_SLOTS {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if !tbl.meta[idx].used {
+        return .Err(STATUS_MEMORY_NOT_ALLOCATED)
+    }
+    let base_off: u64 = idx * SWAP_SLOT_BYTES
+    for i in 0..SWAP_SLOT_BYTES {
+        tbl.data[base_off + i] = 0
+    }
+    tbl.meta[idx] = empty_swap_meta()
+    if tbl.used_count > 0 {
+        tbl.used_count -= 1
+    }
+    .Ok(())
+}
+
+pub fn PagefileSwapTable.slot_info(
+    tbl: PagefileSwapTable,
+    slot: u32,
+) -> Option<(u64, u32, u32, bool)> {
+    let idx: u64 = slot.to_u64()
+    if idx >= MAX_SWAP_SLOTS || !tbl.meta[idx].used {
+        return .None
+    }
+    let m = tbl.meta[idx]
+    .Some((m.page_va, m.owner_pid, m.data_len, m.written))
+}
+
+pub fn PagefileSwapTable.used_slots(tbl: PagefileSwapTable) -> u32 {
+    tbl.used_count
+}
+
+pub fn PagefileSwapTable.free_slots(tbl: PagefileSwapTable) -> u32 {
+    MAX_SWAP_SLOTS.to_u32() - tbl.used_count
+}
+
+pub fn PagefileSwapTable.integrity_check(tbl: PagefileSwapTable) -> bool {
+    let counted: u32 = 0
+    for i in 0..MAX_SWAP_SLOTS {
+        let m = tbl.meta[i]
+        if m.used {
+            if m.page_va == 0 || m.data_len.to_u64() > SWAP_SLOT_BYTES {
+                return false
+            }
+            counted += 1
+        } else {
+            if m.page_va != 0 || m.owner_pid != 0 || m.data_len != 0 || m.written {
+                return false
+            }
+        }
+    }
+    counted == tbl.used_count
+}

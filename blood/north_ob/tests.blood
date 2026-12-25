@@ -1,0 +1,594 @@
+namespace north_ob
+
+// Comprehensive unit tests for blood/north_ob (Object Manager).
+
+priv fn read_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn read_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn expect_name(r: Result<FixedName, u32>) -> FixedName {
+    match r {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            FixedName.empty()
+        },
+    }
+}
+
+priv fn expect_path(r: Result<FixedPath, u32>) -> FixedPath {
+    match r {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            FixedPath.empty()
+        },
+    }
+}
+
+priv fn expect_u32(r: Result<u32, u32>) -> u32 {
+    match r {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            0u32
+        },
+    }
+}
+
+priv fn expect_u64(r: Result<u64, u32>) -> u64 {
+    match r {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            0u64
+        },
+    }
+}
+
+priv fn expect_bool(r: Result<bool, u32>) -> bool {
+    match r {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            false
+        },
+    }
+}
+
+priv fn expect_pair(r: Result<(u32, u64), u32>) -> (u32, u64) {
+    match r {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            (0u32, 0u64)
+        },
+    }
+}
+
+priv fn expect_inspect(r: Result<HandleInspect, u32>) -> HandleInspect {
+    match r {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            HandleInspect {
+                object_id: INVALID_OBJECT_ID,
+                object_type: ObjectType.Event,
+                granted_access: 0u32,
+                handle_flags: 0u32,
+                is_pseudo: false,
+            }
+        },
+    }
+}
+
+priv fn expect_dup(r: Result<DuplicateResult, u32>) -> DuplicateResult {
+    match r {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            DuplicateResult {
+                target_handle: 0u64,
+                source_closed: false,
+                close_result: CloseResult.err(STATUS_UNSUCCESSFUL),
+            }
+        },
+    }
+}
+
+priv fn expect_dir_query(r: Result<DirQueryEntry, u32>) -> DirQueryEntry {
+    match r {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            DirQueryEntry {
+                next_index: 0u32,
+                object_type: ObjectType.Event,
+                object_id: INVALID_OBJECT_ID,
+                name_len: 0u16,
+            }
+        },
+    }
+}
+
+priv fn expect_ns(r: Result<ObjectNamespace, u32>) -> ObjectNamespace {
+    match r {
+        .Ok(v) => v,
+        .Err(_) => {
+            assert false
+            ObjectNamespace {
+                dirs: [ObjectDirectory.empty(); 8],
+                symlinks: [SymbolicLinkEntry.empty(); 16],
+                private_ns: [PrivateNamespaceEntry.empty(); 8],
+                root_object_id: INVALID_OBJECT_ID,
+                dir_count: 0u32,
+                symlink_count: 0u32,
+                private_ns_count: 0u32,
+            }
+        },
+    }
+}
+
+test "abi header layouts and handle flag constants" {
+    assert std.mem.size_of<UnicodeStringHeader>() == 16u64
+    assert std.mem.size_of<ObjectAttributesHeader>() == 48u64
+
+    let us = UnicodeStringHeader { length: 4u16, maximum_length: 6u16, pad: 0u32, buffer: 0x1000u64 }
+    assert UnicodeStringHeader.structurally_valid(us)
+    assert !UnicodeStringHeader.structurally_valid(UnicodeStringHeader { length: 3u16, maximum_length: 6u16, pad: 0u32, buffer: 0x1000u64 })
+    assert !UnicodeStringHeader.structurally_valid(UnicodeStringHeader { length: 6u16, maximum_length: 4u16, pad: 0u32, buffer: 0x1000u64 })
+    assert !UnicodeStringHeader.structurally_valid(UnicodeStringHeader { length: 2u16, maximum_length: 4u16, pad: 0u32, buffer: 0u64 })
+    assert UnicodeStringHeader.structurally_valid(UnicodeStringHeader.empty())
+
+    let oa = ObjectAttributesHeader.empty()
+    assert oa.length == 48u32
+    assert ObjectAttributesHeader.structurally_valid(oa)
+    assert !ObjectAttributesHeader.structurally_valid(ObjectAttributesHeader { length: 44u32, pad0: 0u32, root_directory: 0u64, object_name: 0u64, attributes: 0u32, pad1: 0u32, security_descriptor: 0u64, security_quality_of_service: 0u64 })
+
+    assert HANDLE_FLAG_INHERIT == 1u32
+    assert HANDLE_FLAG_PROTECT_FROM_CLOSE == 2u32
+    assert OBJ_PROTECT_CLOSE == 1u32
+    assert OBJ_INHERIT == 2u32
+    assert handle_flags_to_obj_attrs(HANDLE_FLAG_INHERIT) == OBJ_INHERIT
+    assert handle_flags_to_obj_attrs(HANDLE_FLAG_PROTECT_FROM_CLOSE) == OBJ_PROTECT_CLOSE
+    assert obj_attrs_to_handle_flags(OBJ_INHERIT | OBJ_PROTECT_CLOSE) == (HANDLE_FLAG_INHERIT | HANDLE_FLAG_PROTECT_FROM_CLOSE)
+}
+
+test "object type round trip covers all 17 types" {
+    let seen: u32 = 0u32
+    for i in 0u8..17u8 {
+        if ObjectType.from_index(i) is .Some(ot) {
+            assert ObjectType.to_index(ot) == i
+            assert ObjectType.valid_access_mask(ot) != 0u32
+            assert ObjectType.name_utf16_bytes(ot) > 0u16
+            seen = seen + 1u32
+        }
+    }
+    assert seen == 17u32
+    assert ObjectType.from_index(17u8) is .None
+}
+
+test "fixed name utf16 decoding folding and validation" {
+    let a = expect_name(FixedName.from_ascii("EventOne"))
+    let b = expect_name(FixedName.from_ascii("eventone"))
+    assert FixedName.eq_nt(a, b, true)
+    assert !FixedName.eq_nt(a, b, false)
+
+    // Latin-1 Ä (0x00C4) vs ä (0x00E4)
+    let u_upper: [u16; 1] = [0x00C4u16]
+    let u_lower: [u16; 1] = [0x00E4u16]
+    let nu = expect_name(FixedName.from_utf16(u_upper[0u64..1u64]))
+    let nl = expect_name(FixedName.from_utf16(u_lower[0u64..1u64]))
+    assert FixedName.eq_nt(nu, nl, true)
+    assert !FixedName.eq_nt(nu, nl, false)
+
+    // Greek final sigma ς (0x03C2) folds to Σ (0x03A3)
+    assert fold_bmp_upper(0x03C2u16) == 0x03A3u16
+    // Cyrillic я (0x044F) folds to Я (0x042F)
+    assert fold_bmp_upper(0x044Fu16) == 0x042Fu16
+
+    // Odd byte count, backslash, empty, lone surrogate rejected
+    let odd: [u8; 3] = [0x41u8, 0x00u8, 0x42u8]
+    assert FixedName.from_utf16_le_bytes(odd[0u64..3u64]) is .Err(st1) && st1 == STATUS_OBJECT_NAME_INVALID
+    assert FixedName.from_ascii("") is .Err(st2) && st2 == STATUS_OBJECT_NAME_INVALID
+    assert FixedName.from_ascii("A\\B") is .Err(st3) && st3 == STATUS_OBJECT_NAME_INVALID
+    let lone: [u16; 1] = [0xD800u16]
+    assert FixedName.from_utf16(lone[0u64..1u64]) is .Err(st4) && st4 == STATUS_OBJECT_NAME_INVALID
+}
+
+test "path splitting extracts components" {
+    let p = expect_path(FixedPath.from_ascii("\\BaseNamedObjects\\Sub\\MyEvent"))
+    let cur = PathCursor.new(p)
+    let c = FixedName.empty()
+
+    assert next_path_component(p, mut cur, mut c) == STATUS_SUCCESS
+    assert FixedName.eq_nt(c, expect_name(FixedName.from_ascii("BaseNamedObjects")), false)
+    assert path_cursor_has_more(p, cur)
+
+    assert next_path_component(p, mut cur, mut c) == STATUS_SUCCESS
+    assert FixedName.eq_nt(c, expect_name(FixedName.from_ascii("Sub")), false)
+    assert path_cursor_has_more(p, cur)
+
+    assert next_path_component(p, mut cur, mut c) == STATUS_SUCCESS
+    assert FixedName.eq_nt(c, expect_name(FixedName.from_ascii("MyEvent")), false)
+    assert !path_cursor_has_more(p, cur)
+
+    assert next_path_component(p, mut cur, mut c) == STATUS_NO_MORE_ENTRIES
+}
+
+test "handle alloc resolve close and generation reuse" {
+    let table = HandleTable.new()
+    let (oid, h1) = expect_pair(HandleTable.create_object_with_handle(mut table, .Event, 42u64, 7u64, false, 0x0003u32, 0u32))
+    assert expect_u32(HandleTable.object_ref_count(table, oid)) == 1u32
+    assert expect_u32(HandleTable.object_handle_count(table, oid)) == 1u32
+    assert expect_u64(HandleTable.object_payload_id(table, oid)) == 42u64
+    assert expect_u32(HandleTable.resolve_handle(table, h1, .Event, 0x0002u32)) == oid
+    assert HandleTable.resolve_handle(table, h1, .Event, 0x0004u32) is .Err(e1) && e1 == STATUS_ACCESS_DENIED
+    assert HandleTable.resolve_handle(table, h1, .Mutant, 0x0001u32) is .Err(e2) && e2 == STATUS_OBJECT_TYPE_MISMATCH
+
+    let cr = HandleTable.close_handle(mut table, h1)
+    assert cr.status == STATUS_SUCCESS
+    assert cr.object_type == .Event
+    assert cr.payload_id == 42u64
+    assert cr.last_handle
+    assert cr.last_ref
+    assert table.live_objects == 0u32
+    assert table.live_handles == 0u32
+
+    // Reusing slot bumps generation so stale handle remains invalid.
+    let (_, h2) = expect_pair(HandleTable.create_object_with_handle(mut table, .Event, 99u64, 0u64, false, 0x0001u32, 0u32))
+    assert h1 != h2
+    assert HandleTable.resolve_handle(table, h1, .Event, 0x0001u32) is .Err(e3) && e3 == STATUS_INVALID_HANDLE
+    assert HandleTable.resolve_handle(table, h2, .Event, 0x0001u32) is .Ok(_)
+    assert HandleTable.close_handle(mut table, h1).status == STATUS_INVALID_HANDLE
+}
+
+test "protect from close blocks close until cleared" {
+    let table = HandleTable.new()
+    let (oid, h) = expect_pair(HandleTable.create_object_with_handle(mut table, .Semaphore, 11u64, 0u64, false, 0x0003u32, HANDLE_FLAG_PROTECT_FROM_CLOSE))
+    let cr1 = HandleTable.close_handle(mut table, h)
+    assert cr1.status == STATUS_HANDLE_NOT_CLOSABLE
+    assert expect_u32(HandleTable.object_handle_count(table, oid)) == 1u32
+    assert expect_u32(HandleTable.object_ref_count(table, oid)) == 1u32
+
+    assert HandleTable.set_handle_flags(mut table, h, 0u32) == STATUS_SUCCESS
+    assert expect_u32(HandleTable.query_handle_flags(table, h)) == 0u32
+    let cr2 = HandleTable.close_handle(mut table, h)
+    assert cr2.status == STATUS_SUCCESS
+    assert cr2.last_ref
+}
+
+test "pseudo handles inspect compare and duplicate" {
+    let table = HandleTable.new()
+    let pi = expect_inspect(HandleTable.inspect_handle(table, CURRENT_PROCESS_HANDLE))
+    assert pi.is_pseudo && pi.object_type == .Process
+    let ti = expect_inspect(HandleTable.inspect_handle(table, CURRENT_THREAD_HANDLE))
+    assert ti.is_pseudo && ti.object_type == .Thread
+    assert HandleTable.close_handle(mut table, CURRENT_PROCESS_HANDLE).status == STATUS_INVALID_HANDLE
+    assert HandleTable.compare_objects(table, CURRENT_PROCESS_HANDLE, CURRENT_PROCESS_HANDLE) == STATUS_SUCCESS
+    assert HandleTable.compare_objects(table, CURRENT_PROCESS_HANDLE, CURRENT_THREAD_HANDLE) == STATUS_NOT_SAME_OBJECT
+
+    let dup_proc = expect_dup(HandleTable.duplicate_object(mut table, CURRENT_PROCESS_HANDLE, 0u32, 0u32, DUPLICATE_SAME_ACCESS))
+    assert dup_proc.target_handle != 0u64
+    let di = expect_inspect(HandleTable.inspect_handle(table, dup_proc.target_handle))
+    assert !di.is_pseudo && di.object_type == .Process && di.granted_access == FULL_OBJECT_ACCESS
+    assert HandleTable.close_handle(mut table, dup_proc.target_handle).status == STATUS_SUCCESS
+}
+
+test "duplicate object validation access and close source protect interaction" {
+    let table = HandleTable.new()
+    let (oid, src) = expect_pair(HandleTable.create_object_with_handle(mut table, .Event, 5u64, 0u64, false, 0x0003u32, HANDLE_FLAG_INHERIT))
+
+    // Unknown option bits rejected.
+    assert HandleTable.duplicate_object(mut table, src, 0x0001u32, 0u32, 0x80u32) is .Err(e1) && e1 == STATUS_INVALID_PARAMETER
+    // Expanding access without DUPLICATE_SAME_ACCESS denied.
+    assert HandleTable.duplicate_object(mut table, src, 0x0007u32, 0u32, 0u32) is .Err(e2) && e2 == STATUS_ACCESS_DENIED
+
+    // Subset access + SAME_ATTRIBUTES works.
+    let d1 = expect_dup(HandleTable.duplicate_object(mut table, src, 0x0001u32, 0u32, DUPLICATE_SAME_ATTRIBUTES))
+    assert expect_u32(HandleTable.query_handle_flags(table, d1.target_handle)) == HANDLE_FLAG_INHERIT
+    assert HandleTable.compare_objects(table, src, d1.target_handle) == STATUS_SUCCESS
+    assert expect_u32(HandleTable.object_handle_count(table, oid)) == 2u32
+
+    // Protect source and duplicate with DUPLICATE_CLOSE_SOURCE (NT-OB-0040): succeeds, source stays open.
+    assert HandleTable.set_handle_flags(mut table, src, HANDLE_FLAG_PROTECT_FROM_CLOSE) == STATUS_SUCCESS
+    let d2 = expect_dup(HandleTable.duplicate_object(mut table, src, 0u32, 0u32, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE))
+    assert !d2.source_closed
+    assert expect_u32(HandleTable.object_handle_count(table, oid)) == 3u32
+    assert HandleTable.close_handle(mut table, src).status == STATUS_HANDLE_NOT_CLOSABLE
+
+    // Unprotect source and duplicate with DUPLICATE_CLOSE_SOURCE: source closes.
+    assert HandleTable.set_handle_flags(mut table, src, 0u32) == STATUS_SUCCESS
+    let d3 = expect_dup(HandleTable.duplicate_object(mut table, src, 0u32, 0u32, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE))
+    assert d3.source_closed
+    assert HandleTable.inspect_handle(table, src) is .Err(e3) && e3 == STATUS_INVALID_HANDLE
+    assert expect_u32(HandleTable.object_handle_count(table, oid)) == 3u32
+
+    let _ = HandleTable.close_handle(mut table, d1.target_handle)
+    let _ = HandleTable.close_handle(mut table, d2.target_handle)
+    let _ = HandleTable.close_handle(mut table, d3.target_handle)
+    assert table.live_objects == 0u32
+}
+
+test "directory create open query and path syntax rules" {
+    let table = HandleTable.new()
+    let ns = expect_ns(ObjectNamespace.new(mut table))
+
+    let dir_path = expect_path(FixedPath.from_ascii("\\Base"))
+    let h_base = expect_u64(ObjectNamespace.create_directory(mut ns, mut table, 0u64, dir_path, OBJ_CASE_INSENSITIVE, DIRECTORY_ALL_ACCESS))
+
+    // Collision without OBJ_OPENIF, reopen with OBJ_OPENIF.
+    let dir_lower = expect_path(FixedPath.from_ascii("\\base"))
+    assert ObjectNamespace.create_directory(mut ns, mut table, 0u64, dir_lower, OBJ_CASE_INSENSITIVE, DIRECTORY_ALL_ACCESS) is .Err(e1) && e1 == STATUS_OBJECT_NAME_COLLISION
+    // Case-sensitive mismatch allows distinct name.
+    let h_lower = expect_u64(ObjectNamespace.create_directory(mut ns, mut table, 0u64, dir_lower, 0u32, DIRECTORY_ALL_ACCESS))
+    assert HandleTable.compare_objects(table, h_base, h_lower) == STATUS_NOT_SAME_OBJECT
+
+    let h_openif = expect_u64(ObjectNamespace.create_directory(mut ns, mut table, 0u64, dir_path, OBJ_OPENIF, DIRECTORY_ALL_ACCESS))
+    assert HandleTable.compare_objects(table, h_base, h_openif) == STATUS_SUCCESS
+
+    // Root-relative create and absolute-with-root rejection (NT-OB-0046).
+    let rel = expect_path(FixedPath.from_ascii("Child"))
+    let h_child = expect_u64(ObjectNamespace.create_directory(mut ns, mut table, h_base, rel, OBJ_CASE_INSENSITIVE, DIRECTORY_ALL_ACCESS))
+    assert ObjectNamespace.create_directory(mut ns, mut table, h_base, dir_path, OBJ_CASE_INSENSITIVE, DIRECTORY_ALL_ACCESS) is .Err(e2) && e2 == STATUS_OBJECT_PATH_SYNTAX_BAD
+
+    // Missing intermediate directory -> STATUS_OBJECT_PATH_NOT_FOUND.
+    let bad_mid = expect_path(FixedPath.from_ascii("\\NoSuch\\Child"))
+    assert ObjectNamespace.open_directory(ns, mut table, 0u64, bad_mid, OBJ_CASE_INSENSITIVE, DIRECTORY_QUERY) is .Err(e3) && e3 == STATUS_OBJECT_PATH_NOT_FOUND
+    // Zero desired access open denied (NT-OB-0049).
+    assert ObjectNamespace.open_directory(ns, mut table, 0u64, dir_path, OBJ_CASE_INSENSITIVE, 0u32) is .Err(e4) && e4 == STATUS_ACCESS_DENIED
+    // Empty path open rejected, empty path create allowed.
+    assert ObjectNamespace.open_directory(ns, mut table, 0u64, FixedPath.empty(), 0u32, DIRECTORY_QUERY) is .Err(e5) && e5 == STATUS_OBJECT_PATH_SYNTAX_BAD
+    let h_anon = expect_u64(ObjectNamespace.create_directory(mut ns, mut table, 0u64, FixedPath.empty(), 0u32, 0u32))
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_anon)
+
+    // Query directory returns Child.
+    let entry_name = FixedName.empty()
+    let qe = expect_dir_query(ObjectNamespace.query_directory(ns, table, h_base, 0u32, mut entry_name))
+    assert qe.object_type == .Directory
+    assert FixedName.eq_nt(entry_name, expect_name(FixedName.from_ascii("Child")), false)
+    assert ObjectNamespace.query_directory(ns, table, h_base, qe.next_index, mut entry_name) is .Err(e6) && e6 == STATUS_NO_MORE_ENTRIES
+
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_child)
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_openif)
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_lower)
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_base)
+}
+
+test "symlink resolution multihop openlink dont_reparse and loop detection" {
+    let table = HandleTable.new()
+    let ns = expect_ns(ObjectNamespace.new(mut table))
+
+    let real_dir = expect_path(FixedPath.from_ascii("\\Real"))
+    let h_real = expect_u64(ObjectNamespace.create_directory(mut ns, mut table, 0u64, real_dir, OBJ_PERMANENT | OBJ_CASE_INSENSITIVE, DIRECTORY_ALL_ACCESS))
+    let h_sub = expect_u64(ObjectNamespace.create_directory(mut ns, mut table, h_real, expect_path(FixedPath.from_ascii("Leaf")), OBJ_PERMANENT | OBJ_CASE_INSENSITIVE, DIRECTORY_ALL_ACCESS))
+
+    // Chain: \Link2 -> \Link1 -> \Real
+    let h_l1 = expect_u64(ObjectNamespace.create_symlink(mut ns, mut table, 0u64, expect_path(FixedPath.from_ascii("\\Link1")), expect_path(FixedPath.from_ascii("\\Real")), OBJ_PERMANENT, SYMBOLIC_LINK_ALL_ACCESS))
+    let h_l2 = expect_u64(ObjectNamespace.create_symlink(mut ns, mut table, 0u64, expect_path(FixedPath.from_ascii("\\Link2")), expect_path(FixedPath.from_ascii("\\Link1")), OBJ_PERMANENT, SYMBOLIC_LINK_ALL_ACCESS))
+
+    // Query symlink target and buffer-too-small contract.
+    let qt = FixedPath.empty()
+    let small = ObjectNamespace.query_symlink(ns, table, h_l1, 2u32, mut qt)
+    assert small.status == STATUS_BUFFER_TOO_SMALL
+    assert small.required_bytes == 12u32
+    let okq = ObjectNamespace.query_symlink(ns, table, h_l1, 64u32, mut qt)
+    assert okq.status == STATUS_SUCCESS
+    assert okq.target_bytes == 10u32
+    assert FixedPath.eq_nt(qt, expect_path(FixedPath.from_ascii("\\Real")), false)
+
+    // Mid-path multi-hop symlink resolution: \Link2\Leaf -> \Real\Leaf
+    let r = ObjectNamespace.lookup_named_object(ns, table, 0u64, expect_path(FixedPath.from_ascii("\\Link2\\Leaf")), OBJ_CASE_INSENSITIVE)
+    assert r.status == STATUS_SUCCESS
+    assert r.object_type == .Directory
+    assert r.hops == 2u32
+
+    // OBJ_OPENLINK returns the link object itself.
+    let rl = ObjectNamespace.lookup_named_object(ns, table, 0u64, expect_path(FixedPath.from_ascii("\\Link1")), OBJ_OPENLINK)
+    assert rl.status == STATUS_SUCCESS && rl.object_type == .SymbolicLink
+
+    // OBJ_DONT_REPARSE fails cleanly.
+    let rd = ObjectNamespace.lookup_named_object(ns, table, 0u64, expect_path(FixedPath.from_ascii("\\Link1")), OBJ_DONT_REPARSE)
+    assert rd.status == STATUS_REPARSE_POINT_ENCOUNTERED
+
+    // Single-step lookup returns STATUS_REPARSE.
+    let step_target = FixedPath.empty()
+    let rs = ObjectNamespace.lookup_step(ns, table, 0u64, expect_path(FixedPath.from_ascii("\\Link1\\Leaf")), 0u32, mut step_target)
+    assert rs.status == STATUS_REPARSE
+    assert FixedPath.eq_nt(step_target, expect_path(FixedPath.from_ascii("\\Real\\Leaf")), false)
+
+    // Mutual symlink cycle: \CycleA -> \CycleB -> \CycleA
+    let h_ca = expect_u64(ObjectNamespace.create_symlink(mut ns, mut table, 0u64, expect_path(FixedPath.from_ascii("\\CycleA")), expect_path(FixedPath.from_ascii("\\CycleB")), OBJ_PERMANENT, SYMBOLIC_LINK_ALL_ACCESS))
+    let h_cb = expect_u64(ObjectNamespace.create_symlink(mut ns, mut table, 0u64, expect_path(FixedPath.from_ascii("\\CycleB")), expect_path(FixedPath.from_ascii("\\CycleA")), OBJ_PERMANENT, SYMBOLIC_LINK_ALL_ACCESS))
+    let rc = ObjectNamespace.lookup_named_object(ns, table, 0u64, expect_path(FixedPath.from_ascii("\\CycleA")), 0u32)
+    assert rc.status == STATUS_TOO_MANY_LINKS
+
+    // Same-name different-type collision.
+    assert ObjectNamespace.create_directory(mut ns, mut table, 0u64, expect_path(FixedPath.from_ascii("\\Link1")), 0u32, DIRECTORY_ALL_ACCESS) is .Err(et) && et == STATUS_OBJECT_TYPE_MISMATCH
+
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_cb)
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_ca)
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_l2)
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_l1)
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_sub)
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_real)
+}
+
+test "temporary named close lifetime and permanence" {
+    let table = HandleTable.new()
+    let ns = expect_ns(ObjectNamespace.new(mut table))
+
+    // Temporary named object: extra kernel ref keeps object alive, but name disappears on last handle close (NT-OB-0050).
+    let ev_oid = expect_u32(HandleTable.create_object(mut table, .Event, 77u64, 0u64, false))
+    let ev_name = expect_name(FixedName.from_ascii("TempEv"))
+    let _ = ObjectNamespace.insert_named_object(mut ns, mut table, ROOT_DIR_INDEX, ev_name, ev_oid, true)
+    let ev_h = expect_u64(HandleTable.open_handle(mut table, ev_oid, FULL_OBJECT_ACCESS, 0u32))
+    assert HandleTable.reference_object(mut table, ev_oid) == STATUS_SUCCESS
+    let _ = HandleTable.dereference_object(mut table, ev_oid)
+    assert expect_u32(HandleTable.object_ref_count(table, ev_oid)) == 3u32
+
+    let cr = ObjectNamespace.close_handle_and_reap(mut ns, mut table, ev_h)
+    assert cr.status == STATUS_SUCCESS
+    assert cr.last_handle
+    assert cr.should_unlink_name
+    assert ObjectNamespace.lookup_named_object(ns, table, 0u64, expect_path(FixedPath.from_ascii("\\TempEv")), OBJ_CASE_INSENSITIVE).status == STATUS_OBJECT_NAME_NOT_FOUND
+    assert expect_u32(HandleTable.object_ref_count(table, ev_oid)) == 1u32
+    assert expect_bool(HandleTable.dereference_object(mut table, ev_oid))
+
+    // Permanent object survives handle close, then make_temporary_and_reap removes its name immediately (NT-OB-0051).
+    let h_perm = expect_u64(ObjectNamespace.create_directory(mut ns, mut table, 0u64, expect_path(FixedPath.from_ascii("\\PermDir")), OBJ_PERMANENT | OBJ_CASE_INSENSITIVE, DIRECTORY_ALL_ACCESS))
+    let perm_oid = expect_u32(HandleTable.resolve_handle(table, h_perm, .Directory, DIRECTORY_QUERY))
+    let crp = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_perm)
+    assert crp.status == STATUS_SUCCESS && crp.last_handle && !crp.should_unlink_name
+    assert ObjectNamespace.lookup_named_object(ns, table, 0u64, expect_path(FixedPath.from_ascii("\\PermDir")), OBJ_CASE_INSENSITIVE).status == STATUS_SUCCESS
+
+    assert ObjectNamespace.make_temporary_and_reap(mut ns, mut table, perm_oid) == STATUS_SUCCESS
+    assert ObjectNamespace.lookup_named_object(ns, table, 0u64, expect_path(FixedPath.from_ascii("\\PermDir")), OBJ_CASE_INSENSITIVE).status == STATUS_OBJECT_NAME_NOT_FOUND
+    assert table.live_objects == 1u32
+}
+
+test "query and set object information classes match contracts" {
+    let table = HandleTable.new()
+    let ns = expect_ns(ObjectNamespace.new(mut table))
+    let h_dir = expect_u64(ObjectNamespace.create_directory(mut ns, mut table, 0u64, expect_path(FixedPath.from_ascii("\\InfoDir")), OBJ_CASE_INSENSITIVE, DIRECTORY_ALL_ACCESS))
+
+    // SetHandleFlagInformation (class 4): exact 2 bytes required.
+    let bad_len: [u8; 1] = [1u8]
+    assert nt_set_information_object(mut table, h_dir, OBJECT_HANDLE_FLAG_INFORMATION_CLASS, bad_len[0u64..1u64]) == STATUS_INFO_LENGTH_MISMATCH
+    assert nt_set_information_object(mut table, h_dir, 99u32, bad_len[0u64..1u64]) == STATUS_INVALID_INFO_CLASS
+    let set_flags: [u8; 2] = [1u8, 1u8]
+    assert nt_set_information_object(mut table, h_dir, OBJECT_HANDLE_FLAG_INFORMATION_CLASS, set_flags[0u64..2u64]) == STATUS_SUCCESS
+
+    // Query class 4 (HandleFlagInformation, alignment 1).
+    let fbuf: [u8; 2] = [0u8; 2]
+    let qr4 = nt_query_object(ns, table, h_dir, OBJECT_HANDLE_FLAG_INFORMATION_CLASS, 0x1001u64, mut fbuf[0u64..2u64])
+    assert qr4.status == STATUS_SUCCESS && qr4.return_length == 2u32
+    assert fbuf[0u64] == 1u8 && fbuf[1u64] == 1u8
+
+    // Query class 0 (ObjectBasicInformation, exact 56, align 4).
+    let bbuf: [u8; 56] = [0u8; 56]
+    assert nt_query_object(ns, table, h_dir, OBJECT_BASIC_INFORMATION_CLASS, 0x1001u64, mut bbuf[0u64..56u64]).status == STATUS_DATATYPE_MISALIGNMENT
+    assert nt_query_object(ns, table, h_dir, OBJECT_BASIC_INFORMATION_CLASS, 0x1000u64, mut bbuf[0u64..55u64]).status == STATUS_INFO_LENGTH_MISMATCH
+    let qr0 = nt_query_object(ns, table, h_dir, OBJECT_BASIC_INFORMATION_CLASS, 0x1000u64, mut bbuf[0u64..56u64])
+    assert qr0.status == STATUS_SUCCESS && qr0.return_length == 56u32
+    assert read_u32_le(bbuf[0u64..56u64], 0u64) == 3u32
+    assert read_u32_le(bbuf[0u64..56u64], 4u64) == DIRECTORY_ALL_ACCESS
+    assert read_u32_le(bbuf[0u64..56u64], 8u64) == 1u32
+    assert read_u32_le(bbuf[0u64..56u64], 12u64) == 2u32
+
+    // Query class 1 (ObjectNameInformation, min 16, align 4).
+    let nbuf: [u8; 128] = [0u8; 128]
+    assert nt_query_object(ns, table, h_dir, OBJECT_NAME_INFORMATION_CLASS, 0x1000u64, mut nbuf[0u64..15u64]).status == STATUS_INFO_LENGTH_MISMATCH
+    let qr1 = nt_query_object(ns, table, h_dir, OBJECT_NAME_INFORMATION_CLASS, 0x2000u64, mut nbuf[0u64..128u64])
+    assert qr1.status == STATUS_SUCCESS
+    assert read_u16_le(nbuf[0u64..128u64], 0u64) == 16u16
+    assert qr1.return_length == 34u32
+
+    // Query class 2 (ObjectTypeInformation, min 120, align 4).
+    let tbuf: [u8; 256] = [0u8; 256]
+    assert nt_query_object(ns, table, h_dir, OBJECT_TYPE_INFORMATION_CLASS, 0x1000u64, mut tbuf[0u64..119u64]).status == STATUS_INFO_LENGTH_MISMATCH
+    let qr2 = nt_query_object(ns, table, h_dir, OBJECT_TYPE_INFORMATION_CLASS, 0x3000u64, mut tbuf[0u64..256u64])
+    assert qr2.status == STATUS_SUCCESS
+    assert read_u16_le(tbuf[0u64..256u64], 0u64) == 18u16
+    assert read_u32_le(tbuf[0u64..256u64], 16u64) == 2u32
+
+    // Query class 3 (ObjectTypesInformation, min 9784, NULL handle allowed).
+    let tsbuf: [u8; 9784] = [0u8; 9784]
+    assert nt_query_object(ns, table, 0u64, OBJECT_TYPES_INFORMATION_CLASS, 0x1000u64, mut tsbuf[0u64..9783u64]).status == STATUS_INFO_LENGTH_MISMATCH
+    let qr3 = nt_query_object(ns, table, 0u64, OBJECT_TYPES_INFORMATION_CLASS, 0x4000u64, mut tsbuf[0u64..9784u64])
+    assert qr3.status == STATUS_SUCCESS
+    assert read_u32_le(tsbuf[0u64..9784u64], 0u64) == OBJECT_TYPE_COUNT
+
+    // Unknown class.
+    assert nt_query_object(ns, table, h_dir, 99u32, 0x1000u64, mut bbuf[0u64..56u64]).status == STATUS_INVALID_INFO_CLASS
+
+    let clear_flags: [u8; 2] = [0u8, 0u8]
+    assert nt_set_information_object(mut table, h_dir, OBJECT_HANDLE_FLAG_INFORMATION_CLASS, clear_flags[0u64..2u64]) == STATUS_SUCCESS
+    assert ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_dir).status == STATUS_SUCCESS
+}
+
+test "private namespace create open delete and collision lifecycle" {
+    let table = HandleTable.new()
+    let ns = expect_ns(ObjectNamespace.new(mut table))
+
+    let b1: [u8; 4] = [0x42u8, 0x4Eu8, 0x53u8, 0x31u8]
+    let empty_b: [u8; 0] = []
+    let zero_b: [u8; 4] = [0u8; 4]
+
+    // Invalid boundary descriptors rejected.
+    assert ObjectNamespace.create_private_namespace(mut ns, mut table, empty_b[0u64..0u64], 0u32, DIRECTORY_ALL_ACCESS) is .Err(e0) && e0 == STATUS_INVALID_PARAMETER
+    assert ObjectNamespace.create_private_namespace(mut ns, mut table, zero_b[0u64..4u64], 0u32, DIRECTORY_ALL_ACCESS) is .Err(e1) && e1 == STATUS_INVALID_PARAMETER
+
+    // Create succeeds and registers boundary.
+    let h1 = expect_u64(ObjectNamespace.create_private_namespace(mut ns, mut table, b1[0u64..4u64], 0u32, DIRECTORY_ALL_ACCESS))
+    assert ns.private_ns_count == 1u32
+
+    // Duplicate create without OBJ_OPENIF collides; with OBJ_OPENIF opens same dir.
+    assert ObjectNamespace.create_private_namespace(mut ns, mut table, b1[0u64..4u64], 0u32, DIRECTORY_ALL_ACCESS) is .Err(e2) && e2 == STATUS_OBJECT_NAME_COLLISION
+    let h2 = expect_u64(ObjectNamespace.create_private_namespace(mut ns, mut table, b1[0u64..4u64], OBJ_OPENIF, DIRECTORY_ALL_ACCESS))
+    assert HandleTable.compare_objects(table, h1, h2) == STATUS_SUCCESS
+
+    // Open with zero access denied; open with valid access succeeds.
+    assert ObjectNamespace.open_private_namespace(ns, mut table, b1[0u64..4u64], 0u32, 0u32) is .Err(e3) && e3 == STATUS_ACCESS_DENIED
+    let h3 = expect_u64(ObjectNamespace.open_private_namespace(ns, mut table, b1[0u64..4u64], 0u32, DIRECTORY_QUERY))
+    assert HandleTable.compare_objects(table, h1, h3) == STATUS_SUCCESS
+
+    // Missing boundary returns STATUS_OBJECT_NAME_NOT_FOUND.
+    let b2: [u8; 4] = [0x42u8, 0x4Eu8, 0x53u8, 0x32u8]
+    assert ObjectNamespace.open_private_namespace(ns, mut table, b2[0u64..4u64], 0u32, DIRECTORY_QUERY) is .Err(e4) && e4 == STATUS_OBJECT_NAME_NOT_FOUND
+
+    // Non-private directory handle cannot be deleted via delete_private_namespace.
+    let h_pub = expect_u64(ObjectNamespace.create_directory(mut ns, mut table, 0u64, expect_path(FixedPath.from_ascii("\\PubDir")), 0u32, DIRECTORY_ALL_ACCESS))
+    assert ObjectNamespace.delete_private_namespace(mut ns, mut table, h_pub) == STATUS_INVALID_PARAMETER
+    assert ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_pub).status == STATUS_SUCCESS
+
+    // Delete marks unregistered so open fails and recreate succeeds.
+    assert ObjectNamespace.delete_private_namespace(mut ns, mut table, h1) == STATUS_SUCCESS
+    assert ns.private_ns_count == 0u32
+    assert ObjectNamespace.open_private_namespace(ns, mut table, b1[0u64..4u64], 0u32, DIRECTORY_QUERY) is .Err(e5) && e5 == STATUS_OBJECT_NAME_NOT_FOUND
+
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h1)
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h2)
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h3)
+
+    let h_new = expect_u64(ObjectNamespace.create_private_namespace(mut ns, mut table, b1[0u64..4u64], 0u32, DIRECTORY_ALL_ACCESS))
+    assert ns.private_ns_count == 1u32
+    assert ObjectNamespace.delete_private_namespace(mut ns, mut table, h_new) == STATUS_SUCCESS
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_new)
+}
+
+test "set information symbolic link validates access class and length" {
+    let table = HandleTable.new()
+    let ns = expect_ns(ObjectNamespace.new(mut table))
+
+    let link_path = expect_path(FixedPath.from_ascii("\\SetLink"))
+    let target_path = expect_path(FixedPath.from_ascii("\\Target"))
+    let h_ro = expect_u64(ObjectNamespace.create_symlink(mut ns, mut table, 0u64, link_path, target_path, 0u32, SYMBOLIC_LINK_QUERY))
+    let h_rw = expect_u64(ObjectNamespace.create_symlink(mut ns, mut table, 0u64, link_path, target_path, OBJ_OPENIF, SYMBOLIC_LINK_QUERY | SYMBOLIC_LINK_SET))
+
+    let val1: [u8; 4] = [0x01u8, 0x00u8, 0x00u8, 0x00u8]
+    let val2: [u8; 4] = [0x03u8, 0x00u8, 0x00u8, 0x00u8]
+    let short_buf: [u8; 2] = [0u8; 2]
+
+    // Missing SYMBOLIC_LINK_SET denied.
+    assert ObjectNamespace.set_information_symbolic_link(mut ns, table, h_ro, SYMBOLIC_LINK_GLOBAL_INFORMATION, val1[0u64..4u64]) == STATUS_ACCESS_DENIED
+    // Bad info class and mismatched length rejected.
+    assert ObjectNamespace.set_information_symbolic_link(mut ns, table, h_rw, 99u32, val1[0u64..4u64]) == STATUS_INVALID_INFO_CLASS
+    assert ObjectNamespace.set_information_symbolic_link(mut ns, table, h_rw, SYMBOLIC_LINK_GLOBAL_INFORMATION, short_buf[0u64..2u64]) == STATUS_INFO_LENGTH_MISMATCH
+
+    // Valid updates to classes 1 and 2 persist.
+    assert ObjectNamespace.set_information_symbolic_link(mut ns, table, h_rw, SYMBOLIC_LINK_GLOBAL_INFORMATION, val1[0u64..4u64]) == STATUS_SUCCESS
+    assert ObjectNamespace.set_information_symbolic_link(mut ns, table, h_rw, SYMBOLIC_LINK_ACCESS_MASK, val2[0u64..4u64]) == STATUS_SUCCESS
+    let flags_res = ObjectNamespace.query_symlink_info_flags(ns, table, h_ro)
+    assert flags_res is .Ok(pair) && pair.0 == 1u32 && pair.1 == 3u32
+
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_ro)
+    let _ = ObjectNamespace.close_handle_and_reap(mut ns, mut table, h_rw)
+}

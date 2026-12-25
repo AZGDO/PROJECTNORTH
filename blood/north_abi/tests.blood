@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Test suite for north_abi: ABI layouts, NTSTATUS helpers, FILETIME, BootHandoff, PE64, and 489 syscalls.
+
+namespace north_abi.tests
+
+test "abi struct sizes and alignments match windows x64" {
+    assert std.mem.size_of<north_abi.types.UnicodeString>() == 16
+    assert std.mem.align_of<north_abi.types.UnicodeString>() == 8
+    assert std.mem.size_of<north_abi.types.ObjectAttributes>() == 48
+    assert std.mem.align_of<north_abi.types.ObjectAttributes>() == 8
+    assert std.mem.size_of<north_abi.types.ClientId>() == 16
+    assert std.mem.align_of<north_abi.types.ClientId>() == 8
+    assert std.mem.size_of<north_abi.types.IoStatusBlock>() == 16
+    assert std.mem.align_of<north_abi.types.IoStatusBlock>() == 8
+    assert std.mem.size_of<north_abi.types.LargeInteger>() == 8
+    assert std.mem.align_of<north_abi.types.LargeInteger>() == 8
+    assert std.mem.size_of<north_abi.types.BootMemoryDescriptor>() == 24
+    assert std.mem.align_of<north_abi.types.BootMemoryDescriptor>() == 8
+    assert std.mem.size_of<north_abi.types.BootHandoff>() == 128
+    assert std.mem.align_of<north_abi.types.BootHandoff>() == 8
+}
+
+test "ntstatus classification and bitfields" {
+    assert north_abi.status.nt_success(north_abi.status.STATUS_SUCCESS)
+    assert north_abi.status.nt_success(north_abi.status.STATUS_PENDING)
+    assert north_abi.status.nt_success(north_abi.status.STATUS_TIMEOUT)
+    assert north_abi.status.nt_informational(north_abi.status.STATUS_NO_YIELD_PERFORMED)
+    assert north_abi.status.nt_success(north_abi.status.STATUS_NO_YIELD_PERFORMED)
+    assert north_abi.status.STATUS_PROCESS_NOT_IN_JOB == 0x0000_0123
+    assert north_abi.status.STATUS_PROCESS_IN_JOB == 0x0000_0124
+    assert north_abi.status.nt_warning(north_abi.status.STATUS_BUFFER_OVERFLOW)
+    assert !north_abi.status.nt_success(north_abi.status.STATUS_BUFFER_OVERFLOW)
+    assert north_abi.status.nt_warning(north_abi.status.STATUS_NO_MORE_ENTRIES)
+    assert north_abi.status.nt_error(north_abi.status.STATUS_INVALID_PARAMETER)
+    assert !north_abi.status.nt_success(north_abi.status.STATUS_INVALID_PARAMETER)
+    assert north_abi.status.nt_severity(north_abi.status.STATUS_INVALID_PARAMETER) == 3
+    assert north_abi.status.nt_facility(north_abi.status.STATUS_INVALID_PARAMETER) == 0
+    assert north_abi.status.nt_code(north_abi.status.STATUS_INVALID_PARAMETER) == 0x000d
+    assert !north_abi.status.nt_is_customer_defined(north_abi.status.STATUS_SUCCESS)
+    assert north_abi.status.nt_is_customer_defined(0xe000_0001)
+
+    let s: north_abi.status.NtStatus = north_abi.status.NtStatus.new(north_abi.status.STATUS_ACCESS_DENIED)
+    assert s.is_error()
+    assert s.code() == 0x0022
+}
+
+test "unicode string and object attributes validation" {
+    let empty_us: north_abi.types.UnicodeString = north_abi.object_abi.unicode_string_empty()
+    assert north_abi.object_abi.unicode_string_structurally_valid(empty_us)
+    assert empty_us.is_empty()
+
+    let valid_us: north_abi.types.UnicodeString = north_abi.types.UnicodeString {
+        length: 4
+        maximum_length: 8
+        pad: 0
+        buffer: 0x1000
+    }
+    assert valid_us.structurally_valid()
+    assert valid_us.len_bytes() == 4
+    assert valid_us.len_chars() == 2
+
+    let odd_len: north_abi.types.UnicodeString = north_abi.types.UnicodeString { length: 3, ..valid_us }
+    assert !odd_len.structurally_valid()
+
+    let too_long: north_abi.types.UnicodeString = north_abi.types.UnicodeString { length: 10, ..valid_us }
+    assert !too_long.structurally_valid()
+
+    let null_buf: north_abi.types.UnicodeString = north_abi.types.UnicodeString { buffer: 0, ..valid_us }
+    assert !null_buf.structurally_valid()
+
+    let unaligned_buf: north_abi.types.UnicodeString = north_abi.types.UnicodeString { buffer: 0x1001, ..valid_us }
+    assert !unaligned_buf.structurally_valid()
+
+    let max_us: north_abi.types.UnicodeString = north_abi.types.UnicodeString {
+        length: north_abi.object_abi.UNICODE_STRING_MAX_BYTES
+        maximum_length: north_abi.object_abi.UNICODE_STRING_MAX_BYTES
+        pad: 0
+        buffer: 0x2000
+    }
+    assert max_us.structurally_valid()
+
+    let oa: north_abi.types.ObjectAttributes = north_abi.object_abi.object_attributes_empty()
+    assert oa.length == 48
+    assert north_abi.object_abi.object_attributes_structurally_valid(oa)
+    assert north_abi.object_abi.object_attributes_validate(oa) is .Ok(())
+
+    let bad_len: north_abi.types.ObjectAttributes = north_abi.types.ObjectAttributes { length: 44, ..oa }
+    assert !bad_len.structurally_valid()
+    assert bad_len.validate() is .Err(north_abi.status.STATUS_INVALID_PARAMETER)
+
+    let good_flags: north_abi.types.ObjectAttributes = north_abi.types.ObjectAttributes {
+        attributes: north_abi.object_abi.OBJ_CASE_INSENSITIVE | north_abi.object_abi.OBJ_KERNEL_HANDLE
+        ..oa
+    }
+    assert good_flags.validate() is .Ok(())
+
+    let bad_flags: north_abi.types.ObjectAttributes = north_abi.types.ObjectAttributes {
+        attributes: 0x8000_0000
+        ..oa
+    }
+    assert bad_flags.validate() is .Err(north_abi.status.STATUS_INVALID_PARAMETER)
+}
+
+test "large integer, io status block, and filetime conversions" {
+    let li: north_abi.types.LargeInteger = north_abi.types.LargeInteger.from_parts(0x1234_5678, 0x0001)
+    assert li.low_part() == 0x1234_5678
+    assert li.high_part() == 1
+
+    let iosb: north_abi.types.IoStatusBlock = north_abi.types.IoStatusBlock.new(north_abi.status.STATUS_SUCCESS, 42)
+    assert iosb.status() == north_abi.status.STATUS_SUCCESS
+    assert iosb.information == 42
+
+    assert north_abi.types.unix_time_to_filetime(0, 0) == .Some(north_abi.types.FILETIME_UNIX_EPOCH_OFFSET)
+    let ft: u64 = match north_abi.types.unix_time_to_filetime(1_700_000_000, 123_456_700) {
+        .Some(v) => v
+        .None => 0
+    }
+    assert ft != 0
+    let pair: (i64, u32) = north_abi.types.filetime_to_unix_time(ft)
+    assert pair.0 == 1_700_000_000
+    assert pair.1 == 123_456_700
+    assert north_abi.types.unix_time_to_filetime(0, 1_000_000_000) == .None
+    let epoch0: (i64, u32) = north_abi.types.filetime_to_unix_time(0)
+    assert epoch0.0 == -11_644_473_600
+    assert epoch0.1 == 0
+}
+
+test "boot handoff and memory descriptor validation" {
+    let h: north_abi.types.BootHandoff = north_abi.types.BootHandoff.empty()
+    assert h.magic == 0x4b42_5f48_5452_4f4e
+    assert h.abi_version == 1
+    assert h.serial_port == 0x3f8
+    assert north_abi.types.validate_boot_handoff_static(h) is .Ok(())
+
+    let bad_magic: north_abi.types.BootHandoff = north_abi.types.BootHandoff { magic: 0, ..h }
+    assert north_abi.types.validate_boot_handoff_static(bad_magic) is .Err(.BadMagic)
+
+    let bad_ver: north_abi.types.BootHandoff = north_abi.types.BootHandoff { abi_version: 2, ..h }
+    assert north_abi.types.validate_boot_handoff_static(bad_ver) is .Err(.UnsupportedAbiVersion)
+
+    let null_map: north_abi.types.BootHandoff = north_abi.types.BootHandoff {
+        memory_descriptors: 0
+        memory_descriptor_count: 1
+        ..h
+    }
+    assert north_abi.types.validate_boot_handoff_static(null_map) is .Err(.NullMemoryMap)
+
+    let unaligned: north_abi.types.BootHandoff = north_abi.types.BootHandoff {
+        memory_descriptors: 0x1001
+        memory_descriptor_count: 1
+        ..h
+    }
+    assert north_abi.types.validate_boot_handoff_static(unaligned) is .Err(.MisalignedMemoryMap)
+
+    let ok_descs: [north_abi.types.BootMemoryDescriptor; 2] = [
+        north_abi.types.BootMemoryDescriptor.new(0x1000, 2, north_abi.types.BOOT_MEMORY_USABLE),
+        north_abi.types.BootMemoryDescriptor.new(0x3000, 2, north_abi.types.BOOT_MEMORY_USABLE)
+    ]
+    assert north_abi.types.validate_memory_descriptors(ok_descs) is .Ok(())
+
+    let overlap_descs: [north_abi.types.BootMemoryDescriptor; 2] = [
+        north_abi.types.BootMemoryDescriptor.new(0x1000, 3, north_abi.types.BOOT_MEMORY_USABLE),
+        north_abi.types.BootMemoryDescriptor.new(0x2000, 2, north_abi.types.BOOT_MEMORY_USABLE)
+    ]
+    assert north_abi.types.validate_memory_descriptors(overlap_descs) is .Err(.OverlappingUsableMemory)
+
+    let overflow_descs: [north_abi.types.BootMemoryDescriptor; 1] = [
+        north_abi.types.BootMemoryDescriptor.new(0xffff_ffff_ffff_f000, 2, north_abi.types.BOOT_MEMORY_USABLE)
+    ]
+    assert north_abi.types.validate_memory_descriptors(overflow_descs) is .Err(.DescriptorOutOfRange)
+}
+
+priv fn write_u16(mut buf: [u8], off: u64, v: u16) {
+    buf[off] = (v & 0xff).to_u8()
+    buf[off + 1] = ((v >> 8) & 0xff).to_u8()
+}
+
+priv fn write_u32(mut buf: [u8], off: u64, v: u32) {
+    buf[off] = (v & 0xff).to_u8()
+    buf[off + 1] = ((v >> 8) & 0xff).to_u8()
+    buf[off + 2] = ((v >> 16) & 0xff).to_u8()
+    buf[off + 3] = ((v >> 24) & 0xff).to_u8()
+}
+
+priv fn write_u64(mut buf: [u8], off: u64, v: u64) {
+    write_u32(mut buf, off, (v & 0xffff_ffff).to_u32())
+    write_u32(mut buf, off + 4, ((v >> 32) & 0xffff_ffff).to_u32())
+}
+
+priv fn build_pe64_fixture() -> [u8; 0x400] {
+    let data: [u8; 0x400] = [0; 0x400]
+    write_u16(mut data, 0, north_abi.pe.DOS_MAGIC)
+    write_u32(mut data, 0x3c, 0x80)
+    write_u32(mut data, 0x80, north_abi.pe.PE_SIGNATURE)
+    // COFF header at 0x84
+    write_u16(mut data, 0x84, north_abi.pe.IMAGE_FILE_MACHINE_AMD64)
+    write_u16(mut data, 0x86, 1)
+    write_u16(mut data, 0x94, 0xf0)
+    // Optional header PE32+ at 0x98
+    write_u16(mut data, 0x98, north_abi.pe.PE32PLUS_MAGIC)
+    write_u32(mut data, 0x98 + 16, 0x1000)
+    write_u64(mut data, 0x98 + 24, 0x1_4000_0000)
+    write_u32(mut data, 0x98 + 32, 0x1000)
+    write_u32(mut data, 0x98 + 36, 0x200)
+    write_u32(mut data, 0x98 + 56, 0x2000)
+    write_u32(mut data, 0x98 + 60, 0x200)
+    write_u32(mut data, 0x98 + 108, 16)
+    // Data dir 0 (export) at RVA 0x1020 size 0x60
+    write_u32(mut data, 0x98 + 112, 0x1020)
+    write_u32(mut data, 0x98 + 116, 0x60)
+    // Data dir 1 (import) at RVA 0x10e0 size 0x28
+    write_u32(mut data, 0x98 + 120, 0x10e0)
+    write_u32(mut data, 0x98 + 124, 0x28)
+    // Data dir 5 (base reloc) at RVA 0x1080 size 12
+    write_u32(mut data, 0x98 + 112 + 5 * 8, 0x1080)
+    write_u32(mut data, 0x98 + 112 + 5 * 8 + 4, 12)
+    // Export directory at offset 0x220..0x248 (RVA 0x1020)
+    write_u32(mut data, 0x220 + 12, 0x1060)
+    write_u32(mut data, 0x220 + 16, 1)
+    write_u32(mut data, 0x220 + 20, 1)
+    write_u32(mut data, 0x220 + 24, 1)
+    write_u32(mut data, 0x220 + 28, 0x1050)
+    write_u32(mut data, 0x220 + 32, 0x1054)
+    write_u32(mut data, 0x220 + 36, 0x1058)
+    write_u32(mut data, 0x250, 0x1100)
+    write_u32(mut data, 0x254, 0x106a)
+    write_u16(mut data, 0x258, 0)
+    // "image.dll\0" at 0x260, "DriverEntry\0" at 0x26a
+    data[0x260] = 'i'; data[0x261] = 'm'; data[0x262] = 'a'; data[0x263] = 'g'; data[0x264] = 'e'
+    data[0x265] = '.'; data[0x266] = 'd'; data[0x267] = 'l'; data[0x268] = 'l'; data[0x269] = 0
+    data[0x26a] = 'D'; data[0x26b] = 'r'; data[0x26c] = 'i'; data[0x26d] = 'v'; data[0x26e] = 'e'
+    data[0x26f] = 'r'; data[0x270] = 'E'; data[0x271] = 'n'; data[0x272] = 't'; data[0x273] = 'r'
+    data[0x274] = 'y'; data[0x275] = 0
+    // Base relocation block at 0x280 (RVA 0x1080): page 0x1000, size 12, DIR64@0x40 + ABS@0
+    write_u32(mut data, 0x280, 0x1000)
+    write_u32(mut data, 0x284, 12)
+    write_u16(mut data, 0x288, 0xa040)
+    write_u16(mut data, 0x28a, 0x0000)
+    // Import descriptor at 0x2e0 (RVA 0x10e0)
+    write_u32(mut data, 0x2e0, 0x1110)
+    write_u32(mut data, 0x2e0 + 12, 0x1128)
+    write_u32(mut data, 0x2e0 + 16, 0x1100)
+    // Import lookup table at 0x310 (RVA 0x1110): name thunk -> 0x1130, ordinal 5, terminator 0
+    write_u64(mut data, 0x310, 0x1130)
+    write_u64(mut data, 0x318, north_abi.pe.IMPORT_ORDINAL_FLAG64 | 5)
+    write_u64(mut data, 0x320, 0)
+    // "hal.dll\0" at 0x328 (RVA 0x1128)
+    data[0x328] = 'h'; data[0x329] = 'a'; data[0x32a] = 'l'; data[0x32b] = '.'
+    data[0x32c] = 'd'; data[0x32d] = 'l'; data[0x32e] = 'l'; data[0x32f] = 0
+    // Hint/Name at 0x330 (RVA 0x1130): hint=0, "TestFn\0"
+    write_u16(mut data, 0x330, 0)
+    data[0x332] = 'T'; data[0x333] = 'e'; data[0x334] = 's'; data[0x335] = 't'
+    data[0x336] = 'F'; data[0x337] = 'n'; data[0x338] = 0
+    // Section header .text at 0x188
+    data[0x188] = '.'; data[0x189] = 't'; data[0x18a] = 'e'; data[0x18b] = 'x'; data[0x18c] = 't'
+    write_u32(mut data, 0x188 + 8, 0x200)
+    write_u32(mut data, 0x188 + 12, 0x1000)
+    write_u32(mut data, 0x188 + 16, 0x200)
+    write_u32(mut data, 0x188 + 20, 0x200)
+    data
+}
+
+test "pe64 valid parsing, exports, imports, and relocations" {
+    let data: [u8; 0x400] = build_pe64_fixture()
+    let pe: north_abi.pe.PeHeaders64 = match north_abi.pe.parse_pe64(data) {
+        .Ok(p) => p
+        .Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert pe.coff.section_count == 1
+    assert pe.optional.entry_point_rva == 0x1000
+    assert pe.optional.image_base == 0x1_4000_0000
+    assert pe.optional.data_directory_count == 16
+    assert pe.rva_to_offset(data, 0x1001) is .Ok(0x201)
+    assert pe.rva_to_offset(data, 0x1300) is .Err(.RvaNotMapped)
+
+    let exp: north_abi.pe.ExportDirectory = match pe.export_directory(data) {
+        .Ok(.Some(e)) => e
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert exp.name_count == 1
+    assert pe.find_export(data, b"DriverEntry") is .Ok(.Some(0x1100))
+    assert pe.find_export(data, b"Missing") is .Ok(.None)
+    assert pe.export_by_ordinal(data, 1) is .Ok(.Some(0x1100))
+    assert pe.export_by_ordinal(data, 0) is .Ok(.None)
+    assert pe.export_by_ordinal(data, 2) is .Ok(.None)
+
+    let imp: north_abi.pe.ImportDescriptor = match pe.import_descriptor(data, 0) {
+        .Ok(.Some(d)) => d
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert imp.lookup_thunk_rva() == 0x1110
+    assert pe.c_string_span_at_rva(data, imp.name_rva, 64) is .Ok((0x328, 7))
+    assert pe.import_descriptor(data, 1) is .Ok(.None)
+
+    assert pe.import_thunk(data, 0x1110, 0) is .Ok(.Some(.Name { hint: 0, name_rva: 0x1132 }))
+    assert pe.import_thunk(data, 0x1110, 1) is .Ok(.Some(.Ordinal(5)))
+    assert pe.import_thunk(data, 0x1110, 2) is .Ok(.None)
+
+    let cur: north_abi.pe.BaseRelocationCursor = match pe.base_relocations(data) {
+        .Ok(.Some(c)) => c
+        _ => {
+            assert false
+            return
+        }
+    }
+    let blk: north_abi.pe.BaseRelocationBlock = match cur.next_block(data) {
+        .Ok(.Some(b)) => b
+        _ => {
+            assert false
+            return
+        }
+    }
+    assert blk.page_rva == 0x1000
+    assert blk.entry_count() == 2
+    assert blk.entry_at(data, 0) is .Ok(north_abi.pe.BaseRelocationEntry { offset: 0x40, relocation_type: 10 })
+    assert blk.entry_at(data, 1) is .Ok(north_abi.pe.BaseRelocationEntry { offset: 0, relocation_type: 0 })
+    assert cur.next_block(data) is .Ok(.None)
+}
+
+test "pe64 rejects malformed images" {
+    let empty: [u8; 0] = []
+    assert north_abi.pe.parse_pe64(empty) is .Err(.InvalidDosMagic)
+
+    let bad_sig: [u8; 0x400] = build_pe64_fixture()
+    write_u32(mut bad_sig, 0x80, 0xdead_beef)
+    assert north_abi.pe.parse_pe64(bad_sig) is .Err(.InvalidPeSignature)
+
+    let bad_machine: [u8; 0x400] = build_pe64_fixture()
+    write_u16(mut bad_machine, 0x84, 0x014c)
+    assert north_abi.pe.parse_pe64(bad_machine) is .Err(.UnsupportedMachine)
+
+    let bad_opt: [u8; 0x400] = build_pe64_fixture()
+    write_u16(mut bad_opt, 0x98, 0x010b)
+    assert north_abi.pe.parse_pe64(bad_opt) is .Err(.UnsupportedOptionalHeader)
+
+    let bad_sec: [u8; 0x400] = build_pe64_fixture()
+    write_u32(mut bad_sec, 0x188 + 16, 0x900)
+    assert north_abi.pe.parse_pe64(bad_sec) is .Err(.InvalidSectionBounds)
+}
+
+test "syscall inventory covers all 489 unique ids and exact manager counts" {
+    assert north_abi.syscall_inventory.NT_SYSCALL_COUNT == 489
+    assert north_abi.syscall_inventory.EXTERNAL_WIN32K_SYSCALL_COUNT_SERVER2025 == 1480
+    assert north_abi.syscall_inventory.EXTERNAL_WIN32K_SYSCALL_COUNT_WIN11_25H2 == 1485
+
+    // Anchor IDs
+    assert north_abi.syscall_inventory.SYS_NT_ACCESS_CHECK == 0x0000
+    assert north_abi.syscall_inventory.SYS_NT_CLOSE == 0x000f
+    assert north_abi.syscall_inventory.SYS_NT_CREATE_EVENT == 0x0048
+    assert north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY == 0x0018
+    assert north_abi.syscall_inventory.SYS_NT_CREATE_FILE == 0x0055
+    assert north_abi.syscall_inventory.SYS_NT_CREATE_KEY == 0x001d
+    assert north_abi.syscall_inventory.SYS_NT_YIELD_EXECUTION == 0x0046
+
+    assert north_abi.syscall_inventory.classify_syscall(north_abi.syscall_inventory.SYS_NT_CLOSE) == .Some(.Ob)
+    assert north_abi.syscall_inventory.classify_syscall(north_abi.syscall_inventory.SYS_NT_OPEN_KEYED_EVENT) == .Some(.Ke)
+    assert north_abi.syscall_inventory.classify_syscall(north_abi.syscall_inventory.SYS_NT_OPEN_KEY) == .Some(.Cm)
+    assert north_abi.syscall_inventory.classify_syscall(north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS) == .Some(.Ps)
+    assert north_abi.syscall_inventory.classify_syscall(north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS_TOKEN_EX) == .Some(.Se)
+    assert north_abi.syscall_inventory.classify_syscall(north_abi.syscall_inventory.SYS_NT_ALPC_IMPERSONATE_CLIENT_OF_PORT) == .Some(.Alpc)
+    assert north_abi.syscall_inventory.classify_syscall(489) == .None
+    assert !north_abi.syscall_inventory.syscall_exists(489)
+    assert north_abi.syscall_inventory.syscall_exists(488)
+
+    let c_ob: u64 = 0
+    let c_mm: u64 = 0
+    let c_ps: u64 = 0
+    let c_io: u64 = 0
+    let c_cm: u64 = 0
+    let c_se: u64 = 0
+    let c_ex: u64 = 0
+    let c_ke: u64 = 0
+    let c_alpc: u64 = 0
+    let c_ktm: u64 = 0
+    let c_etw: u64 = 0
+    let c_dbg: u64 = 0
+    let c_power: u64 = 0
+    let c_job: u64 = 0
+    let c_misc: u64 = 0
+
+    for id in 0u32..489u32 {
+        match north_abi.syscall_inventory.classify_syscall(id) {
+            .Some(.Ob) => c_ob += 1
+            .Some(.Mm) => c_mm += 1
+            .Some(.Ps) => c_ps += 1
+            .Some(.Io) => c_io += 1
+            .Some(.Cm) => c_cm += 1
+            .Some(.Se) => c_se += 1
+            .Some(.Ex) => c_ex += 1
+            .Some(.Ke) => c_ke += 1
+            .Some(.Alpc) => c_alpc += 1
+            .Some(.Ktm) => c_ktm += 1
+            .Some(.Etw) => c_etw += 1
+            .Some(.Dbg) => c_dbg += 1
+            .Some(.Power) => c_power += 1
+            .Some(.Job) => c_job += 1
+            .Some(.Misc) => c_misc += 1
+            .None => assert false
+        }
+    }
+
+    assert c_ob == 18
+    assert c_mm == 44
+    assert c_ps == 38
+    assert c_io == 52
+    assert c_cm == 45
+    assert c_se == 38
+    assert c_ex == 35
+    assert c_ke == 74
+    assert c_alpc == 42
+    assert c_ktm == 39
+    assert c_etw == 2
+    assert c_dbg == 9
+    assert c_power == 7
+    assert c_job == 8
+    assert c_misc == 38
+    assert (c_ob + c_mm + c_ps + c_io + c_cm + c_se + c_ex + c_ke + c_alpc + c_ktm + c_etw + c_dbg + c_power + c_job + c_misc) == 489
+
+    // Versioned 10.0.26100.10248 SSN overlay (NtManageWobTicket inserted at 0x011c)
+    assert north_abi.syscall_inventory.translate_ssn_26100_10248(0x0000) == .Some(0x0000)
+    assert north_abi.syscall_inventory.translate_ssn_26100_10248(0x005a) == .Some(0x005a)
+    assert north_abi.syscall_inventory.translate_ssn_26100_10248(0x011b) == .Some(0x011b)
+    assert north_abi.syscall_inventory.translate_ssn_26100_10248(0x011c) == .None
+    assert north_abi.syscall_inventory.translate_ssn_26100_10248(0x011d) == .Some(0x011c)
+    assert north_abi.syscall_inventory.translate_ssn_26100_10248(0x01e9) == .Some(0x01e8)
+    assert north_abi.syscall_inventory.translate_ssn_26100_10248(0x01ea) == .None
+}

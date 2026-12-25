@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Object Manager (Ob) syscall handlers routed from SSDT.
+
+namespace north_exec
+
+/// NtClose(handle) -> status
+pub fn mgr_ob_close(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(exec.close_handle_full(a0))
+}
+
+/// NtCompareObjects(h1, h2) -> status
+/// Live Windows 10.0.26300: STATUS_NOT_SAME_OBJECT is 0xC00001AC (north_ob defines 0xC0000237 = STATUS_GRACEFUL_DISCONNECT).
+pub fn mgr_ob_compare_objects(exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let st: u32 = exec.handles.compare_objects(a0, a1)
+    let out_st: u32 = if st == 0xC000_0237 { 0xC000_01AC } else { st }
+    SyscallOutcome.status_only(out_st)
+}
+
+/// NtDuplicateObject(src_proc, src_handle, tgt_proc, desired_access, handle_attrs, options)
+/// Returns new handle in value0.
+pub fn mgr_ob_duplicate_object(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64
+) -> SyscallOutcome {
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    let emit_target: bool = a2 != 0
+    if emit_target {
+        if exec.resolve_process_access(a2) is .Err(e) {
+            return SyscallOutcome.status_only(e)
+        }
+    }
+    // Live Windows 10.0.26300: NtDuplicateObject masks unknown Options bits (0x80000000 -> STATUS_SUCCESS).
+    let opts: u32 = a5.to_u32() & 0x7u32
+    match exec.handles.duplicate_object_ex(a1, emit_target, a3.to_u32(), a4.to_u32(), opts) {
+        .Ok(dup) => SyscallOutcome.ok_val(dup.target_handle)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtCreateDirectoryObject(desired_access, root_handle, name_len, attributes, _, _, buf)
+pub fn mgr_ob_create_directory(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let n: u64 = if a2 <= in_buf.len() { a2 } else { return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER) }
+    let path: north_ob.FixedPath = match ascii_bytes_to_ob_path(in_buf[..n]) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.ob_ns.create_directory(mut exec.handles, a1, path, a3.to_u32(), a0.to_u32()) {
+        .Ok(h) => SyscallOutcome.ok_val(h)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtOpenDirectoryObject(desired_access, root_handle, name_len, attributes, _, _, buf)
+pub fn mgr_ob_open_dir(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let n: u64 = if a2 <= in_buf.len() { a2 } else { return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER) }
+    let path: north_ob.FixedPath = match ascii_bytes_to_ob_path(in_buf[..n]) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.ob_ns.open_directory(mut exec.handles, a1, path, a3.to_u32(), a0.to_u32()) {
+        .Ok(h) => SyscallOutcome.ok_val(h)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtQueryDirectoryObject(dir_handle, start_index, _, _, _, _, out_buf)
+/// Writes UTF-16LE name bytes into out_buf, returns obj_type index in value0 and next index in value1.
+pub fn mgr_ob_query_directory(
+    exec: Executive,
+    a0: u64, a1: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let out_name: north_ob.FixedName = north_ob.FixedName.empty()
+    match exec.ob_ns.query_directory(exec.handles, a0, a1.to_u32(), mut out_name) {
+        .Ok(entry) => {
+            let written: u16 = out_name.to_utf16_le_bytes(mut out_buf)
+            SyscallOutcome.with_bytes(
+                north_abi.status.STATUS_SUCCESS,
+                written.to_u64(),
+                entry.object_type.to_index().to_u64(),
+                (a1.to_u32() + 1).to_u64(),
+            )
+        }
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtCreateSymbolicLinkObject(desired_access, root_handle, name_len, target_len, attributes, _, buf)
+/// buf[0..name_len] = link path, buf[name_len..name_len+target_len] = target path.
+pub fn mgr_ob_create_symlink(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a2 > in_buf.len() || a3 > in_buf.len() - a2 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let path: north_ob.FixedPath = match ascii_bytes_to_ob_path(in_buf[..a2]) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let target: north_ob.FixedPath = match ascii_bytes_to_ob_path(in_buf[a2..a2 + a3]) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.ob_ns.create_symlink(mut exec.handles, a1, path, target, a4.to_u32(), a0.to_u32()) {
+        .Ok(h) => SyscallOutcome.ok_val(h)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtOpenSymbolicLinkObject(desired_access, root_handle, name_len, attributes, _, _, buf)
+pub fn mgr_ob_open_symlink(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a2 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let path: north_ob.FixedPath = match ascii_bytes_to_ob_path(in_buf[..a2]) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.ob_ns.open_symlink(mut exec.handles, a1, path, a3.to_u32(), a0.to_u32()) {
+        .Ok(h) => SyscallOutcome.ok_val(h)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtQuerySymbolicLinkObject(link_handle, out_cap_bytes, _, _, _, _, out_buf)
+pub fn mgr_ob_query_symlink(
+    exec: Executive,
+    a0: u64, a1: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let target: north_ob.FixedPath = north_ob.FixedPath.empty()
+    let cap: u32 = if a1 == 0 { out_buf.len().to_u32() } else { a1.to_u32() }
+    let res: north_ob.SymlinkQueryResult = exec.ob_ns.query_symlink(exec.handles, a0, cap, mut target)
+    let written: u32 = if res.status == north_abi.status.STATUS_SUCCESS {
+        target.to_utf16_le_bytes(mut out_buf)
+    } else {
+        0
+    }
+    SyscallOutcome.with_bytes(res.status, written.to_u64(), res.required_bytes.to_u64(), 0)
+}
+
+/// NtMakePermanentObject(handle)
+/// Live Windows 10.0.26300: requires SeCreatePermanentPrivilege (16), else STATUS_PRIVILEGE_NOT_HELD (0xC0000061).
+pub fn mgr_ob_make_permanent(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let slot: u64 = exec.system_token_slot.to_u64()
+    if slot >= 16 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    let ps: north_se.PrivilegeSet = north_se.PrivilegeSet.empty(1)
+    let _ = ps.add(north_se.Luid.from_u32(north_se.SE_CREATE_PERMANENT_PRIVILEGE), 0)
+    if !(north_se.privilege_check(exec.tokens.tokens[slot], ps) is .Ok(true)) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    match exec.handles.inspect_handle(a0) {
+        .Ok(insp) => SyscallOutcome.status_only(exec.handles.make_permanent(insp.object_id))
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtMakeTemporaryObject(handle)
+pub fn mgr_ob_make_temporary(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    match exec.handles.inspect_handle(a0) {
+        .Ok(insp) => {
+            let st: u32 = exec.ob_ns.make_temporary_and_reap(mut exec.handles, insp.object_id)
+            SyscallOutcome.status_only(st)
+        }
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtQueryObject(handle, info_class, buf_addr, buf_len, _, _, out_buf)
+pub fn mgr_ob_query_object(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let eff_len: u64 = if a3 > 0 && a3 <= out_buf.len() { a3 } else { out_buf.len() }
+    let res: north_ob.QueryResult = north_ob.nt_query_object(
+        exec.ob_ns,
+        exec.handles,
+        a0,
+        a1.to_u32(),
+        a2,
+        mut out_buf[..eff_len],
+    )
+    SyscallOutcome.with_bytes(res.status, res.return_length.to_u64(), res.return_length.to_u64(), 0)
+}
+
+/// NtSetInformationObject(handle, info_class, in_len, _, _, _, in_buf)
+pub fn mgr_ob_set_info_object(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    // Live Windows 10.0.26300 (v2 auto oracle): info class and length/privilege validated BEFORE handle lookup.
+    let cls: u32 = a1.to_u32()
+    if cls == 5 || cls == 6 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    if cls != 4 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a2 != 2 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let eff_len: u64 = if a2 > 0 && a2 <= in_buf.len() { a2 } else { in_buf.len() }
+    let st: u32 = north_ob.nt_set_information_object(mut exec.handles, a0, cls, in_buf[..eff_len])
+    SyscallOutcome.status_only(st)
+}
+
+/// NtCreatePrivateNamespace(desired_access, attributes, boundary_len, _, _, _, in_buf)
+/// Returns new private-namespace directory handle in value0.
+pub fn mgr_ob_create_private_namespace(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a2 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    match exec.ob_ns.create_private_namespace(mut exec.handles, in_buf[..a2], a1.to_u32(), a0.to_u32()) {
+        .Ok(h) => SyscallOutcome.ok_val(h)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtDeletePrivateNamespace(namespace_handle) -> status
+pub fn mgr_ob_delete_private_namespace(
+    mut exec: Executive,
+    a0: u64
+) -> SyscallOutcome {
+    let st: u32 = exec.ob_ns.delete_private_namespace(mut exec.handles, a0)
+    SyscallOutcome.status_only(st)
+}
+
+/// NtOpenPrivateNamespace(desired_access, attributes, boundary_len, _, _, _, in_buf)
+/// Returns opened private-namespace directory handle in value0.
+pub fn mgr_ob_open_private_namespace(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a2 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    match exec.ob_ns.open_private_namespace(mut exec.handles, in_buf[..a2], a1.to_u32(), a0.to_u32()) {
+        .Ok(h) => SyscallOutcome.ok_val(h)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtSetInformationSymbolicLink(link_handle, info_class, info_len, _, _, _, in_buf) -> status
+pub fn mgr_ob_set_info_symlink(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a2 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let st: u32 = exec.ob_ns.set_information_symbolic_link(exec.handles, a0, a1.to_u32(), in_buf[..a2])
+    SyscallOutcome.status_only(st)
+}

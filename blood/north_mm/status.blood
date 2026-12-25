@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// NT Memory Manager status codes, architectural page constants, protection
+// flags, section attributes, canonical address helpers, and shared types.
+//
+// Zero-heap, pure Copy, freestanding-friendly leaf module.
+
+namespace north_mm
+
+// ---------------------------------------------------------------------------
+// Architectural page & virtual-space constants
+// ---------------------------------------------------------------------------
+
+pub const PAGE_SIZE: u64 = 4096
+pub const PAGE_SHIFT: u32 = 12
+pub const PAGE_MASK: u64 = 4095
+pub const ALLOCATION_GRANULARITY: u64 = 0x10000
+pub const GRANULE_PAGES: u64 = 16
+
+// Canonical x86-64 virtual address space boundaries (4-level paging, 48-bit).
+pub const USER_SPACE_LIMIT: u64 = 0x0000_7FFF_FFFF_FFFF
+pub const KERNEL_SPACE_BASE: u64 = 0xFFFF_8000_0000_0000
+pub const CANONICAL_LOW_MAX: u64 = 0x0000_7FFF_FFFF_FFFF
+pub const CANONICAL_HIGH_MIN: u64 = 0xFFFF_8000_0000_0000
+
+// ---------------------------------------------------------------------------
+// NTSTATUS codes (u32) used across Memory Manager contracts
+// ---------------------------------------------------------------------------
+
+pub const STATUS_SUCCESS: u32 = 0x0000_0000
+pub const STATUS_WAIT_0: u32 = 0x0000_0000
+pub const STATUS_PENDING: u32 = 0x0000_0103
+pub const STATUS_GUARD_PAGE_VIOLATION: u32 = 0x8000_0001
+pub const STATUS_DATATYPE_MISALIGNMENT: u32 = 0x8000_0002
+pub const STATUS_PARTIAL_COPY: u32 = 0x8000_000D
+
+pub const STATUS_UNSUCCESSFUL: u32 = 0xC000_0001
+pub const STATUS_NOT_IMPLEMENTED: u32 = 0xC000_0002
+pub const STATUS_INVALID_INFO_CLASS: u32 = 0xC000_0003
+pub const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC000_0004
+pub const STATUS_ACCESS_VIOLATION: u32 = 0xC000_0005
+pub const STATUS_INVALID_HANDLE: u32 = 0xC000_0008
+pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000D
+pub const STATUS_END_OF_FILE: u32 = 0xC000_0011
+pub const STATUS_NO_MEMORY: u32 = 0xC000_0017
+pub const STATUS_CONFLICTING_ADDRESSES: u32 = 0xC000_0018
+pub const STATUS_NOT_MAPPED_VIEW: u32 = 0xC000_0019
+pub const STATUS_UNABLE_TO_FREE_VM: u32 = 0xC000_001A
+pub const STATUS_INVALID_VIEW_SIZE: u32 = 0xC000_001F
+pub const STATUS_ACCESS_DENIED: u32 = 0xC000_0022
+pub const STATUS_BUFFER_TOO_SMALL: u32 = 0xC000_0023
+pub const STATUS_OBJECT_TYPE_MISMATCH: u32 = 0xC000_0024
+pub const STATUS_NOT_COMMITTED: u32 = 0xC000_002D
+pub const STATUS_NOT_LOCKED: u32 = 0xC000_002A
+pub const STATUS_NOT_SAME_DEVICE: u32 = 0xC000_00D4
+pub const STATUS_OBJECT_NAME_INVALID: u32 = 0xC000_0033
+pub const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xC000_0034
+pub const STATUS_OBJECT_NAME_COLLISION: u32 = 0xC000_0035
+pub const STATUS_INVALID_PAGE_PROTECTION: u32 = 0xC000_0045
+pub const STATUS_SECTION_NOT_IMAGE: u32 = 0xC000_0049
+pub const STATUS_INSUFFICIENT_RESOURCES: u32 = 0xC000_009A
+pub const STATUS_FREE_VM_NOT_AT_BASE: u32 = 0xC000_009F
+pub const STATUS_MEMORY_NOT_ALLOCATED: u32 = 0xC000_00A0
+pub const STATUS_NOT_SUPPORTED: u32 = 0xC000_00BB
+pub const STATUS_INVALID_ADDRESS: u32 = 0xC000_0141
+pub const STATUS_NOT_SAME_OBJECT: u32 = 0xC000_01A8
+pub const STATUS_INVALID_PARAMETER_1: u32 = 0xC000_00EF
+pub const STATUS_INVALID_PARAMETER_2: u32 = 0xC000_00F0
+pub const STATUS_INVALID_PARAMETER_3: u32 = 0xC000_00F1
+pub const STATUS_INVALID_PARAMETER_4: u32 = 0xC000_00F2
+pub const STATUS_INVALID_PARAMETER_5: u32 = 0xC000_00F3
+pub const STATUS_INVALID_PARAMETER_6: u32 = 0xC000_00F4
+pub const STATUS_MAPPED_ALIGNMENT: u32 = 0xC000_0220
+pub const STATUS_IMAGE_NOT_AT_BASE: u32 = 0x4000_0003
+
+pub fn status_is_success(status: u32) -> bool {
+    (status & 0x8000_0000) == 0
+}
+
+pub fn status_is_error(status: u32) -> bool {
+    (status & 0xC000_0000) == 0xC000_0000
+}
+
+// ---------------------------------------------------------------------------
+// Virtual memory allocation/type flags (MEM_*)
+// ---------------------------------------------------------------------------
+
+pub const MEM_COMMIT: u32 = 0x0000_1000
+pub const MEM_RESERVE: u32 = 0x0000_2000
+pub const MEM_DECOMMIT: u32 = 0x0000_4000
+pub const MEM_RELEASE: u32 = 0x0000_8000
+pub const MEM_FREE: u32 = 0x0001_0000
+pub const MEM_PRIVATE: u32 = 0x0002_0000
+pub const MEM_MAPPED: u32 = 0x0004_0000
+pub const MEM_RESET: u32 = 0x0008_0000
+pub const MEM_TOP_DOWN: u32 = 0x0010_0000
+pub const MEM_WRITE_WATCH: u32 = 0x0020_0000
+pub const MEM_PHYSICAL: u32 = 0x0040_0000
+pub const MEM_IMAGE: u32 = 0x0100_0000
+pub const MEM_LARGE_PAGES: u32 = 0x2000_0000
+
+// ---------------------------------------------------------------------------
+// Page protection constants & modifiers (PAGE_*)
+// ---------------------------------------------------------------------------
+
+pub const PAGE_NOACCESS: u32 = 0x0001
+pub const PAGE_READONLY: u32 = 0x0002
+pub const PAGE_READWRITE: u32 = 0x0004
+pub const PAGE_WRITECOPY: u32 = 0x0008
+pub const PAGE_EXECUTE: u32 = 0x0010
+pub const PAGE_EXECUTE_READ: u32 = 0x0020
+pub const PAGE_EXECUTE_READWRITE: u32 = 0x0040
+pub const PAGE_EXECUTE_WRITECOPY: u32 = 0x0080
+pub const PAGE_GUARD: u32 = 0x0100
+pub const PAGE_NOCACHE: u32 = 0x0200
+pub const PAGE_WRITECOMBINE: u32 = 0x0400
+
+pub const PAGE_BASE_MASK: u32 = 0x00FF
+pub const PAGE_MODIFIER_MASK: u32 = 0x0700
+
+// ---------------------------------------------------------------------------
+// Section allocation attributes (SEC_*) & access masks (SECTION_*)
+// ---------------------------------------------------------------------------
+
+pub const SEC_BASED: u32 = 0x0020_0000
+pub const SEC_NO_CHANGE: u32 = 0x0040_0000
+pub const SEC_FILE: u32 = 0x0080_0000
+pub const SEC_IMAGE: u32 = 0x0100_0000
+pub const SEC_PROTECTED_IMAGE: u32 = 0x0200_0000
+pub const SEC_RESERVE: u32 = 0x0400_0000
+pub const SEC_COMMIT: u32 = 0x0800_0000
+pub const SEC_NOCACHE: u32 = 0x1000_0000
+pub const SEC_WRITECOMBINE: u32 = 0x4000_0000
+pub const SEC_LARGE_PAGES: u32 = 0x8000_0000
+
+pub const SECTION_QUERY: u32 = 0x0001
+pub const SECTION_MAP_WRITE: u32 = 0x0002
+pub const SECTION_MAP_READ: u32 = 0x0004
+pub const SECTION_MAP_EXECUTE: u32 = 0x0008
+pub const SECTION_EXTEND_SIZE: u32 = 0x0010
+pub const SECTION_ALL_ACCESS: u32 = 0x000F_001F
+
+// Section view inheritance dispositions (SECTION_INHERIT).
+pub const VIEW_SHARE: u32 = 1
+pub const VIEW_UNMAP: u32 = 2
+
+// Information classes.
+pub const MEMORY_BASIC_INFORMATION_CLASS: u32 = 0
+pub const SECTION_BASIC_INFORMATION_CLASS: u32 = 0
+pub const SECTION_IMAGE_INFORMATION_CLASS: u32 = 1
+
+// Write-watch & virtual-memory lock flags.
+pub const WRITE_WATCH_FLAG_RESET: u32 = 0x01
+pub const MAP_PROCESS: u32 = 1
+pub const MAP_SYSTEM: u32 = 2
+pub const UNMAP_FLAG_NO_UNMAP_DECOMMIT: u32 = 0x01
+pub const UNMAP_FLAG_PRESERVE_PLACEHOLDER: u32 = 0x02
+
+// NtSetInformationVirtualMemory classes.
+pub const VM_PREFETCH_INFO: u32 = 0
+pub const VM_PAGE_PRIORITY_INFO: u32 = 1
+pub const VM_CFG_CALL_TARGET_INFO: u32 = 2
+pub const VM_PAGE_DIRTY_STATE_INFO: u32 = 3
+pub const VM_IMAGE_HOT_PATCH_INFO: u32 = 4
+pub const VM_PHYSICAL_CONTIGUITY_INFO: u32 = 5
+
+// ---------------------------------------------------------------------------
+// Page permissions (architectural view)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show, Default)
+pub struct PagePermissions {
+    pub user_accessible: bool
+    pub writable: bool
+    pub executable: bool
+}
+
+pub fn PagePermissions.new(
+    user_accessible: bool,
+    writable: bool,
+    executable: bool,
+) -> PagePermissions {
+    PagePermissions { user_accessible, writable, executable }
+}
+
+pub fn PagePermissions.is_wx_violation(perms: PagePermissions) -> bool {
+    perms.writable && perms.executable
+}
+
+// ---------------------------------------------------------------------------
+// Shared alignment & validation helpers
+// ---------------------------------------------------------------------------
+
+pub fn is_power_of_two(value: u64) -> bool {
+    if value == 0 {
+        false
+    } else {
+        (value & (value - 1)) == 0
+    }
+}
+
+pub fn align_down(value: u64, alignment: u64) -> u64 {
+    value & (0u64.wrapping_sub(alignment))
+}
+
+@overflow(wrap)
+pub fn align_up(value: u64, alignment: u64) -> Option<u64> {
+    if !is_power_of_two(alignment) {
+        return .None
+    }
+    let masked = value & (0u64.wrapping_sub(alignment))
+    if masked == value {
+        .Some(value)
+    } else {
+        let next = masked + alignment
+        if next < masked {
+            .None
+        } else {
+            .Some(next)
+        }
+    }
+}
+
+pub fn bytes_to_frames(bytes: u64) -> Option<u64> {
+    match align_up(bytes, PAGE_SIZE) {
+        .Some(aligned) => .Some(aligned >> PAGE_SHIFT),
+        .None => .None,
+    }
+}
+
+pub fn is_canonical_address(addr: u64) -> bool {
+    let top = addr >> 47
+    top == 0 || top == 0x1FFFF
+}
+
+pub fn is_user_canonical_range(base: u64, size: u64) -> bool {
+    if base > USER_SPACE_LIMIT {
+        return false
+    }
+    if size == 0 {
+        return true
+    }
+    (size - 1) <= (USER_SPACE_LIMIT - base)
+}
+
+pub fn is_canonical_range(base: u64, size: u64) -> bool {
+    if size == 0 {
+        return is_canonical_address(base)
+    }
+    if base <= CANONICAL_LOW_MAX {
+        (size - 1) <= (CANONICAL_LOW_MAX - base)
+    } else if base >= CANONICAL_HIGH_MIN {
+        (size - 1) <= (0xFFFF_FFFF_FFFF_FFFF - base)
+    } else {
+        false
+    }
+}
+
+pub fn is_supported_base_protection(prot: u32) -> bool {
+    match prot {
+        0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x80 => true,
+        _ => false,
+    }
+}
+
+pub fn is_supported_page_protection(prot: u32) -> bool {
+    // Reject unknown high bits.
+    if (prot & (0xFFFF_FFFF ^ (PAGE_BASE_MASK | PAGE_MODIFIER_MASK))) != 0 {
+        return false
+    }
+    let base = prot & PAGE_BASE_MASK
+    // Guard alone without a base protection is rejected (NT-MM-0029).
+    if !is_supported_base_protection(base) {
+        return false
+    }
+    // NOCACHE and WRITECOMBINE cannot both be set.
+    if (prot & PAGE_NOCACHE) != 0 && (prot & PAGE_WRITECOMBINE) != 0 {
+        return false
+    }
+    true
+}
+
+pub fn is_valid_section_protection(prot: u32) -> bool {
+    match prot {
+        0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x80 => true,
+        _ => false,
+    }
+}
+
+pub fn protection_is_readable(prot: u32) -> bool {
+    let base = prot & PAGE_BASE_MASK
+    match base {
+        0x02 | 0x04 | 0x08 | 0x20 | 0x40 | 0x80 => true,
+        _ => false,
+    }
+}
+
+pub fn protection_is_writable(prot: u32) -> bool {
+    let base = prot & PAGE_BASE_MASK
+    match base {
+        0x04 | 0x40 => true,
+        _ => false,
+    }
+}
+
+pub fn protection_is_copy_on_write(prot: u32) -> bool {
+    let base = prot & PAGE_BASE_MASK
+    base == PAGE_WRITECOPY || base == PAGE_EXECUTE_WRITECOPY
+}
+
+pub fn protection_is_executable(prot: u32) -> bool {
+    let base = prot & PAGE_BASE_MASK
+    match base {
+        0x10 | 0x20 | 0x40 | 0x80 => true,
+        _ => false,
+    }
+}
+
+pub fn protection_is_guard(prot: u32) -> bool {
+    (prot & PAGE_GUARD) != 0
+}
+
+pub fn protection_to_permissions(prot: u32, user_accessible: bool) -> PagePermissions {
+    PagePermissions {
+        user_accessible,
+        writable: protection_is_writable(prot),
+        executable: protection_is_executable(prot),
+    }
+}
+
+pub fn protection_is_wx(prot: u32) -> bool {
+    protection_is_writable(prot) && protection_is_executable(prot)
+}

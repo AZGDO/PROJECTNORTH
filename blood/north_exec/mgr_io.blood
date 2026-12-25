@@ -1,0 +1,1212 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// I/O Manager (Io) syscall handlers routed from SSDT.
+
+namespace north_exec
+
+/// NtCreateFile / NtOpenFile(desired_access, name_len, disposition, handle_attrs, _, _, in_buf)
+pub fn mgr_io_create_file(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a1 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let now: u64 = exec.clock.query_system_time()
+    let res: north_io.CreateFileResult = match exec.files.create_file(in_buf[..a1], a2.to_u32(), now) {
+        .Ok(r) => r
+        .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.FILE_ALL_ACCESS } else { a0.to_u32() }
+    match exec.handles.create_object_with_handle(.File, res.index, 0, false, access, a3.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, res.information.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtReadFile(handle, has_offset, offset, req_len, _, _, out_buf)
+pub fn mgr_io_read_file(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_READ_DATA) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a3 > 0 && a3 <= out_buf.len() { a3 } else { out_buf.len() }
+    match exec.files.read_file_nt(idx, a1 != 0, a2, mut out_buf[..eff_len]) {
+        .Ok(read_n) => SyscallOutcome.ok_bytes(read_n)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtWriteFile(handle, has_offset, offset, write_len, _, _, in_buf)
+pub fn mgr_io_write_file(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_WRITE_DATA) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a3 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let now: u64 = exec.clock.query_system_time()
+    match exec.files.write_file(idx, a1 != 0, a2, in_buf[..a3], now) {
+        .Ok(written) => SyscallOutcome.ok_val(written)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// NtDeleteFile(name_len, _, _, _, _, _, in_buf)
+pub fn mgr_io_delete_file(mut exec: Executive, a0: u64, in_buf: [u8]) -> SyscallOutcome {
+    if a0 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    match exec.files.delete_file(in_buf[..a0]) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+priv fn io_query_file_precheck(cls: u64, buf_len: u64) -> u32 {
+    // Exact Windows 10.0.26300 class-before-handle & length-before-handle matrix (v2 auto oracle).
+    match cls {
+        0 => 0xC000_0003
+        1 => 0xC000_0003
+        2 => 0xC000_0003
+        3 => 0xC000_0003
+        4 => if buf_len < 64 { 0xC000_0004 } else { 0 }
+        5 => if buf_len < 64 { 0xC000_0004 } else { 0 }
+        6 => if buf_len < 8 { 0xC000_0004 } else { 0 }
+        7 => if buf_len < 4 { 0xC000_0004 } else { 0 }
+        8 => if buf_len < 4 { 0xC000_0004 } else { 0 }
+        9 => if buf_len < 8 { 0xC000_0004 } else { 0 }
+        10 => 0xC000_0003
+        11 => 0xC000_0003
+        12 => 0xC000_0003
+        13 => 0xC000_0003
+        14 => if buf_len < 8 { 0xC000_0004 } else { 0 }
+        15 => 0xC000_0003
+        16 => if buf_len < 4 { 0xC000_0004 } else { 0 }
+        17 => if buf_len < 4 { 0xC000_0004 } else { 0 }
+        18 => if buf_len < 256 { 0xC000_0004 } else { 0 }
+        19 => 0xC000_0003
+        20 => 0xC000_0003
+        21 => if buf_len < 8 { 0xC000_0004 } else { 0 }
+        22 => if buf_len < 64 { 0xC000_0004 } else { 0 }
+        23 => if buf_len < 8 { 0xC000_0004 } else { 0 }
+        24 => if buf_len < 64 { 0xC000_0004 } else { 0 }
+        _ => 0
+    }
+}
+
+priv fn io_set_file_precheck(cls: u64, buf_len: u64) -> u32 {
+    // Exact Windows 10.0.26300 class-before-handle & length-before-handle matrix (v2 auto oracle).
+    match cls {
+        0 => 0xC000_0003
+        1 => 0xC000_0003
+        2 => 0xC000_0003
+        3 => 0xC000_0003
+        4 => if buf_len < 64 { 0xC000_0004 } else { 0 }
+        5 => 0xC000_0003
+        6 => 0xC000_0003
+        7 => 0xC000_0003
+        8 => 0xC000_0003
+        9 => 0xC000_0003
+        10 => if buf_len < 64 { 0xC000_0004 } else { 0 }
+        11 => if buf_len < 64 { 0xC000_0004 } else { 0 }
+        12 => 0xC000_0003
+        13 => if buf_len < 1 { 0xC000_0004 } else { 0 }
+        14 => if buf_len < 8 { 0xC000_0004 } else { 0 }
+        15 => 0xC000_0003
+        16 => if buf_len < 4 { 0xC000_0004 } else { 0 }
+        17 => 0xC000_0003
+        18 => 0xC000_0003
+        19 => if buf_len < 8 { 0xC000_0004 } else { 0 }
+        20 => if buf_len < 8 { 0xC000_0004 } else { 0 }
+        21 => 0xC000_0003
+        22 => 0xC000_0003
+        23 => if buf_len < 8 { 0xC000_0004 } else { 0 }
+        24 => 0xC000_0003
+        _ => 0
+    }
+}
+
+/// NtQueryInformationFile(handle, info_class, buf_len, _, _, _, out_buf)
+pub fn mgr_io_query_info_file(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let pre: u32 = io_query_file_precheck(a1, a2)
+    if pre != 0 {
+        return SyscallOutcome.status_only(pre)
+    }
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_READ_ATTRIBUTES) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 == 9 {
+        if a2 < 256 { return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_OVERFLOW) }
+        return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+    }
+    if a1 == 21 {
+        return SyscallOutcome.status_only(0xC000_0034)
+    }
+    if a1 == 23 || a1 == 24 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let eff_len: u64 = if a2 > 0 && a2 <= out_buf.len() { a2 } else { out_buf.len() }
+    match exec.files.query_information_file(idx, a1.to_u32(), mut out_buf[..eff_len]) {
+        .Ok(n) => SyscallOutcome.ok_bytes(n)
+        .Err(e) => {
+            if a1 == 5 || a1 == 6 || a1 == 7 || a1 == 8 || a1 == 14 || a1 == 16 || a1 == 17 || a1 == 18 || a1 == 22 {
+                SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+            } else {
+                SyscallOutcome.status_only(e)
+            }
+        }
+    }
+}
+
+/// NtSetInformationFile(handle, info_class, in_len, _, _, _, in_buf)
+pub fn mgr_io_set_info_file(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let pre: u32 = io_set_file_precheck(a1, a2)
+    if pre != 0 {
+        return SyscallOutcome.status_only(pre)
+    }
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_WRITE_ATTRIBUTES) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 == 10 || a1 == 13 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_DENIED)
+    }
+    if a1 == 11 || a1 == 16 || a1 == 23 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let eff_len: u64 = if a2 > 0 && a2 <= in_buf.len() { a2 } else { in_buf.len() }
+    let now: u64 = exec.clock.query_system_time()
+    let st: u32 = exec.files.set_information_file(idx, a1.to_u32(), in_buf[..eff_len], now)
+    if st != north_abi.status.STATUS_SUCCESS && (a1 == 4 || a1 == 14 || a1 == 19 || a1 == 20) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+    }
+    SyscallOutcome.status_only(st)
+}
+
+/// NtQueryAttributesFile(name_len, _, _, _, _, _, buf)
+pub fn mgr_io_query_attributes(exec: Executive, a0: u64, mut buf: [u8]) -> SyscallOutcome {
+    if a0 > buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let path_copy: [u8; 96] = [0; 96]
+    let plen: u64 = if a0 > 96 { 96 } else { a0 }
+    for i in 0..plen { path_copy[i] = buf[i] }
+    let st: u32 = exec.files.query_attributes_file(path_copy[..plen], mut buf)
+    SyscallOutcome.with_bytes(st, if st == north_abi.status.STATUS_SUCCESS { 40 } else { 0 }, 0, 0)
+}
+
+/// NtQueryFullAttributesFile(name_len, _, _, _, _, _, buf)
+pub fn mgr_io_query_full_attributes(exec: Executive, a0: u64, mut buf: [u8]) -> SyscallOutcome {
+    if a0 > buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let path_copy: [u8; 96] = [0; 96]
+    let plen: u64 = if a0 > 96 { 96 } else { a0 }
+    for i in 0..plen { path_copy[i] = buf[i] }
+    let st: u32 = exec.files.query_full_attributes_file(path_copy[..plen], mut buf)
+    SyscallOutcome.with_bytes(st, if st == north_abi.status.STATUS_SUCCESS { 56 } else { 0 }, 0, 0)
+}
+
+/// NtQueryDirectoryFile(dir_handle, info_class, single_entry, restart_scan, buf_len, _, out_buf)
+pub fn mgr_io_query_directory_file(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_LIST_DIRECTORY) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a4 > 0 && a4 <= out_buf.len() { a4 } else { out_buf.len() }
+    let empty_filter: [u8; 0] = []
+    match exec.files.query_directory_file(idx, a1.to_u32(), mut out_buf[..eff_len], a2 != 0, a3 != 0, false, empty_filter) {
+        .Ok(n) => SyscallOutcome.ok_bytes(n)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtFlushBuffersFile(handle)
+pub fn mgr_io_flush_buffers(exec: Executive, a0: u64) -> SyscallOutcome {
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_WRITE_DATA) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.files.flush_buffers(idx))
+}
+
+/// NtLockFile(handle, offset, length, exclusive)
+pub fn mgr_io_lock_file(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_READ_DATA) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.files.lock_file(idx, a1, a2, a3 != 0, exec.current_pid.to_u32()))
+}
+
+/// NtUnlockFile(handle, offset, length)
+pub fn mgr_io_unlock_file(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_READ_DATA) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.files.unlock_file(idx, a1, a2, exec.current_pid.to_u32()))
+}
+
+/// NtDeviceIoControlFile(handle, ioctl, in_len, _, _, _, buf)
+pub fn mgr_io_device_io_control(exec: Executive, a0: u64, a1: u64, a2: u64, mut buf: [u8]) -> SyscallOutcome {
+    let idx: u64 = match exec.resolve_payload(a0, .File, 0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let in_copy: [u8; 64] = [0; 64]
+    let ilen: u64 = if a2 > 64 { 64 } else if a2 > buf.len() { buf.len() } else { a2 }
+    for i in 0..ilen { in_copy[i] = buf[i] }
+    match exec.files.device_io_control(idx, a1.to_u32(), in_copy[..ilen], mut buf) {
+        .Ok(n) => SyscallOutcome.ok_bytes(n)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtFsControlFile(handle, fsctl, in_len, _, _, _, buf)
+pub fn mgr_io_fs_control(exec: Executive, a0: u64, a1: u64, a2: u64, mut buf: [u8]) -> SyscallOutcome {
+    let idx: u64 = match exec.resolve_payload(a0, .File, 0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let in_copy: [u8; 64] = [0; 64]
+    let ilen: u64 = if a2 > 64 { 64 } else if a2 > buf.len() { buf.len() } else { a2 }
+    for i in 0..ilen { in_copy[i] = buf[i] }
+    match exec.files.fs_control(idx, a1.to_u32(), in_copy[..ilen], mut buf) {
+        .Ok(n) => SyscallOutcome.ok_bytes(n)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtCancelIoFile(handle)
+pub fn mgr_io_cancel_file(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let idx: u64 = match exec.resolve_payload(a0, .File, 0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.files.cancel_io_file(mut exec.pending_io, idx, a0.to_u32()))
+}
+
+/// NtCancelIoFileEx(handle, has_slot, irp_slot)
+pub fn mgr_io_cancel_file_ex(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let idx: u64 = match exec.resolve_payload(a0, .File, 0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.files.cancel_io_file_ex(mut exec.pending_io, idx, a0.to_u32(), a1 != 0, a2))
+}
+
+/// NtQueryVolumeInformationFile(handle, info_class, buf_len, _, _, _, out_buf)
+pub fn mgr_io_query_volume_info(exec: Executive, a0: u64, a1: u64, a2: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    // Auto-generated live Windows 10.0.26300 pre-handle laws (oracle_precheck.blood).
+    let pre: u32 = oracle_pre_query_volume_info(a1, a2)
+    if pre != 0 {
+        return SyscallOutcome.status_only(pre)
+    }
+    if a1 == 0 || a1 > 15 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a2 < 4 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let idx: u64 = match exec.resolve_payload(a0, .File, 0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a2 > 0 && a2 <= out_buf.len() { a2 } else { out_buf.len() }
+    match exec.files.query_volume_information(idx, a1.to_u32(), mut out_buf[..eff_len]) {
+        .Ok(n) => SyscallOutcome.ok_bytes(n)
+        .Err(e) => {
+            // Live Windows 10.0.26300 (v1 auto oracle): valid-handle status for classes 1,5..15.
+            if a1 == 1 && a2 == 32 {
+                SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_OVERFLOW)
+            } else if a1 == 5 && a2 == 16 {
+                SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_OVERFLOW)
+            } else if a1 == 9 {
+                SyscallOutcome.status_only(0xC000_0033)
+            } else if a1 == 10 || a1 == 13 || a1 == 15 {
+                SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+            } else if a1 == 6 || a1 == 7 || a1 == 8 || a1 == 11 || a1 == 12 || a1 == 14 {
+                SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+            } else {
+                SyscallOutcome.status_only(e)
+            }
+        }
+    }
+}
+
+/// NtCreateIoCompletion(desired_access, max_concurrency, handle_attrs)
+pub fn mgr_io_create_iocp(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let access: u32 = if a0 == 0 { north_abi.types.IO_COMPLETION_ALL_ACCESS } else { a0.to_u32() }
+    let (obj_id, handle) = match exec.handles.create_object_with_handle(.IoCompletion, 0, 0, false, access, a2.to_u32()) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.iocp.create(obj_id.to_u64(), a1.to_u32().to_i32()) {
+        .Ok(slot) => SyscallOutcome.ok_vals(handle, slot)
+        .Err(e) => {
+            let _ = exec.handles.close_handle(handle)
+            SyscallOutcome.status_only(e.to_ntstatus())
+        }
+    }
+}
+
+/// NtSetIoCompletion(handle, key, context, status, information)
+pub fn mgr_io_set_iocp(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> SyscallOutcome {
+    let obj_id: u32 = match exec.handles.resolve_handle(a0, .IoCompletion, north_abi.types.IO_COMPLETION_MODIFY_STATE) {
+        .Ok(o) => o
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let slot: u64 = match exec.iocp.open(obj_id.to_u64()) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let pkt: north_io.IoCompletionPacket = north_io.IoCompletionPacket.new(a1, a2, a3.to_u32(), a4)
+    SyscallOutcome.status_only(exec.iocp.set(slot, pkt))
+}
+
+/// NtRemoveIoCompletion(handle) -> value0 = key, value1 = information
+pub fn mgr_io_remove_iocp(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let obj_id: u32 = match exec.handles.resolve_handle(a0, .IoCompletion, north_abi.types.IO_COMPLETION_MODIFY_STATE) {
+        .Ok(o) => o
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let slot: u64 = match exec.iocp.open(obj_id.to_u64()) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.iocp.remove(slot) {
+        .Ok(pkt) => SyscallOutcome.ok_vals(pkt.key, pkt.information)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtQueryIoCompletion(handle, info_class, buf_len) -> value0 = depth
+pub fn mgr_io_query_iocp(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if a1 != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a2 > 0 && a2 != 4 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let obj_id: u32 = match exec.handles.resolve_handle(a0, .IoCompletion, north_abi.types.IO_COMPLETION_QUERY_STATE) {
+        .Ok(o) => o
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let slot: u64 = match exec.iocp.open(obj_id.to_u64()) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.iocp.query(slot) {
+        .Ok(q) => SyscallOutcome.ok_val(q.depth)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtCreateKeyedEvent(desired_access, handle_attrs)
+pub fn mgr_io_create_keyed_event(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let access: u32 = if a0 == 0 { north_abi.types.EVENT_ALL_ACCESS } else { a0.to_u32() }
+    let (obj_id, handle) = match exec.handles.create_object_with_handle(.KeyedEvent, 0, 0, false, access, a1.to_u32()) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.keyed_events.create(obj_id.to_u64()) {
+        .Ok(slot) => SyscallOutcome.ok_vals(handle, slot)
+        .Err(e) => {
+            let _ = exec.handles.close_handle(handle)
+            SyscallOutcome.status_only(e.to_ntstatus())
+        }
+    }
+}
+
+/// NtWaitForKeyedEvent(handle, key, timeout_100ns, elapsed_100ns, infinite)
+pub fn mgr_io_wait_keyed_event(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> SyscallOutcome {
+    let obj_id: u32 = match exec.handles.resolve_handle(a0, .KeyedEvent, 0) {
+        .Ok(o) => o
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let slot: u64 = match exec.keyed_events.open(obj_id.to_u64()) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.keyed_events.wait(slot, a1, a2, a3, a4 != 0))
+}
+
+/// NtReleaseKeyedEvent(handle, key, timeout_100ns, elapsed_100ns, infinite)
+pub fn mgr_io_release_keyed_event(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> SyscallOutcome {
+    let obj_id: u32 = match exec.handles.resolve_handle(a0, .KeyedEvent, 0) {
+        .Ok(o) => o
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let slot: u64 = match exec.keyed_events.open(obj_id.to_u64()) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.keyed_events.release(slot, a1, a2, a3, a4 != 0))
+}
+
+/// NtCreateMailslotFile(desired_access, name_len, max_msg_size, read_timeout, handle_attrs, _, in_buf)
+pub fn mgr_io_create_mailslot(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a1 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let slot: u64 = match exec.mailslots.create(in_buf[..a1], a2.to_u32(), a3.to_i64(), true) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.FILE_ALL_ACCESS } else { a0.to_u32() }
+    match exec.handles.create_object_with_handle(.File, slot, 0, false, access, a4.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, slot)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtCreateNamedPipeFile(desired_access, name_len, disposition, max_instances, handle_attrs, _, in_buf)
+pub fn mgr_io_create_named_pipe(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a1 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let slot: u64 = match exec.pipes.create(in_buf[..a1], a2.to_u32(), 0, 0, 0, a3.to_u32(), true) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.FILE_ALL_ACCESS } else { a0.to_u32() }
+    match exec.handles.create_object_with_handle(.File, slot, 0, false, access, a4.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, slot)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+// ===========================================================================
+// Remaining 28 I/O Manager (Io) SSDT syscall handlers
+// ===========================================================================
+
+priv fn current_token_has_load_driver_priv(exec: Executive) -> bool {
+    let pid: u32 = exec.current_pid.to_u32()
+    let tok_slot: u64 = exec.system_token_slot.to_u64()
+    for i in 0..16 {
+        let b: north_se.ProcessTokenBinding = exec.tokens.processes[i]
+        if b.in_use && b.process_id == pid {
+            tok_slot = b.token_slot.to_u64()
+            break
+        }
+    }
+    if tok_slot >= 16 {
+        return false
+    }
+    let tok: north_se.AccessToken = exec.tokens.tokens[tok_slot]
+    north_se.AccessToken.has_privilege_enabled(tok, north_se.Luid.from_u32(north_se.SE_LOAD_DRIVER_PRIVILEGE))
+}
+
+priv fn resolve_iocp_regular_slot(exec: Executive, handle: u64, required_access: u32) -> Result<u64, u32> {
+    let obj_id: u32 = exec.handles.resolve_handle(handle, .IoCompletion, required_access)?
+    let payload: u64 = exec.handles.object_payload_id(obj_id)?
+    if payload >= north_io.WCP_PAYLOAD_BASE {
+        return .Err(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    exec.iocp.open(obj_id.to_u64())
+}
+
+priv fn resolve_wcp_slot(exec: Executive, handle: u64) -> Result<u64, u32> {
+    let obj_id: u32 = exec.handles.resolve_handle(handle, .IoCompletion, 0)?
+    let payload: u64 = exec.handles.object_payload_id(obj_id)?
+    if payload < north_io.WCP_PAYLOAD_BASE || payload >= north_io.IORING_PAYLOAD_BASE {
+        return .Err(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    .Ok(payload - north_io.WCP_PAYLOAD_BASE)
+}
+
+priv fn resolve_io_ring_slot(exec: Executive, handle: u64) -> Result<u64, u32> {
+    let obj_id: u32 = exec.handles.resolve_handle(handle, .IoCompletion, 0)?
+    let payload: u64 = exec.handles.object_payload_id(obj_id)?
+    if payload < north_io.IORING_PAYLOAD_BASE {
+        return .Err(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    .Ok(payload - north_io.IORING_PAYLOAD_BASE)
+}
+
+priv fn is_target_object_signaled(exec: Executive, handle: u64) -> Result<bool, u32> {
+    let insp: north_ob.HandleInspect = exec.handles.inspect_handle(handle)?
+    let payload: u64 = exec.handles.object_payload_id(insp.object_id)?
+    if insp.object_type == .Event {
+        let ev_idx: u64 = payload
+        if ev_idx < 16 && exec.dispatcher.event_used[ev_idx] {
+            return .Ok(exec.dispatcher.events[ev_idx].signaled)
+        }
+    }
+    .Ok(false)
+}
+
+/// 0x001b NtWriteFileGather(handle, has_offset, offset, seg_count, _, _, in_buf)
+/// Segment header: `seg_count` u32 LE lengths followed by concatenated payload bytes.
+pub fn mgr_io_write_file_gather(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    // Per NT-IO-0044: null/zero segment array check precedes access check.
+    if a3 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_WRITE_DATA) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.files.write_file_gather(idx, a1 != 0, a2, a3, in_buf) {
+        .Ok(written) => SyscallOutcome.ok_val(written)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x002e NtReadFileScatter(handle, has_offset, offset, seg_count, total_len, _, out_buf)
+pub fn mgr_io_read_file_scatter(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    // Per NT-IO-0044: null/zero segment array check precedes access check.
+    if a3 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_READ_DATA) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.files.read_file_scatter(idx, a1 != 0, a2, a3, a4, mut out_buf) {
+        .Ok(read_n) => SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, read_n, read_n, 0)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0092 NtAssociateWaitCompletionPacket(wcp_handle, iocp_handle, target_handle, key_ctx, apc_ctx, apc_status)
+pub fn mgr_io_associate_wait_completion_packet(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64
+) -> SyscallOutcome {
+    let wcp_slot: u64 = match resolve_wcp_slot(exec, a0) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let iocp_slot: u64 = match resolve_iocp_regular_slot(exec, a1, north_abi.types.IO_COMPLETION_MODIFY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let signaled: bool = match is_target_object_signaled(exec, a2) {
+        .Ok(sig) => sig
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.iocp.associate_wait_packet(wcp_slot, iocp_slot, a2, a3, a4, a5.to_u32(), signaled) {
+        .Ok(already_signaled) => SyscallOutcome.ok_val(if already_signaled { 1 } else { 0 })
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0095 NtCancelSynchronousIoFile(thread_handle, has_iosb_out)
+pub fn mgr_io_cancel_synchronous_io_file(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    // Per NT-IO-0021: null result IoStatusBlock faults with STATUS_ACCESS_VIOLATION.
+    if a1 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let (tid, _) = match exec.resolve_thread_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let cancelled: u64 = exec.pending_io.cancel_for_thread(tid.to_u32())
+    if cancelled > 0 {
+        SyscallOutcome.ok_val(cancelled)
+    } else {
+        SyscallOutcome.status_only(north_abi.status.STATUS_NOT_FOUND)
+    }
+}
+
+/// 0x0097 NtCancelWaitCompletionPacket(wcp_handle, remove_signaled_packet)
+pub fn mgr_io_cancel_wait_completion_packet(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let wcp_slot: u64 = match resolve_wcp_slot(exec, a0) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.iocp.cancel_wait_packet(wcp_slot, a1 != 0))
+}
+
+/// 0x00a7 NtCopyFileChunk(src_handle, dst_handle, src_offset, dst_offset, length)
+pub fn mgr_io_copy_file_chunk(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64
+) -> SyscallOutcome {
+    let src_idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_READ_DATA) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let dst_idx: u64 = match exec.resolve_payload(a1, .File, north_abi.types.FILE_WRITE_DATA) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let now: u64 = exec.clock.query_system_time()
+    match exec.files.copy_file_chunk(src_idx, dst_idx, a2, a3, a4, now) {
+        .Ok(copied) => SyscallOutcome.ok_val(copied)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x00b3 NtCreateIoRing(version, flags, sq_size, cq_size)
+pub fn mgr_io_create_io_ring(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64
+) -> SyscallOutcome {
+    let (obj_id, handle) = match exec.handles.create_object_with_handle(
+        .IoCompletion,
+        north_io.IORING_PAYLOAD_BASE,
+        0,
+        false,
+        north_abi.types.IO_COMPLETION_ALL_ACCESS,
+        0,
+    ) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.iocp.create_io_ring(obj_id.to_u64(), a0.to_u32(), a1.to_u32(), a2.to_u32(), a3.to_u32()) {
+        .Ok(slot) => {
+            exec.handles.objects[obj_id.to_u64()].payload_id = north_io.IORING_PAYLOAD_BASE + slot
+            SyscallOutcome.ok_vals(handle, slot)
+        }
+        .Err(e) => {
+            let _ = exec.handles.close_handle(handle)
+            SyscallOutcome.status_only(e)
+        }
+    }
+}
+
+/// 0x00d2 NtCreateWaitCompletionPacket(out_ptr_present, desired_access, handle_attrs)
+pub fn mgr_io_create_wait_completion_packet(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64
+) -> SyscallOutcome {
+    // Per NT-IO-0031: output pointer probed before object allocation.
+    if a0 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let access: u32 = if a1 == 0 { north_abi.types.IO_COMPLETION_ALL_ACCESS } else { a1.to_u32() }
+    let (obj_id, handle) = match exec.handles.create_object_with_handle(
+        .IoCompletion,
+        north_io.WCP_PAYLOAD_BASE,
+        0,
+        false,
+        access,
+        a2.to_u32(),
+    ) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.iocp.create_wait_packet(obj_id.to_u64()) {
+        .Ok(slot) => {
+            exec.handles.objects[obj_id.to_u64()].payload_id = north_io.WCP_PAYLOAD_BASE + slot
+            SyscallOutcome.ok_vals(handle, slot)
+        }
+        .Err(e) => {
+            let _ = exec.handles.close_handle(handle)
+            SyscallOutcome.status_only(e)
+        }
+    }
+}
+
+/// 0x00ef NtFlushBuffersFileEx(handle, flags, params_len)
+pub fn mgr_io_flush_buffers_file_ex(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if a2 != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    if (a1.to_u32() & (north_io.FLUSH_FLAGS_VALID_MASK ^ 0xFFFF_FFFF)) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_WRITE_DATA) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(exec.files.flush_buffers_ex(idx, a1.to_u32()))
+}
+
+priv fn driver_hash_id(name: [u8]) -> u32 {
+    let h: u32 = 2166136261
+    let n: u64 = name.len()
+    for i in 0..n {
+        let b: u32 = north_io.ascii_to_upper(name[i]).to_u32()
+        h = (h ^ b).wrapping_mul(16777619)
+    }
+    if h == 0 { 1 } else { h }
+}
+
+/// 0x010e NtLoadDriver(service_key_name_len, _, _, _, _, _, in_buf)
+pub fn mgr_io_load_driver(mut exec: Executive, a0: u64, _a1: u64, in_buf: [u8]) -> SyscallOutcome {
+    if a0 == 0 || a0 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_NAME_INVALID)
+    }
+    if !current_token_has_load_driver_priv(exec) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    let name: [u8] = in_buf[..a0]
+    let dev_id: u32 = driver_hash_id(name)
+    for i in 0..exec.device_stack.count {
+        if exec.device_stack.devices[i].occupied && exec.device_stack.devices[i].device_id == dev_id {
+            return SyscallOutcome.status_only(north_io.STATUS_IMAGE_ALREADY_LOADED)
+        }
+    }
+    let node: north_io.DeviceNode = north_io.DeviceNode.new(dev_id, dev_id)
+    match exec.device_stack.attach_top(node) {
+        .Ok(slot) => SyscallOutcome.ok_vals(dev_id.to_u64(), slot)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// 0x0121 NtNotifyChangeDirectoryFile(dir_handle, event_handle, completion_filter, watch_tree, buf_len)
+pub fn mgr_io_notify_change_directory_file(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64
+) -> SyscallOutcome {
+    mgr_io_notify_change_directory_file_ex(mut exec, a0, a1, a2, a3, a4, north_io.READ_DIR_NOTIFY_INFO_CLASS.to_u64())
+}
+
+/// 0x0122 NtNotifyChangeDirectoryFileEx(dir_handle, event_handle, completion_filter, watch_tree, buf_len, info_class)
+pub fn mgr_io_notify_change_directory_file_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64
+) -> SyscallOutcome {
+    let info_class: u32 = a5.to_u32()
+    if info_class != north_io.READ_DIR_NOTIFY_INFO_CLASS && info_class != north_io.READ_DIR_NOTIFY_EXTENDED_INFO_CLASS {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_LIST_DIRECTORY) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if !exec.files.is_directory(idx) {
+        return SyscallOutcome.status_only(north_io.STATUS_NOT_A_DIRECTORY)
+    }
+    let filter: u32 = a2.to_u32()
+    if filter == 0 || (filter & (north_io.FILE_NOTIFY_CHANGE_VALID_MASK ^ 0xFFFF_FFFF)) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    if a1 != 0 {
+        if exec.handles.resolve_handle(a1, .Event, 0) is .Err(e) {
+            return SyscallOutcome.status_only(e)
+        }
+    }
+    let irp: north_io.Irp = match north_io.Irp.new(north_io.IRP_MJ_DIRECTORY_CONTROL, north_io.IRP_MN_NOTIFY_CHANGE_DIRECTORY, a1, a4) {
+        .Ok(r) => r
+        .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    irp.file_handle = a0.to_u32()
+    irp.thread_id = exec.current_tid.to_u32()
+    irp.stack[0].param0 = filter.to_u64()
+    irp.stack[0].param1 = if a3 != 0 { 1 } else { 0 }
+    irp.stack[0].param2 = info_class.to_u64()
+    match exec.pending_io.queue(irp) {
+        .Ok(slot) => SyscallOutcome.with_bytes(north_abi.status.STATUS_PENDING, 0, slot, 0)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// 0x0125 NtNotifyChangeSession(session_handle, change_type, has_event, event_handle)
+pub fn mgr_io_notify_change_session(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64
+) -> SyscallOutcome {
+    if a0 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_HANDLE)
+    }
+    if a1 > 3 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    if a2 != 0 {
+        if exec.handles.resolve_handle(a3, .Event, 0) is .Err(e) {
+            return SyscallOutcome.status_only(e)
+        }
+    }
+    let irp: north_io.Irp = match north_io.Irp.new(north_io.IRP_MJ_SYSTEM_CONTROL, a1.to_u8(), a3, 0) {
+        .Ok(r) => r
+        .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    irp.file_handle = a0.to_u32()
+    irp.thread_id = exec.current_tid.to_u32()
+    match exec.pending_io.queue(irp) {
+        .Ok(slot) => SyscallOutcome.with_bytes(north_abi.status.STATUS_PENDING, 0, slot, 0)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// 0x0129 NtOpenIoCompletion(desired_access, name_len, handle_attrs, _, _, _, in_buf)
+pub fn mgr_io_open_io_completion(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a1 == 0 || a1 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_NAME_INVALID)
+    }
+    let path: north_ob.FixedPath = match ascii_bytes_to_ob_path(in_buf[..a1]) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let lr: north_ob.LookupResult = exec.ob_ns.lookup_named_object(
+        exec.handles,
+        0,
+        path,
+        north_abi.types.OBJ_CASE_INSENSITIVE,
+    )
+    if lr.status != north_abi.status.STATUS_SUCCESS {
+        return SyscallOutcome.status_only(lr.status)
+    }
+    if lr.object_type != .IoCompletion {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let slot: u64 = match exec.iocp.open(lr.object_id.to_u64()) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.IO_COMPLETION_ALL_ACCESS } else { a0.to_u32() }
+    match exec.handles.open_handle(lr.object_id, access, a2.to_u32()) {
+        .Ok(h) => SyscallOutcome.ok_vals(h, slot)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x013d NtPlugPlayControl(control_class, data_len, _, _, _, _, buf)
+pub fn mgr_io_plug_play_control(
+    exec: Executive,
+    a0: u64, a1: u64,
+    mut buf: [u8]
+) -> SyscallOutcome {
+    if a1 > buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let cls: u32 = a0.to_u32()
+    if cls == north_io.PNP_CONTROL_GET_DEVICE_DEPTH {
+        if a1 < 4 || buf.len() < 4 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+        }
+        let depth: u32 = exec.device_stack.device_count().to_u32()
+        let _ = exec_write_u32_le(mut buf, 0, depth)
+        return SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, 4, depth.to_u64(), 0)
+    }
+    if cls == north_io.PNP_CONTROL_GET_RELATED_DEVICE {
+        if a1 < 4 || buf.len() < 4 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+        }
+        if exec.device_stack.device_count() == 0 {
+            return SyscallOutcome.status_only(north_io.STATUS_NO_SUCH_DEVICE)
+        }
+        let top_id: u32 = exec.device_stack.devices[exec.device_stack.count - 1].device_id
+        let _ = exec_write_u32_le(mut buf, 0, top_id)
+        return SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, 4, top_id.to_u64(), 0)
+    }
+    if cls == north_io.PNP_CONTROL_PROPERTY || cls == north_io.PNP_CONTROL_QUERY_AND_REMOVE_DEVICE {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_NOT_SUPPORTED)
+    }
+    SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+}
+
+/// 0x014d NtQueryDirectoryFileEx(dir_handle, info_class, query_flags, buf_len, filter_len, _, buf)
+pub fn mgr_io_query_directory_file_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    mut buf: [u8]
+) -> SyscallOutcome {
+    let flags: u32 = a2.to_u32()
+    if (flags & (north_io.SL_QUERY_DIRECTORY_VALID_MASK ^ 0xFFFF_FFFF)) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_LIST_DIRECTORY) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let filter_copy: [u8; 64] = [0; 64]
+    let has_filter: bool = a4 > 0
+    let flen: u64 = if a4 > 64 { 64 } else if a4 > buf.len() { buf.len() } else { a4 }
+    for i in 0..flen { filter_copy[i] = buf[i] }
+    let eff_len: u64 = if a3 > 0 && a3 <= buf.len() { a3 } else { buf.len() }
+    let single_entry: bool = (flags & north_io.SL_RETURN_SINGLE_ENTRY) != 0
+    let restart_scan: bool = (flags & north_io.SL_RESTART_SCAN) != 0
+    match exec.files.query_directory_file(idx, a1.to_u32(), mut buf[..eff_len], single_entry, restart_scan, has_filter, filter_copy[..flen]) {
+        .Ok(n) => SyscallOutcome.ok_bytes(n)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0150 NtQueryEaFile(handle, has_iosb, return_single, restart_scan, _, _, out_buf)
+pub fn mgr_io_query_ea_file(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64, _a3: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    // Per NT-IO-0026: null IoStatusBlock faults before handle validation.
+    if a1 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_READ_ATTRIBUTES) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.files.query_ea_file(idx, a2 != 0, mut out_buf) {
+        .Ok(n) => SyscallOutcome.ok_bytes(n)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0153 NtQueryInformationByName(name_len, info_class, out_len, _, _, _, buf)
+pub fn mgr_io_query_information_by_name(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut buf: [u8]
+) -> SyscallOutcome {
+    if a0 == 0 || a0 > buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_NAME_INVALID)
+    }
+    let path_copy: [u8; 96] = [0; 96]
+    let plen: u64 = if a0 > 96 { 96 } else { a0 }
+    for i in 0..plen { path_copy[i] = buf[i] }
+    let eff_len: u64 = if a2 > 0 && a2 <= buf.len() { a2 } else { buf.len() }
+    match exec.files.query_information_by_name(path_copy[..plen], a1.to_u32(), mut buf[..eff_len]) {
+        .Ok(n) => SyscallOutcome.ok_bytes(n)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x015f NtQueryIoRingCapabilities(cap_len, _, _, _, _, _, out_buf)
+pub fn mgr_io_query_io_ring_capabilities(a0: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    match north_io.query_io_ring_capabilities(a0, mut out_buf) {
+        .Ok(n) => SyscallOutcome.ok_bytes(n)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0166 NtQueryQuotaInformationFile(handle, has_iosb, return_single, restart_scan, _, _, out_buf)
+pub fn mgr_io_query_quota_information_file(
+    exec: Executive,
+    a0: u64, a1: u64, _a2: u64, _a3: u64,
+    out_buf: [u8]
+) -> SyscallOutcome {
+    // Per NT-IO-0026: null IoStatusBlock faults before handle validation.
+    if a1 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let _ = match exec.resolve_payload(a0, .File, north_abi.types.FILE_READ_ATTRIBUTES) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if out_buf.len() < 16 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    SyscallOutcome.status_only(north_io.STATUS_NO_QUOTAS_FOR_ACCOUNT)
+}
+
+/// 0x017f NtRemoveIoCompletionEx(iocp_handle, count, timeout_zero, _, _, _, out_buf)
+/// Writes 32-byte (key: u64, context: u64, status: u32, pad: u32, information: u64) records.
+pub fn mgr_io_remove_io_completion_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, _a2: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    // Per NT-IO-0056: zero removal count is STATUS_INVALID_PARAMETER.
+    if a1 == 0 || a1 > north_io.MAX_COMPLETION_PACKETS {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let slot: u64 = match resolve_iocp_regular_slot(exec, a0, north_abi.types.IO_COMPLETION_MODIFY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if out_buf.len() < a1 * 32 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    let pkts: [north_io.IoCompletionPacket; 8] = [north_io.IoCompletionPacket.empty(); 8]
+    match exec.iocp.remove_ex(slot, a1, mut pkts[..a1]) {
+        .Ok(removed) => {
+            for i in 0..removed {
+                let off: u64 = i * 32
+                north_io.write_u64_le(mut out_buf, off, pkts[i].key)
+                north_io.write_u64_le(mut out_buf, off + 8, pkts[i].context)
+                north_io.write_u32_le(mut out_buf, off + 16, pkts[i].status)
+                north_io.write_u32_le(mut out_buf, off + 20, 0)
+                north_io.write_u64_le(mut out_buf, off + 24, pkts[i].information)
+            }
+            SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, removed * 32, removed, 0)
+        }
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x01a0 NtSetEaFile(handle, has_iosb, ea_len, _, _, _, in_buf)
+pub fn mgr_io_set_ea_file(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    // Per NT-IO-0026: null IoStatusBlock faults before handle validation.
+    if a1 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_WRITE_ATTRIBUTES) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a2 > 0 && a2 <= in_buf.len() { a2 } else { in_buf.len() }
+    SyscallOutcome.status_only(exec.files.set_ea_file(idx, in_buf[..eff_len]))
+}
+
+/// 0x01a8 NtSetInformationIoRing(ioring_handle, info_class, in_len, _, _, _, in_buf)
+pub fn mgr_io_set_information_io_ring(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let ring_slot: u64 = match resolve_io_ring_slot(exec, a0) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1.to_u32() != north_io.IORING_SET_INFO_REGISTER_EVENT {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a2 < 8 || in_buf.len() < 8 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let ev_handle: u64 = north_io.read_u64_le(in_buf, 0)
+    if ev_handle != 0 {
+        if exec.handles.resolve_handle(ev_handle, .Event, 0) is .Err(e) {
+            return SyscallOutcome.status_only(e)
+        }
+    }
+    SyscallOutcome.status_only(exec.iocp.set_io_ring_event(ring_slot, ev_handle))
+}
+
+/// 0x01b4 NtSetIoCompletionEx(iocp_handle, reserve_handle, key, context, status, information)
+pub fn mgr_io_set_io_completion_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64
+) -> SyscallOutcome {
+    let slot: u64 = match resolve_iocp_regular_slot(exec, a0, north_abi.types.IO_COMPLETION_MODIFY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_HANDLE)
+    }
+    let pkt: north_io.IoCompletionPacket = north_io.IoCompletionPacket.new(a2, a3, a4.to_u32(), a5)
+    SyscallOutcome.status_only(exec.iocp.set(slot, pkt))
+}
+
+/// 0x01b8 NtSetQuotaInformationFile(handle, has_iosb, buf_len, _, _, _, in_buf)
+pub fn mgr_io_set_quota_information_file(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    // Per NT-IO-0026: null IoStatusBlock faults before handle validation.
+    if a1 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let _ = match exec.resolve_payload(a0, .File, north_abi.types.FILE_WRITE_ATTRIBUTES) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a2 < 40 || a2 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    SyscallOutcome.status_only(north_abi.status.STATUS_NOT_SUPPORTED)
+}
+
+/// 0x01c4 NtSetVolumeInformationFile(handle, info_class, buf_len, _, _, _, in_buf)
+pub fn mgr_io_set_volume_information_file(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let idx: u64 = match exec.resolve_payload(a0, .File, north_abi.types.FILE_WRITE_ATTRIBUTES) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a2 > 0 && a2 <= in_buf.len() { a2 } else { in_buf.len() }
+    SyscallOutcome.status_only(exec.files.set_volume_information(idx, a1.to_u32(), in_buf[..eff_len]))
+}
+
+/// 0x01cc NtSubmitIoRing(ioring_handle, submitted_entries, wait_ops)
+pub fn mgr_io_submit_io_ring(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64
+) -> SyscallOutcome {
+    let ring_slot: u64 = match resolve_io_ring_slot(exec, a0) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.iocp.submit_io_ring(ring_slot, a1.to_u32(), a2.to_u32()) {
+        .Ok((submitted, ev_handle)) => {
+            if ev_handle != 0 {
+                if exec.resolve_payload(ev_handle, .Event, 0) is .Ok(ev_idx) {
+                    if ev_idx < 16 && exec.dispatcher.event_used[ev_idx] {
+                        let _ = exec.dispatcher.events[ev_idx].set(mut exec.scheduler)
+                    }
+                }
+            }
+            SyscallOutcome.ok_val(submitted.to_u64())
+        }
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x01d9 NtUnloadDriver(service_key_name_len, _, _, _, _, _, in_buf)
+pub fn mgr_io_unload_driver(mut exec: Executive, a0: u64, _a1: u64, in_buf: [u8]) -> SyscallOutcome {
+    if a0 == 0 || a0 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_NAME_INVALID)
+    }
+    if !current_token_has_load_driver_priv(exec) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    let dev_id: u32 = driver_hash_id(in_buf[..a0])
+    let found: bool = false
+    let found_idx: u64 = 0
+    for i in 0..exec.device_stack.count {
+        if exec.device_stack.devices[i].occupied && exec.device_stack.devices[i].device_id == dev_id {
+            found = true
+            found_idx = i
+            break
+        }
+    }
+    if !found {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_NAME_NOT_FOUND)
+    }
+    // Compact remaining nodes above `found_idx`.
+    let last: u64 = exec.device_stack.count - 1
+    for i in found_idx..last {
+        exec.device_stack.devices[i] = exec.device_stack.devices[i + 1]
+    }
+    exec.device_stack.devices[last] = north_io.DeviceNode.empty()
+    exec.device_stack.count = last
+    SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+}

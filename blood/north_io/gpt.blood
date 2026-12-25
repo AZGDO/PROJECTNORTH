@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap, freestanding GPT (GUID Partition Table, "EFI PART") parser & validator.
+// Includes protective MBR (0xEE) verification, IEEE 802.3 CRC-32 check for both the
+// GPT header and the partition entry array, and canonical Windows/UEFI GUID classification.
+
+namespace north_io
+
+pub const GPT_SECTOR_SIZE: u64 = 512
+pub const GPT_SIGNATURE: u64 = 0x5452_4150_2049_4645 // "EFI PART" LE
+pub const GPT_REVISION_1_0: u32 = 0x0001_0000
+pub const GPT_MIN_HEADER_SIZE: u64 = 92
+pub const GPT_MIN_ENTRY_SIZE: u64 = 128
+pub const MBR_TYPE_GPT_PROTECTIVE: u8 = 0xEE
+
+pub const GPT_STATUS_DISK_CORRUPT: u32 = 0xC000_0032
+pub const GPT_STATUS_CRC_ERROR: u32 = 0xC000_003F
+
+@derive(Copy, Eq)
+pub enum GptPartitionKind {
+    Unused
+    Esp
+    BasicData
+    Msr
+    WinRe
+    Unknown
+}
+
+@derive(Copy, Eq)
+pub struct GptHeader {
+    pub revision: u32
+    pub header_size: u32
+    pub header_crc32: u32
+    pub num_partition_entries: u32
+    pub size_of_partition_entry: u32
+    pub partition_entry_array_crc32: u32
+    pub current_lba: u64
+    pub backup_lba: u64
+    pub first_usable_lba: u64
+    pub last_usable_lba: u64
+    pub partition_entry_lba: u64
+    pub disk_guid: [u8; 16]
+}
+
+@derive(Copy, Eq)
+pub struct GptPartitionEntry {
+    pub kind: GptPartitionKind
+    pub name_len: u8
+    pub pad0: [u8; 3]
+    pub first_lba: u64
+    pub last_lba: u64
+    pub attributes: u64
+    pub type_guid: [u8; 16]
+    pub unique_guid: [u8; 16]
+    pub name_utf16: [u16; 36]
+}
+
+pub fn GptPartitionEntry.empty() -> GptPartitionEntry {
+    GptPartitionEntry {
+        kind: .Unused,
+        name_len: 0,
+        pad0: [0; 3],
+        first_lba: 0,
+        last_lba: 0,
+        attributes: 0,
+        type_guid: [0; 16],
+        unique_guid: [0; 16],
+        name_utf16: [0; 36],
+    }
+}
+
+priv fn crc32_step(crc_in: u32, b: u8) -> u32 {
+    let crc: u32 = crc_in ^ b.to_u32()
+    for _ in 0..8 {
+        if (crc & 1) != 0 {
+            crc = (crc >> 1) ^ 0xEDB8_8320
+        } else {
+            crc >>= 1
+        }
+    }
+    crc
+}
+
+/// Computes standard reflected IEEE 802.3 CRC-32 (`0xEDB8_8320`).
+pub fn gpt_crc32_ieee(data: [u8]) -> u32 {
+    let crc: u32 = 0xFFFF_FFFF
+    let n: u64 = data.len()
+    for i in 0..n {
+        crc = crc32_step(crc, data[i])
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+/// Computes GPT header CRC-32 over `hdr_bytes[0..header_size]` treating bytes `16..20` as zero.
+pub fn gpt_crc32_header(hdr_bytes: [u8], header_size: u64) -> u32 {
+    let crc: u32 = 0xFFFF_FFFF
+    for i in 0..header_size {
+        let b: u8 = if i >= 16 && i < 20 { 0 } else { hdr_bytes[i] }
+        crc = crc32_step(crc, b)
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+/// Returns true if LBA 0 has a valid MBR signature (`0xAA55`) and a protective `0xEE` entry.
+pub fn gpt_has_protective_mbr(disk: [u8]) -> bool {
+    if disk.len() < GPT_SECTOR_SIZE {
+        return false
+    }
+    if read_u16_le(disk, MBR_BOOT_SIGNATURE_OFFSET) != MBR_BOOT_SIGNATURE {
+        return false
+    }
+    for i in 0..4 {
+        let p_off: u64 = MBR_PARTITION_TABLE_OFFSET + i * 16
+        if disk[p_off + 4] == MBR_TYPE_GPT_PROTECTIVE {
+            let start_lba: u32 = read_u32_le(disk, p_off + 8)
+            let sectors: u32 = read_u32_le(disk, p_off + 12)
+            if start_lba == 1 && sectors > 0 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn guid_eq(a: [u8; 16], b: [u8; 16]) -> bool {
+    for i in 0..16 {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn guid_is_zero(g: [u8; 16]) -> bool {
+    for i in 0..16 {
+        if g[i] != 0 {
+            return false
+        }
+    }
+    true
+}
+
+/// Classifies a mixed-endian on-disk GPT partition type GUID.
+pub fn gpt_classify_type_guid(guid: [u8; 16]) -> GptPartitionKind {
+    if guid_is_zero(guid) {
+        return .Unused
+    }
+    // ESP: C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+    let esp: [u8; 16] = [
+        0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11,
+        0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
+    ]
+    if guid_eq(guid, esp) {
+        return .Esp
+    }
+    // Microsoft Basic Data: EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
+    let basic: [u8; 16] = [
+        0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44,
+        0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7,
+    ]
+    if guid_eq(guid, basic) {
+        return .BasicData
+    }
+    // MSR: E3C9E316-0B5C-4DB8-817D-F92DF00215AE
+    let msr: [u8; 16] = [
+        0x16, 0xE3, 0xC9, 0xE3, 0x5C, 0x0B, 0xB8, 0x4D,
+        0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE,
+    ]
+    if guid_eq(guid, msr) {
+        return .Msr
+    }
+    // WinRE: DE94BBA4-06D1-4D40-A16A-BFD50179D6AC
+    let winre: [u8; 16] = [
+        0xA4, 0xBB, 0x94, 0xDE, 0xD1, 0x06, 0x40, 0x4D,
+        0xA1, 0x6A, 0xBF, 0xD5, 0x01, 0x79, 0xD6, 0xAC,
+    ]
+    if guid_eq(guid, winre) {
+        return .WinRe
+    }
+    .Unknown
+}
+
+/// Validates protective MBR (`0xEE`), primary GPT header at LBA 1 (`"EFI PART"`),
+/// header IEEE CRC-32, and partition entry array IEEE CRC-32.
+pub fn gpt_parse_header(disk: [u8]) -> Result<GptHeader, u32> {
+    if disk.len() < GPT_SECTOR_SIZE * 2 {
+        return .Err(GPT_STATUS_DISK_CORRUPT)
+    }
+    if !gpt_has_protective_mbr(disk) {
+        return .Err(GPT_STATUS_DISK_CORRUPT)
+    }
+    let hdr_bytes: [u8] = disk[GPT_SECTOR_SIZE..(GPT_SECTOR_SIZE * 2)]
+    if read_u64_le(hdr_bytes, 0) != GPT_SIGNATURE {
+        return .Err(GPT_STATUS_DISK_CORRUPT)
+    }
+    let rev: u32 = read_u32_le(hdr_bytes, 8)
+    let hdr_sz: u64 = read_u32_le(hdr_bytes, 12).to_u64()
+    if hdr_sz < GPT_MIN_HEADER_SIZE || hdr_sz > GPT_SECTOR_SIZE {
+        return .Err(GPT_STATUS_DISK_CORRUPT)
+    }
+    let stored_hdr_crc: u32 = read_u32_le(hdr_bytes, 16)
+    let calc_hdr_crc: u32 = gpt_crc32_header(hdr_bytes, hdr_sz)
+    if stored_hdr_crc != calc_hdr_crc {
+        return .Err(GPT_STATUS_CRC_ERROR)
+    }
+    if read_u32_le(hdr_bytes, 20) != 0 {
+        return .Err(GPT_STATUS_DISK_CORRUPT)
+    }
+    let current_lba: u64 = read_u64_le(hdr_bytes, 24)
+    let backup_lba: u64 = read_u64_le(hdr_bytes, 32)
+    let first_usable: u64 = read_u64_le(hdr_bytes, 40)
+    let last_usable: u64 = read_u64_le(hdr_bytes, 48)
+    if current_lba != 1 || first_usable > last_usable {
+        return .Err(GPT_STATUS_DISK_CORRUPT)
+    }
+    let disk_guid: [u8; 16] = [0; 16]
+    for i in 0..16 {
+        disk_guid[i] = hdr_bytes[56 + i]
+    }
+    let part_lba: u64 = read_u64_le(hdr_bytes, 72)
+    let num_entries: u64 = read_u32_le(hdr_bytes, 80).to_u64()
+    let entry_sz: u64 = read_u32_le(hdr_bytes, 84).to_u64()
+    let stored_arr_crc: u32 = read_u32_le(hdr_bytes, 88)
+
+    if num_entries == 0 || entry_sz < GPT_MIN_ENTRY_SIZE || (entry_sz & 7) != 0 {
+        return .Err(GPT_STATUS_DISK_CORRUPT)
+    }
+    let max_u64: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    if part_lba > max_u64 / GPT_SECTOR_SIZE || num_entries > max_u64 / entry_sz {
+        return .Err(GPT_STATUS_DISK_CORRUPT)
+    }
+    let arr_off: u64 = part_lba * GPT_SECTOR_SIZE
+    let arr_len: u64 = num_entries * entry_sz
+    if arr_off > disk.len() || arr_len > disk.len() - arr_off {
+        return .Err(GPT_STATUS_DISK_CORRUPT)
+    }
+    let calc_arr_crc: u32 = gpt_crc32_ieee(disk[arr_off..(arr_off + arr_len)])
+    if stored_arr_crc != calc_arr_crc {
+        return .Err(GPT_STATUS_CRC_ERROR)
+    }
+
+    .Ok(GptHeader {
+        revision: rev,
+        header_size: hdr_sz.to_u32(),
+        header_crc32: stored_hdr_crc,
+        num_partition_entries: num_entries.to_u32(),
+        size_of_partition_entry: entry_sz.to_u32(),
+        partition_entry_array_crc32: stored_arr_crc,
+        current_lba: current_lba,
+        backup_lba: backup_lba,
+        first_usable_lba: first_usable,
+        last_usable_lba: last_usable,
+        partition_entry_lba: part_lba,
+        disk_guid: disk_guid,
+    })
+}
+
+priv fn parse_one_gpt_entry(raw: [u8]) -> Result<Option<GptPartitionEntry>, u32> {
+    let type_guid: [u8; 16] = [0; 16]
+    let unique_guid: [u8; 16] = [0; 16]
+    for i in 0..16 {
+        type_guid[i] = raw[i]
+        unique_guid[i] = raw[16 + i]
+    }
+    if guid_is_zero(type_guid) {
+        return .Ok(.None)
+    }
+    let first_lba: u64 = read_u64_le(raw, 32)
+    let last_lba: u64 = read_u64_le(raw, 40)
+    if first_lba > last_lba {
+        return .Err(GPT_STATUS_DISK_CORRUPT)
+    }
+    let attrs: u64 = read_u64_le(raw, 48)
+    let name: [u16; 36] = [0; 36]
+    let name_len: u8 = 0
+    for i in 0..36 {
+        let u: u16 = read_u16_le(raw, 56 + i * 2)
+        if u == 0 {
+            break
+        }
+        name[i] = u
+        name_len += 1
+    }
+    .Ok(.Some(GptPartitionEntry {
+        kind: gpt_classify_type_guid(type_guid),
+        name_len: name_len,
+        pad0: [0; 3],
+        first_lba: first_lba,
+        last_lba: last_lba,
+        attributes: attrs,
+        type_guid: type_guid,
+        unique_guid: unique_guid,
+        name_utf16: name,
+    }))
+}
+
+/// Lists all non-empty GPT partitions into `out`.
+pub fn gpt_list_partitions(
+    disk: [u8],
+    hdr: GptHeader,
+    mut out: [GptPartitionEntry],
+) -> Result<u64, u32> {
+    let arr_off: u64 = hdr.partition_entry_lba * GPT_SECTOR_SIZE
+    let entry_sz: u64 = hdr.size_of_partition_entry.to_u64()
+    let num: u64 = hdr.num_partition_entries.to_u64()
+    let max_out: u64 = out.len()
+    let written: u64 = 0
+
+    for i in 0..num {
+        let off: u64 = arr_off + i * entry_sz
+        if off > disk.len() || entry_sz > disk.len() - off {
+            return .Err(GPT_STATUS_DISK_CORRUPT)
+        }
+        match parse_one_gpt_entry(disk[off..(off + entry_sz)])? {
+            .Some(entry) => {
+                if written < max_out {
+                    out[written] = entry
+                    written += 1
+                } else {
+                    return .Ok(written)
+                }
+            }
+            .None => ()
+        }
+    }
+    .Ok(written)
+}
+
+/// Returns the first GPT partition matching `kind`, if present.
+pub fn gpt_find_partition_by_kind(
+    disk: [u8],
+    hdr: GptHeader,
+    kind: GptPartitionKind,
+) -> Result<Option<GptPartitionEntry>, u32> {
+    let arr_off: u64 = hdr.partition_entry_lba * GPT_SECTOR_SIZE
+    let entry_sz: u64 = hdr.size_of_partition_entry.to_u64()
+    let num: u64 = hdr.num_partition_entries.to_u64()
+    for i in 0..num {
+        let off: u64 = arr_off + i * entry_sz
+        if off > disk.len() || entry_sz > disk.len() - off {
+            return .Err(GPT_STATUS_DISK_CORRUPT)
+        }
+        if parse_one_gpt_entry(disk[off..(off + entry_sz)])? is .Some(entry) {
+            if entry.kind == kind {
+                return .Ok(.Some(entry))
+            }
+        }
+    }
+    .Ok(.None)
+}

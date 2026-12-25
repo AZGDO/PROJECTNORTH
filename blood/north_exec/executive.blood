@@ -1,0 +1,514 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Unified PROJECTNORTH NT Executive composing all 11 Layer 0-2 Blood packages.
+// Zero-heap, fixed-capacity, freestanding-friendly; always pass Executive by mut reference.
+
+namespace north_exec
+
+/// NTSTATUS returned for out-of-range SSDT service numbers (>= 489).
+pub const STATUS_INVALID_SYSTEM_SERVICE: u32 = 0xc000_001c
+
+/// Canonical 32-byte result of dispatching one NT system service.
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct SyscallOutcome {
+    pub status: u32
+    pub pad: u32
+    pub bytes_written: u64
+    pub value0: u64
+    pub value1: u64
+}
+
+pub fn SyscallOutcome.status_only(status: u32) -> SyscallOutcome {
+    SyscallOutcome {
+        status
+        pad: 0
+        bytes_written: 0
+        value0: 0
+        value1: 0
+    }
+}
+
+pub fn SyscallOutcome.ok_val(value0: u64) -> SyscallOutcome {
+    SyscallOutcome {
+        status: north_abi.status.STATUS_SUCCESS
+        pad: 0
+        bytes_written: 0
+        value0
+        value1: 0
+    }
+}
+
+pub fn SyscallOutcome.ok_vals(value0: u64, value1: u64) -> SyscallOutcome {
+    SyscallOutcome {
+        status: north_abi.status.STATUS_SUCCESS
+        pad: 0
+        bytes_written: 0
+        value0
+        value1
+    }
+}
+
+pub fn SyscallOutcome.ok_bytes(bytes_written: u64) -> SyscallOutcome {
+    SyscallOutcome {
+        status: north_abi.status.STATUS_SUCCESS
+        pad: 0
+        bytes_written
+        value0: 0
+        value1: 0
+    }
+}
+
+pub fn SyscallOutcome.with_bytes(status: u32, bytes_written: u64, value0: u64, value1: u64) -> SyscallOutcome {
+    SyscallOutcome {
+        status
+        pad: 0
+        bytes_written
+        value0
+        value1
+    }
+}
+
+/// Unified NT Executive state holding every subsystem table inline (zero heap).
+/// Intentionally NOT @derive(Copy) so callers always pass by mut reference and
+/// never duplicate the executive state on the kernel/UEFI stack.
+pub struct Executive {
+    pub initialized: bool
+    pub current_pid: u64
+    pub current_tid: u64
+    pub current_sched_slot: u32
+    pub cpu_id: u32
+    pub current_irql: u8
+    pub syscall_count: u64
+    pub root_dir_handle: u64
+    pub system_token_slot: u32
+
+    // Object Manager (Layer 1)
+    pub handles: north_ob.HandleTable
+    pub ob_ns: north_ob.ObjectNamespace
+
+    // Kernel Dispatcher & Executive Primitives (Layer 1)
+    pub dispatcher: north_ke.DispatcherBank
+    pub multiwait: north_ke.MultiWaitTable
+    pub scheduler: north_ke.Scheduler
+    pub kthreads: north_ke.KernelThreadTable
+    pub preemptive: north_ke.PreemptiveThreadTable
+    pub clock: north_ke.SystemClock
+    pub luids: north_ke.LuidAllocator
+    pub uuids: north_ke.UuidAllocator
+    pub atoms: north_ke.AtomTable
+    pub debug_filters: north_ke.DebugFilterTable
+
+    // Memory Manager (Layer 1)
+    pub frames: north_mm.BitmapFrameAllocator
+    pub pool: north_mm.PoolAllocator
+    pub vspace: north_mm.VirtualSpaceAllocator
+    pub vmem: north_mm.VirtualMemoryTable
+    pub aspace: north_mm.AddressSpace
+    pub sections: north_mm.SectionTable
+
+    // Configuration Manager (Layer 0)
+    pub registry: north_cm.RegistryHive
+
+    // Security Reference Monitor (Layer 1)
+    pub tokens: north_se.TokenTable
+
+    // I/O Manager (Layer 2)
+    pub files: north_io.FileStore
+    pub iocp: north_io.IoCompletionTable
+    pub keyed_events: north_io.KeyedEventTable
+    pub mailslots: north_io.MailslotTable
+    pub pipes: north_io.NamedPipeTable
+    pub pending_io: north_io.PendingIoQueue
+    pub device_stack: north_io.DeviceStack
+
+    // Process / Thread / Job / Debug (Layer 2)
+    pub processes: north_ps.ProcessTable
+    pub threads: north_ps.ThreadTable
+    pub jobs: north_ps.JobTable
+    pub debug_objs: north_ps.DebugTable
+
+    // ALPC / LPC (Layer 2)
+    pub ports: north_alpc.PortObjectTable
+
+    // KTM / System Extensions / System Info (Layer 2)
+    pub ktm: north_misc.ktm.KtmTable
+    pub sys_ext: north_misc.system_ext.SystemExtState
+    pub sys_snap: north_misc.system_info.SystemSnapshot
+}
+
+/// Construct a fully initialized Executive (for host tests; in freestanding UEFI
+/// prefer `init_in_place` on a static `.bss` buffer to avoid large stack frames).
+pub fn Executive.new() -> Executive {
+    let handles: north_ob.HandleTable = north_ob.HandleTable.new()
+    let ob_ns: north_ob.ObjectNamespace = match north_ob.ObjectNamespace.new(mut handles) {
+        .Ok(ns) => ns
+        .Err(_) => panic_unreached_ns()
+    }
+    let frames: north_mm.BitmapFrameAllocator = match north_mm.BitmapFrameAllocator.new_empty(0x100, 1024) {
+        .Ok(f) => f
+        .Err(_) => panic_unreached_frames()
+    }
+    let vspace: north_mm.VirtualSpaceAllocator = match north_mm.VirtualSpaceAllocator.new(0x1000, 0x1000) {
+        .Ok(v) => v
+        .Err(_) => panic_unreached_vspace()
+    }
+    let aspace: north_mm.AddressSpace = match north_mm.AddressSpace.new(4, 0x2000, 0x1000, 0x1000, true) {
+        .Ok(a) => a
+        .Err(_) => panic_unreached_aspace()
+    }
+    let exec: Executive = Executive {
+        initialized: false
+        current_pid: 4
+        current_tid: 8
+        current_sched_slot: 0
+        cpu_id: 0
+        current_irql: 0
+        syscall_count: 0
+        root_dir_handle: 0
+        system_token_slot: 0
+        handles
+        ob_ns
+        dispatcher: north_ke.DispatcherBank.new()
+        multiwait: north_ke.MultiWaitTable.new()
+        scheduler: north_ke.Scheduler.new()
+        kthreads: north_ke.KernelThreadTable.new()
+        preemptive: north_ke.PreemptiveThreadTable.new()
+        clock: north_ke.SystemClock.new()
+        luids: north_ke.LuidAllocator.new()
+        uuids: north_ke.UuidAllocator.new(0x0011_2233, 0x4455)
+        atoms: north_ke.AtomTable.new()
+        debug_filters: north_ke.DebugFilterTable.new()
+        frames
+        pool: north_mm.PoolAllocator.new()
+        vspace
+        vmem: north_mm.VirtualMemoryTable.new()
+        aspace
+        sections: north_mm.SectionTable.new()
+        registry: north_cm.RegistryHive.new(true)
+        tokens: north_se.TokenTable.new()
+        files: north_io.FileStore.default()
+        iocp: north_io.IoCompletionTable.new()
+        keyed_events: north_io.KeyedEventTable.new()
+        mailslots: north_io.MailslotTable.new()
+        pipes: north_io.NamedPipeTable.new()
+        pending_io: north_io.PendingIoQueue.new()
+        device_stack: north_io.DeviceStack.new()
+        processes: north_ps.ProcessTable.new()
+        threads: north_ps.ThreadTable.new()
+        jobs: north_ps.JobTable.new()
+        debug_objs: north_ps.DebugTable.new()
+        ports: north_alpc.PortObjectTable.new()
+        ktm: north_misc.ktm.KtmTable.new()
+        sys_ext: north_misc.system_ext.SystemExtState.new()
+        sys_snap: north_misc.system_info.SystemSnapshot.default_snapshot()
+    }
+    exec.init_subsystems()
+    exec
+}
+
+/// Initialize an Executive buffer directly in place (zero large stack frame).
+/// Safe to invoke on a zeroed `.bss` region in freestanding UEFI.
+pub fn Executive.init_in_place(mut exec: Executive) {
+    exec.initialized = false
+    exec.current_pid = 4
+    exec.current_tid = 8
+    exec.current_sched_slot = 0
+    exec.cpu_id = 0
+    exec.current_irql = 0
+    exec.syscall_count = 0
+    exec.root_dir_handle = 0
+    exec.system_token_slot = 0
+
+    exec.handles = north_ob.HandleTable.new()
+    if north_ob.ObjectNamespace.new(mut exec.handles) is .Ok(ns) {
+        exec.ob_ns = ns
+    }
+    exec.dispatcher = north_ke.DispatcherBank.new()
+    exec.multiwait = north_ke.MultiWaitTable.new()
+    exec.scheduler = north_ke.Scheduler.new()
+    exec.kthreads = north_ke.KernelThreadTable.new()
+    exec.preemptive = north_ke.PreemptiveThreadTable.new()
+    exec.clock = north_ke.SystemClock.new()
+    exec.luids = north_ke.LuidAllocator.new()
+    exec.uuids = north_ke.UuidAllocator.new(0x0011_2233, 0x4455)
+    exec.atoms = north_ke.AtomTable.new()
+    exec.debug_filters = north_ke.DebugFilterTable.new()
+
+    if north_mm.BitmapFrameAllocator.new_empty(0x100, 1024) is .Ok(f) {
+        exec.frames = f
+    }
+    exec.pool = north_mm.PoolAllocator.new()
+    if north_mm.VirtualSpaceAllocator.new(0x1000, 0x1000) is .Ok(v) {
+        exec.vspace = v
+    }
+    exec.vmem = north_mm.VirtualMemoryTable.new()
+    if north_mm.AddressSpace.new(4, 0x2000, 0x1000, 0x1000, true) is .Ok(a) {
+        exec.aspace = a
+    }
+    exec.sections = north_mm.SectionTable.new()
+
+    exec.registry = north_cm.RegistryHive.new(true)
+    exec.tokens = north_se.TokenTable.new()
+    exec.files = north_io.FileStore.default()
+    exec.iocp = north_io.IoCompletionTable.new()
+    exec.keyed_events = north_io.KeyedEventTable.new()
+    exec.mailslots = north_io.MailslotTable.new()
+    exec.pipes = north_io.NamedPipeTable.new()
+    exec.pending_io = north_io.PendingIoQueue.new()
+    exec.device_stack = north_io.DeviceStack.new()
+
+    exec.processes = north_ps.ProcessTable.new()
+    exec.threads = north_ps.ThreadTable.new()
+    exec.jobs = north_ps.JobTable.new()
+    exec.debug_objs = north_ps.DebugTable.new()
+    exec.ports = north_alpc.PortObjectTable.new()
+    exec.ktm = north_misc.ktm.KtmTable.new()
+    exec.sys_ext = north_misc.system_ext.SystemExtState.new()
+    exec.sys_snap = north_misc.system_info.SystemSnapshot.default_snapshot()
+
+    exec.init_subsystems()
+}
+
+priv fn Executive.init_subsystems(mut exec: Executive) {
+    // Make frames 0x100..0x500 usable for kernel sections/allocations.
+    let _ = exec.frames.add_usable_region(0x10_0000, 1024)
+
+    // Initialize Configuration Manager root hive.
+    let _ = exec.registry.initialize()
+
+    // Seed root object directory handle for convenience.
+    if north_ob.FixedPath.from_ascii("\\") is .Ok(root_path) {
+        if exec.ob_ns.open_directory(
+            mut exec.handles,
+            0,
+            root_path,
+            north_abi.types.OBJ_CASE_INSENSITIVE,
+            north_abi.types.DIRECTORY_ALL_ACCESS,
+        ) is .Ok(h) {
+            exec.root_dir_handle = h
+        }
+    }
+
+    // Bootstrap scheduler slot 0 as the initial running system thread.
+    if exec.scheduler.spawn(8, 3) is .Ok(slot) {
+        exec.current_sched_slot = slot
+        let _ = exec.scheduler.schedule_next()
+    }
+    let _ = exec.kthreads.bootstrap(8, 3)
+    let _ = exec.preemptive.bootstrap(8, 3)
+
+    // Seed initial System primary token and bind to process 4.
+    let sys_tok: north_se.AccessToken = north_se.AccessToken.new_system()
+    if exec.tokens.insert_token(sys_tok) is .Ok(tok_slot) {
+        exec.system_token_slot = tok_slot
+    }
+
+    // Seed initial System process and main thread.
+    if exec.processes.create(0, 0, 1, 0x7ff0_0000, exec.system_token_slot.to_u64(), 100) is .Ok(pid) {
+        exec.current_pid = pid
+        let _ = exec.tokens.bind_process_token(pid.to_u32(), exec.system_token_slot)
+        if exec.threads.create(pid, 0x7ff1_0000, 0x1000_0000, 8, false, 100) is .Ok(tid) {
+            exec.current_tid = tid
+        }
+    }
+
+    exec.initialized = true
+}
+
+/// Close a handle, enforcing HANDLE_FLAG_PROTECT_FROM_CLOSE, unlinking temporary
+/// named objects on last handle close, and reaping side-table entries.
+pub fn Executive.close_handle_full(mut exec: Executive, handle: u64) -> u32 {
+    let res: north_ob.CloseResult = exec.ob_ns.close_handle_and_reap(mut exec.handles, handle)
+    if res.status != north_abi.status.STATUS_SUCCESS {
+        return res.status
+    }
+    if res.last_handle || res.last_ref {
+        match res.object_type {
+            .Section => {
+                let _ = exec.sections.close_section_handle(res.payload_id.to_u32(), mut exec.frames)
+            }
+            .IoCompletion => {
+                exec.iocp.remove_object(res.object_id.to_u64())
+            }
+            .KeyedEvent => {
+                exec.keyed_events.remove_object(res.object_id.to_u64())
+            }
+            .Port => {
+                let _ = north_alpc.close_port(mut exec.ports, res.payload_id.to_u32())
+            }
+            .Process => {
+                let _ = exec.processes.close_ref(res.payload_id)
+            }
+            .Thread => {
+                let _ = exec.threads.close_ref(res.payload_id)
+            }
+            _ => ()
+        }
+    }
+    north_abi.status.STATUS_SUCCESS
+}
+
+/// Resolve a handle and return its backing side-table payload ID.
+pub fn Executive.resolve_payload(
+    exec: Executive,
+    handle: u64,
+    expected: north_ob.ObjectType,
+    required_access: u32,
+) -> Result<u64, u32> {
+    let obj_id: u32 = exec.handles.resolve_handle(handle, expected, required_access)?
+    exec.handles.object_payload_id(obj_id)
+}
+
+/// Resolve a process handle including the CURRENT_PROCESS_HANDLE (-1) pseudo-handle.
+pub fn Executive.resolve_process_access(exec: Executive, handle: u64) -> Result<(u64, u32), u32> {
+    if handle == north_abi.types.CURRENT_PROCESS_HANDLE {
+        return .Ok((exec.current_pid, north_abi.types.PROCESS_ALL_ACCESS))
+    }
+    let insp: north_ob.HandleInspect = exec.handles.inspect_handle(handle)?
+    if insp.object_type != .Process {
+        return .Err(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let pid: u64 = exec.handles.object_payload_id(insp.object_id)?
+    .Ok((pid, insp.granted_access))
+}
+
+/// Resolve a thread handle including the CURRENT_THREAD_HANDLE (-2) pseudo-handle.
+pub fn Executive.resolve_thread_access(exec: Executive, handle: u64) -> Result<(u64, u32), u32> {
+    if handle == north_abi.types.CURRENT_THREAD_HANDLE {
+        return .Ok((exec.current_tid, north_abi.types.THREAD_ALL_ACCESS))
+    }
+    let insp: north_ob.HandleInspect = exec.handles.inspect_handle(handle)?
+    if insp.object_type != .Thread {
+        return .Err(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let tid: u64 = exec.handles.object_payload_id(insp.object_id)?
+    .Ok((tid, insp.granted_access))
+}
+
+/// Helper: convert ASCII bytes into a north_ob.FixedPath.
+pub fn ascii_bytes_to_ob_path(bytes: [u8]) -> Result<north_ob.FixedPath, u32> {
+    let units: [u16; 128] = [0; 128]
+    let n: u64 = bytes.len()
+    if n > 128 {
+        return .Err(north_abi.status.STATUS_NAME_TOO_LONG)
+    }
+    for i in 0..n {
+        units[i] = bytes[i].to_u16()
+    }
+    north_ob.FixedPath.from_utf16(units[..n])
+}
+
+/// Helper: convert ASCII bytes into a north_ps.PsFixedName.
+pub fn ascii_bytes_to_ps_name(bytes: [u8]) -> north_ps.PsFixedName {
+    let out: north_ps.PsFixedName = north_ps.PsFixedName.empty()
+    let n: u64 = if bytes.len() > 64 { 64 } else { bytes.len() }
+    for i in 0..n {
+        out.bytes[i] = bytes[i]
+    }
+    out.len = n.to_u8()
+    out
+}
+
+/// Helper: read little-endian u32 from byte slice if available.
+pub fn exec_read_u32_le(src: [u8], off: u64) -> Option<u32> {
+    if off > src.len() || src.len() - off < 4 {
+        return .None
+    }
+    let b0: u32 = src[off].to_u32()
+    let b1: u32 = src[off + 1].to_u32()
+    let b2: u32 = src[off + 2].to_u32()
+    let b3: u32 = src[off + 3].to_u32()
+    .Some(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+}
+
+/// Helper: write little-endian u32 into byte slice if space allows.
+pub fn exec_write_u32_le(mut dst: [u8], off: u64, val: u32) -> bool {
+    if off > dst.len() || dst.len() - off < 4 {
+        return false
+    }
+    dst[off] = (val & 0xff).to_u8()
+    dst[off + 1] = ((val >> 8) & 0xff).to_u8()
+    dst[off + 2] = ((val >> 16) & 0xff).to_u8()
+    dst[off + 3] = ((val >> 24) & 0xff).to_u8()
+    true
+}
+
+/// Helper: write little-endian u64 into byte slice if space allows.
+pub fn exec_write_u64_le(mut dst: [u8], off: u64, val: u64) -> bool {
+    if off > dst.len() || dst.len() - off < 8 {
+        return false
+    }
+    let _ = exec_write_u32_le(mut dst, off, (val & 0xffff_ffff).to_u32())
+    let _ = exec_write_u32_le(mut dst, off + 4, (val >> 32).to_u32())
+    true
+}
+
+/// Helper: copy src[0..min(src.len(), max_n)] into dst[0..].
+pub fn exec_copy_bytes(src: [u8], mut dst: [u8], max_n: u64) -> u64 {
+    let mut_limit: u64 = if max_n < src.len() { max_n } else { src.len() }
+    let n: u64 = if mut_limit < dst.len() { mut_limit } else { dst.len() }
+    for i in 0..n {
+        dst[i] = src[i]
+    }
+    n
+}
+
+priv fn panic_unreached_ns() -> north_ob.ObjectNamespace {
+    let t: north_ob.HandleTable = north_ob.HandleTable.new()
+    match north_ob.ObjectNamespace.new(mut t) {
+        .Ok(ns) => ns
+        .Err(_) => {
+            assert false
+            north_ob.ObjectNamespace {
+                dirs: [north_ob.ObjectDirectory.empty(); 8]
+                dir_count: 0
+                symlinks: [north_ob.SymbolicLinkEntry.empty(); 16]
+                symlink_count: 0
+                root_object_id: 0
+            }
+        }
+    }
+}
+
+priv fn panic_unreached_frames() -> north_mm.BitmapFrameAllocator {
+    match north_mm.BitmapFrameAllocator.new_empty(0, 0) {
+        .Ok(f) => f
+        .Err(_) => {
+            assert false
+            north_mm.BitmapFrameAllocator {
+                usable: [0; 16]
+                allocated: [0; 16]
+                base_frame: 0
+                frame_count: 0
+                usable_count: 0
+                free_count: 0
+            }
+        }
+    }
+}
+
+priv fn panic_unreached_vspace() -> north_mm.VirtualSpaceAllocator {
+    match north_mm.VirtualSpaceAllocator.new(0, 1) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            match north_mm.VirtualSpaceAllocator.new(0, 1) {
+                .Ok(v2) => v2
+                .Err(_) => { assert false; loop { break } }
+            }
+        }
+    }
+}
+
+priv fn panic_unreached_aspace() -> north_mm.AddressSpace {
+    match north_mm.AddressSpace.new(0, 0, 0, 1, true) {
+        .Ok(a) => a
+        .Err(_) => {
+            assert false
+            match north_mm.AddressSpace.new(0, 0, 0, 1, true) {
+                .Ok(a2) => a2
+                .Err(_) => { assert false; loop { break } }
+            }
+        }
+    }
+}

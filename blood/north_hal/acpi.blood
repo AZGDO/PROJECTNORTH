@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap, malformed-input-safe ACPI table parsers (RSDP v1/v2, SDT header,
+// XSDT iterator, MADT, and HPET).
+
+namespace north_hal.acpi
+
+pub const SDT_HEADER_BYTES: u64 = 36
+pub const RSDP_BYTES_V1: u64 = 20
+pub const RSDP_BYTES_V2: u64 = 36
+pub const HPET_MINIMUM_BYTES: u64 = 56
+pub const ACPI_ADDRESS_SPACE_SYSTEM_MEMORY: u8 = 0
+
+pub const RSDP_SIGNATURE: [u8; 8] = ['R', 'S', 'D', ' ', 'P', 'T', 'R', ' ']
+pub const XSDT_SIGNATURE: [u8; 4] = ['X', 'S', 'D', 'T']
+pub const RSDT_SIGNATURE: [u8; 4] = ['R', 'S', 'D', 'T']
+pub const MADT_SIGNATURE: [u8; 4] = ['A', 'P', 'I', 'C']
+pub const FADT_SIGNATURE: [u8; 4] = ['F', 'A', 'C', 'P']
+pub const HPET_SIGNATURE: [u8; 4] = ['H', 'P', 'E', 'T']
+
+@derive(Copy, Eq, Show)
+pub enum AcpiError {
+    ShortInput
+    BadSignature
+    BadChecksum
+    BadLength
+    UnsupportedRevision
+}
+
+@repr(C, nopad)
+@derive(Copy, Eq, Show, Default)
+pub struct RsdpInfo {
+    pub revision: u8
+    pub reserved0: u8
+    pub reserved1: u16
+    pub rsdt_physical: u32
+    pub length: u32
+    pub reserved2: u32
+    pub xsdt_physical: u64
+}
+
+@repr(C, nopad)
+@derive(Copy, Eq, Show)
+pub struct SdtHeader {
+    pub signature: [u8; 4]
+    pub length: u32
+    pub revision: u8
+    pub reserved0: u8
+    pub reserved1: u16
+}
+
+priv fn u16_le_at(data: [u8], offset: u64) -> u16 {
+    data[offset].to_u16() | (data[offset + 1].to_u16() << 8)
+}
+
+priv fn u32_le_at(data: [u8], offset: u64) -> u32 {
+    data[offset].to_u32()
+        | (data[offset + 1].to_u32() << 8)
+        | (data[offset + 2].to_u32() << 16)
+        | (data[offset + 3].to_u32() << 24)
+}
+
+priv fn u64_le_at(data: [u8], offset: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..8 {
+        out |= data[offset + i].to_u64() << (i * 8)
+    }
+    out
+}
+
+/// Compute wrapping 8-bit sum over `data[start..end]`.
+@overflow(wrap)
+pub fn checksum_sum(data: [u8], start: u64, end: u64) -> u8 {
+    let sum: u8 = 0
+    for i in start..end {
+        sum = sum + data[i]
+    }
+    sum
+}
+
+pub fn checksum_is_valid(data: [u8]) -> bool {
+    checksum_sum(data, 0, data.len()) == 0
+}
+
+pub fn checksum_range_is_valid(data: [u8], start: u64, end: u64) -> bool {
+    if end > data.len() || start > end {
+        return false
+    }
+    checksum_sum(data, start, end) == 0
+}
+
+priv fn sig4_matches(data: [u8], sig: [u8; 4]) -> bool {
+    data[0] == sig[0] && data[1] == sig[1] && data[2] == sig[2] && data[3] == sig[3]
+}
+
+priv fn sig8_matches(data: [u8], sig: [u8; 8]) -> bool {
+    for i in 0..8 {
+        if data[i] != sig[i] {
+            return false
+        }
+    }
+    true
+}
+
+/// Parse and checksum-validate an ACPI RSDP (v1 or v2+).
+pub fn parse_rsdp(data: [u8]) -> Result<RsdpInfo, AcpiError> {
+    if data.len() < RSDP_BYTES_V1 {
+        return .Err(.ShortInput)
+    }
+    if !sig8_matches(data, RSDP_SIGNATURE) {
+        return .Err(.BadSignature)
+    }
+    if !checksum_range_is_valid(data, 0, RSDP_BYTES_V1) {
+        return .Err(.BadChecksum)
+    }
+    let revision = data[15]
+    let rsdt_physical = u32_le_at(data, 16)
+    if revision == 0 {
+        return .Ok(RsdpInfo {
+            revision,
+            reserved0: 0,
+            reserved1: 0,
+            rsdt_physical,
+            length: RSDP_BYTES_V1.to_u32(),
+            reserved2: 0,
+            xsdt_physical: 0,
+        })
+    }
+    if revision < 2 {
+        return .Err(.UnsupportedRevision)
+    }
+    if data.len() < RSDP_BYTES_V2 {
+        return .Err(.ShortInput)
+    }
+    let length = u32_le_at(data, 20)
+    if length.to_u64() < RSDP_BYTES_V2 || data.len() < length.to_u64() {
+        return .Err(.BadLength)
+    }
+    if !checksum_range_is_valid(data, 0, length.to_u64()) {
+        return .Err(.BadChecksum)
+    }
+    .Ok(RsdpInfo {
+        revision,
+        reserved0: 0,
+        reserved1: 0,
+        rsdt_physical,
+        length,
+        reserved2: 0,
+        xsdt_physical: u64_le_at(data, 24),
+    })
+}
+
+/// Parse and checksum-validate a standard ACPI SDT header.
+pub fn parse_sdt_header(data: [u8], expected_sig: Option<[u8; 4]>) -> Result<SdtHeader, AcpiError> {
+    if data.len() < SDT_HEADER_BYTES {
+        return .Err(.ShortInput)
+    }
+    let sig: [u8; 4] = [data[0], data[1], data[2], data[3]]
+    if expected_sig is .Some(expected) {
+        if !sig4_matches(data, expected) {
+            return .Err(.BadSignature)
+        }
+    }
+    let length = u32_le_at(data, 4)
+    if length.to_u64() < SDT_HEADER_BYTES || data.len() < length.to_u64() {
+        return .Err(.BadLength)
+    }
+    if !checksum_range_is_valid(data, 0, length.to_u64()) {
+        return .Err(.BadChecksum)
+    }
+    .Ok(SdtHeader {
+        signature: sig,
+        length,
+        revision: data[8],
+        reserved0: 0,
+        reserved1: 0,
+    })
+}
+
+pub fn xsdt_entry_count(table_length: u32) -> u64 {
+    let len64 = table_length.to_u64()
+    if len64 <= SDT_HEADER_BYTES {
+        return 0
+    }
+    (len64 - SDT_HEADER_BYTES) / 8
+}
+
+pub fn xsdt_entry(data: [u8], table_length: u32, index: u64) -> Option<u64> {
+    if index >= xsdt_entry_count(table_length) {
+        return .None
+    }
+    let len64 = table_length.to_u64()
+    let offset = SDT_HEADER_BYTES + index * 8
+    if data.len() < len64 || offset + 8 > len64 {
+        return .None
+    }
+    .Some(u64_le_at(data, offset))
+}
+
+/// Zero-heap XSDT entry cursor iterator.
+@derive(Copy, Eq, Show)
+pub struct XsdtIterator {
+    pub table_length: u32
+    pub count: u64
+    pub next_index: u64
+}
+
+pub fn XsdtIterator.from_table(data: [u8]) -> Result<XsdtIterator, AcpiError> {
+    let header = parse_sdt_header(data, .Some(XSDT_SIGNATURE))?
+    .Ok(XsdtIterator {
+        table_length: header.length,
+        count: xsdt_entry_count(header.length),
+        next_index: 0,
+    })
+}
+
+pub fn XsdtIterator.next(mut iter: XsdtIterator, data: [u8]) -> Option<u64> {
+    if iter.next_index >= iter.count {
+        return .None
+    }
+    let value = xsdt_entry(data, iter.table_length, iter.next_index)
+    iter.next_index += 1
+    value
+}
+
+/// Decoded MADT Local APIC entry (type 0).
+@repr(C, nopad)
+@derive(Copy, Eq, Show, Default)
+pub struct MadtLapicEntry {
+    pub acpi_processor_id: u8
+    pub apic_id: u8
+    pub reserved: u16
+    pub flags: u32
+}
+
+/// Decoded MADT I/O APIC entry (type 1).
+@repr(C, nopad)
+@derive(Copy, Eq, Show, Default)
+pub struct MadtIoApicEntry {
+    pub ioapic_id: u8
+    pub reserved0: u8
+    pub reserved1: u16
+    pub ioapic_address: u32
+    pub gsi_base: u32
+}
+
+/// Decoded MADT Interrupt Source Override entry (type 2).
+@repr(C, nopad)
+@derive(Copy, Eq, Show, Default)
+pub struct MadtIsoEntry {
+    pub bus_source: u8
+    pub irq_source: u8
+    pub flags: u16
+    pub global_system_interrupt: u32
+}
+
+/// Summary of a parsed and checksum-validated MADT table.
+@derive(Copy, Eq, Show, Default)
+pub struct MadtInfo {
+    pub local_apic_address: u32
+    pub flags: u32
+    pub processor_entries: u64
+    pub enabled_processors: u64
+    pub online_capable_processors: u64
+    pub x2apic_entries: u64
+    pub enabled_x2apic: u64
+    pub ioapic_entries: u64
+    pub interrupt_source_overrides: u64
+    pub first_ioapic_address: u32
+    pub first_ioapic_gsi_base: u32
+    pub first_ioapic_id: u8
+    pub first_iso_irq: u8
+    pub first_iso_gsi: u32
+    pub first_iso_flags: u16
+}
+
+/// Parse a checksum-validated Multiple APIC Description Table (MADT / "APIC").
+/// Unknown entry types are safely skipped using their length byte.
+pub fn parse_madt(data: [u8]) -> Result<MadtInfo, AcpiError> {
+    let header = parse_sdt_header(data, .Some(MADT_SIGNATURE))?
+    let table_length = header.length.to_u64()
+    if table_length < SDT_HEADER_BYTES + 8 {
+        return .Err(.BadLength)
+    }
+    let info = MadtInfo {
+        local_apic_address: u32_le_at(data, SDT_HEADER_BYTES),
+        flags: u32_le_at(data, SDT_HEADER_BYTES + 4),
+        processor_entries: 0,
+        enabled_processors: 0,
+        online_capable_processors: 0,
+        x2apic_entries: 0,
+        enabled_x2apic: 0,
+        ioapic_entries: 0,
+        interrupt_source_overrides: 0,
+        first_ioapic_address: 0,
+        first_ioapic_gsi_base: 0,
+        first_ioapic_id: 0,
+        first_iso_irq: 0,
+        first_iso_gsi: 0,
+        first_iso_flags: 0,
+    }
+    let offset = SDT_HEADER_BYTES + 8
+    while offset < table_length {
+        if offset + 2 > table_length {
+            return .Err(.BadLength)
+        }
+        let entry_type = data[offset]
+        let entry_length = data[offset + 1].to_u64()
+        if entry_length < 2 || offset + entry_length > table_length {
+            return .Err(.BadLength)
+        }
+        match entry_type {
+            0 => {
+                if entry_length != 8 {
+                    return .Err(.BadLength)
+                }
+                let eflags = u32_le_at(data, offset + 4)
+                info.processor_entries += 1
+                if (eflags & 1) != 0 { info.enabled_processors += 1 }
+                if (eflags & 2) != 0 { info.online_capable_processors += 1 }
+            }
+            1 => {
+                if entry_length != 12 {
+                    return .Err(.BadLength)
+                }
+                if info.ioapic_entries == 0 {
+                    info.first_ioapic_id = data[offset + 2]
+                    info.first_ioapic_address = u32_le_at(data, offset + 4)
+                    info.first_ioapic_gsi_base = u32_le_at(data, offset + 8)
+                }
+                info.ioapic_entries += 1
+            }
+            2 => {
+                if entry_length != 10 {
+                    return .Err(.BadLength)
+                }
+                if info.interrupt_source_overrides == 0 {
+                    info.first_iso_irq = data[offset + 3]
+                    info.first_iso_gsi = u32_le_at(data, offset + 4)
+                    info.first_iso_flags = u16_le_at(data, offset + 8)
+                }
+                info.interrupt_source_overrides += 1
+            }
+            9 => {
+                if entry_length != 16 {
+                    return .Err(.BadLength)
+                }
+                let eflags = u32_le_at(data, offset + 8)
+                info.x2apic_entries += 1
+                if (eflags & 1) != 0 { info.enabled_x2apic += 1 }
+            }
+            _ => {}
+        }
+        offset += entry_length
+    }
+    .Ok(info)
+}
+
+/// Decoded HPET ACPI description table.
+@derive(Copy, Eq, Show, Default)
+pub struct HpetInfo {
+    pub event_timer_block_id: u32
+    pub address_space_id: u8
+    pub register_bit_width: u8
+    pub register_bit_offset: u8
+    pub access_size: u8
+    pub base_address: u64
+    pub hpet_number: u8
+    pub minimum_tick: u16
+    pub page_protection: u8
+}
+
+/// Parse a checksum-validated HPET ACPI table.
+pub fn parse_hpet(data: [u8]) -> Result<HpetInfo, AcpiError> {
+    let header = parse_sdt_header(data, .Some(HPET_SIGNATURE))?
+    if header.length.to_u64() < HPET_MINIMUM_BYTES {
+        return .Err(.BadLength)
+    }
+    .Ok(HpetInfo {
+        event_timer_block_id: u32_le_at(data, 36),
+        address_space_id: data[40],
+        register_bit_width: data[41],
+        register_bit_offset: data[42],
+        access_size: data[43],
+        base_address: u64_le_at(data, 44),
+        hpet_number: data[52],
+        minimum_tick: u16_le_at(data, 53),
+        page_protection: data[55],
+    })
+}

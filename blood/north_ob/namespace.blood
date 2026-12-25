@@ -1,0 +1,1414 @@
+namespace north_ob
+
+// Fixed-capacity NT Object Manager namespace: root `\` directory, nested
+// ObjectDirectory tables, SymbolicLink table, bounded multi-hop symlink path
+// resolution with loop detection, and named-object delete-on-close lifetime
+// (NT-OB-0046, NT-OB-0047, NT-OB-0048, NT-OB-0049, NT-OB-0050, NT-OB-0051).
+// Zero heap, pure Copy.
+
+pub const MAX_DIRS: u64 = 8u64
+pub const MAX_DIR_ENTRIES: u64 = 16u64
+pub const MAX_SYMLINKS: u64 = 16u64
+pub const MAX_SYMLINK_HOPS: u32 = 16u32
+pub const ROOT_DIR_INDEX: u16 = 0u16
+pub const INVALID_DIR_INDEX: u16 = 0xFFFFu16
+
+@derive(Copy, Eq)
+pub struct DirEntry {
+    pub in_use: bool,
+    pub object_type: u8,
+    pub name_len: u16,
+    pub object_id: u32,
+    pub name: FixedName,
+}
+
+pub fn DirEntry.empty() -> DirEntry {
+    DirEntry {
+        in_use: false,
+        object_type: 0u8,
+        name_len: 0u16,
+        object_id: INVALID_OBJECT_ID,
+        name: FixedName.empty(),
+    }
+}
+
+@derive(Copy)
+pub struct ObjectDirectory {
+    pub in_use: bool,
+    pub object_id: u32,
+    pub entries: [DirEntry; 16],
+    pub count: u32,
+}
+
+pub fn ObjectDirectory.empty() -> ObjectDirectory {
+    ObjectDirectory {
+        in_use: false,
+        object_id: INVALID_OBJECT_ID,
+        entries: [DirEntry.empty(); 16],
+        count: 0u32,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct SymbolicLinkEntry {
+    pub in_use: bool,
+    pub object_id: u32,
+    pub target: FixedPath,
+    pub global_flags: u32,
+    pub access_mask: u32,
+}
+
+pub fn SymbolicLinkEntry.empty() -> SymbolicLinkEntry {
+    SymbolicLinkEntry {
+        in_use: false,
+        object_id: INVALID_OBJECT_ID,
+        target: FixedPath.empty(),
+        global_flags: 0u32,
+        access_mask: 0u32,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct PrivateNamespaceEntry {
+    pub in_use: bool,
+    pub deleted: bool,
+    pub pad0: u16,
+    pub dir_object_id: u32,
+    pub boundary_len: u32,
+    pub pad1: u32,
+    pub boundary_hash: u64,
+    pub boundary: [u8; 64],
+}
+
+pub fn PrivateNamespaceEntry.empty() -> PrivateNamespaceEntry {
+    PrivateNamespaceEntry {
+        in_use: false,
+        deleted: false,
+        pad0: 0u16,
+        dir_object_id: INVALID_OBJECT_ID,
+        boundary_len: 0u32,
+        pad1: 0u32,
+        boundary_hash: 0u64,
+        boundary: [0u8; 64],
+    }
+}
+
+@derive(Copy, Eq)
+pub struct DirQueryEntry {
+    pub next_index: u32,
+    pub object_type: ObjectType,
+    pub object_id: u32,
+    pub name_len: u16,
+}
+
+@derive(Copy, Eq)
+pub struct SymlinkQueryResult {
+    pub status: u32,
+    pub target_bytes: u32,
+    pub required_bytes: u32,
+}
+
+@derive(Copy, Eq)
+pub struct LookupResult {
+    pub status: u32,
+    pub object_id: u32,
+    pub object_type: ObjectType,
+    pub dir_idx: u16,
+    pub entry_idx: u16,
+    pub hops: u32,
+}
+
+pub fn LookupResult.err(status: u32) -> LookupResult {
+    LookupResult {
+        status,
+        object_id: INVALID_OBJECT_ID,
+        object_type: .Event,
+        dir_idx: INVALID_DIR_INDEX,
+        entry_idx: NO_NAME_LINK,
+        hops: 0u32,
+    }
+}
+
+@derive(Copy, Eq)
+struct ParentResolution {
+    pub status: u32,
+    pub parent_dir_idx: u16,
+    pub leaf_name: FixedName,
+    pub existing_found: bool,
+    pub existing_entry_idx: u16,
+    pub existing_object_id: u32,
+    pub existing_type: ObjectType,
+    pub hops: u32,
+}
+
+@derive(Copy)
+pub struct ObjectNamespace {
+    pub dirs: [ObjectDirectory; 8],
+    pub symlinks: [SymbolicLinkEntry; 16],
+    pub private_ns: [PrivateNamespaceEntry; 8] = [PrivateNamespaceEntry.empty(); 8],
+    pub root_object_id: u32,
+    pub dir_count: u32,
+    pub symlink_count: u32,
+    pub private_ns_count: u32 = 0u32,
+}
+
+pub fn ObjectNamespace.new(mut table: HandleTable) -> Result<ObjectNamespace, u32> {
+    let root_oid = HandleTable.create_object(mut table, .Directory, 0u64, 0u64, true)?
+    let ns = ObjectNamespace {
+        dirs: [ObjectDirectory.empty(); 8],
+        symlinks: [SymbolicLinkEntry.empty(); 16],
+        private_ns: [PrivateNamespaceEntry.empty(); 8],
+        root_object_id: root_oid,
+        dir_count: 1u32,
+        symlink_count: 0u32,
+        private_ns_count: 0u32,
+    }
+    ns.dirs[0u64].in_use = true
+    ns.dirs[0u64].object_id = root_oid
+    .Ok(ns)
+}
+
+priv fn find_dir_by_object(ns: ObjectNamespace, object_id: u32) -> u16 {
+    for i in 0u64..MAX_DIRS {
+        if ns.dirs[i].in_use && ns.dirs[i].object_id == object_id {
+            return i.to_u16()
+        }
+    }
+    INVALID_DIR_INDEX
+}
+
+priv fn find_symlink_by_object(ns: ObjectNamespace, object_id: u32) -> u64 {
+    for i in 0u64..MAX_SYMLINKS {
+        if ns.symlinks[i].in_use && ns.symlinks[i].object_id == object_id {
+            return i
+        }
+    }
+    MAX_SYMLINKS
+}
+
+priv fn find_entry_in_dir(
+    ns: ObjectNamespace,
+    dir_idx: u16,
+    name: FixedName,
+    case_insensitive: bool,
+) -> u16 {
+    let di = dir_idx.to_u64()
+    if di >= MAX_DIRS || !ns.dirs[di].in_use {
+        return NO_NAME_LINK
+    }
+    for i in 0u64..MAX_DIR_ENTRIES {
+        if ns.dirs[di].entries[i].in_use {
+            if FixedName.eq_nt(ns.dirs[di].entries[i].name, name, case_insensitive) {
+                return i.to_u16()
+            }
+        }
+    }
+    NO_NAME_LINK
+}
+
+priv fn alloc_dir_slot(mut ns: ObjectNamespace, object_id: u32) -> Result<u16, u32> {
+    for i in 1u64..MAX_DIRS {
+        if !ns.dirs[i].in_use {
+            ns.dirs[i] = ObjectDirectory.empty()
+            ns.dirs[i].in_use = true
+            ns.dirs[i].object_id = object_id
+            ns.dir_count = ns.dir_count + 1u32
+            return .Ok(i.to_u16())
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+priv fn free_dir_slot(mut ns: ObjectNamespace, dir_idx: u16) {
+    let di = dir_idx.to_u64()
+    if di > 0u64 && di < MAX_DIRS && ns.dirs[di].in_use {
+        ns.dirs[di] = ObjectDirectory.empty()
+        ns.dir_count = ns.dir_count - 1u32
+    }
+}
+
+priv fn alloc_symlink_slot(mut ns: ObjectNamespace, object_id: u32, target: FixedPath) -> Result<u64, u32> {
+    for i in 0u64..MAX_SYMLINKS {
+        if !ns.symlinks[i].in_use {
+            ns.symlinks[i] = SymbolicLinkEntry {
+                in_use: true,
+                object_id,
+                target,
+                global_flags: 0u32,
+                access_mask: 0u32,
+            }
+            ns.symlink_count = ns.symlink_count + 1u32
+            return .Ok(i)
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+priv fn free_symlink_slot_by_object(mut ns: ObjectNamespace, object_id: u32) {
+    let si = find_symlink_by_object(ns, object_id)
+    if si < MAX_SYMLINKS {
+        ns.symlinks[si] = SymbolicLinkEntry.empty()
+        ns.symlink_count = ns.symlink_count - 1u32
+    }
+}
+
+// Validates starting directory from OBJECT_ATTRIBUTES.RootDirectory + path syntax (NT-OB-0046).
+priv fn resolve_start_dir(
+    ns: ObjectNamespace,
+    table: HandleTable,
+    root_handle: u64,
+    path: FixedPath,
+) -> Result<u16, u32> {
+    let syn = FixedPath.validate_syntax(path)
+    if syn != STATUS_SUCCESS {
+        return .Err(syn)
+    }
+    if root_handle != 0u64 {
+        let info = HandleTable.inspect_handle(table, root_handle)?
+        if info.is_pseudo {
+            return .Err(STATUS_OBJECT_TYPE_MISMATCH)
+        }
+        if info.object_type != .Directory {
+            return .Err(STATUS_OBJECT_TYPE_MISMATCH)
+        }
+        let di = find_dir_by_object(ns, info.object_id)
+        if di == INVALID_DIR_INDEX {
+            return .Err(STATUS_INVALID_HANDLE)
+        }
+        // Per NT-OB-0046: an absolute path combined with a nonzero RootDirectory fails.
+        if FixedPath.is_absolute(path) {
+            return .Err(STATUS_OBJECT_PATH_SYNTAX_BAD)
+        }
+        return .Ok(di)
+    }
+    if !FixedPath.is_absolute(path) {
+        return .Err(STATUS_OBJECT_PATH_SYNTAX_BAD)
+    }
+    .Ok(ROOT_DIR_INDEX)
+}
+
+// Builds `target + remaining_suffix` when splicing a symbolic link during path walk.
+priv fn build_reparse_path(target: FixedPath, src: FixedPath, rest_pos: u16) -> Result<FixedPath, u32> {
+    let out = FixedPath.empty()
+    let st1 = FixedPath.append_slice(mut out, target, 0u16)
+    if st1 != STATUS_SUCCESS {
+        return .Err(st1)
+    }
+    if rest_pos < src.len {
+        let needs_sep = out.len > 0u16
+            && out.units[out.len.to_u64() - 1u64] != BACKSLASH_U16
+            && src.units[rest_pos.to_u64()] != BACKSLASH_U16
+        if needs_sep {
+            let ss = FixedPath.append_unit(mut out, BACKSLASH_U16)
+            if ss != STATUS_SUCCESS {
+                return .Err(ss)
+            }
+        }
+        let st2 = FixedPath.append_slice(mut out, src, rest_pos)
+        if st2 != STATUS_SUCCESS {
+            return .Err(st2)
+        }
+    }
+    .Ok(out)
+}
+
+// Inserts a live object into `dir_idx` under `name`, acquiring a namespace reference.
+// Enforces same-type collision vs different-type mismatch (NT-OB-0048, NT-OB-0051).
+pub fn ObjectNamespace.insert_named_object(
+    mut ns: ObjectNamespace,
+    mut table: HandleTable,
+    dir_idx: u16,
+    name: FixedName,
+    object_id: u32,
+    case_insensitive: bool,
+) -> Result<u16, u32> {
+    let vst = FixedName.validate_component(name)
+    if vst != STATUS_SUCCESS {
+        return .Err(vst)
+    }
+    let di = dir_idx.to_u64()
+    if di >= MAX_DIRS || !ns.dirs[di].in_use {
+        return .Err(STATUS_OBJECT_PATH_NOT_FOUND)
+    }
+    let ot = HandleTable.object_type_of(table, object_id)?
+    let existing = find_entry_in_dir(ns, dir_idx, name, case_insensitive)
+    if existing != NO_NAME_LINK {
+        let ex_raw = ns.dirs[di].entries[existing.to_u64()].object_type
+        if ex_raw != ObjectType.to_index(ot) {
+            return .Err(STATUS_OBJECT_TYPE_MISMATCH)
+        }
+        return .Err(STATUS_OBJECT_NAME_COLLISION)
+    }
+    let free_idx = MAX_DIR_ENTRIES
+    for i in 0u64..MAX_DIR_ENTRIES {
+        if !ns.dirs[di].entries[i].in_use {
+            free_idx = i
+            break
+        }
+    }
+    if free_idx >= MAX_DIR_ENTRIES {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let rst = HandleTable.reference_object(mut table, object_id)
+    if rst != STATUS_SUCCESS {
+        return .Err(rst)
+    }
+    ns.dirs[di].entries[free_idx] = DirEntry {
+        in_use: true,
+        object_type: ObjectType.to_index(ot),
+        name_len: name.len,
+        object_id,
+        name,
+    }
+    ns.dirs[di].count = ns.dirs[di].count + 1u32
+    let _ = HandleTable.set_object_name_link(mut table, object_id, dir_idx, free_idx.to_u16())
+    .Ok(free_idx.to_u16())
+}
+
+// Removes a namespace entry and releases the namespace reference.
+// Reclaims directory or symlink backing slots if the object is destroyed.
+pub fn ObjectNamespace.unlink_object_at(
+    mut ns: ObjectNamespace,
+    mut table: HandleTable,
+    dir_idx: u16,
+    entry_idx: u16,
+) -> u32 {
+    let di = dir_idx.to_u64()
+    let ei = entry_idx.to_u64()
+    if di >= MAX_DIRS || ei >= MAX_DIR_ENTRIES {
+        return STATUS_INVALID_PARAMETER
+    }
+    if !ns.dirs[di].in_use || !ns.dirs[di].entries[ei].in_use {
+        return STATUS_OBJECT_NAME_NOT_FOUND
+    }
+    let ent = ns.dirs[di].entries[ei]
+    ns.dirs[di].entries[ei] = DirEntry.empty()
+    ns.dirs[di].count = ns.dirs[di].count - 1u32
+    let _ = HandleTable.clear_object_name_link(mut table, ent.object_id)
+    let freed = match HandleTable.dereference_object(mut table, ent.object_id) {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+    if freed {
+        if ent.object_type == ObjectType.to_index(.Directory) {
+            let sub = find_dir_by_object(ns, ent.object_id)
+            if sub != INVALID_DIR_INDEX {
+                free_dir_slot(mut ns, sub)
+            }
+        } else if ent.object_type == ObjectType.to_index(.SymbolicLink) {
+            free_symlink_slot_by_object(mut ns, ent.object_id)
+        }
+    }
+    STATUS_SUCCESS
+}
+
+// Resolves a path to its parent directory and leaf component (used by create routines).
+priv fn resolve_parent(
+    ns: ObjectNamespace,
+    table: HandleTable,
+    root_handle: u64,
+    path: FixedPath,
+    attributes: u32,
+) -> ParentResolution {
+    let start_dir = match resolve_start_dir(ns, table, root_handle, path) {
+        .Ok(d) => d,
+        .Err(st) => {
+            return ParentResolution {
+                status: st,
+                parent_dir_idx: INVALID_DIR_INDEX,
+                leaf_name: FixedName.empty(),
+                existing_found: false,
+                existing_entry_idx: NO_NAME_LINK,
+                existing_object_id: INVALID_OBJECT_ID,
+                existing_type: .Event,
+                hops: 0u32,
+            }
+        },
+    }
+    let case_insensitive = (attributes & OBJ_CASE_INSENSITIVE) != 0u32
+    let dont_reparse = (attributes & OBJ_DONT_REPARSE) != 0u32
+    let cur_dir = start_dir
+    let cur_path = path
+    let cur = PathCursor.new(cur_path)
+    let hops: u32 = 0u32
+    let steps: u32 = 0u32
+    while steps < 256u32 {
+        steps = steps + 1u32
+        let comp = FixedName.empty()
+        let nst = next_path_component(cur_path, mut cur, mut comp)
+        if nst == STATUS_NO_MORE_ENTRIES {
+            return ParentResolution {
+                status: STATUS_OBJECT_PATH_SYNTAX_BAD,
+                parent_dir_idx: INVALID_DIR_INDEX,
+                leaf_name: FixedName.empty(),
+                existing_found: false,
+                existing_entry_idx: NO_NAME_LINK,
+                existing_object_id: INVALID_OBJECT_ID,
+                existing_type: .Event,
+                hops,
+            }
+        }
+        if nst != STATUS_SUCCESS {
+            return ParentResolution {
+                status: nst,
+                parent_dir_idx: INVALID_DIR_INDEX,
+                leaf_name: FixedName.empty(),
+                existing_found: false,
+                existing_entry_idx: NO_NAME_LINK,
+                existing_object_id: INVALID_OBJECT_ID,
+                existing_type: .Event,
+                hops,
+            }
+        }
+        let has_more = path_cursor_has_more(cur_path, cur)
+        let ei = find_entry_in_dir(ns, cur_dir, comp, case_insensitive)
+        if !has_more {
+            if ei == NO_NAME_LINK {
+                return ParentResolution {
+                    status: STATUS_SUCCESS,
+                    parent_dir_idx: cur_dir,
+                    leaf_name: comp,
+                    existing_found: false,
+                    existing_entry_idx: NO_NAME_LINK,
+                    existing_object_id: INVALID_OBJECT_ID,
+                    existing_type: .Event,
+                    hops,
+                }
+            }
+            let ent = ns.dirs[cur_dir.to_u64()].entries[ei.to_u64()]
+            let ot = match ObjectType.from_index(ent.object_type) {
+                .Some(v) => v,
+                .None => ObjectType.Event,
+            }
+            return ParentResolution {
+                status: STATUS_SUCCESS,
+                parent_dir_idx: cur_dir,
+                leaf_name: comp,
+                existing_found: true,
+                existing_entry_idx: ei,
+                existing_object_id: ent.object_id,
+                existing_type: ot,
+                hops,
+            }
+        }
+        // Intermediate component must exist.
+        if ei == NO_NAME_LINK {
+            return ParentResolution {
+                status: STATUS_OBJECT_PATH_NOT_FOUND,
+                parent_dir_idx: INVALID_DIR_INDEX,
+                leaf_name: FixedName.empty(),
+                existing_found: false,
+                existing_entry_idx: NO_NAME_LINK,
+                existing_object_id: INVALID_OBJECT_ID,
+                existing_type: .Event,
+                hops,
+            }
+        }
+        let ent = ns.dirs[cur_dir.to_u64()].entries[ei.to_u64()]
+        if ent.object_type == ObjectType.to_index(.Directory) {
+            let next_di = find_dir_by_object(ns, ent.object_id)
+            if next_di == INVALID_DIR_INDEX {
+                return ParentResolution {
+                    status: STATUS_OBJECT_PATH_NOT_FOUND,
+                    parent_dir_idx: INVALID_DIR_INDEX,
+                    leaf_name: FixedName.empty(),
+                    existing_found: false,
+                    existing_entry_idx: NO_NAME_LINK,
+                    existing_object_id: INVALID_OBJECT_ID,
+                    existing_type: .Event,
+                    hops,
+                }
+            }
+            cur_dir = next_di
+            continue
+        }
+        if ent.object_type == ObjectType.to_index(.SymbolicLink) {
+            if dont_reparse {
+                return ParentResolution {
+                    status: STATUS_REPARSE_POINT_ENCOUNTERED,
+                    parent_dir_idx: INVALID_DIR_INDEX,
+                    leaf_name: FixedName.empty(),
+                    existing_found: false,
+                    existing_entry_idx: NO_NAME_LINK,
+                    existing_object_id: INVALID_OBJECT_ID,
+                    existing_type: .Event,
+                    hops,
+                }
+            }
+            if hops >= MAX_SYMLINK_HOPS {
+                return ParentResolution {
+                    status: STATUS_TOO_MANY_LINKS,
+                    parent_dir_idx: INVALID_DIR_INDEX,
+                    leaf_name: FixedName.empty(),
+                    existing_found: false,
+                    existing_entry_idx: NO_NAME_LINK,
+                    existing_object_id: INVALID_OBJECT_ID,
+                    existing_type: .Event,
+                    hops,
+                }
+            }
+            let si = find_symlink_by_object(ns, ent.object_id)
+            if si >= MAX_SYMLINKS {
+                return ParentResolution {
+                    status: STATUS_OBJECT_PATH_NOT_FOUND,
+                    parent_dir_idx: INVALID_DIR_INDEX,
+                    leaf_name: FixedName.empty(),
+                    existing_found: false,
+                    existing_entry_idx: NO_NAME_LINK,
+                    existing_object_id: INVALID_OBJECT_ID,
+                    existing_type: .Event,
+                    hops,
+                }
+            }
+            let target = ns.symlinks[si].target
+            let next_path = match build_reparse_path(target, cur_path, cur.pos) {
+                .Ok(p) => p,
+                .Err(st) => {
+                    return ParentResolution {
+                        status: st,
+                        parent_dir_idx: INVALID_DIR_INDEX,
+                        leaf_name: FixedName.empty(),
+                        existing_found: false,
+                        existing_entry_idx: NO_NAME_LINK,
+                        existing_object_id: INVALID_OBJECT_ID,
+                        existing_type: .Event,
+                        hops,
+                    }
+                },
+            }
+            cur_dir = if FixedPath.is_absolute(target) { ROOT_DIR_INDEX } else { cur_dir }
+            cur_path = next_path
+            cur = PathCursor.new(cur_path)
+            hops = hops + 1u32
+            continue
+        }
+        return ParentResolution {
+            status: STATUS_OBJECT_PATH_NOT_FOUND,
+            parent_dir_idx: INVALID_DIR_INDEX,
+            leaf_name: FixedName.empty(),
+            existing_found: false,
+            existing_entry_idx: NO_NAME_LINK,
+            existing_object_id: INVALID_OBJECT_ID,
+            existing_type: .Event,
+            hops,
+        }
+    }
+    ParentResolution {
+        status: STATUS_TOO_MANY_LINKS,
+        parent_dir_idx: INVALID_DIR_INDEX,
+        leaf_name: FixedName.empty(),
+        existing_found: false,
+        existing_entry_idx: NO_NAME_LINK,
+        existing_object_id: INVALID_OBJECT_ID,
+        existing_type: .Event,
+        hops,
+    }
+}
+
+// Resolves a path with bounded multi-hop symbolic-link traversal.
+// Honors OBJ_CASE_INSENSITIVE, OBJ_OPENLINK, and OBJ_DONT_REPARSE.
+pub fn ObjectNamespace.lookup_named_object(
+    ns: ObjectNamespace,
+    table: HandleTable,
+    root_handle: u64,
+    path: FixedPath,
+    attributes: u32,
+) -> LookupResult {
+    let start_dir = match resolve_start_dir(ns, table, root_handle, path) {
+        .Ok(d) => d,
+        .Err(st) => { return LookupResult.err(st) },
+    }
+    if FixedPath.is_empty(path) {
+        return LookupResult.err(STATUS_OBJECT_PATH_SYNTAX_BAD)
+    }
+    let case_insensitive = (attributes & OBJ_CASE_INSENSITIVE) != 0u32
+    let open_link = (attributes & OBJ_OPENLINK) != 0u32
+    let dont_reparse = (attributes & OBJ_DONT_REPARSE) != 0u32
+
+    // Opening root `\` directly.
+    if root_handle == 0u64 && !path_cursor_has_more(path, PathCursor.new(path)) {
+        return LookupResult {
+            status: STATUS_SUCCESS,
+            object_id: ns.root_object_id,
+            object_type: .Directory,
+            dir_idx: ROOT_DIR_INDEX,
+            entry_idx: NO_NAME_LINK,
+            hops: 0u32,
+        }
+    }
+
+    let cur_dir = start_dir
+    let cur_path = path
+    let cur = PathCursor.new(cur_path)
+    let hops: u32 = 0u32
+    let steps: u32 = 0u32
+    while steps < 256u32 {
+        steps = steps + 1u32
+        let comp = FixedName.empty()
+        let nst = next_path_component(cur_path, mut cur, mut comp)
+        if nst == STATUS_NO_MORE_ENTRIES {
+            return LookupResult {
+                status: STATUS_SUCCESS,
+                object_id: ns.dirs[cur_dir.to_u64()].object_id,
+                object_type: .Directory,
+                dir_idx: cur_dir,
+                entry_idx: NO_NAME_LINK,
+                hops,
+            }
+        }
+        if nst != STATUS_SUCCESS {
+            return LookupResult.err(nst)
+        }
+        let has_more = path_cursor_has_more(cur_path, cur)
+        let ei = find_entry_in_dir(ns, cur_dir, comp, case_insensitive)
+        if ei == NO_NAME_LINK {
+            if has_more {
+                return LookupResult.err(STATUS_OBJECT_PATH_NOT_FOUND)
+            }
+            return LookupResult.err(STATUS_OBJECT_NAME_NOT_FOUND)
+        }
+        let ent = ns.dirs[cur_dir.to_u64()].entries[ei.to_u64()]
+        let ot = match ObjectType.from_index(ent.object_type) {
+            .Some(v) => v,
+            .None => ObjectType.Event,
+        }
+        if ot == .SymbolicLink {
+            if !has_more && open_link {
+                return LookupResult {
+                    status: STATUS_SUCCESS,
+                    object_id: ent.object_id,
+                    object_type: .SymbolicLink,
+                    dir_idx: cur_dir,
+                    entry_idx: ei,
+                    hops,
+                }
+            }
+            if dont_reparse {
+                return LookupResult.err(STATUS_REPARSE_POINT_ENCOUNTERED)
+            }
+            if hops >= MAX_SYMLINK_HOPS {
+                return LookupResult.err(STATUS_TOO_MANY_LINKS)
+            }
+            let si = find_symlink_by_object(ns, ent.object_id)
+            if si >= MAX_SYMLINKS {
+                return LookupResult.err(STATUS_OBJECT_NAME_NOT_FOUND)
+            }
+            let target = ns.symlinks[si].target
+            let next_path = match build_reparse_path(target, cur_path, cur.pos) {
+                .Ok(p) => p,
+                .Err(st) => { return LookupResult.err(st) },
+            }
+            cur_dir = if FixedPath.is_absolute(target) { ROOT_DIR_INDEX } else { cur_dir }
+            cur_path = next_path
+            cur = PathCursor.new(cur_path)
+            hops = hops + 1u32
+            continue
+        }
+        if has_more {
+            if ot != .Directory {
+                return LookupResult.err(STATUS_OBJECT_PATH_NOT_FOUND)
+            }
+            let next_di = find_dir_by_object(ns, ent.object_id)
+            if next_di == INVALID_DIR_INDEX {
+                return LookupResult.err(STATUS_OBJECT_PATH_NOT_FOUND)
+            }
+            cur_dir = next_di
+            continue
+        }
+        return LookupResult {
+            status: STATUS_SUCCESS,
+            object_id: ent.object_id,
+            object_type: ot,
+            dir_idx: cur_dir,
+            entry_idx: ei,
+            hops,
+        }
+    }
+    LookupResult.err(STATUS_TOO_MANY_LINKS)
+}
+
+// Single-step reparse probe: returns STATUS_REPARSE with the link's target written to `out_target`
+// when the path resolves through a symlink without OBJ_OPENLINK.
+pub fn ObjectNamespace.lookup_step(
+    ns: ObjectNamespace,
+    table: HandleTable,
+    root_handle: u64,
+    path: FixedPath,
+    attributes: u32,
+    mut out_target: FixedPath,
+) -> LookupResult {
+    let start_dir = match resolve_start_dir(ns, table, root_handle, path) {
+        .Ok(d) => d,
+        .Err(st) => { return LookupResult.err(st) },
+    }
+    if FixedPath.is_empty(path) {
+        return LookupResult.err(STATUS_OBJECT_PATH_SYNTAX_BAD)
+    }
+    let case_insensitive = (attributes & OBJ_CASE_INSENSITIVE) != 0u32
+    let open_link = (attributes & OBJ_OPENLINK) != 0u32
+    let dont_reparse = (attributes & OBJ_DONT_REPARSE) != 0u32
+    let cur_dir = start_dir
+    let cur = PathCursor.new(path)
+    while true {
+        let comp = FixedName.empty()
+        let nst = next_path_component(path, mut cur, mut comp)
+        if nst == STATUS_NO_MORE_ENTRIES {
+            return LookupResult {
+                status: STATUS_SUCCESS,
+                object_id: ns.dirs[cur_dir.to_u64()].object_id,
+                object_type: .Directory,
+                dir_idx: cur_dir,
+                entry_idx: NO_NAME_LINK,
+                hops: 0u32,
+            }
+        }
+        if nst != STATUS_SUCCESS {
+            return LookupResult.err(nst)
+        }
+        let has_more = path_cursor_has_more(path, cur)
+        let ei = find_entry_in_dir(ns, cur_dir, comp, case_insensitive)
+        if ei == NO_NAME_LINK {
+            return LookupResult.err(if has_more { STATUS_OBJECT_PATH_NOT_FOUND } else { STATUS_OBJECT_NAME_NOT_FOUND })
+        }
+        let ent = ns.dirs[cur_dir.to_u64()].entries[ei.to_u64()]
+        let ot = match ObjectType.from_index(ent.object_type) {
+            .Some(v) => v,
+            .None => ObjectType.Event,
+        }
+        if ot == .SymbolicLink && (has_more || !open_link) {
+            if dont_reparse {
+                return LookupResult.err(STATUS_REPARSE_POINT_ENCOUNTERED)
+            }
+            let si = find_symlink_by_object(ns, ent.object_id)
+            if si < MAX_SYMLINKS {
+                out_target = match build_reparse_path(ns.symlinks[si].target, path, cur.pos) {
+                    .Ok(p) => p,
+                    .Err(st) => { return LookupResult.err(st) },
+                }
+            }
+            return LookupResult {
+                status: STATUS_REPARSE,
+                object_id: ent.object_id,
+                object_type: .SymbolicLink,
+                dir_idx: cur_dir,
+                entry_idx: ei,
+                hops: 1u32,
+            }
+        }
+        if has_more {
+            if ot != .Directory {
+                return LookupResult.err(STATUS_OBJECT_PATH_NOT_FOUND)
+            }
+            cur_dir = find_dir_by_object(ns, ent.object_id)
+            if cur_dir == INVALID_DIR_INDEX {
+                return LookupResult.err(STATUS_OBJECT_PATH_NOT_FOUND)
+            }
+            continue
+        }
+        return LookupResult {
+            status: STATUS_SUCCESS,
+            object_id: ent.object_id,
+            object_type: ot,
+            dir_idx: cur_dir,
+            entry_idx: ei,
+            hops: 0u32,
+        }
+    }
+    LookupResult.err(STATUS_OBJECT_PATH_NOT_FOUND)
+}
+
+pub fn ObjectNamespace.create_directory(
+    mut ns: ObjectNamespace,
+    mut table: HandleTable,
+    root_handle: u64,
+    path: FixedPath,
+    attributes: u32,
+    desired_access: u32,
+) -> Result<u64, u32> {
+    let permanent = (attributes & OBJ_PERMANENT) != 0u32
+    let hflags = obj_attrs_to_handle_flags(attributes)
+    // Empty path creates an unnamed directory (NT-OB-0046).
+    if FixedPath.is_empty(path) {
+        let (oid, h) = HandleTable.create_object_with_handle(mut table, .Directory, 0u64, 0u64, permanent, desired_access, hflags)?
+        match alloc_dir_slot(mut ns, oid) {
+            .Ok(_) => { return .Ok(h) },
+            .Err(st) => {
+                let _ = HandleTable.close_handle(mut table, h)
+                return .Err(st)
+            },
+        }
+    }
+    let pr = resolve_parent(ns, table, root_handle, path, attributes)
+    if pr.status != STATUS_SUCCESS {
+        return .Err(pr.status)
+    }
+    if pr.existing_found {
+        if pr.existing_type != .Directory {
+            return .Err(STATUS_OBJECT_TYPE_MISMATCH)
+        }
+        if (attributes & OBJ_OPENIF) == 0u32 {
+            return .Err(STATUS_OBJECT_NAME_COLLISION)
+        }
+        return HandleTable.open_handle(mut table, pr.existing_object_id, desired_access, hflags)
+    }
+    let case_insensitive = (attributes & OBJ_CASE_INSENSITIVE) != 0u32
+    let oid = HandleTable.create_object(mut table, .Directory, 0u64, 0u64, permanent)?
+    let di = match alloc_dir_slot(mut ns, oid) {
+        .Ok(d) => d,
+        .Err(st) => {
+            let _ = HandleTable.dereference_object(mut table, oid)
+            return .Err(st)
+        },
+    }
+    let ei = match ObjectNamespace.insert_named_object(mut ns, mut table, pr.parent_dir_idx, pr.leaf_name, oid, case_insensitive) {
+        .Ok(e) => e,
+        .Err(st) => {
+            free_dir_slot(mut ns, di)
+            let _ = HandleTable.dereference_object(mut table, oid)
+            return .Err(st)
+        },
+    }
+    match HandleTable.open_handle(mut table, oid, desired_access, hflags) {
+        .Ok(h) => {
+            let _ = HandleTable.dereference_object(mut table, oid)
+            .Ok(h)
+        },
+        .Err(st) => {
+            let _ = ObjectNamespace.unlink_object_at(mut ns, mut table, pr.parent_dir_idx, ei)
+            let _ = HandleTable.dereference_object(mut table, oid)
+            .Err(st)
+        },
+    }
+}
+
+pub fn ObjectNamespace.open_directory(
+    ns: ObjectNamespace,
+    mut table: HandleTable,
+    root_handle: u64,
+    path: FixedPath,
+    attributes: u32,
+    desired_access: u32,
+) -> Result<u64, u32> {
+    if desired_access == 0u32 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let res = ObjectNamespace.lookup_named_object(ns, table, root_handle, path, attributes)
+    if res.status != STATUS_SUCCESS {
+        return .Err(res.status)
+    }
+    if res.object_type != .Directory {
+        return .Err(STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let hflags = obj_attrs_to_handle_flags(attributes)
+    HandleTable.open_handle(mut table, res.object_id, desired_access, hflags)
+}
+
+pub fn ObjectNamespace.query_directory(
+    ns: ObjectNamespace,
+    table: HandleTable,
+    dir_handle: u64,
+    start_index: u32,
+    mut out_name: FixedName,
+) -> Result<DirQueryEntry, u32> {
+    let oid = HandleTable.resolve_handle(table, dir_handle, .Directory, DIRECTORY_QUERY)?
+    let di = find_dir_by_object(ns, oid)
+    if di == INVALID_DIR_INDEX {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let seen: u32 = 0u32
+    for i in 0u64..MAX_DIR_ENTRIES {
+        if ns.dirs[di.to_u64()].entries[i].in_use {
+            if seen == start_index {
+                let ent = ns.dirs[di.to_u64()].entries[i]
+                let ot = match ObjectType.from_index(ent.object_type) {
+                    .Some(v) => v,
+                    .None => ObjectType.Event,
+                }
+                out_name = ent.name
+                return .Ok(DirQueryEntry {
+                    next_index: start_index + 1u32,
+                    object_type: ot,
+                    object_id: ent.object_id,
+                    name_len: ent.name_len,
+                })
+            }
+            seen = seen + 1u32
+        }
+    }
+    .Err(STATUS_NO_MORE_ENTRIES)
+}
+
+pub fn ObjectNamespace.create_symlink(
+    mut ns: ObjectNamespace,
+    mut table: HandleTable,
+    root_handle: u64,
+    path: FixedPath,
+    target: FixedPath,
+    attributes: u32,
+    desired_access: u32,
+) -> Result<u64, u32> {
+    let tsyn = FixedPath.validate_syntax(target)
+    if tsyn != STATUS_SUCCESS {
+        return .Err(tsyn)
+    }
+    let permanent = (attributes & OBJ_PERMANENT) != 0u32
+    let hflags = obj_attrs_to_handle_flags(attributes)
+    if FixedPath.is_empty(path) {
+        let (oid, h) = HandleTable.create_object_with_handle(mut table, .SymbolicLink, 0u64, 0u64, permanent, desired_access, hflags)?
+        match alloc_symlink_slot(mut ns, oid, target) {
+            .Ok(_) => { return .Ok(h) },
+            .Err(st) => {
+                let _ = HandleTable.close_handle(mut table, h)
+                return .Err(st)
+            },
+        }
+    }
+    let pr = resolve_parent(ns, table, root_handle, path, attributes)
+    if pr.status != STATUS_SUCCESS {
+        return .Err(pr.status)
+    }
+    if pr.existing_found {
+        if pr.existing_type != .SymbolicLink {
+            return .Err(STATUS_OBJECT_TYPE_MISMATCH)
+        }
+        if (attributes & OBJ_OPENIF) == 0u32 {
+            return .Err(STATUS_OBJECT_NAME_COLLISION)
+        }
+        return HandleTable.open_handle(mut table, pr.existing_object_id, desired_access, hflags)
+    }
+    let case_insensitive = (attributes & OBJ_CASE_INSENSITIVE) != 0u32
+    let oid = HandleTable.create_object(mut table, .SymbolicLink, 0u64, 0u64, permanent)?
+    match alloc_symlink_slot(mut ns, oid, target) {
+        .Ok(_) => {},
+        .Err(st) => {
+            let _ = HandleTable.dereference_object(mut table, oid)
+            return .Err(st)
+        },
+    }
+    let ei = match ObjectNamespace.insert_named_object(mut ns, mut table, pr.parent_dir_idx, pr.leaf_name, oid, case_insensitive) {
+        .Ok(e) => e,
+        .Err(st) => {
+            free_symlink_slot_by_object(mut ns, oid)
+            let _ = HandleTable.dereference_object(mut table, oid)
+            return .Err(st)
+        },
+    }
+    match HandleTable.open_handle(mut table, oid, desired_access, hflags) {
+        .Ok(h) => {
+            let _ = HandleTable.dereference_object(mut table, oid)
+            .Ok(h)
+        },
+        .Err(st) => {
+            let _ = ObjectNamespace.unlink_object_at(mut ns, mut table, pr.parent_dir_idx, ei)
+            let _ = HandleTable.dereference_object(mut table, oid)
+            .Err(st)
+        },
+    }
+}
+
+// Symlink-specific open always operates on the link object itself (NT-OB-0047).
+pub fn ObjectNamespace.open_symlink(
+    ns: ObjectNamespace,
+    mut table: HandleTable,
+    root_handle: u64,
+    path: FixedPath,
+    attributes: u32,
+    desired_access: u32,
+) -> Result<u64, u32> {
+    if desired_access == 0u32 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let open_attrs = attributes | OBJ_OPENLINK
+    let res = ObjectNamespace.lookup_named_object(ns, table, root_handle, path, open_attrs)
+    if res.status != STATUS_SUCCESS {
+        return .Err(res.status)
+    }
+    if res.object_type != .SymbolicLink {
+        return .Err(STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let hflags = obj_attrs_to_handle_flags(attributes)
+    HandleTable.open_handle(mut table, res.object_id, desired_access, hflags)
+}
+
+pub fn ObjectNamespace.query_symlink(
+    ns: ObjectNamespace,
+    table: HandleTable,
+    link_handle: u64,
+    out_capacity_bytes: u32,
+    mut out_target: FixedPath,
+) -> SymlinkQueryResult {
+    let oid = match HandleTable.resolve_handle(table, link_handle, .SymbolicLink, SYMBOLIC_LINK_QUERY) {
+        .Ok(v) => v,
+        .Err(st) => {
+            return SymlinkQueryResult {
+                status: st,
+                target_bytes: 0u32,
+                required_bytes: 0u32,
+            }
+        },
+    }
+    let si = find_symlink_by_object(ns, oid)
+    if si >= MAX_SYMLINKS {
+        return SymlinkQueryResult {
+            status: STATUS_INVALID_HANDLE,
+            target_bytes: 0u32,
+            required_bytes: 0u32,
+        }
+    }
+    let target = ns.symlinks[si].target
+    let target_bytes = FixedPath.byte_len(target)
+    // Per NT-OB-0012 / NT-OB-0024: required length includes trailing UTF-16 NUL terminator.
+    let required_bytes = target_bytes + 2u32
+    if out_capacity_bytes < target_bytes {
+        return SymlinkQueryResult {
+            status: STATUS_BUFFER_TOO_SMALL,
+            target_bytes: 0u32,
+            required_bytes,
+        }
+    }
+    out_target = target
+    SymlinkQueryResult {
+        status: STATUS_SUCCESS,
+        target_bytes,
+        required_bytes,
+    }
+}
+
+// Closes a handle and immediately unlinks temporary named objects when handle_count hits 0
+// (even if kernel refs keep the object alive per NT-OB-0050).
+pub fn ObjectNamespace.close_handle_and_reap(
+    mut ns: ObjectNamespace,
+    mut table: HandleTable,
+    handle: u64,
+) -> CloseResult {
+    let res = HandleTable.close_handle(mut table, handle)
+    if res.status == STATUS_SUCCESS && res.should_unlink_name {
+        let _ = ObjectNamespace.unlink_object_at(mut ns, mut table, res.name_dir_idx, res.name_entry_idx)
+    }
+    res
+}
+
+// Clears permanence; if named with zero open handles, unlinks immediately (NT-OB-0051).
+pub fn ObjectNamespace.make_temporary_and_reap(
+    mut ns: ObjectNamespace,
+    mut table: HandleTable,
+    object_id: u32,
+) -> u32 {
+    let unlink_now = match HandleTable.make_temporary(mut table, object_id) {
+        .Ok(v) => v,
+        .Err(st) => { return st },
+    }
+    if unlink_now {
+        let oe = table.objects[object_id.to_u64()]
+        let _ = ObjectNamespace.unlink_object_at(mut ns, mut table, oe.name_dir_idx, oe.name_entry_idx)
+    }
+    STATUS_SUCCESS
+}
+
+// Reconstructs the full `\Dir\Leaf` path for a named object (for ObjectNameInformation).
+pub fn ObjectNamespace.object_full_path(
+    ns: ObjectNamespace,
+    table: HandleTable,
+    object_id: u32,
+    mut out: FixedPath,
+) -> bool {
+    if object_id == ns.root_object_id {
+        out = FixedPath.empty()
+        let _ = FixedPath.append_unit(mut out, BACKSLASH_U16)
+        return true
+    }
+    let is_n = match HandleTable.is_named(table, object_id) {
+        .Ok(v) => v,
+        .Err(_) => { return false },
+    }
+    if !is_n {
+        out = FixedPath.empty()
+        return false
+    }
+    // Collect ancestors from leaf directory up to root.
+    let comps: [FixedName; 8] = [FixedName.empty(); 8]
+    let depth: u64 = 0u64
+    let cur_oid = object_id
+    while depth < 8u64 {
+        let oe = table.objects[cur_oid.to_u64()]
+        if !oe.in_use || !oe.named {
+            break
+        }
+        let di = oe.name_dir_idx.to_u64()
+        let ei = oe.name_entry_idx.to_u64()
+        if di >= MAX_DIRS || ei >= MAX_DIR_ENTRIES || !ns.dirs[di].entries[ei].in_use {
+            break
+        }
+        comps[depth] = ns.dirs[di].entries[ei].name
+        depth = depth + 1u64
+        if di == ROOT_DIR_INDEX.to_u64() {
+            break
+        }
+        cur_oid = ns.dirs[di].object_id
+    }
+    if depth == 0u64 {
+        out = FixedPath.empty()
+        return false
+    }
+    let p = FixedPath.empty()
+    let i = depth
+    while i > 0u64 {
+        i = i - 1u64
+        let st = FixedPath.append_component(mut p, comps[i])
+        if st != STATUS_SUCCESS {
+            return false
+        }
+    }
+    out = p
+    true
+}
+
+// Computes FNV-1a 64-bit hash over a boundary descriptor byte slice.
+@overflow(wrap)
+priv fn fnv1a_hash(bytes: [u8]) -> u64 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325u64
+    let n = bytes.len()
+    for i in 0u64..n {
+        h = h ^ bytes[i].to_u64()
+        h = h * 0x0000_0100_0000_01B3u64
+    }
+    h
+}
+
+priv fn validate_boundary(boundary: [u8]) -> u32 {
+    let n = boundary.len()
+    if n == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    if n > MAX_BOUNDARY_BYTES {
+        return STATUS_NAME_TOO_LONG
+    }
+    let any_nonzero = false
+    for i in 0u64..n {
+        if boundary[i] != 0u8 {
+            any_nonzero = true
+            break
+        }
+    }
+    if !any_nonzero {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+priv fn boundary_matches(entry: PrivateNamespaceEntry, hash: u64, boundary: [u8]) -> bool {
+    if !entry.in_use || entry.deleted {
+        return false
+    }
+    if entry.boundary_hash != hash || entry.boundary_len.to_u64() != boundary.len() {
+        return false
+    }
+    let n = boundary.len()
+    for i in 0u64..n {
+        if entry.boundary[i] != boundary[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn find_private_ns_by_boundary(ns: ObjectNamespace, boundary: [u8]) -> u64 {
+    let hash = fnv1a_hash(boundary)
+    for i in 0u64..MAX_PRIVATE_NAMESPACES {
+        if boundary_matches(ns.private_ns[i], hash, boundary) {
+            return i
+        }
+    }
+    MAX_PRIVATE_NAMESPACES
+}
+
+priv fn find_private_ns_by_object(ns: ObjectNamespace, dir_object_id: u32) -> u64 {
+    for i in 0u64..MAX_PRIVATE_NAMESPACES {
+        if ns.private_ns[i].in_use && ns.private_ns[i].dir_object_id == dir_object_id {
+            return i
+        }
+    }
+    MAX_PRIVATE_NAMESPACES
+}
+
+priv fn read_u32_le_ob(data: [u8], off: u64) -> u32 {
+    data[off].to_u32()
+        | (data[off + 1u64].to_u32() << 8u32)
+        | (data[off + 2u64].to_u32() << 16u32)
+        | (data[off + 3u64].to_u32() << 24u32)
+}
+
+// NtCreatePrivateNamespace: creates an isolated directory object bound to a boundary descriptor.
+// Enforces non-empty boundary validation, collision vs OBJ_OPENIF, and real directory allocation.
+pub fn ObjectNamespace.create_private_namespace(
+    mut ns: ObjectNamespace,
+    mut table: HandleTable,
+    boundary: [u8],
+    attributes: u32,
+    desired_access: u32,
+) -> Result<u64, u32> {
+    let bst = validate_boundary(boundary)
+    if bst != STATUS_SUCCESS {
+        return .Err(bst)
+    }
+    let hflags = obj_attrs_to_handle_flags(attributes)
+    let existing = find_private_ns_by_boundary(ns, boundary)
+    if existing < MAX_PRIVATE_NAMESPACES {
+        if (attributes & OBJ_OPENIF) == 0u32 {
+            return .Err(STATUS_OBJECT_NAME_COLLISION)
+        }
+        return HandleTable.open_handle(mut table, ns.private_ns[existing].dir_object_id, desired_access, hflags)
+    }
+    let free_idx = MAX_PRIVATE_NAMESPACES
+    for i in 0u64..MAX_PRIVATE_NAMESPACES {
+        if !ns.private_ns[i].in_use {
+            free_idx = i
+            break
+        }
+    }
+    if free_idx >= MAX_PRIVATE_NAMESPACES {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let oid = HandleTable.create_object(mut table, .Directory, 0u64, 0u64, true)?
+    let di = match alloc_dir_slot(mut ns, oid) {
+        .Ok(d) => d,
+        .Err(st) => {
+            let _ = HandleTable.dereference_object(mut table, oid)
+            return .Err(st)
+        },
+    }
+    let entry = PrivateNamespaceEntry.empty()
+    entry.in_use = true
+    entry.deleted = false
+    entry.dir_object_id = oid
+    entry.boundary_len = boundary.len().to_u32()
+    entry.boundary_hash = fnv1a_hash(boundary)
+    let n = boundary.len()
+    for i in 0u64..n {
+        entry.boundary[i] = boundary[i]
+    }
+    let h = match HandleTable.open_handle(mut table, oid, desired_access, hflags) {
+        .Ok(hv) => hv,
+        .Err(st) => {
+            free_dir_slot(mut ns, di)
+            let _ = HandleTable.dereference_object(mut table, oid)
+            return .Err(st)
+        },
+    }
+    ns.private_ns[free_idx] = entry
+    ns.private_ns_count = ns.private_ns_count + 1u32
+    .Ok(h)
+}
+
+// NtOpenPrivateNamespace: opens an existing non-deleted private namespace by boundary descriptor.
+pub fn ObjectNamespace.open_private_namespace(
+    ns: ObjectNamespace,
+    mut table: HandleTable,
+    boundary: [u8],
+    attributes: u32,
+    desired_access: u32,
+) -> Result<u64, u32> {
+    let bst = validate_boundary(boundary)
+    if bst != STATUS_SUCCESS {
+        return .Err(bst)
+    }
+    if desired_access == 0u32 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let idx = find_private_ns_by_boundary(ns, boundary)
+    if idx >= MAX_PRIVATE_NAMESPACES {
+        return .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+    }
+    let hflags = obj_attrs_to_handle_flags(attributes)
+    HandleTable.open_handle(mut table, ns.private_ns[idx].dir_object_id, desired_access, hflags)
+}
+
+// NtDeletePrivateNamespace: marks a private namespace deleted, removes its boundary registration
+// so the boundary may be recreated, and releases the namespace's owning reference so the
+// backing directory is reclaimed once all open handles close.
+pub fn ObjectNamespace.delete_private_namespace(
+    mut ns: ObjectNamespace,
+    mut table: HandleTable,
+    ns_handle: u64,
+) -> u32 {
+    let insp = match HandleTable.inspect_handle(table, ns_handle) {
+        .Ok(v) => v,
+        .Err(st) => { return st },
+    }
+    if insp.is_pseudo || insp.object_type != .Directory {
+        return STATUS_OBJECT_TYPE_MISMATCH
+    }
+    let idx = find_private_ns_by_object(ns, insp.object_id)
+    if idx >= MAX_PRIVATE_NAMESPACES {
+        return STATUS_INVALID_PARAMETER
+    }
+    if ns.private_ns[idx].deleted {
+        return STATUS_OBJECT_NAME_NOT_FOUND
+    }
+    let oid = ns.private_ns[idx].dir_object_id
+    ns.private_ns[idx] = PrivateNamespaceEntry.empty()
+    if ns.private_ns_count > 0u32 {
+        ns.private_ns_count = ns.private_ns_count - 1u32
+    }
+    let _ = HandleTable.make_temporary(mut table, oid)
+    let freed = match HandleTable.dereference_object(mut table, oid) {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+    if freed {
+        let di = find_dir_by_object(ns, oid)
+        if di != INVALID_DIR_INDEX {
+            free_dir_slot(mut ns, di)
+        }
+    }
+    STATUS_SUCCESS
+}
+
+// NtSetInformationSymbolicLink: updates SymbolicLinkGlobalInformation (1) or
+// SymbolicLinkAccessMask (2) on a symbolic-link object granted SYMBOLIC_LINK_SET.
+pub fn ObjectNamespace.set_information_symbolic_link(
+    mut ns: ObjectNamespace,
+    table: HandleTable,
+    link_handle: u64,
+    info_class: u32,
+    info: [u8],
+) -> u32 {
+    let oid = match HandleTable.resolve_handle(table, link_handle, .SymbolicLink, SYMBOLIC_LINK_SET) {
+        .Ok(v) => v,
+        .Err(st) => { return st },
+    }
+    let si = find_symlink_by_object(ns, oid)
+    if si >= MAX_SYMLINKS {
+        return STATUS_INVALID_HANDLE
+    }
+    match info_class {
+        1u32 => {
+            if info.len() != 4u64 {
+                return STATUS_INFO_LENGTH_MISMATCH
+            }
+            ns.symlinks[si].global_flags = read_u32_le_ob(info, 0u64)
+            STATUS_SUCCESS
+        },
+        2u32 => {
+            if info.len() != 4u64 {
+                return STATUS_INFO_LENGTH_MISMATCH
+            }
+            ns.symlinks[si].access_mask = read_u32_le_ob(info, 0u64)
+            STATUS_SUCCESS
+        },
+        _ => STATUS_INVALID_INFO_CLASS,
+    }
+}
+
+pub fn ObjectNamespace.query_symlink_info_flags(
+    ns: ObjectNamespace,
+    table: HandleTable,
+    link_handle: u64,
+) -> Result<(u32, u32), u32> {
+    let oid = HandleTable.resolve_handle(table, link_handle, .SymbolicLink, SYMBOLIC_LINK_QUERY)?
+    let si = find_symlink_by_object(ns, oid)
+    if si >= MAX_SYMLINKS {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok((ns.symlinks[si].global_flags, ns.symlinks[si].access_mask))
+}

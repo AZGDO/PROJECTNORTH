@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// VirtIO 1.x / legacy block device descriptor ring and request model.
+// Exact @repr(C, nopad) ABI layouts matching VirtIO spec v1.2 §2.7 & §5.2.
+// Zero heap, pure Copy.
+
+namespace north_drv
+
+pub const VIRTQ_SIZE: u64 = 16u64
+pub const VIRTIO_SECTOR_BYTES: u64 = 512u64
+
+// Virtqueue descriptor flags
+pub const VIRTQ_DESC_F_NEXT: u16 = 1u16
+pub const VIRTQ_DESC_F_WRITE: u16 = 2u16
+pub const VIRTQ_DESC_F_INDIRECT: u16 = 4u16
+
+// VirtIO block request types (§5.2.6)
+pub const VIRTIO_BLK_T_IN: u32 = 0u32
+pub const VIRTIO_BLK_T_OUT: u32 = 1u32
+pub const VIRTIO_BLK_T_FLUSH: u32 = 4u32
+pub const VIRTIO_BLK_T_GET_ID: u32 = 8u32
+pub const VIRTIO_BLK_T_DISCARD: u32 = 11u32
+
+// VirtIO block status byte values
+pub const VIRTIO_BLK_S_OK: u8 = 0u8
+pub const VIRTIO_BLK_S_IOERR: u8 = 1u8
+pub const VIRTIO_BLK_S_UNSUPP: u8 = 2u8
+
+/// Virtqueue descriptor entry (exact 16-byte ABI layout).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct VirtqDesc {
+    pub addr: u64
+    pub len: u32
+    pub flags: u16
+    pub next: u16
+}
+
+pub fn VirtqDesc.empty() -> VirtqDesc {
+    VirtqDesc { addr: 0u64, len: 0u32, flags: 0u16, next: 0u16 }
+}
+
+/// Virtqueue used ring element (exact 8-byte ABI layout).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct VirtqUsedElem {
+    pub id: u32
+    pub len: u32
+}
+
+pub fn VirtqUsedElem.empty() -> VirtqUsedElem {
+    VirtqUsedElem { id: 0u32, len: 0u32 }
+}
+
+/// VirtIO block request header (exact 16-byte ABI layout).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct VirtioBlkReq {
+    pub req_type: u32
+    pub reserved: u32
+    pub sector: u64
+}
+
+pub fn VirtioBlkReq.read(sector: u64) -> VirtioBlkReq {
+    VirtioBlkReq { req_type: VIRTIO_BLK_T_IN, reserved: 0u32, sector: sector }
+}
+
+pub fn VirtioBlkReq.write(sector: u64) -> VirtioBlkReq {
+    VirtioBlkReq { req_type: VIRTIO_BLK_T_OUT, reserved: 0u32, sector: sector }
+}
+
+pub fn VirtioBlkReq.flush() -> VirtioBlkReq {
+    VirtioBlkReq { req_type: VIRTIO_BLK_T_FLUSH, reserved: 0u32, sector: 0u64 }
+}
+
+/// Convert VirtIO block status byte to NTSTATUS code.
+pub fn virtio_blk_check_status(status_byte: u8) -> u32 {
+    if status_byte == VIRTIO_BLK_S_OK {
+        return DRV_STATUS_OK
+    }
+    if status_byte == VIRTIO_BLK_S_UNSUPP {
+        return DRV_STATUS_NOT_SUPPORTED
+    }
+    DRV_STATUS_IO_ERROR
+}
+
+/// Fixed-capacity split virtqueue ring state (16 descriptors).
+@derive(Copy, Eq)
+pub struct VirtqState {
+    pub desc: [VirtqDesc; 16]
+    pub avail_flags: u16
+    pub avail_idx: u16
+    pub avail_ring: [u16; 16]
+    pub used_flags: u16
+    pub used_idx: u16
+    pub used_ring: [VirtqUsedElem; 16]
+    pub free_bitmap: u16
+    pub last_used_idx: u16
+    pub pending_count: u16
+}
+
+pub fn VirtqState.new() -> VirtqState {
+    VirtqState {
+        desc: [VirtqDesc.empty(); 16],
+        avail_flags: 0u16,
+        avail_idx: 0u16,
+        avail_ring: [0u16; 16],
+        used_flags: 0u16,
+        used_idx: 0u16,
+        used_ring: [VirtqUsedElem.empty(); 16],
+        free_bitmap: 0xFFFFu16,
+        last_used_idx: 0u16,
+        pending_count: 0u16,
+    }
+}
+
+pub fn VirtqState.alloc_desc(mut q: VirtqState) -> Result<u16, u32> {
+    for i in 0u64..VIRTQ_SIZE {
+        let mask: u16 = 1u16 << i.to_u16()
+        if (q.free_bitmap & mask) != 0u16 {
+            q.free_bitmap &= ~mask
+            return .Ok(i.to_u16())
+        }
+    }
+    .Err(DRV_STATUS_NO_MEMORY)
+}
+
+pub fn VirtqState.free_desc(mut q: VirtqState, idx: u16) -> u32 {
+    if idx.to_u64() >= VIRTQ_SIZE {
+        return DRV_STATUS_INVALID_PARAM
+    }
+    let mask: u16 = 1u16 << idx
+    q.free_bitmap |= mask
+    q.desc[idx.to_u64()] = VirtqDesc.empty()
+    DRV_STATUS_OK
+}
+
+/// Free a linked descriptor chain starting at `head` (bounded by VIRTQ_SIZE).
+pub fn VirtqState.free_chain(mut q: VirtqState, head: u16) -> u32 {
+    let freed: u32 = 0u32
+    loop (cur: u16 = head, steps: u64 = 0u64) {
+        if steps >= VIRTQ_SIZE || cur.to_u64() >= VIRTQ_SIZE {
+            break freed
+        }
+        let d: VirtqDesc = q.desc[cur.to_u64()]
+        let has_next: bool = (d.flags & VIRTQ_DESC_F_NEXT) != 0u16
+        let nxt: u16 = d.next
+        let _ = q.free_desc(cur)
+        freed += 1u32
+        if !has_next {
+            break freed
+        }
+        continue(nxt, steps + 1u64)
+    }
+}
+
+/// Submit a 3-descriptor VirtIO block request chain: header (16B) -> data -> status (1B).
+/// Returns the head descriptor index queued in `avail_ring`.
+@overflow(wrap)
+pub fn VirtqState.submit_blk_req(
+    mut q: VirtqState,
+    req_addr: u64,
+    data_addr: u64,
+    data_len: u32,
+    status_addr: u64,
+    is_write: bool,
+) -> Result<u16, u32> {
+    if req_addr == 0u64 || status_addr == 0u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    if data_len > 0u32 && data_addr == 0u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let d0: u16 = q.alloc_desc()?
+    let d1: u16 = match q.alloc_desc() {
+        .Ok(d) => d
+        .Err(e) => {
+            let _ = q.free_desc(d0)
+            return .Err(e)
+        }
+    }
+    let d2: u16 = match q.alloc_desc() {
+        .Ok(d) => d
+        .Err(e) => {
+            let _ = q.free_desc(d0)
+            let _ = q.free_desc(d1)
+            return .Err(e)
+        }
+    }
+    // Header descriptor: device-readable (16 bytes)
+    q.desc[d0.to_u64()] = VirtqDesc {
+        addr: req_addr,
+        len: 16u32,
+        flags: VIRTQ_DESC_F_NEXT,
+        next: d1,
+    }
+    // Data descriptor: device-readable for writes, device-writable for reads
+    let data_flags: u16 = if is_write {
+        VIRTQ_DESC_F_NEXT
+    } else {
+        VIRTQ_DESC_F_NEXT | VIRTQ_DESC_F_WRITE
+    }
+    q.desc[d1.to_u64()] = VirtqDesc {
+        addr: data_addr,
+        len: data_len,
+        flags: data_flags,
+        next: d2,
+    }
+    // Status descriptor: device-writable (1 byte)
+    q.desc[d2.to_u64()] = VirtqDesc {
+        addr: status_addr,
+        len: 1u32,
+        flags: VIRTQ_DESC_F_WRITE,
+        next: 0u16,
+    }
+    let slot: u64 = (q.avail_idx % 16u16).to_u64()
+    q.avail_ring[slot] = d0
+    q.avail_idx = q.avail_idx + 1u16
+    q.pending_count = q.pending_count + 1u16
+    .Ok(d0)
+}
+
+/// Simulate/record device completion of the oldest submitted descriptor head.
+@overflow(wrap)
+pub fn VirtqState.device_complete_one(mut q: VirtqState, bytes_written: u32) -> Result<u16, u32> {
+    if q.pending_count == 0u16 {
+        return .Err(DRV_STATUS_NOT_FOUND)
+    }
+    let head_idx: u16 = q.avail_idx - q.pending_count
+    let head: u16 = q.avail_ring[(head_idx % 16u16).to_u64()]
+    let used_slot: u64 = (q.used_idx % 16u16).to_u64()
+    q.used_ring[used_slot] = VirtqUsedElem { id: head.to_u32(), len: bytes_written }
+    q.used_idx = q.used_idx + 1u16
+    q.pending_count = q.pending_count - 1u16
+    .Ok(head)
+}
+
+/// Driver polls next completed entry from `used_ring`, returning `.None` if caught up.
+@overflow(wrap)
+pub fn VirtqState.poll_completion(mut q: VirtqState) -> Option<VirtqUsedElem> {
+    if q.last_used_idx == q.used_idx {
+        return .None
+    }
+    let slot: u64 = (q.last_used_idx % 16u16).to_u64()
+    let elem: VirtqUsedElem = q.used_ring[slot]
+    q.last_used_idx = q.last_used_idx + 1u16
+    .Some(elem)
+}

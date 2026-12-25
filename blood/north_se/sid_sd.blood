@@ -1,0 +1,1102 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Windows x64 binary-compatible SID, ACE, ACL, and self-relative SecurityDescriptor.
+namespace north_se
+
+pub const MAX_ACL_BYTES: u64 = 256
+
+// ---------------------------------------------------------------------------
+// Little-endian wire encoding helpers (strict bounds checks, no panics)
+// ---------------------------------------------------------------------------
+priv fn read_u16_le(data: [u8], offset: u64) -> Result<u16, u32> {
+    if offset > data.len() || data.len() - offset < 2 {
+        return .Err(STATUS_INVALID_SECURITY_DESCR)
+    }
+    let b0: u16 = data[offset].to_u16()
+    let b1: u16 = data[offset + 1].to_u16()
+    .Ok(b0 | (b1 << 8))
+}
+
+priv fn read_u32_le(data: [u8], offset: u64) -> Result<u32, u32> {
+    if offset > data.len() || data.len() - offset < 4 {
+        return .Err(STATUS_INVALID_SECURITY_DESCR)
+    }
+    let b0: u32 = data[offset].to_u32()
+    let b1: u32 = data[offset + 1].to_u32()
+    let b2: u32 = data[offset + 2].to_u32()
+    let b3: u32 = data[offset + 3].to_u32()
+    .Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+}
+
+priv fn write_u16_le(mut out: [u8], offset: u64, value: u16) -> u32 {
+    if offset > out.len() || out.len() - offset < 2 {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    out[offset] = (value & 0xFF).to_u8()
+    out[offset + 1] = ((value >> 8) & 0xFF).to_u8()
+    STATUS_SUCCESS
+}
+
+priv fn write_u32_le(mut out: [u8], offset: u64, value: u32) -> u32 {
+    if offset > out.len() || out.len() - offset < 4 {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    out[offset] = (value & 0xFF).to_u8()
+    out[offset + 1] = ((value >> 8) & 0xFF).to_u8()
+    out[offset + 2] = ((value >> 16) & 0xFF).to_u8()
+    out[offset + 3] = ((value >> 24) & 0xFF).to_u8()
+    STATUS_SUCCESS
+}
+
+priv fn copy_slice(mut dst: [u8], dst_off: u64, src: [u8], src_off: u64, len: u64) -> u32 {
+    if dst_off > dst.len() || dst.len() - dst_off < len {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    if src_off > src.len() || src.len() - src_off < len {
+        return STATUS_INVALID_PARAMETER
+    }
+    for i in 0..len {
+        dst[dst_off + i] = src[src_off + i]
+    }
+    STATUS_SUCCESS
+}
+
+priv fn zero_slice(mut dst: [u8], offset: u64, len: u64) {
+    for i in 0..len {
+        dst[offset + i] = 0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sid (68 bytes, exact max Windows SID layout)
+// ---------------------------------------------------------------------------
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct Sid {
+    pub revision: u8
+    pub sub_authority_count: u8
+    pub identifier_authority: [u8; 6]
+    pub sub_authorities: [u32; 15]
+}
+
+pub fn Sid.empty() -> Sid {
+    Sid {
+        revision: 0,
+        sub_authority_count: 0,
+        identifier_authority: [0, 0, 0, 0, 0, 0],
+        sub_authorities: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    }
+}
+
+pub fn Sid.new(authority: [u8; 6], sub_authorities: [u32; 15], count: u8) -> Result<Sid, u32> {
+    if count.to_u64() > SECURITY_MAX_SID_SUB_AUTHORITIES {
+        return .Err(STATUS_INVALID_SID)
+    }
+    let clean: [u32; 15] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let n: u64 = count.to_u64()
+    for i in 0..n {
+        clean[i] = sub_authorities[i]
+    }
+    .Ok(Sid {
+        revision: SID_REVISION,
+        sub_authority_count: count,
+        identifier_authority: authority,
+        sub_authorities: clean,
+    })
+}
+
+pub fn Sid.from_1(auth_byte: u8, s0: u32) -> Sid {
+    let subs: [u32; 15] = [s0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    Sid {
+        revision: SID_REVISION,
+        sub_authority_count: 1,
+        identifier_authority: [0, 0, 0, 0, 0, auth_byte],
+        sub_authorities: subs,
+    }
+}
+
+pub fn Sid.from_2(auth_byte: u8, s0: u32, s1: u32) -> Sid {
+    let subs: [u32; 15] = [s0, s1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    Sid {
+        revision: SID_REVISION,
+        sub_authority_count: 2,
+        identifier_authority: [0, 0, 0, 0, 0, auth_byte],
+        sub_authorities: subs,
+    }
+}
+
+pub fn Sid.from_3(auth_byte: u8, s0: u32, s1: u32, s2: u32) -> Sid {
+    let subs: [u32; 15] = [s0, s1, s2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    Sid {
+        revision: SID_REVISION,
+        sub_authority_count: 3,
+        identifier_authority: [0, 0, 0, 0, 0, auth_byte],
+        sub_authorities: subs,
+    }
+}
+
+// Well-known SIDs
+pub fn sid_everyone() -> Sid { Sid.from_1(1, 0) }
+pub fn sid_anonymous_logon() -> Sid { Sid.from_1(5, 7) }
+pub fn sid_authenticated_users() -> Sid { Sid.from_1(5, 11) }
+pub fn sid_local_system() -> Sid { Sid.from_1(5, 18) }
+pub fn sid_local_service() -> Sid { Sid.from_1(5, 19) }
+pub fn sid_network_service() -> Sid { Sid.from_1(5, 20) }
+pub fn sid_administrators() -> Sid { Sid.from_2(5, 32, 544) }
+pub fn sid_users() -> Sid { Sid.from_2(5, 32, 545) }
+pub fn sid_low_integrity() -> Sid { Sid.from_1(16, SECURITY_MANDATORY_LOW_RID) }
+pub fn sid_medium_integrity() -> Sid { Sid.from_1(16, SECURITY_MANDATORY_MEDIUM_RID) }
+pub fn sid_high_integrity() -> Sid { Sid.from_1(16, SECURITY_MANDATORY_HIGH_RID) }
+pub fn sid_system_integrity() -> Sid { Sid.from_1(16, SECURITY_MANDATORY_SYSTEM_RID) }
+
+pub fn Sid.validate(s: Sid) -> u32 {
+    if s.revision != SID_REVISION {
+        return STATUS_INVALID_SID
+    }
+    if s.sub_authority_count.to_u64() > SECURITY_MAX_SID_SUB_AUTHORITIES {
+        return STATUS_INVALID_SID
+    }
+    STATUS_SUCCESS
+}
+
+/// Compare two SIDs semantically (ignoring trailing unused sub-authority slots).
+pub fn Sid.equal(a: Sid, b: Sid) -> bool {
+    if a.revision != b.revision || a.sub_authority_count != b.sub_authority_count {
+        return false
+    }
+    if a.sub_authority_count.to_u64() > SECURITY_MAX_SID_SUB_AUTHORITIES {
+        return false
+    }
+    for i in 0..6 {
+        if a.identifier_authority[i] != b.identifier_authority[i] {
+            return false
+        }
+    }
+    let count: u64 = a.sub_authority_count.to_u64()
+    for i in 0..count {
+        if a.sub_authorities[i] != b.sub_authorities[i] {
+            return false
+        }
+    }
+    true
+}
+
+pub fn Sid.wire_size(s: Sid) -> u64 {
+    SID_HEADER_BYTES + s.sub_authority_count.to_u64() * 4
+}
+
+pub fn Sid.serialize(s: Sid, mut out: [u8]) -> Result<u64, u32> {
+    let valid: u32 = Sid.validate(s)
+    if valid != STATUS_SUCCESS {
+        return .Err(valid)
+    }
+    let len: u64 = Sid.wire_size(s)
+    if out.len() < len {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    out[0] = s.revision
+    out[1] = s.sub_authority_count
+    for i in 0..6 {
+        out[2 + i] = s.identifier_authority[i]
+    }
+    let count: u64 = s.sub_authority_count.to_u64()
+    for i in 0..count {
+        let rc: u32 = write_u32_le(mut out, SID_HEADER_BYTES + i * 4, s.sub_authorities[i])
+        if rc != STATUS_SUCCESS {
+            return .Err(rc)
+        }
+    }
+    .Ok(len)
+}
+
+pub fn Sid.deserialize(data: [u8]) -> Result<(Sid, u64), u32> {
+    if data.len() < SID_HEADER_BYTES {
+        return .Err(STATUS_INVALID_SID)
+    }
+    let rev: u8 = data[0]
+    if rev != SID_REVISION {
+        return .Err(STATUS_INVALID_SID)
+    }
+    let count: u8 = data[1]
+    if count.to_u64() > SECURITY_MAX_SID_SUB_AUTHORITIES {
+        return .Err(STATUS_INVALID_SID)
+    }
+    let len: u64 = SID_HEADER_BYTES + count.to_u64() * 4
+    if data.len() < len {
+        return .Err(STATUS_INVALID_SID)
+    }
+    let auth: [u8; 6] = [data[2], data[3], data[4], data[5], data[6], data[7]]
+    let subs: [u32; 15] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let n: u64 = count.to_u64()
+    for i in 0..n {
+        let off: u64 = SID_HEADER_BYTES + i * 4
+        let v: u32 = match read_u32_le(data, off) {
+            .Ok(x) => x
+            .Err(_) => return .Err(STATUS_INVALID_SID)
+        }
+        subs[i] = v
+    }
+    .Ok((Sid {
+        revision: rev,
+        sub_authority_count: count,
+        identifier_authority: auth,
+        sub_authorities: subs,
+    }, len))
+}
+
+pub fn sid_matches_wire(sid: Sid, data: [u8]) -> Result<bool, u32> {
+    let (candidate, len): (Sid, u64) = match Sid.deserialize(data) {
+        .Ok(pair) => pair
+        .Err(e) => return .Err(e)
+    }
+    .Ok(len == Sid.wire_size(sid) && Sid.equal(sid, candidate))
+}
+
+// ---------------------------------------------------------------------------
+// Ace (76 bytes)
+// ---------------------------------------------------------------------------
+@derive(Copy, Eq)
+pub struct Ace {
+    pub ace_type: u8
+    pub flags: u8
+    pub pad: u16
+    pub access_mask: u32
+    pub sid: Sid
+}
+
+pub fn Ace.empty() -> Ace {
+    Ace {
+        ace_type: 0,
+        flags: 0,
+        pad: 0,
+        access_mask: 0,
+        sid: Sid.empty(),
+    }
+}
+
+pub fn Ace.allow(mask: u32, sid: Sid) -> Ace {
+    Ace { ace_type: ACCESS_ALLOWED_ACE_TYPE, flags: 0, pad: 0, access_mask: mask, sid: sid }
+}
+
+pub fn Ace.allow_with_flags(mask: u32, flags: u8, sid: Sid) -> Ace {
+    Ace { ace_type: ACCESS_ALLOWED_ACE_TYPE, flags: flags, pad: 0, access_mask: mask, sid: sid }
+}
+
+pub fn Ace.deny(mask: u32, sid: Sid) -> Ace {
+    Ace { ace_type: ACCESS_DENIED_ACE_TYPE, flags: 0, pad: 0, access_mask: mask, sid: sid }
+}
+
+pub fn Ace.deny_with_flags(mask: u32, flags: u8, sid: Sid) -> Ace {
+    Ace { ace_type: ACCESS_DENIED_ACE_TYPE, flags: flags, pad: 0, access_mask: mask, sid: sid }
+}
+
+pub fn Ace.audit(mask: u32, flags: u8, sid: Sid) -> Ace {
+    Ace { ace_type: SYSTEM_AUDIT_ACE_TYPE, flags: flags, pad: 0, access_mask: mask, sid: sid }
+}
+
+pub fn Ace.wire_size(a: Ace) -> u64 {
+    ACE_HEADER_BYTES + Sid.wire_size(a.sid)
+}
+
+pub fn Ace.serialize(a: Ace, mut out: [u8]) -> Result<u64, u32> {
+    let sid_valid: u32 = Sid.validate(a.sid)
+    if sid_valid != STATUS_SUCCESS {
+        return .Err(sid_valid)
+    }
+    let total: u64 = Ace.wire_size(a)
+    if total > 0xFFFF || out.len() < total {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    out[0] = a.ace_type
+    out[1] = a.flags
+    let rc1: u32 = write_u16_le(mut out, 2, total.to_u16())
+    if rc1 != STATUS_SUCCESS { return .Err(rc1) }
+    let rc2: u32 = write_u32_le(mut out, 4, a.access_mask)
+    if rc2 != STATUS_SUCCESS { return .Err(rc2) }
+    match Sid.serialize(a.sid, mut out[ACE_HEADER_BYTES..total]) {
+        .Ok(_) => .Ok(total)
+        .Err(e) => .Err(e)
+    }
+}
+
+pub fn Ace.deserialize(data: [u8]) -> Result<(Ace, u64), u32> {
+    if data.len() < ACE_HEADER_BYTES {
+        return .Err(STATUS_INVALID_ACL)
+    }
+    let ace_type: u8 = data[0]
+    let flags: u8 = data[1]
+    let ace_size_u16: u16 = match read_u16_le(data, 2) {
+        .Ok(v) => v
+        .Err(_) => return .Err(STATUS_INVALID_ACL)
+    }
+    let ace_size: u64 = ace_size_u16.to_u64()
+    if ace_size < ACE_HEADER_BYTES || ace_size > data.len() {
+        return .Err(STATUS_INVALID_ACL)
+    }
+    let access_mask: u32 = match read_u32_le(data, 4) {
+        .Ok(v) => v
+        .Err(_) => return .Err(STATUS_INVALID_ACL)
+    }
+    let (sid, sid_len): (Sid, u64) = match Sid.deserialize(data[ACE_HEADER_BYTES..ace_size]) {
+        .Ok(pair) => pair
+        .Err(_) => return .Err(STATUS_INVALID_ACL)
+    }
+    if ACE_HEADER_BYTES + sid_len > ace_size {
+        return .Err(STATUS_INVALID_ACL)
+    }
+    .Ok((Ace {
+        ace_type: ace_type,
+        flags: flags,
+        pad: 0,
+        access_mask: access_mask,
+        sid: sid,
+    }, ace_size))
+}
+
+// ---------------------------------------------------------------------------
+// Zero-copy wire ACL validation and cursor walker
+// ---------------------------------------------------------------------------
+@derive(Copy, Eq)
+pub struct AclCursor {
+    pub offset: u64
+    pub acl_size: u64
+    pub remaining: u16
+}
+
+/// Validate a wire-format ACL slice and return `(ace_count, acl_size)`.
+pub fn acl_validate_wire(data: [u8]) -> Result<(u16, u64), u32> {
+    if data.len() < ACL_HEADER_BYTES {
+        return .Err(STATUS_INVALID_ACL)
+    }
+    let rev: u8 = data[0]
+    if rev != ACL_REVISION && rev != ACL_REVISION_DS {
+        return .Err(STATUS_INVALID_ACL)
+    }
+    let acl_size_u16: u16 = match read_u16_le(data, 2) {
+        .Ok(v) => v
+        .Err(_) => return .Err(STATUS_INVALID_ACL)
+    }
+    let acl_size: u64 = acl_size_u16.to_u64()
+    if acl_size < ACL_HEADER_BYTES || acl_size > data.len() {
+        return .Err(STATUS_INVALID_ACL)
+    }
+    let ace_count: u16 = match read_u16_le(data, 4) {
+        .Ok(v) => v
+        .Err(_) => return .Err(STATUS_INVALID_ACL)
+    }
+    let offset: u64 = ACL_HEADER_BYTES
+    for _ in 0..ace_count {
+        if offset > acl_size || acl_size - offset < ACE_HEADER_BYTES {
+            return .Err(STATUS_INVALID_ACL)
+        }
+        let ace_size_u16: u16 = match read_u16_le(data, offset + 2) {
+            .Ok(v) => v
+            .Err(_) => return .Err(STATUS_INVALID_ACL)
+        }
+        let ace_size: u64 = ace_size_u16.to_u64()
+        if ace_size < ACE_HEADER_BYTES || ace_size > acl_size - offset {
+            return .Err(STATUS_INVALID_ACL)
+        }
+        // Validate embedded SID for standard access/audit ACE types.
+        let ace_type: u8 = data[offset]
+        if ace_type == ACCESS_ALLOWED_ACE_TYPE
+            || ace_type == ACCESS_DENIED_ACE_TYPE
+            || ace_type == SYSTEM_AUDIT_ACE_TYPE
+            || ace_type == SYSTEM_ALARM_ACE_TYPE
+        {
+            let sid_start: u64 = offset + ACE_HEADER_BYTES
+            let ace_end: u64 = offset + ace_size
+            if Sid.deserialize(data[sid_start..ace_end]) is .Err(_) {
+                return .Err(STATUS_INVALID_ACL)
+            }
+        }
+        offset += ace_size
+    }
+    .Ok((ace_count, acl_size))
+}
+
+pub fn acl_cursor_open(data: [u8]) -> Result<AclCursor, u32> {
+    let (ace_count, acl_size): (u16, u64) = match acl_validate_wire(data) {
+        .Ok(pair) => pair
+        .Err(e) => return .Err(e)
+    }
+    .Ok(AclCursor {
+        offset: ACL_HEADER_BYTES,
+        acl_size: acl_size,
+        remaining: ace_count,
+    })
+}
+
+pub fn acl_cursor_next(mut cursor: AclCursor, data: [u8]) -> Result<Option<Ace>, u32> {
+    if cursor.remaining == 0 {
+        return .Ok(.None)
+    }
+    if cursor.offset > cursor.acl_size || cursor.acl_size - cursor.offset < ACE_HEADER_BYTES {
+        return .Err(STATUS_INVALID_ACL)
+    }
+    let (ace, consumed): (Ace, u64) = match Ace.deserialize(data[cursor.offset..cursor.acl_size]) {
+        .Ok(pair) => pair
+        .Err(e) => return .Err(e)
+    }
+    cursor.offset += consumed
+    cursor.remaining -= 1
+    .Ok(.Some(ace))
+}
+
+// ---------------------------------------------------------------------------
+// Acl fixed-capacity value struct (264 bytes)
+// ---------------------------------------------------------------------------
+@derive(Copy, Eq)
+pub struct Acl {
+    pub revision: u8
+    pub sbz1: u8
+    pub ace_count: u16
+    pub size: u16
+    pub sbz2: u16
+    pub bytes: [u8; 256]
+}
+
+pub fn Acl.empty() -> Acl {
+    let buf: [u8; 256] = [0; 256]
+    buf[0] = ACL_REVISION
+    buf[2] = ACL_HEADER_BYTES.to_u8()
+    Acl {
+        revision: ACL_REVISION,
+        sbz1: 0,
+        ace_count: 0,
+        size: ACL_HEADER_BYTES.to_u16(),
+        sbz2: 0,
+        bytes: buf,
+    }
+}
+
+pub fn Acl.wire_size(acl: Acl) -> u64 {
+    acl.size.to_u64()
+}
+
+pub fn Acl.validate(acl: Acl) -> u32 {
+    let sz: u64 = acl.size.to_u64()
+    if sz < ACL_HEADER_BYTES || sz > MAX_ACL_BYTES {
+        return STATUS_INVALID_ACL
+    }
+    match acl_validate_wire(acl.bytes[0..sz]) {
+        .Ok(_) => STATUS_SUCCESS
+        .Err(e) => e
+    }
+}
+
+pub fn Acl.add_ace(mut acl: Acl, ace: Ace) -> u32 {
+    let cur: u64 = acl.size.to_u64()
+    let ace_sz: u64 = Ace.wire_size(ace)
+    if cur < ACL_HEADER_BYTES || cur > MAX_ACL_BYTES {
+        return STATUS_INVALID_ACL
+    }
+    if ace_sz > MAX_ACL_BYTES - cur {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    let next_sz: u64 = cur + ace_sz
+    if acl.ace_count == 0xFFFF {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    let rc: Result<u64, u32> = Ace.serialize(ace, mut acl.bytes[cur..next_sz])
+    if rc is .Err(e) {
+        return e
+    }
+    acl.ace_count += 1
+    acl.size = next_sz.to_u16()
+    let _ = write_u16_le(mut acl.bytes[0..ACL_HEADER_BYTES], 2, acl.size)
+    let _ = write_u16_le(mut acl.bytes[0..ACL_HEADER_BYTES], 4, acl.ace_count)
+    STATUS_SUCCESS
+}
+
+pub fn Acl.serialize(acl: Acl, mut out: [u8]) -> Result<u64, u32> {
+    let sz: u64 = acl.size.to_u64()
+    let v: u32 = Acl.validate(acl)
+    if v != STATUS_SUCCESS {
+        return .Err(v)
+    }
+    if out.len() < sz {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let rc: u32 = copy_slice(mut out, 0, acl.bytes[0..sz], 0, sz)
+    if rc != STATUS_SUCCESS {
+        return .Err(rc)
+    }
+    .Ok(sz)
+}
+
+pub fn Acl.deserialize(data: [u8]) -> Result<(Acl, u64), u32> {
+    let (ace_count, acl_size): (u16, u64) = match acl_validate_wire(data) {
+        .Ok(pair) => pair
+        .Err(e) => return .Err(e)
+    }
+    if acl_size > MAX_ACL_BYTES {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let buf: [u8; 256] = [0; 256]
+    let _ = copy_slice(mut buf[0..MAX_ACL_BYTES], 0, data, 0, acl_size)
+    .Ok((Acl {
+        revision: data[0],
+        sbz1: data[1],
+        ace_count: ace_count,
+        size: acl_size.to_u16(),
+        sbz2: 0,
+        bytes: buf,
+    }, acl_size))
+}
+
+pub fn Acl.get_ace(acl: Acl, index: u16) -> Result<Ace, u32> {
+    if index >= acl.ace_count {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let sz: u64 = acl.size.to_u64()
+    let cursor: AclCursor = match acl_cursor_open(acl.bytes[0..sz]) {
+        .Ok(c) => c
+        .Err(e) => return .Err(e)
+    }
+    for i in 0..=index {
+        let item: Option<Ace> = match acl_cursor_next(mut cursor, acl.bytes[0..sz]) {
+            .Ok(opt) => opt
+            .Err(e) => return .Err(e)
+        }
+        if i == index {
+            if item is .Some(a) {
+                return .Ok(a)
+            }
+            return .Err(STATUS_INVALID_ACL)
+        }
+    }
+    .Err(STATUS_INVALID_PARAMETER)
+}
+
+// ---------------------------------------------------------------------------
+// SecurityDescriptorHeader (exact 20-byte Windows x64 self-relative header)
+// ---------------------------------------------------------------------------
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct SecurityDescriptorHeader {
+    pub revision: u8
+    pub sbz1: u8
+    pub control: u16
+    pub offset_owner: u32
+    pub offset_group: u32
+    pub offset_sacl: u32
+    pub offset_dacl: u32
+}
+
+@derive(Copy, Eq)
+pub enum DaclPresence {
+    NotPresent
+    Null
+    Present
+}
+
+/// Validate a self-relative wire security descriptor and return its parsed header.
+pub fn sd_validate_wire(data: [u8]) -> Result<SecurityDescriptorHeader, u32> {
+    if data.len() < SECURITY_DESCRIPTOR_HEADER_BYTES {
+        return .Err(STATUS_INVALID_SECURITY_DESCR)
+    }
+    if data[0] != SECURITY_DESCRIPTOR_REVISION {
+        return .Err(STATUS_UNKNOWN_REVISION)
+    }
+    let control: u16 = match read_u16_le(data, 2) {
+        .Ok(v) => v
+        .Err(e) => return .Err(e)
+    }
+    if (control & SE_SELF_RELATIVE) == 0 {
+        return .Err(STATUS_INVALID_SECURITY_DESCR)
+    }
+    let owner_off: u32 = match read_u32_le(data, 4) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let group_off: u32 = match read_u32_le(data, 8) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let sacl_off: u32 = match read_u32_le(data, 12) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let dacl_off: u32 = match read_u32_le(data, 16) { .Ok(v) => v, .Err(e) => return .Err(e) }
+
+    if owner_off != 0 {
+        let off: u64 = owner_off.to_u64()
+        if off < SECURITY_DESCRIPTOR_HEADER_BYTES || off >= data.len() {
+            return .Err(STATUS_INVALID_SECURITY_DESCR)
+        }
+        if Sid.deserialize(data[off..data.len()]) is .Err(_) {
+            return .Err(STATUS_INVALID_SECURITY_DESCR)
+        }
+    }
+    if group_off != 0 {
+        let off: u64 = group_off.to_u64()
+        if off < SECURITY_DESCRIPTOR_HEADER_BYTES || off >= data.len() {
+            return .Err(STATUS_INVALID_SECURITY_DESCR)
+        }
+        if Sid.deserialize(data[off..data.len()]) is .Err(_) {
+            return .Err(STATUS_INVALID_SECURITY_DESCR)
+        }
+    }
+    if (control & SE_SACL_PRESENT) != 0 && sacl_off != 0 {
+        let off: u64 = sacl_off.to_u64()
+        if off < SECURITY_DESCRIPTOR_HEADER_BYTES || off >= data.len() {
+            return .Err(STATUS_INVALID_SECURITY_DESCR)
+        }
+        if acl_validate_wire(data[off..data.len()]) is .Err(_) {
+            return .Err(STATUS_INVALID_SECURITY_DESCR)
+        }
+    }
+    if (control & SE_DACL_PRESENT) != 0 && dacl_off != 0 {
+        let off: u64 = dacl_off.to_u64()
+        if off < SECURITY_DESCRIPTOR_HEADER_BYTES || off >= data.len() {
+            return .Err(STATUS_INVALID_SECURITY_DESCR)
+        }
+        if acl_validate_wire(data[off..data.len()]) is .Err(_) {
+            return .Err(STATUS_INVALID_SECURITY_DESCR)
+        }
+    }
+    .Ok(SecurityDescriptorHeader {
+        revision: data[0],
+        sbz1: data[1],
+        control: control,
+        offset_owner: owner_off,
+        offset_group: group_off,
+        offset_sacl: sacl_off,
+        offset_dacl: dacl_off,
+    })
+}
+
+pub fn sd_dacl_presence_wire(data: [u8]) -> Result<(DaclPresence, u64), u32> {
+    let hdr: SecurityDescriptorHeader = match sd_validate_wire(data) {
+        .Ok(h) => h
+        .Err(e) => return .Err(e)
+    }
+    if (hdr.control & SE_DACL_PRESENT) == 0 {
+        return .Ok((.NotPresent, 0))
+    }
+    if hdr.offset_dacl == 0 {
+        return .Ok((.Null, 0))
+    }
+    .Ok((.Present, hdr.offset_dacl.to_u64()))
+}
+
+// ---------------------------------------------------------------------------
+// SecurityDescriptor value struct (fixed-capacity, pure Copy)
+// ---------------------------------------------------------------------------
+@derive(Copy, Eq)
+pub struct SecurityDescriptor {
+    pub control: u16
+    pub has_owner: bool
+    pub has_group: bool
+    pub dacl_present: bool
+    pub dacl_is_null: bool
+    pub sacl_present: bool
+    pub sacl_is_null: bool
+    pub owner: Sid
+    pub group: Sid
+    pub sacl: Acl
+    pub dacl: Acl
+}
+
+pub fn SecurityDescriptor.empty() -> SecurityDescriptor {
+    SecurityDescriptor {
+        control: SE_SELF_RELATIVE,
+        has_owner: false,
+        has_group: false,
+        dacl_present: false,
+        dacl_is_null: false,
+        sacl_present: false,
+        sacl_is_null: false,
+        owner: Sid.empty(),
+        group: Sid.empty(),
+        sacl: Acl.empty(),
+        dacl: Acl.empty(),
+    }
+}
+
+pub fn SecurityDescriptor.with_null_dacl(owner: Sid, group: Sid) -> SecurityDescriptor {
+    SecurityDescriptor {
+        control: SE_SELF_RELATIVE | SE_DACL_PRESENT,
+        has_owner: true,
+        has_group: true,
+        dacl_present: true,
+        dacl_is_null: true,
+        sacl_present: false,
+        sacl_is_null: false,
+        owner: owner,
+        group: group,
+        sacl: Acl.empty(),
+        dacl: Acl.empty(),
+    }
+}
+
+pub fn SecurityDescriptor.with_dacl(owner: Sid, group: Sid, dacl: Acl) -> SecurityDescriptor {
+    SecurityDescriptor {
+        control: SE_SELF_RELATIVE | SE_DACL_PRESENT,
+        has_owner: true,
+        has_group: true,
+        dacl_present: true,
+        dacl_is_null: false,
+        sacl_present: false,
+        sacl_is_null: false,
+        owner: owner,
+        group: group,
+        sacl: Acl.empty(),
+        dacl: dacl,
+    }
+}
+
+pub fn SecurityDescriptor.wire_size(sd: SecurityDescriptor) -> Result<u64, u32> {
+    let total: u64 = SECURITY_DESCRIPTOR_HEADER_BYTES
+    if sd.has_owner {
+        let sz: u64 = Sid.wire_size(sd.owner)
+        if sz > 0xFFFF_FFFF - total { return .Err(STATUS_INVALID_SECURITY_DESCR) }
+        total += sz
+    }
+    if sd.has_group {
+        let sz: u64 = Sid.wire_size(sd.group)
+        if sz > 0xFFFF_FFFF - total { return .Err(STATUS_INVALID_SECURITY_DESCR) }
+        total += sz
+    }
+    if sd.sacl_present && !sd.sacl_is_null {
+        let sz: u64 = Acl.wire_size(sd.sacl)
+        if sz > 0xFFFF_FFFF - total { return .Err(STATUS_INVALID_SECURITY_DESCR) }
+        total += sz
+    }
+    if sd.dacl_present && !sd.dacl_is_null {
+        let sz: u64 = Acl.wire_size(sd.dacl)
+        if sz > 0xFFFF_FFFF - total { return .Err(STATUS_INVALID_SECURITY_DESCR) }
+        total += sz
+    }
+    .Ok(total)
+}
+
+/// Marshal into canonical Windows x64 self-relative binary format:
+/// Header(20) -> Owner -> Group -> SACL -> DACL.
+pub fn SecurityDescriptor.marshal(sd: SecurityDescriptor, mut out: [u8]) -> Result<u64, u32> {
+    let required: u64 = match SecurityDescriptor.wire_size(sd) {
+        .Ok(r) => r
+        .Err(e) => return .Err(e)
+    }
+    if out.len() < required {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    zero_slice(mut out, 0, required)
+    out[0] = SECURITY_DESCRIPTOR_REVISION
+    out[1] = 0
+    let ctrl: u16 = sd.control | SE_SELF_RELATIVE
+    if sd.dacl_present { ctrl |= SE_DACL_PRESENT } else { ctrl &= ~SE_DACL_PRESENT }
+    if sd.sacl_present { ctrl |= SE_SACL_PRESENT } else { ctrl &= ~SE_SACL_PRESENT }
+    let _ = write_u16_le(mut out, 2, ctrl)
+
+    let cursor: u64 = SECURITY_DESCRIPTOR_HEADER_BYTES
+    if sd.has_owner {
+        let sz: u64 = Sid.wire_size(sd.owner)
+        let _ = write_u32_le(mut out, 4, cursor.to_u32())
+        if Sid.serialize(sd.owner, mut out[cursor..cursor + sz]) is .Err(e) {
+            return .Err(e)
+        }
+        cursor += sz
+    }
+    if sd.has_group {
+        let sz: u64 = Sid.wire_size(sd.group)
+        let _ = write_u32_le(mut out, 8, cursor.to_u32())
+        if Sid.serialize(sd.group, mut out[cursor..cursor + sz]) is .Err(e) {
+            return .Err(e)
+        }
+        cursor += sz
+    }
+    if sd.sacl_present && !sd.sacl_is_null {
+        let sz: u64 = Acl.wire_size(sd.sacl)
+        let _ = write_u32_le(mut out, 12, cursor.to_u32())
+        if Acl.serialize(sd.sacl, mut out[cursor..cursor + sz]) is .Err(e) {
+            return .Err(e)
+        }
+        cursor += sz
+    }
+    if sd.dacl_present && !sd.dacl_is_null {
+        let sz: u64 = Acl.wire_size(sd.dacl)
+        let _ = write_u32_le(mut out, 16, cursor.to_u32())
+        if Acl.serialize(sd.dacl, mut out[cursor..cursor + sz]) is .Err(e) {
+            return .Err(e)
+        }
+        cursor += sz
+    }
+    .Ok(cursor)
+}
+
+/// Unmarshal a Windows x64 self-relative binary security descriptor with strict bounds checks.
+pub fn SecurityDescriptor.unmarshal(data: [u8]) -> Result<SecurityDescriptor, u32> {
+    let hdr: SecurityDescriptorHeader = match sd_validate_wire(data) {
+        .Ok(h) => h
+        .Err(e) => return .Err(e)
+    }
+    let sd: SecurityDescriptor = SecurityDescriptor.empty()
+    sd.control = hdr.control
+    if hdr.offset_owner != 0 {
+        let off: u64 = hdr.offset_owner.to_u64()
+        let (sid, _): (Sid, u64) = match Sid.deserialize(data[off..data.len()]) {
+            .Ok(p) => p
+            .Err(e) => return .Err(e)
+        }
+        sd.has_owner = true
+        sd.owner = sid
+    }
+    if hdr.offset_group != 0 {
+        let off: u64 = hdr.offset_group.to_u64()
+        let (sid, _): (Sid, u64) = match Sid.deserialize(data[off..data.len()]) {
+            .Ok(p) => p
+            .Err(e) => return .Err(e)
+        }
+        sd.has_group = true
+        sd.group = sid
+    }
+    if (hdr.control & SE_SACL_PRESENT) != 0 {
+        sd.sacl_present = true
+        if hdr.offset_sacl == 0 {
+            sd.sacl_is_null = true
+        } else {
+            let off: u64 = hdr.offset_sacl.to_u64()
+            let (acl, _): (Acl, u64) = match Acl.deserialize(data[off..data.len()]) {
+                .Ok(p) => p
+                .Err(e) => return .Err(e)
+            }
+            sd.sacl_is_null = false
+            sd.sacl = acl
+        }
+    }
+    if (hdr.control & SE_DACL_PRESENT) != 0 {
+        sd.dacl_present = true
+        if hdr.offset_dacl == 0 {
+            sd.dacl_is_null = true
+        } else {
+            let off: u64 = hdr.offset_dacl.to_u64()
+            let (acl, _): (Acl, u64) = match Acl.deserialize(data[off..data.len()]) {
+                .Ok(p) => p
+                .Err(e) => return .Err(e)
+            }
+            sd.dacl_is_null = false
+            sd.dacl = acl
+        }
+    }
+    .Ok(sd)
+}
+
+/// Query a subset of a wire self-relative security descriptor (mirrors north-core).
+pub fn sd_query_wire(source: [u8], security_info: u32, mut out: [u8]) -> Result<u64, u32> {
+    if (security_info & ~QUERY_SECURITY_INFORMATION_MASK) != 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let hdr: SecurityDescriptorHeader = match sd_validate_wire(source) {
+        .Ok(h) => h
+        .Err(e) => return .Err(e)
+    }
+    let want_owner: bool = (security_info & OWNER_SECURITY_INFORMATION) != 0
+    let want_group: bool = (security_info & GROUP_SECURITY_INFORMATION) != 0
+    let want_dacl: bool = (security_info & DACL_SECURITY_INFORMATION) != 0
+    let want_sacl: bool = (security_info & SACL_SECURITY_INFORMATION) != 0
+
+    let owner_len: u64 = 0
+    if want_owner && hdr.offset_owner != 0 {
+        let (_, l): (Sid, u64) = match Sid.deserialize(source[hdr.offset_owner.to_u64()..source.len()]) {
+            .Ok(p) => p
+            .Err(e) => return .Err(e)
+        }
+        owner_len = l
+    }
+    let group_len: u64 = 0
+    if want_group && hdr.offset_group != 0 {
+        let (_, l): (Sid, u64) = match Sid.deserialize(source[hdr.offset_group.to_u64()..source.len()]) {
+            .Ok(p) => p
+            .Err(e) => return .Err(e)
+        }
+        group_len = l
+    }
+    let sacl_len: u64 = 0
+    if want_sacl && (hdr.control & SE_SACL_PRESENT) != 0 && hdr.offset_sacl != 0 {
+        let (_, l): (u16, u64) = match acl_validate_wire(source[hdr.offset_sacl.to_u64()..source.len()]) {
+            .Ok(p) => p
+            .Err(e) => return .Err(e)
+        }
+        sacl_len = l
+    }
+    let dacl_len: u64 = 0
+    if want_dacl && (hdr.control & SE_DACL_PRESENT) != 0 && hdr.offset_dacl != 0 {
+        let (_, l): (u16, u64) = match acl_validate_wire(source[hdr.offset_dacl.to_u64()..source.len()]) {
+            .Ok(p) => p
+            .Err(e) => return .Err(e)
+        }
+        dacl_len = l
+    }
+    let required: u64 = SECURITY_DESCRIPTOR_HEADER_BYTES + owner_len + group_len + sacl_len + dacl_len
+    if out.len() < required {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    zero_slice(mut out, 0, required)
+    out[0] = SECURITY_DESCRIPTOR_REVISION
+    let ctrl: u16 = hdr.control & SE_SELF_RELATIVE
+    if want_owner { ctrl |= hdr.control & SE_OWNER_DEFAULTED }
+    if want_group { ctrl |= hdr.control & SE_GROUP_DEFAULTED }
+    if want_dacl {
+        ctrl |= hdr.control & (SE_DACL_PRESENT | SE_DACL_DEFAULTED | SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED)
+    }
+    if want_sacl {
+        ctrl |= hdr.control & (SE_SACL_PRESENT | SE_SACL_DEFAULTED | SE_SACL_AUTO_INHERITED | SE_SACL_PROTECTED)
+    }
+    let _ = write_u16_le(mut out, 2, ctrl)
+    let cursor: u64 = SECURITY_DESCRIPTOR_HEADER_BYTES
+    if owner_len != 0 {
+        let _ = write_u32_le(mut out, 4, cursor.to_u32())
+        let _ = copy_slice(mut out, cursor, source, hdr.offset_owner.to_u64(), owner_len)
+        cursor += owner_len
+    }
+    if group_len != 0 {
+        let _ = write_u32_le(mut out, 8, cursor.to_u32())
+        let _ = copy_slice(mut out, cursor, source, hdr.offset_group.to_u64(), group_len)
+        cursor += group_len
+    }
+    if sacl_len != 0 {
+        let _ = write_u32_le(mut out, 12, cursor.to_u32())
+        let _ = copy_slice(mut out, cursor, source, hdr.offset_sacl.to_u64(), sacl_len)
+        cursor += sacl_len
+    }
+    if dacl_len != 0 {
+        let _ = write_u32_le(mut out, 16, cursor.to_u32())
+        let _ = copy_slice(mut out, cursor, source, hdr.offset_dacl.to_u64(), dacl_len)
+        cursor += dacl_len
+    }
+    .Ok(cursor)
+}
+
+/// Merge a security-descriptor update into an existing self-relative wire SD
+/// for OWNER/GROUP/DACL/SACL information bits (mirrors north-core::write_set_security_descriptor).
+/// Selecting OWNER or GROUP requires the update to carry that component.
+/// Selecting DACL or SACL whose update lacks a present ACL sets a NULL ACL.
+pub fn sd_set_wire(
+    existing: [u8],
+    update: [u8],
+    security_info: u32,
+    mut out: [u8],
+) -> Result<u64, u32> {
+    if (security_info & ~QUERY_SECURITY_INFORMATION_MASK) != 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let eh: SecurityDescriptorHeader = match sd_validate_wire(existing) {
+        .Ok(h) => h
+        .Err(e) => return .Err(e)
+    }
+    let uh: SecurityDescriptorHeader = match sd_validate_wire(update) {
+        .Ok(h) => h
+        .Err(e) => return .Err(e)
+    }
+    let sel_owner: bool = (security_info & OWNER_SECURITY_INFORMATION) != 0
+    let sel_group: bool = (security_info & GROUP_SECURITY_INFORMATION) != 0
+    let sel_dacl: bool = (security_info & DACL_SECURITY_INFORMATION) != 0
+    let sel_sacl: bool = (security_info & SACL_SECURITY_INFORMATION) != 0
+
+    if sel_owner && uh.offset_owner == 0 {
+        return .Err(STATUS_INVALID_OWNER)
+    }
+    if sel_group && uh.offset_group == 0 {
+        return .Err(STATUS_INVALID_PRIMARY_GROUP)
+    }
+
+    let owner_src_is_upd: bool = sel_owner
+    let owner_off: u64 = if owner_src_is_upd { uh.offset_owner.to_u64() } else { eh.offset_owner.to_u64() }
+    let owner_len: u64 = 0
+    if owner_off != 0 {
+        let src: [u8] = if owner_src_is_upd { update } else { existing }
+        let (_, l): (Sid, u64) = match Sid.deserialize(src[owner_off..src.len()]) {
+            .Ok(p) => p
+            .Err(e) => return .Err(e)
+        }
+        owner_len = l
+    }
+
+    let group_src_is_upd: bool = sel_group
+    let group_off: u64 = if group_src_is_upd { uh.offset_group.to_u64() } else { eh.offset_group.to_u64() }
+    let group_len: u64 = 0
+    if group_off != 0 {
+        let src: [u8] = if group_src_is_upd { update } else { existing }
+        let (_, l): (Sid, u64) = match Sid.deserialize(src[group_off..src.len()]) {
+            .Ok(p) => p
+            .Err(e) => return .Err(e)
+        }
+        group_len = l
+    }
+
+    let e_sacl_present: bool = (eh.control & SE_SACL_PRESENT) != 0
+    let u_sacl_present: bool = (uh.control & SE_SACL_PRESENT) != 0
+    let sacl_present: bool = if sel_sacl { true } else { e_sacl_present }
+    let sacl_src_is_upd: bool = sel_sacl
+    let sacl_off: u64 = if sel_sacl {
+        if u_sacl_present { uh.offset_sacl.to_u64() } else { 0 }
+    } else {
+        if e_sacl_present { eh.offset_sacl.to_u64() } else { 0 }
+    }
+    let sacl_len: u64 = 0
+    if sacl_off != 0 {
+        let src: [u8] = if sacl_src_is_upd { update } else { existing }
+        let (_, l): (u16, u64) = match acl_validate_wire(src[sacl_off..src.len()]) {
+            .Ok(p) => p
+            .Err(e) => return .Err(e)
+        }
+        sacl_len = l
+    }
+
+    let e_dacl_present: bool = (eh.control & SE_DACL_PRESENT) != 0
+    let u_dacl_present: bool = (uh.control & SE_DACL_PRESENT) != 0
+    let dacl_present: bool = if sel_dacl { true } else { e_dacl_present }
+    let dacl_src_is_upd: bool = sel_dacl
+    let dacl_off: u64 = if sel_dacl {
+        if u_dacl_present { uh.offset_dacl.to_u64() } else { 0 }
+    } else {
+        if e_dacl_present { eh.offset_dacl.to_u64() } else { 0 }
+    }
+    let dacl_len: u64 = 0
+    if dacl_off != 0 {
+        let src: [u8] = if dacl_src_is_upd { update } else { existing }
+        let (_, l): (u16, u64) = match acl_validate_wire(src[dacl_off..src.len()]) {
+            .Ok(p) => p
+            .Err(e) => return .Err(e)
+        }
+        dacl_len = l
+    }
+
+    let required: u64 = SECURITY_DESCRIPTOR_HEADER_BYTES + owner_len + group_len + sacl_len + dacl_len
+    if out.len() < required {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    zero_slice(mut out, 0, required)
+    out[0] = SECURITY_DESCRIPTOR_REVISION
+    let ctrl: u16 = SE_SELF_RELATIVE
+    let o_ctrl: u16 = if sel_owner { uh.control } else { eh.control }
+    let g_ctrl: u16 = if sel_group { uh.control } else { eh.control }
+    let d_ctrl: u16 = if sel_dacl { uh.control } else { eh.control }
+    let s_ctrl: u16 = if sel_sacl { uh.control } else { eh.control }
+    ctrl |= o_ctrl & SE_OWNER_DEFAULTED
+    ctrl |= g_ctrl & SE_GROUP_DEFAULTED
+    ctrl |= d_ctrl & (SE_DACL_DEFAULTED | SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED)
+    ctrl |= s_ctrl & (SE_SACL_DEFAULTED | SE_SACL_AUTO_INHERITED | SE_SACL_PROTECTED)
+    if dacl_present { ctrl |= SE_DACL_PRESENT }
+    if sacl_present { ctrl |= SE_SACL_PRESENT }
+    let _ = write_u16_le(mut out, 2, ctrl)
+
+    let cursor: u64 = SECURITY_DESCRIPTOR_HEADER_BYTES
+    if owner_len != 0 {
+        let src: [u8] = if owner_src_is_upd { update } else { existing }
+        let _ = write_u32_le(mut out, 4, cursor.to_u32())
+        let _ = copy_slice(mut out, cursor, src, owner_off, owner_len)
+        cursor += owner_len
+    }
+    if group_len != 0 {
+        let src: [u8] = if group_src_is_upd { update } else { existing }
+        let _ = write_u32_le(mut out, 8, cursor.to_u32())
+        let _ = copy_slice(mut out, cursor, src, group_off, group_len)
+        cursor += group_len
+    }
+    if sacl_len != 0 {
+        let src: [u8] = if sacl_src_is_upd { update } else { existing }
+        let _ = write_u32_le(mut out, 12, cursor.to_u32())
+        let _ = copy_slice(mut out, cursor, src, sacl_off, sacl_len)
+        cursor += sacl_len
+    }
+    if dacl_len != 0 {
+        let src: [u8] = if dacl_src_is_upd { update } else { existing }
+        let _ = write_u32_le(mut out, 16, cursor.to_u32())
+        let _ = copy_slice(mut out, cursor, src, dacl_off, dacl_len)
+        cursor += dacl_len
+    }
+    .Ok(cursor)
+}

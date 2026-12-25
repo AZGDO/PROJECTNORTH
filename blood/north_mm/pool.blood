@@ -1,0 +1,620 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Fixed-capacity kernel PoolAllocator supporting NonPaged and Paged tags,
+// 16-byte alignment, coalescing, per-tag accounting, and canary corruption
+// detection.
+//
+// Zero-heap, pure Copy, no raw pointers or static globals.
+
+namespace north_mm
+
+pub const POOL_CAPACITY_BYTES: u64 = 4096
+pub const POOL_MAX_BLOCKS: u64 = 32
+pub const POOL_MAX_TAGS: u64 = 16
+pub const POOL_DEFAULT_ALIGNMENT: u64 = 16
+pub const POOL_GUARD_BYTES: u64 = 16
+pub const POOL_CANARY_META: u64 = 0x4E4F_5254_4850_4F4C
+pub const POOL_GUARD_BYTE: u8 = 0xA5
+
+@derive(Copy, Eq, Show)
+pub enum PoolType {
+    NonPaged
+    Paged
+}
+
+pub fn pool_type_to_u8(pool_type: PoolType) -> u8 {
+    match pool_type {
+        .NonPaged => 0,
+        .Paged => 1,
+    }
+}
+
+pub fn pool_tag(b0: u8, b1: u8, b2: u8, b3: u8) -> u32 {
+    b0.to_u32() | (b1.to_u32() << 8) | (b2.to_u32() << 16) | (b3.to_u32() << 24)
+}
+
+@derive(Copy, Eq, Show)
+pub enum PoolError {
+    InvalidSize
+    InvalidAlignment
+    InvalidTag
+    OutOfSpace
+    TableFull
+    AllocationNotFound
+    DoubleFree
+    CorruptionDetected
+}
+
+@derive(Copy, Eq, Show, Default)
+pub struct PoolBlock {
+    pub offset: u32
+    pub total_size: u32
+    pub requested_size: u32
+    pub tag: u32
+    pub pool_type: u8
+    pub allocated: u8
+    pub used: u8
+    pub pad: u8
+    pub canary: u64
+}
+
+@derive(Copy, Eq, Show, Default)
+pub struct PoolTagStat {
+    pub tag: u32
+    pub alloc_count: u32
+    pub free_count: u32
+    pub live_bytes: u32
+    pub peak_bytes: u32
+    pub pool_type: u8
+    pub used: u8
+    pub pad: u16
+}
+
+@derive(Copy, Eq)
+pub struct PoolAllocator {
+    storage: [u8; 4096]
+    blocks: [PoolBlock; 32]
+    tags: [PoolTagStat; 16]
+    non_paged_live: u64
+    paged_live: u64
+    allocation_seq: u64
+}
+
+fn empty_block() -> PoolBlock {
+    PoolBlock {
+        offset: 0,
+        total_size: 0,
+        requested_size: 0,
+        tag: 0,
+        pool_type: 0,
+        allocated: 0,
+        used: 0,
+        pad: 0,
+        canary: 0,
+    }
+}
+
+fn empty_tag_stat() -> PoolTagStat {
+    PoolTagStat {
+        tag: 0,
+        alloc_count: 0,
+        free_count: 0,
+        live_bytes: 0,
+        peak_bytes: 0,
+        pool_type: 0,
+        used: 0,
+        pad: 0,
+    }
+}
+
+fn expected_canary(offset: u32, total_size: u32, tag: u32) -> u64 {
+    let mixed = POOL_CANARY_META ^ (offset.to_u64() << 32) ^ total_size.to_u64() ^ (tag.to_u64() << 16)
+    mixed
+}
+
+pub fn PoolAllocator.new() -> PoolAllocator {
+    let blocks = [empty_block(); 32]
+    blocks[0] = PoolBlock {
+        offset: 0,
+        total_size: POOL_CAPACITY_BYTES.to_u32(),
+        requested_size: 0,
+        tag: 0,
+        pool_type: 0,
+        allocated: 0,
+        used: 1,
+        pad: 0,
+        canary: 0,
+    }
+    PoolAllocator {
+        storage: [0u8; 4096],
+        blocks,
+        tags: [empty_tag_stat(); 16],
+        non_paged_live: 0,
+        paged_live: 0,
+        allocation_seq: 0,
+    }
+}
+
+fn find_free_block_slot(blocks: [PoolBlock; 32]) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= POOL_MAX_BLOCKS {
+            break .None
+        }
+        if blocks[i].used == 0 {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+fn count_free_block_slots(blocks: [PoolBlock; 32]) -> u64 {
+    let count: u64 = 0
+    for i in 0..POOL_MAX_BLOCKS {
+        if blocks[i].used == 0 {
+            count += 1
+        }
+    }
+    count
+}
+
+fn find_or_insert_tag(mut pool: PoolAllocator, tag: u32, ptype: u8) -> Option<u64> {
+    let existing: Option<u64> = loop (i: u64 = 0) {
+        if i >= POOL_MAX_TAGS {
+            break .None
+        }
+        if pool.tags[i].used == 1 && pool.tags[i].tag == tag {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    if existing is .Some(idx) {
+        return .Some(idx)
+    }
+    let free_slot: Option<u64> = loop (i: u64 = 0) {
+        if i >= POOL_MAX_TAGS {
+            break .None
+        }
+        if pool.tags[i].used == 0 {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    if free_slot is .Some(idx) {
+        pool.tags[idx] = PoolTagStat {
+            tag,
+            alloc_count: 0,
+            free_count: 0,
+            live_bytes: 0,
+            peak_bytes: 0,
+            pool_type: ptype,
+            used: 1,
+            pad: 0,
+        }
+        .Some(idx)
+    } else {
+        .None
+    }
+}
+
+fn write_guard_bytes(mut pool: PoolAllocator, guard_start: u64) {
+    for i in 0..POOL_GUARD_BYTES {
+        pool.storage[guard_start + i] = POOL_GUARD_BYTE
+    }
+}
+
+fn verify_block_guard(pool: PoolAllocator, block: PoolBlock) -> bool {
+    if block.canary != expected_canary(block.offset, block.total_size, block.tag) {
+        return false
+    }
+    let guard_start = block.offset.to_u64() + block.total_size.to_u64() - POOL_GUARD_BYTES
+    loop (i: u64 = 0) {
+        if i >= POOL_GUARD_BYTES {
+            break true
+        }
+        if pool.storage[guard_start + i] != POOL_GUARD_BYTE {
+            break false
+        }
+        continue(i + 1)
+    }
+}
+
+/// Allocate `size` bytes from `pool_type` with at least 16-byte alignment
+/// (or a larger power-of-two `align`) and a nonzero 4-byte NT pool `tag`.
+/// Returns the byte offset inside the pool's backing storage.
+pub fn PoolAllocator.allocate_with_tag(
+    mut pool: PoolAllocator,
+    pool_type: PoolType,
+    size: u64,
+    align: u64,
+    tag: u32,
+) -> Result<u64, PoolError> {
+    if size == 0 || size > POOL_CAPACITY_BYTES - POOL_GUARD_BYTES {
+        return .Err(.InvalidSize)
+    }
+    if !is_power_of_two(align) {
+        return .Err(.InvalidAlignment)
+    }
+    if tag == 0 {
+        return .Err(.InvalidTag)
+    }
+    let effective_align = if align < POOL_DEFAULT_ALIGNMENT {
+        POOL_DEFAULT_ALIGNMENT
+    } else {
+        align
+    }
+    let .Some(aligned_payload) = align_up(size, POOL_DEFAULT_ALIGNMENT) else {
+        return .Err(.InvalidSize)
+    }
+    let total_needed = aligned_payload + POOL_GUARD_BYTES
+    if total_needed > POOL_CAPACITY_BYTES {
+        return .Err(.OutOfSpace)
+    }
+
+    // First-fit search respecting effective alignment.
+    let selected: Option<(u64, u64)> = loop (i: u64 = 0) {
+        if i >= POOL_MAX_BLOCKS {
+            break .None
+        }
+        let b = pool.blocks[i]
+        if b.used == 1 && b.allocated == 0 {
+            let b_start = b.offset.to_u64()
+            let b_end = b_start + b.total_size.to_u64()
+            let aligned_opt = align_up(b_start, effective_align)
+            if aligned_opt is .Some(a_start) {
+                if a_start >= b_start && a_start + total_needed <= b_end {
+                    break .Some((i, a_start))
+                }
+            }
+        }
+        continue(i + 1)
+    }
+
+    let .Some((index, alloc_offset)) = selected else {
+        return .Err(.OutOfSpace)
+    }
+
+    let block = pool.blocks[index]
+    let b_start = block.offset.to_u64()
+    let b_end = b_start + block.total_size.to_u64()
+    let padding = alloc_offset - b_start
+    let trailing = b_end - (alloc_offset + total_needed)
+
+    let extra_slots: u64 = (if padding > 0 { 1 } else { 0 }) + (if trailing > 0 { 1 } else { 0 })
+    if count_free_block_slots(pool.blocks) < extra_slots {
+        return .Err(.TableFull)
+    }
+
+    let ptype = pool_type_to_u8(pool_type)
+    let .Some(tag_idx) = find_or_insert_tag(mut pool, tag, ptype) else {
+        return .Err(.TableFull)
+    }
+
+    pool.blocks[index] = PoolBlock {
+        offset: alloc_offset.to_u32(),
+        total_size: total_needed.to_u32(),
+        requested_size: size.to_u32(),
+        tag,
+        pool_type: ptype,
+        allocated: 1,
+        used: 1,
+        pad: 0,
+        canary: expected_canary(alloc_offset.to_u32(), total_needed.to_u32(), tag),
+    }
+
+    if padding > 0 {
+        let .Some(slot) = find_free_block_slot(pool.blocks) else {
+            return .Err(.TableFull)
+        }
+        pool.blocks[slot] = PoolBlock {
+            offset: b_start.to_u32(),
+            total_size: padding.to_u32(),
+            requested_size: 0,
+            tag: 0,
+            pool_type: 0,
+            allocated: 0,
+            used: 1,
+            pad: 0,
+            canary: 0,
+        }
+    }
+
+    if trailing > 0 {
+        let .Some(slot) = find_free_block_slot(pool.blocks) else {
+            return .Err(.TableFull)
+        }
+        pool.blocks[slot] = PoolBlock {
+            offset: (alloc_offset + total_needed).to_u32(),
+            total_size: trailing.to_u32(),
+            requested_size: 0,
+            tag: 0,
+            pool_type: 0,
+            allocated: 0,
+            used: 1,
+            pad: 0,
+            canary: 0,
+        }
+    }
+
+    // Zero payload and stamp trailing guard bytes.
+    for i in 0..aligned_payload {
+        pool.storage[alloc_offset + i] = 0
+    }
+    write_guard_bytes(mut pool, alloc_offset + aligned_payload)
+
+    // Update accounting.
+    pool.tags[tag_idx].alloc_count += 1
+    pool.tags[tag_idx].live_bytes += total_needed.to_u32()
+    if pool.tags[tag_idx].live_bytes > pool.tags[tag_idx].peak_bytes {
+        pool.tags[tag_idx].peak_bytes = pool.tags[tag_idx].live_bytes
+    }
+    match pool_type {
+        .NonPaged => { pool.non_paged_live += total_needed },
+        .Paged => { pool.paged_live += total_needed },
+    }
+    pool.allocation_seq += 1
+
+    .Ok(alloc_offset)
+}
+
+pub fn PoolAllocator.allocate(
+    mut pool: PoolAllocator,
+    pool_type: PoolType,
+    size: u64,
+    tag: u32,
+) -> Result<u64, PoolError> {
+    pool.allocate_with_tag(pool_type, size, POOL_DEFAULT_ALIGNMENT, tag)
+}
+
+fn coalesce_free_blocks(mut pool: PoolAllocator) {
+    loop (step: u64 = 0) {
+        if step >= POOL_MAX_BLOCKS * POOL_MAX_BLOCKS {
+            break ()
+        }
+        let merge: Option<(u64, u64)> = loop (i: u64 = 0) {
+            if i >= POOL_MAX_BLOCKS {
+                break .None
+            }
+            let a = pool.blocks[i]
+            if a.used == 1 && a.allocated == 0 {
+                let a_end = a.offset + a.total_size
+                let inner: Option<(u64, u64)> = loop (j: u64 = 0) {
+                    if j >= POOL_MAX_BLOCKS {
+                        break .None
+                    }
+                    if i != j {
+                        let b = pool.blocks[j]
+                        if b.used == 1 && b.allocated == 0 && a_end == b.offset {
+                            break .Some((i, j))
+                        }
+                    }
+                    continue(j + 1)
+                }
+                if inner is .Some(pair) {
+                    break .Some(pair)
+                }
+            }
+            continue(i + 1)
+        }
+        if merge is .Some((keep, discard)) {
+            pool.blocks[keep].total_size += pool.blocks[discard].total_size
+            pool.blocks[discard] = empty_block()
+            continue(step + 1)
+        } else {
+            break ()
+        }
+    }
+}
+
+/// Free a previously allocated block, verifying its tag and guard canary,
+/// updating tag accounting, and coalescing adjacent free blocks.
+pub fn PoolAllocator.free(
+    mut pool: PoolAllocator,
+    offset: u64,
+    tag: u32,
+) -> Result<(), PoolError> {
+    if offset >= POOL_CAPACITY_BYTES {
+        return .Err(.AllocationNotFound)
+    }
+    let found: Option<u64> = loop (i: u64 = 0) {
+        if i >= POOL_MAX_BLOCKS {
+            break .None
+        }
+        let b = pool.blocks[i]
+        if b.used == 1 && b.offset.to_u64() == offset {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let .Some(index) = found else {
+        return .Err(.AllocationNotFound)
+    }
+    let block = pool.blocks[index]
+    if block.allocated == 0 {
+        return .Err(.DoubleFree)
+    }
+    if tag != 0 && block.tag != tag {
+        return .Err(.InvalidTag)
+    }
+    if !verify_block_guard(pool, block) {
+        return .Err(.CorruptionDetected)
+    }
+
+    let released = block.total_size
+    let b_tag = block.tag
+    let b_type = block.pool_type
+
+    pool.blocks[index] = PoolBlock {
+        offset: block.offset,
+        total_size: released,
+        requested_size: 0,
+        tag: 0,
+        pool_type: 0,
+        allocated: 0,
+        used: 1,
+        pad: 0,
+        canary: 0,
+    }
+
+    if b_type == 0 {
+        pool.non_paged_live -= released.to_u64()
+    } else {
+        pool.paged_live -= released.to_u64()
+    }
+
+    for i in 0..POOL_MAX_TAGS {
+        if pool.tags[i].used == 1 && pool.tags[i].tag == b_tag {
+            pool.tags[i].free_count += 1
+            pool.tags[i].live_bytes -= released
+        }
+    }
+
+    coalesce_free_blocks(mut pool)
+    .Ok(())
+}
+
+/// Verify integrity of all currently allocated pool blocks and guard bytes.
+pub fn PoolAllocator.check_integrity(pool: PoolAllocator) -> Result<(), PoolError> {
+    for i in 0..POOL_MAX_BLOCKS {
+        let b = pool.blocks[i]
+        if b.used == 1 && b.allocated == 1 {
+            if !verify_block_guard(pool, b) {
+                return .Err(.CorruptionDetected)
+            }
+        }
+    }
+    .Ok(())
+}
+
+pub fn PoolAllocator.write_byte(
+    mut pool: PoolAllocator,
+    alloc_offset: u64,
+    rel_offset: u64,
+    value: u8,
+) -> Result<(), PoolError> {
+    let found: Option<u64> = loop (i: u64 = 0) {
+        if i >= POOL_MAX_BLOCKS {
+            break .None
+        }
+        let b = pool.blocks[i]
+        if b.used == 1 && b.allocated == 1 && b.offset.to_u64() == alloc_offset {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let .Some(idx) = found else {
+        return .Err(.AllocationNotFound)
+    }
+    if rel_offset >= pool.blocks[idx].requested_size.to_u64() {
+        return .Err(.InvalidSize)
+    }
+    pool.storage[alloc_offset + rel_offset] = value
+    .Ok(())
+}
+
+pub fn PoolAllocator.read_byte(
+    pool: PoolAllocator,
+    alloc_offset: u64,
+    rel_offset: u64,
+) -> Result<u8, PoolError> {
+    let found: Option<u64> = loop (i: u64 = 0) {
+        if i >= POOL_MAX_BLOCKS {
+            break .None
+        }
+        let b = pool.blocks[i]
+        if b.used == 1 && b.allocated == 1 && b.offset.to_u64() == alloc_offset {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let .Some(idx) = found else {
+        return .Err(.AllocationNotFound)
+    }
+    if rel_offset >= pool.blocks[idx].requested_size.to_u64() {
+        return .Err(.InvalidSize)
+    }
+    .Ok(pool.storage[alloc_offset + rel_offset])
+}
+
+/// Low-level raw storage write used to simulate overrun corruption in tests.
+pub fn PoolAllocator.poke_storage_byte(
+    mut pool: PoolAllocator,
+    raw_offset: u64,
+    value: u8,
+) -> bool {
+    if raw_offset >= POOL_CAPACITY_BYTES {
+        return false
+    }
+    pool.storage[raw_offset] = value
+    true
+}
+
+pub fn PoolAllocator.free_bytes(pool: PoolAllocator) -> u64 {
+    let sum: u64 = 0
+    for i in 0..POOL_MAX_BLOCKS {
+        let b = pool.blocks[i]
+        if b.used == 1 && b.allocated == 0 {
+            sum += b.total_size.to_u64()
+        }
+    }
+    sum
+}
+
+pub fn PoolAllocator.used_bytes(pool: PoolAllocator) -> u64 {
+    pool.non_paged_live + pool.paged_live
+}
+
+pub fn PoolAllocator.non_paged_bytes(pool: PoolAllocator) -> u64 {
+    pool.non_paged_live
+}
+
+pub fn PoolAllocator.paged_bytes(pool: PoolAllocator) -> u64 {
+    pool.paged_live
+}
+
+pub fn PoolAllocator.largest_free_block(pool: PoolAllocator) -> u64 {
+    let best: u64 = 0
+    for i in 0..POOL_MAX_BLOCKS {
+        let b = pool.blocks[i]
+        if b.used == 1 && b.allocated == 0 {
+            let sz = b.total_size.to_u64()
+            if sz > best {
+                best = sz
+            }
+        }
+    }
+    best
+}
+
+pub fn PoolAllocator.allocation_count(pool: PoolAllocator) -> u64 {
+    let count: u64 = 0
+    for i in 0..POOL_MAX_BLOCKS {
+        let b = pool.blocks[i]
+        if b.used == 1 && b.allocated == 1 {
+            count += 1
+        }
+    }
+    count
+}
+
+pub fn PoolAllocator.free_block_count(pool: PoolAllocator) -> u64 {
+    let count: u64 = 0
+    for i in 0..POOL_MAX_BLOCKS {
+        let b = pool.blocks[i]
+        if b.used == 1 && b.allocated == 0 {
+            count += 1
+        }
+    }
+    count
+}
+
+pub fn PoolAllocator.tag_stats(pool: PoolAllocator, tag: u32) -> Option<PoolTagStat> {
+    loop (i: u64 = 0) {
+        if i >= POOL_MAX_TAGS {
+            break .None
+        }
+        let stat = pool.tags[i]
+        if stat.used == 1 && stat.tag == tag {
+            break .Some(stat)
+        }
+        continue(i + 1)
+    }
+}

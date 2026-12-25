@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Intel e1000e (82574L, 8086:10D3) NIC register offsets, @repr(C, nopad)
+// 16-byte RX/TX descriptors, RAL0/RAH0 MAC decoder, and ring helpers.
+// Zero heap, pure Copy.
+
+namespace north_drv
+
+pub const E1000E_VENDOR_INTEL: u16 = 0x8086u16
+pub const E1000E_DEVICE_82574L: u16 = 0x10D3u16
+pub const E1000_RING_LEN: u64 = 16u64
+
+// Core MMIO register offsets
+pub const E1000_REG_CTRL: u32 = 0x0000u32
+pub const E1000_REG_STATUS: u32 = 0x0008u32
+pub const E1000_REG_ICR: u32 = 0x00C0u32
+pub const E1000_REG_IMS: u32 = 0x00D0u32
+pub const E1000_REG_IMC: u32 = 0x00D8u32
+pub const E1000_REG_RCTL: u32 = 0x0100u32
+pub const E1000_REG_TCTL: u32 = 0x0400u32
+pub const E1000_REG_RDBAL: u32 = 0x2800u32
+pub const E1000_REG_RDBAH: u32 = 0x2804u32
+pub const E1000_REG_RDLEN: u32 = 0x2808u32
+pub const E1000_REG_RDH: u32 = 0x2810u32
+pub const E1000_REG_RDT: u32 = 0x2818u32
+pub const E1000_REG_TDBAL: u32 = 0x3800u32
+pub const E1000_REG_TDBAH: u32 = 0x3804u32
+pub const E1000_REG_TDLEN: u32 = 0x3808u32
+pub const E1000_REG_TDH: u32 = 0x3810u32
+pub const E1000_REG_TDT: u32 = 0x3818u32
+pub const E1000_REG_RAL0: u32 = 0x5400u32
+pub const E1000_REG_RAH0: u32 = 0x5404u32
+
+// Control / Status bits
+pub const E1000_CTRL_SLU: u32 = 1u32 << 6u32
+pub const E1000_CTRL_RST: u32 = 1u32 << 26u32
+pub const E1000_STATUS_LU: u32 = 1u32 << 1u32
+pub const E1000_RAH_AV: u32 = 1u32 << 31u32
+
+// RCTL / TCTL bits
+pub const E1000_RCTL_EN: u32 = 1u32 << 1u32
+pub const E1000_RCTL_SBP: u32 = 1u32 << 2u32
+pub const E1000_RCTL_UPE: u32 = 1u32 << 3u32
+pub const E1000_RCTL_MPE: u32 = 1u32 << 4u32
+pub const E1000_RCTL_BAM: u32 = 1u32 << 15u32
+pub const E1000_RCTL_SECRC: u32 = 1u32 << 26u32
+pub const E1000_TCTL_EN: u32 = 1u32 << 1u32
+pub const E1000_TCTL_PSP: u32 = 1u32 << 3u32
+
+// Descriptor status / command bits
+pub const E1000_RXD_STAT_DD: u8 = 1u8 << 0u8
+pub const E1000_RXD_STAT_EOP: u8 = 1u8 << 1u8
+pub const E1000_TXD_CMD_EOP: u8 = 1u8 << 0u8
+pub const E1000_TXD_CMD_IFCS: u8 = 1u8 << 1u8
+pub const E1000_TXD_CMD_RS: u8 = 1u8 << 3u8
+pub const E1000_TXD_STAT_DD: u8 = 1u8 << 0u8
+
+/// Legacy e1000e Receive Descriptor (exact 16-byte ABI layout).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct E1000RxDesc {
+    pub buffer_addr: u64
+    pub length: u16
+    pub checksum: u16
+    pub status: u8
+    pub errors: u8
+    pub special: u16
+}
+
+pub fn E1000RxDesc.empty() -> E1000RxDesc {
+    E1000RxDesc {
+        buffer_addr: 0u64,
+        length: 0u16,
+        checksum: 0u16,
+        status: 0u8,
+        errors: 0u8,
+        special: 0u16,
+    }
+}
+
+/// Legacy e1000e Transmit Descriptor (exact 16-byte ABI layout).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct E1000TxDesc {
+    pub buffer_addr: u64
+    pub length: u16
+    pub cso: u8
+    pub cmd: u8
+    pub status: u8
+    pub css: u8
+    pub special: u16
+}
+
+pub fn E1000TxDesc.empty() -> E1000TxDesc {
+    E1000TxDesc {
+        buffer_addr: 0u64,
+        length: 0u16,
+        cso: 0u8,
+        cmd: 0u8,
+        status: 0u8,
+        css: 0u8,
+        special: 0u16,
+    }
+}
+
+/// Decode 48-bit MAC address and `AV` (Address Valid) flag from `RAL0` / `RAH0`.
+pub fn e1000_decode_mac(ral0: u32, rah0: u32) -> ([u8; 6], bool) {
+    let mac: [u8; 6] = [
+        (ral0 & 0xFFu32).to_u8(),
+        ((ral0 >> 8u32) & 0xFFu32).to_u8(),
+        ((ral0 >> 16u32) & 0xFFu32).to_u8(),
+        ((ral0 >> 24u32) & 0xFFu32).to_u8(),
+        (rah0 & 0xFFu32).to_u8(),
+        ((rah0 >> 8u32) & 0xFFu32).to_u8(),
+    ]
+    let valid: bool = (rah0 & E1000_RAH_AV) != 0u32
+    (mac, valid)
+}
+
+/// Fixed-capacity 16-entry e1000e RX ring model.
+@derive(Copy, Eq)
+pub struct E1000RxRing {
+    pub descs: [E1000RxDesc; 16]
+    pub next_idx: u64
+    pub tail: u64
+}
+
+pub fn E1000RxRing.new() -> E1000RxRing {
+    E1000RxRing {
+        descs: [E1000RxDesc.empty(); 16],
+        next_idx: 0u64,
+        tail: E1000_RING_LEN - 1u64,
+    }
+}
+
+pub fn E1000RxRing.arm_slot(mut r: E1000RxRing, idx: u64, buf_addr: u64) -> u32 {
+    if idx >= E1000_RING_LEN || buf_addr == 0u64 {
+        return DRV_STATUS_INVALID_PARAM
+    }
+    r.descs[idx] = E1000RxDesc {
+        buffer_addr: buf_addr,
+        length: 0u16,
+        checksum: 0u16,
+        status: 0u8,
+        errors: 0u8,
+        special: 0u16,
+    }
+    DRV_STATUS_OK
+}
+
+/// Poll next descriptor with `DD` set; clears status, advances `next_idx` & `tail`,
+/// and returns `(slot, packet_len, errors)`.
+pub fn E1000RxRing.poll_rx(mut r: E1000RxRing) -> Option<(u64, u16, u8)> {
+    let idx: u64 = r.next_idx
+    let d: E1000RxDesc = r.descs[idx]
+    if (d.status & E1000_RXD_STAT_DD) == 0u8 {
+        return .None
+    }
+    let pkt_len: u16 = d.length
+    let errs: u8 = d.errors
+    r.descs[idx].status = 0u8
+    r.descs[idx].errors = 0u8
+    r.descs[idx].length = 0u16
+    r.tail = idx
+    r.next_idx = (idx + 1u64) % E1000_RING_LEN
+    .Some((idx, pkt_len, errs))
+}
+
+/// Fixed-capacity 16-entry e1000e TX ring model.
+@derive(Copy, Eq)
+pub struct E1000TxRing {
+    pub descs: [E1000TxDesc; 16]
+    pub head: u64
+    pub tail: u64
+}
+
+pub fn E1000TxRing.new() -> E1000TxRing {
+    E1000TxRing {
+        descs: [E1000TxDesc.empty(); 16],
+        head: 0u64,
+        tail: 0u64,
+    }
+}
+
+/// Submit a single-descriptor Ethernet frame for transmission.
+/// Returns the descriptor slot queued into the ring.
+pub fn E1000TxRing.submit_tx(
+    mut r: E1000TxRing,
+    buf_addr: u64,
+    pkt_len: u16,
+    report_status: bool,
+) -> Result<u64, u32> {
+    if buf_addr == 0u64 || pkt_len == 0u16 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let next_tail: u64 = (r.tail + 1u64) % E1000_RING_LEN
+    if next_tail == r.head {
+        return .Err(DRV_STATUS_NO_MEMORY)
+    }
+    let slot: u64 = r.tail
+    let cmd: u8 = E1000_TXD_CMD_EOP | E1000_TXD_CMD_IFCS | (if report_status { E1000_TXD_CMD_RS } else { 0u8 })
+    r.descs[slot] = E1000TxDesc {
+        buffer_addr: buf_addr,
+        length: pkt_len,
+        cso: 0u8,
+        cmd: cmd,
+        status: 0u8,
+        css: 0u8,
+        special: 0u16,
+    }
+    r.tail = next_tail
+    .Ok(slot)
+}
+
+/// Poll completion of the oldest in-flight TX descriptor (`DD` set at `head`).
+pub fn E1000TxRing.poll_tx_complete(mut r: E1000TxRing) -> Option<u64> {
+    if r.head == r.tail {
+        return .None
+    }
+    let idx: u64 = r.head
+    if (r.descs[idx].status & E1000_TXD_STAT_DD) == 0u8 {
+        return .None
+    }
+    r.descs[idx].status = 0u8
+    r.head = (idx + 1u64) % E1000_RING_LEN
+    .Some(idx)
+}

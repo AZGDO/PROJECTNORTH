@@ -1,0 +1,110 @@
+namespace north_ke
+
+// NTSTATUS values (u32) matching Windows x64 and PROJECTNORTH crates/north-core/src/lib.rs.
+pub const STATUS_SUCCESS: u32 = 0x0000_0000u32
+pub const STATUS_WAIT_0: u32 = 0x0000_0000u32
+pub const STATUS_ABANDONED_WAIT_0: u32 = 0x0000_0080u32
+pub const STATUS_USER_APC: u32 = 0x0000_00C0u32
+pub const STATUS_TIMEOUT: u32 = 0x0000_0102u32
+pub const STATUS_PENDING: u32 = 0x0000_0103u32
+pub const STATUS_ALERTED: u32 = 0x0000_0101u32
+pub const STATUS_NO_YIELD_PERFORMED: u32 = 0x4000_0024u32
+pub const STATUS_UNSUCCESSFUL: u32 = 0xC000_0001u32
+pub const STATUS_NOT_IMPLEMENTED: u32 = 0xC000_0002u32
+pub const STATUS_INVALID_INFO_CLASS: u32 = 0xC000_0003u32
+pub const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC000_0004u32
+pub const STATUS_ACCESS_VIOLATION: u32 = 0xC000_0005u32
+pub const STATUS_INVALID_HANDLE: u32 = 0xC000_0008u32
+pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000Du32
+pub const STATUS_NO_MEMORY: u32 = 0xC000_0017u32
+pub const STATUS_ACCESS_DENIED: u32 = 0xC000_0022u32
+pub const STATUS_BUFFER_TOO_SMALL: u32 = 0xC000_0023u32
+pub const STATUS_OBJECT_TYPE_MISMATCH: u32 = 0xC000_0024u32
+pub const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xC000_0034u32
+pub const STATUS_OBJECT_NAME_COLLISION: u32 = 0xC000_0035u32
+pub const STATUS_MUTANT_NOT_OWNED: u32 = 0xC000_0046u32
+pub const STATUS_SEMAPHORE_LIMIT_EXCEEDED: u32 = 0xC000_0047u32
+pub const STATUS_INTEGER_OVERFLOW: u32 = 0xC000_0095u32
+pub const STATUS_INSUFFICIENT_RESOURCES: u32 = 0xC000_009Au32
+pub const STATUS_NOT_SUPPORTED: u32 = 0xC000_00BBu32
+pub const STATUS_INVALID_PARAMETER_1: u32 = 0xC000_00EFu32
+pub const STATUS_INVALID_PARAMETER_2: u32 = 0xC000_00F0u32
+pub const STATUS_INVALID_PARAMETER_3: u32 = 0xC000_00F1u32
+pub const STATUS_INVALID_PARAMETER_4: u32 = 0xC000_00F2u32
+pub const STATUS_INVALID_PARAMETER_5: u32 = 0xC000_00F3u32
+pub const STATUS_NOT_FOUND: u32 = 0xC000_0225u32
+pub const STATUS_SUSPEND_COUNT_EXCEEDED: u32 = 0xC000_004Au32
+pub const STATUS_TIMER_NOT_CANCELED: u32 = 0xC000_002Cu32
+pub const STATUS_PRIVILEGE_NOT_HELD: u32 = 0xC000_0061u32
+pub const STATUS_DATATYPE_MISALIGNMENT: u32 = 0x8000_0002u32
+
+// NT Event types
+pub const EVENT_TYPE_NOTIFICATION: u32 = 0u32
+pub const EVENT_TYPE_SYNCHRONIZATION: u32 = 1u32
+
+// NT Timer types
+pub const TIMER_TYPE_NOTIFICATION: u32 = 0u32
+pub const TIMER_TYPE_SYNCHRONIZATION: u32 = 1u32
+
+// NT Wait types
+pub const WAIT_ALL: u32 = 0u32
+pub const WAIT_ANY: u32 = 1u32
+
+// NT IRQL levels (x86-64)
+pub const IRQL_PASSIVE: u8 = 0u8
+pub const IRQL_APC: u8 = 1u8
+pub const IRQL_DISPATCH: u8 = 2u8
+pub const IRQL_CLOCK: u8 = 13u8
+pub const IRQL_IPI: u8 = 14u8
+pub const IRQL_HIGH: u8 = 15u8
+
+// Scheduler & fixed-capacity limits (zero-heap, modest stack footprint)
+pub const PRIORITY_LEVELS: u8 = 32u8
+pub const MAXIMUM_WAIT_OBJECTS: u64 = 64u64
+pub const MAX_THREADS: u64 = 16u64
+pub const MAX_WAITERS: u64 = 8u64
+pub const MAX_EVENTS: u64 = 16u64
+pub const MAX_SEMAPHORES: u64 = 16u64
+pub const MAX_MUTANTS: u64 = 16u64
+pub const MAX_TIMERS: u64 = 16u64
+pub const MAX_MULTIWAITS: u64 = 16u64
+pub const MAX_MULTIWAIT_OBJECTS: u64 = 8u64
+
+// Sentinels (flat Copy representations without enum-tag bloat)
+pub const NO_SLOT: u32 = 0xFFFF_FFFFu32
+pub const NO_DEADLINE: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
+// Dispatcher object kind tags for multi-object waits
+pub const DISP_NONE: u8 = 0u8
+pub const DISP_EVENT: u8 = 1u8
+pub const DISP_SEMAPHORE: u8 = 2u8
+pub const DISP_MUTANT: u8 = 3u8
+pub const DISP_TIMER: u8 = 4u8
+
+pub fn nt_success(status: u32) -> bool {
+    (status >> 30u32) == 0u32 || (status >> 30u32) == 1u32
+}
+
+pub fn nt_warning(status: u32) -> bool {
+    (status >> 30u32) == 2u32
+}
+
+pub fn nt_error(status: u32) -> bool {
+    (status >> 30u32) == 3u32
+}
+
+pub fn nt_severity(status: u32) -> u32 {
+    status >> 30u32
+}
+
+pub fn nt_code(status: u32) -> u16 {
+    (status & 0xFFFFu32).to_u16()
+}
+
+pub fn status_wait_index(idx: u32) -> u32 {
+    STATUS_WAIT_0 + idx
+}
+
+pub fn status_abandoned_index(idx: u32) -> u32 {
+    STATUS_ABANDONED_WAIT_0 + idx
+}

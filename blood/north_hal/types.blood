@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Pure x86-64 HAL core types, IRQL ordering, CPUID feature decoding,
+// boot memory descriptors, and control register bit constants.
+
+namespace north_hal
+
+/// NT numeric IRQL ordering (0 = PASSIVE_LEVEL .. 15 = HIGH_LEVEL).
+@repr(transparent)
+@derive(Copy, Eq, Ord, Hash, Show, Default)
+pub struct Irql {
+    pub raw: u8
+}
+
+pub const IRQL_PASSIVE: Irql = Irql { raw: 0 }
+pub const IRQL_APC: Irql = Irql { raw: 1 }
+pub const IRQL_DISPATCH: Irql = Irql { raw: 2 }
+pub const IRQL_DIRQL_BASE: Irql = Irql { raw: 3 }
+pub const IRQL_DIRQL_MAX: Irql = Irql { raw: 12 }
+pub const IRQL_CLOCK: Irql = Irql { raw: 13 }
+pub const IRQL_IPI: Irql = Irql { raw: 14 }
+pub const IRQL_HIGH: Irql = Irql { raw: 15 }
+
+pub fn Irql.new(level: u8) -> Irql {
+    Irql { raw: level }
+}
+
+pub fn Irql.is_valid(irql: Irql) -> bool {
+    irql.raw <= 15
+}
+
+pub fn Irql.is_dispatch_or_above(irql: Irql) -> bool {
+    irql.raw >= IRQL_DISPATCH.raw
+}
+
+pub fn Irql.is_dirql(irql: Irql) -> bool {
+    irql.raw >= IRQL_DIRQL_BASE.raw && irql.raw <= IRQL_DIRQL_MAX.raw
+}
+
+pub fn Irql.can_preempt(incoming: Irql, current: Irql) -> bool {
+    incoming.raw > current.raw
+}
+
+/// Raw CPUID register output returned by a hardware shim or test fixture.
+@repr(C, nopad)
+@derive(Copy, Eq, Show, Default)
+pub struct CpuidResult {
+    pub eax: u32
+    pub ebx: u32
+    pub ecx: u32
+    pub edx: u32
+}
+
+/// Architectural x86-64 feature flags decoded from CPUID leaves.
+@derive(Copy, Eq, Hash, Show)
+pub enum X64Feature {
+    Sse
+    Sse2
+    Avx
+    Avx2
+    Avx512
+    Xsave
+    Osxsave
+    Pae
+    Pge
+    Nx
+    LongMode
+    Syscall
+    Apic
+    X2Apic
+    Fsgsbase
+    Smep
+    Smap
+    Tsc
+    TscDeadline
+    InvariantTsc
+    Pcid
+    Invpcid
+}
+
+// Bitmask constants for X64FeatureSet.bits.
+pub const FEAT_SSE: u64           = 1 << 0
+pub const FEAT_SSE2: u64          = 1 << 1
+pub const FEAT_AVX: u64           = 1 << 2
+pub const FEAT_AVX2: u64          = 1 << 3
+pub const FEAT_AVX512: u64        = 1 << 4
+pub const FEAT_XSAVE: u64         = 1 << 5
+pub const FEAT_OSXSAVE: u64       = 1 << 6
+pub const FEAT_PAE: u64           = 1 << 7
+pub const FEAT_PGE: u64           = 1 << 8
+pub const FEAT_NX: u64            = 1 << 9
+pub const FEAT_LONG_MODE: u64     = 1 << 10
+pub const FEAT_SYSCALL: u64       = 1 << 11
+pub const FEAT_APIC: u64          = 1 << 12
+pub const FEAT_X2APIC: u64        = 1 << 13
+pub const FEAT_FSGSBASE: u64      = 1 << 14
+pub const FEAT_SMEP: u64          = 1 << 15
+pub const FEAT_SMAP: u64          = 1 << 16
+pub const FEAT_TSC: u64           = 1 << 17
+pub const FEAT_TSC_DEADLINE: u64  = 1 << 18
+pub const FEAT_INVARIANT_TSC: u64 = 1 << 19
+pub const FEAT_PCID: u64          = 1 << 20
+pub const FEAT_INVPCID: u64       = 1 << 21
+
+/// Decoded bitset of x86-64 architectural features.
+@repr(C, nopad)
+@derive(Copy, Eq, Hash, Show, Default)
+pub struct X64FeatureSet {
+    pub bits: u64
+}
+
+pub fn feature_bit(feature: X64Feature) -> u64 {
+    match feature {
+        .Sse => FEAT_SSE
+        .Sse2 => FEAT_SSE2
+        .Avx => FEAT_AVX
+        .Avx2 => FEAT_AVX2
+        .Avx512 => FEAT_AVX512
+        .Xsave => FEAT_XSAVE
+        .Osxsave => FEAT_OSXSAVE
+        .Pae => FEAT_PAE
+        .Pge => FEAT_PGE
+        .Nx => FEAT_NX
+        .LongMode => FEAT_LONG_MODE
+        .Syscall => FEAT_SYSCALL
+        .Apic => FEAT_APIC
+        .X2Apic => FEAT_X2APIC
+        .Fsgsbase => FEAT_FSGSBASE
+        .Smep => FEAT_SMEP
+        .Smap => FEAT_SMAP
+        .Tsc => FEAT_TSC
+        .TscDeadline => FEAT_TSC_DEADLINE
+        .InvariantTsc => FEAT_INVARIANT_TSC
+        .Pcid => FEAT_PCID
+        .Invpcid => FEAT_INVPCID
+    }
+}
+
+pub fn X64FeatureSet.has(self_set: X64FeatureSet, feature: X64Feature) -> bool {
+    (self_set.bits & feature_bit(feature)) != 0
+}
+
+pub fn X64FeatureSet.has_mask(self_set: X64FeatureSet, mask: u64) -> bool {
+    (self_set.bits & mask) == mask
+}
+
+/// Pure CPUID feature decoder operating on caller-supplied leaf results.
+/// Leaves: basic0 (max basic), basic1 (leaf 1,0), basic7 (leaf 7,0),
+/// ext0 (max extended), ext1 (leaf 0x80000001,0), ext7 (leaf 0x80000007,0).
+pub fn decode_cpuid_features(
+    basic0: CpuidResult,
+    basic1: CpuidResult,
+    basic7: CpuidResult,
+    ext0: CpuidResult,
+    ext1: CpuidResult,
+    ext7: CpuidResult,
+) -> X64FeatureSet {
+    let bits: u64 = 0
+    if basic0.eax >= 1 {
+        if (basic1.edx & (1 << 4)) != 0 { bits |= FEAT_TSC }
+        if (basic1.edx & (1 << 6)) != 0 { bits |= FEAT_PAE }
+        if (basic1.edx & (1 << 9)) != 0 { bits |= FEAT_APIC }
+        if (basic1.edx & (1 << 13)) != 0 { bits |= FEAT_PGE }
+        if (basic1.edx & (1 << 25)) != 0 { bits |= FEAT_SSE }
+        if (basic1.edx & (1 << 26)) != 0 { bits |= FEAT_SSE2 }
+
+        if (basic1.ecx & (1 << 17)) != 0 { bits |= FEAT_PCID }
+        if (basic1.ecx & (1 << 21)) != 0 { bits |= FEAT_X2APIC }
+        if (basic1.ecx & (1 << 24)) != 0 { bits |= FEAT_TSC_DEADLINE }
+        if (basic1.ecx & (1 << 26)) != 0 { bits |= FEAT_XSAVE }
+        if (basic1.ecx & (1 << 27)) != 0 { bits |= FEAT_OSXSAVE }
+        if (basic1.ecx & (1 << 28)) != 0 { bits |= FEAT_AVX }
+    }
+    if basic0.eax >= 7 {
+        if (basic7.ebx & (1 << 0)) != 0 { bits |= FEAT_FSGSBASE }
+        if (basic7.ebx & (1 << 5)) != 0 { bits |= FEAT_AVX2 }
+        if (basic7.ebx & (1 << 7)) != 0 { bits |= FEAT_SMEP }
+        if (basic7.ebx & (1 << 10)) != 0 { bits |= FEAT_INVPCID }
+        if (basic7.ebx & (1 << 16)) != 0 { bits |= FEAT_AVX512 }
+        if (basic7.ebx & (1 << 20)) != 0 { bits |= FEAT_SMAP }
+    }
+    if ext0.eax >= 0x8000_0001 {
+        if (ext1.edx & (1 << 11)) != 0 { bits |= FEAT_SYSCALL }
+        if (ext1.edx & (1 << 20)) != 0 { bits |= FEAT_NX }
+        if (ext1.edx & (1 << 29)) != 0 { bits |= FEAT_LONG_MODE }
+    }
+    if ext0.eax >= 0x8000_0007 {
+        if (ext7.edx & (1 << 8)) != 0 { bits |= FEAT_INVARIANT_TSC }
+    }
+    X64FeatureSet { bits }
+}
+
+/// Decode a single feature directly from the supplied CPUID leaf snapshot.
+pub fn feature_supported_from_leaves(
+    feature: X64Feature,
+    basic0: CpuidResult,
+    basic1: CpuidResult,
+    basic7: CpuidResult,
+    ext0: CpuidResult,
+    ext1: CpuidResult,
+    ext7: CpuidResult,
+) -> bool {
+    let set = decode_cpuid_features(basic0, basic1, basic7, ext0, ext1, ext7)
+    set.has(feature)
+}
+
+/// Boot memory-map entry classification matching north-hal-x64 ABI.
+@repr(C, u32)
+@derive(Copy, Eq, Hash, Show)
+pub enum BootMemoryKind {
+    Usable
+    Reserved
+    AcpiReclaim
+    AcpiNvs
+    Mmio
+    KernelImage
+    BootServices
+    LoaderData
+    Bad
+}
+
+pub fn boot_memory_kind_to_u32(kind: BootMemoryKind) -> u32 {
+    match kind {
+        .Usable => 0
+        .Reserved => 1
+        .AcpiReclaim => 2
+        .AcpiNvs => 3
+        .Mmio => 4
+        .KernelImage => 5
+        .BootServices => 6
+        .LoaderData => 7
+        .Bad => 8
+    }
+}
+
+pub fn boot_memory_kind_from_u32(raw: u32) -> Option<BootMemoryKind> {
+    match raw {
+        0 => .Some(.Usable)
+        1 => .Some(.Reserved)
+        2 => .Some(.AcpiReclaim)
+        3 => .Some(.AcpiNvs)
+        4 => .Some(.Mmio)
+        5 => .Some(.KernelImage)
+        6 => .Some(.BootServices)
+        7 => .Some(.LoaderData)
+        8 => .Some(.Bad)
+        _ => .None
+    }
+}
+
+/// 24-byte memory-map entry passed from the boot environment.
+/// Explicit `reserved` field keeps `@repr(C, nopad)` identical to Rust's
+/// `#[repr(C)]` layout (offset 0: physical_start, 8: page_count, 16: kind, 20: pad).
+@repr(C, nopad)
+@derive(Copy, Eq, Show)
+pub struct BootMemoryDescriptor {
+    pub physical_start: u64
+    pub page_count: u64
+    pub kind: BootMemoryKind
+    pub reserved: u32 = 0
+}
+
+pub fn BootMemoryDescriptor.new(
+    physical_start: u64,
+    page_count: u64,
+    kind: BootMemoryKind,
+) -> BootMemoryDescriptor {
+    BootMemoryDescriptor { physical_start, page_count, kind, reserved: 0 }
+}
+
+pub fn BootMemoryDescriptor.byte_len(desc: BootMemoryDescriptor) -> u64 {
+    desc.page_count * 4096
+}
+
+pub fn BootMemoryDescriptor.physical_end(desc: BootMemoryDescriptor) -> u64 {
+    desc.physical_start + desc.byte_len()
+}
+
+/// Architectural CR0 bit constants.
+pub const CR0_PE: u64 = 1 << 0
+pub const CR0_MP: u64 = 1 << 1
+pub const CR0_EM: u64 = 1 << 2
+pub const CR0_TS: u64 = 1 << 3
+pub const CR0_NE: u64 = 1 << 5
+pub const CR0_WP: u64 = 1 << 16
+pub const CR0_AM: u64 = 1 << 18
+pub const CR0_NW: u64 = 1 << 29
+pub const CR0_CD: u64 = 1 << 30
+pub const CR0_PG: u64 = 1 << 31
+
+/// Architectural CR4 bit constants used by the x86-64 nucleus.
+pub const CR4_PAE: u64 = 1 << 5
+pub const CR4_PGE: u64 = 1 << 7
+pub const CR4_FSGSBASE: u64 = 1 << 16
+pub const CR4_PCIDE: u64 = 1 << 17
+pub const CR4_OSXSAVE: u64 = 1 << 18
+pub const CR4_SMEP: u64 = 1 << 20
+pub const CR4_SMAP: u64 = 1 << 21
+
+/// Architectural EFER bit constants.
+pub const EFER_SCE: u64 = 1 << 0
+pub const EFER_LME: u64 = 1 << 8
+pub const EFER_LMA: u64 = 1 << 10
+pub const EFER_NXE: u64 = 1 << 11
+
+/// Common RFLAGS bit constants.
+pub const RFLAGS_CF: u64 = 1 << 0
+pub const RFLAGS_RESERVED1: u64 = 1 << 1
+pub const RFLAGS_PF: u64 = 1 << 2
+pub const RFLAGS_AF: u64 = 1 << 4
+pub const RFLAGS_ZF: u64 = 1 << 6
+pub const RFLAGS_SF: u64 = 1 << 7
+pub const RFLAGS_TF: u64 = 1 << 8
+pub const RFLAGS_IF: u64 = 1 << 9
+pub const RFLAGS_DF: u64 = 1 << 10
+pub const RFLAGS_OF: u64 = 1 << 11
+pub const RFLAGS_IOPL_MASK: u64 = 3 << 12
+pub const RFLAGS_NT: u64 = 1 << 14
+pub const RFLAGS_RF: u64 = 1 << 16
+pub const RFLAGS_AC: u64 = 1 << 18
+pub const RFLAGS_ID: u64 = 1 << 21

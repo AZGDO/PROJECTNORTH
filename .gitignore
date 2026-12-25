@@ -22,3 +22,11 @@ __pycache__/
 .pytest_cache/
 out/
 build/
+.blood/
+blood/build/
+blood/.blood/
+*.o
+*.obj
+*.lib
+*.fd
+*.log

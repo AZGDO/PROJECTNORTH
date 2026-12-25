@@ -1,0 +1,656 @@
+namespace north_ke
+
+// Core NT dispatcher objects: Event, Semaphore, Mutant, Timer / Timer2.
+// Pure Copy, zero-heap, fixed-capacity FIFO wait queues integrated with Scheduler.
+
+@derive(Copy, Eq)
+pub struct Event {
+    pub event_type: u32
+    pub signaled: bool
+    pub waiters: [u32; 8]
+}
+
+pub fn Event.new(event_type: u32, initial_state: bool) -> Result<Event, u32> {
+    if event_type != EVENT_TYPE_NOTIFICATION && event_type != EVENT_TYPE_SYNCHRONIZATION {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(Event {
+        event_type: event_type,
+        signaled: initial_state,
+        waiters: [NO_SLOT; 8],
+    })
+}
+
+pub fn Event.is_signaled(ev: Event) -> bool {
+    ev.signaled
+}
+
+pub fn Event.waiter_count(ev: Event) -> u32 {
+    let c: u32 = 0u32
+    for i in 0u64..MAX_WAITERS {
+        if ev.waiters[i] != NO_SLOT { c += 1u32 }
+    }
+    c
+}
+
+pub fn Event.queue_waiter(mut ev: Event, thread: u32) -> u32 {
+    for i in 0u64..MAX_WAITERS {
+        if ev.waiters[i] == thread {
+            return STATUS_INVALID_PARAMETER
+        }
+    }
+    for i in 0u64..MAX_WAITERS {
+        if ev.waiters[i] == NO_SLOT {
+            ev.waiters[i] = thread
+            return STATUS_SUCCESS
+        }
+    }
+    STATUS_INSUFFICIENT_RESOURCES
+}
+
+pub fn Event.remove_waiter(mut ev: Event, thread: u32) -> bool {
+    for i in 0u64..MAX_WAITERS {
+        if ev.waiters[i] == thread {
+            ev.waiters[i] = NO_SLOT
+            return true
+        }
+    }
+    false
+}
+
+/// Set the event and wake eligible waiters. Returns (previous_state, woken_count).
+pub fn Event.set_previous(mut ev: Event, mut sched: Scheduler) -> (bool, u32) {
+    let prev = ev.signaled
+    ev.signaled = true
+    let woken: u32 = 0u32
+    if ev.event_type == EVENT_TYPE_NOTIFICATION {
+        for i in 0u64..MAX_WAITERS {
+            let t = ev.waiters[i]
+            if t != NO_SLOT {
+                ev.waiters[i] = NO_SLOT
+                let _ = sched.wake(t)
+                woken += 1u32
+            }
+        }
+    } else {
+        for i in 0u64..MAX_WAITERS {
+            let t = ev.waiters[i]
+            if t != NO_SLOT {
+                ev.waiters[i] = NO_SLOT
+                let _ = sched.wake(t)
+                ev.signaled = false
+                woken = 1u32
+                break
+            }
+        }
+    }
+    (prev, woken)
+}
+
+pub fn Event.set(mut ev: Event, mut sched: Scheduler) -> u32 {
+    let (_, woken) = ev.set_previous(mut sched)
+    woken
+}
+
+/// Set the event and boost each woken non-realtime thread's priority up to `min(base+boost, 15)`.
+pub fn Event.set_boost(mut ev: Event, mut sched: Scheduler, boost: u8) -> (bool, u32) {
+    let prev = ev.signaled
+    ev.signaled = true
+    let woken: u32 = 0u32
+    if ev.event_type == EVENT_TYPE_NOTIFICATION {
+        for i in 0u64..MAX_WAITERS {
+            let t = ev.waiters[i]
+            if t != NO_SLOT {
+                ev.waiters[i] = NO_SLOT
+                let _ = sched.wake(t)
+                if t.to_u64() < MAX_THREADS && sched.threads[t].base_priority < 16u8 {
+                    let target: u8 = sched.threads[t].base_priority + boost
+                    let capped: u8 = if target > 15u8 { 15u8 } else { target }
+                    if capped > sched.threads[t].priority {
+                        let _ = sched.set_priority(t, capped)
+                    }
+                }
+                woken += 1u32
+            }
+        }
+    } else {
+        for i in 0u64..MAX_WAITERS {
+            let t = ev.waiters[i]
+            if t != NO_SLOT {
+                ev.waiters[i] = NO_SLOT
+                let _ = sched.wake(t)
+                if t.to_u64() < MAX_THREADS && sched.threads[t].base_priority < 16u8 {
+                    let target: u8 = sched.threads[t].base_priority + boost
+                    let capped: u8 = if target > 15u8 { 15u8 } else { target }
+                    if capped > sched.threads[t].priority {
+                        let _ = sched.set_priority(t, capped)
+                    }
+                }
+                ev.signaled = false
+                woken = 1u32
+                break
+            }
+        }
+    }
+    (prev, woken)
+}
+
+/// Reset / clear the event, returning its previous state.
+pub fn Event.reset(mut ev: Event) -> bool {
+    let prev = ev.signaled
+    ev.signaled = false
+    prev
+}
+
+pub fn Event.clear(mut ev: Event) {
+    ev.signaled = false
+}
+
+/// Pulse the event: wake eligible waiters and leave the event unsignaled.
+pub fn Event.pulse(mut ev: Event, mut sched: Scheduler) -> (bool, u32) {
+    let prev = ev.signaled
+    let woken: u32 = 0u32
+    if ev.event_type == EVENT_TYPE_NOTIFICATION {
+        for i in 0u64..MAX_WAITERS {
+            let t = ev.waiters[i]
+            if t != NO_SLOT {
+                ev.waiters[i] = NO_SLOT
+                let _ = sched.wake(t)
+                woken += 1u32
+            }
+        }
+    } else {
+        for i in 0u64..MAX_WAITERS {
+            let t = ev.waiters[i]
+            if t != NO_SLOT {
+                ev.waiters[i] = NO_SLOT
+                let _ = sched.wake(t)
+                woken = 1u32
+                break
+            }
+        }
+    }
+    ev.signaled = false
+    (prev, woken)
+}
+
+pub fn Event.wait(mut ev: Event, mut sched: Scheduler) -> u32 {
+    let cur = sched.current
+    if cur == NO_SLOT {
+        return STATUS_UNSUCCESSFUL
+    }
+    if ev.signaled {
+        if ev.event_type == EVENT_TYPE_SYNCHRONIZATION {
+            ev.signaled = false
+        }
+        return STATUS_WAIT_0
+    }
+    let qr = ev.queue_waiter(cur)
+    if qr != STATUS_SUCCESS {
+        return qr
+    }
+    match sched.block_current() {
+        .Ok(_) => STATUS_PENDING,
+        .Err(e) => {
+            let _ = ev.remove_waiter(cur)
+            e
+        }
+    }
+}
+
+pub fn Event.wait_timeout(mut ev: Event, mut sched: Scheduler, now: u64, timeout_ticks: u64, alertable: bool) -> u32 {
+    let cur = sched.current
+    if cur == NO_SLOT {
+        return STATUS_UNSUCCESSFUL
+    }
+    if ev.signaled {
+        if ev.event_type == EVENT_TYPE_SYNCHRONIZATION {
+            ev.signaled = false
+        }
+        return STATUS_WAIT_0
+    }
+    if timeout_ticks == 0u64 {
+        return STATUS_TIMEOUT
+    }
+    if alertable && sched.threads[cur].alerted {
+        sched.threads[cur].alerted = false
+        return STATUS_ALERTED
+    }
+    let qr = ev.queue_waiter(cur)
+    if qr != STATUS_SUCCESS {
+        return qr
+    }
+    let deadline = if timeout_ticks == NO_DEADLINE {
+        NO_DEADLINE
+    } else if timeout_ticks > (NO_DEADLINE - 1u64 - now) {
+        NO_DEADLINE - 1u64
+    } else {
+        now + timeout_ticks
+    }
+    match sched.block_current_with_deadline(deadline, alertable) {
+        .Ok(_) => STATUS_PENDING,
+        .Err(e) => {
+            let _ = ev.remove_waiter(cur)
+            e
+        }
+    }
+}
+
+// ---------- Semaphore ----------
+
+@derive(Copy, Eq)
+pub struct Semaphore {
+    pub count: u32
+    pub limit: u32
+    pub waiters: [u32; 8]
+}
+
+pub fn Semaphore.new(initial_count: u32, maximum_count: u32) -> Result<Semaphore, u32> {
+    if maximum_count == 0u32 || initial_count > maximum_count {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(Semaphore {
+        count: initial_count,
+        limit: maximum_count,
+        waiters: [NO_SLOT; 8],
+    })
+}
+
+pub fn Semaphore.waiter_count(sem: Semaphore) -> u32 {
+    let c: u32 = 0u32
+    for i in 0u64..MAX_WAITERS {
+        if sem.waiters[i] != NO_SLOT { c += 1u32 }
+    }
+    c
+}
+
+pub fn Semaphore.queue_waiter(mut sem: Semaphore, thread: u32) -> u32 {
+    for i in 0u64..MAX_WAITERS {
+        if sem.waiters[i] == thread {
+            return STATUS_INVALID_PARAMETER
+        }
+    }
+    for i in 0u64..MAX_WAITERS {
+        if sem.waiters[i] == NO_SLOT {
+            sem.waiters[i] = thread
+            return STATUS_SUCCESS
+        }
+    }
+    STATUS_INSUFFICIENT_RESOURCES
+}
+
+pub fn Semaphore.remove_waiter(mut sem: Semaphore, thread: u32) -> bool {
+    for i in 0u64..MAX_WAITERS {
+        if sem.waiters[i] == thread {
+            sem.waiters[i] = NO_SLOT
+            return true
+        }
+    }
+    false
+}
+
+pub fn Semaphore.wait(mut sem: Semaphore, mut sched: Scheduler) -> u32 {
+    let cur = sched.current
+    if cur == NO_SLOT {
+        return STATUS_UNSUCCESSFUL
+    }
+    if sem.count != 0u32 {
+        sem.count -= 1u32
+        return STATUS_WAIT_0
+    }
+    let qr = sem.queue_waiter(cur)
+    if qr != STATUS_SUCCESS {
+        return qr
+    }
+    match sched.block_current() {
+        .Ok(_) => STATUS_PENDING,
+        .Err(e) => {
+            let _ = sem.remove_waiter(cur)
+            e
+        }
+    }
+}
+
+/// Release `release_count` units; rejects 0 and limit overflow. Returns previous count.
+pub fn Semaphore.release(mut sem: Semaphore, mut sched: Scheduler, release_count: u32) -> Result<u32, u32> {
+    if release_count == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if release_count > (sem.limit - sem.count) {
+        return .Err(STATUS_SEMAPHORE_LIMIT_EXCEEDED)
+    }
+    let prev = sem.count
+    sem.count += release_count
+    for i in 0u64..MAX_WAITERS {
+        if sem.count == 0u32 { break }
+        let t = sem.waiters[i]
+        if t != NO_SLOT {
+            sem.waiters[i] = NO_SLOT
+            let _ = sched.wake(t)
+            sem.count -= 1u32
+        }
+    }
+    .Ok(prev)
+}
+
+// ---------- Mutant ----------
+
+@derive(Copy, Eq)
+pub struct Mutant {
+    pub owner: u32
+    pub recursion: u32
+    pub abandoned: bool
+    pub waiters: [u32; 8]
+}
+
+pub fn Mutant.new() -> Mutant {
+    Mutant {
+        owner: NO_SLOT,
+        recursion: 0u32,
+        abandoned: false,
+        waiters: [NO_SLOT; 8],
+    }
+}
+
+pub fn Mutant.with_initial_owner(thread: u32) -> Mutant {
+    Mutant {
+        owner: thread,
+        recursion: 1u32,
+        abandoned: false,
+        waiters: [NO_SLOT; 8],
+    }
+}
+
+pub fn Mutant.waiter_count(m: Mutant) -> u32 {
+    let c: u32 = 0u32
+    for i in 0u64..MAX_WAITERS {
+        if m.waiters[i] != NO_SLOT { c += 1u32 }
+    }
+    c
+}
+
+pub fn Mutant.queue_waiter(mut m: Mutant, thread: u32) -> u32 {
+    for i in 0u64..MAX_WAITERS {
+        if m.waiters[i] == thread {
+            return STATUS_INVALID_PARAMETER
+        }
+    }
+    for i in 0u64..MAX_WAITERS {
+        if m.waiters[i] == NO_SLOT {
+            m.waiters[i] = thread
+            return STATUS_SUCCESS
+        }
+    }
+    STATUS_INSUFFICIENT_RESOURCES
+}
+
+pub fn Mutant.remove_waiter(mut m: Mutant, thread: u32) -> bool {
+    for i in 0u64..MAX_WAITERS {
+        if m.waiters[i] == thread {
+            m.waiters[i] = NO_SLOT
+            return true
+        }
+    }
+    false
+}
+
+/// NT Mutant query state: count is 1 when unowned, -(recursion-1) when owned (0 for depth 1).
+pub fn Mutant.signal_count(m: Mutant) -> i32 {
+    if m.owner == NO_SLOT {
+        1i32
+    } else {
+        1i32 - m.recursion.to_i32()
+    }
+}
+
+pub fn Mutant.wait(mut m: Mutant, mut sched: Scheduler) -> u32 {
+    let cur = sched.current
+    if cur == NO_SLOT {
+        return STATUS_UNSUCCESSFUL
+    }
+    if m.owner == NO_SLOT {
+        m.owner = cur
+        m.recursion = 1u32
+        if m.abandoned {
+            m.abandoned = false
+            return STATUS_ABANDONED_WAIT_0
+        }
+        return STATUS_WAIT_0
+    }
+    if m.owner == cur {
+        if m.recursion == 0xFFFF_FFFFu32 {
+            return STATUS_INTEGER_OVERFLOW
+        }
+        m.recursion += 1u32
+        return STATUS_WAIT_0
+    }
+    let qr = m.queue_waiter(cur)
+    if qr != STATUS_SUCCESS {
+        return qr
+    }
+    match sched.block_current() {
+        .Ok(_) => STATUS_PENDING,
+        .Err(e) => {
+            let _ = m.remove_waiter(cur)
+            e
+        }
+    }
+}
+
+/// Release one recursion level. Returns NT-style previous count (1 - recursion before release).
+pub fn Mutant.release_previous(mut m: Mutant, thread: u32, mut sched: Scheduler) -> Result<i32, u32> {
+    if m.owner != thread || m.recursion == 0u32 {
+        return .Err(STATUS_MUTANT_NOT_OWNED)
+    }
+    let prev = m.signal_count()
+    m.recursion -= 1u32
+    if m.recursion == 0u32 {
+        m.owner = NO_SLOT
+        for i in 0u64..MAX_WAITERS {
+            let t = m.waiters[i]
+            if t != NO_SLOT {
+                m.waiters[i] = NO_SLOT
+                let _ = sched.wake(t)
+                break
+            }
+        }
+    }
+    .Ok(prev)
+}
+
+/// Abandon mutant owned by a terminating thread; preserves one-shot abandoned state.
+pub fn Mutant.abandon(mut m: Mutant, thread: u32, mut sched: Scheduler) -> Result<bool, u32> {
+    if m.owner != thread {
+        return .Err(STATUS_MUTANT_NOT_OWNED)
+    }
+    let woke = false
+    for i in 0u64..MAX_WAITERS {
+        let t = m.waiters[i]
+        if t != NO_SLOT {
+            m.waiters[i] = NO_SLOT
+            let _ = sched.wake_with_status(t, STATUS_ABANDONED_WAIT_0)
+            woke = true
+            break
+        }
+    }
+    m.owner = NO_SLOT
+    m.recursion = 0u32
+    m.abandoned = true
+    .Ok(woke)
+}
+
+// ---------- Timer & Timer2 ----------
+
+@derive(Copy, Eq)
+pub struct Timer {
+    pub timer_type: u32
+    pub due_tick: u64
+    pub period_ticks: u64
+    pub tolerable_delay_ticks: u64
+    pub signaled: bool
+    pub is_timer2: bool
+    pub waiters: [u32; 8]
+}
+
+pub fn Timer.new(timer_type: u32) -> Result<Timer, u32> {
+    if timer_type != TIMER_TYPE_NOTIFICATION && timer_type != TIMER_TYPE_SYNCHRONIZATION {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(Timer {
+        timer_type: timer_type,
+        due_tick: NO_DEADLINE,
+        period_ticks: 0u64,
+        tolerable_delay_ticks: 0u64,
+        signaled: false,
+        is_timer2: false,
+        waiters: [NO_SLOT; 8],
+    })
+}
+
+pub fn Timer.new_timer2(timer_type: u32) -> Result<Timer, u32> {
+    match Timer.new(timer_type) {
+        .Err(e) => .Err(e),
+        .Ok(t) => .Ok(Timer { is_timer2: true, ..t }),
+    }
+}
+
+pub fn Timer.is_armed(t: Timer) -> bool {
+    t.due_tick != NO_DEADLINE
+}
+
+pub fn Timer.remaining_ticks(t: Timer, now: u64) -> u64 {
+    if t.due_tick == NO_DEADLINE {
+        return 0u64
+    }
+    if t.due_tick <= now { 0u64 } else { t.due_tick - now }
+}
+
+pub fn Timer.waiter_count(t: Timer) -> u32 {
+    let c: u32 = 0u32
+    for i in 0u64..MAX_WAITERS {
+        if t.waiters[i] != NO_SLOT { c += 1u32 }
+    }
+    c
+}
+
+pub fn Timer.queue_waiter(mut t: Timer, thread: u32) -> u32 {
+    for i in 0u64..MAX_WAITERS {
+        if t.waiters[i] == thread {
+            return STATUS_INVALID_PARAMETER
+        }
+    }
+    for i in 0u64..MAX_WAITERS {
+        if t.waiters[i] == NO_SLOT {
+            t.waiters[i] = thread
+            return STATUS_SUCCESS
+        }
+    }
+    STATUS_INSUFFICIENT_RESOURCES
+}
+
+pub fn Timer.remove_waiter(mut t: Timer, thread: u32) -> bool {
+    for i in 0u64..MAX_WAITERS {
+        if t.waiters[i] == thread {
+            t.waiters[i] = NO_SLOT
+            return true
+        }
+    }
+    false
+}
+
+/// Set one-shot or periodic relative expiration; rearms timer to nonsignaled.
+pub fn Timer.set_relative(mut t: Timer, now: u64, due_in_ticks: u64, period_ticks: u64) -> Result<bool, u32> {
+    if due_in_ticks >= (NO_DEADLINE - now) {
+        return .Err(STATUS_INTEGER_OVERFLOW)
+    }
+    let prev = t.signaled
+    t.due_tick = now + due_in_ticks
+    t.period_ticks = period_ticks
+    t.signaled = false
+    .Ok(prev)
+}
+
+/// SetTimer2 variant carrying tolerable delay slack.
+pub fn Timer.set_timer2(mut t: Timer, now: u64, due_in_ticks: u64, period_ticks: u64, tolerable_delay_ticks: u64) -> Result<bool, u32> {
+    if !t.is_timer2 {
+        return .Err(STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    t.tolerable_delay_ticks = tolerable_delay_ticks
+    t.set_relative(now, due_in_ticks, period_ticks)
+}
+
+/// Cancel future expirations, returning previous signal state.
+pub fn Timer.cancel(mut t: Timer) -> bool {
+    let prev = t.signaled
+    t.due_tick = NO_DEADLINE
+    t.period_ticks = 0u64
+    prev
+}
+
+pub fn Timer.wait(mut t: Timer, mut sched: Scheduler) -> u32 {
+    let cur = sched.current
+    if cur == NO_SLOT {
+        return STATUS_UNSUCCESSFUL
+    }
+    if t.signaled {
+        if t.timer_type == TIMER_TYPE_SYNCHRONIZATION {
+            t.signaled = false
+        }
+        return STATUS_WAIT_0
+    }
+    let qr = t.queue_waiter(cur)
+    if qr != STATUS_SUCCESS {
+        return qr
+    }
+    match sched.block_current() {
+        .Ok(_) => STATUS_PENDING,
+        .Err(e) => {
+            let _ = t.remove_waiter(cur)
+            e
+        }
+    }
+}
+
+/// Expire timer if due at `now`. Returns true when expiration fired.
+pub fn Timer.expire_due(mut t: Timer, now: u64, mut sched: Scheduler) -> bool {
+    if t.due_tick == NO_DEADLINE || t.due_tick > now {
+        return false
+    }
+    t.signaled = true
+    if t.timer_type == TIMER_TYPE_NOTIFICATION {
+        for i in 0u64..MAX_WAITERS {
+            let w = t.waiters[i]
+            if w != NO_SLOT {
+                t.waiters[i] = NO_SLOT
+                let _ = sched.wake(w)
+            }
+        }
+    } else {
+        for i in 0u64..MAX_WAITERS {
+            let w = t.waiters[i]
+            if w != NO_SLOT {
+                t.waiters[i] = NO_SLOT
+                let _ = sched.wake(w)
+                t.signaled = false
+                break
+            }
+        }
+    }
+    if t.period_ticks == 0u64 {
+        t.due_tick = NO_DEADLINE
+    } else {
+        let next = t.due_tick
+        loop (cur: u64 = next) {
+            if cur > now {
+                t.due_tick = cur
+                break
+            }
+            if t.period_ticks >= (NO_DEADLINE - cur) {
+                t.due_tick = NO_DEADLINE - 1u64
+                break
+            }
+            continue(cur + t.period_ticks)
+        }
+    }
+    true
+}

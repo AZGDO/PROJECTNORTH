@@ -1,0 +1,562 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Comprehensive test suite for north_misc (status, KTM, system_ext, system_info).
+
+namespace north_misc.tests
+
+priv fn read_u16_le(b: [u8], off: u64) -> u16 {
+    b[off].to_u16() | (b[off + 1].to_u16() << 8)
+}
+
+priv fn read_u32_le(b: [u8], off: u64) -> u32 {
+    b[off].to_u32()
+        | (b[off + 1].to_u32() << 8)
+        | (b[off + 2].to_u32() << 16)
+        | (b[off + 3].to_u32() << 24)
+}
+
+priv fn read_u64_le(b: [u8], off: u64) -> u64 {
+    b[off].to_u64()
+        | (b[off + 1].to_u64() << 8)
+        | (b[off + 2].to_u64() << 16)
+        | (b[off + 3].to_u64() << 24)
+        | (b[off + 4].to_u64() << 32)
+        | (b[off + 5].to_u64() << 40)
+        | (b[off + 6].to_u64() << 48)
+        | (b[off + 7].to_u64() << 56)
+}
+
+test "status classification matches Windows NTSTATUS layout" {
+    assert north_misc.status.status_is_success(north_misc.status.STATUS_SUCCESS)
+    assert !north_misc.status.status_is_error(north_misc.status.STATUS_SUCCESS)
+    assert north_misc.status.status_is_success(north_misc.status.STATUS_TIMEOUT)
+    assert north_misc.status.status_is_warning(north_misc.status.STATUS_DATATYPE_MISALIGNMENT)
+    assert north_misc.status.status_is_warning(north_misc.status.STATUS_NO_MORE_ENTRIES)
+    assert north_misc.status.status_is_error(north_misc.status.STATUS_INVALID_PARAMETER)
+    assert north_misc.status.status_severity(north_misc.status.STATUS_INFO_LENGTH_MISMATCH) == 3
+    assert north_misc.status.status_is_error(north_misc.status.STATUS_TRANSACTION_ALREADY_COMMITTED)
+}
+
+test "ABI struct byte sizes match Windows x64 layouts" {
+    assert std.mem.size_of<north_misc.ktm.TmBasicInfo>() == 32
+    assert std.mem.size_of<north_misc.ktm.TxBasicInfo>() == 24
+    assert std.mem.size_of<north_misc.ktm.TxPropertiesInfo>() == 32
+    assert std.mem.size_of<north_misc.system_info.SystemBasicInfo>() == 64
+    assert std.mem.size_of<north_misc.system_info.SystemProcessorInfo>() == 12
+    assert std.mem.size_of<north_misc.system_info.SystemTimeOfDayInfo>() == 48
+    assert std.mem.size_of<north_misc.system_info.SystemKernelDebuggerInfo>() == 2
+    assert std.mem.size_of<north_misc.system_info.SystemCodeIntegrityInfo>() == 8
+    assert std.mem.size_of<north_misc.system_info.SystemRegistryQuotaInfo>() == 16
+    assert std.mem.size_of<north_misc.system_info.SystemProcessorPerfInfo>() == 48
+}
+
+test "KTM transaction manager, transaction commit/rollback, and query paths" {
+    let tbl: north_misc.ktm.KtmTable = north_misc.ktm.KtmTable.new()
+    // Null output pointer rejected first
+    let bad_out = north_misc.ktm.create_transaction_manager(mut tbl, false, 0x1F, false, north_misc.ktm.TRANSACTION_MANAGER_VOLATILE)
+    assert bad_out.status == north_misc.status.STATUS_ACCESS_VIOLATION
+    // Volatile TM with log rejected
+    let bad_vol = north_misc.ktm.create_transaction_manager(mut tbl, true, 0x1F, true, north_misc.ktm.TRANSACTION_MANAGER_VOLATILE)
+    assert bad_vol.status == north_misc.status.STATUS_INVALID_PARAMETER
+    // Non-volatile TM without log rejected
+    let bad_log = north_misc.ktm.create_transaction_manager(mut tbl, true, 0x1F, false, 0)
+    assert bad_log.status == north_misc.status.STATUS_INVALID_PARAMETER
+
+    // Create volatile TM
+    let tm_res = north_misc.ktm.create_transaction_manager(mut tbl, true, 0x1F, false, north_misc.ktm.TRANSACTION_MANAGER_VOLATILE)
+    assert tm_res.status == north_misc.status.STATUS_SUCCESS
+    let tm_h: u64 = tm_res.handle
+    assert north_misc.ktm.handle_tag(tbl, tm_h) == north_misc.ktm.KTM_TAG_TM
+
+    // Query TM with short buffer returns INFO_LENGTH_MISMATCH + required size
+    let tm_buf: [u8; 32] = [0; 32]
+    let short_q = north_misc.ktm.query_transaction_manager(tbl, tm_h, north_misc.ktm.TM_INFO_BASIC, true, 16, mut tm_buf[0..32])
+    assert short_q.status == north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+    assert short_q.return_length == 32
+
+    // Create transaction and query initial state
+    let tx_res = north_misc.ktm.create_transaction(mut tbl, true, 0x1F, tm_h, false, 0, 2, 0, -1000)
+    assert tx_res.status == north_misc.status.STATUS_SUCCESS
+    let tx_h: u64 = tx_res.handle
+
+    let out0 = north_misc.ktm.query_transaction_outcome(tbl, tx_h)
+    assert out0.0 == north_misc.status.STATUS_SUCCESS
+    assert out0.1 == north_misc.ktm.TX_OUTCOME_UNDECIDED
+
+    // Commit on non-transaction handle yields OBJECT_TYPE_MISMATCH
+    assert north_misc.ktm.commit_transaction(mut tbl, tm_h) == north_misc.status.STATUS_OBJECT_TYPE_MISMATCH
+
+    // Valid TM query sees 1 active transaction
+    let ok_tm_q = north_misc.ktm.query_transaction_manager(tbl, tm_h, north_misc.ktm.TM_INFO_BASIC, true, 32, mut tm_buf[0..32])
+    assert ok_tm_q.status == north_misc.status.STATUS_SUCCESS
+    assert ok_tm_q.return_length == 32
+    assert read_u32_le(tm_buf[0..32], 24) == 1
+    assert read_u32_le(tm_buf[0..32], 28) == 1
+
+    // Open TM by identity
+    let tm_lo: u64 = read_u64_le(tm_buf[0..32], 0)
+    let tm_hi: u64 = read_u64_le(tm_buf[0..32], 8)
+    let reopened = north_misc.ktm.open_transaction_manager(mut tbl, true, 0x01, tm_lo, tm_hi, true)
+    assert reopened.status == north_misc.status.STATUS_SUCCESS
+    assert reopened.handle == tm_h
+
+    // Commit transaction, double-commit rejected, rollback after commit rejected
+    assert north_misc.ktm.commit_transaction(mut tbl, tx_h) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.commit_transaction(mut tbl, tx_h) == north_misc.status.STATUS_TRANSACTION_ALREADY_COMMITTED
+    assert north_misc.ktm.rollback_transaction(mut tbl, tx_h) == north_misc.status.STATUS_TRANSACTION_ALREADY_COMMITTED
+
+    // Query committed transaction
+    let tx_buf: [u8; 32] = [0; 32]
+    let tx_q = north_misc.ktm.query_transaction(tbl, tx_h, north_misc.ktm.TX_INFO_BASIC, true, 24, mut tx_buf[0..32])
+    assert tx_q.status == north_misc.status.STATUS_SUCCESS
+    assert read_u32_le(tx_buf[0..32], 16) == north_misc.ktm.TX_STATE_COMMITTED_NOTIFY
+    assert read_u32_le(tx_buf[0..32], 20) == north_misc.ktm.TX_OUTCOME_COMMITTED
+
+    // Second tx rolled back
+    let tx2 = north_misc.ktm.create_transaction(mut tbl, true, 0x1F, tm_h, false, 0, 0, 0, 0)
+    assert tx2.status == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.rollback_transaction(mut tbl, tx2.handle) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.rollback_transaction(mut tbl, tx2.handle) == north_misc.status.STATUS_TRANSACTION_ALREADY_ABORTED
+    let out2 = north_misc.ktm.query_transaction_outcome(tbl, tx2.handle)
+    assert out2.1 == north_misc.ktm.TX_OUTCOME_ABORTED
+
+    // Recovery info shows 1 commit
+    let rec_q = north_misc.ktm.query_transaction_manager(tbl, tm_h, north_misc.ktm.TM_INFO_RECOVERY_INFORMATION, true, 8, mut tm_buf[0..32])
+    assert rec_q.status == north_misc.status.STATUS_SUCCESS
+    assert read_u64_le(tm_buf[0..32], 0) == 1
+}
+
+test "KTM resource manager and enlistment lifecycle validation" {
+    let tbl: north_misc.ktm.KtmTable = north_misc.ktm.KtmTable.new()
+    let tm = north_misc.ktm.create_transaction_manager(mut tbl, true, 0x1F, false, north_misc.ktm.TRANSACTION_MANAGER_VOLATILE)
+    assert tm.status == north_misc.status.STATUS_SUCCESS
+    let tx = north_misc.ktm.create_transaction(mut tbl, true, 0x1F, tm.handle, false, 0, 0, 0, 0)
+    assert tx.status == north_misc.status.STATUS_SUCCESS
+
+    // Wrong handle type for RM rejected
+    let bad_rm = north_misc.ktm.create_resource_manager(mut tbl, true, 0x1F, tx.handle, north_misc.ktm.RESOURCE_MANAGER_VOLATILE)
+    assert bad_rm.status == north_misc.status.STATUS_OBJECT_TYPE_MISMATCH
+
+    let rm = north_misc.ktm.create_resource_manager(mut tbl, true, 0x1F, tm.handle, north_misc.ktm.RESOURCE_MANAGER_VOLATILE)
+    assert rm.status == north_misc.status.STATUS_SUCCESS
+
+    // Zero notification mask rejected
+    let bad_en = north_misc.ktm.create_enlistment(mut tbl, true, 0x1F, rm.handle, tx.handle, 0)
+    assert bad_en.status == north_misc.status.STATUS_INVALID_PARAMETER
+
+    let en = north_misc.ktm.create_enlistment(mut tbl, true, 0x1F, rm.handle, tx.handle, 0x07)
+    assert en.status == north_misc.status.STATUS_SUCCESS
+
+    // Commit before prepare rejected
+    assert north_misc.ktm.commit_enlistment(mut tbl, en.handle) == north_misc.status.STATUS_TRANSACTION_REQUEST_NOT_VALID
+    assert north_misc.ktm.prepare_enlistment(mut tbl, en.handle) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.prepare_enlistment(mut tbl, en.handle) == north_misc.status.STATUS_TRANSACTION_REQUEST_NOT_VALID
+    assert north_misc.ktm.commit_enlistment(mut tbl, en.handle) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.rollback_enlistment(mut tbl, en.handle) == north_misc.status.STATUS_TRANSACTION_ALREADY_COMMITTED
+
+    // Closing handles works and second close fails
+    assert north_misc.ktm.close_ktm_handle(mut tbl, en.handle) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.close_ktm_handle(mut tbl, en.handle) == north_misc.status.STATUS_INVALID_HANDLE
+}
+
+test "system_ext power, sysenv, boot, LKG, and serialize validation" {
+    let st: north_misc.system_ext.SystemExtState = north_misc.system_ext.SystemExtState.new()
+    let pbuf: [u8; 64] = [0xAA; 64]
+
+    // Power info: zero length invalid, unknown class BUFFER_TOO_SMALL, known class zero-fills
+    let p_zero = north_misc.system_ext.power_information(4, 0, mut pbuf[0..64])
+    assert p_zero.0 == north_misc.status.STATUS_INVALID_PARAMETER
+    let p_unk = north_misc.system_ext.power_information(99, 64, mut pbuf[0..64])
+    assert p_unk.0 == north_misc.status.STATUS_BUFFER_TOO_SMALL
+    let p_ok = north_misc.system_ext.power_information(north_misc.system_ext.POWER_INFO_SYSTEM_EXECUTION_STATE, 16, mut pbuf[0..64])
+    assert p_ok.0 == north_misc.status.STATUS_SUCCESS
+    assert p_ok.1 == 16
+    assert pbuf[0] == 0
+    assert pbuf[15] == 0
+    assert pbuf[16] == 0xAA
+
+    // Unprivileged power action, sysenv, boot, LKG, serialize return PRIVILEGE_NOT_HELD
+    assert north_misc.system_ext.initiate_power_action(mut st, north_misc.system_ext.POWER_ACTION_SHUTDOWN, 4, 0, false) == north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    assert north_misc.system_ext.query_system_environment_value(st, false, true, 1).status == north_misc.status.STATUS_ACCESS_VIOLATION
+    assert north_misc.system_ext.query_system_environment_value(st, true, true, 1).status == north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    assert north_misc.system_ext.set_system_environment_value(mut st, true, true, 1, 42, 8, 1) == north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    assert north_misc.system_ext.enumerate_system_environment_values_ex(st, false).0 == north_misc.status.STATUS_ACCESS_VIOLATION
+    assert north_misc.system_ext.enumerate_system_environment_values_ex(st, true).0 == north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    assert north_misc.system_ext.query_boot_entry_order(st, false).0 == north_misc.status.STATUS_ACCESS_VIOLATION
+    assert north_misc.system_ext.query_boot_entry_order(st, true).0 == north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    assert north_misc.system_ext.serialize_boot(mut st) == north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    assert north_misc.system_ext.enable_last_known_good(mut st) == north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    assert north_misc.system_ext.disable_last_known_good(mut st) == north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+
+    // Grant privileges and exercise stateful success paths
+    st.privileges = north_misc.system_ext.PRIV_SHUTDOWN
+        | north_misc.system_ext.PRIV_SYSTEM_ENVIRONMENT
+        | north_misc.system_ext.PRIV_TCB
+    assert north_misc.system_ext.initiate_power_action(mut st, north_misc.system_ext.POWER_ACTION_SHUTDOWN_RESET, 4, 0, false) == north_misc.status.STATUS_SUCCESS
+    assert st.last_power_action == north_misc.system_ext.POWER_ACTION_SHUTDOWN_RESET
+    assert north_misc.system_ext.set_system_environment_value(mut st, true, true, 0xCAFE, 0x1234, 8, 1) == north_misc.status.STATUS_SUCCESS
+    let qv = north_misc.system_ext.query_system_environment_value(st, true, true, 0xCAFE)
+    assert qv.status == north_misc.status.STATUS_SUCCESS
+    assert qv.value == 0x1234
+    assert north_misc.system_ext.enumerate_system_environment_values_ex(st, true).1 == 1
+    assert north_misc.system_ext.add_boot_entry(mut st, 1, 0, 1, 0xBEEF) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.enumerate_boot_entries(st, true).1 == 1
+    assert north_misc.system_ext.serialize_boot(mut st) == north_misc.status.STATUS_SUCCESS
+    assert st.boot_serialized
+    assert north_misc.system_ext.enable_last_known_good(mut st) == north_misc.status.STATUS_SUCCESS
+    assert st.lkg_enabled
+    assert north_misc.system_ext.disable_last_known_good(mut st) == north_misc.status.STATUS_SUCCESS
+    assert !st.lkg_enabled
+}
+
+test "system_ext locale, MUI, license, profile, trace, partition, enclave" {
+    let st: north_misc.system_ext.SystemExtState = north_misc.system_ext.SystemExtState.new()
+
+    // Locale & UI language
+    assert north_misc.system_ext.query_default_locale(st, false, false).0 == north_misc.status.STATUS_ACCESS_VIOLATION
+    assert north_misc.system_ext.query_default_locale(st, false, true).1 == 0x0409
+    assert north_misc.system_ext.query_default_ui_language(st, true).1 == 0x0409
+    assert north_misc.system_ext.query_install_ui_language(st, true).1 == 0x0409
+    assert north_misc.system_ext.is_ui_language_committed(st) == 0
+    assert north_misc.system_ext.commit_ui_language(mut st, 0x0407) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.is_ui_language_committed(st) == 1
+    assert north_misc.system_ext.get_mui_registry_info(st, 0, true, true).0 == north_misc.status.STATUS_INVALID_PARAMETER
+    assert north_misc.system_ext.get_mui_registry_info(st, 1, true, true).0 == north_misc.status.STATUS_SUCCESS
+
+    // License
+    assert north_misc.system_ext.query_license_value(false, true).0 == north_misc.status.STATUS_INVALID_PARAMETER
+    assert north_misc.system_ext.query_license_value(true, true).0 == north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND
+
+    // Profile & trace
+    assert north_misc.system_ext.set_interval_profile(mut st, 5000, 0) == north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    assert north_misc.system_ext.create_profile(mut st, true, 0, 4096).status == north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    assert north_misc.system_ext.trace_control(mut st, 0, 0, 0, 0).0 == north_misc.status.STATUS_INVALID_PARAMETER
+    let tr = north_misc.system_ext.trace_control(mut st, 1, 7, 16, 0)
+    assert tr.0 == north_misc.status.STATUS_SUCCESS
+    assert tr.1 == 7
+    assert north_misc.system_ext.trace_control(mut st, 3, 7, 0, 16).1 == 7
+    assert north_misc.system_ext.trace_control(mut st, 2, 7, 16, 0).0 == north_misc.status.STATUS_SUCCESS
+
+    st.privileges = north_misc.system_ext.PRIV_SYSTEM_PROFILE | north_misc.system_ext.PRIV_LOCK_MEMORY
+    assert north_misc.system_ext.set_interval_profile(mut st, 5000, 0) == north_misc.status.STATUS_SUCCESS
+    let prof = north_misc.system_ext.create_profile(mut st, true, 0, 4096)
+    assert prof.status == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.start_profile(mut st, prof.handle) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.stop_profile(mut st, prof.handle) == north_misc.status.STATUS_SUCCESS
+
+    // Partition
+    let part = north_misc.system_ext.create_partition(mut st, true, 0, 0x0F, 0)
+    assert part.status == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.manage_partition(mut st, part.handle, 0, 4, 0).0 == north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+    assert north_misc.system_ext.manage_partition(mut st, part.handle, 1, 8, 64).1 == 64
+    assert north_misc.system_ext.manage_partition(mut st, part.handle, 0, 8, 0).1 == 64
+    assert north_misc.system_ext.open_partition(st, true, part.handle, 0x0F).status == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.query_partition(st, part.handle, 8).1 == 64
+
+    // Enclave (disabled by default -> NOT_SUPPORTED; enabled -> full lifecycle)
+    assert north_misc.system_ext.create_enclave(mut st, true, 0x10000, 0x2000, 1).status == north_misc.status.STATUS_NOT_SUPPORTED
+    st.enclaves_supported = true
+    assert north_misc.system_ext.create_enclave(mut st, true, 0x10000, 0x1234, 1).status == north_misc.status.STATUS_INVALID_PARAMETER
+    let enc = north_misc.system_ext.create_enclave(mut st, true, 0x10000, 0x2000, 1)
+    assert enc.status == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.initialize_enclave(mut st, enc.handle) == north_misc.status.STATUS_INVALID_PARAMETER
+    assert north_misc.system_ext.call_enclave(st, enc.handle, 0x10100, 0).0 == north_misc.status.STATUS_INVALID_PARAMETER
+    assert north_misc.system_ext.load_enclave_data(mut st, enc.handle, 2) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.initialize_enclave(mut st, enc.handle) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.call_enclave(st, enc.handle, 0x10100, 0).0 == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.terminate_enclave(mut st, enc.handle) == north_misc.status.STATUS_SUCCESS
+}
+
+test "system_ext reserve, worker factory, session, uuid, flush, debug filter, registry" {
+    let st: north_misc.system_ext.SystemExtState = north_misc.system_ext.SystemExtState.new()
+
+    // ReserveObject
+    assert north_misc.system_ext.allocate_reserve_object(mut st, true, 2, 0).status == north_misc.status.STATUS_INVALID_PARAMETER
+    let resv = north_misc.system_ext.allocate_reserve_object(mut st, true, 1, 0x0F)
+    assert resv.status == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.query_reserve_object(st, resv.handle).1 == 1
+
+    // WorkerFactory
+    assert north_misc.system_ext.create_worker_factory(mut st, true, false, 0, true, 0, 0).status == north_misc.status.STATUS_OBJECT_TYPE_MISMATCH
+    let wf = north_misc.system_ext.create_worker_factory(mut st, true, true, 0x40, true, 0xFFFF_FFFF_FFFF_FFFF, 0x0F)
+    assert wf.status == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.release_worker_factory_worker(st, wf.handle) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.shutdown_worker_factory(mut st, wf.handle, false) == north_misc.status.STATUS_OBJECT_TYPE_MISMATCH
+    assert north_misc.system_ext.shutdown_worker_factory(mut st, wf.handle, true) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.release_worker_factory_worker(st, wf.handle) == north_misc.status.STATUS_UNSUCCESSFUL
+
+    // Session & WNF
+    assert north_misc.system_ext.open_session(mut st, true, 1, 0x0F).status == north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND
+    st.privileges = north_misc.system_ext.PRIV_TCB
+    let sess = north_misc.system_ext.open_session(mut st, true, 1, 0x0F)
+    assert sess.status == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.detach_session(mut st, sess.handle) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.detach_session(mut st, sess.handle) == north_misc.status.STATUS_INVALID_HANDLE
+    st.privileges = 0
+    assert north_misc.system_ext.set_wnf_process_notification_event(mut st, 0x10, false, false) == north_misc.status.STATUS_INVALID_HANDLE
+    assert north_misc.system_ext.set_wnf_process_notification_event(mut st, 0x10, true, false) == north_misc.status.STATUS_OBJECT_TYPE_MISMATCH
+    assert north_misc.system_ext.set_wnf_process_notification_event(mut st, 0x10, true, true) == north_misc.status.STATUS_SUCCESS
+
+    // UUIDs
+    assert north_misc.system_ext.allocate_uuids(mut st, true, false, true).status == north_misc.status.STATUS_ACCESS_VIOLATION
+    let u1 = north_misc.system_ext.allocate_uuids(mut st, true, true, true)
+    let u2 = north_misc.system_ext.allocate_uuids(mut st, true, true, true)
+    assert u1.status == north_misc.status.STATUS_SUCCESS
+    assert u2.time_low == u1.time_low + u1.range.to_u64()
+    assert u2.sequence == u1.sequence + 1
+
+    // DisplayString, Flush, CPU number, SetSystemTime, HardError, DebugFilter, Audit, Freeze/Thaw, Compact
+    assert north_misc.system_ext.display_string(st, false) == north_misc.status.STATUS_INVALID_PARAMETER
+    assert north_misc.system_ext.display_string(st, true) == north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    assert north_misc.system_ext.flush_write_buffer(mut st) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.flush_instruction_cache(mut st) == north_misc.status.STATUS_SUCCESS
+    assert st.write_buffer_flushes == 1
+    assert st.icache_flushes == 1
+    assert north_misc.system_ext.get_current_processor_number() == 0
+    assert north_misc.system_ext.set_system_time(mut st, false, 0) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.set_system_time(mut st, true, 12345) == north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    assert north_misc.system_ext.raise_hard_error(mut st, false).0 == north_misc.status.STATUS_ACCESS_VIOLATION
+    assert north_misc.system_ext.raise_hard_error(mut st, true).0 == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.query_debug_filter_state(st) == 1
+    assert north_misc.system_ext.set_debug_filter_state(mut st, 0) == 0
+    assert north_misc.system_ext.query_debug_filter_state(st) == 0
+    assert north_misc.system_ext.privileged_service_audit_alarm(mut st) == north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    assert north_misc.system_ext.freeze_registry(mut st, 0x1000_0000) == north_misc.status.STATUS_INVALID_PARAMETER
+    assert north_misc.system_ext.freeze_registry(mut st, 5) == north_misc.status.STATUS_SUCCESS
+    assert st.registry_frozen
+    assert north_misc.system_ext.thaw_registry(mut st) == north_misc.status.STATUS_SUCCESS
+    assert !st.registry_frozen
+    assert north_misc.system_ext.compact_keys(0, false) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.compact_keys(2, false) == north_misc.status.STATUS_ACCESS_VIOLATION
+    assert north_misc.system_ext.compact_keys(2, true) == north_misc.status.STATUS_SUCCESS
+}
+
+test "system_info classes validate alignment, lengths, and serialize exact layouts" {
+    let snap: north_misc.system_info.SystemSnapshot = north_misc.system_info.SystemSnapshot.default_snapshot()
+    snap.tick_count = 42
+    let buf: [u8; 400] = [0; 400]
+
+    // Class 0: alignment check before length check
+    let mis = north_misc.system_info.query_system_information(0, 0x1001, 1, snap, mut buf[0..400])
+    assert mis.status == north_misc.status.STATUS_DATATYPE_MISALIGNMENT
+    let bad_len = north_misc.system_info.query_system_information(0, 0x1000, 60, snap, mut buf[0..400])
+    assert bad_len.status == north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+    assert bad_len.return_length == 64
+
+    let basic = north_misc.system_info.query_system_information(0, 0x1000, 64, snap, mut buf[0..400])
+    assert basic.status == north_misc.status.STATUS_SUCCESS
+    assert basic.return_length == 64
+    assert read_u32_le(buf[0..400], 4) == 156_250
+    assert read_u32_le(buf[0..400], 8) == 4096
+    assert read_u32_le(buf[0..400], 12) == 65_536
+    assert read_u32_le(buf[0..400], 24) == 0x10000
+    assert read_u64_le(buf[0..400], 32) == 0x0001_0000
+    assert buf[56] == 1
+
+    // Class 1: SystemProcessorInformation
+    let proc = north_misc.system_info.query_system_information(1, 0x1000, 12, snap, mut buf[0..400])
+    assert proc.status == north_misc.status.STATUS_SUCCESS
+    assert read_u16_le(buf[0..400], 0) == 9
+    assert read_u16_le(buf[0..400], 2) == 6
+
+    // Class 2: SystemPerformanceInformation (min 375)
+    assert north_misc.system_info.query_system_information(2, 0x1000, 374, snap, mut buf[0..400]).status == north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+    assert north_misc.system_info.query_system_information(2, 0x1000, 375, snap, mut buf[0..400]).status == north_misc.status.STATUS_SUCCESS
+
+    // Class 3: SystemTimeOfDayInformation (discrete lengths; 48 ok, 36 rejected)
+    assert north_misc.system_info.query_system_information(3, 0x1001, 36, snap, mut buf[0..400]).status == north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+    let tod = north_misc.system_info.query_system_information(3, 0x1001, 48, snap, mut buf[0..400])
+    assert tod.status == north_misc.status.STATUS_SUCCESS
+    assert read_u64_le(buf[0..400], 0) == snap.boot_filetime
+    assert read_u64_le(buf[0..400], 8) == snap.boot_filetime + 42
+
+    // Class 8: SystemProcessorPerformanceInformation (48/96/192/576)
+    assert north_misc.system_info.query_system_information(8, 0x1000, 64, snap, mut buf[0..400]).status == north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+    assert north_misc.system_info.query_system_information(8, 0x1000, 48, snap, mut buf[0..400]).status == north_misc.status.STATUS_SUCCESS
+
+    // Class 35: SystemKernelDebuggerInformation (2 bytes)
+    let dbg = north_misc.system_info.query_system_information(35, 0x1001, 2, snap, mut buf[0..400])
+    assert dbg.status == north_misc.status.STATUS_SUCCESS
+    assert buf[0] == 0
+    assert buf[1] == 1
+
+    // Class 37: SystemRegistryQuotaInformation (16 bytes)
+    let regq = north_misc.system_info.query_system_information(37, 0x1000, 16, snap, mut buf[0..400])
+    assert regq.status == north_misc.status.STATUS_SUCCESS
+    assert read_u32_le(buf[0..400], 0) == snap.registry_quota_allowed
+
+    // Contract unsupported classes match build 26300 table
+    assert north_misc.system_info.validate_contract(4, 0x1000, 64).status == north_misc.status.STATUS_NOT_IMPLEMENTED
+    assert north_misc.system_info.validate_contract(5, 0x1000, 64).status == north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+    assert north_misc.system_info.validate_contract(53, 0x1000, 64).status == north_misc.status.STATUS_DATATYPE_MISALIGNMENT
+    assert north_misc.system_info.validate_contract(56, 0x1000, 64).status == north_misc.status.STATUS_ACCESS_DENIED
+    assert north_misc.system_info.validate_contract(103, 0x1000, 8).status == north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+    assert north_misc.system_info.validate_contract(999, 0x1000, 8).status == north_misc.status.STATUS_INVALID_INFO_CLASS
+
+    // Structured writers for Process (5) and CodeIntegrity (103)
+    assert north_misc.system_info.write_system_code_integrity_info(snap, 4, mut buf[0..400]).status == north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+    let ci = north_misc.system_info.write_system_code_integrity_info(snap, 8, mut buf[0..400])
+    assert ci.status == north_misc.status.STATUS_SUCCESS
+    assert read_u32_le(buf[0..400], 0) == 8
+    assert read_u32_le(buf[0..400], 4) == snap.code_integrity_options
+
+    assert north_misc.system_info.write_system_process_info(snap, 64, mut buf[0..400]).status == north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+    let pi = north_misc.system_info.write_system_process_info(snap, 104, mut buf[0..400])
+    assert pi.status == north_misc.status.STATUS_SUCCESS
+    assert read_u32_le(buf[0..400], 0) == 0
+    assert read_u32_le(buf[0..400], 4) == snap.thread_count
+    assert read_u64_le(buf[0..400], 80) == 4
+    assert read_u32_le(buf[0..400], 96) == snap.handle_count
+}
+
+test "KTM 25 extended syscalls: 2PC, recovery, propagation, query/set, freeze/thaw" {
+    let tbl: north_misc.ktm.KtmTable = north_misc.ktm.KtmTable.new()
+    // Freeze / thaw transitions
+    assert north_misc.ktm.thaw_transactions(mut tbl) == north_misc.ktm.STATUS_TRANSACTIONS_NOT_FROZEN
+    assert north_misc.ktm.freeze_transactions(mut tbl, -1, 0) == north_misc.status.STATUS_INVALID_PARAMETER
+    assert north_misc.ktm.freeze_transactions(mut tbl, 10, 20) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.freeze_transactions(mut tbl, 10, 20) == north_misc.ktm.STATUS_TRANSACTION_FREEZE_IN_PROGRESS
+    assert north_misc.ktm.thaw_transactions(mut tbl) == north_misc.status.STATUS_SUCCESS
+
+    // Setup TM (non-volatile with log), TX, RM, Enlistment
+    let tm = north_misc.ktm.create_transaction_manager(mut tbl, true, 0x1F, true, 0)
+    assert tm.status == north_misc.status.STATUS_SUCCESS
+    let tx = north_misc.ktm.create_transaction(mut tbl, true, 0x1F, tm.handle, false, 0, 0, 0, 0)
+    assert tx.status == north_misc.status.STATUS_SUCCESS
+    let rm = north_misc.ktm.create_resource_manager(mut tbl, true, 0x1F, tm.handle, 0)
+    assert rm.status == north_misc.status.STATUS_SUCCESS
+    let en = north_misc.ktm.create_enlistment(mut tbl, true, 0x1F, rm.handle, tx.handle, 0x0F)
+    assert en.status == north_misc.status.STATUS_SUCCESS
+
+    // Enumerate TM / TX / RM / Enlistment
+    let ebuf: [u8; 32] = [0; 32]
+    assert north_misc.ktm.enumerate_transaction_object(tbl, 0, 9, true, true, 16, mut ebuf[0..32]).status == north_misc.status.STATUS_INVALID_PARAMETER
+    assert north_misc.ktm.enumerate_transaction_object(tbl, 0, north_misc.ktm.TX_OBJ_RM, true, true, 16, mut ebuf[0..32]).status == north_misc.status.STATUS_SUCCESS
+    let rm_lo: u64 = read_u64_le(ebuf[0..32], 0)
+    let rm_hi: u64 = read_u64_le(ebuf[0..32], 8)
+    let orm = north_misc.ktm.open_resource_manager(mut tbl, true, 0x01, tm.handle, rm_lo, rm_hi)
+    assert orm.status == north_misc.status.STATUS_SUCCESS
+    assert orm.handle == rm.handle
+
+    assert north_misc.ktm.enumerate_transaction_object(tbl, 0, north_misc.ktm.TX_OBJ_ENLISTMENT, true, true, 16, mut ebuf[0..32]).status == north_misc.status.STATUS_SUCCESS
+    let en_lo: u64 = read_u64_le(ebuf[0..32], 0)
+    let en_hi: u64 = read_u64_le(ebuf[0..32], 8)
+    let oen = north_misc.ktm.open_enlistment(mut tbl, true, 0x01, rm.handle, en_lo, en_hi)
+    assert oen.status == north_misc.status.STATUS_SUCCESS
+    assert oen.handle == en.handle
+
+    // Empty notification queue -> TIMEOUT
+    assert north_misc.ktm.get_notification_resource_manager(mut tbl, rm.handle, true, 24, mut ebuf[0..32]).status == north_misc.status.STATUS_TIMEOUT
+
+    // 2PC pre-prepare -> prepare -> commit_complete + notification delivery
+    assert north_misc.ktm.pre_prepare_enlistment(mut tbl, 0xDEAD, 5) == north_misc.status.STATUS_INVALID_HANDLE
+    assert north_misc.ktm.pre_prepare_enlistment(mut tbl, en.handle, 5) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.get_notification_resource_manager(mut tbl, rm.handle, true, 24, mut ebuf[0..32]).status == north_misc.status.STATUS_SUCCESS
+    assert read_u32_le(ebuf[0..32], 8) == 0x01
+    assert north_misc.ktm.pre_prepare_complete(mut tbl, en.handle, 6) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.prepare_complete(mut tbl, en.handle, 7) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.commit_complete(mut tbl, en.handle, 8) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.commit_complete(mut tbl, en.handle, 9) == north_misc.status.STATUS_TRANSACTION_ALREADY_COMMITTED
+
+    // Propagation, recover, rename, rollforward, query/set
+    assert north_misc.ktm.propagation_complete(mut tbl, rm.handle, 0, 0, true) == north_misc.status.STATUS_INVALID_PARAMETER
+    assert north_misc.ktm.propagation_complete(mut tbl, rm.handle, 1, 8, false) == north_misc.status.STATUS_ACCESS_VIOLATION
+    assert north_misc.ktm.propagation_complete(mut tbl, rm.handle, 1, 0, true) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.propagation_failed(mut tbl, rm.handle, 2, north_misc.status.STATUS_UNSUCCESSFUL) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.recover_resource_manager(mut tbl, rm.handle) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.recover_enlistment(mut tbl, en.handle, 0xCAFE) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.rename_transaction_manager(mut tbl, false, 1, 2, true) == north_misc.status.STATUS_ACCESS_VIOLATION
+    assert north_misc.ktm.rename_transaction_manager(mut tbl, true, 0x1111, 0x2222, true) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.rollforward_transaction_manager(mut tbl, tm.handle, 2) == north_misc.status.STATUS_INVALID_PARAMETER
+    assert north_misc.ktm.rollforward_transaction_manager(mut tbl, tm.handle, 100) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.set_information_enlistment(mut tbl, en.handle, north_misc.ktm.ENLIST_INFO_CRM, true, 4, 0x05) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.query_information_enlistment(tbl, en.handle, north_misc.ktm.ENLIST_INFO_CRM, true, 16, mut ebuf[0..32]).status == north_misc.status.STATUS_SUCCESS
+    assert read_u64_le(ebuf[0..32], 0) == 0xCAFE
+    assert north_misc.ktm.set_information_resource_manager(mut tbl, rm.handle, north_misc.ktm.RM_INFO_BASIC, true, 8, 0xBEEF) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.query_information_resource_manager(tbl, rm.handle, north_misc.ktm.RM_INFO_BASIC, true, 24, mut ebuf[0..32]).status == north_misc.status.STATUS_SUCCESS
+    assert north_misc.ktm.set_information_transaction_manager(mut tbl, tm.handle, north_misc.ktm.TM_INFO_RECOVERY_INFORMATION, true, 8, 200) == north_misc.status.STATUS_SUCCESS
+
+    // Second tx: read_only, rollback_complete, single_phase_reject, set_info_tx
+    let tx2 = north_misc.ktm.create_transaction(mut tbl, true, 0x1F, tm.handle, false, 0, 0, 0, 0)
+    assert north_misc.ktm.set_information_transaction(mut tbl, tx2.handle, north_misc.ktm.TX_INFO_PROPERTIES, true, 8, 5000) == north_misc.status.STATUS_SUCCESS
+    let en2 = north_misc.ktm.create_enlistment(mut tbl, true, 0x1F, rm.handle, tx2.handle, 0x0F)
+    assert north_misc.ktm.read_only_enlistment(mut tbl, en2.handle, 201) == north_misc.status.STATUS_SUCCESS
+    let en3 = north_misc.ktm.create_enlistment(mut tbl, true, 0x1F, rm.handle, tx2.handle, 0x0F)
+    assert north_misc.ktm.single_phase_reject(mut tbl, en3.handle, 202) == north_misc.status.STATUS_SUCCESS
+    let en4 = north_misc.ktm.create_enlistment(mut tbl, true, 0x1F, rm.handle, tx2.handle, 0x0F)
+    assert north_misc.ktm.rollback_complete(mut tbl, en4.handle, 203) == north_misc.status.STATUS_SUCCESS
+}
+
+test "system_ext 36 extended Power, ETW, Boot/Driver, WNF, and Misc syscalls" {
+    let st: north_misc.system_ext.SystemExtState = north_misc.system_ext.SystemExtState.new()
+    let wbuf: [u8; 16] = [0; 16]
+
+    // Power (5)
+    assert north_misc.system_ext.get_device_power_state(true, false).0 == north_misc.status.STATUS_ACCESS_VIOLATION
+    assert north_misc.system_ext.get_device_power_state(false, true).0 == north_misc.status.STATUS_INVALID_HANDLE
+    assert north_misc.system_ext.get_device_power_state(true, true).1 == 1
+    assert north_misc.system_ext.is_system_resume_automatic(st) == 0
+    assert north_misc.system_ext.set_system_power_state(mut st, 2, 3, 0) == north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    assert north_misc.system_ext.shutdown_system(mut st, 1) == north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    assert north_misc.system_ext.set_thread_execution_state(mut st, 0x100, true).0 == north_misc.status.STATUS_INVALID_PARAMETER
+    assert north_misc.system_ext.set_thread_execution_state(mut st, 0x8000_0001, true).0 == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.set_thread_execution_state(mut st, 0x8000_0002, true).1 == 1
+
+    st.privileges = north_misc.system_ext.PRIV_SHUTDOWN
+        | north_misc.system_ext.PRIV_SYSTEM_ENVIRONMENT
+        | north_misc.system_ext.PRIV_TCB
+        | north_misc.system_ext.PRIV_LOAD_DRIVER
+    assert north_misc.system_ext.set_system_power_state(mut st, 2, 3, 0) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.shutdown_system(mut st, 2) == north_misc.status.STATUS_SUCCESS
+    assert st.shutdown_requested && st.shutdown_action == 2
+
+    // ETW TraceEvent (1)
+    assert north_misc.system_ext.trace_event(mut st, 0, 0, 0, true) == north_misc.status.STATUS_INVALID_HANDLE
+    let tr = north_misc.system_ext.trace_control(mut st, 1, 9, 16, 0)
+    assert tr.0 == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.trace_event(mut st, 9, 0, 4, true) == north_misc.status.STATUS_SUCCESS
+
+    // Boot & Driver entries
+    assert north_misc.system_ext.add_boot_entry(mut st, 10, 0, 1, 0xAA) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.modify_boot_entry(mut st, 10, 2, 0xBB) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.set_boot_entry_order(mut st, true, 10, 3) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.set_boot_options(mut st, true, 0x0F, 5) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.filter_boot_option(mut st, 1, 0, 0x10) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.delete_boot_entry(mut st, 10) == north_misc.status.STATUS_SUCCESS
+
+    assert north_misc.system_ext.add_driver_entry(mut st, false, 1, 0, 0, 0) == north_misc.status.STATUS_INVALID_PARAMETER
+    assert north_misc.system_ext.add_driver_entry(mut st, true, 20, 0, 1, 0xCC) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.modify_driver_entry(mut st, 20, 3, 0xDD) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.set_driver_entry_order(mut st, true, 20, 2) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.enumerate_driver_entries(st, true).1 == 1
+    assert north_misc.system_ext.query_driver_entry_order(st, true).1 == 1
+    assert north_misc.system_ext.delete_driver_entry(mut st, 20) == north_misc.status.STATUS_SUCCESS
+
+    // WNF lifecycle
+    let wn = north_misc.system_ext.create_wnf_state_name(mut st, true, 1, 2, false)
+    assert wn.0 == north_misc.status.STATUS_SUCCESS
+    let upd = north_misc.system_ext.update_wnf_state_data(mut st, wn.1, true, 8, 0x0102_0304_0506_0708, false, 0)
+    assert upd.0 == north_misc.status.STATUS_SUCCESS && upd.1 == 1
+    assert north_misc.system_ext.update_wnf_state_data(mut st, wn.1, true, 8, 0, true, 99).0 == north_misc.status.STATUS_UNSUCCESSFUL
+    let qd = north_misc.system_ext.query_wnf_state_data(st, wn.1, true, 8, mut wbuf[0..16])
+    assert qd.0 == north_misc.status.STATUS_SUCCESS && qd.2 == 0x0102_0304_0506_0708
+    let sub = north_misc.system_ext.subscribe_wnf_state_change(mut st, wn.1, true, true)
+    assert sub.0 == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.query_wnf_state_name_information(st, wn.1, 2, true).1 == 1
+    assert north_misc.system_ext.get_complete_wnf_state_subscription(st, wn.1, true).0 == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.unsubscribe_wnf_state_change(mut st, sub.1) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.delete_wnf_state_data(mut st, wn.1) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.delete_wnf_state_name(mut st, wn.1) == north_misc.status.STATUS_SUCCESS
+
+    // Remaining Misc
+    assert north_misc.system_ext.apphelp_cache_control(mut st, 2, true, 4) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.direct_graphics_call(1, true, 0) == north_misc.status.STATUS_NOT_SUPPORTED
+    assert north_misc.system_ext.draw_text(st, true) == north_misc.status.STATUS_NOT_SUPPORTED
+    assert north_misc.system_ext.lock_product_activation_keys(mut st, true) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.lock_product_activation_keys(mut st, true) == north_misc.status.STATUS_ACCESS_DENIED
+    assert north_misc.system_ext.manage_hot_patch(mut st, 1, true, 4) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.map_cmf_module(st, 1, true, 4096) == north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND
+    assert north_misc.system_ext.register_protocol_address_information(mut st, true, true, 4) == north_misc.status.STATUS_SUCCESS
+    assert north_misc.system_ext.replace_partition_unit(st, true, true, 0) == north_misc.status.STATUS_NOT_SUPPORTED
+    assert north_misc.system_ext.translate_file_path(st, true, true, 16) == north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND
+    assert north_misc.system_ext.vdm_control(0, true) == north_misc.status.STATUS_NOT_SUPPORTED
+}

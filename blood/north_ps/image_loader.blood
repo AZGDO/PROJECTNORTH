@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap PE64 (PE32+) image layout planner, DIR64/HIGHLOW relocation
+// validator & applier, and import directory metadata validator.
+
+namespace north_ps
+
+pub const DOS_MAGIC: u16 = 0x5A4D
+pub const PE_SIGNATURE: u32 = 0x0000_4550
+pub const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664
+pub const PE32PLUS_MAGIC: u16 = 0x020B
+
+pub const DIR_EXPORT: u64 = 0
+pub const DIR_IMPORT: u64 = 1
+pub const DIR_BASERELOC: u64 = 5
+
+pub const IMAGE_REL_BASED_ABSOLUTE: u8 = 0
+pub const IMAGE_REL_BASED_HIGHLOW: u8 = 3
+pub const IMAGE_REL_BASED_DIR64: u8 = 10
+
+pub const MAX_IMAGE_SECTIONS: u64 = 16
+pub const MAX_IMPORT_DESCRIPTORS: u64 = 16
+
+@repr(C, u32)
+@derive(Copy, Eq)
+pub enum ImageLoaderError {
+    Ok
+    BufferTooSmall
+    BadDosMagic
+    BadPeSignature
+    UnsupportedMachine
+    NotPe32Plus
+    InvalidOptionalHeaderSize
+    InvalidAlignment
+    InvalidImageSize
+    InvalidSectionCount
+    SectionOverflow
+    SectionOverlap
+    EntryOutsideImage
+    MissingRelocations
+    UnsupportedRelocationType
+    RelocTargetOutsideImage
+    InvalidImportDirectory
+    RvaNotMapped
+    Overflow
+}
+
+@derive(Copy, Eq)
+pub struct ImageSection {
+    pub valid: bool
+    pub virtual_address: u32
+    pub virtual_size: u32
+    pub raw_size: u32
+    pub raw_pointer: u32
+    pub characteristics: u32
+}
+
+pub fn ImageSection.empty() -> ImageSection {
+    ImageSection {
+        valid: false,
+        virtual_address: 0,
+        virtual_size: 0,
+        raw_size: 0,
+        raw_pointer: 0,
+        characteristics: 0,
+    }
+}
+
+pub fn ImageSection.mapped_size(sec: ImageSection) -> u32 {
+    if sec.virtual_size >= sec.raw_size { sec.virtual_size } else { sec.raw_size }
+}
+
+@derive(Copy, Eq)
+pub struct ImageLayout {
+    pub image_base: u64
+    pub entry_point_rva: u32
+    pub size_of_image: u32
+    pub section_alignment: u32
+    pub file_alignment: u32
+    pub section_count: u32
+    pub reloc_rva: u32
+    pub reloc_size: u32
+    pub import_rva: u32
+    pub import_size: u32
+    pub sections: [ImageSection; 16]
+}
+
+pub fn ImageLayout.empty() -> ImageLayout {
+    ImageLayout {
+        image_base: 0,
+        entry_point_rva: 0,
+        size_of_image: 0,
+        section_alignment: 0,
+        file_alignment: 0,
+        section_count: 0,
+        reloc_rva: 0,
+        reloc_size: 0,
+        import_rva: 0,
+        import_size: 0,
+        sections: [ImageSection.empty(); 16],
+    }
+}
+
+pub fn ImageLayout.entry_point_va(layout: ImageLayout) -> u64 {
+    layout.image_base + layout.entry_point_rva.to_u64()
+}
+
+@derive(Copy, Eq)
+pub struct RelocationSummary {
+    pub applied_dir64: u32
+    pub applied_highlow: u32
+    pub skipped_abs: u32
+}
+
+@derive(Copy, Eq)
+pub struct ImportSummary {
+    pub descriptor_count: u32
+    pub total_thunks: u32
+}
+
+priv fn is_pow2_aligned_u32(val: u32, align: u32) -> bool {
+    if align == 0 {
+        return false
+    }
+    if (align & (align - 1)) != 0 {
+        return false
+    }
+    (val & (align - 1)) == 0
+}
+
+priv fn checked_add_u32(a: u32, b: u32) -> Option<u32> {
+    if a > 0xFFFF_FFFF - b {
+        return .None
+    }
+    .Some(a + b)
+}
+
+pub fn plan_image_layout(data: [u8]) -> Result<ImageLayout, ImageLoaderError> {
+    let len: u64 = data.len()
+    if len < 0x40 {
+        return .Err(.BufferTooSmall)
+    }
+    if read_u16_le(data, 0) != DOS_MAGIC {
+        return .Err(.BadDosMagic)
+    }
+    let e_lfanew: u64 = read_u32_le(data, 0x3C).to_u64()
+    if e_lfanew + 24 > len {
+        return .Err(.BufferTooSmall)
+    }
+    if read_u32_le(data, e_lfanew) != PE_SIGNATURE {
+        return .Err(.BadPeSignature)
+    }
+    let coff_off: u64 = e_lfanew + 4
+    let machine: u16 = read_u16_le(data, coff_off)
+    if machine != IMAGE_FILE_MACHINE_AMD64 {
+        return .Err(.UnsupportedMachine)
+    }
+    let section_count: u32 = read_u16_le(data, coff_off + 2).to_u32()
+    let opt_size: u64 = read_u16_le(data, coff_off + 16).to_u64()
+    if opt_size < 112 {
+        return .Err(.InvalidOptionalHeaderSize)
+    }
+    let opt_off: u64 = coff_off + 20
+    if opt_off + opt_size > len {
+        return .Err(.BufferTooSmall)
+    }
+    if read_u16_le(data, opt_off) != PE32PLUS_MAGIC {
+        return .Err(.NotPe32Plus)
+    }
+
+    let entry_rva: u32 = read_u32_le(data, opt_off + 16)
+    let image_base: u64 = read_u64_le(data, opt_off + 24)
+    let sec_align: u32 = read_u32_le(data, opt_off + 32)
+    let file_align: u32 = read_u32_le(data, opt_off + 36)
+    let size_of_image: u32 = read_u32_le(data, opt_off + 56)
+    let num_rvas: u32 = read_u32_le(data, opt_off + 108)
+
+    if !is_pow2_aligned_u32(0x1000, sec_align) || !is_pow2_aligned_u32(0x200, file_align) || size_of_image == 0 {
+        return .Err(.InvalidAlignment)
+    }
+    if section_count == 0 || section_count.to_u64() > MAX_IMAGE_SECTIONS {
+        return .Err(.InvalidSectionCount)
+    }
+
+    let layout: ImageLayout = ImageLayout.empty()
+    layout.image_base = image_base
+    layout.entry_point_rva = entry_rva
+    layout.size_of_image = size_of_image
+    layout.section_alignment = sec_align
+    layout.file_alignment = file_align
+    layout.section_count = section_count
+
+    let dirs_off: u64 = opt_off + 112
+    if num_rvas > DIR_IMPORT.to_u32() && dirs_off + (DIR_IMPORT + 1) * 8 <= opt_off + opt_size {
+        layout.import_rva = read_u32_le(data, dirs_off + DIR_IMPORT * 8)
+        layout.import_size = read_u32_le(data, dirs_off + DIR_IMPORT * 8 + 4)
+    }
+    if num_rvas > DIR_BASERELOC.to_u32() && dirs_off + (DIR_BASERELOC + 1) * 8 <= opt_off + opt_size {
+        layout.reloc_rva = read_u32_le(data, dirs_off + DIR_BASERELOC * 8)
+        layout.reloc_size = read_u32_le(data, dirs_off + DIR_BASERELOC * 8 + 4)
+    }
+
+    let sec_tbl_off: u64 = opt_off + opt_size
+    if sec_tbl_off + section_count.to_u64() * 40 > len {
+        return .Err(.BufferTooSmall)
+    }
+
+    let prev_end: u32 = 0
+    let entry_mapped: bool = entry_rva == 0
+    for i in 0..section_count.to_u64() {
+        let off: u64 = sec_tbl_off + i * 40
+        let vsize: u32 = read_u32_le(data, off + 8)
+        let va: u32 = read_u32_le(data, off + 12)
+        let rsize: u32 = read_u32_le(data, off + 16)
+        let rptr: u32 = read_u32_le(data, off + 20)
+        let chars: u32 = read_u32_le(data, off + 36)
+
+        if !is_pow2_aligned_u32(va, sec_align) {
+            return .Err(.InvalidAlignment)
+        }
+        let sec: ImageSection = ImageSection {
+            valid: true,
+            virtual_address: va,
+            virtual_size: vsize,
+            raw_size: rsize,
+            raw_pointer: rptr,
+            characteristics: chars,
+        }
+        let .Some(end) = checked_add_u32(va, ImageSection.mapped_size(sec)) else {
+            return .Err(.SectionOverflow)
+        }
+        if end > size_of_image {
+            return .Err(.InvalidImageSize)
+        }
+        if va < prev_end {
+            return .Err(.SectionOverlap)
+        }
+        if rsize > 0 && rptr.to_u64() + rsize.to_u64() > len {
+            return .Err(.BufferTooSmall)
+        }
+        prev_end = end
+        if entry_rva >= va && entry_rva < end {
+            entry_mapped = true
+        }
+        layout.sections[i] = sec
+    }
+
+    if !entry_mapped {
+        return .Err(.EntryOutsideImage)
+    }
+    .Ok(layout)
+}
+
+@overflow(wrap)
+pub fn apply_relocations(
+    layout: ImageLayout,
+    mut mapped: [u8],
+    loaded_base: u64
+) -> Result<RelocationSummary, ImageLoaderError> {
+    let delta: u64 = loaded_base - layout.image_base
+    if delta == 0 {
+        return .Ok(RelocationSummary { applied_dir64: 0, applied_highlow: 0, skipped_abs: 0 })
+    }
+    if layout.reloc_rva == 0 || layout.reloc_size == 0 {
+        return .Err(.MissingRelocations)
+    }
+    let reloc_start: u64 = layout.reloc_rva.to_u64()
+    let reloc_end: u64 = reloc_start + layout.reloc_size.to_u64()
+    if reloc_end > mapped.len() || reloc_end > layout.size_of_image.to_u64() {
+        return .Err(.RelocTargetOutsideImage)
+    }
+
+    // Pass 1: validate every block & entry before mutating anything.
+    let pos: u64 = reloc_start
+    while pos < reloc_end {
+        if pos + 8 > reloc_end {
+            return .Err(.RelocTargetOutsideImage)
+        }
+        let page_rva: u32 = read_u32_le(mapped, pos)
+        let block_size: u64 = read_u32_le(mapped, pos + 4).to_u64()
+        if block_size < 8 || (block_size & 1) != 0 || pos + block_size > reloc_end {
+            return .Err(.RelocTargetOutsideImage)
+        }
+        let entry_pos: u64 = pos + 8
+        let block_end: u64 = pos + block_size
+        while entry_pos < block_end {
+            let entry: u16 = read_u16_le(mapped, entry_pos)
+            let kind: u8 = ((entry >> 12) & 0xF).to_u8()
+            let off: u32 = (entry & 0x0FFF).to_u32()
+            if kind == IMAGE_REL_BASED_ABSOLUTE {
+                // padding
+            } else if kind == IMAGE_REL_BASED_DIR64 {
+                let .Some(target) = checked_add_u32(page_rva, off) else {
+                    return .Err(.Overflow)
+                }
+                let .Some(end) = checked_add_u32(target, 8) else {
+                    return .Err(.Overflow)
+                }
+                if end > layout.size_of_image || end.to_u64() > mapped.len() {
+                    return .Err(.RelocTargetOutsideImage)
+                }
+            } else if kind == IMAGE_REL_BASED_HIGHLOW {
+                let .Some(target) = checked_add_u32(page_rva, off) else {
+                    return .Err(.Overflow)
+                }
+                let .Some(end) = checked_add_u32(target, 4) else {
+                    return .Err(.Overflow)
+                }
+                if end > layout.size_of_image || end.to_u64() > mapped.len() {
+                    return .Err(.RelocTargetOutsideImage)
+                }
+            } else {
+                return .Err(.UnsupportedRelocationType)
+            }
+            entry_pos += 2
+        }
+        pos = block_end
+    }
+
+    // Pass 2: apply validated relocations.
+    let summary: RelocationSummary = RelocationSummary { applied_dir64: 0, applied_highlow: 0, skipped_abs: 0 }
+    pos = reloc_start
+    while pos < reloc_end {
+        let page_rva: u32 = read_u32_le(mapped, pos)
+        let block_size: u64 = read_u32_le(mapped, pos + 4).to_u64()
+        let entry_pos: u64 = pos + 8
+        let block_end: u64 = pos + block_size
+        while entry_pos < block_end {
+            let entry: u16 = read_u16_le(mapped, entry_pos)
+            let kind: u8 = ((entry >> 12) & 0xF).to_u8()
+            let off: u32 = (entry & 0x0FFF).to_u32()
+            if kind == IMAGE_REL_BASED_ABSOLUTE {
+                summary.skipped_abs += 1
+            } else if kind == IMAGE_REL_BASED_DIR64 {
+                let target: u64 = (page_rva + off).to_u64()
+                let orig: u64 = read_u64_le(mapped, target)
+                write_u64_le(mut mapped, target, orig + delta)
+                summary.applied_dir64 += 1
+            } else if kind == IMAGE_REL_BASED_HIGHLOW {
+                let target: u64 = (page_rva + off).to_u64()
+                let orig: u32 = read_u32_le(mapped, target)
+                write_u32_le(mut mapped, target, orig + (delta & 0xFFFF_FFFF).to_u32())
+                summary.applied_highlow += 1
+            }
+            entry_pos += 2
+        }
+        pos = block_end
+    }
+    .Ok(summary)
+}
+
+pub fn validate_imports(layout: ImageLayout, mapped: [u8]) -> Result<ImportSummary, ImageLoaderError> {
+    if layout.import_rva == 0 || layout.import_size == 0 {
+        return .Ok(ImportSummary { descriptor_count: 0, total_thunks: 0 })
+    }
+    let start: u64 = layout.import_rva.to_u64()
+    let end: u64 = start + layout.import_size.to_u64()
+    if end > mapped.len() || end > layout.size_of_image.to_u64() || layout.import_size < 20 {
+        return .Err(.InvalidImportDirectory)
+    }
+
+    let desc_count: u32 = 0
+    let total_thunks: u32 = 0
+    let pos: u64 = start
+    while pos + 20 <= end && desc_count.to_u64() < MAX_IMPORT_DESCRIPTORS {
+        let oft_rva: u32 = read_u32_le(mapped, pos)
+        let name_rva: u32 = read_u32_le(mapped, pos + 12)
+        let ft_rva: u32 = read_u32_le(mapped, pos + 16)
+        if oft_rva == 0 && name_rva == 0 && ft_rva == 0 {
+            return .Ok(ImportSummary { descriptor_count: desc_count, total_thunks: total_thunks })
+        }
+        if name_rva == 0 || name_rva.to_u64() >= mapped.len() || name_rva >= layout.size_of_image {
+            return .Err(.RvaNotMapped)
+        }
+        let thunk_rva: u32 = if oft_rva != 0 { oft_rva } else { ft_rva }
+        if thunk_rva == 0 || thunk_rva.to_u64() + 8 > mapped.len() || thunk_rva >= layout.size_of_image {
+            return .Err(.InvalidImportDirectory)
+        }
+        // Walk 64-bit thunk entries until null terminator.
+        let tpos: u64 = thunk_rva.to_u64()
+        let walked: u32 = 0
+        while tpos + 8 <= mapped.len() && walked < 64 {
+            let entry: u64 = read_u64_le(mapped, tpos)
+            if entry == 0 {
+                break
+            }
+            // Non-ordinal entry must point to a valid hint/name RVA.
+            if (entry & 0x8000_0000_0000_0000) == 0 {
+                let hn: u64 = entry
+                if hn + 3 > mapped.len() || hn >= layout.size_of_image.to_u64() {
+                    return .Err(.RvaNotMapped)
+                }
+            }
+            walked += 1
+            total_thunks += 1
+            tpos += 8
+        }
+        desc_count += 1
+        pos += 20
+    }
+    .Ok(ImportSummary { descriptor_count: desc_count, total_thunks: total_thunks })
+}

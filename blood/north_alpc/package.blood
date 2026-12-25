@@ -1,0 +1,4 @@
+Package {
+    name: "north_alpc"
+    version: "0.1.0"
+}

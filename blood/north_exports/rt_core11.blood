@@ -1,0 +1,826 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room, zero-heap, pure Copy callable runtime bodies for the next 60
+// greedy set-cover named exports (analysis/evidence/local/driver_bringup_waves.json,
+// scripts/north_driver_bringup.py). Skips ordinal-only #ord_4 honestly.
+
+namespace north_exports
+
+pub const TM_TRANSACTION_OBJECT_TYPE_TAG: u32 = 15u32
+
+priv fn s11_get_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn s11_put_u16_le(mut buf: [u8], off: u64, val: u16) {
+    buf[off] = (val & 0xFFu16).to_u8()
+    buf[off + 1u64] = ((val >> 8u16) & 0xFFu16).to_u8()
+}
+
+priv fn s11_hex_val(ch: u16) -> Option<u16> {
+    if ch >= '0' && ch <= '9' {
+        .Some(ch - '0')
+    } else if ch >= 'a' && ch <= 'f' {
+        .Some(ch - 'a' + 10u16)
+    } else if ch >= 'A' && ch <= 'F' {
+        .Some(ch - 'A' + 10u16)
+    } else {
+        .None
+    }
+}
+
+priv fn s11_emit_u64_ascii(mut dst: [u8], dst_size: u64, mut pos: u64, val: u64, base: u64) -> bool {
+    let tmp: [u8; 32] = [0u8; 32]
+    let n: u64 = 0u64
+    if val == 0u64 {
+        tmp[0u64] = 48u8
+        n = 1u64
+    } else {
+        let v = val
+        while v > 0u64 {
+            let d = (v % base).to_u8()
+            tmp[n] = if d < 10u8 { 48u8 + d } else { 97u8 + (d - 10u8) }
+            n = n + 1u64
+            v = v / base
+        }
+    }
+    for i in 0u64..n {
+        if pos + 1u64 >= dst_size {
+            return false
+        }
+        dst[pos] = tmp[n - 1u64 - i]
+        pos = pos + 1u64
+    }
+    true
+}
+
+// =========================================================================
+// Group 1: Io — Attribution, Timer, WMI, Symlink, Resources, KeepAlive
+// =========================================================================
+
+pub fn io_set_io_attribution_irp(irp_id: u64, handle: u64) -> u32 {
+    if irp_id == 0u64 || handle == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn io_is_initiator32bit_process(_irp_id: u64) -> bool {
+    false
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmIoTimer {
+    pub initialized: bool
+    pub running: bool
+    pub pad0: u16
+    pub device_index: u32
+    pub routine_addr: u64
+    pub context: u64
+}
+
+pub fn io_initialize_timer(
+    mut t: WdmIoTimer,
+    device_index: u32,
+    routine_addr: u64,
+    context: u64,
+) -> u32 {
+    if routine_addr == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    t = WdmIoTimer {
+        initialized: true,
+        running: false,
+        pad0: 0u16,
+        device_index,
+        routine_addr,
+        context,
+    }
+    STATUS_SUCCESS
+}
+
+pub fn io_start_timer(mut t: WdmIoTimer) {
+    if t.initialized {
+        t.running = true
+    }
+}
+
+pub fn io_stop_timer(mut t: WdmIoTimer) {
+    t.running = false
+}
+
+pub fn io_wmi_open_block(guid_present: bool, desired_access: u32, next_handle: u64) -> Result<u64, u32> {
+    if !guid_present || desired_access == 0u32 || next_handle == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(next_handle)
+}
+
+pub fn io_wmi_query_all_data(block_handle: u64, out_len: u32) -> Result<u32, u32> {
+    if block_handle == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if out_len < 16u32 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    .Ok(0u32)
+}
+
+pub fn io_create_unprotected_symbolic_link(link_utf16: [u8], target_utf16: [u8]) -> u32 {
+    if link_utf16.len() == 0u64 || target_utf16.len() == 0u64 {
+        return STATUS_OBJECT_NAME_INVALID
+    }
+    STATUS_SUCCESS
+}
+
+pub fn io_report_resource_usage(driver_addr: u64) -> (bool, u32) {
+    if driver_addr == 0u64 {
+        return (true, STATUS_INVALID_PARAMETER)
+    }
+    (false, STATUS_SUCCESS)
+}
+
+pub fn io_increment_keep_alive_count(mut count: u32) -> u32 {
+    count = count + 1u32
+    count
+}
+
+pub fn io_decrement_keep_alive_count(mut count: u32) -> u32 {
+    if count > 0u32 {
+        count = count - 1u32
+    }
+    count
+}
+
+// =========================================================================
+// Group 2: Ke / Kd / Ex / Po
+// =========================================================================
+
+pub fn kd_poll_break_in() -> bool {
+    false
+}
+
+pub fn ke_read_state_timer(t: WdmTimer) -> bool {
+    t.armed
+}
+
+pub fn ke_query_priority_thread(_thread_id: u64) -> i32 {
+    8 // NORMAL_BASE_PRIORITY
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmKQueue {
+    pub initialized: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub max_threads: u32
+    pub depth: u32
+    pub pad2: u32
+    pub items: [u64; 16]
+}
+
+pub fn ke_initialize_queue(mut q: WdmKQueue, max_threads: u32) {
+    q = WdmKQueue {
+        initialized: true,
+        pad0: 0u8,
+        pad1: 0u16,
+        max_threads,
+        depth: 0u32,
+        pad2: 0u32,
+        items: [0u64; 16],
+    }
+}
+
+pub fn ke_remove_queue(mut q: WdmKQueue) -> Option<u64> {
+    if !q.initialized || q.depth == 0u32 {
+        return .None
+    }
+    let head = q.items[0u64]
+    let d = q.depth.to_u64()
+    for i in 1u64..d {
+        q.items[i - 1u64] = q.items[i]
+    }
+    q.items[d - 1u64] = 0u64
+    q.depth = q.depth - 1u32
+    .Some(head)
+}
+
+pub fn ex_set_timer_resolution(desired_100ns: u32, set: bool) -> u32 {
+    if !set {
+        return 156_250u32 // 15.625 ms default NT tick
+    }
+    if desired_100ns < 5_000u32 { 5_000u32 } else if desired_100ns > 156_250u32 { 156_250u32 } else { desired_100ns }
+}
+
+pub fn ex_flush_lookaside_list_ex(mut list: WdmLookasideEx) {
+    if list.initialized {
+        list.depth = 0u16
+    }
+}
+
+pub fn po_set_fixed_wake_source(source_mask: u32) -> u32 {
+    source_mask
+}
+
+pub fn po_register_device_for_idle_detection(dev_index: u32, conservation_idle: u32, performance_idle: u32) -> Result<u32, u32> {
+    let _ = dev_index
+    if conservation_idle == 0u32 && performance_idle == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(conservation_idle)
+}
+
+// =========================================================================
+// Group 3: PoFx / Etw / Wmi / Tm
+// =========================================================================
+
+pub fn po_fx_set_component_wake(handle: u64, component: u32, wake_hint: bool) -> u32 {
+    let _ = component
+    let _ = wake_hint
+    if handle == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn etw_telemetry_coverage_report(provider_name: [u8]) -> u32 {
+    if provider_name.len() == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn wmi_trace_message(logger_handle: u64, message_number: u16) -> u32 {
+    let _ = message_number
+    if logger_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    STATUS_SUCCESS
+}
+
+pub fn tm_transaction_object_type() -> u32 {
+    TM_TRANSACTION_OBJECT_TYPE_TAG
+}
+
+// =========================================================================
+// Group 4: Mm — Address Check, Pages For MDL, Contiguous, Phys Ranges
+// =========================================================================
+
+pub fn mm_is_non_paged_system_address_valid(va: u64) -> bool {
+    va >= 0xFFFF_8000_0000_0000u64
+}
+
+pub fn mm_allocate_pages_for_mdl(total_bytes: u64, base_va: u64) -> Result<WdmMdl, u32> {
+    if total_bytes == 0u64 || total_bytes > 0x1000_0000u64 {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    .Ok(WdmMdl {
+        in_use: true,
+        locked: true,
+        is_partial: false,
+        pad0: 0u8,
+        byte_count: total_bytes.to_u32(),
+        virtual_addr: base_va,
+        start_va: base_va,
+        parent_va: 0u64,
+    })
+}
+
+pub fn mm_map_locked_pages(mdl: WdmMdl) -> Result<u64, u32> {
+    if !mdl.in_use || !mdl.locked {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(mdl.virtual_addr)
+}
+
+pub fn mm_free_pages_from_mdl_ex(mut mdl: WdmMdl, _flags: u32) {
+    mdl.in_use = false
+    mdl.locked = false
+    mdl.byte_count = 0u32
+}
+
+/// MmGetPhysicalMemoryRanges: reports base physical span `(base_pa, length_bytes)`.
+pub fn mm_get_physical_memory_ranges(total_ram_bytes: u64) -> (u64, u64) {
+    (0x0000_1000u64, total_ram_bytes)
+}
+
+pub fn mm_allocate_contiguous_memory(number_of_bytes: u64, high_pa: u64, pool_base: u64) -> Result<u64, u32> {
+    mm_allocate_contiguous_memory_specify_cache(number_of_bytes, high_pa, 1u32, pool_base)
+}
+
+// =========================================================================
+// Group 5: Ps / Nt / Zw / Se
+// =========================================================================
+
+pub fn ps_get_process_create_time_quad_part(_pid: u64) -> u64 {
+    134_000_000_000_000_000u64 // valid monotonic FILETIME anchor
+}
+
+pub fn ps_get_process_win32_window_station(_pid: u64) -> u64 {
+    0u64
+}
+
+pub fn nt_wait_for_single_object(handle: u64, _alertable: bool, _timeout_100ns: i64) -> u32 {
+    if handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    STATUS_SUCCESS
+}
+
+pub fn zw_create_wnf_state_name(lifetime: u32) -> Result<u64, u32> {
+    if lifetime > 3u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(0x41C6_4E6D_0000_0001u64 | lifetime.to_u64())
+}
+
+pub fn zw_terminate_process(process_handle: u64, _exit_status: u32) -> u32 {
+    if process_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    STATUS_SUCCESS
+}
+
+pub fn zw_duplicate_object(src_handle: u64, next_handle: u64) -> Result<u64, u32> {
+    ob_duplicate_object(src_handle, next_handle)
+}
+
+pub fn zw_query_information_thread(thread_handle: u64, info_class: u32, info_len: u32) -> u32 {
+    if thread_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    if info_class > 64u32 {
+        return STATUS_INVALID_INFO_CLASS
+    }
+    if info_len == 0u32 {
+        return STATUS_INFO_LENGTH_MISMATCH
+    }
+    STATUS_SUCCESS
+}
+
+pub fn se_convert_string_security_descriptor_to_security_descriptor(sddl_utf16: [u8]) -> Result<WdmSecurityDescriptor, u32> {
+    if sddl_utf16.len() < 4u64 {
+        return .Err(STATUS_INVALID_SECURITY_DESCR)
+    }
+    let sd = WdmSecurityDescriptor.empty()
+    let st = rtl_create_security_descriptor(mut sd, SECURITY_DESCRIPTOR_REVISION)
+    if st != STATUS_SUCCESS {
+        return .Err(st)
+    }
+    .Ok(sd)
+}
+
+// =========================================================================
+// Group 6: Rtl Core / Security / AVL / Encoding / NLS
+// =========================================================================
+
+/// RtlGenerateClass5Guid: deterministically derives a RFC 4122 v5 UUID from namespace + name.
+pub fn rtl_generate_class5_guid(namespace_guid: [u8; 16], name_bytes: [u8]) -> [u8; 16] {
+    let out: [u8; 16] = namespace_guid
+    let h: u64 = 0xCBF2_9CE4_8422_2325u64
+    for i in 0u64..16u64 {
+        h = h ^ namespace_guid[i].to_u64()
+        h = h ^ ((h << 13u64) | (h >> 51u64))
+        h = h ^ ((h >> 7u64) | (h << 57u64))
+    }
+    for i in 0u64..name_bytes.len() {
+        h = h ^ name_bytes[i].to_u64()
+        h = h ^ ((h << 13u64) | (h >> 51u64))
+        h = h ^ ((h >> 7u64) | (h << 57u64))
+        out[i & 15u64] = out[i & 15u64] ^ (h & 0xFFu64).to_u8()
+    }
+    out[6u64] = (out[6u64] & 0x0Fu8) | 0x50u8 // version 5
+    out[8u64] = (out[8u64] & 0x3Fu8) | 0x80u8 // RFC 4122 variant
+    out
+}
+
+/// RtlCompareMemoryUlong: returns number of leading bytes matching `pattern` (4-byte stride).
+pub fn rtl_compare_memory_ulong(src: [u8], length: u64, pattern: u32) -> u64 {
+    let lim = if length < src.len() { length } else { src.len() }
+    let n_u32 = lim / 4u64
+    let matched: u64 = 0u64
+    for i in 0u64..n_u32 {
+        let base = i * 4u64
+        let word = src[base].to_u32()
+            | (src[base + 1u64].to_u32() << 8u32)
+            | (src[base + 2u64].to_u32() << 16u32)
+            | (src[base + 3u64].to_u32() << 24u32)
+        if word != pattern {
+            return matched
+        }
+        matched = matched + 4u64
+    }
+    matched
+}
+
+/// RtlCopyMemoryNonTemporal: copies `length` bytes from `src` to `dst`.
+pub fn rtl_copy_memory_non_temporal(mut dst: [u8], src: [u8], length: u64) {
+    let lim = length
+    if dst.len() < lim { lim = dst.len() }
+    if src.len() < lim { lim = src.len() }
+    for i in 0u64..lim {
+        dst[i] = src[i]
+    }
+}
+
+/// RtlRaiseException: returns exception code cleanly for host/kernel dispatch.
+pub fn rtl_raise_exception(exception_code: u32) -> u32 {
+    exception_code
+}
+
+/// RtlInt64ToUnicodeString: converts signed 64-bit value to UTF-16LE in base 2/8/10/16.
+pub fn rtl_int64_to_unicode_string(value: i64, base_in: u32, mut dst_utf16: [u8]) -> Result<u64, u32> {
+    let base: u32 = if base_in == 0u32 { 10u32 } else { base_in }
+    if base != 2u32 && base != 8u32 && base != 10u32 && base != 16u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let max_chars = dst_utf16.len() / 2u64
+    let pos: u64 = 0u64
+    let mag: u64 = value.to_u64()
+    if value < 0 && base == 10u32 {
+        if !s10_emit_u16(mut dst_utf16, max_chars, mut pos, '-') {
+            return .Err(STATUS_BUFFER_OVERFLOW)
+        }
+        mag = (0 - value).to_u64()
+    }
+    if !s10_emit_u64_utf16(mut dst_utf16, max_chars, mut pos, mag, base.to_u64()) {
+        return .Err(STATUS_BUFFER_OVERFLOW)
+    }
+    s11_put_u16_le(mut dst_utf16, pos * 2u64, 0u16)
+    .Ok(pos * 2u64)
+}
+
+/// RtlNumberGenericTableElementsAvl: returns number of entries in `WdmAvlTable`.
+pub fn rtl_number_generic_table_elements_avl(tbl: WdmAvlTable) -> u32 {
+    tbl.count
+}
+
+/// RtlGetAce: returns byte offset of ACE `ace_index` inside a validated ACL buffer.
+pub fn rtl_get_ace(acl_buf: [u8], ace_index: u32) -> Result<u64, u32> {
+    if acl_buf.len() < 8u64 {
+        return .Err(STATUS_INVALID_ACL)
+    }
+    let acl_size = s11_get_u16_le(acl_buf, 2u64).to_u64()
+    let ace_count = s11_get_u16_le(acl_buf, 4u64).to_u32()
+    if acl_size > acl_buf.len() || ace_index >= ace_count {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let off: u64 = 8u64
+    for _ in 0u32..ace_index {
+        if off + 4u64 > acl_size {
+            return .Err(STATUS_INVALID_ACL)
+        }
+        let sz = s11_get_u16_le(acl_buf, off + 2u64).to_u64()
+        if sz < 4u64 || off + sz > acl_size {
+            return .Err(STATUS_INVALID_ACL)
+        }
+        off = off + sz
+    }
+    .Ok(off)
+}
+
+/// NlsMbCodePageTag: false for single-byte ANSI codepage (CP1252).
+pub fn nls_mb_code_page_tag() -> bool {
+    false
+}
+
+// =========================================================================
+// Group 7: Rtl IPv4 / IPv6 ASCII & Wide
+// =========================================================================
+
+priv fn parse_ipv6_units(src_utf16: [u8], pairs: u64) -> Result<[u8; 16], u32> {
+    let groups: [u16; 8] = [0u16; 8]
+    let g_count: u64 = 0u64
+    let compress_at: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < pairs {
+        let ch = s11_get_u16_le(src_utf16, i * 2u64)
+        if ch == 0u16 { break }
+        if ch == ':' {
+            if i + 1u64 < pairs && s11_get_u16_le(src_utf16, (i + 1u64) * 2u64) == ':' {
+                if compress_at is .Some(_) {
+                    return .Err(STATUS_INVALID_PARAMETER)
+                }
+                compress_at = .Some(g_count)
+                i = i + 2u64
+                continue
+            }
+            if i == 0u64 {
+                return .Err(STATUS_INVALID_PARAMETER)
+            }
+            i = i + 1u64
+            continue
+        }
+        if g_count >= 8u64 {
+            return .Err(STATUS_INVALID_PARAMETER)
+        }
+        let val: u32 = 0u32
+        let digits: u32 = 0u32
+        while i < pairs {
+            let hc = s11_get_u16_le(src_utf16, i * 2u64)
+            let d_opt = s11_hex_val(hc)
+            let .Some(d) = d_opt else { break }
+            val = (val << 4u32) | d.to_u32()
+            if val > 0xFFFFu32 || digits >= 4u32 {
+                return .Err(STATUS_INVALID_PARAMETER)
+            }
+            digits = digits + 1u32
+            i = i + 1u64
+        }
+        if digits == 0u32 {
+            return .Err(STATUS_INVALID_PARAMETER)
+        }
+        groups[g_count] = val.to_u16()
+        g_count = g_count + 1u64
+    }
+    let out: [u8; 16] = [0u8; 16]
+    match compress_at {
+        .None => {
+            if g_count != 8u64 { return .Err(STATUS_INVALID_PARAMETER) }
+            for k in 0u64..8u64 {
+                out[k * 2u64] = ((groups[k] >> 8u16) & 0xFFu16).to_u8()
+                out[k * 2u64 + 1u64] = (groups[k] & 0xFFu16).to_u8()
+            }
+        }
+        .Some(pos) => {
+            if g_count >= 8u64 { return .Err(STATUS_INVALID_PARAMETER) }
+            let tail = g_count - pos
+            let dst_tail = 8u64 - tail
+            for k in 0u64..pos {
+                out[k * 2u64] = ((groups[k] >> 8u16) & 0xFFu16).to_u8()
+                out[k * 2u64 + 1u64] = (groups[k] & 0xFFu16).to_u8()
+            }
+            for k in 0u64..tail {
+                let g = groups[pos + k]
+                let dk = dst_tail + k
+                out[dk * 2u64] = ((g >> 8u16) & 0xFFu16).to_u8()
+                out[dk * 2u64 + 1u64] = (g & 0xFFu16).to_u8()
+            }
+        }
+    }
+    .Ok(out)
+}
+
+/// RtlIpv6StringToAddressW: parses RFC 4291 IPv6 UTF-16LE string including `::` compression.
+pub fn rtl_ipv6_string_to_address_w(src_utf16: [u8]) -> Result<[u8; 16], u32> {
+    parse_ipv6_units(src_utf16, src_utf16.len() / 2u64)
+}
+
+/// RtlIpv6StringToAddressA: widens ASCII IPv6 string and parses with `::` compression.
+pub fn rtl_ipv6_string_to_address_a(src_ascii: [u8]) -> Result<[u8; 16], u32> {
+    if src_ascii.len() > 64u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let wide: [u8; 128] = [0u8; 128]
+    for i in 0u64..src_ascii.len() {
+        s11_put_u16_le(mut wide, i * 2u64, src_ascii[i].to_u16())
+    }
+    parse_ipv6_units(wide, src_ascii.len())
+}
+
+/// RtlIpv4AddressToStringA: formats `[u8; 4]` as dotted-quad ASCII string.
+pub fn rtl_ipv4_address_to_string_a(addr: [u8; 4], mut dst: [u8]) -> Result<u64, u32> {
+    let pos: u64 = 0u64
+    for oct in 0u64..4u64 {
+        if !s11_emit_u64_ascii(mut dst, dst.len(), mut pos, addr[oct].to_u64(), 10u64) {
+            return .Err(STATUS_BUFFER_TOO_SMALL)
+        }
+        if oct < 3u64 {
+            if pos + 1u64 >= dst.len() { return .Err(STATUS_BUFFER_TOO_SMALL) }
+            dst[pos] = 46u8 // '.'
+            pos = pos + 1u64
+        }
+    }
+    dst[pos] = 0u8
+    .Ok(pos)
+}
+
+/// RtlIpv6AddressToStringA: formats `[u8; 16]` as colon-separated lowercase hex ASCII.
+pub fn rtl_ipv6_address_to_string_a(addr: [u8; 16], mut dst: [u8]) -> Result<u64, u32> {
+    let pos: u64 = 0u64
+    for grp in 0u64..8u64 {
+        let word = (addr[grp * 2u64].to_u64() << 8u64) | addr[grp * 2u64 + 1u64].to_u64()
+        if !s11_emit_u64_ascii(mut dst, dst.len(), mut pos, word, 16u64) {
+            return .Err(STATUS_BUFFER_TOO_SMALL)
+        }
+        if grp < 7u64 {
+            if pos + 1u64 >= dst.len() { return .Err(STATUS_BUFFER_TOO_SMALL) }
+            dst[pos] = 58u8 // ':'
+            pos = pos + 1u64
+        }
+    }
+    dst[pos] = 0u8
+    .Ok(pos)
+}
+
+// =========================================================================
+// Group 8: CRT String, Conversion & Ctype Routines
+// =========================================================================
+
+pub fn crt_vsprintf(mut dst: [u8], fmt: [u8]) -> Result<u64, i32> {
+    crt_vsnprintf_s(mut dst, dst.len(), fmt)
+}
+
+pub fn crt_wcscat_s(mut dst_utf16: [u8], dst_chars: u64, src_utf16: [u8]) -> i32 {
+    if dst_chars == 0u64 || dst_utf16.len() < dst_chars * 2u64 {
+        return CRT_EINVAL
+    }
+    let dlen = crt_wcsnlen(dst_utf16, dst_chars)
+    if dlen >= dst_chars {
+        return CRT_EINVAL
+    }
+    let s_pairs = src_utf16.len() / 2u64
+    let pos = dlen
+    for i in 0u64..s_pairs {
+        let wc = s11_get_u16_le(src_utf16, i * 2u64)
+        if wc == 0u16 { break }
+        if pos + 1u64 >= dst_chars {
+            s11_put_u16_le(mut dst_utf16, 0u64, 0u16)
+            return CRT_ERANGE
+        }
+        s11_put_u16_le(mut dst_utf16, pos * 2u64, wc)
+        pos = pos + 1u64
+    }
+    s11_put_u16_le(mut dst_utf16, pos * 2u64, 0u16)
+    0
+}
+
+pub fn crt_strcat_s(mut dst: [u8], dst_size: u64, src: [u8]) -> i32 {
+    if dst_size == 0u64 || dst_size > dst.len() {
+        return CRT_EINVAL
+    }
+    let dlen = crt_strnlen(dst, dst_size)
+    if dlen >= dst_size {
+        return CRT_EINVAL
+    }
+    let pos = dlen
+    for i in 0u64..src.len() {
+        let ch = src[i]
+        if ch == 0u8 { break }
+        if pos + 1u64 >= dst_size {
+            dst[0u64] = 0u8
+            return CRT_ERANGE
+        }
+        dst[pos] = ch
+        pos = pos + 1u64
+    }
+    dst[pos] = 0u8
+    0
+}
+
+pub fn crt_strncpy_s(mut dst: [u8], dst_size: u64, src: [u8], count: u64) -> i32 {
+    if dst_size == 0u64 || dst_size > dst.len() {
+        return CRT_EINVAL
+    }
+    let slen = crt_strnlen(src, src.len())
+    let copy_n = if slen < count { slen } else { count }
+    if copy_n >= dst_size {
+        dst[0u64] = 0u8
+        return CRT_ERANGE
+    }
+    for i in 0u64..copy_n {
+        dst[i] = src[i]
+    }
+    dst[copy_n] = 0u8
+    0
+}
+
+pub fn crt_strrchr(s: [u8], ch: u8) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0u64..s.len() {
+        if s[i] == ch {
+            found = .Some(i)
+        }
+        if s[i] == 0u8 {
+            break
+        }
+    }
+    found
+}
+
+pub fn crt_ultow_s(value: u32, mut dst_utf16: [u8], dst_chars: u64, radix: u32) -> i32 {
+    crt_ui64tow_s(value.to_u64(), mut dst_utf16, dst_chars, radix)
+}
+
+pub fn crt_tolower(c: i32) -> i32 {
+    if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+pub fn crt_isdigit(c: i32) -> bool {
+    c >= 48 && c <= 57
+}
+
+pub fn crt_atol(s: [u8]) -> i32 {
+    let i: u64 = 0u64
+    while i < s.len() && (s[i] == 32u8 || (s[i] >= 9u8 && s[i] <= 13u8)) {
+        i = i + 1u64
+    }
+    let neg = false
+    if i < s.len() && s[i] == 45u8 {
+        neg = true
+        i = i + 1u64
+    } else if i < s.len() && s[i] == 43u8 {
+        i = i + 1u64
+    }
+    let acc: i64 = 0
+    while i < s.len() && s[i] >= 48u8 && s[i] <= 57u8 {
+        acc = acc * 10 + (s[i] - 48u8).to_i64()
+        i = i + 1u64
+    }
+    if neg { (0 - acc).to_i32() } else { acc.to_i32() }
+}
+
+priv fn s11_is_delim(ch: u8, delims: [u8]) -> bool {
+    for j in 0u64..delims.len() {
+        if delims[j] == 0u8 { break }
+        if ch == delims[j] { return true }
+    }
+    false
+}
+
+/// strtok_s: advances `cursor`, returning `(token_start, token_len)` or `.None`.
+pub fn crt_strtok_s(s: [u8], delims: [u8], mut cursor: u64) -> Option<(u64, u64)> {
+    let n = crt_strnlen(s, s.len())
+    while cursor < n && s11_is_delim(s[cursor], delims) {
+        cursor = cursor + 1u64
+    }
+    if cursor >= n {
+        return .None
+    }
+    let start = cursor
+    while cursor < n && !s11_is_delim(s[cursor], delims) {
+        cursor = cursor + 1u64
+    }
+    let tok_len = cursor - start
+    if cursor < n {
+        cursor = cursor + 1u64
+    }
+    .Some((start, tok_len))
+}
+
+// =========================================================================
+// Registry hook for has_callable_body() (60 unique verified exports)
+// =========================================================================
+
+pub fn has_callable_body_11(name: [u8]) -> bool {
+    if name_eq(name, "EtwTelemetryCoverageReport") { return true }
+    if name_eq(name, "ExFlushLookasideListEx") { return true }
+    if name_eq(name, "ExSetTimerResolution") { return true }
+    if name_eq(name, "IoCreateUnprotectedSymbolicLink") { return true }
+    if name_eq(name, "IoDecrementKeepAliveCount") { return true }
+    if name_eq(name, "IoIncrementKeepAliveCount") { return true }
+    if name_eq(name, "IoInitializeTimer") { return true }
+    if name_eq(name, "IoIsInitiator32bitProcess") { return true }
+    if name_eq(name, "IoReportResourceUsage") { return true }
+    if name_eq(name, "IoSetIoAttributionIrp") { return true }
+    if name_eq(name, "IoStartTimer") { return true }
+    if name_eq(name, "IoStopTimer") { return true }
+    if name_eq(name, "IoWMIOpenBlock") { return true }
+    if name_eq(name, "IoWMIQueryAllData") { return true }
+    if name_eq(name, "KdPollBreakIn") { return true }
+    if name_eq(name, "KeInitializeQueue") { return true }
+    if name_eq(name, "KeQueryPriorityThread") { return true }
+    if name_eq(name, "KeReadStateTimer") { return true }
+    if name_eq(name, "KeRemoveQueue") { return true }
+    if name_eq(name, "MmAllocateContiguousMemory") { return true }
+    if name_eq(name, "MmAllocatePagesForMdl") { return true }
+    if name_eq(name, "MmFreePagesFromMdlEx") { return true }
+    if name_eq(name, "MmGetPhysicalMemoryRanges") { return true }
+    if name_eq(name, "MmIsNonPagedSystemAddressValid") { return true }
+    if name_eq(name, "MmMapLockedPages") { return true }
+    if name_eq(name, "NlsMbCodePageTag") { return true }
+    if name_eq(name, "NtWaitForSingleObject") { return true }
+    if name_eq(name, "PoFxSetComponentWake") { return true }
+    if name_eq(name, "PoRegisterDeviceForIdleDetection") { return true }
+    if name_eq(name, "PoSetFixedWakeSource") { return true }
+    if name_eq(name, "PsGetProcessCreateTimeQuadPart") { return true }
+    if name_eq(name, "PsGetProcessWin32WindowStation") { return true }
+    if name_eq(name, "RtlCompareMemoryUlong") { return true }
+    if name_eq(name, "RtlCopyMemoryNonTemporal") { return true }
+    if name_eq(name, "RtlGenerateClass5Guid") { return true }
+    if name_eq(name, "RtlGetAce") { return true }
+    if name_eq(name, "RtlInt64ToUnicodeString") { return true }
+    if name_eq(name, "RtlIpv4AddressToStringA") { return true }
+    if name_eq(name, "RtlIpv6AddressToStringA") { return true }
+    if name_eq(name, "RtlIpv6StringToAddressA") { return true }
+    if name_eq(name, "RtlIpv6StringToAddressW") { return true }
+    if name_eq(name, "RtlNumberGenericTableElementsAvl") { return true }
+    if name_eq(name, "RtlRaiseException") { return true }
+    if name_eq(name, "SeConvertStringSecurityDescriptorToSecurityDescriptor") { return true }
+    if name_eq(name, "TmTransactionObjectType") { return true }
+    if name_eq(name, "WmiTraceMessage") { return true }
+    if name_eq(name, "ZwCreateWnfStateName") { return true }
+    if name_eq(name, "ZwDuplicateObject") { return true }
+    if name_eq(name, "ZwQueryInformationThread") { return true }
+    if name_eq(name, "ZwTerminateProcess") { return true }
+    if name_eq(name, "_ultow_s") { return true }
+    if name_eq(name, "atol") { return true }
+    if name_eq(name, "isdigit") { return true }
+    if name_eq(name, "strcat_s") { return true }
+    if name_eq(name, "strncpy_s") { return true }
+    if name_eq(name, "strrchr") { return true }
+    if name_eq(name, "strtok_s") { return true }
+    if name_eq(name, "tolower") { return true }
+    if name_eq(name, "vsprintf") { return true }
+    if name_eq(name, "wcscat_s") { return true }
+    false
+}

@@ -1,0 +1,476 @@
+namespace north_ob
+
+// Bounded UTF-16 object name and path storage with NT-style ASCII/BMP case folding
+// and backslash path splitting. Zero heap, pure Copy.
+
+pub const MAX_NAME_CHARS: u64 = 64u64
+pub const MAX_PATH_CHARS: u64 = 128u64
+pub const BACKSLASH_U16: u16 = 0x005Cu16
+pub const NUL_U16: u16 = 0x0000u16
+
+// Uppercase folding for ASCII and common BMP scripts (Latin-1, Latin Ext-A,
+// Greek, Cyrillic, Fullwidth Latin). Surrogates and other planes pass through.
+pub fn fold_bmp_upper(c: u16) -> u16 {
+    // ASCII a..z
+    if c >= 0x0061u16 && c <= 0x007Au16 {
+        return c - 0x0020u16
+    }
+    // Latin-1 Supplement: à..ö and ø..þ
+    if (c >= 0x00E0u16 && c <= 0x00F6u16) || (c >= 0x00F8u16 && c <= 0x00FEu16) {
+        return c - 0x0020u16
+    }
+    // Latin Extended-A odd codepoints (0x0101..0x012F)
+    if c >= 0x0101u16 && c <= 0x012Fu16 && (c & 1u16) == 1u16 {
+        return c - 1u16
+    }
+    // Latin Extended-A odd codepoints (0x0133..0x0137)
+    if c >= 0x0133u16 && c <= 0x0137u16 && (c & 1u16) == 1u16 {
+        return c - 1u16
+    }
+    // Latin Extended-A even codepoints (0x013A..0x0148)
+    if c >= 0x013Au16 && c <= 0x0148u16 && (c & 1u16) == 0u16 {
+        return c - 1u16
+    }
+    // Latin Extended-A odd codepoints (0x014B..0x0177)
+    if c >= 0x014Bu16 && c <= 0x0177u16 && (c & 1u16) == 1u16 {
+        return c - 1u16
+    }
+    // Latin Extended-A even codepoints (0x017A..0x017E)
+    if c >= 0x017Au16 && c <= 0x017Eu16 && (c & 1u16) == 0u16 {
+        return c - 1u16
+    }
+    // Greek final sigma ς -> Σ
+    if c == 0x03C2u16 {
+        return 0x03A3u16
+    }
+    // Greek lowercase α..ρ, σ..ϋ
+    if (c >= 0x03B1u16 && c <= 0x03C1u16) || (c >= 0x03C3u16 && c <= 0x03CBu16) {
+        return c - 0x0020u16
+    }
+    // Cyrillic lowercase а..я
+    if c >= 0x0430u16 && c <= 0x044Fu16 {
+        return c - 0x0020u16
+    }
+    // Cyrillic lowercase ё..џ
+    if c >= 0x0451u16 && c <= 0x045Fu16 {
+        return c - 0x0050u16
+    }
+    // Fullwidth Latin a..z
+    if c >= 0xFF41u16 && c <= 0xFF5Au16 {
+        return c - 0x0020u16
+    }
+    c
+}
+
+pub fn is_lone_surrogate(units: [u16], len: u64) -> bool {
+    let i: u64 = 0u64
+    while i < len {
+        let u = units[i]
+        if u >= 0xD800u16 && u <= 0xDBFFu16 {
+            if i + 1u64 >= len { return true }
+            let low = units[i + 1u64]
+            if low < 0xDC00u16 || low > 0xDFFFu16 { return true }
+            i = i + 2u64
+            continue
+        }
+        if u >= 0xDC00u16 && u <= 0xDFFFu16 {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+// Single NT object-name component (bounded UTF-16, no backslashes or NULs).
+@derive(Copy, Eq)
+pub struct FixedName {
+    pub units: [u16; 64],
+    pub len: u16,
+    pub pad: u16,
+}
+
+pub fn FixedName.empty() -> FixedName {
+    FixedName {
+        units: [0u16; 64],
+        len: 0u16,
+        pad: 0u16,
+    }
+}
+
+pub fn FixedName.is_empty(n: FixedName) -> bool {
+    n.len == 0u16
+}
+
+pub fn FixedName.validate_component(n: FixedName) -> u32 {
+    if n.len == 0u16 {
+        return STATUS_OBJECT_NAME_INVALID
+    }
+    let len_u64 = n.len.to_u64()
+    if len_u64 > MAX_NAME_CHARS {
+        return STATUS_NAME_TOO_LONG
+    }
+    for i in 0u64..len_u64 {
+        let c = n.units[i]
+        if c == NUL_U16 || c == BACKSLASH_U16 {
+            return STATUS_OBJECT_NAME_INVALID
+        }
+    }
+    if is_lone_surrogate(n.units[0u64..len_u64], len_u64) {
+        return STATUS_OBJECT_NAME_INVALID
+    }
+    STATUS_SUCCESS
+}
+
+pub fn FixedName.from_ascii(s: view str) -> Result<FixedName, u32> {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    if n == 0u64 {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    if n > MAX_NAME_CHARS {
+        return .Err(STATUS_NAME_TOO_LONG)
+    }
+    let out = FixedName.empty()
+    for i in 0u64..n {
+        let b = bytes[i]
+        if b == 0u8 || b == 92u8 || b > 127u8 {
+            return .Err(STATUS_OBJECT_NAME_INVALID)
+        }
+        out.units[i] = b.to_u16()
+    }
+    out.len = n.to_u16()
+    .Ok(out)
+}
+
+pub fn FixedName.from_utf16(src: [u16]) -> Result<FixedName, u32> {
+    let n = src.len()
+    if n == 0u64 {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    if n > MAX_NAME_CHARS {
+        return .Err(STATUS_NAME_TOO_LONG)
+    }
+    let out = FixedName.empty()
+    for i in 0u64..n {
+        out.units[i] = src[i]
+    }
+    out.len = n.to_u16()
+    let st = FixedName.validate_component(out)
+    if st != STATUS_SUCCESS {
+        return .Err(st)
+    }
+    .Ok(out)
+}
+
+pub fn FixedName.from_utf16_le_bytes(bytes: [u8]) -> Result<FixedName, u32> {
+    let bn = bytes.len()
+    if bn == 0u64 || (bn & 1u64) != 0u64 {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    let n = bn / 2u64
+    if n > MAX_NAME_CHARS {
+        return .Err(STATUS_NAME_TOO_LONG)
+    }
+    let out = FixedName.empty()
+    for i in 0u64..n {
+        let lo = bytes[i * 2u64].to_u16()
+        let hi = bytes[i * 2u64 + 1u64].to_u16()
+        out.units[i] = lo | (hi << 8u16)
+    }
+    out.len = n.to_u16()
+    let st = FixedName.validate_component(out)
+    if st != STATUS_SUCCESS {
+        return .Err(st)
+    }
+    .Ok(out)
+}
+
+pub fn FixedName.eq_nt(a: FixedName, b: FixedName, case_insensitive: bool) -> bool {
+    if a.len != b.len {
+        return false
+    }
+    let n = a.len.to_u64()
+    for i in 0u64..n {
+        let ca = a.units[i]
+        let cb = b.units[i]
+        if case_insensitive {
+            if fold_bmp_upper(ca) != fold_bmp_upper(cb) {
+                return false
+            }
+        } else {
+            if ca != cb {
+                return false
+            }
+        }
+    }
+    true
+}
+
+pub fn FixedName.to_utf16_le_bytes(n: FixedName, mut dst: [u8]) -> u16 {
+    let len_u64 = n.len.to_u64()
+    let needed = len_u64 * 2u64
+    if dst.len() < needed {
+        return 0u16
+    }
+    for i in 0u64..len_u64 {
+        let u = n.units[i]
+        dst[i * 2u64] = (u & 0x00FFu16).to_u8()
+        dst[i * 2u64 + 1u64] = (u >> 8u16).to_u8()
+    }
+    needed.to_u16()
+}
+
+// Bounded UTF-16 NT object path or symbolic-link target.
+@derive(Copy, Eq)
+pub struct FixedPath {
+    pub units: [u16; 128],
+    pub len: u16,
+    pub pad: u16,
+}
+
+pub fn FixedPath.empty() -> FixedPath {
+    FixedPath {
+        units: [0u16; 128],
+        len: 0u16,
+        pad: 0u16,
+    }
+}
+
+pub fn FixedPath.is_empty(p: FixedPath) -> bool {
+    p.len == 0u16
+}
+
+pub fn FixedPath.is_absolute(p: FixedPath) -> bool {
+    p.len > 0u16 && p.units[0u64] == BACKSLASH_U16
+}
+
+pub fn FixedPath.byte_len(p: FixedPath) -> u32 {
+    p.len.to_u32() * 2u32
+}
+
+pub fn FixedPath.validate_syntax(p: FixedPath) -> u32 {
+    let n = p.len.to_u64()
+    if n > MAX_PATH_CHARS {
+        return STATUS_NAME_TOO_LONG
+    }
+    for i in 0u64..n {
+        if p.units[i] == NUL_U16 {
+            return STATUS_OBJECT_NAME_INVALID
+        }
+    }
+    if is_lone_surrogate(p.units[0u64..n], n) {
+        return STATUS_OBJECT_NAME_INVALID
+    }
+    STATUS_SUCCESS
+}
+
+pub fn FixedPath.from_ascii(s: view str) -> Result<FixedPath, u32> {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    if n > MAX_PATH_CHARS {
+        return .Err(STATUS_NAME_TOO_LONG)
+    }
+    let out = FixedPath.empty()
+    for i in 0u64..n {
+        let b = bytes[i]
+        if b == 0u8 || b > 127u8 {
+            return .Err(STATUS_OBJECT_NAME_INVALID)
+        }
+        out.units[i] = b.to_u16()
+    }
+    out.len = n.to_u16()
+    .Ok(out)
+}
+
+pub fn FixedPath.from_utf16(src: [u16]) -> Result<FixedPath, u32> {
+    let n = src.len()
+    if n > MAX_PATH_CHARS {
+        return .Err(STATUS_NAME_TOO_LONG)
+    }
+    let out = FixedPath.empty()
+    for i in 0u64..n {
+        out.units[i] = src[i]
+    }
+    out.len = n.to_u16()
+    let st = FixedPath.validate_syntax(out)
+    if st != STATUS_SUCCESS {
+        return .Err(st)
+    }
+    .Ok(out)
+}
+
+pub fn FixedPath.from_utf16_le_bytes(bytes: [u8]) -> Result<FixedPath, u32> {
+    let bn = bytes.len()
+    if (bn & 1u64) != 0u64 {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    let n = bn / 2u64
+    if n > MAX_PATH_CHARS {
+        return .Err(STATUS_NAME_TOO_LONG)
+    }
+    let out = FixedPath.empty()
+    for i in 0u64..n {
+        let lo = bytes[i * 2u64].to_u16()
+        let hi = bytes[i * 2u64 + 1u64].to_u16()
+        out.units[i] = lo | (hi << 8u16)
+    }
+    out.len = n.to_u16()
+    let st = FixedPath.validate_syntax(out)
+    if st != STATUS_SUCCESS {
+        return .Err(st)
+    }
+    .Ok(out)
+}
+
+pub fn FixedPath.eq_nt(a: FixedPath, b: FixedPath, case_insensitive: bool) -> bool {
+    if a.len != b.len {
+        return false
+    }
+    let n = a.len.to_u64()
+    for i in 0u64..n {
+        let ca = a.units[i]
+        let cb = b.units[i]
+        if case_insensitive {
+            if fold_bmp_upper(ca) != fold_bmp_upper(cb) {
+                return false
+            }
+        } else {
+            if ca != cb {
+                return false
+            }
+        }
+    }
+    true
+}
+
+pub fn FixedPath.append_unit(mut p: FixedPath, u: u16) -> u32 {
+    let n = p.len.to_u64()
+    if n >= MAX_PATH_CHARS {
+        return STATUS_NAME_TOO_LONG
+    }
+    p.units[n] = u
+    p.len = (n + 1u64).to_u16()
+    STATUS_SUCCESS
+}
+
+pub fn FixedPath.append_component(mut p: FixedPath, comp: FixedName) -> u32 {
+    let st = FixedName.validate_component(comp)
+    if st != STATUS_SUCCESS {
+        return st
+    }
+    if p.len == 0u16 || p.units[p.len.to_u64() - 1u64] != BACKSLASH_U16 {
+        let sep_st = FixedPath.append_unit(mut p, BACKSLASH_U16)
+        if sep_st != STATUS_SUCCESS {
+            return sep_st
+        }
+    }
+    let cn = comp.len.to_u64()
+    if p.len.to_u64() + cn > MAX_PATH_CHARS {
+        return STATUS_NAME_TOO_LONG
+    }
+    let base = p.len.to_u64()
+    for i in 0u64..cn {
+        p.units[base + i] = comp.units[i]
+    }
+    p.len = (base + cn).to_u16()
+    STATUS_SUCCESS
+}
+
+pub fn FixedPath.append_slice(mut p: FixedPath, src: FixedPath, start: u16) -> u32 {
+    let s = start.to_u64()
+    let total = src.len.to_u64()
+    if s >= total {
+        return STATUS_SUCCESS
+    }
+    let rem = total - s
+    let base = p.len.to_u64()
+    if base + rem > MAX_PATH_CHARS {
+        return STATUS_NAME_TOO_LONG
+    }
+    for i in 0u64..rem {
+        p.units[base + i] = src.units[s + i]
+    }
+    p.len = (base + rem).to_u16()
+    STATUS_SUCCESS
+}
+
+pub fn FixedPath.to_utf16_le_bytes_at(p: FixedPath, mut dst: [u8], off: u64) -> u32 {
+    let n = p.len.to_u64()
+    let needed = n * 2u64
+    if off + needed > dst.len() {
+        return 0u32
+    }
+    for i in 0u64..n {
+        let u = p.units[i]
+        dst[off + i * 2u64] = (u & 0x00FFu16).to_u8()
+        dst[off + i * 2u64 + 1u64] = (u >> 8u16).to_u8()
+    }
+    needed.to_u32()
+}
+
+pub fn FixedPath.to_utf16_le_bytes(p: FixedPath, mut dst: [u8]) -> u32 {
+    FixedPath.to_utf16_le_bytes_at(p, mut dst, 0u64)
+}
+
+// Cursor over backslash-delimited components in a FixedPath.
+@derive(Copy, Eq)
+pub struct PathCursor {
+    pub pos: u16,
+    pub path_len: u16,
+}
+
+pub fn PathCursor.new(p: FixedPath) -> PathCursor {
+    PathCursor {
+        pos: 0u16,
+        path_len: p.len,
+    }
+}
+
+pub fn path_cursor_skip_seps(p: FixedPath, mut cur: PathCursor) {
+    let lim = p.len
+    while cur.pos < lim && p.units[cur.pos.to_u64()] == BACKSLASH_U16 {
+        cur.pos = cur.pos + 1u16
+    }
+}
+
+pub fn path_cursor_has_more(p: FixedPath, cur: PathCursor) -> bool {
+    let idx = cur.pos
+    let lim = p.len
+    while idx < lim && p.units[idx.to_u64()] == BACKSLASH_U16 {
+        idx = idx + 1u16
+    }
+    idx < lim
+}
+
+// Extracts the next non-empty backslash-delimited component into `out`.
+// Returns STATUS_SUCCESS, STATUS_NO_MORE_ENTRIES, STATUS_OBJECT_NAME_INVALID, or STATUS_NAME_TOO_LONG.
+pub fn next_path_component(p: FixedPath, mut cur: PathCursor, mut out: FixedName) -> u32 {
+    path_cursor_skip_seps(p, mut cur)
+    let lim = p.len
+    if cur.pos >= lim {
+        out = FixedName.empty()
+        return STATUS_NO_MORE_ENTRIES
+    }
+    let start = cur.pos
+    while cur.pos < lim && p.units[cur.pos.to_u64()] != BACKSLASH_U16 {
+        cur.pos = cur.pos + 1u16
+    }
+    let count = (cur.pos - start).to_u64()
+    if count == 0u64 {
+        return STATUS_OBJECT_NAME_INVALID
+    }
+    if count > MAX_NAME_CHARS {
+        return STATUS_NAME_TOO_LONG
+    }
+    let name = FixedName.empty()
+    for i in 0u64..count {
+        name.units[i] = p.units[start.to_u64() + i]
+    }
+    name.len = count.to_u16()
+    let st = FixedName.validate_component(name)
+    if st != STATUS_SUCCESS {
+        return st
+    }
+    out = name
+    STATUS_SUCCESS
+}

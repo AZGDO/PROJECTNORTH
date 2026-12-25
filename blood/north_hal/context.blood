@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// x86-64 callee-saved kernel thread context, full interrupt/trap frame layout,
+// and pure frame initialization helpers for kernel threads and ring-3 transitions.
+
+namespace north_hal.context
+
+pub const CONTEXT_STACK_BYTES: u64 = 56
+pub const CONTEXT_REGISTER_COUNT: u64 = 6
+
+pub const PREEMPTIVE_FRAME_QWORDS: u64 = 20
+pub const PREEMPTIVE_FRAME_BYTES: u64 = PREEMPTIVE_FRAME_QWORDS * 8
+pub const PREEMPTIVE_FRAME_RIP_OFFSET: u64 = 15 * 8
+pub const PREEMPTIVE_FRAME_CS_OFFSET: u64 = 16 * 8
+pub const PREEMPTIVE_FRAME_RFLAGS_OFFSET: u64 = 17 * 8
+pub const PREEMPTIVE_FRAME_RSP_OFFSET: u64 = 18 * 8
+pub const PREEMPTIVE_FRAME_SS_OFFSET: u64 = 19 * 8
+
+pub const KERNEL_INITIAL_RFLAGS: u64 = 0x202
+pub const USER_INITIAL_RFLAGS: u64 = 0x202
+
+@derive(Copy, Eq, Show)
+pub enum ContextError {
+    MisalignedStack
+    StackTooSmall
+    InvalidSelector
+}
+
+/// Full callee-saved register context for explicit save/restore and inspection.
+/// Order: r15, r14, r13, r12, rbx, rbp, rsp, rip, rflags (72 bytes, 8-byte aligned).
+@repr(C, nopad)
+@derive(Copy, Eq, Show, Default)
+pub struct KernelContext {
+    pub r15: u64
+    pub r14: u64
+    pub r13: u64
+    pub r12: u64
+    pub rbx: u64
+    pub rbp: u64
+    pub rsp: u64
+    pub rip: u64
+    pub rflags: u64
+}
+
+pub fn KernelContext.new() -> KernelContext {
+    KernelContext {
+        r15: 0,
+        r14: 0,
+        r13: 0,
+        r12: 0,
+        rbx: 0,
+        rbp: 0,
+        rsp: 0,
+        rip: 0,
+        rflags: 0,
+    }
+}
+
+/// Initialize a `KernelContext` for a new kernel thread entry point.
+/// Validates 16-byte stack alignment and minimum frame capacity, then computes
+/// the System-V-aligned entry stack pointer (`stack_top - 8`).
+pub fn KernelContext.init_kernel_thread(
+    stack_top: u64,
+    stack_len: u64,
+    entry: u64,
+) -> Result<KernelContext, ContextError> {
+    if (stack_top % 16) != 0 {
+        return .Err(.MisalignedStack)
+    }
+    if stack_len < CONTEXT_STACK_BYTES + 8 {
+        return .Err(.StackTooSmall)
+    }
+    let abi_top = stack_top - 8
+    .Ok(KernelContext {
+        r15: 0,
+        r14: 0,
+        r13: 0,
+        r12: 0,
+        rbx: 0,
+        rbp: 0,
+        rsp: abi_top,
+        rip: entry,
+        rflags: KERNEL_INITIAL_RFLAGS,
+    })
+}
+
+/// Minimal 8-byte context word matching the naked `switch_context` ABI in
+/// `crates/north-hal-x64/src/context.rs`.
+@repr(C, nopad)
+@align(8)
+@derive(Copy, Eq, Show, Default)
+pub struct SwitchContextWord {
+    pub rsp: u64
+}
+
+/// Compute the initial `SwitchContextWord` RSP and return-address slot offset
+/// for a stack buffer of length `stack_len` starting at `stack_base`.
+/// Writes the 6 zeroed callee-saved slots and entry return address into `stack_words`.
+pub fn init_switch_stack_words(
+    mut stack_words: [u64],
+    stack_base: u64,
+    entry: u64,
+) -> Result<SwitchContextWord, ContextError> {
+    let word_count = stack_words.len()
+    let stack_len = word_count * 8
+    let stack_top = stack_base + stack_len
+    if (stack_top % 16) != 0 {
+        return .Err(.MisalignedStack)
+    }
+    if stack_len < CONTEXT_STACK_BYTES + 8 {
+        return .Err(.StackTooSmall)
+    }
+    // Leave 8 bytes at top for System-V ABI entry alignment (`stack_top - 8`).
+    let abi_top_idx = word_count - 1
+    let entry_idx = abi_top_idx - 1
+    stack_words[entry_idx] = entry
+    for k in 0..CONTEXT_REGISTER_COUNT {
+        stack_words[entry_idx - 1 - k] = 0
+    }
+    let abi_top = stack_top - 8
+    .Ok(SwitchContextWord { rsp: abi_top - CONTEXT_STACK_BYTES })
+}
+
+/// Architectural long-mode interrupt/exception/preemption trap frame (160 bytes,
+/// 20 qwords): 15 integer registers (low-to-high: r15..r12, rbx, rbp, r11..r8,
+/// rdi, rsi, rdx, rcx, rax) followed by the IRETQ frame (rip, cs, rflags, rsp, ss).
+@repr(C, nopad)
+@derive(Copy, Eq, Show, Default)
+pub struct TrapFrame {
+    pub r15: u64
+    pub r14: u64
+    pub r13: u64
+    pub r12: u64
+    pub rbx: u64
+    pub rbp: u64
+    pub r11: u64
+    pub r10: u64
+    pub r9: u64
+    pub r8: u64
+    pub rdi: u64
+    pub rsi: u64
+    pub rdx: u64
+    pub rcx: u64
+    pub rax: u64
+    pub rip: u64
+    pub cs: u64
+    pub rflags: u64
+    pub rsp: u64
+    pub ss: u64
+}
+
+pub fn TrapFrame.zeroed() -> TrapFrame {
+    TrapFrame {
+        r15: 0,
+        r14: 0,
+        r13: 0,
+        r12: 0,
+        rbx: 0,
+        rbp: 0,
+        r11: 0,
+        r10: 0,
+        r9: 0,
+        r8: 0,
+        rdi: 0,
+        rsi: 0,
+        rdx: 0,
+        rcx: 0,
+        rax: 0,
+        rip: 0,
+        cs: 0,
+        rflags: 0,
+        rsp: 0,
+        ss: 0,
+    }
+}
+
+/// Build a ring-0 `TrapFrame` ready for `iretq` into a kernel thread.
+pub fn TrapFrame.init_kernel(
+    stack_top: u64,
+    stack_len: u64,
+    entry: u64,
+    code_selector: u16,
+    data_selector: u16,
+    rflags: u64,
+) -> Result<TrapFrame, ContextError> {
+    if (stack_top % 16) != 0 {
+        return .Err(.MisalignedStack)
+    }
+    if stack_len < PREEMPTIVE_FRAME_BYTES + 8 {
+        return .Err(.StackTooSmall)
+    }
+    if (code_selector & 3) != 0 || (data_selector & 3) != 0 {
+        return .Err(.InvalidSelector)
+    }
+    let entry_rsp = stack_top - 8
+    let frame = TrapFrame.zeroed()
+    frame.rip = entry
+    frame.cs = code_selector.to_u64()
+    frame.rflags = rflags | (1 << 1)
+    frame.rsp = entry_rsp
+    frame.ss = data_selector.to_u64()
+    .Ok(frame)
+}
+
+/// Build a ring-3 `TrapFrame` ready for `iretq` into user mode.
+/// Enforces RPL=3 on code and data selectors and sets reserved bit 1 + IF.
+pub fn TrapFrame.init_user(
+    user_stack_top: u64,
+    user_entry: u64,
+    user_code_selector: u16,
+    user_data_selector: u16,
+    arg0_rcx: u64,
+    arg1_rdx: u64,
+) -> Result<TrapFrame, ContextError> {
+    if (user_stack_top % 16) != 0 {
+        return .Err(.MisalignedStack)
+    }
+    let cs = user_code_selector | 3
+    let ss = user_data_selector | 3
+    let frame = TrapFrame.zeroed()
+    frame.rcx = arg0_rcx
+    frame.rdx = arg1_rdx
+    frame.rip = user_entry
+    frame.cs = cs.to_u64()
+    frame.rflags = USER_INITIAL_RFLAGS
+    frame.rsp = user_stack_top
+    frame.ss = ss.to_u64()
+    .Ok(frame)
+}
+
+/// Write a `TrapFrame` into the top of a caller-provided stack word slice and
+/// return the byte address of the frame start (matches `initialize_preemptive_kernel_context`).
+pub fn write_trap_frame_to_stack(
+    mut stack_words: [u64],
+    stack_base: u64,
+    frame: TrapFrame,
+) -> Result<u64, ContextError> {
+    let word_count = stack_words.len()
+    let stack_len = word_count * 8
+    let stack_top = stack_base + stack_len
+    if (stack_top % 16) != 0 {
+        return .Err(.MisalignedStack)
+    }
+    if stack_len < PREEMPTIVE_FRAME_BYTES + 8 {
+        return .Err(.StackTooSmall)
+    }
+    let start = word_count - 1 - PREEMPTIVE_FRAME_QWORDS
+    stack_words[start + 0] = frame.r15
+    stack_words[start + 1] = frame.r14
+    stack_words[start + 2] = frame.r13
+    stack_words[start + 3] = frame.r12
+    stack_words[start + 4] = frame.rbx
+    stack_words[start + 5] = frame.rbp
+    stack_words[start + 6] = frame.r11
+    stack_words[start + 7] = frame.r10
+    stack_words[start + 8] = frame.r9
+    stack_words[start + 9] = frame.r8
+    stack_words[start + 10] = frame.rdi
+    stack_words[start + 11] = frame.rsi
+    stack_words[start + 12] = frame.rdx
+    stack_words[start + 13] = frame.rcx
+    stack_words[start + 14] = frame.rax
+    stack_words[start + 15] = frame.rip
+    stack_words[start + 16] = frame.cs
+    stack_words[start + 17] = frame.rflags
+    stack_words[start + 18] = frame.rsp
+    stack_words[start + 19] = frame.ss
+    .Ok(stack_top - 8 - PREEMPTIVE_FRAME_BYTES)
+}
+
+pub fn TrapFrame.is_user_mode(frame: TrapFrame) -> bool {
+    (frame.cs & 3) == 3
+}

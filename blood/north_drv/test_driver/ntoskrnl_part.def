@@ -1,0 +1,18 @@
+LIBRARY ntoskrnl.exe
+EXPORTS
+    RtlInitUnicodeString
+    IoCreateDevice
+    IoDeleteDevice
+    IofCompleteRequest
+    RtlLengthSid
+    RtlCreateAcl
+    RtlAddAccessAllowedAce
+    RtlCreateSecurityDescriptor
+    RtlSetDaclSecurityDescriptor
+    ObSetSecurityObjectByPointer
+    IoAcquireCancelSpinLock
+    IoReleaseCancelSpinLock
+    IoGetRequestorSessionId
+    KeResetEvent
+    KeReadStateEvent
+    MmPageEntireDriver

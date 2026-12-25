@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap Windows x64 SEH `UNWIND_CODE` interpreter & `RtlVirtualUnwind`
+// multi-frame stack unwinder matching the official Microsoft x64 Exception Handling ABI.
+//
+// Supported opcodes:
+// - UWOP_PUSH_NONVOL (0)
+// - UWOP_ALLOC_LARGE (1) [OpInfo=0 scaled *8, OpInfo=1 unscaled 32-bit]
+// - UWOP_ALLOC_SMALL (2)
+// - UWOP_SET_FPREG (3)
+// - UWOP_SAVE_NONVOL (4)
+// - UWOP_SAVE_NONVOL_FAR (5)
+// - UWOP_PUSH_MACHFRAME (10) [OpInfo=0 no errcode, OpInfo=1 with errcode]
+
+namespace north_ps
+
+pub const UWOP_PUSH_NONVOL: u8 = 0
+pub const UWOP_ALLOC_LARGE: u8 = 1
+pub const UWOP_ALLOC_SMALL: u8 = 2
+pub const UWOP_SET_FPREG: u8 = 3
+pub const UWOP_SAVE_NONVOL: u8 = 4
+pub const UWOP_SAVE_NONVOL_FAR: u8 = 5
+pub const UWOP_PUSH_MACHFRAME: u8 = 10
+
+priv fn get_ctx_reg(ctx: Context64, reg: u8) -> u64 {
+    match reg {
+        0 => ctx.rax
+        1 => ctx.rcx
+        2 => ctx.rdx
+        3 => ctx.rbx
+        4 => ctx.rsp
+        5 => ctx.rbp
+        6 => ctx.rsi
+        7 => ctx.rdi
+        8 => ctx.r8
+        9 => ctx.r9
+        10 => ctx.r10
+        11 => ctx.r11
+        12 => ctx.r12
+        13 => ctx.r13
+        14 => ctx.r14
+        15 => ctx.r15
+        _ => 0
+    }
+}
+
+priv fn set_ctx_reg(mut ctx: Context64, reg: u8, val: u64) {
+    match reg {
+        0 => { ctx.rax = val }
+        1 => { ctx.rcx = val }
+        2 => { ctx.rdx = val }
+        3 => { ctx.rbx = val }
+        4 => { ctx.rsp = val }
+        5 => { ctx.rbp = val }
+        6 => { ctx.rsi = val }
+        7 => { ctx.rdi = val }
+        8 => { ctx.r8 = val }
+        9 => { ctx.r9 = val }
+        10 => { ctx.r10 = val }
+        11 => { ctx.r11 = val }
+        12 => { ctx.r12 = val }
+        13 => { ctx.r13 = val }
+        14 => { ctx.r14 = val }
+        15 => { ctx.r15 = val }
+        _ => ()
+    }
+}
+
+priv fn stack_read_u64(stack: [u8], stack_base_va: u64, va: u64) -> Result<u64, u32> {
+    if va < stack_base_va {
+        return .Err(STATUS_ACCESS_VIOLATION)
+    }
+    let off: u64 = va - stack_base_va
+    if off > stack.len() || stack.len() - off < 8 {
+        return .Err(STATUS_ACCESS_VIOLATION)
+    }
+    .Ok(read_u64_le(stack, off))
+}
+
+/// Number of 2-byte `UNWIND_CODE` slots consumed by an opcode.
+priv fn unwind_op_slots(op: u8, info: u8) -> Result<u64, u32> {
+    match op {
+        0 => .Ok(1) // UWOP_PUSH_NONVOL
+        1 => {
+            if info == 0 {
+                .Ok(2)
+            } else if info == 1 {
+                .Ok(3)
+            } else {
+                .Err(STATUS_INVALID_IMAGE_FORMAT)
+            }
+        }
+        2 => .Ok(1) // UWOP_ALLOC_SMALL
+        3 => .Ok(1) // UWOP_SET_FPREG
+        4 => .Ok(2) // UWOP_SAVE_NONVOL
+        5 => .Ok(3) // UWOP_SAVE_NONVOL_FAR
+        10 => .Ok(1) // UWOP_PUSH_MACHFRAME
+        _ => .Err(STATUS_NOT_SUPPORTED)
+    }
+}
+
+/// Unwind a single x64 stack frame using `UNWIND_INFO` at `unwind_bytes[unwind_off..]`.
+/// Supports partial-prolog unwinding via `code_offset_in_fn` (codes with
+/// `code_offset > code_offset_in_fn` are skipped because they have not executed yet).
+/// Returns the caller's unwound `RIP`.
+pub fn rtl_virtual_unwind(
+    mut ctx: Context64,
+    stack: [u8],
+    stack_base_va: u64,
+    unwind_bytes: [u8],
+    unwind_off: u64,
+    code_offset_in_fn: u64
+) -> Result<u64, u32> {
+    let hdr: UnwindInfoHeader = parse_unwind_info_header(unwind_bytes, unwind_off)?
+    let count: u64 = hdr.count_of_codes.to_u64()
+    let codes_off: u64 = unwind_off + 4
+    if codes_off > unwind_bytes.len() || unwind_bytes.len() - codes_off < count * 2 {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+
+    let frame_reg: u8 = UnwindInfoHeader.frame_register(hdr)
+    let frame_off: u64 = UnwindInfoHeader.frame_offset(hdr).to_u64()
+
+    // Determine fixed establisher frame base for SAVE_NONVOL offsets.
+    // Per x64 ABI, if a frame register is active and SET_FPREG has executed,
+    // SAVE_NONVOL offsets are relative to (reg[frame_reg] - frame_off).
+    let establisher_frame: u64 = ctx.rsp
+    if frame_reg != 0 {
+        let scan: u64 = 0
+        while scan < count {
+            let entry_off: u64 = codes_off + scan * 2
+            let c_off: u64 = unwind_bytes[entry_off].to_u64()
+            let op_byte: u8 = unwind_bytes[entry_off + 1]
+            let op: u8 = op_byte & 0x0F
+            let info: u8 = (op_byte >> 4) & 0x0F
+            let slots: u64 = unwind_op_slots(op, info)?
+            if op == UWOP_SET_FPREG && c_off <= code_offset_in_fn {
+                let fp_val: u64 = get_ctx_reg(ctx, frame_reg)
+                if fp_val < frame_off {
+                    return .Err(STATUS_ACCESS_VIOLATION)
+                }
+                establisher_frame = fp_val - frame_off
+                break
+            }
+            scan += slots
+        }
+    }
+
+    // Interpret UNWIND_CODE entries in execution-reverse order (stored descending by code offset).
+    let mach_frame_seen: bool = false
+    let idx: u64 = 0
+    while idx < count {
+        let entry_off: u64 = codes_off + idx * 2
+        let c_off: u64 = unwind_bytes[entry_off].to_u64()
+        let op_byte: u8 = unwind_bytes[entry_off + 1]
+        let op: u8 = op_byte & 0x0F
+        let info: u8 = (op_byte >> 4) & 0x0F
+        let slots: u64 = unwind_op_slots(op, info)?
+        if idx + slots > count {
+            return .Err(STATUS_INVALID_IMAGE_FORMAT)
+        }
+
+        // Partial prolog: skip operations after the faulting instruction offset.
+        if c_off > code_offset_in_fn {
+            idx += slots
+            continue
+        }
+
+        match op {
+            0 => {
+                // UWOP_PUSH_NONVOL
+                let saved: u64 = stack_read_u64(stack, stack_base_va, ctx.rsp)?
+                set_ctx_reg(mut ctx, info, saved)
+                ctx.rsp += 8
+            }
+            1 => {
+                // UWOP_ALLOC_LARGE
+                if info == 0 {
+                    let scaled: u64 = read_u16_le(unwind_bytes, entry_off + 2).to_u64()
+                    ctx.rsp += scaled * 8
+                } else {
+                    let lo: u64 = read_u16_le(unwind_bytes, entry_off + 2).to_u64()
+                    let hi: u64 = read_u16_le(unwind_bytes, entry_off + 4).to_u64()
+                    ctx.rsp += lo | (hi << 16)
+                }
+            }
+            2 => {
+                // UWOP_ALLOC_SMALL
+                ctx.rsp += info.to_u64() * 8 + 8
+            }
+            3 => {
+                // UWOP_SET_FPREG
+                if frame_reg != 0 {
+                    let fp_val: u64 = get_ctx_reg(ctx, frame_reg)
+                    if fp_val < frame_off {
+                        return .Err(STATUS_ACCESS_VIOLATION)
+                    }
+                    ctx.rsp = fp_val - frame_off
+                }
+            }
+            4 => {
+                // UWOP_SAVE_NONVOL (scaled * 8 from establisher frame)
+                let disp: u64 = read_u16_le(unwind_bytes, entry_off + 2).to_u64() * 8
+                let saved: u64 = stack_read_u64(stack, stack_base_va, establisher_frame + disp)?
+                set_ctx_reg(mut ctx, info, saved)
+            }
+            5 => {
+                // UWOP_SAVE_NONVOL_FAR (unscaled 32-bit from establisher frame)
+                let lo: u64 = read_u16_le(unwind_bytes, entry_off + 2).to_u64()
+                let hi: u64 = read_u16_le(unwind_bytes, entry_off + 4).to_u64()
+                let disp: u64 = lo | (hi << 16)
+                let saved: u64 = stack_read_u64(stack, stack_base_va, establisher_frame + disp)?
+                set_ctx_reg(mut ctx, info, saved)
+            }
+            10 => {
+                // UWOP_PUSH_MACHFRAME
+                let base: u64 = if info != 0 { ctx.rsp + 8 } else { ctx.rsp }
+                let new_rip: u64 = stack_read_u64(stack, stack_base_va, base)?
+                let new_cs: u64 = stack_read_u64(stack, stack_base_va, base + 8)?
+                let new_eflags: u64 = stack_read_u64(stack, stack_base_va, base + 16)?
+                let new_rsp: u64 = stack_read_u64(stack, stack_base_va, base + 24)?
+                let new_ss: u64 = stack_read_u64(stack, stack_base_va, base + 32)?
+                ctx.rip = new_rip
+                ctx.seg_cs = new_cs.to_u16()
+                ctx.e_flags = new_eflags.to_u32()
+                ctx.rsp = new_rsp
+                ctx.seg_ss = new_ss.to_u16()
+                mach_frame_seen = true
+            }
+            _ => return .Err(STATUS_NOT_SUPPORTED)
+        }
+        idx += slots
+    }
+
+    if !mach_frame_seen {
+        let ret_addr: u64 = stack_read_u64(stack, stack_base_va, ctx.rsp)?
+        ctx.rip = ret_addr
+        ctx.rsp += 8
+    }
+    .Ok(ctx.rip)
+}
+
+/// Walk a multi-frame x64 call stack using `.pdata` + `UNWIND_INFO` inside `image_bytes`.
+/// Records each frame's `RIP` (starting with the initial `ctx.rip`) into `out_rips`.
+/// Handles leaf frames (no `.pdata` entry) on the initial frame by popping `[rsp]`.
+/// Returns the number of frames captured.
+pub fn walk_call_stack(
+    mut ctx: Context64,
+    stack: [u8],
+    stack_base_va: u64,
+    pdata: [u8],
+    image_bytes: [u8],
+    rva_base: u64,
+    mut out_rips: [u64]
+) -> Result<u64, u32> {
+    let depth: u64 = 0
+    while ctx.rip != 0 && depth < out_rips.len() {
+        out_rips[depth] = ctx.rip
+        depth += 1
+
+        if ctx.rip < rva_base {
+            break
+        }
+        let rva_u64: u64 = ctx.rip - rva_base
+        if rva_u64 > 0xFFFF_FFFF {
+            break
+        }
+        let rva: u32 = rva_u64.to_u32()
+        match lookup_runtime_function(pdata, rva) {
+            .Some(rf) => {
+                let code_off: u64 = (rva - rf.begin_rva).to_u64()
+                let next_rip: u64 = rtl_virtual_unwind(
+                    mut ctx,
+                    stack,
+                    stack_base_va,
+                    image_bytes,
+                    rf.unwind_data_rva.to_u64(),
+                    code_off
+                )?
+                if next_rip == 0 {
+                    break
+                }
+            }
+            .None => {
+                // Leaf frame boundary: pop return address only on top frame.
+                if depth == 1 {
+                    let ret: u64 = stack_read_u64(stack, stack_base_va, ctx.rsp)?
+                    ctx.rip = ret
+                    ctx.rsp += 8
+                } else {
+                    break
+                }
+            }
+        }
+    }
+    .Ok(depth)
+}

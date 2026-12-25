@@ -1,0 +1,477 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// x86-64 GDT, TSS, IDT, and LGDT/LIDT descriptor table builders and validators.
+// Pure, zero-heap, host-testable; hardware loading lives in the ring-0 shim.
+
+namespace north_hal.cpu_tables
+
+pub const KERNEL_CODE_SELECTOR: u16 = 0x08
+pub const KERNEL_DATA_SELECTOR: u16 = 0x10
+pub const TSS_SELECTOR: u16 = 0x18
+pub const SYSRET_BASE_SELECTOR: u16 = 0x28
+pub const USER_DATA_SELECTOR: u16 = 0x30
+pub const USER_CODE_SELECTOR: u16 = 0x38
+pub const USER_DATA_RPL3_SELECTOR: u16 = 0x33
+pub const USER_CODE_RPL3_SELECTOR: u16 = 0x3B
+
+pub const KERNEL_GDT_ENTRIES: u64 = 8
+pub const TSS_BYTES: u64 = 104
+pub const IDT_VECTORS: u64 = 256
+pub const DESCRIPTOR_TABLE_POINTER_BYTES: u64 = 10
+
+// Standard x86-64 exception vectors.
+pub const VEC_DIVIDE_ERROR: u8 = 0
+pub const VEC_DEBUG: u8 = 1
+pub const VEC_NMI: u8 = 2
+pub const VEC_BREAKPOINT: u8 = 3
+pub const VEC_OVERFLOW: u8 = 4
+pub const VEC_BOUND_RANGE: u8 = 5
+pub const VEC_INVALID_OPCODE: u8 = 6
+pub const VEC_DEVICE_NOT_AVAILABLE: u8 = 7
+pub const VEC_DOUBLE_FAULT: u8 = 8
+pub const VEC_INVALID_TSS: u8 = 10
+pub const VEC_SEGMENT_NOT_PRESENT: u8 = 11
+pub const VEC_STACK_SEGMENT_FAULT: u8 = 12
+pub const VEC_GENERAL_PROTECTION: u8 = 13
+pub const VEC_PAGE_FAULT: u8 = 14
+pub const VEC_X87_FP: u8 = 16
+pub const VEC_ALIGNMENT_CHECK: u8 = 17
+pub const VEC_MACHINE_CHECK: u8 = 18
+pub const VEC_SIMD_FP: u8 = 19
+
+pub const SEGMENT_TYPE_CODE: u8 = 0x10 | 0x2 | 0x8
+pub const SEGMENT_TYPE_DATA: u8 = 0x10 | 0x2
+pub const SEGMENT_TYPE_TSS64_AVAILABLE: u8 = 0x9
+
+pub const GATE_TYPE_INTERRUPT: u8 = 0x0E
+pub const GATE_TYPE_TRAP: u8 = 0x0F
+
+// TSS byte offsets (Intel SDM Vol. 3A 64-bit TSS).
+pub const TSS_OFF_RSP0: u64 = 0x04
+pub const TSS_OFF_RSP1: u64 = 0x0C
+pub const TSS_OFF_RSP2: u64 = 0x14
+pub const TSS_OFF_IST1: u64 = 0x24
+pub const TSS_OFF_IOMAP_BASE: u64 = 0x66
+
+@derive(Copy, Eq, Show)
+pub enum TableError {
+    InvalidIst
+    InvalidDpl
+    InvalidGateType
+    InvalidVector
+    InvalidOffset
+}
+
+/// Write a little-endian u16 into a byte array at `offset`.
+priv fn write_u16_le(mut bytes: [u8], offset: u64, value: u16) {
+    bytes[offset] = (value & 0xFF).to_u8()
+    bytes[offset + 1] = ((value >> 8) & 0xFF).to_u8()
+}
+
+/// Read a little-endian u16 from a byte slice at `offset`.
+priv fn read_u16_le(bytes: [u8], offset: u64) -> u16 {
+    bytes[offset].to_u16() | (bytes[offset + 1].to_u16() << 8)
+}
+
+/// Write a little-endian u64 into a byte array at `offset`.
+priv fn write_u64_le(mut bytes: [u8], offset: u64, value: u64) {
+    for i in 0..8 {
+        bytes[offset + i] = ((value >> (i * 8)) & 0xFF).to_u8()
+    }
+}
+
+/// Read a little-endian u64 from a byte slice at `offset`.
+priv fn read_u64_le(bytes: [u8], offset: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..8 {
+        out |= bytes[offset + i].to_u64() << (i * 8)
+    }
+    out
+}
+
+/// Encode a single 8-byte x86-64 segment descriptor word.
+pub fn segment_descriptor(
+    base: u32,
+    limit: u32,
+    segment_type: u8,
+    ring: u8,
+    granularity: bool,
+    segment_mode: u8,
+    long_mode: bool,
+) -> u64 {
+    let lim = limit
+    let gran = granularity
+    if lim >= 0x10_0000 {
+        lim = lim >> 12
+        gran = true
+    }
+
+    let entry: u64 = 0
+    entry |= (lim & 0xFFFF).to_u64()
+    entry |= (base & 0xFFFF).to_u64() << 16
+    entry |= ((base >> 16) & 0xFF).to_u64() << 32
+    entry |= (segment_type & 0x1F).to_u64() << 40
+    entry |= (ring & 3).to_u64() << 45
+    if segment_type != 0 {
+        entry |= 1 << 47
+    }
+    entry |= ((lim >> 16) & 0x0F).to_u64() << 48
+    entry |= (segment_mode & 1).to_u64() << 52
+    if long_mode {
+        entry |= 1 << 53
+    }
+    if (segment_mode & 2) != 0 {
+        entry |= 1 << 54
+    }
+    if gran {
+        entry |= 1 << 55
+    }
+    entry |= ((base >> 24) & 0xFF).to_u64() << 56
+    entry
+}
+
+/// Encode a 16-byte 64-bit available TSS descriptor as (low_qword, high_qword).
+@repr(C, nopad)
+@derive(Copy, Eq, Show, Default)
+pub struct Tss64Descriptor {
+    pub low: u64
+    pub high: u64
+}
+
+pub fn tss64_descriptor(base: u64, limit: u32) -> Tss64Descriptor {
+    let base_low = (base & 0xFFFF_FFFF).to_u32()
+    let low = segment_descriptor(
+        base_low,
+        limit,
+        SEGMENT_TYPE_TSS64_AVAILABLE,
+        0,
+        false,
+        0,
+        false,
+    )
+    let high = base >> 32
+    Tss64Descriptor { low, high }
+}
+
+/// Validate that a 64-bit TSS descriptor matches the expected base and limit.
+pub fn validate_tss64_descriptor(desc: Tss64Descriptor, base: u64, limit: u32) -> bool {
+    let expected = tss64_descriptor(base, limit)
+    desc.low == expected.low && desc.high == expected.high
+}
+
+/// Byte-backed 104-byte hardware x86-64 Task State Segment.
+/// Byte-backing guarantees exact architectural unaligned offsets for rsp0 and ist1..7.
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct TaskStateSegment {
+    pub bytes: [u8; 104]
+}
+
+/// Create a zeroed TSS with `iomap_base = 104` (disabling the I/O permission bitmap).
+pub fn TaskStateSegment.new() -> TaskStateSegment {
+    let b: [u8; 104] = [0; 104]
+    b[TSS_OFF_IOMAP_BASE] = 104
+    b[TSS_OFF_IOMAP_BASE + 1] = 0
+    TaskStateSegment { bytes: b }
+}
+
+pub fn TaskStateSegment.set_rsp0(mut tss: TaskStateSegment, value: u64) {
+    write_u64_le(mut tss.bytes, TSS_OFF_RSP0, value)
+}
+
+pub fn TaskStateSegment.rsp0(tss: TaskStateSegment) -> u64 {
+    read_u64_le(tss.bytes, TSS_OFF_RSP0)
+}
+
+pub fn TaskStateSegment.set_rsp(mut tss: TaskStateSegment, ring: u64, value: u64) -> Result<(), TableError> {
+    if ring > 2 {
+        return .Err(.InvalidDpl)
+    }
+    write_u64_le(mut tss.bytes, TSS_OFF_RSP0 + ring * 8, value)
+    .Ok(())
+}
+
+pub fn TaskStateSegment.rsp(tss: TaskStateSegment, ring: u64) -> Result<u64, TableError> {
+    if ring > 2 {
+        return .Err(.InvalidDpl)
+    }
+    .Ok(read_u64_le(tss.bytes, TSS_OFF_RSP0 + ring * 8))
+}
+
+pub fn TaskStateSegment.set_ist(mut tss: TaskStateSegment, index: u64, value: u64) -> Result<(), TableError> {
+    if index < 1 || index > 7 {
+        return .Err(.InvalidIst)
+    }
+    write_u64_le(mut tss.bytes, TSS_OFF_IST1 + (index - 1) * 8, value)
+    .Ok(())
+}
+
+pub fn TaskStateSegment.ist(tss: TaskStateSegment, index: u64) -> Result<u64, TableError> {
+    if index < 1 || index > 7 {
+        return .Err(.InvalidIst)
+    }
+    .Ok(read_u64_le(tss.bytes, TSS_OFF_IST1 + (index - 1) * 8))
+}
+
+pub fn TaskStateSegment.set_iomap_base(mut tss: TaskStateSegment, value: u16) {
+    write_u16_le(mut tss.bytes, TSS_OFF_IOMAP_BASE, value)
+}
+
+pub fn TaskStateSegment.iomap_base(tss: TaskStateSegment) -> u16 {
+    read_u16_le(tss.bytes, TSS_OFF_IOMAP_BASE)
+}
+
+pub fn TaskStateSegment.byte(tss: TaskStateSegment, offset: u64) -> u8 {
+    tss.bytes[offset]
+}
+
+/// Exact 8-qword PROJECTNORTH GDT layout:
+///   [0] null
+///   [1] 0x08 kernel code 64-bit (DPL 0, L=1)
+///   [2] 0x10 kernel data 64-bit (DPL 0)
+///   [3] 0x18 TSS64 descriptor low
+///   [4] 0x20 TSS64 descriptor high
+///   [5] 0x28 SYSRET arithmetic base slot (unused, 0)
+///   [6] 0x30 user data (DPL 3)
+///   [7] 0x38 user code 64-bit (DPL 3, L=1)
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct KernelGdt {
+    pub entries: [u64; 8]
+}
+
+pub fn KernelGdt.new(tss_base: u64) -> KernelGdt {
+    let entries: [u64; 8] = [0; 8]
+    entries[0] = 0
+    entries[1] = segment_descriptor(0, 0, SEGMENT_TYPE_CODE, 0, false, 0, true)
+    entries[2] = segment_descriptor(0, 0, SEGMENT_TYPE_DATA, 0, false, 0, true)
+    let tss_desc = tss64_descriptor(tss_base, (TSS_BYTES - 1).to_u32())
+    entries[3] = tss_desc.low
+    entries[4] = tss_desc.high
+    entries[5] = 0
+    entries[6] = segment_descriptor(0, 0, SEGMENT_TYPE_DATA, 3, false, 0, false)
+    entries[7] = segment_descriptor(0, 0, SEGMENT_TYPE_CODE, 3, false, 0, true)
+    KernelGdt { entries }
+}
+
+pub fn KernelGdt.pointer(gdt_base: u64) -> DescriptorTablePointer {
+    DescriptorTablePointer.new((KERNEL_GDT_ENTRIES * 8 - 1).to_u16(), gdt_base)
+}
+
+/// Validate that a KernelGdt matches the architectural selector, DPL, L-bit,
+/// and SYSRET ordering invariants.
+pub fn validate_kernel_gdt(gdt: KernelGdt, tss_base: u64) -> bool {
+    if gdt.entries[0] != 0 { return false }
+    // Kernel code: present, type=CODE, DPL=0, L=1
+    let kcode = gdt.entries[1]
+    if ((kcode >> 40) & 0x1F) != SEGMENT_TYPE_CODE.to_u64() { return false }
+    if ((kcode >> 45) & 3) != 0 { return false }
+    if ((kcode >> 47) & 1) != 1 { return false }
+    if ((kcode >> 53) & 1) != 1 { return false }
+    // Kernel data: present, type=DATA, DPL=0
+    let kdata = gdt.entries[2]
+    if ((kdata >> 40) & 0x1F) != SEGMENT_TYPE_DATA.to_u64() { return false }
+    if ((kdata >> 45) & 3) != 0 { return false }
+    if ((kdata >> 47) & 1) != 1 { return false }
+    // TSS64 descriptor
+    let tss_desc = Tss64Descriptor { low: gdt.entries[3], high: gdt.entries[4] }
+    if !validate_tss64_descriptor(tss_desc, tss_base, (TSS_BYTES - 1).to_u32()) { return false }
+    // SYSRET base slot
+    if gdt.entries[5] != 0 { return false }
+    // User data: DPL=3, DATA, present
+    let udata = gdt.entries[6]
+    if ((udata >> 40) & 0x1F) != SEGMENT_TYPE_DATA.to_u64() { return false }
+    if ((udata >> 45) & 3) != 3 { return false }
+    if ((udata >> 47) & 1) != 1 { return false }
+    // User code: DPL=3, CODE, present, L=1
+    let ucode = gdt.entries[7]
+    if ((ucode >> 40) & 0x1F) != SEGMENT_TYPE_CODE.to_u64() { return false }
+    if ((ucode >> 45) & 3) != 3 { return false }
+    if ((ucode >> 47) & 1) != 1 { return false }
+    if ((ucode >> 53) & 1) != 1 { return false }
+    // SYSRET ordering invariant
+    (SYSRET_BASE_SELECTOR + 8 == USER_DATA_SELECTOR) && (SYSRET_BASE_SELECTOR + 16 == USER_CODE_SELECTOR)
+}
+
+/// 16-byte x86-64 interrupt or trap gate descriptor.
+@repr(C, nopad)
+@derive(Copy, Eq, Show, Default)
+pub struct InterruptGateDescriptor {
+    pub offset_low: u16
+    pub selector: u16
+    pub ist: u8
+    pub type_attributes: u8
+    pub offset_middle: u16
+    pub offset_high: u32
+    pub zero: u32
+}
+
+pub fn InterruptGateDescriptor.new(
+    handler: u64,
+    selector: u16,
+    ist: u8,
+    dpl: u8,
+    gate_type: u8,
+    present: bool,
+) -> Result<InterruptGateDescriptor, TableError> {
+    if ist > 7 {
+        return .Err(.InvalidIst)
+    }
+    if dpl > 3 {
+        return .Err(.InvalidDpl)
+    }
+    if gate_type != GATE_TYPE_INTERRUPT && gate_type != GATE_TYPE_TRAP {
+        return .Err(.InvalidGateType)
+    }
+    let p_bit: u8 = if present { 1 } else { 0 }
+    let type_attributes: u8 = (p_bit << 7) | (dpl << 5) | gate_type
+    .Ok(InterruptGateDescriptor {
+        offset_low: (handler & 0xFFFF).to_u16(),
+        selector,
+        ist: ist & 7,
+        type_attributes,
+        offset_middle: ((handler >> 16) & 0xFFFF).to_u16(),
+        offset_high: ((handler >> 32) & 0xFFFF_FFFF).to_u32(),
+        zero: 0,
+    })
+}
+
+pub fn InterruptGateDescriptor.empty() -> InterruptGateDescriptor {
+    InterruptGateDescriptor {
+        offset_low: 0,
+        selector: 0,
+        ist: 0,
+        type_attributes: 0,
+        offset_middle: 0,
+        offset_high: 0,
+        zero: 0,
+    }
+}
+
+pub fn InterruptGateDescriptor.handler(gate: InterruptGateDescriptor) -> u64 {
+    gate.offset_low.to_u64()
+        | (gate.offset_middle.to_u64() << 16)
+        | (gate.offset_high.to_u64() << 32)
+}
+
+pub fn InterruptGateDescriptor.is_present(gate: InterruptGateDescriptor) -> bool {
+    (gate.type_attributes & 0x80) != 0
+}
+
+pub fn InterruptGateDescriptor.dpl(gate: InterruptGateDescriptor) -> u8 {
+    (gate.type_attributes >> 5) & 3
+}
+
+pub fn InterruptGateDescriptor.gate_type(gate: InterruptGateDescriptor) -> u8 {
+    gate.type_attributes & 0x0F
+}
+
+pub fn validate_idt_gate(gate: InterruptGateDescriptor) -> bool {
+    if gate.zero != 0 { return false }
+    if gate.ist > 7 { return false }
+    let gtype = gate.gate_type()
+    if gtype != GATE_TYPE_INTERRUPT && gtype != GATE_TYPE_TRAP { return false }
+    if (gate.type_attributes & 0x10) != 0 { return false }
+    true
+}
+
+/// Full 256-entry architectural x86-64 Interrupt Descriptor Table (4096 bytes).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct InterruptDescriptorTable {
+    pub gates: [InterruptGateDescriptor; 256]
+}
+
+pub fn InterruptDescriptorTable.new() -> InterruptDescriptorTable {
+    let empty = InterruptGateDescriptor.empty()
+    InterruptDescriptorTable { gates: [empty; 256] }
+}
+
+pub fn InterruptDescriptorTable.set_gate(
+    mut idt: InterruptDescriptorTable,
+    vector: u8,
+    gate: InterruptGateDescriptor,
+) {
+    idt.gates[vector.to_u64()] = gate
+}
+
+pub fn InterruptDescriptorTable.set_exception(
+    mut idt: InterruptDescriptorTable,
+    vector: u8,
+    handler: u64,
+    ist: u8,
+) -> Result<(), TableError> {
+    let gate = InterruptGateDescriptor.new(handler, KERNEL_CODE_SELECTOR, ist, 0, GATE_TYPE_INTERRUPT, true)?
+    idt.gates[vector.to_u64()] = gate
+    .Ok(())
+}
+
+pub fn InterruptDescriptorTable.set_irq(
+    mut idt: InterruptDescriptorTable,
+    vector: u8,
+    handler: u64,
+) -> Result<(), TableError> {
+    let gate = InterruptGateDescriptor.new(handler, KERNEL_CODE_SELECTOR, 0, 0, GATE_TYPE_INTERRUPT, true)?
+    idt.gates[vector.to_u64()] = gate
+    .Ok(())
+}
+
+/// Install a DPL=3 trap gate for INT3 breakpoint (vector 3).
+pub fn InterruptDescriptorTable.set_int3(
+    mut idt: InterruptDescriptorTable,
+    handler: u64,
+) -> Result<(), TableError> {
+    let gate = InterruptGateDescriptor.new(handler, KERNEL_CODE_SELECTOR, 0, 3, GATE_TYPE_TRAP, true)?
+    idt.gates[VEC_BREAKPOINT.to_u64()] = gate
+    .Ok(())
+}
+
+/// Install a ring-0 interrupt gate for Double Fault (vector 8) on an IST slot (1..=7).
+pub fn InterruptDescriptorTable.set_double_fault(
+    mut idt: InterruptDescriptorTable,
+    handler: u64,
+    ist: u8,
+) -> Result<(), TableError> {
+    if ist < 1 || ist > 7 {
+        return .Err(.InvalidIst)
+    }
+    let gate = InterruptGateDescriptor.new(handler, KERNEL_CODE_SELECTOR, ist, 0, GATE_TYPE_INTERRUPT, true)?
+    idt.gates[VEC_DOUBLE_FAULT.to_u64()] = gate
+    .Ok(())
+}
+
+/// Install a ring-0 interrupt gate for Page Fault (vector 14).
+pub fn InterruptDescriptorTable.set_page_fault(
+    mut idt: InterruptDescriptorTable,
+    handler: u64,
+    ist: u8,
+) -> Result<(), TableError> {
+    let gate = InterruptGateDescriptor.new(handler, KERNEL_CODE_SELECTOR, ist, 0, GATE_TYPE_INTERRUPT, true)?
+    idt.gates[VEC_PAGE_FAULT.to_u64()] = gate
+    .Ok(())
+}
+
+pub fn InterruptDescriptorTable.pointer(idt_base: u64) -> DescriptorTablePointer {
+    DescriptorTablePointer.new((IDT_VECTORS * 16 - 1).to_u16(), idt_base)
+}
+
+/// Byte-backed 10-byte x86-64 LGDT/LIDT descriptor table pointer (limit: u16, base: u64).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct DescriptorTablePointer {
+    pub bytes: [u8; 10]
+}
+
+pub fn DescriptorTablePointer.new(limit: u16, base: u64) -> DescriptorTablePointer {
+    let b: [u8; 10] = [0; 10]
+    write_u16_le(mut b, 0, limit)
+    write_u64_le(mut b, 2, base)
+    DescriptorTablePointer { bytes: b }
+}
+
+pub fn DescriptorTablePointer.limit(ptr: DescriptorTablePointer) -> u16 {
+    read_u16_le(ptr.bytes, 0)
+}
+
+pub fn DescriptorTablePointer.base(ptr: DescriptorTablePointer) -> u64 {
+    read_u64_le(ptr.bytes, 2)
+}

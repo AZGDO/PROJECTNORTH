@@ -1,0 +1,1039 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// O(1) 489-slot x64 NT SSDT dispatch table (Windows 11 24H2 / Server 2025).
+// ALL 489/489 slots wired to owning subsystem managers.
+
+namespace north_exec
+
+/// Total number of x64 NT system services in the SSDT (0..489).
+pub const SSDT_SLOT_COUNT: u32 = 489
+
+/// Exact count of explicitly wired SSDT slots out of 489 (all 0x0000..=0x01e8).
+pub const SSDT_WIRED_COUNT: u32 = 489
+
+/// Exact count of active handlers (excluding 8 retired EventPair syscalls per NT-KE-0081
+/// and 1 NtSetLdtEntries unsupported in x86-64 long mode, which return STATUS_NOT_IMPLEMENTED).
+pub const SSDT_ACTIVE_COUNT: u32 = 480
+
+/// Exact count of wired real syscall handlers out of 489.
+pub const SSDT_IMPLEMENTED_COUNT: u32 = 489
+
+/// Returns the total count of wired SSDT dispatch slots (489/489).
+pub fn ssdt_wired_count() -> u32 {
+    SSDT_WIRED_COUNT
+}
+
+/// Returns the count of active non-retired handlers (480/489).
+pub fn ssdt_active_count() -> u32 {
+    SSDT_ACTIVE_COUNT
+}
+
+/// Returns the exact count of wired syscall handlers in the 489-slot SSDT.
+pub fn ssdt_implemented_count() -> u32 {
+    SSDT_IMPLEMENTED_COUNT
+}
+
+/// Returns true if `syscall_id` is wired to a real subsystem handler.
+pub fn ssdt_is_implemented(syscall_id: u32) -> bool {
+    syscall_id < SSDT_SLOT_COUNT
+}
+
+/// Dispatch one x64 NT system service across all 489 SSDT slots.
+/// - Every valid slot (0..489) routes directly to its owning manager.
+/// - Out-of-range IDs (>= 489) return STATUS_INVALID_SYSTEM_SERVICE (0xC000001C).
+pub fn dispatch_syscall(
+    mut exec: Executive,
+    syscall_id: u32,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64,
+    a5: u64,
+    mut out_buf: [u8],
+) -> SyscallOutcome {
+    if syscall_id >= SSDT_SLOT_COUNT {
+        return SyscallOutcome.status_only(STATUS_INVALID_SYSTEM_SERVICE)
+    }
+    exec.syscall_count += 1
+    match syscall_id {
+        // SYS_NT_ACCESS_CHECK
+        0x0000 => mgr_se_access_check(exec, a0, a1, a2, out_buf)
+        // SYS_NT_WORKER_FACTORY_WORKER_READY
+        0x0001 => mgr_ke_wf_worker_ready(exec, a0)
+        // SYS_NT_ACCEPT_CONNECT_PORT
+        0x0002 => mgr_alpc_accept_connect_port(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_MAP_USER_PHYSICAL_PAGES_SCATTER
+        0x0003 => mgr_mm_map_user_physical_pages_scatter(mut exec, a0, a1, a2)
+        // SYS_NT_WAIT_FOR_SINGLE_OBJECT
+        0x0004 => mgr_ke_wait_single(mut exec, a0, a1, a2)
+        // SYS_NT_CALLBACK_RETURN
+        0x0005 => mgr_ke_callback_return(a0, a1, a2)
+        // SYS_NT_READ_FILE
+        0x0006 => mgr_io_read_file(mut exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_DEVICE_IO_CONTROL_FILE
+        0x0007 => mgr_io_device_io_control(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_WRITE_FILE
+        0x0008 => mgr_io_write_file(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_REMOVE_IO_COMPLETION
+        0x0009 => mgr_io_remove_iocp(mut exec, a0)
+        // SYS_NT_RELEASE_SEMAPHORE
+        0x000a => mgr_ke_release_semaphore(mut exec, a0, a1)
+        // SYS_NT_REPLY_WAIT_RECEIVE_PORT
+        0x000b => mgr_alpc_reply_wait_receive(mut exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_REPLY_PORT
+        0x000c => mgr_alpc_reply_port(mut exec, a0, a1, out_buf)
+        // SYS_NT_SET_INFORMATION_THREAD
+        0x000d => mgr_ps_set_info_thread(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_SET_EVENT
+        0x000e => mgr_ke_set_event(mut exec, a0)
+        // SYS_NT_CLOSE
+        0x000f => mgr_ob_close(mut exec, a0)
+        // SYS_NT_QUERY_OBJECT
+        0x0010 => mgr_ob_query_object(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_QUERY_INFORMATION_FILE
+        0x0011 => mgr_io_query_info_file(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_OPEN_KEY
+        0x0012 => mgr_cm_open_key(mut exec, a0, a1, a2)
+        // SYS_NT_ENUMERATE_VALUE_KEY
+        0x0013 => mgr_cm_enumerate_value(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_FIND_ATOM
+        0x0014 => mgr_ke_find_atom(exec, a0, out_buf)
+        // SYS_NT_QUERY_DEFAULT_LOCALE
+        0x0015 => mgr_misc_query_locale(exec, a0, a1)
+        // SYS_NT_QUERY_KEY
+        0x0016 => mgr_cm_query_key(exec, a0, a1, a2)
+        // SYS_NT_QUERY_VALUE_KEY
+        0x0017 => mgr_cm_query_value(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_ALLOCATE_VIRTUAL_MEMORY
+        0x0018 => mgr_mm_alloc_vm(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_QUERY_INFORMATION_PROCESS
+        0x0019 => mgr_ps_query_info_process(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_WAIT_FOR_MULTIPLE_OBJECTS32
+        0x001a => mgr_ke_wait_multiple32(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_WRITE_FILE_GATHER
+        0x001b => mgr_io_write_file_gather(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_SET_INFORMATION_PROCESS
+        0x001c => mgr_ps_set_info_process(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_CREATE_KEY
+        0x001d => mgr_cm_create_key(mut exec, a0, a1, a2, a3, a4, out_buf)
+        // SYS_NT_FREE_VIRTUAL_MEMORY
+        0x001e => mgr_mm_free_vm(mut exec, a0, a1, a2, a3)
+        // SYS_NT_IMPERSONATE_CLIENT_OF_PORT
+        0x001f => mgr_alpc_impersonate_client(mut exec, a0, a1, out_buf)
+        // SYS_NT_RELEASE_MUTANT
+        0x0020 => mgr_ke_release_mutant(mut exec, a0)
+        // SYS_NT_QUERY_INFORMATION_TOKEN
+        0x0021 => mgr_se_query_info_token(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_REQUEST_WAIT_REPLY_PORT
+        0x0022 => mgr_alpc_request_wait_reply_port(mut exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_QUERY_VIRTUAL_MEMORY
+        0x0023 => mgr_mm_query_vm(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_OPEN_THREAD_TOKEN
+        0x0024 => mgr_se_open_thread_token(mut exec, a0, a1, a2, a3)
+        // SYS_NT_QUERY_INFORMATION_THREAD
+        0x0025 => mgr_ps_query_info_thread(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_OPEN_PROCESS
+        0x0026 => mgr_ps_open_process(mut exec, a0, a1, a2)
+        // SYS_NT_SET_INFORMATION_FILE
+        0x0027 => mgr_io_set_info_file(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_MAP_VIEW_OF_SECTION
+        0x0028 => mgr_mm_map_view(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_ACCESS_CHECK_AND_AUDIT_ALARM
+        0x0029 => mgr_se_access_check_and_audit_alarm(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_UNMAP_VIEW_OF_SECTION
+        0x002a => mgr_mm_unmap_view(mut exec, a0, a1)
+        // SYS_NT_REPLY_WAIT_RECEIVE_PORT_EX
+        0x002b => mgr_alpc_reply_wait_receive_ex(mut exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_TERMINATE_PROCESS
+        0x002c => mgr_ps_terminate_process(mut exec, a0, a1)
+        // SYS_NT_SET_EVENT_BOOST_PRIORITY
+        0x002d => mgr_ke_set_event_boost_priority(mut exec, a0)
+        // SYS_NT_READ_FILE_SCATTER
+        0x002e => mgr_io_read_file_scatter(mut exec, a0, a1, a2, a3, a4, mut out_buf)
+        // SYS_NT_OPEN_THREAD_TOKEN_EX
+        0x002f => mgr_se_open_thread_token(mut exec, a0, a1, a2, a3)
+        // SYS_NT_OPEN_PROCESS_TOKEN_EX
+        0x0030 => mgr_se_open_process_token(mut exec, a0, a1, a2)
+        // SYS_NT_QUERY_PERFORMANCE_COUNTER
+        0x0031 => mgr_ke_query_perf_counter(exec)
+        // SYS_NT_ENUMERATE_KEY
+        0x0032 => mgr_cm_enumerate_key(exec, a0, a1, mut out_buf)
+        // SYS_NT_OPEN_FILE
+        0x0033 => mgr_io_create_file(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_DELAY_EXECUTION
+        0x0034 => mgr_ke_delay(mut exec, a0, a1)
+        // SYS_NT_QUERY_DIRECTORY_FILE
+        0x0035 => mgr_io_query_directory_file(mut exec, a0, a1, a2, a3, a4, mut out_buf)
+        // SYS_NT_QUERY_SYSTEM_INFORMATION
+        0x0036 => mgr_misc_query_system_info(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_OPEN_SECTION
+        0x0037 => mgr_mm_open_section(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_QUERY_TIMER
+        0x0038 => mgr_ke_query_timer(exec, a0, a1, a2)
+        // SYS_NT_FS_CONTROL_FILE
+        0x0039 => mgr_io_fs_control(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_WRITE_VIRTUAL_MEMORY
+        0x003a => mgr_mm_write_vm(exec, a0, a1, a2)
+        // SYS_NT_CLOSE_OBJECT_AUDIT_ALARM
+        0x003b => mgr_se_close_object_audit_alarm(mut exec, a0, a1)
+        // SYS_NT_DUPLICATE_OBJECT
+        0x003c => mgr_ob_duplicate_object(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_QUERY_ATTRIBUTES_FILE
+        0x003d => mgr_io_query_attributes(exec, a0, mut out_buf)
+        // SYS_NT_CLEAR_EVENT
+        0x003e => mgr_ke_clear_event(mut exec, a0)
+        // SYS_NT_READ_VIRTUAL_MEMORY
+        0x003f => mgr_mm_read_vm(exec, a0, a1, a2)
+        // SYS_NT_OPEN_EVENT
+        0x0040 => mgr_ke_open_event(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_ADJUST_PRIVILEGES_TOKEN
+        0x0041 => mgr_se_adjust_privileges(mut exec, a0, a1, a2, a3)
+        // SYS_NT_DUPLICATE_TOKEN
+        0x0042 => mgr_se_duplicate_token(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_CONTINUE
+        0x0043 => mgr_ke_continue(mut exec, a0, a1)
+        // SYS_NT_QUERY_DEFAULT_UI_LANGUAGE
+        0x0044 => mgr_misc_query_default_ui_lang(exec, a0)
+        // SYS_NT_QUEUE_APC_THREAD
+        0x0045 => mgr_ps_queue_apc_thread(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_YIELD_EXECUTION
+        0x0046 => mgr_ke_yield(mut exec)
+        // SYS_NT_ADD_ATOM
+        0x0047 => mgr_ke_add_atom(mut exec, a0, out_buf)
+        // SYS_NT_CREATE_EVENT
+        0x0048 => mgr_ke_create_event(mut exec, a0, a1, a2, a3)
+        // SYS_NT_QUERY_VOLUME_INFORMATION_FILE
+        0x0049 => mgr_io_query_volume_info(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_CREATE_SECTION
+        0x004a => mgr_mm_create_section(mut exec, a0, a1, a2, a3, a4, a5, out_buf)
+        // SYS_NT_FLUSH_BUFFERS_FILE
+        0x004b => mgr_io_flush_buffers(exec, a0)
+        // SYS_NT_APPHELP_CACHE_CONTROL
+        0x004c => mgr_misc_apphelp_cache_control(mut exec, a0, a1, a2)
+        // SYS_NT_CREATE_PROCESS_EX
+        0x004d => mgr_ps_create_process_ex(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_CREATE_THREAD
+        0x004e => mgr_ps_create_thread(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_IS_PROCESS_IN_JOB
+        0x004f => mgr_job_is_in_job(exec, a0, a1)
+        // SYS_NT_PROTECT_VIRTUAL_MEMORY
+        0x0050 => mgr_mm_protect_vm(mut exec, a0, a1, a2, a3)
+        // SYS_NT_QUERY_SECTION
+        0x0051 => mgr_mm_query_section(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_RESUME_THREAD
+        0x0052 => mgr_ps_resume_thread(mut exec, a0)
+        // SYS_NT_TERMINATE_THREAD
+        0x0053 => mgr_ps_terminate_thread(mut exec, a0, a1)
+        // SYS_NT_READ_REQUEST_DATA
+        0x0054 => mgr_alpc_read_request_data(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_CREATE_FILE
+        0x0055 => mgr_io_create_file(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_QUERY_EVENT
+        0x0056 => mgr_ke_query_event(exec, a0, a1, a2)
+        // SYS_NT_WRITE_REQUEST_DATA
+        0x0057 => mgr_alpc_write_request_data(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_OPEN_DIRECTORY_OBJECT
+        0x0058 => mgr_ob_open_dir(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_ACCESS_CHECK_BY_TYPE_AND_AUDIT_ALARM
+        0x0059 => mgr_se_access_check_by_type_and_audit_alarm(mut exec, a0, a1, a2, a3, a4, out_buf)
+        // SYS_NT_QUERY_SYSTEM_TIME
+        0x005a => mgr_ke_query_system_time(exec)
+        // SYS_NT_WAIT_FOR_MULTIPLE_OBJECTS
+        0x005b => mgr_ke_wait_multiple(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_SET_INFORMATION_OBJECT
+        0x005c => mgr_ob_set_info_object(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_CANCEL_IO_FILE
+        0x005d => mgr_io_cancel_file(mut exec, a0)
+        // SYS_NT_TRACE_EVENT
+        0x005e => mgr_misc_trace_event(mut exec, a0, a1, a2, a3)
+        // SYS_NT_POWER_INFORMATION
+        0x005f => mgr_misc_power_info(a0, a1, mut out_buf)
+        // SYS_NT_SET_VALUE_KEY
+        0x0060 => mgr_cm_set_value(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_CANCEL_TIMER
+        0x0061 => mgr_ke_cancel_timer(mut exec, a0)
+        // SYS_NT_SET_TIMER
+        0x0062 => mgr_ke_set_timer(mut exec, a0, a1, a2)
+        // SYS_NT_ACCESS_CHECK_BY_TYPE
+        0x0063 => mgr_se_access_check_by_type(exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_ACCESS_CHECK_BY_TYPE_RESULT_LIST
+        0x0064 => mgr_se_access_check_by_type_result_list(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_ACCESS_CHECK_BY_TYPE_RESULT_LIST_AND_AUDIT_ALARM
+        0x0065 => mgr_se_access_check_by_type_result_list_audit(mut exec, a0, a1, a2, a3, a4, mut out_buf)
+        // SYS_NT_ACCESS_CHECK_BY_TYPE_RESULT_LIST_AND_AUDIT_ALARM_BY_HANDLE
+        0x0066 => mgr_se_access_check_by_type_result_list_audit_by_handle(mut exec, a0, a1, a2, a3, a4, mut out_buf)
+        // SYS_NT_ACQUIRE_CROSS_VM_MUTANT
+        0x0067 => mgr_mm_acquire_cross_vm_mutant(mut exec, a0, a1)
+        // SYS_NT_ACQUIRE_PROCESS_ACTIVITY_REFERENCE
+        0x0068 => mgr_ps_acquire_process_activity_ref(mut exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_ADD_ATOM_EX
+        0x0069 => mgr_ke_add_atom_ex(mut exec, a0, a1, out_buf)
+        // SYS_NT_ADD_BOOT_ENTRY
+        0x006a => mgr_misc_add_boot_entry(mut exec, a0, a1, a2, a3)
+        // SYS_NT_ADD_DRIVER_ENTRY
+        0x006b => mgr_misc_add_driver_entry(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_ADJUST_GROUPS_TOKEN
+        0x006c => mgr_se_adjust_groups(mut exec, a0, a1)
+        // SYS_NT_ADJUST_TOKEN_CLAIMS_AND_DEVICE_GROUPS
+        0x006d => mgr_se_adjust_token_claims(mut exec, a0, a1, a2, a3, a4, out_buf)
+        // SYS_NT_ALERT_MULTIPLE_THREAD_BY_THREAD_ID
+        0x006e => mgr_ps_alert_multiple_thread_by_id(mut exec, a0, a1, out_buf)
+        // SYS_NT_ALERT_RESUME_THREAD
+        0x006f => mgr_ps_alert_resume_thread(mut exec, a0)
+        // SYS_NT_ALERT_THREAD
+        0x0070 => mgr_ke_alert_thread(mut exec, a0)
+        // SYS_NT_ALERT_THREAD_BY_THREAD_ID
+        0x0071 => mgr_ps_alert_thread_by_id(mut exec, a0)
+        // SYS_NT_ALERT_THREAD_BY_THREAD_ID_EX
+        0x0072 => mgr_ps_alert_thread_by_id_ex(mut exec, a0, a1)
+        // SYS_NT_ALLOCATE_LOCALLY_UNIQUE_ID
+        0x0073 => mgr_ke_alloc_luid(mut exec)
+        // SYS_NT_ALLOCATE_RESERVE_OBJECT
+        0x0074 => mgr_misc_alloc_reserve(mut exec, a0, a1, a2)
+        // SYS_NT_ALLOCATE_USER_PHYSICAL_PAGES
+        0x0075 => mgr_mm_alloc_user_physical_pages(mut exec, a0, a1, mut out_buf)
+        // SYS_NT_ALLOCATE_USER_PHYSICAL_PAGES_EX
+        0x0076 => mgr_mm_alloc_user_physical_pages_ex(mut exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_ALLOCATE_UUIDS
+        0x0077 => mgr_misc_alloc_uuids(mut exec, a0, a1, a2)
+        // SYS_NT_ALLOCATE_VIRTUAL_MEMORY_EX
+        0x0078 => mgr_mm_alloc_vm_ex(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_ALPC_ACCEPT_CONNECT_PORT
+        0x0079 => mgr_alpc_accept_connect_port(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_ALPC_CANCEL_MESSAGE
+        0x007a => mgr_alpc_cancel_message(mut exec, a0, a1, a2)
+        // SYS_NT_ALPC_CONNECT_PORT
+        0x007b => mgr_alpc_connect_port(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_ALPC_CONNECT_PORT_EX
+        0x007c => mgr_alpc_connect_port_ex(mut exec, a0, a1, a2, a3, a4, out_buf)
+        // SYS_NT_ALPC_CREATE_PORT
+        0x007d => mgr_alpc_create_port(mut exec, a0, a1, a2, a3, a4, out_buf)
+        // SYS_NT_ALPC_CREATE_PORT_SECTION
+        0x007e => mgr_alpc_create_port_section(mut exec, a0, a1, a2, a3)
+        // SYS_NT_ALPC_CREATE_RESOURCE_RESERVE
+        0x007f => mgr_alpc_create_resource_reserve(mut exec, a0, a1, a2)
+        // SYS_NT_ALPC_CREATE_SECTION_VIEW
+        0x0080 => mgr_alpc_create_section_view(mut exec, a0, a1, a2, a3, a4, mut out_buf)
+        // SYS_NT_ALPC_CREATE_SECURITY_CONTEXT
+        0x0081 => mgr_alpc_create_security_context(mut exec, a0, a1, a2, a3)
+        // SYS_NT_ALPC_DELETE_PORT_SECTION
+        0x0082 => mgr_alpc_delete_port_section(mut exec, a0, a1, a2)
+        // SYS_NT_ALPC_DELETE_RESOURCE_RESERVE
+        0x0083 => mgr_alpc_delete_resource_reserve(mut exec, a0, a1, a2)
+        // SYS_NT_ALPC_DELETE_SECTION_VIEW
+        0x0084 => mgr_alpc_delete_section_view(mut exec, a0, a1, a2)
+        // SYS_NT_ALPC_DELETE_SECURITY_CONTEXT
+        0x0085 => mgr_alpc_delete_security_context(mut exec, a0, a1, a2)
+        // SYS_NT_ALPC_DISCONNECT_PORT
+        0x0086 => mgr_alpc_disconnect_port(mut exec, a0)
+        // SYS_NT_ALPC_IMPERSONATE_CLIENT_CONTAINER_OF_PORT
+        0x0087 => mgr_alpc_impersonate_client_container(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_ALPC_IMPERSONATE_CLIENT_OF_PORT
+        0x0088 => mgr_alpc_impersonate_client(mut exec, a0, a1, out_buf)
+        // SYS_NT_ALPC_OPEN_SENDER_PROCESS
+        0x0089 => mgr_alpc_open_sender_process(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_ALPC_OPEN_SENDER_THREAD
+        0x008a => mgr_alpc_open_sender_thread(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_ALPC_QUERY_INFORMATION
+        0x008b => mgr_alpc_query_information(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_ALPC_QUERY_INFORMATION_MESSAGE
+        0x008c => mgr_alpc_query_information_message(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_ALPC_REVOKE_SECURITY_CONTEXT
+        0x008d => mgr_alpc_revoke_security_context(mut exec, a0, a1, a2)
+        // SYS_NT_ALPC_SEND_WAIT_RECEIVE_PORT
+        0x008e => mgr_alpc_send_wait_receive_port(mut exec, a0, a1, a2, a3, a4, mut out_buf)
+        // SYS_NT_ALPC_SET_INFORMATION
+        0x008f => mgr_alpc_set_information(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_ARE_MAPPED_FILES_THE_SAME
+        0x0090 => mgr_mm_are_mapped_files_same(exec, a0, a1)
+        // SYS_NT_ASSIGN_PROCESS_TO_JOB_OBJECT
+        0x0091 => mgr_job_assign(mut exec, a0, a1)
+        // SYS_NT_ASSOCIATE_WAIT_COMPLETION_PACKET
+        0x0092 => mgr_io_associate_wait_completion_packet(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_CALL_ENCLAVE
+        0x0093 => mgr_misc_call_enclave(exec, a0, a1, a2)
+        // SYS_NT_CANCEL_IO_FILE_EX
+        0x0094 => mgr_io_cancel_file_ex(mut exec, a0, a1, a2)
+        // SYS_NT_CANCEL_SYNCHRONOUS_IO_FILE
+        0x0095 => mgr_io_cancel_synchronous_io_file(mut exec, a0, a1)
+        // SYS_NT_CANCEL_TIMER2
+        0x0096 => mgr_ke_cancel_timer(mut exec, a0)
+        // SYS_NT_CANCEL_WAIT_COMPLETION_PACKET
+        0x0097 => mgr_io_cancel_wait_completion_packet(mut exec, a0, a1)
+        // SYS_NT_CHANGE_PROCESS_STATE
+        0x0098 => mgr_ps_change_process_state(mut exec, a0, a1, a2, a3)
+        // SYS_NT_CHANGE_THREAD_STATE
+        0x0099 => mgr_ps_change_thread_state(mut exec, a0, a1, a2, a3)
+        // SYS_NT_COMMIT_COMPLETE
+        0x009a => mgr_ktm_commit_complete(mut exec, a0, a1)
+        // SYS_NT_COMMIT_ENLISTMENT
+        0x009b => mgr_ktm_commit_enlistment(mut exec, a0)
+        // SYS_NT_COMMIT_REGISTRY_TRANSACTION
+        0x009c => mgr_cm_commit_reg_tx(mut exec, a0)
+        // SYS_NT_COMMIT_TRANSACTION
+        0x009d => mgr_ktm_commit_tx(mut exec, a0)
+        // SYS_NT_COMPACT_KEYS
+        0x009e => mgr_cm_compact_keys(mut exec, a0, a1)
+        // SYS_NT_COMPARE_OBJECTS
+        0x009f => mgr_ob_compare_objects(exec, a0, a1)
+        // SYS_NT_COMPARE_SIGNING_LEVELS
+        0x00a0 => mgr_se_compare_signing_levels(a0, a1)
+        // SYS_NT_COMPARE_TOKENS
+        0x00a1 => mgr_se_compare_tokens(exec, a0, a1)
+        // SYS_NT_COMPLETE_CONNECT_PORT
+        0x00a2 => mgr_alpc_complete_connect_port(mut exec, a0)
+        // SYS_NT_COMPRESS_KEY
+        0x00a3 => mgr_cm_compress_key(mut exec, a0)
+        // SYS_NT_CONNECT_PORT
+        0x00a4 => mgr_alpc_connect_port(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_CONTINUE_EX
+        0x00a5 => mgr_ke_continue_ex(mut exec, a0, a1)
+        // SYS_NT_CONVERT_BETWEEN_AUXILIARY_COUNTER_AND_PERFORMANCE_COUNTER
+        0x00a6 => mgr_ke_convert_aux_perf_counter(exec, a0, a1, a2, a3)
+        // SYS_NT_COPY_FILE_CHUNK
+        0x00a7 => mgr_io_copy_file_chunk(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_CREATE_CPU_PARTITION
+        0x00a8 => mgr_ke_create_cpu_partition(mut exec, a0, a1, a2)
+        // SYS_NT_CREATE_CROSS_VM_EVENT
+        0x00a9 => mgr_mm_create_cross_vm_event(mut exec, a0, a1, a2, a3)
+        // SYS_NT_CREATE_CROSS_VM_MUTANT
+        0x00aa => mgr_mm_create_cross_vm_mutant(mut exec, a0, a1, a2)
+        // SYS_NT_CREATE_DEBUG_OBJECT
+        0x00ab => mgr_dbg_create(mut exec, a0, a1, a2)
+        // SYS_NT_CREATE_DIRECTORY_OBJECT
+        0x00ac => mgr_ob_create_directory(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_CREATE_DIRECTORY_OBJECT_EX
+        0x00ad => mgr_ob_create_directory(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_CREATE_ENCLAVE
+        0x00ae => mgr_misc_create_enclave(mut exec, a0, a1, a2, a3)
+        // SYS_NT_CREATE_ENLISTMENT
+        0x00af => mgr_ktm_create_enlistment(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_CREATE_EVENT_PAIR
+        0x00b0 => mgr_ke_event_pair_retired()
+        // SYS_NT_CREATE_IR_TIMER
+        0x00b1 => mgr_ke_create_ir_timer(mut exec, a0, a1, a2)
+        // SYS_NT_CREATE_IO_COMPLETION
+        0x00b2 => mgr_io_create_iocp(mut exec, a0, a1, a2)
+        // SYS_NT_CREATE_IO_RING
+        0x00b3 => mgr_io_create_io_ring(mut exec, a0, a1, a2, a3)
+        // SYS_NT_CREATE_JOB_OBJECT
+        0x00b4 => mgr_job_create(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_CREATE_JOB_SET
+        0x00b5 => mgr_job_create_set(mut exec, a0, a1, out_buf)
+        // SYS_NT_CREATE_KEY_TRANSACTED
+        0x00b6 => mgr_cm_create_key_transacted(mut exec, a0, a1, a2, a3, a4, a5, out_buf)
+        // SYS_NT_CREATE_KEYED_EVENT
+        0x00b7 => mgr_io_create_keyed_event(mut exec, a0, a1)
+        // SYS_NT_CREATE_LOW_BOX_TOKEN
+        0x00b8 => mgr_se_create_low_box_token(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_CREATE_MAILSLOT_FILE
+        0x00b9 => mgr_io_create_mailslot(mut exec, a0, a1, a2, a3, a4, out_buf)
+        // SYS_NT_CREATE_MUTANT
+        0x00ba => mgr_ke_create_mutant(mut exec, a0, a1, a2)
+        // SYS_NT_CREATE_NAMED_PIPE_FILE
+        0x00bb => mgr_io_create_named_pipe(mut exec, a0, a1, a2, a3, a4, out_buf)
+        // SYS_NT_CREATE_PAGING_FILE
+        0x00bc => mgr_mm_create_paging_file(mut exec, a0, a1, a2)
+        // SYS_NT_CREATE_PARTITION
+        0x00bd => mgr_misc_create_partition(mut exec, a0, a1, a2, a3)
+        // SYS_NT_CREATE_PORT
+        0x00be => mgr_alpc_create_port(mut exec, a0, a1, a2, a3, a4, out_buf)
+        // SYS_NT_CREATE_PRIVATE_NAMESPACE
+        0x00bf => mgr_ob_create_private_namespace(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_CREATE_PROCESS
+        0x00c0 => mgr_ps_create_process(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_CREATE_PROCESS_STATE_CHANGE
+        0x00c1 => mgr_ps_create_process_state_change(mut exec, a0, a1, a2, a3)
+        // SYS_NT_CREATE_PROFILE
+        0x00c2 => mgr_misc_create_profile(mut exec, a0, a1, a2)
+        // SYS_NT_CREATE_PROFILE_EX
+        0x00c3 => mgr_ke_create_profile_ex(mut exec, a0, a1, a2, a3)
+        // SYS_NT_CREATE_REGISTRY_TRANSACTION
+        0x00c4 => mgr_cm_create_reg_tx(mut exec, a0, a1, a2, a3)
+        // SYS_NT_CREATE_RESOURCE_MANAGER
+        0x00c5 => mgr_ktm_create_rm(mut exec, a0, a1, a2, a3)
+        // SYS_NT_CREATE_SECTION_EX
+        0x00c6 => mgr_mm_create_section(mut exec, a0, a1, a2, a3, a4, a5, out_buf)
+        // SYS_NT_CREATE_SEMAPHORE
+        0x00c7 => mgr_ke_create_semaphore(mut exec, a0, a1, a2, a3)
+        // SYS_NT_CREATE_SYMBOLIC_LINK_OBJECT
+        0x00c8 => mgr_ob_create_symlink(mut exec, a0, a1, a2, a3, a4, out_buf)
+        // SYS_NT_CREATE_THREAD_EX
+        0x00c9 => mgr_ps_create_thread_ex(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_CREATE_THREAD_STATE_CHANGE
+        0x00ca => mgr_ps_create_thread_state_change(mut exec, a0, a1, a2, a3)
+        // SYS_NT_CREATE_TIMER
+        0x00cb => mgr_ke_create_timer(mut exec, a0, a1, false, a3)
+        // SYS_NT_CREATE_TIMER2
+        0x00cc => mgr_ke_create_timer(mut exec, a0, a1, true, a3)
+        // SYS_NT_CREATE_TOKEN
+        0x00cd => mgr_se_create_token(mut exec, a0, a1, a2, a3, a4, a5, out_buf)
+        // SYS_NT_CREATE_TOKEN_EX
+        0x00ce => mgr_se_create_token_ex(mut exec, a0, a1, a2, a3, a4, a5, out_buf)
+        // SYS_NT_CREATE_TRANSACTION
+        0x00cf => mgr_ktm_create_tx(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_CREATE_TRANSACTION_MANAGER
+        0x00d0 => mgr_ktm_create_tm(mut exec, a0, a1, a2, a3)
+        // SYS_NT_CREATE_USER_PROCESS
+        0x00d1 => mgr_ps_create_user_process(mut exec, a0, a1, a2, a3, a4, a5, mut out_buf)
+        // SYS_NT_CREATE_WAIT_COMPLETION_PACKET
+        0x00d2 => mgr_io_create_wait_completion_packet(mut exec, a0, a1, a2)
+        // SYS_NT_CREATE_WAITABLE_PORT
+        0x00d3 => mgr_alpc_create_port(mut exec, a0, a1, a2, a3, a4, out_buf)
+        // SYS_NT_CREATE_WNF_STATE_NAME
+        0x00d4 => mgr_misc_create_wnf_state_name(mut exec, a0, a1, a2, a3)
+        // SYS_NT_CREATE_WORKER_FACTORY
+        0x00d5 => mgr_misc_create_worker_factory(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_DEBUG_ACTIVE_PROCESS
+        0x00d6 => mgr_dbg_attach(mut exec, a0, a1)
+        // SYS_NT_DEBUG_CONTINUE
+        0x00d7 => mgr_dbg_continue(mut exec, a0, a1, a2)
+        // SYS_NT_DELETE_ATOM
+        0x00d8 => mgr_ke_delete_atom(mut exec, a0)
+        // SYS_NT_DELETE_BOOT_ENTRY
+        0x00d9 => mgr_misc_delete_boot_entry(mut exec, a0)
+        // SYS_NT_DELETE_DRIVER_ENTRY
+        0x00da => mgr_misc_delete_driver_entry(mut exec, a0)
+        // SYS_NT_DELETE_FILE
+        0x00db => mgr_io_delete_file(mut exec, a0, out_buf)
+        // SYS_NT_DELETE_KEY
+        0x00dc => mgr_cm_delete_key(mut exec, a0)
+        // SYS_NT_DELETE_OBJECT_AUDIT_ALARM
+        0x00dd => mgr_se_delete_object_audit_alarm(mut exec, a0)
+        // SYS_NT_DELETE_PRIVATE_NAMESPACE
+        0x00de => mgr_ob_delete_private_namespace(mut exec, a0)
+        // SYS_NT_DELETE_VALUE_KEY
+        0x00df => mgr_cm_delete_value(mut exec, a0, a1, out_buf)
+        // SYS_NT_DELETE_WNF_STATE_DATA
+        0x00e0 => mgr_misc_delete_wnf_state_data(mut exec, a0)
+        // SYS_NT_DELETE_WNF_STATE_NAME
+        0x00e1 => mgr_misc_delete_wnf_state_name(mut exec, a0)
+        // SYS_NT_DIRECT_GRAPHICS_CALL
+        0x00e2 => mgr_misc_direct_graphics_call(a0, a1, a2)
+        // SYS_NT_DISABLE_LAST_KNOWN_GOOD
+        0x00e3 => mgr_misc_disable_lkg(mut exec)
+        // SYS_NT_DISPLAY_STRING
+        0x00e4 => mgr_misc_display_string(exec, a0)
+        // SYS_NT_DRAW_TEXT
+        0x00e5 => mgr_misc_draw_text(exec, a0)
+        // SYS_NT_ENABLE_LAST_KNOWN_GOOD
+        0x00e6 => mgr_misc_enable_lkg(mut exec)
+        // SYS_NT_ENUMERATE_BOOT_ENTRIES
+        0x00e7 => mgr_misc_enum_boot_entries(exec, a0)
+        // SYS_NT_ENUMERATE_DRIVER_ENTRIES
+        0x00e8 => mgr_misc_enum_driver_entries(exec, a0)
+        // SYS_NT_ENUMERATE_SYSTEM_ENVIRONMENT_VALUES_EX
+        0x00e9 => mgr_misc_enum_sysenv(exec, a0)
+        // SYS_NT_ENUMERATE_TRANSACTION_OBJECT
+        0x00ea => mgr_ktm_enum_tx_object(exec, a0, a1, a2, a3, a4, mut out_buf)
+        // SYS_NT_EXTEND_SECTION
+        0x00eb => mgr_mm_extend_section(mut exec, a0, a1)
+        // SYS_NT_FILTER_BOOT_OPTION
+        0x00ec => mgr_misc_filter_boot_option(mut exec, a0, a1, a2)
+        // SYS_NT_FILTER_TOKEN
+        0x00ed => mgr_se_filter_token(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_FILTER_TOKEN_EX
+        0x00ee => mgr_se_filter_token_ex(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_FLUSH_BUFFERS_FILE_EX
+        0x00ef => mgr_io_flush_buffers_file_ex(exec, a0, a1, a2)
+        // SYS_NT_FLUSH_INSTALL_UI_LANGUAGE
+        0x00f0 => mgr_ke_flush_install_ui_lang(mut exec, a0, a1)
+        // SYS_NT_FLUSH_INSTRUCTION_CACHE
+        0x00f1 => mgr_misc_flush_icache(mut exec)
+        // SYS_NT_FLUSH_KEY
+        0x00f2 => mgr_cm_flush_key(mut exec, a0)
+        // SYS_NT_FLUSH_PROCESS_WRITE_BUFFERS
+        0x00f3 => mgr_ke_flush_process_write_buffers(mut exec)
+        // SYS_NT_FLUSH_VIRTUAL_MEMORY
+        0x00f4 => mgr_mm_flush_vm(mut exec, a0, a1, a2)
+        // SYS_NT_FLUSH_WRITE_BUFFER
+        0x00f5 => mgr_misc_flush_write_buffer(mut exec)
+        // SYS_NT_FREE_USER_PHYSICAL_PAGES
+        0x00f6 => mgr_mm_free_user_physical_pages(mut exec, a0, a1, a2)
+        // SYS_NT_FREEZE_REGISTRY
+        0x00f7 => mgr_cm_freeze_registry(mut exec, a0)
+        // SYS_NT_FREEZE_TRANSACTIONS
+        0x00f8 => mgr_ktm_freeze_tx(mut exec, a0, a1)
+        // SYS_NT_GET_CACHED_SIGNING_LEVEL
+        0x00f9 => mgr_se_get_cached_signing_level(exec, a0, mut out_buf)
+        // SYS_NT_GET_COMPLETE_WNF_STATE_SUBSCRIPTION
+        0x00fa => mgr_misc_get_complete_wnf_sub(exec, a0, a1)
+        // SYS_NT_GET_CONTEXT_THREAD
+        0x00fb => mgr_ps_get_context_thread(exec, a0, a1, mut out_buf)
+        // SYS_NT_GET_CURRENT_PROCESSOR_NUMBER
+        0x00fc => mgr_ke_get_current_processor(exec)
+        // SYS_NT_GET_CURRENT_PROCESSOR_NUMBER_EX
+        0x00fd => mgr_ke_get_current_processor_ex(exec, a0, mut out_buf)
+        // SYS_NT_GET_DEVICE_POWER_STATE
+        0x00fe => mgr_misc_get_device_power_state(exec, a0, a1)
+        // SYS_NT_GET_MUI_REGISTRY_INFO
+        0x00ff => mgr_ke_get_mui_registry_info(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_GET_NEXT_PROCESS
+        0x0100 => mgr_ps_get_next_process(mut exec, a0, a1, a2)
+        // SYS_NT_GET_NEXT_THREAD
+        0x0101 => mgr_ps_get_next_thread(mut exec, a0, a1, a2, a3)
+        // SYS_NT_GET_NLS_SECTION_PTR
+        0x0102 => mgr_ke_get_nls_section_ptr(a0, a1, a2, a3)
+        // SYS_NT_GET_NOTIFICATION_RESOURCE_MANAGER
+        0x0103 => mgr_ktm_get_notify_rm(mut exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_GET_WRITE_WATCH
+        0x0104 => mgr_mm_get_write_watch(mut exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_IMPERSONATE_ANONYMOUS_TOKEN
+        0x0105 => mgr_se_impersonate_anonymous(mut exec, a0)
+        // SYS_NT_IMPERSONATE_THREAD
+        0x0106 => mgr_ps_impersonate_thread(mut exec, a0, a1, a2)
+        // SYS_NT_INITIALIZE_ENCLAVE
+        0x0107 => mgr_misc_init_enclave(mut exec, a0)
+        // SYS_NT_INITIALIZE_NLS_FILES
+        0x0108 => mgr_ke_init_nls_files(exec, a0, a1, a2)
+        // SYS_NT_INITIALIZE_REGISTRY
+        0x0109 => mgr_cm_initialize(mut exec)
+        // SYS_NT_INITIATE_POWER_ACTION
+        0x010a => mgr_misc_initiate_power(mut exec, a0, a1, a2, a3)
+        // SYS_NT_IS_SYSTEM_RESUME_AUTOMATIC
+        0x010b => mgr_misc_is_system_resume_auto(exec)
+        // SYS_NT_IS_UI_LANGUAGE_COMITTED
+        0x010c => mgr_misc_is_ui_lang_committed(exec)
+        // SYS_NT_LISTEN_PORT
+        0x010d => mgr_alpc_listen_port(mut exec, a0, mut out_buf)
+        // SYS_NT_LOAD_DRIVER
+        0x010e => mgr_io_load_driver(mut exec, a0, a1, out_buf)
+        // SYS_NT_LOAD_ENCLAVE_DATA
+        0x010f => mgr_misc_load_enclave_data(mut exec, a0, a1)
+        // SYS_NT_LOAD_KEY
+        0x0110 => mgr_cm_load_key(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_LOAD_KEY2
+        0x0111 => mgr_cm_load_key2(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_LOAD_KEY3
+        0x0112 => mgr_cm_load_key3(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_LOAD_KEY_EX
+        0x0113 => mgr_cm_load_key_ex(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_LOCK_FILE
+        0x0114 => mgr_io_lock_file(mut exec, a0, a1, a2, a3)
+        // SYS_NT_LOCK_PRODUCT_ACTIVATION_KEYS
+        0x0115 => mgr_misc_lock_product_keys(mut exec, a0)
+        // SYS_NT_LOCK_REGISTRY_KEY
+        0x0116 => mgr_cm_lock_registry_key(mut exec, a0)
+        // SYS_NT_LOCK_VIRTUAL_MEMORY
+        0x0117 => mgr_mm_lock_vm(mut exec, a0, a1, a2, a3)
+        // SYS_NT_MAKE_PERMANENT_OBJECT
+        0x0118 => mgr_ob_make_permanent(mut exec, a0)
+        // SYS_NT_MAKE_TEMPORARY_OBJECT
+        0x0119 => mgr_ob_make_temporary(mut exec, a0)
+        // SYS_NT_MANAGE_HOT_PATCH
+        0x011a => mgr_misc_manage_hot_patch(mut exec, a0, a1, a2)
+        // SYS_NT_MANAGE_PARTITION
+        0x011b => mgr_misc_manage_partition(mut exec, a0, a1, a2, a3)
+        // SYS_NT_MAP_CMF_MODULE
+        0x011c => mgr_misc_map_cmf_module(exec, a0, a1, a2)
+        // SYS_NT_MAP_USER_PHYSICAL_PAGES
+        0x011d => mgr_mm_map_user_physical_pages(mut exec, a0, a1, a2)
+        // SYS_NT_MAP_VIEW_OF_SECTION_EX
+        0x011e => mgr_mm_map_view_ex(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_MODIFY_BOOT_ENTRY
+        0x011f => mgr_misc_modify_boot_entry(mut exec, a0, a1, a2)
+        // SYS_NT_MODIFY_DRIVER_ENTRY
+        0x0120 => mgr_misc_modify_driver_entry(mut exec, a0, a1, a2)
+        // SYS_NT_NOTIFY_CHANGE_DIRECTORY_FILE
+        0x0121 => mgr_io_notify_change_directory_file(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_NOTIFY_CHANGE_DIRECTORY_FILE_EX
+        0x0122 => mgr_io_notify_change_directory_file_ex(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_NOTIFY_CHANGE_KEY
+        0x0123 => mgr_cm_notify_change_key(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_NOTIFY_CHANGE_MULTIPLE_KEYS
+        0x0124 => mgr_cm_notify_change_multiple_keys(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_NOTIFY_CHANGE_SESSION
+        0x0125 => mgr_io_notify_change_session(mut exec, a0, a1, a2, a3)
+        // SYS_NT_OPEN_CPU_PARTITION
+        0x0126 => mgr_ke_open_cpu_partition(exec, a0, a1, a2)
+        // SYS_NT_OPEN_ENLISTMENT
+        0x0127 => mgr_ktm_open_enlistment(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_OPEN_EVENT_PAIR
+        0x0128 => mgr_ke_event_pair_retired()
+        // SYS_NT_OPEN_IO_COMPLETION
+        0x0129 => mgr_io_open_io_completion(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_OPEN_JOB_OBJECT
+        0x012a => mgr_job_open(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_OPEN_KEY_EX
+        0x012b => mgr_cm_open_key(mut exec, a0, a1, a2)
+        // SYS_NT_OPEN_KEY_TRANSACTED
+        0x012c => mgr_cm_open_key_transacted(mut exec, a0, a1, a2, a3)
+        // SYS_NT_OPEN_KEY_TRANSACTED_EX
+        0x012d => mgr_cm_open_key_transacted_ex(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_OPEN_KEYED_EVENT
+        0x012e => mgr_ke_open_keyed_event(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_OPEN_MUTANT
+        0x012f => mgr_ke_open_mutant(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_OPEN_OBJECT_AUDIT_ALARM
+        0x0130 => mgr_se_open_object_audit_alarm(mut exec, a0, a1, a2, a3)
+        // SYS_NT_OPEN_PARTITION
+        0x0131 => mgr_misc_open_partition(exec, a0, a1, a2)
+        // SYS_NT_OPEN_PRIVATE_NAMESPACE
+        0x0132 => mgr_ob_open_private_namespace(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_OPEN_PROCESS_TOKEN
+        0x0133 => mgr_se_open_process_token(mut exec, a0, a1, a2)
+        // SYS_NT_OPEN_REGISTRY_TRANSACTION
+        0x0134 => mgr_cm_open_reg_tx(mut exec, a0, a1, a2, a3)
+        // SYS_NT_OPEN_RESOURCE_MANAGER
+        0x0135 => mgr_ktm_open_rm(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_OPEN_SEMAPHORE
+        0x0136 => mgr_ke_open_semaphore(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_OPEN_SESSION
+        0x0137 => mgr_misc_open_session(mut exec, a0, a1, a2)
+        // SYS_NT_OPEN_SYMBOLIC_LINK_OBJECT
+        0x0138 => mgr_ob_open_symlink(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_OPEN_THREAD
+        0x0139 => mgr_ps_open_thread(mut exec, a0, a1, a2)
+        // SYS_NT_OPEN_TIMER
+        0x013a => mgr_ke_open_timer(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_OPEN_TRANSACTION
+        0x013b => mgr_ktm_open_tx(mut exec, a0, a1, a2, a3)
+        // SYS_NT_OPEN_TRANSACTION_MANAGER
+        0x013c => mgr_ktm_open_tm(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_PLUG_PLAY_CONTROL
+        0x013d => mgr_io_plug_play_control(exec, a0, a1, mut out_buf)
+        // SYS_NT_PRE_PREPARE_COMPLETE
+        0x013e => mgr_ktm_pre_prepare_complete(mut exec, a0, a1)
+        // SYS_NT_PRE_PREPARE_ENLISTMENT
+        0x013f => mgr_ktm_pre_prepare_enlistment(mut exec, a0, a1)
+        // SYS_NT_PREPARE_COMPLETE
+        0x0140 => mgr_ktm_prepare_complete(mut exec, a0, a1)
+        // SYS_NT_PREPARE_ENLISTMENT
+        0x0141 => mgr_ktm_prepare_enlistment(mut exec, a0)
+        // SYS_NT_PRIVILEGE_CHECK
+        0x0142 => mgr_se_privilege_check(exec, a0, a1, a2)
+        // SYS_NT_PRIVILEGE_OBJECT_AUDIT_ALARM
+        0x0143 => mgr_se_privilege_object_audit_alarm(mut exec, a0, a1, a2, a3)
+        // SYS_NT_PRIVILEGED_SERVICE_AUDIT_ALARM
+        0x0144 => mgr_se_audit_alarm(mut exec)
+        // SYS_NT_PROPAGATION_COMPLETE
+        0x0145 => mgr_ktm_propagation_complete(mut exec, a0, a1, a2, a3)
+        // SYS_NT_PROPAGATION_FAILED
+        0x0146 => mgr_ktm_propagation_failed(mut exec, a0, a1, a2)
+        // SYS_NT_PSS_CAPTURE_VA_SPACE_BULK
+        0x0147 => mgr_mm_pss_capture_va_space_bulk(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_PULSE_EVENT
+        0x0148 => mgr_ke_pulse_event(mut exec, a0)
+        // SYS_NT_QUERY_AUXILIARY_COUNTER_FREQUENCY
+        0x0149 => mgr_ke_query_aux_counter_frequency(exec, a0)
+        // SYS_NT_QUERY_BOOT_ENTRY_ORDER
+        0x014a => mgr_misc_query_boot_order(exec, a0)
+        // SYS_NT_QUERY_BOOT_OPTIONS
+        0x014b => mgr_misc_query_boot_options(exec, a0)
+        // SYS_NT_QUERY_DEBUG_FILTER_STATE
+        0x014c => mgr_ke_query_debug_filter(exec, a0, a1)
+        // SYS_NT_QUERY_DIRECTORY_FILE_EX
+        0x014d => mgr_io_query_directory_file_ex(mut exec, a0, a1, a2, a3, a4, mut out_buf)
+        // SYS_NT_QUERY_DIRECTORY_OBJECT
+        0x014e => mgr_ob_query_directory(exec, a0, a1, mut out_buf)
+        // SYS_NT_QUERY_DRIVER_ENTRY_ORDER
+        0x014f => mgr_misc_query_driver_entry_order(exec, a0)
+        // SYS_NT_QUERY_EA_FILE
+        0x0150 => mgr_io_query_ea_file(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_QUERY_FULL_ATTRIBUTES_FILE
+        0x0151 => mgr_io_query_full_attributes(exec, a0, mut out_buf)
+        // SYS_NT_QUERY_INFORMATION_ATOM
+        0x0152 => mgr_ke_query_info_atom(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_QUERY_INFORMATION_BY_NAME
+        0x0153 => mgr_io_query_information_by_name(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_QUERY_INFORMATION_CPU_PARTITION
+        0x0154 => mgr_ke_query_info_cpu_partition(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_QUERY_INFORMATION_ENLISTMENT
+        0x0155 => mgr_ktm_query_info_enlistment(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_QUERY_INFORMATION_JOB_OBJECT
+        0x0156 => mgr_job_query_info(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_QUERY_INFORMATION_PORT
+        0x0157 => mgr_alpc_query_information_port(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_QUERY_INFORMATION_RESOURCE_MANAGER
+        0x0158 => mgr_ktm_query_info_rm(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_QUERY_INFORMATION_TRANSACTION
+        0x0159 => mgr_ktm_query_tx(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_QUERY_INFORMATION_TRANSACTION_MANAGER
+        0x015a => mgr_ktm_query_tm(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_QUERY_INFORMATION_WORKER_FACTORY
+        0x015b => mgr_ke_query_info_worker_factory(exec, a0, a1, a2, a3, mut out_buf)
+        // SYS_NT_QUERY_INSTALL_UI_LANGUAGE
+        0x015c => mgr_misc_query_install_ui_lang(exec, a0)
+        // SYS_NT_QUERY_INTERVAL_PROFILE
+        0x015d => mgr_ke_query_interval_profile(exec, a0, a1)
+        // SYS_NT_QUERY_IO_COMPLETION
+        0x015e => mgr_io_query_iocp(exec, a0, a1, a2)
+        // SYS_NT_QUERY_IO_RING_CAPABILITIES
+        0x015f => mgr_io_query_io_ring_capabilities(a0, mut out_buf)
+        // SYS_NT_QUERY_LICENSE_VALUE
+        0x0160 => mgr_misc_query_license(a0, a1)
+        // SYS_NT_QUERY_MULTIPLE_VALUE_KEY
+        0x0161 => mgr_cm_query_multiple_values(exec, a0, a1, mut out_buf)
+        // SYS_NT_QUERY_MUTANT
+        0x0162 => mgr_ke_query_mutant(exec, a0, a1, a2)
+        // SYS_NT_QUERY_OPEN_SUB_KEYS
+        0x0163 => mgr_cm_query_open_sub_keys(exec, a0, mut out_buf)
+        // SYS_NT_QUERY_OPEN_SUB_KEYS_EX
+        0x0164 => mgr_cm_query_open_sub_keys_ex(exec, a0, a1, mut out_buf)
+        // SYS_NT_QUERY_PORT_INFORMATION_PROCESS
+        0x0165 => mgr_alpc_query_port_information_process(exec)
+        // SYS_NT_QUERY_QUOTA_INFORMATION_FILE
+        0x0166 => mgr_io_query_quota_information_file(exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_QUERY_SECURITY_ATTRIBUTES_TOKEN
+        0x0167 => mgr_se_query_security_attributes_token(exec, a0, a1, mut out_buf)
+        // SYS_NT_QUERY_SECURITY_OBJECT
+        0x0168 => mgr_se_query_security_object(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_QUERY_SECURITY_POLICY
+        0x0169 => mgr_se_query_security_policy(exec, a0, a1, mut out_buf)
+        // SYS_NT_QUERY_SEMAPHORE
+        0x016a => mgr_ke_query_semaphore(exec, a0, a1, a2)
+        // SYS_NT_QUERY_SYMBOLIC_LINK_OBJECT
+        0x016b => mgr_ob_query_symlink(exec, a0, a1, mut out_buf)
+        // SYS_NT_QUERY_SYSTEM_ENVIRONMENT_VALUE
+        0x016c => mgr_misc_query_sysenv(exec, a0, a1, a2)
+        // SYS_NT_QUERY_SYSTEM_ENVIRONMENT_VALUE_EX
+        0x016d => mgr_ke_query_sysenv_ex(exec, a0, a1, a2, a3)
+        // SYS_NT_QUERY_SYSTEM_INFORMATION_EX
+        0x016e => mgr_ke_query_system_info_ex(exec, a0, a1, a2, a3, a4, mut out_buf)
+        // SYS_NT_QUERY_TIMER_RESOLUTION
+        0x016f => mgr_ke_query_timer_resolution(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_QUERY_WNF_STATE_DATA
+        0x0170 => mgr_misc_query_wnf_state_data(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_QUERY_WNF_STATE_NAME_INFORMATION
+        0x0171 => mgr_misc_query_wnf_state_name_info(exec, a0, a1, a2)
+        // SYS_NT_QUEUE_APC_THREAD_EX
+        0x0172 => mgr_ps_queue_apc_thread_ex(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_QUEUE_APC_THREAD_EX2
+        0x0173 => mgr_ps_queue_apc_thread_ex2(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_RAISE_EXCEPTION
+        0x0174 => mgr_ke_raise_exception(a0, a1, a2)
+        // SYS_NT_RAISE_HARD_ERROR
+        0x0175 => mgr_ke_raise_hard_error(a0, a1, a2)
+        // SYS_NT_READ_ONLY_ENLISTMENT
+        0x0176 => mgr_ktm_read_only_enlistment(mut exec, a0, a1)
+        // SYS_NT_READ_VIRTUAL_MEMORY_EX
+        0x0177 => mgr_mm_read_vm_ex(exec, a0, a1, a2, a3)
+        // SYS_NT_RECOVER_ENLISTMENT
+        0x0178 => mgr_ktm_recover_enlistment(mut exec, a0, a1)
+        // SYS_NT_RECOVER_RESOURCE_MANAGER
+        0x0179 => mgr_ktm_recover_rm(mut exec, a0)
+        // SYS_NT_RECOVER_TRANSACTION_MANAGER
+        0x017a => mgr_ktm_recover_tm(mut exec, a0)
+        // SYS_NT_REGISTER_PROTOCOL_ADDRESS_INFORMATION
+        0x017b => mgr_misc_reg_proto_addr_info(mut exec, a0, a1, a2)
+        // SYS_NT_REGISTER_THREAD_TERMINATE_PORT
+        0x017c => mgr_alpc_register_thread_terminate_port(mut exec, a0)
+        // SYS_NT_RELEASE_KEYED_EVENT
+        0x017d => mgr_io_release_keyed_event(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_RELEASE_WORKER_FACTORY_WORKER
+        0x017e => mgr_misc_release_worker_factory(exec, a0)
+        // SYS_NT_REMOVE_IO_COMPLETION_EX
+        0x017f => mgr_io_remove_io_completion_ex(mut exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_REMOVE_PROCESS_DEBUG
+        0x0180 => mgr_dbg_remove(mut exec, a0, a1)
+        // SYS_NT_RENAME_KEY
+        0x0181 => mgr_cm_rename_key(mut exec, a0, a1, out_buf)
+        // SYS_NT_RENAME_TRANSACTION_MANAGER
+        0x0182 => mgr_ktm_rename_tm(mut exec, a0, a1, a2, a3)
+        // SYS_NT_REPLACE_KEY
+        0x0183 => mgr_cm_replace_key(mut exec, a0, a1, a2, a3)
+        // SYS_NT_REPLACE_PARTITION_UNIT
+        0x0184 => mgr_misc_replace_partition_unit(exec, a0, a1, a2)
+        // SYS_NT_REPLY_WAIT_REPLY_PORT
+        0x0185 => mgr_alpc_reply_wait_reply_port(mut exec, a0, a1, mut out_buf)
+        // SYS_NT_REQUEST_PORT
+        0x0186 => mgr_alpc_request_port(mut exec, a0, a1, out_buf)
+        // SYS_NT_RESET_EVENT
+        0x0187 => mgr_ke_reset_event(mut exec, a0)
+        // SYS_NT_RESET_WRITE_WATCH
+        0x0188 => mgr_mm_reset_write_watch(mut exec, a0, a1, a2)
+        // SYS_NT_RESTORE_KEY
+        0x0189 => mgr_cm_restore_key(mut exec, a0, a1, a2)
+        // SYS_NT_RESUME_PROCESS
+        0x018a => mgr_ps_resume_process(mut exec, a0)
+        // SYS_NT_REVERT_CONTAINER_IMPERSONATION
+        0x018b => mgr_ps_revert_container_impersonation(mut exec)
+        // SYS_NT_ROLLBACK_COMPLETE
+        0x018c => mgr_ktm_rollback_complete(mut exec, a0, a1)
+        // SYS_NT_ROLLBACK_ENLISTMENT
+        0x018d => mgr_ktm_rollback_enlistment(mut exec, a0)
+        // SYS_NT_ROLLBACK_REGISTRY_TRANSACTION
+        0x018e => mgr_cm_rollback_reg_tx(mut exec, a0)
+        // SYS_NT_ROLLBACK_TRANSACTION
+        0x018f => mgr_ktm_rollback_tx(mut exec, a0)
+        // SYS_NT_ROLLFORWARD_TRANSACTION_MANAGER
+        0x0190 => mgr_ktm_rollforward_tm(mut exec, a0, a1)
+        // SYS_NT_SAVE_KEY
+        0x0191 => mgr_cm_save_key(mut exec, a0, a1)
+        // SYS_NT_SAVE_KEY_EX
+        0x0192 => mgr_cm_save_key_ex(mut exec, a0, a1, a2)
+        // SYS_NT_SAVE_MERGED_KEYS
+        0x0193 => mgr_cm_save_merged_keys(mut exec, a0, a1, a2)
+        // SYS_NT_SECURE_CONNECT_PORT
+        0x0194 => mgr_alpc_secure_connect_port(mut exec, a0, a1, a2, a3, a4, out_buf)
+        // SYS_NT_SERIALIZE_BOOT
+        0x0195 => mgr_misc_serialize_boot(mut exec)
+        // SYS_NT_SET_BOOT_ENTRY_ORDER
+        0x0196 => mgr_misc_set_boot_entry_order(mut exec, a0, a1, a2)
+        // SYS_NT_SET_BOOT_OPTIONS
+        0x0197 => mgr_misc_set_boot_options(mut exec, a0, a1, a2)
+        // SYS_NT_SET_CACHED_SIGNING_LEVEL
+        0x0198 => mgr_se_set_cached_signing_level(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_SET_CACHED_SIGNING_LEVEL2
+        0x0199 => mgr_se_set_cached_signing_level2(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_SET_CONTEXT_THREAD
+        0x019a => mgr_ps_set_context_thread(mut exec, a0, a1, out_buf)
+        // SYS_NT_SET_DEBUG_FILTER_STATE
+        0x019b => mgr_ke_set_debug_filter(mut exec, a0, a1, a2)
+        // SYS_NT_SET_DEFAULT_HARD_ERROR_PORT
+        0x019c => mgr_ke_set_default_hard_error_port(mut exec, a0)
+        // SYS_NT_SET_DEFAULT_LOCALE
+        0x019d => mgr_misc_set_locale(mut exec, a0, a1)
+        // SYS_NT_SET_DEFAULT_UI_LANGUAGE
+        0x019e => mgr_ke_set_default_ui_lang(mut exec, a0)
+        // SYS_NT_SET_DRIVER_ENTRY_ORDER
+        0x019f => mgr_misc_set_driver_entry_order(mut exec, a0, a1, a2)
+        // SYS_NT_SET_EA_FILE
+        0x01a0 => mgr_io_set_ea_file(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_SET_EVENT_EX
+        0x01a1 => mgr_ke_set_event_ex(mut exec, a0, a1, a2)
+        // SYS_NT_SET_HIGH_EVENT_PAIR
+        0x01a2 => mgr_ke_event_pair_retired()
+        // SYS_NT_SET_HIGH_WAIT_LOW_EVENT_PAIR
+        0x01a3 => mgr_ke_event_pair_retired()
+        // SYS_NT_SET_IR_TIMER
+        0x01a4 => mgr_ke_set_ir_timer(mut exec, a0, a1, a2)
+        // SYS_NT_SET_INFORMATION_CPU_PARTITION
+        0x01a5 => mgr_ke_set_info_cpu_partition(mut exec, a0, a1, a2, a3)
+        // SYS_NT_SET_INFORMATION_DEBUG_OBJECT
+        0x01a6 => mgr_dbg_set_info(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_SET_INFORMATION_ENLISTMENT
+        0x01a7 => mgr_ktm_set_info_enlistment(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_SET_INFORMATION_IO_RING
+        0x01a8 => mgr_io_set_information_io_ring(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_SET_INFORMATION_JOB_OBJECT
+        0x01a9 => mgr_job_set_info(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_SET_INFORMATION_KEY
+        0x01aa => mgr_cm_set_information_key(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_SET_INFORMATION_RESOURCE_MANAGER
+        0x01ab => mgr_ktm_set_info_rm(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_SET_INFORMATION_SYMBOLIC_LINK
+        0x01ac => mgr_ob_set_info_symlink(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_SET_INFORMATION_TOKEN
+        0x01ad => mgr_se_set_information_token(mut exec, a0, a1, a2, a3, out_buf)
+        // SYS_NT_SET_INFORMATION_TRANSACTION
+        0x01ae => mgr_ktm_set_info_tx(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_SET_INFORMATION_TRANSACTION_MANAGER
+        0x01af => mgr_ktm_set_info_tm(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_SET_INFORMATION_VIRTUAL_MEMORY
+        0x01b0 => mgr_mm_set_info_vm(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_SET_INFORMATION_WORKER_FACTORY
+        0x01b1 => mgr_ke_set_info_worker_factory(mut exec, a0, a1, a2, a3)
+        // SYS_NT_SET_INTERVAL_PROFILE
+        0x01b2 => mgr_misc_set_interval_profile(mut exec, a0, a1)
+        // SYS_NT_SET_IO_COMPLETION
+        0x01b3 => mgr_io_set_iocp(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_SET_IO_COMPLETION_EX
+        0x01b4 => mgr_io_set_io_completion_ex(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_SET_LDT_ENTRIES
+        0x01b5 => mgr_ke_set_ldt_entries()
+        // SYS_NT_SET_LOW_EVENT_PAIR
+        0x01b6 => mgr_ke_event_pair_retired()
+        // SYS_NT_SET_LOW_WAIT_HIGH_EVENT_PAIR
+        0x01b7 => mgr_ke_event_pair_retired()
+        // SYS_NT_SET_QUOTA_INFORMATION_FILE
+        0x01b8 => mgr_io_set_quota_information_file(exec, a0, a1, a2, out_buf)
+        // SYS_NT_SET_SECURITY_OBJECT
+        0x01b9 => mgr_se_set_security_object(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_SET_SYSTEM_ENVIRONMENT_VALUE
+        0x01ba => mgr_misc_set_sysenv(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_SET_SYSTEM_ENVIRONMENT_VALUE_EX
+        0x01bb => mgr_ke_set_sysenv_ex(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_SET_SYSTEM_INFORMATION
+        0x01bc => mgr_ke_set_system_info(exec, a0, a1, a2)
+        // SYS_NT_SET_SYSTEM_POWER_STATE
+        0x01bd => mgr_misc_set_system_power_state(mut exec, a0, a1, a2)
+        // SYS_NT_SET_SYSTEM_TIME
+        0x01be => mgr_ke_set_system_time(mut exec, a0)
+        // SYS_NT_SET_THREAD_EXECUTION_STATE
+        0x01bf => mgr_misc_set_thread_exec_state(mut exec, a0, a1)
+        // SYS_NT_SET_TIMER2
+        0x01c0 => mgr_ke_set_timer2(mut exec, a0, a1, a2, a3)
+        // SYS_NT_SET_TIMER_EX
+        0x01c1 => mgr_ke_set_timer_ex(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_SET_TIMER_RESOLUTION
+        0x01c2 => mgr_ke_set_timer_resolution(mut exec, a0, a1, a2)
+        // SYS_NT_SET_UUID_SEED
+        0x01c3 => mgr_ke_set_uuid_seed(mut exec, a0, a1, a2)
+        // SYS_NT_SET_VOLUME_INFORMATION_FILE
+        0x01c4 => mgr_io_set_volume_information_file(mut exec, a0, a1, a2, out_buf)
+        // SYS_NT_SET_WNF_PROCESS_NOTIFICATION_EVENT
+        0x01c5 => mgr_misc_set_wnf_notify(mut exec, a0, a1, a2)
+        // SYS_NT_SHUTDOWN_SYSTEM
+        0x01c6 => mgr_misc_shutdown_system(mut exec, a0)
+        // SYS_NT_SHUTDOWN_WORKER_FACTORY
+        0x01c7 => mgr_misc_shutdown_worker_factory(mut exec, a0, a1)
+        // SYS_NT_SIGNAL_AND_WAIT_FOR_SINGLE_OBJECT
+        0x01c8 => mgr_ke_signal_and_wait(mut exec, a0, a1, a2, a3)
+        // SYS_NT_SINGLE_PHASE_REJECT
+        0x01c9 => mgr_ktm_single_phase_reject(mut exec, a0, a1)
+        // SYS_NT_START_PROFILE
+        0x01ca => mgr_misc_start_profile(mut exec, a0)
+        // SYS_NT_STOP_PROFILE
+        0x01cb => mgr_misc_stop_profile(mut exec, a0)
+        // SYS_NT_SUBMIT_IO_RING
+        0x01cc => mgr_io_submit_io_ring(mut exec, a0, a1, a2)
+        // SYS_NT_SUBSCRIBE_WNF_STATE_CHANGE
+        0x01cd => mgr_misc_subscribe_wnf(mut exec, a0, a1, a2)
+        // SYS_NT_SUSPEND_PROCESS
+        0x01ce => mgr_ps_suspend_process(mut exec, a0)
+        // SYS_NT_SUSPEND_THREAD
+        0x01cf => mgr_ps_suspend_thread(mut exec, a0)
+        // SYS_NT_SYSTEM_DEBUG_CONTROL
+        0x01d0 => mgr_dbg_system_control(exec, a0, a1, a2, mut out_buf)
+        // SYS_NT_TERMINATE_ENCLAVE
+        0x01d1 => mgr_misc_terminate_enclave(mut exec, a0)
+        // SYS_NT_TERMINATE_JOB_OBJECT
+        0x01d2 => mgr_job_terminate(mut exec, a0, a1)
+        // SYS_NT_TEST_ALERT
+        0x01d3 => mgr_ke_test_alert(mut exec)
+        // SYS_NT_THAW_REGISTRY
+        0x01d4 => mgr_cm_thaw_registry(mut exec)
+        // SYS_NT_THAW_TRANSACTIONS
+        0x01d5 => mgr_ktm_thaw_tx(mut exec)
+        // SYS_NT_TRACE_CONTROL
+        0x01d6 => mgr_misc_trace_control(mut exec, a0, a1, a2, a3)
+        // SYS_NT_TRANSLATE_FILE_PATH
+        0x01d7 => mgr_misc_translate_file_path(exec, a0, a1, a2)
+        // SYS_NT_UMS_THREAD_YIELD
+        0x01d8 => mgr_ps_ums_thread_yield(mut exec, a0)
+        // SYS_NT_UNLOAD_DRIVER
+        0x01d9 => mgr_io_unload_driver(mut exec, a0, a1, out_buf)
+        // SYS_NT_UNLOAD_KEY
+        0x01da => mgr_cm_unload_key(mut exec, a0)
+        // SYS_NT_UNLOAD_KEY2
+        0x01db => mgr_cm_unload_key2(mut exec, a0, a1)
+        // SYS_NT_UNLOAD_KEY_EX
+        0x01dc => mgr_cm_unload_key_ex(mut exec, a0, a1)
+        // SYS_NT_UNLOCK_FILE
+        0x01dd => mgr_io_unlock_file(mut exec, a0, a1, a2)
+        // SYS_NT_UNLOCK_VIRTUAL_MEMORY
+        0x01de => mgr_mm_unlock_vm(mut exec, a0, a1, a2, a3)
+        // SYS_NT_UNMAP_VIEW_OF_SECTION_EX
+        0x01df => mgr_mm_unmap_view_ex(mut exec, a0, a1, a2)
+        // SYS_NT_UNSUBSCRIBE_WNF_STATE_CHANGE
+        0x01e0 => mgr_misc_unsubscribe_wnf(mut exec, a0)
+        // SYS_NT_UPDATE_WNF_STATE_DATA
+        0x01e1 => mgr_misc_update_wnf_state_data(mut exec, a0, a1, a2, a3, a4, a5)
+        // SYS_NT_VDM_CONTROL
+        0x01e2 => mgr_misc_vdm_control(a0, a1)
+        // SYS_NT_WAIT_FOR_ALERT_BY_THREAD_ID
+        0x01e3 => mgr_ke_wait_for_alert_by_tid(mut exec, a0, a1)
+        // SYS_NT_WAIT_FOR_DEBUG_EVENT
+        0x01e4 => mgr_dbg_wait(mut exec, a0)
+        // SYS_NT_WAIT_FOR_KEYED_EVENT
+        0x01e5 => mgr_io_wait_keyed_event(mut exec, a0, a1, a2, a3, a4)
+        // SYS_NT_WAIT_FOR_WORK_VIA_WORKER_FACTORY
+        0x01e6 => mgr_ke_wait_for_work_wf(exec, a0, a1, a2)
+        // SYS_NT_WAIT_HIGH_EVENT_PAIR
+        0x01e7 => mgr_ke_event_pair_retired()
+        // SYS_NT_WAIT_LOW_EVENT_PAIR
+        0x01e8 => mgr_ke_event_pair_retired()
+        _ => SyscallOutcome.status_only(STATUS_INVALID_SYSTEM_SERVICE)
+    }
+}

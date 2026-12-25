@@ -1,0 +1,2099 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap, fixed-capacity Configuration Manager / Registry Hive foundation.
+// Clean-room Blood port of `crates/north-cm/src/lib.rs` and the registry
+// operations exercised in `crates/north-kernel/src/exec/managers/cm.rs` and
+// `crates/north-core/src/system_calls.rs`.
+//
+// Design constraints:
+// - Pure `Copy` value types, fixed inline arrays, zero heap / Vec / Map / String.
+// - No panics: bounds-checked indexing with explicit `RegistryError` returns.
+// - No `static mut` globals; pass `mut hive: RegistryHive` by mutable reference.
+// - `sizeof(RegistryHive)` stays modest (~22 KB) for freestanding UEFI stacks.
+
+namespace north_cm
+
+// ---------------------------------------------------------------------------
+// Capacity & sentinel constants
+// ---------------------------------------------------------------------------
+
+pub const MAX_KEYS: u64 = 32
+pub const MAX_VALUES: u64 = 64
+pub const MAX_NAME_CHARS: u64 = 64
+pub const MAX_VALUE_BYTES: u64 = 128
+pub const MAX_MULTI_VALUE_QUERY: u64 = 8
+
+pub const ROOT_KEY_ID: u32 = 0
+pub const INVALID_KEY_ID: u16 = 0xFFFF
+
+// NtCreateKey disposition values (NT contract).
+pub const REG_CREATED_NEW_KEY: u32 = 1
+pub const REG_OPENED_EXISTING_KEY: u32 = 2
+
+// Key creation / state flag bits.
+pub const KEY_FLAG_VOLATILE: u8 = 0x01
+pub const KEY_FLAG_COMPRESSED: u8 = 0x02
+pub const KEY_FLAG_FROZEN: u8 = 0x04
+pub const KEY_FLAG_DIRTY: u8 = 0x08
+pub const KEY_FLAG_HIVE_ENTRY: u8 = 0x10
+pub const KEY_FLAG_LOCKED: u8 = 0x20
+pub const KEY_FLAG_NO_DELETE: u8 = 0x40
+
+// Notify watch & loaded hive table capacities.
+pub const MAX_NOTIFY_WATCHES: u64 = 8
+pub const MAX_LOADED_HIVES: u64 = 4
+
+// Compact on-disk regf base-block header size (NT-CM-0027: 0x000..0x200 covers
+// signature through checksum at 0x1FC; fits inside north_io FileStore 512 B).
+pub const REGF_HEADER_SIZE: u64 = 512
+pub const REGF_SIGNATURE: u32 = 0x6667_6572 // "regf" LE
+pub const RMTM_SIGNATURE: u32 = 0x6D74_6D72 // "rmtm" LE
+pub const REGF_MAJOR_VERSION: u32 = 1
+pub const REGF_MINOR_VERSION: u32 = 5
+pub const REGF_FILE_TYPE_PRIMARY: u32 = 0
+pub const REGF_FILE_FORMAT_DIRECT: u32 = 1
+
+// Registry change notification completion filter bits (official WDK).
+pub const REG_NOTIFY_CHANGE_NAME: u32 = 0x0000_0001
+pub const REG_NOTIFY_CHANGE_ATTRIBUTES: u32 = 0x0000_0002
+pub const REG_NOTIFY_CHANGE_LAST_SET: u32 = 0x0000_0004
+pub const REG_NOTIFY_CHANGE_SECURITY: u32 = 0x0000_0008
+pub const REG_NOTIFY_VALID_MASK: u32 = 0x0000_000F
+
+// Key create/open option bits (official WDK).
+pub const REG_OPTION_VOLATILE: u32 = 0x0000_0001
+pub const REG_OPTION_BACKUP_RESTORE: u32 = 0x0000_0004
+pub const REG_OPTION_OPEN_LINK: u32 = 0x0000_0008
+pub const REG_OPTION_DONT_VIRTUALIZE: u32 = 0x0000_0010
+pub const REG_OPEN_VALID_OPTIONS: u32 = 0x0000_001C
+
+// Hive save/restore/unload flags (official WDK).
+pub const REG_STANDARD_FORMAT: u32 = 1
+pub const REG_LATEST_FORMAT: u32 = 2
+pub const REG_NO_COMPRESSION: u32 = 4
+
+pub const REG_WHOLE_HIVE_VOLATILE: u32 = 0x0000_0001
+pub const REG_REFRESH_HIVE: u32 = 0x0000_0002
+pub const REG_NO_LAZY_FLUSH: u32 = 0x0000_0004
+pub const REG_FORCE_RESTORE: u32 = 0x0000_0008
+
+pub const REG_FORCE_UNLOAD: u32 = 0x0000_0001
+
+// Key set information classes (NT-CM-0011).
+pub const KEY_SET_WRITE_TIME_CLASS: u32 = 0
+pub const KEY_SET_WOW64_FLAGS_CLASS: u32 = 1
+pub const KEY_SET_CONTROL_FLAGS_CLASS: u32 = 2
+
+// Key / Value information classes (NT contract).
+pub const KEY_BASIC_INFORMATION_CLASS: u32 = 0
+pub const KEY_NODE_INFORMATION_CLASS: u32 = 1
+pub const KEY_FULL_INFORMATION_CLASS: u32 = 2
+pub const KEY_NAME_INFORMATION_CLASS: u32 = 3
+
+pub const KEY_VALUE_BASIC_INFORMATION_CLASS: u32 = 0
+pub const KEY_VALUE_FULL_INFORMATION_CLASS: u32 = 1
+pub const KEY_VALUE_PARTIAL_INFORMATION_CLASS: u32 = 2
+
+// Maximum allowed freeze interval seconds (observed NT contract).
+pub const MAX_FREEZE_INTERVAL_SECONDS: u64 = 0x0FFF_FFFF
+
+// NTSTATUS codes used by CM error mapping (matches `north-core::NtStatus`).
+pub const STATUS_SUCCESS: u32 = 0x0000_0000
+pub const STATUS_PENDING: u32 = 0x0000_0103
+pub const STATUS_NO_MORE_ENTRIES: u32 = 0x8000_001A
+pub const STATUS_INVALID_INFO_CLASS: u32 = 0xC000_0003
+pub const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC000_0004
+pub const STATUS_ACCESS_VIOLATION: u32 = 0xC000_0005
+pub const STATUS_INVALID_HANDLE: u32 = 0xC000_0008
+pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000D
+pub const STATUS_ACCESS_DENIED: u32 = 0xC000_0022
+pub const STATUS_BUFFER_TOO_SMALL: u32 = 0xC000_0023
+pub const STATUS_OBJECT_NAME_INVALID: u32 = 0xC000_0033
+pub const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xC000_0034
+pub const STATUS_OBJECT_NAME_COLLISION: u32 = 0xC000_0035
+pub const STATUS_OBJECT_PATH_SYNTAX_BAD: u32 = 0xC000_003B
+pub const STATUS_PRIVILEGE_NOT_HELD: u32 = 0xC000_0061
+pub const STATUS_INSUFFICIENT_RESOURCES: u32 = 0xC000_009A
+pub const STATUS_CANNOT_DELETE: u32 = 0xC000_0121
+pub const STATUS_REGISTRY_CORRUPT: u32 = 0xC000_014C
+pub const STATUS_REGISTRY_IO_FAILED: u32 = 0xC000_014D
+pub const STATUS_KEY_DELETED: u32 = 0xC000_017C
+pub const STATUS_KEY_HAS_CHILDREN: u32 = 0xC000_017D
+pub const STATUS_INVALID_TRANSACTION: u32 = 0xC019_0002
+pub const STATUS_TRANSACTION_ALREADY_COMMITTED: u32 = 0xC019_0005
+pub const STATUS_TRANSACTION_ALREADY_ABORTED: u32 = 0xC019_0006
+
+// ---------------------------------------------------------------------------
+// Registry value types (official Windows REG_* constants)
+// ---------------------------------------------------------------------------
+
+@repr(C, u32)
+@derive(Copy, Eq)
+pub enum RegistryValueType {
+    RegNone
+    RegSz
+    RegExpandSz
+    RegBinary
+    RegDword
+    RegDwordBigEndian
+    RegLink
+    RegMultiSz
+    RegResourceList
+    RegFullResourceDescriptor
+    RegResourceRequirementsList
+    RegQword
+}
+
+pub const REG_NONE: u32 = 0
+pub const REG_SZ: u32 = 1
+pub const REG_EXPAND_SZ: u32 = 2
+pub const REG_BINARY: u32 = 3
+pub const REG_DWORD: u32 = 4
+pub const REG_DWORD_BIG_ENDIAN: u32 = 5
+pub const REG_LINK: u32 = 6
+pub const REG_MULTI_SZ: u32 = 7
+pub const REG_RESOURCE_LIST: u32 = 8
+pub const REG_FULL_RESOURCE_DESCRIPTOR: u32 = 9
+pub const REG_RESOURCE_REQUIREMENTS_LIST: u32 = 10
+pub const REG_QWORD: u32 = 11
+
+pub fn RegistryValueType.to_raw(t: RegistryValueType) -> u32 {
+    match t {
+        .RegNone => REG_NONE
+        .RegSz => REG_SZ
+        .RegExpandSz => REG_EXPAND_SZ
+        .RegBinary => REG_BINARY
+        .RegDword => REG_DWORD
+        .RegDwordBigEndian => REG_DWORD_BIG_ENDIAN
+        .RegLink => REG_LINK
+        .RegMultiSz => REG_MULTI_SZ
+        .RegResourceList => REG_RESOURCE_LIST
+        .RegFullResourceDescriptor => REG_FULL_RESOURCE_DESCRIPTOR
+        .RegResourceRequirementsList => REG_RESOURCE_REQUIREMENTS_LIST
+        .RegQword => REG_QWORD
+    }
+}
+
+pub fn RegistryValueType.from_raw(raw: u32) -> Option<RegistryValueType> {
+    match raw {
+        0 => .Some(.RegNone)
+        1 => .Some(.RegSz)
+        2 => .Some(.RegExpandSz)
+        3 => .Some(.RegBinary)
+        4 => .Some(.RegDword)
+        5 => .Some(.RegDwordBigEndian)
+        6 => .Some(.RegLink)
+        7 => .Some(.RegMultiSz)
+        8 => .Some(.RegResourceList)
+        9 => .Some(.RegFullResourceDescriptor)
+        10 => .Some(.RegResourceRequirementsList)
+        11 => .Some(.RegQword)
+        _ => .None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Error type & NTSTATUS mapping
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum RegistryError {
+    InvalidName
+    InvalidPath
+    NotFound
+    TableFull
+    KeyInUse
+    InvalidKey
+    ValueTooLarge
+    BufferTooSmall
+    NoMoreEntries
+    InvalidParameter
+    InvalidInfoClass
+    InfoLengthMismatch
+    AccessDenied
+    AccessViolation
+    Frozen
+    NameCollision
+    PrivilegeNotHeld
+    RegistryCorrupt
+    KeyLocked
+    KeyDeleted
+}
+
+pub fn RegistryError.to_ntstatus(err: RegistryError) -> u32 {
+    match err {
+        .InvalidName => STATUS_OBJECT_NAME_INVALID
+        .InvalidPath => STATUS_OBJECT_PATH_SYNTAX_BAD
+        .NotFound => STATUS_OBJECT_NAME_NOT_FOUND
+        .TableFull => STATUS_INSUFFICIENT_RESOURCES
+        .KeyInUse => STATUS_CANNOT_DELETE
+        .InvalidKey => STATUS_INVALID_HANDLE
+        .ValueTooLarge => STATUS_BUFFER_TOO_SMALL
+        .BufferTooSmall => STATUS_BUFFER_TOO_SMALL
+        .NoMoreEntries => STATUS_NO_MORE_ENTRIES
+        .InvalidParameter => STATUS_INVALID_PARAMETER
+        .InvalidInfoClass => STATUS_INVALID_INFO_CLASS
+        .InfoLengthMismatch => STATUS_INFO_LENGTH_MISMATCH
+        .AccessDenied => STATUS_ACCESS_DENIED
+        .AccessViolation => STATUS_ACCESS_VIOLATION
+        .Frozen => STATUS_REGISTRY_IO_FAILED
+        .NameCollision => STATUS_OBJECT_NAME_COLLISION
+        .PrivilegeNotHeld => STATUS_PRIVILEGE_NOT_HELD
+        .RegistryCorrupt => STATUS_REGISTRY_CORRUPT
+        .KeyLocked => STATUS_ACCESS_DENIED
+        .KeyDeleted => STATUS_KEY_DELETED
+    }
+}
+
+// ---------------------------------------------------------------------------
+// NT-compatible case folding (ASCII + common BMP scripts)
+// ---------------------------------------------------------------------------
+
+/// Uppercases an ASCII or common BMP Unicode scalar matching NT case-insensitive
+/// registry comparison semantics (ASCII, Latin-1 supplement, Greek, Cyrillic).
+pub fn upcase_bmp(ch: u16) -> u16 {
+    // ASCII 'a'..'z'
+    if ch >= 0x0061 && ch <= 0x007A {
+        return ch - 0x0020
+    }
+    // Latin-1 Supplement: U+00E0..U+00F6, U+00F8..U+00FE
+    if (ch >= 0x00E0 && ch <= 0x00F6) || (ch >= 0x00F8 && ch <= 0x00FE) {
+        return ch - 0x0020
+    }
+    // Greek small alpha..omega (skip final sigma U+03C2 -> U+03A3 handled below)
+    if ch >= 0x03B1 && ch <= 0x03C9 {
+        if ch == 0x03C2 {
+            return 0x03A3
+        }
+        return ch - 0x0020
+    }
+    // Cyrillic small a..ya (U+0430..U+044F -> U+0410..U+042F)
+    if ch >= 0x0430 && ch <= 0x044F {
+        return ch - 0x0020
+    }
+    // Cyrillic extended small io..dzhe (U+0450..U+045F -> U+0400..U+040F)
+    if ch >= 0x0450 && ch <= 0x045F {
+        return ch - 0x0050
+    }
+    ch
+}
+
+// ---------------------------------------------------------------------------
+// FixedName: bounded UTF-16 BMP name buffer (130 B)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct FixedName {
+    pub units: [u16; 64]
+    pub len: u8
+    pub pad: u8 = 0
+}
+
+pub fn FixedName.empty() -> FixedName {
+    FixedName {
+        units: [0; 64]
+        len: 0
+        pad: 0
+    }
+}
+
+/// Parses a non-empty ASCII byte slice into a `FixedName`.
+/// Rejects empty names, names exceeding `MAX_NAME_CHARS`, NUL bytes, and
+/// embedded path separators ('\\').
+pub fn FixedName.from_ascii(bytes: [u8]) -> Result<FixedName, RegistryError> {
+    let n: u64 = bytes.len()
+    if n == 0 || n > MAX_NAME_CHARS {
+        return .Err(.InvalidName)
+    }
+    let out: FixedName = FixedName.empty()
+    for i in 0..n {
+        let b: u8 = bytes[i]
+        if b == 0 || b == '\\' {
+            return .Err(.InvalidName)
+        }
+        out.units[i] = b.to_u16()
+    }
+    out.len = n.to_u8()
+    .Ok(out)
+}
+
+/// Parses a non-empty UTF-16 code-unit slice into a `FixedName`.
+/// Rejects empty names, names exceeding `MAX_NAME_CHARS`, NUL code units, and
+/// embedded backslashes ('\\').
+pub fn FixedName.from_utf16(src: [u16]) -> Result<FixedName, RegistryError> {
+    let n: u64 = src.len()
+    if n == 0 || n > MAX_NAME_CHARS {
+        return .Err(.InvalidName)
+    }
+    let out: FixedName = FixedName.empty()
+    for i in 0..n {
+        let u: u16 = src[i]
+        if u == 0 || u == 0x005C {
+            return .Err(.InvalidName)
+        }
+        out.units[i] = u
+    }
+    out.len = n.to_u8()
+    .Ok(out)
+}
+
+/// Parses a non-empty Blood `str` (ASCII-compatible bytes) into a `FixedName`.
+/// Uses `s.byte(i)` directly — zero heap allocation.
+pub fn FixedName.from_str(s: str) -> Result<FixedName, RegistryError> {
+    let n: u64 = s.len()
+    if n == 0 || n > MAX_NAME_CHARS {
+        return .Err(.InvalidName)
+    }
+    let out: FixedName = FixedName.empty()
+    for i in 0..n {
+        let b: u8 = s.byte(i)
+        if b == 0 || b == '\\' {
+            return .Err(.InvalidName)
+        }
+        out.units[i] = b.to_u16()
+    }
+    out.len = n.to_u8()
+    .Ok(out)
+}
+
+priv fn fixed_name_from_str_range(s: str, start: u64, end: u64) -> Result<FixedName, RegistryError> {
+    if end <= start || end > s.len() {
+        return .Err(.InvalidName)
+    }
+    let n: u64 = end - start
+    if n > MAX_NAME_CHARS {
+        return .Err(.InvalidName)
+    }
+    let out: FixedName = FixedName.empty()
+    for i in 0..n {
+        let b: u8 = s.byte(start + i)
+        if b == 0 || b == '\\' {
+            return .Err(.InvalidName)
+        }
+        out.units[i] = b.to_u16()
+    }
+    out.len = n.to_u8()
+    .Ok(out)
+}
+
+/// Returns the number of UTF-16 code units in this name.
+pub fn FixedName.char_len(n: FixedName) -> u64 {
+    n.len.to_u64()
+}
+
+/// Returns the byte length when serialized as UTF-16LE.
+pub fn FixedName.utf16_byte_len(n: FixedName) -> u64 {
+    n.len.to_u64() * 2
+}
+
+/// Compares two names with optional NT case-insensitive folding.
+pub fn FixedName.eq_with_case(left: FixedName, right: FixedName, case_insensitive: bool) -> bool {
+    if left.len != right.len {
+        return false
+    }
+    let count: u64 = left.len.to_u64()
+    for i in 0..count {
+        let a: u16 = left.units[i]
+        let b: u16 = right.units[i]
+        if case_insensitive {
+            if upcase_bmp(a) != upcase_bmp(b) {
+                return false
+            }
+        } else if a != b {
+            return false
+        }
+    }
+    true
+}
+
+/// Copies the name's UTF-16LE bytes into `dst`, returning bytes written.
+pub fn FixedName.write_utf16_le(n: FixedName, mut dst: [u8]) -> Result<u64, RegistryError> {
+    let needed: u64 = n.utf16_byte_len()
+    if dst.len() < needed {
+        return .Err(.BufferTooSmall)
+    }
+    let count: u64 = n.len.to_u64()
+    for i in 0..count {
+        let u: u16 = n.units[i]
+        dst[i * 2] = (u & 0x00FF).to_u8()
+        dst[i * 2 + 1] = (u >> 8).to_u8()
+    }
+    .Ok(needed)
+}
+
+/// Copies ASCII-range bytes (low byte for U+0000..U+007F) into `dst`.
+/// Replaces non-ASCII BMP units with '?' (0x3F).
+pub fn FixedName.write_ascii_lossy(n: FixedName, mut dst: [u8]) -> Result<u64, RegistryError> {
+    let count: u64 = n.len.to_u64()
+    if dst.len() < count {
+        return .Err(.BufferTooSmall)
+    }
+    for i in 0..count {
+        let u: u16 = n.units[i]
+        if u <= 0x007F {
+            dst[i] = u.to_u8()
+        } else {
+            dst[i] = '?'
+        }
+    }
+    .Ok(count)
+}
+
+// ---------------------------------------------------------------------------
+// RegistryValue (flat inline buffer, 268 B)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct RegistryValue {
+    pub active: bool
+    pub pad: u8 = 0
+    pub key_id: u16
+    pub data_len: u16
+    pub value_type: u32
+    pub name: FixedName
+    pub data: [u8; 128]
+}
+
+pub fn RegistryValue.empty() -> RegistryValue {
+    RegistryValue {
+        active: false
+        pad: 0
+        key_id: INVALID_KEY_ID
+        data_len: 0
+        value_type: REG_NONE
+        name: FixedName.empty()
+        data: [0; 128]
+    }
+}
+
+/// Copies value payload bytes into `dst`, returning the number of bytes written.
+pub fn RegistryValue.copy_data_to(v: RegistryValue, mut dst: [u8]) -> Result<u64, RegistryError> {
+    let n: u64 = v.data_len.to_u64()
+    if dst.len() < n {
+        return .Err(.BufferTooSmall)
+    }
+    for i in 0..n {
+        dst[i] = v.data[i]
+    }
+    .Ok(n)
+}
+
+/// Reads a `REG_DWORD` (little-endian u32) value payload.
+pub fn RegistryValue.as_u32_le(v: RegistryValue) -> Result<u32, RegistryError> {
+    if v.data_len < 4 {
+        return .Err(.BufferTooSmall)
+    }
+    let b0: u32 = v.data[0].to_u32()
+    let b1: u32 = v.data[1].to_u32()
+    let b2: u32 = v.data[2].to_u32()
+    let b3: u32 = v.data[3].to_u32()
+    .Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+}
+
+/// Reads a `REG_QWORD` (little-endian u64) value payload.
+pub fn RegistryValue.as_u64_le(v: RegistryValue) -> Result<u64, RegistryError> {
+    if v.data_len < 8 {
+        return .Err(.BufferTooSmall)
+    }
+    let out: u64 = 0
+    for i in 0..8 {
+        out = out | (v.data[i].to_u64() << (i * 8))
+    }
+    .Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// RegistryKey (160 B)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct RegistryKey {
+    pub active: bool
+    pub flags: u8
+    pub id: u16
+    pub parent_id: u16
+    pub child_count: u16
+    pub value_count: u16
+    pub name: FixedName
+    pub last_write_time: u64
+    pub wow64_flags: u32 = 0
+    pub control_flags: u32 = 0
+}
+
+pub fn RegistryKey.empty() -> RegistryKey {
+    RegistryKey {
+        active: false
+        flags: 0
+        id: INVALID_KEY_ID
+        parent_id: INVALID_KEY_ID
+        child_count: 0
+        value_count: 0
+        name: FixedName.empty()
+        last_write_time: 0
+        wow64_flags: 0
+        control_flags: 0
+    }
+}
+
+pub fn RegistryKey.is_volatile(k: RegistryKey) -> bool {
+    (k.flags & KEY_FLAG_VOLATILE) != 0
+}
+
+pub fn RegistryKey.is_compressed(k: RegistryKey) -> bool {
+    (k.flags & KEY_FLAG_COMPRESSED) != 0
+}
+
+pub fn RegistryKey.is_frozen(k: RegistryKey) -> bool {
+    (k.flags & KEY_FLAG_FROZEN) != 0
+}
+
+pub fn RegistryKey.is_dirty(k: RegistryKey) -> bool {
+    (k.flags & KEY_FLAG_DIRTY) != 0
+}
+
+pub fn RegistryKey.is_hive_entry(k: RegistryKey) -> bool {
+    (k.flags & KEY_FLAG_HIVE_ENTRY) != 0
+}
+
+pub fn RegistryKey.is_locked(k: RegistryKey) -> bool {
+    (k.flags & KEY_FLAG_LOCKED) != 0
+}
+
+// ---------------------------------------------------------------------------
+// Notification watch & loaded hive mount records
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct NotifyWatch {
+    pub active: bool
+    pub watch_tree: bool
+    pub triggered: bool
+    pub pad: u8 = 0
+    pub key_id: u32
+    pub secondary_key_id: u32
+    pub completion_filter: u32
+    pub event_handle: u64
+}
+
+pub fn NotifyWatch.empty() -> NotifyWatch {
+    NotifyWatch {
+        active: false
+        watch_tree: false
+        triggered: false
+        pad: 0
+        key_id: 0
+        secondary_key_id: 0xFFFF_FFFF
+        completion_filter: 0
+        event_handle: 0
+    }
+}
+
+@derive(Copy, Eq)
+pub struct LoadedHive {
+    pub active: bool
+    pub flags: u8
+    pub pad: u16 = 0
+    pub root_key_id: u32
+    pub sequence: u32
+}
+
+pub fn LoadedHive.empty() -> LoadedHive {
+    LoadedHive {
+        active: false
+        flags: 0
+        pad: 0
+        root_key_id: 0
+        sequence: 0
+    }
+}
+
+@derive(Copy, Eq)
+pub struct RegfHeaderInfo {
+    pub sequence1: u32
+    pub sequence2: u32
+    pub last_write_time: u64
+    pub major_version: u32
+    pub minor_version: u32
+    pub root_key_id: u32
+    pub bins_size: u32
+    pub key_count: u32
+    pub value_count: u32
+    pub flags: u32
+    pub checksum: u32
+}
+
+// ---------------------------------------------------------------------------
+// Result structs returned by query / create operations
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct CreateKeyResult {
+    pub key_id: u32
+    pub disposition: u32
+}
+
+@derive(Copy, Eq)
+pub struct KeyInfo {
+    pub id: u32
+    pub parent_id: u32
+    pub subkey_count: u32
+    pub value_count: u32
+    pub flags: u8
+    pub pad0: u8 = 0
+    pub pad1: u16 = 0
+    pub last_write_time: u64
+    pub name: FixedName
+}
+
+@derive(Copy, Eq)
+pub struct MultiValueEntry {
+    pub value_type: u32
+    pub data_offset: u32
+    pub data_len: u32
+}
+
+@derive(Copy, Eq)
+pub struct MultiValueResult {
+    pub bytes_written: u64
+    pub count: u64
+    pub entries: [MultiValueEntry; 8]
+}
+
+// ---------------------------------------------------------------------------
+// RegistryHive: fixed-capacity flat key & value tables (~22 KB total)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct RegistryHive {
+    pub keys: [RegistryKey; 32]
+    pub values: [RegistryValue; 64]
+    pub watches: [NotifyWatch; 8]
+    pub loaded_hives: [LoadedHive; 4]
+    pub case_insensitive: bool
+    pub initialized: bool
+    pub frozen: bool
+    pub dirty: bool
+    pub active_key_count: u32
+    pub active_value_count: u32
+    pub flush_count: u32
+    pub compact_count: u32
+    pub regf_sequence: u32
+    pub pad_meta: u32 = 0
+    pub freeze_interval_secs: u64
+    pub clock_tick: u64
+}
+
+/// Creates a new registry hive with an initialized root key at `ROOT_KEY_ID` (0).
+pub fn RegistryHive.new(case_insensitive: bool) -> RegistryHive {
+    let hive: RegistryHive = RegistryHive {
+        keys: [RegistryKey.empty(); 32]
+        values: [RegistryValue.empty(); 64]
+        watches: [NotifyWatch.empty(); 8]
+        loaded_hives: [LoadedHive.empty(); 4]
+        case_insensitive: case_insensitive
+        initialized: false
+        frozen: false
+        dirty: false
+        active_key_count: 1
+        active_value_count: 0
+        flush_count: 0
+        compact_count: 0
+        regf_sequence: 1
+        pad_meta: 0
+        freeze_interval_secs: 0
+        clock_tick: 0
+    }
+    hive.keys[0] = RegistryKey {
+        active: true
+        flags: KEY_FLAG_HIVE_ENTRY | KEY_FLAG_NO_DELETE
+        id: 0
+        parent_id: INVALID_KEY_ID
+        child_count: 0
+        value_count: 0
+        name: FixedName.empty()
+        last_write_time: 0
+        wow64_flags: 0
+        control_flags: 0
+    }
+    hive
+}
+
+/// Initializes a hive as the system registry root (`NtInitializeRegistry` core).
+/// Marks the hive initialized and clears transient dirty state.
+pub fn RegistryHive.initialize(mut hive: RegistryHive) -> Result<(), RegistryError> {
+    if hive.frozen {
+        return .Err(.Frozen)
+    }
+    if !hive.keys[0].active {
+        hive.keys[0] = RegistryKey {
+            active: true
+            flags: KEY_FLAG_HIVE_ENTRY | KEY_FLAG_NO_DELETE
+            id: 0
+            parent_id: INVALID_KEY_ID
+            child_count: 0
+            value_count: 0
+            name: FixedName.empty()
+            last_write_time: hive.clock_tick
+            wow64_flags: 0
+            control_flags: 0
+        }
+        hive.active_key_count = 1
+    }
+    hive.initialized = true
+    hive.dirty = false
+    .Ok(())
+}
+
+/// Returns the root key ID (always 0).
+pub fn RegistryHive.root_key() -> u32 {
+    ROOT_KEY_ID
+}
+
+/// Returns the number of live keys (including root).
+pub fn RegistryHive.key_count(hive: RegistryHive) -> u64 {
+    hive.active_key_count.to_u64()
+}
+
+/// Returns the number of live values across all keys.
+pub fn RegistryHive.value_count(hive: RegistryHive) -> u64 {
+    hive.active_value_count.to_u64()
+}
+
+/// Advances the logical timestamp recorded in `last_write_time`.
+pub fn RegistryHive.set_clock_tick(mut hive: RegistryHive, tick: u64) {
+    hive.clock_tick = tick
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+priv fn is_valid_key(hive: RegistryHive, key_id: u32) -> bool {
+    let idx: u64 = key_id.to_u64()
+    if idx >= MAX_KEYS {
+        return false
+    }
+    hive.keys[idx].active
+}
+
+priv fn find_child(hive: RegistryHive, parent_id: u32, name: FixedName) -> Option<u32> {
+    let parent16: u16 = parent_id.to_u16()
+    for i in 1..MAX_KEYS {
+        let k: RegistryKey = hive.keys[i]
+        if k.active && k.parent_id == parent16 {
+            if FixedName.eq_with_case(k.name, name, hive.case_insensitive) {
+                return .Some(i.to_u32())
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_free_key_slot(hive: RegistryHive) -> Option<u64> {
+    for i in 1..MAX_KEYS {
+        if !hive.keys[i].active {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_value_slot(hive: RegistryHive, key_id: u32, name: FixedName) -> Option<u64> {
+    let key16: u16 = key_id.to_u16()
+    for i in 0..MAX_VALUES {
+        let v: RegistryValue = hive.values[i]
+        if v.active && v.key_id == key16 {
+            if FixedName.eq_with_case(v.name, name, hive.case_insensitive) {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_free_value_slot(hive: RegistryHive) -> Option<u64> {
+    for i in 0..MAX_VALUES {
+        if !hive.values[i].active {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn bump_tick(mut hive: RegistryHive) -> u64 {
+    hive.clock_tick = hive.clock_tick.wrapping_add(1)
+    hive.clock_tick
+}
+
+// ---------------------------------------------------------------------------
+// Key lifecycle: create / open / delete / query / enumerate
+// ---------------------------------------------------------------------------
+
+/// Creates (or opens existing) single child key by `FixedName` under `parent_id`.
+/// Returns `CreateKeyResult { key_id, disposition }` with
+/// `REG_CREATED_NEW_KEY` (1) or `REG_OPENED_EXISTING_KEY` (2).
+pub fn RegistryHive.create_subkey_name(
+    mut hive: RegistryHive,
+    parent_id: u32,
+    name: FixedName,
+    flags: u8,
+) -> Result<CreateKeyResult, RegistryError> {
+    if !is_valid_key(hive, parent_id) {
+        return .Err(.InvalidKey)
+    }
+    if name.len == 0 {
+        return .Err(.InvalidName)
+    }
+    if find_child(hive, parent_id, name) is .Some(existing) {
+        return .Ok(CreateKeyResult {
+            key_id: existing
+            disposition: REG_OPENED_EXISTING_KEY
+        })
+    }
+    if hive.frozen {
+        return .Err(.Frozen)
+    }
+    let .Some(slot) = find_free_key_slot(hive) else {
+        return .Err(.TableFull)
+    }
+    let ts: u64 = bump_tick(mut hive)
+    let parent_flags: u8 = hive.keys[parent_id.to_u64()].flags
+    let frozen_bit: u8 = parent_flags & KEY_FLAG_FROZEN
+    let created_flags: u8 = flags | frozen_bit | KEY_FLAG_DIRTY
+    hive.keys[slot] = RegistryKey {
+        active: true
+        flags: created_flags
+        id: slot.to_u16()
+        parent_id: parent_id.to_u16()
+        child_count: 0
+        value_count: 0
+        name: name
+        last_write_time: ts
+        wow64_flags: 0
+        control_flags: 0
+    }
+    let p_idx: u64 = parent_id.to_u64()
+    hive.keys[p_idx].child_count += 1
+    hive.keys[p_idx].last_write_time = ts
+    hive.keys[p_idx].flags = hive.keys[p_idx].flags | KEY_FLAG_DIRTY
+    hive.active_key_count += 1
+    hive.dirty = true
+    hive.signal_notify(parent_id, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET)
+    .Ok(CreateKeyResult {
+        key_id: slot.to_u32()
+        disposition: REG_CREATED_NEW_KEY
+    })
+}
+
+/// Creates (or opens existing) single child key under `parent_id` from ASCII bytes.
+pub fn RegistryHive.create_key(
+    mut hive: RegistryHive,
+    parent_id: u32,
+    name: str,
+) -> Result<CreateKeyResult, RegistryError> {
+    if !is_valid_key(hive, parent_id) {
+        return .Err(.InvalidKey)
+    }
+    let parsed: FixedName = match FixedName.from_str(name) {
+        .Ok(n) => n
+        .Err(e) => return .Err(e)
+    }
+    hive.create_subkey_name(parent_id, parsed, 0)
+}
+
+/// Creates (or opens existing) single child key with explicit flags (e.g. `KEY_FLAG_VOLATILE`).
+pub fn RegistryHive.create_key_with_flags(
+    mut hive: RegistryHive,
+    parent_id: u32,
+    name: str,
+    flags: u8,
+) -> Result<CreateKeyResult, RegistryError> {
+    if !is_valid_key(hive, parent_id) {
+        return .Err(.InvalidKey)
+    }
+    let parsed: FixedName = match FixedName.from_str(name) {
+        .Ok(n) => n
+        .Err(e) => return .Err(e)
+    }
+    hive.create_subkey_name(parent_id, parsed, flags)
+}
+
+/// Creates (or opens) a nested backslash-delimited key path starting at root (`\A\B\C`).
+/// Matches NT `NtCreateKey` disposition: 1 if any segment was created, 2 if full path existed.
+pub fn RegistryHive.create_key_path(
+    mut hive: RegistryHive,
+    path: str,
+) -> Result<CreateKeyResult, RegistryError> {
+    let len: u64 = path.len()
+    if len == 0 || path.byte(0) != '\\' {
+        return .Err(.InvalidPath)
+    }
+    // First validate all segments and check whether the entire path already exists
+    // so capacity exhaustion on a deep path leaves no partial tree created.
+    let seg_starts: [u64; 32] = [0; 32]
+    let seg_lens: [u64; 32] = [0; 32]
+    let seg_count: u64 = 0
+    let pos: u64 = 1
+    while pos < len {
+        while pos < len && path.byte(pos) == '\\' {
+            pos += 1
+        }
+        if pos >= len {
+            break
+        }
+        let start: u64 = pos
+        while pos < len && path.byte(pos) != '\\' {
+            if path.byte(pos) == 0 {
+                return .Err(.InvalidName)
+            }
+            pos += 1
+        }
+        let seg_len: u64 = pos - start
+        if seg_len > MAX_NAME_CHARS {
+            return .Err(.InvalidName)
+        }
+        if seg_count >= MAX_KEYS {
+            return .Err(.TableFull)
+        }
+        seg_starts[seg_count] = start
+        seg_lens[seg_count] = seg_len
+        seg_count += 1
+    }
+    if seg_count == 0 {
+        return .Ok(CreateKeyResult {
+            key_id: ROOT_KEY_ID
+            disposition: REG_OPENED_EXISTING_KEY
+        })
+    }
+    // Check how many new segments are needed before mutating anything.
+    let walk_id: u32 = ROOT_KEY_ID
+    let matched: u64 = 0
+    for i in 0..seg_count {
+        let s: u64 = seg_starts[i]
+        let e: u64 = s + seg_lens[i]
+        let parsed: FixedName = match fixed_name_from_str_range(path, s, e) {
+            .Ok(n) => n
+            .Err(err) => return .Err(err)
+        }
+        if find_child(hive, walk_id, parsed) is .Some(next_id) {
+            walk_id = next_id
+            matched += 1
+        } else {
+            break
+        }
+    }
+    if matched == seg_count {
+        return .Ok(CreateKeyResult {
+            key_id: walk_id
+            disposition: REG_OPENED_EXISTING_KEY
+        })
+    }
+    let missing: u64 = seg_count - matched
+    if hive.frozen {
+        return .Err(.Frozen)
+    }
+    let free_slots: u64 = MAX_KEYS - hive.active_key_count.to_u64()
+    if missing > free_slots {
+        return .Err(.TableFull)
+    }
+    let cur: u32 = walk_id
+    for i in matched..seg_count {
+        let s: u64 = seg_starts[i]
+        let e: u64 = s + seg_lens[i]
+        let parsed: FixedName = match fixed_name_from_str_range(path, s, e) {
+            .Ok(n) => n
+            .Err(err) => return .Err(err)
+        }
+        let res: CreateKeyResult = match hive.create_subkey_name(cur, parsed, 0) {
+            .Ok(r) => r
+            .Err(err) => return .Err(err)
+        }
+        cur = res.key_id
+    }
+    .Ok(CreateKeyResult {
+        key_id: cur
+        disposition: REG_CREATED_NEW_KEY
+    })
+}
+
+/// Resolves an existing backslash-delimited key path (e.g. `\Machine\System`).
+pub fn RegistryHive.open_key(hive: RegistryHive, path: str) -> Result<u32, RegistryError> {
+    let len: u64 = path.len()
+    if len == 0 || path.byte(0) != '\\' {
+        return .Err(.InvalidName)
+    }
+    let cur: u32 = ROOT_KEY_ID
+    let pos: u64 = 1
+    while pos < len {
+        while pos < len && path.byte(pos) == '\\' {
+            pos += 1
+        }
+        if pos >= len {
+            break
+        }
+        let start: u64 = pos
+        while pos < len && path.byte(pos) != '\\' {
+            if path.byte(pos) == 0 {
+                return .Err(.InvalidName)
+            }
+            pos += 1
+        }
+        let parsed: FixedName = match fixed_name_from_str_range(path, start, pos) {
+            .Ok(n) => n
+            .Err(err) => return .Err(err)
+        }
+        let .Some(next_id) = find_child(hive, cur, parsed) else {
+            return .Err(.NotFound)
+        }
+        cur = next_id
+    }
+    .Ok(cur)
+}
+
+/// Deletes a leaf key and all values belonging to it.
+/// Fails with `KeyInUse` for root key or any key that still has subkeys.
+pub fn RegistryHive.delete_key(mut hive: RegistryHive, key_id: u32) -> Result<(), RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    if key_id == ROOT_KEY_ID {
+        return .Err(.KeyInUse)
+    }
+    let idx: u64 = key_id.to_u64()
+    if (hive.keys[idx].flags & (KEY_FLAG_LOCKED | KEY_FLAG_NO_DELETE)) != 0 {
+        return .Err(.KeyInUse)
+    }
+    if hive.keys[idx].child_count != 0 {
+        return .Err(.KeyInUse)
+    }
+    if hive.frozen {
+        return .Err(.Frozen)
+    }
+    let parent_id: u16 = hive.keys[idx].parent_id
+    let key16: u16 = key_id.to_u16()
+    for i in 0..MAX_VALUES {
+        if hive.values[i].active && hive.values[i].key_id == key16 {
+            hive.values[i] = RegistryValue.empty()
+            hive.active_value_count -= 1
+        }
+    }
+    hive.keys[idx] = RegistryKey.empty()
+    hive.active_key_count -= 1
+    if parent_id != INVALID_KEY_ID {
+        let p_idx: u64 = parent_id.to_u64()
+        if p_idx < MAX_KEYS && hive.keys[p_idx].active {
+            if hive.keys[p_idx].child_count > 0 {
+                hive.keys[p_idx].child_count -= 1
+            }
+            hive.keys[p_idx].last_write_time = bump_tick(mut hive)
+            hive.keys[p_idx].flags = hive.keys[p_idx].flags | KEY_FLAG_DIRTY
+        }
+    }
+    hive.dirty = true
+    if parent_id != INVALID_KEY_ID {
+        hive.signal_notify(parent_id.to_u32(), REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET)
+    }
+    .Ok(())
+}
+
+/// Queries metadata for a live key.
+pub fn RegistryHive.query_key(hive: RegistryHive, key_id: u32) -> Result<KeyInfo, RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    let k: RegistryKey = hive.keys[key_id.to_u64()]
+    .Ok(KeyInfo {
+        id: key_id
+        parent_id: k.parent_id.to_u32()
+        subkey_count: k.child_count.to_u32()
+        value_count: k.value_count.to_u32()
+        flags: k.flags
+        pad0: 0
+        pad1: 0
+        last_write_time: k.last_write_time
+        name: k.name
+    })
+}
+
+/// Enumerates the `index`-th direct child key under `key_id` in slot order.
+pub fn RegistryHive.enumerate_key(
+    hive: RegistryHive,
+    key_id: u32,
+    index: u32,
+) -> Result<KeyInfo, RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    let parent16: u16 = key_id.to_u16()
+    let seen: u32 = 0
+    for i in 1..MAX_KEYS {
+        let k: RegistryKey = hive.keys[i]
+        if k.active && k.parent_id == parent16 {
+            if seen == index {
+                return .Ok(KeyInfo {
+                    id: i.to_u32()
+                    parent_id: key_id
+                    subkey_count: k.child_count.to_u32()
+                    value_count: k.value_count.to_u32()
+                    flags: k.flags
+                    pad0: 0
+                    pad1: 0
+                    last_write_time: k.last_write_time
+                    name: k.name
+                })
+            }
+            seen += 1
+        }
+    }
+    .Err(.NoMoreEntries)
+}
+
+/// Serializes `KEY_BASIC_INFORMATION` for `key_id` into `dst`.
+/// Layout: LastWriteTime (8B) + TitleIndex (4B) + NameLength (4B) + UTF-16LE Name.
+pub fn RegistryHive.query_key_basic_info(
+    hive: RegistryHive,
+    key_id: u32,
+    info_class: u32,
+    mut dst: [u8],
+) -> Result<u64, RegistryError> {
+    if info_class != KEY_BASIC_INFORMATION_CLASS {
+        return .Err(.InvalidInfoClass)
+    }
+    let info: KeyInfo = match hive.query_key(key_id) {
+        .Ok(v) => v
+        .Err(e) => return .Err(e)
+    }
+    let name_bytes: u64 = info.name.utf16_byte_len()
+    let required: u64 = 16 + name_bytes
+    if dst.len() < required {
+        return .Err(.BufferTooSmall)
+    }
+    for i in 0..16 {
+        dst[i] = 0
+    }
+    write_u64_le(mut dst, 0, info.last_write_time)
+    write_u32_le(mut dst, 12, name_bytes.to_u32())
+    let _ = match info.name.write_utf16_le(mut dst[16..required]) {
+        .Ok(n) => n
+        .Err(e) => return .Err(e)
+    }
+    .Ok(required)
+}
+
+// ---------------------------------------------------------------------------
+// Value lifecycle: set / query / enumerate / delete / query_multiple_values
+// ---------------------------------------------------------------------------
+
+/// Sets (creates or overwrites) a typed value under `key_id`.
+/// Validation order: key validity -> data length -> name validity -> capacity.
+pub fn RegistryHive.set_value_name(
+    mut hive: RegistryHive,
+    key_id: u32,
+    name: FixedName,
+    value_type: u32,
+    data: [u8],
+) -> Result<(), RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    let data_len: u64 = data.len()
+    if data_len > MAX_VALUE_BYTES {
+        return .Err(.ValueTooLarge)
+    }
+    if name.len == 0 {
+        return .Err(.InvalidName)
+    }
+    if hive.frozen {
+        return .Err(.Frozen)
+    }
+    if find_value_slot(hive, key_id, name) is .Some(existing) {
+        hive.values[existing].value_type = value_type
+        for i in 0..MAX_VALUE_BYTES {
+            hive.values[existing].data[i] = 0
+        }
+        for i in 0..data_len {
+            hive.values[existing].data[i] = data[i]
+        }
+        hive.values[existing].data_len = data_len.to_u16()
+        let k_idx: u64 = key_id.to_u64()
+        hive.keys[k_idx].last_write_time = bump_tick(mut hive)
+        hive.keys[k_idx].flags = hive.keys[k_idx].flags | KEY_FLAG_DIRTY
+        hive.dirty = true
+        hive.signal_notify(key_id, REG_NOTIFY_CHANGE_LAST_SET)
+        return .Ok(())
+    }
+    let .Some(slot) = find_free_value_slot(hive) else {
+        return .Err(.TableFull)
+    }
+    let stored: RegistryValue = RegistryValue {
+        active: true
+        pad: 0
+        key_id: key_id.to_u16()
+        data_len: data_len.to_u16()
+        value_type: value_type
+        name: name
+        data: [0; 128]
+    }
+    for i in 0..data_len {
+        stored.data[i] = data[i]
+    }
+    hive.values[slot] = stored
+    hive.active_value_count += 1
+    let k_idx: u64 = key_id.to_u64()
+    hive.keys[k_idx].value_count += 1
+    hive.keys[k_idx].last_write_time = bump_tick(mut hive)
+    hive.keys[k_idx].flags = hive.keys[k_idx].flags | KEY_FLAG_DIRTY
+    hive.dirty = true
+    hive.signal_notify(key_id, REG_NOTIFY_CHANGE_LAST_SET)
+    .Ok(())
+}
+
+/// Sets (creates or overwrites) a value addressed by ASCII name `str`.
+pub fn RegistryHive.set_value(
+    mut hive: RegistryHive,
+    key_id: u32,
+    name: str,
+    value_type: u32,
+    data: [u8],
+) -> Result<(), RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    if data.len() > MAX_VALUE_BYTES {
+        return .Err(.ValueTooLarge)
+    }
+    let parsed: FixedName = match FixedName.from_str(name) {
+        .Ok(n) => n
+        .Err(e) => return .Err(e)
+    }
+    hive.set_value_name(key_id, parsed, value_type, data)
+}
+
+/// Queries a value by `FixedName` under `key_id`.
+pub fn RegistryHive.query_value_name(
+    hive: RegistryHive,
+    key_id: u32,
+    name: FixedName,
+) -> Result<RegistryValue, RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    if name.len == 0 {
+        return .Err(.InvalidName)
+    }
+    let .Some(slot) = find_value_slot(hive, key_id, name) else {
+        return .Err(.NotFound)
+    }
+    .Ok(hive.values[slot])
+}
+
+/// Queries a value by ASCII name `str` under `key_id`.
+pub fn RegistryHive.query_value(
+    hive: RegistryHive,
+    key_id: u32,
+    name: str,
+) -> Result<RegistryValue, RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    let parsed: FixedName = match FixedName.from_str(name) {
+        .Ok(n) => n
+        .Err(e) => return .Err(e)
+    }
+    hive.query_value_name(key_id, parsed)
+}
+
+/// Enumerates the `index`-th value belonging to `key_id` in storage order.
+pub fn RegistryHive.enumerate_value(
+    hive: RegistryHive,
+    key_id: u32,
+    index: u32,
+) -> Result<RegistryValue, RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    let key16: u16 = key_id.to_u16()
+    let seen: u32 = 0
+    for i in 0..MAX_VALUES {
+        let v: RegistryValue = hive.values[i]
+        if v.active && v.key_id == key16 {
+            if seen == index {
+                return .Ok(v)
+            }
+            seen += 1
+        }
+    }
+    .Err(.NoMoreEntries)
+}
+
+/// Serializes `KEY_VALUE_BASIC_INFORMATION` for value `index` under `key_id`.
+/// Layout: TitleIndex (4B) + Type (4B) + NameLength (4B) + UTF-16LE Name.
+pub fn RegistryHive.enumerate_value_basic_info(
+    hive: RegistryHive,
+    key_id: u32,
+    index: u32,
+    info_class: u32,
+    mut dst: [u8],
+) -> Result<u64, RegistryError> {
+    if info_class != KEY_VALUE_BASIC_INFORMATION_CLASS {
+        return .Err(.InvalidInfoClass)
+    }
+    let val: RegistryValue = match hive.enumerate_value(key_id, index) {
+        .Ok(v) => v
+        .Err(e) => return .Err(e)
+    }
+    let name_bytes: u64 = val.name.utf16_byte_len()
+    let required: u64 = 12 + name_bytes
+    if dst.len() < required {
+        return .Err(.BufferTooSmall)
+    }
+    for i in 0..12 {
+        dst[i] = 0
+    }
+    write_u32_le(mut dst, 4, val.value_type)
+    write_u32_le(mut dst, 8, name_bytes.to_u32())
+    let _ = match val.name.write_utf16_le(mut dst[12..required]) {
+        .Ok(n) => n
+        .Err(e) => return .Err(e)
+    }
+    .Ok(required)
+}
+
+/// Deletes a value by `FixedName` from `key_id`.
+pub fn RegistryHive.delete_value_name(
+    mut hive: RegistryHive,
+    key_id: u32,
+    name: FixedName,
+) -> Result<(), RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    if name.len == 0 {
+        return .Err(.InvalidName)
+    }
+    if hive.frozen {
+        return .Err(.Frozen)
+    }
+    let .Some(slot) = find_value_slot(hive, key_id, name) else {
+        return .Err(.NotFound)
+    }
+    hive.values[slot] = RegistryValue.empty()
+    hive.active_value_count -= 1
+    let k_idx: u64 = key_id.to_u64()
+    if hive.keys[k_idx].value_count > 0 {
+        hive.keys[k_idx].value_count -= 1
+    }
+    hive.keys[k_idx].last_write_time = bump_tick(mut hive)
+    hive.keys[k_idx].flags = hive.keys[k_idx].flags | KEY_FLAG_DIRTY
+    hive.dirty = true
+    hive.signal_notify(key_id, REG_NOTIFY_CHANGE_LAST_SET)
+    .Ok(())
+}
+
+/// Deletes a value by ASCII name `str` from `key_id`.
+pub fn RegistryHive.delete_value(
+    mut hive: RegistryHive,
+    key_id: u32,
+    name: str,
+) -> Result<(), RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    let parsed: FixedName = match FixedName.from_str(name) {
+        .Ok(n) => n
+        .Err(e) => return .Err(e)
+    }
+    hive.delete_value_name(key_id, parsed)
+}
+
+/// Queries up to `MAX_MULTI_VALUE_QUERY` (8) values from a single key, packing
+/// their data sequentially into `out_buf` and recording per-entry metadata
+/// (`value_type`, `data_offset`, `data_len`), matching `NtQueryMultipleValueKey`.
+pub fn RegistryHive.query_multiple_values(
+    hive: RegistryHive,
+    key_id: u32,
+    names: [FixedName],
+    mut out_buf: [u8],
+) -> Result<MultiValueResult, RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    let count: u64 = names.len()
+    if count == 0 || count > MAX_MULTI_VALUE_QUERY {
+        return .Err(.InvalidParameter)
+    }
+    let res: MultiValueResult = MultiValueResult {
+        bytes_written: 0
+        count: count
+        entries: [MultiValueEntry { value_type: 0, data_offset: 0, data_len: 0 }; 8]
+    }
+    let offset: u64 = 0
+    for i in 0..count {
+        let val: RegistryValue = match hive.query_value_name(key_id, names[i]) {
+            .Ok(v) => v
+            .Err(e) => return .Err(e)
+        }
+        let dlen: u64 = val.data_len.to_u64()
+        if offset + dlen > out_buf.len() {
+            return .Err(.BufferTooSmall)
+        }
+        for b in 0..dlen {
+            out_buf[offset + b] = val.data[b]
+        }
+        res.entries[i] = MultiValueEntry {
+            value_type: val.value_type
+            data_offset: offset.to_u32()
+            data_len: dlen.to_u32()
+        }
+        offset += dlen
+    }
+    res.bytes_written = offset
+    .Ok(res)
+}
+
+// ---------------------------------------------------------------------------
+// Maintenance operations: flush / compact / compress / freeze / thaw
+// ---------------------------------------------------------------------------
+
+/// Flushes a live key (`NtFlushKey`): synchronous hive clears the dirty bit
+/// and increments `flush_count`.
+pub fn RegistryHive.flush_key(mut hive: RegistryHive, key_id: u32) -> Result<(), RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    let idx: u64 = key_id.to_u64()
+    hive.keys[idx].flags = hive.keys[idx].flags & (0xFF ^ KEY_FLAG_DIRTY)
+    hive.flush_count += 1
+    // Clear global dirty flag if no key remains dirty.
+    let any_dirty: bool = false
+    for i in 0..MAX_KEYS {
+        if hive.keys[i].active && (hive.keys[i].flags & KEY_FLAG_DIRTY) != 0 {
+            any_dirty = true
+        }
+    }
+    hive.dirty = any_dirty
+    .Ok(())
+}
+
+/// Compacts the flat value table by sliding active entries toward slot 0,
+/// preserving relative order and updating `compact_count` (`NtCompactKeys`).
+/// Matches NT contract: `count != 0 && !array_present` fails with `AccessViolation`.
+pub fn RegistryHive.compact_keys(
+    mut hive: RegistryHive,
+    count: u32,
+    array_present: bool,
+) -> Result<(), RegistryError> {
+    if count != 0 && !array_present {
+        return .Err(.AccessViolation)
+    }
+    if hive.frozen {
+        return .Err(.Frozen)
+    }
+    let write_idx: u64 = 0
+    for read_idx in 0..MAX_VALUES {
+        if hive.values[read_idx].active {
+            if write_idx != read_idx {
+                hive.values[write_idx] = hive.values[read_idx]
+                hive.values[read_idx] = RegistryValue.empty()
+            }
+            write_idx += 1
+        }
+    }
+    hive.compact_count += 1
+    .Ok(())
+}
+
+/// Marks a live key as compressed (`NtCompressKey` state helper).
+/// Rejects invalid keys and frozen hives.
+pub fn RegistryHive.compress_key(mut hive: RegistryHive, key_id: u32) -> Result<(), RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    if hive.frozen {
+        return .Err(.Frozen)
+    }
+    let idx: u64 = key_id.to_u64()
+    hive.keys[idx].flags = hive.keys[idx].flags | KEY_FLAG_COMPRESSED
+    hive.keys[idx].last_write_time = bump_tick(mut hive)
+    hive.dirty = true
+    .Ok(())
+}
+
+/// Freezes the registry (`NtFreezeRegistry`). Rejects intervals above
+/// `MAX_FREEZE_INTERVAL_SECONDS` (0x0FFF_FFFF) with `InvalidParameter`.
+pub fn RegistryHive.freeze_registry(
+    mut hive: RegistryHive,
+    interval_seconds: u64,
+) -> Result<(), RegistryError> {
+    if interval_seconds > MAX_FREEZE_INTERVAL_SECONDS {
+        return .Err(.InvalidParameter)
+    }
+    hive.frozen = true
+    hive.freeze_interval_secs = interval_seconds
+    for i in 0..MAX_KEYS {
+        if hive.keys[i].active {
+            hive.keys[i].flags = hive.keys[i].flags | KEY_FLAG_FROZEN
+        }
+    }
+    .Ok(())
+}
+
+/// Thaws a frozen registry (`NtThawRegistry`). Safe idempotent no-op if already thawed.
+pub fn RegistryHive.thaw_registry(mut hive: RegistryHive) -> Result<(), RegistryError> {
+    hive.frozen = false
+    hive.freeze_interval_secs = 0
+    for i in 0..MAX_KEYS {
+        if hive.keys[i].active {
+            hive.keys[i].flags = hive.keys[i].flags & (0xFF ^ KEY_FLAG_FROZEN)
+        }
+    }
+    .Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Little-endian serialization helpers
+// ---------------------------------------------------------------------------
+
+priv fn read_u32_le(src: [u8], offset: u64) -> u32 {
+    let b0: u32 = src[offset].to_u32()
+    let b1: u32 = src[offset + 1].to_u32()
+    let b2: u32 = src[offset + 2].to_u32()
+    let b3: u32 = src[offset + 3].to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+priv fn read_u64_le(src: [u8], offset: u64) -> u64 {
+    let lo: u64 = read_u32_le(src, offset).to_u64()
+    let hi: u64 = read_u32_le(src, offset + 4).to_u64()
+    lo | (hi << 32)
+}
+
+priv fn write_u32_le(mut dst: [u8], offset: u64, value: u32) {
+    dst[offset] = (value & 0xFF).to_u8()
+    dst[offset + 1] = ((value >> 8) & 0xFF).to_u8()
+    dst[offset + 2] = ((value >> 16) & 0xFF).to_u8()
+    dst[offset + 3] = ((value >> 24) & 0xFF).to_u8()
+}
+
+priv fn write_u64_le(mut dst: [u8], offset: u64, value: u64) {
+    for i in 0..8 {
+        dst[offset + i] = ((value >> (i * 8)) & 0xFF).to_u8()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Extended CM operations: rename / set_info / lock / notify / open subkeys /
+// regf base-block format / hive load, unload, restore, replace
+// ---------------------------------------------------------------------------
+
+/// Renames a live non-root key (`NtRenameKey`, NT-CM-0021).
+/// - Empty name -> `InvalidParameter`
+/// - Same name -> `KeyInUse` (0xC0000121, matching observed NT contract)
+/// - Root / locked -> `KeyInUse`
+/// - Frozen hive -> `Frozen`
+/// - Sibling name collision -> `NameCollision`
+pub fn RegistryHive.rename_key(
+    mut hive: RegistryHive,
+    key_id: u32,
+    new_name: FixedName,
+) -> Result<(), RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    if new_name.len == 0 {
+        return .Err(.InvalidParameter)
+    }
+    if key_id == ROOT_KEY_ID {
+        return .Err(.KeyInUse)
+    }
+    let idx: u64 = key_id.to_u64()
+    if (hive.keys[idx].flags & (KEY_FLAG_LOCKED | KEY_FLAG_NO_DELETE)) != 0 {
+        return .Err(.KeyInUse)
+    }
+    if hive.frozen {
+        return .Err(.Frozen)
+    }
+    if FixedName.eq_with_case(hive.keys[idx].name, new_name, hive.case_insensitive) {
+        return .Err(.KeyInUse)
+    }
+    let parent_id: u32 = hive.keys[idx].parent_id.to_u32()
+    if find_child(hive, parent_id, new_name) is .Some(existing) {
+        if existing != key_id {
+            return .Err(.NameCollision)
+        }
+    }
+    let ts: u64 = bump_tick(mut hive)
+    hive.keys[idx].name = new_name
+    hive.keys[idx].last_write_time = ts
+    hive.keys[idx].flags = hive.keys[idx].flags | KEY_FLAG_DIRTY
+    hive.dirty = true
+    hive.signal_notify(key_id, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET)
+    .Ok(())
+}
+
+/// Sets key metadata (`NtSetInformationKey`, NT-CM-0011):
+/// - class 0 (`KeyWriteTimeInformation`): exact 8 bytes -> `last_write_time`
+/// - class 1 (`KeyWow64FlagsInformation`): exact 4 bytes -> `wow64_flags`
+/// - class 2 (`KeyControlFlagsInformation`): exact 4 bytes -> `control_flags`
+/// Wrong lengths -> `InfoLengthMismatch`; unknown class -> `InvalidInfoClass`.
+pub fn RegistryHive.set_information_key(
+    mut hive: RegistryHive,
+    key_id: u32,
+    info_class: u32,
+    data: [u8],
+) -> Result<(), RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    let idx: u64 = key_id.to_u64()
+    match info_class {
+        0 => {
+            if data.len() != 8 {
+                return .Err(.InfoLengthMismatch)
+            }
+            if hive.frozen {
+                return .Err(.Frozen)
+            }
+            hive.keys[idx].last_write_time = read_u64_le(data, 0)
+            hive.keys[idx].flags = hive.keys[idx].flags | KEY_FLAG_DIRTY
+            hive.dirty = true
+            hive.signal_notify(key_id, REG_NOTIFY_CHANGE_ATTRIBUTES | REG_NOTIFY_CHANGE_LAST_SET)
+            .Ok(())
+        }
+        1 => {
+            if data.len() != 4 {
+                return .Err(.InfoLengthMismatch)
+            }
+            if hive.frozen {
+                return .Err(.Frozen)
+            }
+            hive.keys[idx].wow64_flags = read_u32_le(data, 0)
+            hive.keys[idx].flags = hive.keys[idx].flags | KEY_FLAG_DIRTY
+            hive.dirty = true
+            hive.signal_notify(key_id, REG_NOTIFY_CHANGE_ATTRIBUTES)
+            .Ok(())
+        }
+        2 => {
+            if data.len() != 4 {
+                return .Err(.InfoLengthMismatch)
+            }
+            if hive.frozen {
+                return .Err(.Frozen)
+            }
+            hive.keys[idx].control_flags = read_u32_le(data, 0)
+            hive.keys[idx].flags = hive.keys[idx].flags | KEY_FLAG_DIRTY
+            hive.dirty = true
+            hive.signal_notify(key_id, REG_NOTIFY_CHANGE_ATTRIBUTES)
+            .Ok(())
+        }
+        _ => .Err(.InvalidInfoClass)
+    }
+}
+
+/// Locks a live key against deletion and rename (`NtLockRegistryKey`).
+pub fn RegistryHive.lock_key(mut hive: RegistryHive, key_id: u32) -> Result<(), RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    let idx: u64 = key_id.to_u64()
+    hive.keys[idx].flags = hive.keys[idx].flags | KEY_FLAG_LOCKED
+    .Ok(())
+}
+
+/// Registers a change notification watch (`NtNotifyChangeKey` / `MultipleKeys`).
+/// Returns `Ok(true)` when registered (caller returns `STATUS_PENDING`), or
+/// `Ok(false)` when an existing matching watch was already triggered (and consumed).
+pub fn RegistryHive.notify_change_key(
+    mut hive: RegistryHive,
+    key_id: u32,
+    secondary_key_id: u32,
+    watch_tree: bool,
+    completion_filter: u32,
+    event_handle: u64,
+) -> Result<bool, RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    if secondary_key_id != 0xFFFF_FFFF && !is_valid_key(hive, secondary_key_id) {
+        return .Err(.InvalidKey)
+    }
+    if completion_filter == 0 || (completion_filter & (0xFFFF_FFFF ^ REG_NOTIFY_VALID_MASK)) != 0 {
+        return .Err(.InvalidParameter)
+    }
+    // Check for an already-triggered watch on this key and consume it.
+    for i in 0..MAX_NOTIFY_WATCHES {
+        let w: NotifyWatch = hive.watches[i]
+        if w.active && w.triggered && w.key_id == key_id {
+            hive.watches[i] = NotifyWatch.empty()
+            return .Ok(false)
+        }
+    }
+    // Find a free watch slot.
+    for i in 0..MAX_NOTIFY_WATCHES {
+        if !hive.watches[i].active {
+            hive.watches[i] = NotifyWatch {
+                active: true
+                watch_tree: watch_tree
+                triggered: false
+                pad: 0
+                key_id: key_id
+                secondary_key_id: secondary_key_id
+                completion_filter: completion_filter
+                event_handle: event_handle
+            }
+            return .Ok(true)
+        }
+    }
+    .Err(.TableFull)
+}
+
+priv fn is_ancestor(hive: RegistryHive, ancestor_id: u32, target_id: u32) -> bool {
+    let cur: u32 = target_id
+    for _ in 0..MAX_KEYS {
+        if cur == ancestor_id {
+            return true
+        }
+        let idx: u64 = cur.to_u64()
+        if idx >= MAX_KEYS || !hive.keys[idx].active {
+            return false
+        }
+        let p: u16 = hive.keys[idx].parent_id
+        if p == INVALID_KEY_ID {
+            return false
+        }
+        cur = p.to_u32()
+    }
+    false
+}
+
+/// Signals any active notification watches matching `mutated_key_id` and `change_mask`.
+pub fn RegistryHive.signal_notify(mut hive: RegistryHive, mutated_key_id: u32, change_mask: u32) {
+    for i in 0..MAX_NOTIFY_WATCHES {
+        let w: NotifyWatch = hive.watches[i]
+        if !w.active || w.triggered {
+            continue
+        }
+        if (w.completion_filter & change_mask) == 0 {
+            continue
+        }
+        let direct_match: bool = (w.key_id == mutated_key_id)
+            || (w.secondary_key_id != 0xFFFF_FFFF && w.secondary_key_id == mutated_key_id)
+        let tree_match: bool = w.watch_tree && (
+            is_ancestor(hive, w.key_id, mutated_key_id)
+            || (w.secondary_key_id != 0xFFFF_FFFF && is_ancestor(hive, w.secondary_key_id, mutated_key_id))
+        )
+        if direct_match || tree_match {
+            hive.watches[i].triggered = true
+        }
+    }
+}
+
+/// Returns count of currently active notification watch slots.
+pub fn RegistryHive.notify_watch_count(hive: RegistryHive) -> u64 {
+    let count: u64 = 0
+    for i in 0..MAX_NOTIFY_WATCHES {
+        if hive.watches[i].active {
+            count += 1
+        }
+    }
+    count
+}
+
+/// Returns count of currently mounted external hives.
+pub fn RegistryHive.loaded_hive_count(hive: RegistryHive) -> u64 {
+    let count: u64 = 0
+    for i in 0..MAX_LOADED_HIVES {
+        if hive.loaded_hives[i].active {
+            count += 1
+        }
+    }
+    count
+}
+
+/// Counts all live descendant subkeys under `key_id` (excluding `key_id` itself).
+pub fn RegistryHive.count_subkeys_recursive(hive: RegistryHive, key_id: u32) -> u32 {
+    if !is_valid_key(hive, key_id) {
+        return 0
+    }
+    let total: u32 = 0
+    for i in 1..MAX_KEYS {
+        if hive.keys[i].active && i.to_u32() != key_id {
+            if is_ancestor(hive, key_id, i.to_u32()) {
+                total += 1
+            }
+        }
+    }
+    total
+}
+
+/// Collects live descendant key IDs under `key_id` into `out_ids`.
+pub fn RegistryHive.collect_descendants(
+    hive: RegistryHive,
+    key_id: u32,
+    mut out_ids: [u32],
+) -> u64 {
+    if !is_valid_key(hive, key_id) {
+        return 0
+    }
+    let written: u64 = 0
+    let cap: u64 = out_ids.len()
+    for i in 1..MAX_KEYS {
+        if written >= cap {
+            break
+        }
+        if hive.keys[i].active && i.to_u32() != key_id {
+            if is_ancestor(hive, key_id, i.to_u32()) {
+                out_ids[written] = i.to_u32()
+                written += 1
+            }
+        }
+    }
+    written
+}
+
+/// Computes the REGF base-block XOR-32 checksum over bytes `0x000..0x1FC`
+/// (127 LE u32 words), mapping `0 -> 1` and `0xFFFFFFFF -> 0xFFFFFFFE`
+/// per `NT-CM-0027` (`REGF-BB-06`).
+pub fn regf_checksum(header: [u8]) -> u32 {
+    let sum: u32 = 0
+    for w in 0..127 {
+        sum = sum ^ read_u32_le(header, w * 4)
+    }
+    if sum == 0 {
+        return 1
+    }
+    if sum == 0xFFFF_FFFF {
+        return 0xFFFF_FFFE
+    }
+    sum
+}
+
+/// Serializes a 512-byte compact `"regf"` base block (`0x000..0x200`) for
+/// `root_key_id` with exact XOR-32 checksum at offset `0x1FC` (NT-CM-0027).
+pub fn RegistryHive.serialize_regf_header(
+    hive: RegistryHive,
+    root_key_id: u32,
+    flags: u32,
+    mut dst: [u8],
+) -> Result<u64, RegistryError> {
+    if !is_valid_key(hive, root_key_id) {
+        return .Err(.InvalidKey)
+    }
+    if dst.len() < REGF_HEADER_SIZE {
+        return .Err(.BufferTooSmall)
+    }
+    for i in 0..REGF_HEADER_SIZE {
+        dst[i] = 0
+    }
+    let k: RegistryKey = hive.keys[root_key_id.to_u64()]
+    write_u32_le(mut dst, 0x000, REGF_SIGNATURE)
+    write_u32_le(mut dst, 0x004, hive.regf_sequence)
+    write_u32_le(mut dst, 0x008, hive.regf_sequence)
+    write_u64_le(mut dst, 0x00C, k.last_write_time)
+    write_u32_le(mut dst, 0x014, REGF_MAJOR_VERSION)
+    write_u32_le(mut dst, 0x018, REGF_MINOR_VERSION)
+    write_u32_le(mut dst, 0x01C, REGF_FILE_TYPE_PRIMARY)
+    write_u32_le(mut dst, 0x020, REGF_FILE_FORMAT_DIRECT)
+    write_u32_le(mut dst, 0x024, root_key_id)
+    write_u32_le(mut dst, 0x028, 0x1000) // minimum single 4 KiB hive bin size
+    write_u32_le(mut dst, 0x02C, 1) // clustering factor
+    // Write up to 32 UTF-16LE chars (64 bytes) of root key name at 0x030.
+    let copy_chars: u64 = if k.name.len.to_u64() < 32 { k.name.len.to_u64() } else { 32 }
+    for i in 0..copy_chars {
+        let u: u16 = k.name.units[i]
+        dst[0x030 + i * 2] = (u & 0xFF).to_u8()
+        dst[0x030 + i * 2 + 1] = (u >> 8).to_u8()
+    }
+    // Store live subkey/value snapshot counts in reserved header area (0x070..0x078).
+    let sub_cnt: u32 = hive.count_subkeys_recursive(root_key_id)
+    write_u32_le(mut dst, 0x070, sub_cnt)
+    write_u32_le(mut dst, 0x074, k.value_count.to_u32())
+    write_u32_le(mut dst, 0x090, flags)
+    write_u32_le(mut dst, 0x0A4, RMTM_SIGNATURE)
+    let csum: u32 = regf_checksum(dst[0..508])
+    write_u32_le(mut dst, 0x1FC, csum)
+    .Ok(REGF_HEADER_SIZE)
+}
+
+/// Validates a 512-byte compact `"regf"` base block (`NT-CM-0027`).
+/// Rejects truncated buffers, bad magic, unsupported major version, mismatched
+/// sequence numbers (dirty hive), and invalid XOR-32 checksum with `RegistryCorrupt`.
+pub fn validate_regf_header(src: [u8]) -> Result<RegfHeaderInfo, RegistryError> {
+    if src.len() < REGF_HEADER_SIZE {
+        return .Err(.RegistryCorrupt)
+    }
+    let sig: u32 = read_u32_le(src, 0x000)
+    if sig != REGF_SIGNATURE {
+        return .Err(.RegistryCorrupt)
+    }
+    let seq1: u32 = read_u32_le(src, 0x004)
+    let seq2: u32 = read_u32_le(src, 0x008)
+    let major: u32 = read_u32_le(src, 0x014)
+    let minor: u32 = read_u32_le(src, 0x018)
+    let stored_csum: u32 = read_u32_le(src, 0x1FC)
+    let expected_csum: u32 = regf_checksum(src[0..508])
+    if major != REGF_MAJOR_VERSION || seq1 != seq2 || stored_csum == 0 || stored_csum == 0xFFFF_FFFF || stored_csum != expected_csum {
+        return .Err(.RegistryCorrupt)
+    }
+    .Ok(RegfHeaderInfo {
+        sequence1: seq1
+        sequence2: seq2
+        last_write_time: read_u64_le(src, 0x00C)
+        major_version: major
+        minor_version: minor
+        root_key_id: read_u32_le(src, 0x024)
+        bins_size: read_u32_le(src, 0x028)
+        key_count: read_u32_le(src, 0x070)
+        value_count: read_u32_le(src, 0x074)
+        flags: read_u32_le(src, 0x090)
+        checksum: stored_csum
+    })
+}
+
+/// Mounts a validated `"regf"` hive image under root key as a `KEY_FLAG_HIVE_ENTRY`.
+pub fn RegistryHive.load_hive_from_regf(
+    mut hive: RegistryHive,
+    mount_name: FixedName,
+    regf_bytes: [u8],
+    flags: u32,
+) -> Result<u32, RegistryError> {
+    if hive.frozen {
+        return .Err(.Frozen)
+    }
+    let hdr: RegfHeaderInfo = validate_regf_header(regf_bytes)?
+    if mount_name.len == 0 {
+        return .Err(.InvalidName)
+    }
+    // Check free loaded-hive mount slot before creating key.
+    let mount_slot: u64 = MAX_LOADED_HIVES
+    for i in 0..MAX_LOADED_HIVES {
+        if !hive.loaded_hives[i].active {
+            mount_slot = i
+            break
+        }
+    }
+    if mount_slot >= MAX_LOADED_HIVES {
+        return .Err(.TableFull)
+    }
+    if find_child(hive, ROOT_KEY_ID, mount_name) is .Some(_) {
+        return .Err(.NameCollision)
+    }
+    let key_flags: u8 = KEY_FLAG_HIVE_ENTRY
+    if (flags & REG_WHOLE_HIVE_VOLATILE) != 0 {
+        key_flags = key_flags | KEY_FLAG_VOLATILE
+    }
+    let created: CreateKeyResult = hive.create_subkey_name(ROOT_KEY_ID, mount_name, key_flags)?
+    hive.keys[created.key_id.to_u64()].last_write_time = hdr.last_write_time
+    hive.loaded_hives[mount_slot] = LoadedHive {
+        active: true
+        flags: flags.to_u8()
+        pad: 0
+        root_key_id: created.key_id
+        sequence: hdr.sequence1
+    }
+    .Ok(created.key_id)
+}
+
+/// Unmounts a previously loaded hive root (`NtUnloadKey` / `2` / `Ex`).
+/// When `force` is false, fails with `KeyInUse` if the hive still has subkeys.
+/// When `force` is true, removes descendants in bottom-up order before unmounting.
+pub fn RegistryHive.unload_hive(
+    mut hive: RegistryHive,
+    hive_root_id: u32,
+    force: bool,
+) -> Result<(), RegistryError> {
+    if !is_valid_key(hive, hive_root_id) {
+        return .Err(.InvalidKey)
+    }
+    if hive_root_id == ROOT_KEY_ID {
+        return .Err(.InvalidParameter)
+    }
+    let slot: u64 = MAX_LOADED_HIVES
+    for i in 0..MAX_LOADED_HIVES {
+        if hive.loaded_hives[i].active && hive.loaded_hives[i].root_key_id == hive_root_id {
+            slot = i
+            break
+        }
+    }
+    if slot >= MAX_LOADED_HIVES {
+        return .Err(.InvalidParameter)
+    }
+    if hive.frozen {
+        return .Err(.Frozen)
+    }
+    let idx: u64 = hive_root_id.to_u64()
+    if !force && hive.keys[idx].child_count != 0 {
+        return .Err(.KeyInUse)
+    }
+    if force {
+        // Delete leaf descendants repeatedly until hive root has no children.
+        for _ in 0..MAX_KEYS {
+            if hive.keys[idx].child_count == 0 {
+                break
+            }
+            for k in 1..MAX_KEYS {
+                if hive.keys[k].active && hive.keys[k].child_count == 0 && k.to_u32() != hive_root_id {
+                    if is_ancestor(hive, hive_root_id, k.to_u32()) {
+                        hive.keys[k].flags = hive.keys[k].flags & (0xFF ^ (KEY_FLAG_LOCKED | KEY_FLAG_NO_DELETE))
+                        let _ = hive.delete_key(k.to_u32())
+                    }
+                }
+            }
+        }
+    }
+    hive.keys[idx].flags = hive.keys[idx].flags & (0xFF ^ (KEY_FLAG_HIVE_ENTRY | KEY_FLAG_LOCKED | KEY_FLAG_NO_DELETE))
+    hive.delete_key(hive_root_id)?
+    hive.loaded_hives[slot] = LoadedHive.empty()
+    .Ok(())
+}
+
+/// Restores validated `"regf"` metadata onto an existing key (`NtRestoreKey`).
+pub fn RegistryHive.restore_key_from_regf(
+    mut hive: RegistryHive,
+    key_id: u32,
+    regf_bytes: [u8],
+    flags: u32,
+) -> Result<(), RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    if hive.frozen {
+        return .Err(.Frozen)
+    }
+    let hdr: RegfHeaderInfo = validate_regf_header(regf_bytes)?
+    let idx: u64 = key_id.to_u64()
+    hive.keys[idx].last_write_time = hdr.last_write_time
+    if (flags & REG_WHOLE_HIVE_VOLATILE) != 0 {
+        hive.keys[idx].flags = hive.keys[idx].flags | KEY_FLAG_VOLATILE
+    }
+    hive.keys[idx].flags = hive.keys[idx].flags | KEY_FLAG_DIRTY
+    hive.regf_sequence = hive.regf_sequence.wrapping_add(1)
+    hive.dirty = true
+    hive.signal_notify(key_id, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_ATTRIBUTES | REG_NOTIFY_CHANGE_LAST_SET)
+    .Ok(())
+}
+
+/// Replaces a key's backing hive header (`NtReplaceKey`):
+/// validates `new_regf`, writes the old key's `"regf"` header into `backup_out`,
+/// and updates key metadata & sequence number.
+pub fn RegistryHive.replace_key_with_regf(
+    mut hive: RegistryHive,
+    key_id: u32,
+    new_regf: [u8],
+    mut backup_out: [u8],
+) -> Result<u64, RegistryError> {
+    if !is_valid_key(hive, key_id) {
+        return .Err(.InvalidKey)
+    }
+    if hive.frozen {
+        return .Err(.Frozen)
+    }
+    let hdr: RegfHeaderInfo = validate_regf_header(new_regf)?
+    let backup_len: u64 = hive.serialize_regf_header(key_id, 0, mut backup_out)?
+    let idx: u64 = key_id.to_u64()
+    hive.keys[idx].last_write_time = hdr.last_write_time
+    hive.keys[idx].flags = hive.keys[idx].flags | KEY_FLAG_DIRTY
+    hive.regf_sequence = hive.regf_sequence.wrapping_add(1)
+    hive.dirty = true
+    hive.signal_notify(key_id, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET)
+    .Ok(backup_len)
+}

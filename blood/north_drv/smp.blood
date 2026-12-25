@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SMP Application Processor (AP) INIT-SIPI-SIPI bring-up state machine,
+// Intel SDM Vol 3A §10.6.1 ICR command encoders, per-CPU control block table,
+// and TLB shootdown generation tracking. Zero heap, pure Copy.
+
+namespace north_drv
+
+pub const MAX_CPUS: u64 = 16u64
+pub const AP_TRAMPOLINE_MAX_ADDR: u64 = 0x0010_0000u64
+pub const SMP_PAGE_SIZE: u64 = 4096u64
+
+// Local APIC Interrupt Command Register offsets
+pub const LAPIC_ICR_LOW: u32 = 0x0300u32
+pub const LAPIC_ICR_HIGH: u32 = 0x0310u32
+
+// Intel SDM Vol 3A §10.6.1 ICR bitfields
+pub const ICR_DELIVERY_FIXED: u32 = 0u32 << 8u32
+pub const ICR_DELIVERY_INIT: u32 = 5u32 << 8u32
+pub const ICR_DELIVERY_STARTUP: u32 = 6u32 << 8u32
+pub const ICR_DEST_PHYSICAL: u32 = 0u32 << 11u32
+pub const ICR_LEVEL_DEASSERT: u32 = 0u32 << 14u32
+pub const ICR_LEVEL_ASSERT: u32 = 1u32 << 14u32
+pub const ICR_TRIGGER_EDGE: u32 = 0u32 << 15u32
+pub const ICR_TRIGGER_LEVEL: u32 = 1u32 << 15u32
+pub const ICR_SHORTHAND_NONE: u32 = 0u32 << 18u32
+pub const ICR_SHORTHAND_SELF: u32 = 1u32 << 18u32
+pub const ICR_SHORTHAND_ALL_INCL_SELF: u32 = 2u32 << 18u32
+pub const ICR_SHORTHAND_ALL_EXCL_SELF: u32 = 3u32 << 18u32
+
+/// Validate a 16-bit real-mode AP SIPI trampoline physical address:
+/// must be nonzero, below 1 MiB, and 4 KiB page-aligned. Returns SIPI vector byte (VV).
+pub fn validate_sipi_trampoline(phys_addr: u64) -> Result<u8, u32> {
+    if phys_addr == 0u64 || phys_addr >= AP_TRAMPOLINE_MAX_ADDR || (phys_addr & 0xFFFu64) != 0u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    .Ok((phys_addr >> 12u64).to_u8())
+}
+
+/// Encode `(icr_low, icr_high)` for INIT IPI assert (level-triggered).
+pub fn icr_init_assert(target_apic_id: u8) -> (u32, u32) {
+    let lo: u32 = ICR_DELIVERY_INIT | ICR_DEST_PHYSICAL | ICR_LEVEL_ASSERT | ICR_TRIGGER_LEVEL | ICR_SHORTHAND_NONE
+    let hi: u32 = target_apic_id.to_u32() << 24u32
+    (lo, hi)
+}
+
+/// Encode `(icr_low, icr_high)` for INIT IPI deassert (level-triggered).
+pub fn icr_init_deassert(target_apic_id: u8) -> (u32, u32) {
+    let lo: u32 = ICR_DELIVERY_INIT | ICR_DEST_PHYSICAL | ICR_LEVEL_DEASSERT | ICR_TRIGGER_LEVEL | ICR_SHORTHAND_NONE
+    let hi: u32 = target_apic_id.to_u32() << 24u32
+    (lo, hi)
+}
+
+/// Encode `(icr_low, icr_high)` for STARTUP IPI (SIPI) pointing to page `vector_page` (0xVV000).
+pub fn icr_startup(target_apic_id: u8, vector_page: u8) -> (u32, u32) {
+    let lo: u32 = vector_page.to_u32() | ICR_DELIVERY_STARTUP | ICR_DEST_PHYSICAL | ICR_LEVEL_ASSERT | ICR_TRIGGER_EDGE | ICR_SHORTHAND_NONE
+    let hi: u32 = target_apic_id.to_u32() << 24u32
+    (lo, hi)
+}
+
+/// Encode `(icr_low, icr_high)` for a fixed-delivery directed IPI.
+pub fn icr_fixed_ipi(target_apic_id: u8, vector: u8) -> (u32, u32) {
+    let lo: u32 = vector.to_u32() | ICR_DELIVERY_FIXED | ICR_DEST_PHYSICAL | ICR_LEVEL_ASSERT | ICR_TRIGGER_EDGE | ICR_SHORTHAND_NONE
+    let hi: u32 = target_apic_id.to_u32() << 24u32
+    (lo, hi)
+}
+
+/// Encode `(icr_low, icr_high)` for a broadcast fixed IPI excluding self (e.g. TLB shootdown).
+pub fn icr_broadcast_excl_self(vector: u8) -> (u32, u32) {
+    let lo: u32 = vector.to_u32() | ICR_DELIVERY_FIXED | ICR_LEVEL_ASSERT | ICR_TRIGGER_EDGE | ICR_SHORTHAND_ALL_EXCL_SELF
+    (lo, 0u32)
+}
+
+@derive(Copy, Eq)
+pub enum ApState {
+    Offline
+    InitSent
+    SipiSent
+    Online
+    Parked
+}
+
+@derive(Copy, Eq)
+pub struct CpuControlBlock {
+    pub present: bool
+    pub is_bsp: bool
+    pub apic_id: u8
+    pub cpu_index: u8
+    pub state: ApState
+    pub sipi_attempts: u8
+    pub kpcr_addr: u64
+    pub kstack_top: u64
+    pub gdt_addr: u64
+    pub tlb_ack_gen: u64
+    pub ipi_count: u64
+}
+
+pub fn CpuControlBlock.empty() -> CpuControlBlock {
+    CpuControlBlock {
+        present: false,
+        is_bsp: false,
+        apic_id: 0u8,
+        cpu_index: 0u8,
+        state: .Offline,
+        sipi_attempts: 0u8,
+        kpcr_addr: 0u64,
+        kstack_top: 0u64,
+        gdt_addr: 0u64,
+        tlb_ack_gen: 0u64,
+        ipi_count: 0u64,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct SmpTable {
+    pub cpus: [CpuControlBlock; 16]
+    pub cpu_count: u32
+    pub online_count: u32
+    pub tlb_gen: u64
+    pub trampoline_phys: u64
+    pub trampoline_vec: u8
+    pub pad0: [u8; 7]
+}
+
+pub fn SmpTable.new(bsp_apic_id: u8) -> SmpTable {
+    let cpus: [CpuControlBlock; 16] = [CpuControlBlock.empty(); 16]
+    cpus[0] = CpuControlBlock {
+        present: true,
+        is_bsp: true,
+        apic_id: bsp_apic_id,
+        cpu_index: 0u8,
+        state: .Online,
+        sipi_attempts: 0u8,
+        kpcr_addr: 0u64,
+        kstack_top: 0u64,
+        gdt_addr: 0u64,
+        tlb_ack_gen: 0u64,
+        ipi_count: 0u64,
+    }
+    SmpTable {
+        cpus: cpus,
+        cpu_count: 1u32,
+        online_count: 1u32,
+        tlb_gen: 0u64,
+        trampoline_phys: 0u64,
+        trampoline_vec: 0u8,
+        pad0: [0u8; 7],
+    }
+}
+
+pub fn SmpTable.set_trampoline(mut t: SmpTable, phys_addr: u64) -> Result<u8, u32> {
+    let vec: u8 = validate_sipi_trampoline(phys_addr)?
+    t.trampoline_phys = phys_addr
+    t.trampoline_vec = vec
+    .Ok(vec)
+}
+
+pub fn SmpTable.register_ap(
+    mut t: SmpTable,
+    apic_id: u8,
+    kpcr_addr: u64,
+    kstack_top: u64,
+    gdt_addr: u64,
+) -> Result<u32, u32> {
+    if t.cpu_count.to_u64() >= MAX_CPUS {
+        return .Err(DRV_STATUS_NO_MEMORY)
+    }
+    if kstack_top == 0u64 || (kstack_top & 15u64) != 0u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    for i in 0u64..t.cpu_count.to_u64() {
+        if t.cpus[i].present && t.cpus[i].apic_id == apic_id {
+            return .Err(DRV_STATUS_INVALID_PARAM)
+        }
+    }
+    let idx: u32 = t.cpu_count
+    t.cpus[idx.to_u64()] = CpuControlBlock {
+        present: true,
+        is_bsp: false,
+        apic_id: apic_id,
+        cpu_index: idx.to_u8(),
+        state: .Offline,
+        sipi_attempts: 0u8,
+        kpcr_addr: kpcr_addr,
+        kstack_top: kstack_top,
+        gdt_addr: gdt_addr,
+        tlb_ack_gen: t.tlb_gen,
+        ipi_count: 0u64,
+    }
+    t.cpu_count += 1u32
+    .Ok(idx)
+}
+
+/// Transition an offline AP -> InitSent and return `(icr_low, icr_high)` for INIT assert.
+pub fn SmpTable.begin_init(mut t: SmpTable, cpu_idx: u32) -> Result<(u32, u32), u32> {
+    if cpu_idx.to_u64() >= t.cpu_count.to_u64() || t.cpus[cpu_idx.to_u64()].is_bsp {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    if !(t.cpus[cpu_idx.to_u64()].state is .Offline) {
+        return .Err(DRV_STATUS_BAD_STATE)
+    }
+    t.cpus[cpu_idx.to_u64()].state = .InitSent
+    t.cpus[cpu_idx.to_u64()].ipi_count += 1u64
+    .Ok(icr_init_assert(t.cpus[cpu_idx.to_u64()].apic_id))
+}
+
+/// Transition InitSent (or retry SipiSent up to 2 attempts) -> SipiSent and return SIPI ICR.
+pub fn SmpTable.begin_sipi(mut t: SmpTable, cpu_idx: u32) -> Result<(u32, u32), u32> {
+    if cpu_idx.to_u64() >= t.cpu_count.to_u64() || t.cpus[cpu_idx.to_u64()].is_bsp {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    if t.trampoline_phys == 0u64 {
+        return .Err(DRV_STATUS_BAD_STATE)
+    }
+    let st: ApState = t.cpus[cpu_idx.to_u64()].state
+    if !(st is .InitSent) && !(st is .SipiSent) {
+        return .Err(DRV_STATUS_BAD_STATE)
+    }
+    if t.cpus[cpu_idx.to_u64()].sipi_attempts >= 2u8 {
+        return .Err(DRV_STATUS_BAD_STATE)
+    }
+    t.cpus[cpu_idx.to_u64()].state = .SipiSent
+    t.cpus[cpu_idx.to_u64()].sipi_attempts += 1u8
+    t.cpus[cpu_idx.to_u64()].ipi_count += 1u64
+    .Ok(icr_startup(t.cpus[cpu_idx.to_u64()].apic_id, t.trampoline_vec))
+}
+
+pub fn SmpTable.mark_online(mut t: SmpTable, cpu_idx: u32) -> u32 {
+    if cpu_idx.to_u64() >= t.cpu_count.to_u64() || t.cpus[cpu_idx.to_u64()].is_bsp {
+        return DRV_STATUS_INVALID_PARAM
+    }
+    if !(t.cpus[cpu_idx.to_u64()].state is .SipiSent) {
+        return DRV_STATUS_BAD_STATE
+    }
+    t.cpus[cpu_idx.to_u64()].state = .Online
+    t.cpus[cpu_idx.to_u64()].tlb_ack_gen = t.tlb_gen
+    t.online_count += 1u32
+    DRV_STATUS_OK
+}
+
+pub fn SmpTable.park_cpu(mut t: SmpTable, cpu_idx: u32) -> u32 {
+    if cpu_idx.to_u64() >= t.cpu_count.to_u64() || t.cpus[cpu_idx.to_u64()].is_bsp {
+        return DRV_STATUS_INVALID_PARAM
+    }
+    if !(t.cpus[cpu_idx.to_u64()].state is .Online) {
+        return DRV_STATUS_BAD_STATE
+    }
+    t.cpus[cpu_idx.to_u64()].state = .Parked
+    if t.online_count > 0u32 {
+        t.online_count -= 1u32
+    }
+    DRV_STATUS_OK
+}
+
+/// Bump the global TLB shootdown generation (BSP acknowledges immediately).
+pub fn SmpTable.request_tlb_shootdown(mut t: SmpTable) -> u64 {
+    t.tlb_gen += 1u64
+    t.cpus[0].tlb_ack_gen = t.tlb_gen
+    t.tlb_gen
+}
+
+pub fn SmpTable.ack_tlb_shootdown(mut t: SmpTable, cpu_idx: u32, gen: u64) -> bool {
+    if cpu_idx.to_u64() >= t.cpu_count.to_u64() {
+        return false
+    }
+    if gen > t.tlb_gen || gen < t.cpus[cpu_idx.to_u64()].tlb_ack_gen {
+        return false
+    }
+    t.cpus[cpu_idx.to_u64()].tlb_ack_gen = gen
+    true
+}
+
+pub fn SmpTable.all_online_tlb_synced(t: SmpTable) -> bool {
+    for i in 0u64..t.cpu_count.to_u64() {
+        if t.cpus[i].present && (t.cpus[i].state is .Online) && t.cpus[i].tlb_ack_gen < t.tlb_gen {
+            return false
+        }
+    }
+    true
+}
+
+pub fn SmpTable.online_mask(t: SmpTable) -> u32 {
+    let mask: u32 = 0u32
+    for i in 0u64..t.cpu_count.to_u64() {
+        if t.cpus[i].present && (t.cpus[i].state is .Online) {
+            mask |= 1u32 << i.to_u32()
+        }
+    }
+    mask
+}

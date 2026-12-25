@@ -1,0 +1,938 @@
+namespace north_drv
+
+priv fn ok_u32(r: Result<u32, u32>) -> u32 {
+    match r {
+        .Ok(v) => v
+        .Err(e) => { assert e == 0xFFFF_FFFEu32; 0u32 }
+    }
+}
+
+priv fn ok_u64(r: Result<u64, u32>) -> u64 {
+    match r {
+        .Ok(v) => v
+        .Err(e) => { assert e == 0xFFFF_FFFEu32; 0u64 }
+    }
+}
+
+priv fn ok_u16(r: Result<u16, u32>) -> u16 {
+    match r {
+        .Ok(v) => v
+        .Err(e) => { assert e == 0xFFFF_FFFEu32; 0u16 }
+    }
+}
+
+priv fn ok_u8(r: Result<u8, u32>) -> u8 {
+    match r {
+        .Ok(v) => v
+        .Err(e) => { assert e == 0xFFFF_FFFEu32; 0u8 }
+    }
+}
+
+priv fn ok_pair(r: Result<(u32, u32), u32>) -> (u32, u32) {
+    match r {
+        .Ok(v) => v
+        .Err(e) => { assert e == 0xFFFF_FFFEu32; (0u32, 0u32) }
+    }
+}
+
+priv fn ok_hdr(r: Result<PciHeader, u32>) -> PciHeader {
+    match r {
+        .Ok(v) => v
+        .Err(e) => {
+            assert e == 0xFFFF_FFFEu32
+            PciHeader {
+                vendor_id: 0u16, device_id: 0u16, command: 0u16, status: 0u16,
+                revision_id: 0u8, prog_if: 0u8, subclass: 0u8, class_code: 0u8,
+                cache_line_size: 0u8, latency_timer: 0u8, header_type: 0u8, bist: 0u8,
+                bars: [0u32; 6], subsystem_vendor_id: 0u16, subsystem_id: 0u16,
+                capabilities_ptr: 0u8, interrupt_line: 0u8, interrupt_pin: 0u8, pad0: 0u8,
+            }
+        }
+    }
+}
+
+priv fn wr_u16_le(mut buf: [u8], off: u64, v: u16) {
+    buf[off] = (v & 0xFFu16).to_u8()
+    buf[off + 1u64] = (v >> 8u16).to_u8()
+}
+
+priv fn wr_u32_le(mut buf: [u8], off: u64, v: u32) {
+    buf[off] = (v & 0xFFu32).to_u8()
+    buf[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    buf[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    buf[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+test "abi struct sizes" {
+    assert std.mem.size_of<VirtqDesc>() == 16u64
+    assert std.mem.size_of<VirtqUsedElem>() == 8u64
+    assert std.mem.size_of<VirtioBlkReq>() == 16u64
+    assert std.mem.size_of<PciHeader>() == 48u64
+}
+
+test "pci cf8 ecam classify and bar sizing" {
+    let addr = PciAddress.new(2u8, 3u8, 1u8)
+    assert addr.is_valid()
+    assert ok_u32(addr.cf8_addr(0x10u8)) == 0x8002_1910u32
+    assert addr.cf8_addr(0x11u8) == .Err(DRV_STATUS_INVALID_PARAM)
+    assert ok_u64(addr.ecam_offset(0x040u16)) == 0x0021_9040u64
+    assert PciAddress.new(0u8, 32u8, 0u8).cf8_addr(0u8) == .Err(DRV_STATUS_INVALID_PARAM)
+
+    // Synthetic NVMe controller config header
+    let cfg: [u8; 256] = [0u8; 256]
+    wr_u16_le(mut cfg, 0u64, 0x1B36u16)
+    wr_u16_le(mut cfg, 2u64, 0x0010u16)
+    wr_u16_le(mut cfg, 6u64, PCI_STATUS_CAP_LIST)
+    cfg[9] = 0x02u8
+    cfg[10] = 0x08u8
+    cfg[11] = 0x01u8
+    wr_u32_le(mut cfg, 0x10u64, 0xFE00_0004u32)
+    wr_u32_le(mut cfg, 0x14u64, 0x0000_0001u32)
+    cfg[0x34] = 0x40u8
+    // Capability chain: 0x40 (PCIe) -> 0x50 (MSI) -> 0x60 (MSI-X) -> 0
+    cfg[0x40] = PCI_CAP_ID_PCIE
+    cfg[0x41] = 0x50u8
+    cfg[0x50] = PCI_CAP_ID_MSI
+    cfg[0x51] = 0x60u8
+    cfg[0x60] = PCI_CAP_ID_MSIX
+    cfg[0x61] = 0x00u8
+
+    let hdr = ok_hdr(PciHeader.from_config(cfg))
+    assert hdr.classify() == .Nvme
+    assert hdr.has_capabilities()
+
+    // 64-bit MMIO BAR0 size = 16 KiB (mask 0xFFFF_C000)
+    let bar_res = decode_bar(hdr.bars, 0u64, 0xFFFF_C000u32, 0xFFFF_FFFFu32)
+    match bar_res {
+        .Ok((b, nxt)) => {
+            assert b.is_64bit && !b.is_io && nxt == 2u64
+            assert b.base == 0x0000_0001_FE00_0000u64
+            assert b.size == 16384u64
+        }
+        .Err(_) => assert false
+    }
+    // I/O BAR size = 64 bytes (mask 0xFFFF_FFC1)
+    let io_bars: [u32; 6] = [0xC001u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    match decode_bar(io_bars, 0u64, 0xFFFF_FFC1u32, 0u32) {
+        .Ok((b, nxt)) => {
+            assert b.is_io && !b.is_64bit && nxt == 1u64
+            assert b.base == 0xC000u64 && b.size == 64u64
+        }
+        .Err(_) => assert false
+    }
+
+    // Walk capabilities
+    let caps: [PciCapEntry; 8] = [PciCapEntry.empty(); 8]
+    assert ok_u64(walk_capabilities(cfg, mut caps)) == 3u64
+    assert caps[0].cap_id == PCI_CAP_ID_PCIE
+    assert caps[1].cap_id == PCI_CAP_ID_MSI
+    assert caps[2].cap_id == PCI_CAP_ID_MSIX
+
+    // Cycle guard catches self-loop
+    cfg[0x61] = 0x40u8
+    assert walk_capabilities(cfg, mut caps) == .Err(DRV_STATUS_BAD_STATE)
+
+    // Classify VirtIO-blk, AHCI, xHCI, Q35
+    wr_u16_le(mut cfg, 0u64, PCI_VENDOR_REDHAT)
+    wr_u16_le(mut cfg, 2u64, PCI_DEV_VIRTIO_BLK_MODERN)
+    let vblk = ok_hdr(PciHeader.from_config(cfg))
+    assert vblk.classify() == .VirtioBlk
+
+    wr_u16_le(mut cfg, 0u64, PCI_VENDOR_INTEL)
+    wr_u16_le(mut cfg, 2u64, PCI_DEV_Q35_MCH)
+    assert ok_hdr(PciHeader.from_config(cfg)).classify() == .HostBridge
+
+    let inv = PciBusInventory.new()
+    let _ = ok_u32(inv.record(addr, vblk))
+    assert inv.find_by_kind(.VirtioBlk) is .Some(_)
+    assert inv.find_by_kind(.Ahci) is .None
+}
+
+test "virtio blk ring submit complete and free" {
+    let r = VirtioBlkReq.read(42u64)
+    assert r.req_type == VIRTIO_BLK_T_IN && r.sector == 42u64
+    let w = VirtioBlkReq.write(7u64)
+    assert w.req_type == VIRTIO_BLK_T_OUT && w.sector == 7u64
+    assert VirtioBlkReq.flush().req_type == VIRTIO_BLK_T_FLUSH
+
+    assert virtio_blk_check_status(VIRTIO_BLK_S_OK) == DRV_STATUS_OK
+    assert virtio_blk_check_status(VIRTIO_BLK_S_IOERR) == DRV_STATUS_IO_ERROR
+    assert virtio_blk_check_status(VIRTIO_BLK_S_UNSUPP) == DRV_STATUS_NOT_SUPPORTED
+
+    let q = VirtqState.new()
+    assert q.submit_blk_req(0u64, 0x2000u64, 512u32, 0x3000u64, false) == .Err(DRV_STATUS_INVALID_PARAM)
+    let head = ok_u16(q.submit_blk_req(0x1000u64, 0x2000u64, 512u32, 0x3000u64, false))
+    assert q.avail_idx == 1u16 && q.pending_count == 1u16
+    assert q.desc[head.to_u64()].len == 16u32
+    assert (q.desc[head.to_u64()].flags & VIRTQ_DESC_F_NEXT) != 0u16
+    let d1 = q.desc[head.to_u64()].next
+    assert q.desc[d1.to_u64()].flags == (VIRTQ_DESC_F_NEXT | VIRTQ_DESC_F_WRITE)
+    let d2 = q.desc[d1.to_u64()].next
+    assert q.desc[d2.to_u64()].flags == VIRTQ_DESC_F_WRITE && q.desc[d2.to_u64()].len == 1u32
+
+    assert ok_u16(q.device_complete_one(513u32)) == head
+    assert q.pending_count == 0u16 && q.used_idx == 1u16
+    assert q.device_complete_one(0u32) == .Err(DRV_STATUS_NOT_FOUND)
+    match q.poll_completion() {
+        .Some(e) => assert e.id == head.to_u32() && e.len == 513u32
+        .None => assert false
+    }
+    assert q.poll_completion() is .None
+    assert q.free_chain(head) == 3u32
+    assert q.free_bitmap == 0xFFFFu16
+}
+
+test "smp init sipi sipi and tlb shootdown" {
+    assert validate_sipi_trampoline(0u64) == .Err(DRV_STATUS_INVALID_PARAM)
+    assert validate_sipi_trampoline(0x10_0000u64) == .Err(DRV_STATUS_INVALID_PARAM)
+    assert validate_sipi_trampoline(0x8001u64) == .Err(DRV_STATUS_INVALID_PARAM)
+    assert ok_u8(validate_sipi_trampoline(0x8000u64)) == 0x08u8
+
+    let smp = SmpTable.new(0u8)
+    assert smp.online_count == 1u32 && smp.online_mask() == 1u32
+    assert ok_u8(smp.set_trampoline(0x8000u64)) == 0x08u8
+    let ap1 = ok_u32(smp.register_ap(1u8, 0x20_0000u64, 0x30_0000u64, 0x21_0000u64))
+    let ap2 = ok_u32(smp.register_ap(2u8, 0x22_0000u64, 0x32_0000u64, 0x23_0000u64))
+    // Duplicate APIC ID & misaligned stack rejected
+    assert smp.register_ap(1u8, 0x24_0000u64, 0x34_0000u64, 0x25_0000u64) == .Err(DRV_STATUS_INVALID_PARAM)
+    assert smp.register_ap(3u8, 0x24_0000u64, 0x34_0001u64, 0x25_0000u64) == .Err(DRV_STATUS_INVALID_PARAM)
+
+    // INIT-SIPI-SIPI sequence for ap1
+    let init_icr = ok_pair(smp.begin_init(ap1))
+    assert init_icr.0 == 0x0000_C500u32 && init_icr.1 == 0x0100_0000u32
+    let sipi1 = ok_pair(smp.begin_sipi(ap1))
+    assert sipi1.0 == 0x0000_4608u32 && sipi1.1 == 0x0100_0000u32
+    let _ = ok_pair(smp.begin_sipi(ap1))
+    assert smp.begin_sipi(ap1) == .Err(DRV_STATUS_BAD_STATE)
+    assert smp.mark_online(ap1) == DRV_STATUS_OK
+    assert smp.online_count == 2u32 && smp.online_mask() == 3u32
+
+    // TLB shootdown across BSP + ap1 (ap2 still offline)
+    let gen = smp.request_tlb_shootdown()
+    assert gen == 1u64 && !smp.all_online_tlb_synced()
+    assert smp.ack_tlb_shootdown(ap1, gen)
+    assert smp.all_online_tlb_synced()
+
+    // Broadcast ICR check
+    let bcast = icr_broadcast_excl_self(0xFEu8)
+    assert bcast.0 == 0x000C_40FEu32 && bcast.1 == 0u32
+
+    // Park ap1
+    assert smp.park_cpu(ap1) == DRV_STATUS_OK
+    assert smp.online_count == 1u32
+    let _ = ap2
+}
+
+priv fn ok_fis(r: Result<FisRegH2D, u32>) -> FisRegH2D {
+    match r {
+        .Ok(v) => v
+        .Err(e) => { assert e == 0xFFFF_FFFEu32; build_fis_identify_device() }
+    }
+}
+
+priv fn ok_prdt(r: Result<AhciPrdtEntry, u32>) -> AhciPrdtEntry {
+    match r {
+        .Ok(v) => v
+        .Err(e) => {
+            assert e == 0xFFFF_FFFEu32
+            AhciPrdtEntry { dba: 0u32, dbau: 0u32, reserved: 0u32, dbc_i: 0u32 }
+        }
+    }
+}
+
+priv fn ok_cmd_hdr(r: Result<AhciCmdHeader, u32>) -> AhciCmdHeader {
+    match r {
+        .Ok(v) => v
+        .Err(e) => {
+            assert e == 0xFFFF_FFFEu32
+            AhciCmdHeader { flags_cfl: 0u16, prdtl: 0u16, prdbc: 0u32, ctba: 0u32, ctbau: 0u32, reserved: [0u32; 4] }
+        }
+    }
+}
+
+test "ahci layouts signatures and command builders" {
+    assert std.mem.size_of<AhciCmdHeader>() == 32u64
+    assert std.mem.size_of<AhciPrdtEntry>() == 16u64
+    assert std.mem.size_of<FisRegH2D>() == 20u64
+
+    assert ok_u32(ahci_port_reg_offset(0u32, AHCI_PX_CLB)) == 0x100u32
+    assert ok_u32(ahci_port_reg_offset(3u32, AHCI_PX_CI)) == 0x2B8u32
+    assert ahci_port_reg_offset(32u32, 0u32) == .Err(DRV_STATUS_INVALID_PARAM)
+
+    assert ahci_classify_signature(AHCI_SIG_ATA) == .Sata
+    assert ahci_classify_signature(AHCI_SIG_ATAPI) == .Satapi
+    assert ahci_classify_signature(AHCI_SIG_SEMB) == .Semb
+    assert ahci_classify_signature(AHCI_SIG_PM) == .PortMultiplier
+    assert ahci_classify_signature(0u32) == .None
+    assert ahci_port_link_active(0x113u32)
+    assert !ahci_port_link_active(0x000u32)
+
+    let r_fis = ok_fis(build_fis_read_dma_ext(0x0011_2233_4455u64, 8u16))
+    assert r_fis.fis_type == FIS_TYPE_REG_H2D && r_fis.pmport_c == 0x80u8
+    assert r_fis.command == ATA_CMD_READ_DMA_EXT && r_fis.device == 0x40u8
+    assert r_fis.lba0 == 0x55u8 && r_fis.lba5 == 0x00u8 && r_fis.lba4 == 0x11u8
+    assert r_fis.count_lo == 8u8 && r_fis.count_hi == 0u8
+    let w_fis = ok_fis(build_fis_write_dma_ext(100u64, 1u16))
+    assert w_fis.command == ATA_CMD_WRITE_DMA_EXT
+    assert build_fis_read_dma_ext(ATA_MAX_LBA48, 1u16) == .Err(DRV_STATUS_INVALID_PARAM)
+    assert build_fis_identify_device().command == ATA_CMD_IDENTIFY
+
+    let prdt = ok_prdt(build_prdt_entry(0x0000_0001_0020_0000u64, 4096u32, true))
+    assert prdt.dba == 0x0020_0000u32 && prdt.dbau == 1u32
+    assert prdt.dbc_i == (4095u32 | (1u32 << 31u32))
+    assert build_prdt_entry(0x1001u64, 512u32, false) == .Err(DRV_STATUS_INVALID_PARAM)
+    assert build_prdt_entry(0x1000u64, 513u32, false) == .Err(DRV_STATUS_INVALID_PARAM)
+
+    let ch = ok_cmd_hdr(build_cmd_header(5u8, true, 1u16, 0x0000_0002_0010_0080u64))
+    assert ch.flags_cfl == (5u16 | (1u16 << 6u16))
+    assert ch.prdtl == 1u16 && ch.ctba == 0x0010_0080u32 && ch.ctbau == 2u32
+    assert build_cmd_header(1u8, false, 1u16, 0x1000u64) == .Err(DRV_STATUS_INVALID_PARAM)
+    assert build_cmd_header(5u8, false, 1u16, 0x1040u64) == .Err(DRV_STATUS_INVALID_PARAM)
+}
+
+@overflow(wrap)
+priv fn fix_acpi_checksum(mut buf: [u8], length: u64) {
+    buf[9] = 0u8
+    let sum: u8 = 0u8
+    for i in 0u64..length {
+        sum = sum + buf[i]
+    }
+    buf[9] = 0u8 - sum
+}
+
+test "aml header pkglength eisa and dsdt scan" {
+    // PkgLength 1, 2, 3, 4 byte encodings per ACPI spec §20.2.4
+    let p1: [u8; 1] = [0x2Au8]
+    match decode_pkg_length(p1, 0u64) {
+        .Ok((len, n)) => assert len == 0x2Au64 && n == 1u64
+        .Err(_) => assert false
+    }
+    let p2: [u8; 2] = [0x45u8, 0x12u8]
+    match decode_pkg_length(p2, 0u64) {
+        .Ok((len, n)) => assert len == 0x0125u64 && n == 2u64
+        .Err(_) => assert false
+    }
+    let p3: [u8; 3] = [0x83u8, 0x21u8, 0x04u8]
+    match decode_pkg_length(p3, 0u64) {
+        .Ok((len, n)) => assert len == 0x004213u64 && n == 3u64
+        .Err(_) => assert false
+    }
+    let p4: [u8; 4] = [0xC2u8, 0x34u8, 0x12u8, 0x05u8]
+    match decode_pkg_length(p4, 0u64) {
+        .Ok((len, n)) => assert len == 0x0512_342u64 && n == 4u64
+        .Err(_) => assert false
+    }
+    assert decode_pkg_length(p2, 2u64) == .Err(DRV_STATUS_INVALID_PARAM)
+    assert decode_pkg_length(p2[..1], 0u64) == .Err(DRV_STATUS_INVALID_PARAM)
+
+    // EISA compressed IDs: PNP0A03 = 0x030AD041, PNP0A08 = 0x080AD041
+    let hid: [u8; 8] = [0u8; 8]
+    assert decode_eisa_id(0x030A_D041u32, mut hid) == 7u8
+    assert hid[0] == 'P' && hid[1] == 'N' && hid[2] == 'P' && hid[3] == '0' && hid[4] == 'A' && hid[5] == '0' && hid[6] == '3'
+    assert decode_eisa_id(0x080A_D041u32, mut hid) == 7u8
+    assert hid[6] == '8'
+
+    // Synthetic DSDT: Scope(\_SB) { Device(PCI0) { Name(_HID, 0x080AD041) Name(_HID, "PNP0A03") } }
+    let dsdt: [u8; 96] = [0u8; 96]
+    dsdt[0] = 'D'; dsdt[1] = 'S'; dsdt[2] = 'D'; dsdt[3] = 'T'
+    // length = 36 + 37 = 73
+    let total_len: u32 = 73u32
+    wr_u32_le(mut dsdt, 4u64, total_len)
+    dsdt[8] = 2u8
+    // AML body at offset 36
+    let o: u64 = 36u64
+    // ScopeOp \_SB (length 36)
+    dsdt[o] = AML_OP_SCOPE; dsdt[o + 1u64] = 0x24u8
+    dsdt[o + 2u64] = AML_OP_ROOT_CHAR
+    dsdt[o + 3u64] = '_'; dsdt[o + 4u64] = 'S'; dsdt[o + 5u64] = 'B'; dsdt[o + 6u64] = '_'
+    // DeviceOp PCI0
+    let d: u64 = o + 7u64
+    dsdt[d] = AML_OP_EXT_PREFIX; dsdt[d + 1u64] = AML_EXTOP_DEVICE; dsdt[d + 2u64] = 0x1Cu8
+    dsdt[d + 3u64] = 'P'; dsdt[d + 4u64] = 'C'; dsdt[d + 5u64] = 'I'; dsdt[d + 6u64] = '0'
+    // Name(_HID, DWord 0x080AD041 -> PNP0A08)
+    let n1: u64 = d + 7u64
+    dsdt[n1] = AML_OP_NAME
+    dsdt[n1 + 1u64] = '_'; dsdt[n1 + 2u64] = 'H'; dsdt[n1 + 3u64] = 'I'; dsdt[n1 + 4u64] = 'D'
+    dsdt[n1 + 5u64] = AML_OP_DWORD_PREFIX
+    wr_u32_le(mut dsdt, n1 + 6u64, 0x080A_D041u32)
+    // Name(_HID, "PNP0A03")
+    let n2: u64 = n1 + 10u64
+    dsdt[n2] = AML_OP_NAME
+    dsdt[n2 + 1u64] = '_'; dsdt[n2 + 2u64] = 'H'; dsdt[n2 + 3u64] = 'I'; dsdt[n2 + 4u64] = 'D'
+    dsdt[n2 + 5u64] = AML_OP_STRING_PREFIX
+    dsdt[n2 + 6u64] = 'P'; dsdt[n2 + 7u64] = 'N'; dsdt[n2 + 8u64] = 'P'; dsdt[n2 + 9u64] = '0'
+    dsdt[n2 + 10u64] = 'A'; dsdt[n2 + 11u64] = '0'; dsdt[n2 + 12u64] = '3'; dsdt[n2 + 13u64] = 0u8
+
+    // Corrupt checksum rejected
+    let bad_entries: [AmlNameEntry; 8] = [AmlNameEntry.empty(); 8]
+    dsdt[9] = 0xFFu8
+    assert parse_aml_table_header(dsdt[..total_len.to_u64()]) == .Err(DRV_STATUS_IO_ERROR)
+    fix_acpi_checksum(mut dsdt, total_len.to_u64())
+
+    let entries: [AmlNameEntry; 8] = [AmlNameEntry.empty(); 8]
+    let found = ok_u64(scan_aml_devices(dsdt[..total_len.to_u64()], mut entries))
+    assert found == 4u64
+    assert entries[0].kind == AML_KIND_SCOPE && entries[0].name[1] == 'S'
+    assert entries[1].kind == AML_KIND_DEVICE && entries[1].name[0] == 'P' && entries[1].name[3] == '0'
+    assert entries[2].kind == AML_KIND_HID && entries[2].hid_len == 7u8 && entries[2].hid[6] == '8'
+    assert entries[3].kind == AML_KIND_HID && entries[3].hid_len == 7u8 && entries[3].hid[6] == '3'
+    let _ = bad_entries
+}
+
+priv fn ok_fadt(r: Result<FadtTable, u32>) -> FadtTable {
+    match r {
+        .Ok(v) => v
+        .Err(e) => {
+            assert e == 0xFFFF_FFFEu32
+            FadtTable {
+                revision: 0u8, checksum: 0u8, length: 0u32, firmware_ctrl: 0u64, dsdt: 0u64,
+                sci_interrupt: 0u16, smi_cmd: 0u32, acpi_enable: 0u8, acpi_disable: 0u8,
+                pm_tmr_blk: 0u32, pm_tmr_len: 0u8, century: 0u8, flags: 0u32,
+                has_reset_reg: false, reset_reg: AcpiGas.empty(), reset_value: 0u8,
+            }
+        }
+    }
+}
+
+priv fn wr_u64_le(mut buf: [u8], off: u64, v: u64) {
+    wr_u32_le(mut buf, off, (v & 0xFFFF_FFFFu64).to_u32())
+    wr_u32_le(mut buf, off + 4u64, (v >> 32u64).to_u32())
+}
+
+priv fn ok_sqe(r: Result<NvmeSqe, u32>) -> NvmeSqe {
+    match r {
+        .Ok(v) => v
+        .Err(e) => { assert e == 0xFFFF_FFFEu32; NvmeSqe.zero() }
+    }
+}
+
+test "fadt rev1 and rev2 dsdt x_dsdt reset_reg and checksum" {
+    assert std.mem.size_of<AcpiGas>() == 12u64
+
+    // Rev 1 FADT (116 bytes) -> uses 32-bit DSDT @ 40
+    let f1: [u8; 116] = [0u8; 116]
+    f1[0] = 'F'; f1[1] = 'A'; f1[2] = 'C'; f1[3] = 'P'
+    wr_u32_le(mut f1, 4u64, 116u32)
+    f1[8] = 1u8
+    wr_u32_le(mut f1, 36u64, 0x0010_1000u32)
+    wr_u32_le(mut f1, 40u64, 0x0010_2000u32)
+    wr_u16_le(mut f1, 46u64, 9u16)
+    wr_u32_le(mut f1, 48u64, 0xB2u32)
+    f1[52] = 0xA0u8; f1[53] = 0xA1u8
+    wr_u32_le(mut f1, 76u64, 0x0608u32)
+    f1[91] = 4u8
+    f1[108] = 0x32u8
+    wr_u32_le(mut f1, 112u64, FADT_FLAG_TMR_VAL_EXT)
+    fix_acpi_checksum(mut f1, 116u64)
+
+    let p1 = ok_fadt(parse_fadt(f1))
+    assert p1.revision == 1u8 && p1.firmware_ctrl == 0x0010_1000u64 && p1.dsdt == 0x0010_2000u64
+    assert p1.sci_interrupt == 9u16 && p1.smi_cmd == 0xB2u32 && p1.pm_tmr_blk == 0x0608u32
+    assert p1.pm_tmr_len == 4u8 && p1.century == 0x32u8 && p1.pm_timer_is_32bit() && !p1.supports_reset_reg()
+
+    // Corrupt checksum rejected
+    f1[9] = f1[9] ^ 1u8
+    assert parse_fadt(f1) == .Err(DRV_STATUS_IO_ERROR)
+
+    // Rev 2+ FADT (148 bytes) -> prefers nonzero X_DSDT @ 140 and parses reset_reg @ 116
+    let f2: [u8; 148] = [0u8; 148]
+    f2[0] = 'F'; f2[1] = 'A'; f2[2] = 'C'; f2[3] = 'P'
+    wr_u32_le(mut f2, 4u64, 148u32)
+    f2[8] = 6u8
+    wr_u32_le(mut f2, 40u64, 0x0010_2000u32)
+    wr_u32_le(mut f2, 112u64, FADT_FLAG_RESET_REG_SUP)
+    f2[116] = 1u8; f2[117] = 8u8; f2[118] = 0u8; f2[119] = 1u8
+    wr_u64_le(mut f2, 120u64, 0xCF9u64)
+    f2[128] = 0x06u8
+    wr_u64_le(mut f2, 132u64, 0x0000_0001_0020_0000u64)
+    wr_u64_le(mut f2, 140u64, 0x0000_0001_0030_0000u64)
+    fix_acpi_checksum(mut f2, 148u64)
+
+    let p2 = ok_fadt(parse_fadt(f2))
+    assert p2.dsdt == 0x0000_0001_0030_0000u64
+    assert p2.firmware_ctrl == 0x0000_0001_0020_0000u64
+    assert p2.supports_reset_reg() && p2.reset_reg.address() == 0xCF9u64 && p2.reset_value == 0x06u8
+
+    // Zero X_DSDT falls back to 32-bit DSDT
+    wr_u64_le(mut f2, 140u64, 0u64)
+    fix_acpi_checksum(mut f2, 148u64)
+    assert ok_fadt(parse_fadt(f2)).dsdt == 0x0010_2000u64
+
+    // Bad signature rejected
+    f2[0] = 'X'
+    assert parse_fadt(f2) == .Err(DRV_STATUS_BAD_STATE)
+}
+
+test "nvme layouts doorbells commands and cqe decode" {
+    assert std.mem.size_of<NvmeSqe>() == 64u64
+    assert std.mem.size_of<NvmeCqe>() == 16u64
+
+    assert nvme_sq_doorbell(0u16, 0u8) == 0x1000u32
+    assert nvme_cq_doorbell(0u16, 0u8) == 0x1004u32
+    assert nvme_sq_doorbell(2u16, 0u8) == 0x1010u32
+    assert nvme_cq_doorbell(2u16, 1u8) == 0x1028u32
+
+    assert ok_u32(nvme_build_aqa(64u16, 64u16)) == 0x003F_003Fu32
+    assert nvme_build_aqa(1u16, 64u16) == .Err(DRV_STATUS_INVALID_PARAM)
+
+    let id_c = ok_sqe(nvme_cmd_identify_controller(1u16, 0x2000_0000u64))
+    assert (id_c.cdw0 & 0xFFu32) == NVME_ADMIN_IDENTIFY.to_u32() && (id_c.cdw0 >> 16u32) == 1u32
+    assert id_c.cdw10 == NVME_CNS_CONTROLLER && id_c.nsid == 0u32
+    assert nvme_cmd_identify_controller(1u16, 0x2000_0001u64) == .Err(DRV_STATUS_INVALID_PARAM)
+
+    let id_n = ok_sqe(nvme_cmd_identify_namespace(2u16, 1u32, 0x2000_1000u64))
+    assert id_n.nsid == 1u32 && id_n.cdw10 == NVME_CNS_NAMESPACE
+
+    let cq = ok_sqe(nvme_cmd_create_io_cq(3u16, 1u16, 32u16, 0x2001_0000u64, 0u16, true, true))
+    assert (cq.cdw0 & 0xFFu32) == NVME_ADMIN_CREATE_IO_CQ.to_u32()
+    assert cq.cdw10 == ((31u32 << 16u32) | 1u32) && cq.cdw11 == 3u32
+
+    let sq = ok_sqe(nvme_cmd_create_io_sq(4u16, 1u16, 32u16, 1u16, 0x2002_0000u64, true))
+    assert (sq.cdw0 & 0xFFu32) == NVME_ADMIN_CREATE_IO_SQ.to_u32()
+    assert sq.cdw11 == ((1u32 << 16u32) | 1u32)
+
+    let rd = ok_sqe(nvme_cmd_read(5u16, 1u32, 0x0000_0002_0000_0100u64, 8u16, 0x3000_0000u64, 0u64))
+    assert (rd.cdw0 & 0xFFu32) == NVME_NVM_READ.to_u32()
+    assert rd.cdw10 == 0x100u32 && rd.cdw11 == 2u32 && rd.cdw12 == 7u32
+    let wr = ok_sqe(nvme_cmd_write(6u16, 1u32, 10u64, 1u16, 0x3000_1000u64, 0u64))
+    assert (wr.cdw0 & 0xFFu32) == NVME_NVM_WRITE.to_u32()
+    let fl = ok_sqe(nvme_cmd_flush(7u16, 1u32))
+    assert (fl.cdw0 & 0xFFu32) == NVME_NVM_FLUSH.to_u32()
+    assert nvme_cmd_read(5u16, 1u32, 0u64, 0u16, 0x1000u64, 0u64) == .Err(DRV_STATUS_INVALID_PARAM)
+
+    let ok_cqe: NvmeCqe = NvmeCqe { result: 0u32, rsvd: 0u32, sq_head: 1u16, sq_id: 1u16, cid: 5u16, status: 1u16 }
+    assert ok_cqe.phase() && ok_cqe.is_complete(true) && !ok_cqe.is_complete(false)
+    assert ok_cqe.is_success() && ok_cqe.status_code() == 0u8 && ok_cqe.status_code_type() == 0u8
+
+    // SCT=1 (Command Specific), SC=0x80, phase=0 -> status = (1<<9) | (0x80<<1) | 0 = 0x0300
+    let err_cqe: NvmeCqe = NvmeCqe { result: 0u32, rsvd: 0u32, sq_head: 2u16, sq_id: 1u16, cid: 6u16, status: 0x0300u16 }
+    assert !err_cqe.phase() && !err_cqe.is_success()
+    assert err_cqe.status_code_type() == 1u8 && err_cqe.status_code() == 0x80u8
+}
+
+test "virtio net header and rx tx descriptor rings" {
+    assert std.mem.size_of<VirtioNetHdr>() == 12u64
+    let hdr = VirtioNetHdr.tx_plain()
+    assert hdr.flags == 0u8 && hdr.gso_type == VIRTIO_NET_HDR_GSO_NONE && hdr.num_buffers == 0u16
+
+    let txq = VirtqState.new()
+    assert virtio_net_submit_tx(mut txq, 0x1000u64, 0x2000u64, 0u32) == .Err(DRV_STATUS_INVALID_PARAM)
+    let th = ok_u16(virtio_net_submit_tx(mut txq, 0x1000u64, 0x2000u64, 64u32))
+    assert txq.avail_idx == 1u16 && txq.pending_count == 1u16
+    assert txq.desc[th.to_u64()].len == 12u32
+    assert txq.desc[th.to_u64()].flags == VIRTQ_DESC_F_NEXT
+    let td1 = txq.desc[th.to_u64()].next
+    assert txq.desc[td1.to_u64()].len == 64u32 && txq.desc[td1.to_u64()].flags == 0u16
+    assert ok_u16(txq.device_complete_one(0u32)) == th
+    assert txq.free_chain(th) == 2u32 && txq.free_bitmap == 0xFFFFu16
+
+    let rxq = VirtqState.new()
+    assert virtio_net_post_rx(mut rxq, 0x3000u64, 0x4000u64, 32u32) == .Err(DRV_STATUS_INVALID_PARAM)
+    let rh = ok_u16(virtio_net_post_rx(mut rxq, 0x3000u64, 0x4000u64, VIRTIO_NET_MAX_MTU))
+    assert rxq.desc[rh.to_u64()].flags == (VIRTQ_DESC_F_NEXT | VIRTQ_DESC_F_WRITE)
+    let rd1 = rxq.desc[rh.to_u64()].next
+    assert rxq.desc[rd1.to_u64()].flags == VIRTQ_DESC_F_WRITE
+    assert rxq.desc[rd1.to_u64()].len == VIRTIO_NET_MAX_MTU
+    assert ok_u16(rxq.device_complete_one(72u32)) == rh
+    assert rxq.free_chain(rh) == 2u32 && rxq.free_bitmap == 0xFFFFu16
+}
+
+test "mcfg parser and ecam config address" {
+    assert std.mem.size_of<McfgEntry>() == 16u64
+
+    // Synthetic MCFG with 2 allocation entries (44 + 32 = 76 bytes)
+    let mcfg: [u8; 76] = [0u8; 76]
+    mcfg[0] = 'M'; mcfg[1] = 'C'; mcfg[2] = 'F'; mcfg[3] = 'G'
+    wr_u32_le(mut mcfg, 4u64, 76u32)
+    mcfg[8] = 1u8
+    // Entry 0: seg 0, buses 0..=63, base 0xB000_0000
+    wr_u64_le(mut mcfg, 44u64, 0x0000_0000_B000_0000u64)
+    wr_u16_le(mut mcfg, 52u64, 0u16)
+    mcfg[54] = 0u8
+    mcfg[55] = 63u8
+    // Entry 1: seg 1, buses 10..=15, base 0x0001_0000_0000
+    wr_u64_le(mut mcfg, 60u64, 0x0000_0001_0000_0000u64)
+    wr_u16_le(mut mcfg, 68u64, 1u16)
+    mcfg[70] = 10u8
+    mcfg[71] = 15u8
+    fix_acpi_checksum(mut mcfg, 76u64)
+
+    let entries: [McfgEntry; 4] = [McfgEntry.empty(); 4]
+    assert ok_u64(parse_mcfg(mcfg, mut entries)) == 2u64
+    assert entries[0].base_address == 0xB000_0000u64 && entries[0].end_bus == 63u8
+    assert entries[1].segment_group == 1u16 && entries[1].start_bus == 10u8
+
+    // ECAM address for seg 0, bus 0, dev 31, fn 2, reg 0x24 (AHCI BAR5)
+    assert ok_u64(mcfg_config_addr(entries, 2u64, 0u16, 0u8, 31u8, 2u8, 0x24u16)) == 0xB00F_A024u64
+    // ECAM address for seg 1, bus 12 (rel 2), dev 1, fn 0, reg 0x10
+    assert ok_u64(mcfg_config_addr(entries, 2u64, 1u16, 12u8, 1u8, 0u8, 0x10u16)) == 0x0001_0020_8010u64
+    assert mcfg_config_addr(entries, 2u64, 0u16, 64u8, 0u8, 0u8, 0u16) == .Err(DRV_STATUS_NOT_FOUND)
+    assert mcfg_config_addr(entries, 2u64, 0u16, 0u8, 32u8, 0u8, 0u16) == .Err(DRV_STATUS_INVALID_PARAM)
+
+    // Corrupt checksum rejected
+    mcfg[9] = mcfg[9] ^ 1u8
+    assert parse_mcfg(mcfg, mut entries) == .Err(DRV_STATUS_IO_ERROR)
+    // Bad length alignment rejected
+    wr_u32_le(mut mcfg, 4u64, 50u32)
+    assert parse_mcfg(mcfg, mut entries) == .Err(DRV_STATUS_INVALID_PARAM)
+}
+
+test "cpu cr4 hardening planner and xcr0 validation" {
+    let leaf1_ecx: u32 = (1u32 << 17u32) | (1u32 << 26u32) | (1u32 << 28u32)
+    let leaf1_edx: u32 = (1u32 << 6u32) | (1u32 << 13u32) | (1u32 << 25u32)
+    let leaf7_ebx: u32 = (1u32 << 0u32) | (1u32 << 7u32) | (1u32 << 20u32)
+    let leaf7_ecx: u32 = 1u32 << 16u32
+    let f = CpuidFeatures.from_leaves(leaf1_ecx, leaf1_edx, leaf7_ebx, leaf7_ecx)
+    assert f.pae && f.pge && f.sse && f.pcid && f.xsave && f.avx
+    assert f.fsgsbase && f.smep && f.smap && f.la57
+
+    let planned = plan_kernel_cr4(f, 0u64, true, true, true)
+    let expected = CR4_PAE | CR4_PGE | CR4_OSFXSR | CR4_OSXMMEXCPT | CR4_FSGSBASE | CR4_PCIDE | CR4_OSXSAVE | CR4_SMEP | CR4_SMAP
+    assert planned == expected
+    assert (planned & CR4_LA57) == 0u64
+
+    let no_avx_smap = plan_kernel_cr4(f, 0u64, true, false, false)
+    assert (no_avx_smap & CR4_SMEP) != 0u64
+    assert (no_avx_smap & CR4_SMAP) == 0u64
+    assert (no_avx_smap & CR4_OSXSAVE) == 0u64
+
+    assert ok_u64(validate_xcr0(XCR0_X87 | XCR0_SSE | XCR0_AVX)) == 7u64
+    assert ok_u64(validate_xcr0(XCR0_X87 | XCR0_SSE)) == 3u64
+    assert validate_xcr0(XCR0_SSE) == .Err(DRV_STATUS_INVALID_PARAM)
+    assert validate_xcr0(XCR0_X87 | XCR0_AVX) == .Err(DRV_STATUS_INVALID_PARAM)
+    assert validate_xcr0(XCR0_X87 | (1u64 << 8u64)) == .Err(DRV_STATUS_INVALID_PARAM)
+}
+
+priv fn ok_ring(r: Result<XhciTrbRing, u32>) -> XhciTrbRing {
+    match r {
+        .Ok(v) => v
+        .Err(e) => {
+            assert e == 0xFFFF_FFFEu32
+            XhciTrbRing {
+                trbs: [XhciTrb.zero(); 16],
+                ring_phys: 0u64,
+                enqueue_idx: 0u64,
+                dequeue_idx: 0u64,
+                producer_cycle: true,
+                consumer_cycle: true,
+                wrap_count: 0u32,
+                pad0: [0u8; 2],
+            }
+        }
+    }
+}
+
+test "xhci trb layout commands and cycle wrap ring" {
+    assert std.mem.size_of<XhciTrb>() == 16u64
+
+    // HCSPARAMS1 decode + PORTSC offset
+    let hcs1: u32 = (4u32 << 24u32) | (8u32 << 8u32) | 32u32
+    assert xhci_max_slots(hcs1) == 32u8
+    assert xhci_max_intrs(hcs1) == 8u16
+    assert xhci_max_ports(hcs1) == 4u8
+    assert xhci_portsc_offset(0x20u8, 1u8) == 0x430u32
+
+    // Command & event helpers
+    let es = XhciTrb.enable_slot(true)
+    assert es.trb_type() == TRB_ENABLE_SLOT && es.cycle()
+    let ad = XhciTrb.address_device(0x20_0040u64, 3u8, true, false)
+    assert ad.trb_type() == TRB_ADDRESS_DEVICE && ad.slot_id() == 3u8 && !ad.cycle()
+    assert (ad.control & TRB_FLAG_BSR) != 0u32
+    let ce = XhciTrb.configure_endpoint(0x20_1000u64, 3u8, true)
+    assert ce.trb_type() == TRB_CONFIGURE_ENDPOINT && ce.slot_id() == 3u8
+
+    let cc_ev = XhciTrb.make(0x10_0000u64, XHCI_CC_SUCCESS.to_u32() << 24u32, TRB_COMMAND_COMPLETION, true, 3u32 << 24u32)
+    assert cc_ev.trb_type() == TRB_COMMAND_COMPLETION
+    assert cc_ev.completion_code() == XHCI_CC_SUCCESS && cc_ev.slot_id() == 3u8
+
+    // Ring rejects misaligned/null physical base
+    assert XhciTrbRing.new(0u64) == .Err(DRV_STATUS_INVALID_PARAM)
+    assert XhciTrbRing.new(0x1010u64) == .Err(DRV_STATUS_INVALID_PARAM)
+
+    // Enqueue 18 TRBs through 15-slot ring + Link TRB -> wraps once and toggles cycle bit
+    let ring = ok_ring(XhciTrbRing.new(0x40_0000u64))
+    assert ring.trbs[XHCI_LINK_SLOT].trb_type() == TRB_LINK
+    assert (ring.trbs[XHCI_LINK_SLOT].control & TRB_FLAG_TC) != 0u32
+
+    for i in 0u64..15u64 {
+        let _ = ring.enqueue(0x50_0000u64 + i, i.to_u32(), TRB_NORMAL, TRB_FLAG_IOC)
+    }
+    assert ring.wrap_count == 1u32 && !ring.producer_cycle && ring.enqueue_idx == 0u64
+
+    // Drain first 15 entries (cycle=true)
+    for i in 0u64..15u64 {
+        match ring.dequeue() {
+            .Some(t) => assert t.trb_type() == TRB_NORMAL && t.cycle() && t.status == i.to_u32()
+            .None => assert false
+        }
+    }
+    // Consumer now sits on Link TRB (cycle=true); dequeue returns None until wrapped slot 0 has cycle=false
+    assert ring.dequeue() is .None
+
+    // Producer enqueues 3 wrapped TRBs (cycle=false)
+    let a0 = ring.enqueue(0x60_0000u64, 100u32, TRB_SETUP_STAGE, 0u32)
+    let _ = ring.enqueue(0x60_0010u64, 101u32, TRB_DATA_STAGE, 0u32)
+    let _ = ring.enqueue(0x60_0020u64, 102u32, TRB_STATUS_STAGE, TRB_FLAG_IOC)
+    assert a0 == 0x40_0000u64
+
+    // Consumer follows Link TRB, flips consumer_cycle to false, reads wrapped TRBs
+    match ring.dequeue() {
+        .Some(t) => assert t.trb_type() == TRB_SETUP_STAGE && !t.cycle() && t.status == 100u32
+        .None => assert false
+    }
+    assert !ring.consumer_cycle
+    match ring.dequeue() {
+        .Some(t) => assert t.trb_type() == TRB_DATA_STAGE && t.status == 101u32
+        .None => assert false
+    }
+    match ring.dequeue() {
+        .Some(t) => assert t.trb_type() == TRB_STATUS_STAGE && t.status == 102u32
+        .None => assert false
+    }
+    assert ring.dequeue() is .None
+}
+
+test "e1000e descriptors mac decode and rx tx rings" {
+    assert std.mem.size_of<E1000RxDesc>() == 16u64
+    assert std.mem.size_of<E1000TxDesc>() == 16u64
+
+    assert E1000_REG_RDBAL == 0x2800u32 && E1000_REG_TDT == 0x3818u32
+    assert E1000_REG_RAL0 == 0x5400u32 && E1000_REG_RAH0 == 0x5404u32
+    assert E1000_REG_ICR == 0x00C0u32 && E1000_REG_IMS == 0x00D0u32 && E1000_REG_IMC == 0x00D8u32
+
+    // MAC 52:54:00:12:34:56 with AV=1
+    let (mac, valid) = e1000_decode_mac(0x1200_5452u32, E1000_RAH_AV | 0x5634u32)
+    assert valid
+    assert mac[0] == 0x52u8 && mac[1] == 0x54u8 && mac[2] == 0x00u8
+    assert mac[3] == 0x12u8 && mac[4] == 0x34u8 && mac[5] == 0x56u8
+    let (_, invalid) = e1000_decode_mac(0u32, 0u32)
+    assert !invalid
+
+    // RX ring arm, miss when DD=0, receive when DD|EOP set
+    let rx = E1000RxRing.new()
+    assert rx.arm_slot(0u64, 0x10_0000u64) == DRV_STATUS_OK
+    assert rx.poll_rx() is .None
+    rx.descs[0].length = 64u16
+    rx.descs[0].status = E1000_RXD_STAT_DD | E1000_RXD_STAT_EOP
+    match rx.poll_rx() {
+        .Some((slot, len, errs)) => assert slot == 0u64 && len == 64u16 && errs == 0u8
+        .None => assert false
+    }
+    assert rx.next_idx == 1u64 && rx.tail == 0u64
+
+    // TX ring submit, fill to 15 (16th slot rejected), DD complete, wrap
+    let tx = E1000TxRing.new()
+    assert tx.submit_tx(0u64, 60u16, true) == .Err(DRV_STATUS_INVALID_PARAM)
+    assert tx.poll_tx_complete() is .None
+    for i in 0u64..15u64 {
+        assert ok_u64(tx.submit_tx(0x20_0000u64 + i * 2048u64, 128u16, true)) == i
+    }
+    assert tx.submit_tx(0x30_0000u64, 60u16, true) == .Err(DRV_STATUS_NO_MEMORY)
+    assert tx.poll_tx_complete() is .None
+    tx.descs[0].status = E1000_TXD_STAT_DD
+    assert tx.poll_tx_complete() == .Some(0u64)
+    assert tx.head == 1u64
+    // Slot 15 now available
+    assert ok_u64(tx.submit_tx(0x30_0000u64, 60u16, true)) == 15u64
+    assert tx.tail == 0u64
+}
+
+priv fn ok_rtc(r: Result<RtcDateTime, u32>) -> RtcDateTime {
+    match r {
+        .Ok(v) => v
+        .Err(e) => {
+            assert e == 0xFFFF_FFFEu32
+            RtcDateTime { year: 1601u16, month: 1u8, day: 1u8, hour: 0u8, minute: 0u8, second: 0u8 }
+        }
+    }
+}
+
+test "rtc cmos normalize leap years and windows filetime" {
+    assert bcd_to_bin(0x26u8) == 26u8
+    assert bcd_to_bin(0x59u8) == 59u8
+    assert is_leap_year(1600u16)
+    assert !is_leap_year(1900u16)
+    assert is_leap_year(2000u16)
+    assert is_leap_year(2024u16)
+    assert !is_leap_year(2026u16)
+
+    // 1970-01-01T00:00:00Z -> exact Unix epoch in Windows FILETIME
+    let unix_ep = ok_rtc(rtc_normalize(0u8, 0u8, 0u8, 1u8, 1u8, 70u8, 19u8, RTC_B_24H | RTC_B_BINARY))
+    assert ok_u64(days_since_1601(unix_ep)) == 134_774u64
+    assert ok_u64(rtc_to_filetime_100ns(unix_ep)) == 116_444_736_000_000_000u64
+
+    // 2026-01-01T00:00:00Z in BCD 24h with century=0 fallback -> 2026
+    let dt2026 = ok_rtc(rtc_normalize(0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x01u8, 0x26u8, 0x00u8, RTC_B_24H))
+    assert dt2026.year == 2026u16
+    assert ok_u64(rtc_to_filetime_100ns(dt2026)) == 134_116_992_000_000_000u64
+
+    // 12-hour BCD PM conversion: 03:45:12 PM -> 15:45:12
+    let pm = ok_rtc(rtc_normalize(0x12u8, 0x45u8, 0x83u8, 0x25u8, 0x12u8, 0x26u8, 0x20u8, 0u8))
+    assert pm.hour == 15u8 && pm.minute == 45u8 && pm.second == 12u8 && pm.month == 12u8 && pm.day == 25u8
+
+    // 12-hour AM midnight: 12:00:00 AM -> 00:00:00
+    let am12 = ok_rtc(rtc_normalize(0u8, 0u8, 0x12u8, 1u8, 1u8, 0x26u8, 0x20u8, 0u8))
+    assert am12.hour == 0u8
+
+    // Reject invalid non-leap Feb 29 2026; accept Feb 29 2024
+    assert rtc_normalize(0u8, 0u8, 0u8, 29u8, 2u8, 26u8, 20u8, RTC_B_24H | RTC_B_BINARY) == .Err(DRV_STATUS_INVALID_PARAM)
+    assert ok_rtc(rtc_normalize(0u8, 0u8, 0u8, 29u8, 2u8, 24u8, 20u8, RTC_B_24H | RTC_B_BINARY)).day == 29u8
+}
+
+test "ps2 i8042 scancode set 1 decoder" {
+    assert PS2_DATA_PORT == 0x60u16 && PS2_STATUS_PORT == 0x64u16
+    let st = Ps2State.new()
+
+    // Press 'a' (0x1E) then release (0x9E)
+    match st.feed(0x1Eu8) {
+        .Some(ev) => assert ev.pressed && !ev.extended && ev.ascii == 'a'
+        .None => assert false
+    }
+    match st.feed(0x9Eu8) {
+        .Some(ev) => assert !ev.pressed && ev.ascii == 0u8
+        .None => assert false
+    }
+
+    // Left Shift + 'a' -> 'A', then Shift release
+    match st.feed(PS2_SC_LSHIFT) {
+        .Some(ev) => assert ev.shift && ev.pressed
+        .None => assert false
+    }
+    match st.feed(0x1Eu8) {
+        .Some(ev) => assert ev.shift && ev.ascii == 'A'
+        .None => assert false
+    }
+    match st.feed(0x02u8) {
+        .Some(ev) => assert ev.ascii == '!'
+        .None => assert false
+    }
+    let _ = st.feed(PS2_SC_LSHIFT | PS2_SC_BREAK_BIT)
+
+    // CapsLock toggles uppercase; Shift XOR CapsLock yields lowercase
+    let _ = st.feed(PS2_SC_CAPSLOCK)
+    match st.feed(0x1Eu8) {
+        .Some(ev) => assert ev.ascii == 'A'
+        .None => assert false
+    }
+    let _ = st.feed(PS2_SC_LSHIFT)
+    match st.feed(0x1Eu8) {
+        .Some(ev) => assert ev.ascii == 'a'
+        .None => assert false
+    }
+    let _ = st.feed(PS2_SC_LSHIFT | PS2_SC_BREAK_BIT)
+
+    // Extended arrow key (0xE0 0x48 = Up)
+    assert st.feed(PS2_SC_EXTENDED) is .None
+    match st.feed(0x48u8) {
+        .Some(ev) => assert ev.extended && ev.pressed && ev.scancode == 0x48u8 && ev.ascii == 0u8
+        .None => assert false
+    }
+
+    // Enter / Space / Backspace / Tab
+    match st.feed(0x1Cu8) { .Some(ev) => assert ev.ascii == '\n', .None => assert false }
+    match st.feed(0x39u8) { .Some(ev) => assert ev.ascii == ' ', .None => assert false }
+    match st.feed(0x0Eu8) { .Some(ev) => assert ev.ascii == 0x08u8, .None => assert false }
+    match st.feed(0x0Fu8) { .Some(ev) => assert ev.ascii == '\t', .None => assert false }
+}
+
+priv fn wr_u16_both(mut buf: [u8], off: u64, v: u16) {
+    buf[off] = (v & 0xFFu16).to_u8()
+    buf[off + 1u64] = (v >> 8u16).to_u8()
+    buf[off + 2u64] = (v >> 8u16).to_u8()
+    buf[off + 3u64] = (v & 0xFFu16).to_u8()
+}
+
+priv fn wr_u32_both(mut buf: [u8], off: u64, v: u32) {
+    buf[off] = (v & 0xFFu32).to_u8()
+    buf[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    buf[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    buf[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+    buf[off + 4u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+    buf[off + 5u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    buf[off + 6u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    buf[off + 7u64] = (v & 0xFFu32).to_u8()
+}
+
+priv fn wr_iso_rec(mut buf: [u8], off: u64, lba: u32, dlen: u32, flags: u8, name: [u8]) -> u64 {
+    let raw_len: u64 = 33u64 + name.len()
+    let rlen: u64 = if (raw_len & 1u64) != 0u64 { raw_len + 1u64 } else { raw_len }
+    buf[off] = rlen.to_u8()
+    buf[off + 1u64] = 0u8
+    wr_u32_both(mut buf, off + 2u64, lba)
+    wr_u32_both(mut buf, off + 10u64, dlen)
+    buf[off + 25u64] = flags
+    buf[off + 32u64] = name.len().to_u8()
+    for i in 0u64..name.len() {
+        buf[off + 33u64 + i] = name[i]
+    }
+    rlen
+}
+
+priv fn ok_pvd(r: Result<Iso9660Pvd, u32>) -> Iso9660Pvd {
+    match r {
+        .Ok(v) => v
+        .Err(e) => {
+            assert e == 0xFFFF_FFFEu32
+            Iso9660Pvd {
+                volume_id: [0u8; 32],
+                volume_id_len: 0u8,
+                volume_space_size: 0u32,
+                logical_block_size: 0u16,
+                root_dir: Iso9660DirRecord.empty(),
+            }
+        }
+    }
+}
+
+priv fn ok_iso_rec(r: Result<Iso9660DirRecord, u32>) -> Iso9660DirRecord {
+    match r {
+        .Ok(v) => v
+        .Err(e) => { assert e == 0xFFFF_FFFEu32; Iso9660DirRecord.empty() }
+    }
+}
+
+test "iso9660 cdfs pvd both-endian and directory walker" {
+    let pvd_sec: [u8; 2048] = [0u8; 2048]
+    pvd_sec[0] = ISO_VD_TYPE_PRIMARY
+    pvd_sec[1] = 'C'; pvd_sec[2] = 'D'; pvd_sec[3] = '0'; pvd_sec[4] = '0'; pvd_sec[5] = '1'
+    pvd_sec[6] = 1u8
+    // Volume ID "PROJECTNORTH" padded with spaces
+    for i in 0u64..32u64 { pvd_sec[40u64 + i] = ' ' }
+    let vid = b"PROJECTNORTH"
+    for i in 0u64..vid.len() { pvd_sec[40u64 + i] = vid[i] }
+    wr_u32_both(mut pvd_sec, 80u64, 64u32)
+    wr_u16_both(mut pvd_sec, 128u64, 2048u16)
+    let dot: [u8; 1] = [0u8]
+    let _ = wr_iso_rec(mut pvd_sec, 156u64, 18u32, 2048u32, ISO_FLAG_DIRECTORY, dot)
+
+    let pvd = ok_pvd(iso9660_parse_pvd_sector(pvd_sec))
+    assert pvd.volume_space_size == 64u32
+    assert pvd.logical_block_size == 2048u16
+    assert pvd.volume_id_len == 12u8
+    assert pvd.volume_id[0] == 'P' && pvd.volume_id[11] == 'H'
+    assert pvd.root_dir.is_dir && pvd.root_dir.extent_lba == 18u32
+
+    // Both-endian mismatch rejected
+    pvd_sec[130] = pvd_sec[130] ^ 0xFFu8
+    assert iso9660_parse_pvd_sector(pvd_sec) == .Err(DRV_STATUS_IO_ERROR)
+
+    // Root directory sector: ".", "..", "KERNEL.SYS;1", "BOOT"
+    let dir: [u8; 2048] = [0u8; 2048]
+    let dotdot: [u8; 1] = [1u8]
+    let pos: u64 = 0u64
+    pos = pos + wr_iso_rec(mut dir, pos, 18u32, 2048u32, ISO_FLAG_DIRECTORY, dot)
+    pos = pos + wr_iso_rec(mut dir, pos, 18u32, 2048u32, ISO_FLAG_DIRECTORY, dotdot)
+    pos = pos + wr_iso_rec(mut dir, pos, 20u32, 8192u32, 0u8, b"KERNEL.SYS;1")
+    let _ = wr_iso_rec(mut dir, pos, 25u32, 2048u32, ISO_FLAG_DIRECTORY, b"BOOT")
+
+    let list: [Iso9660DirRecord; 8] = [Iso9660DirRecord.empty(); 8]
+    assert ok_u64(iso9660_list_dir(dir, 2048u64, mut list)) == 4u64
+    assert list[0].name_len == 1u8 && list[0].name[0] == '.'
+    assert list[1].name_len == 2u8 && list[1].name[0] == '.' && list[1].name[1] == '.'
+
+    let k = ok_iso_rec(iso9660_find_in_dir(dir, 2048u64, b"kernel.sys"))
+    assert !k.is_dir && k.extent_lba == 20u32 && k.data_len == 8192u32
+    let b = ok_iso_rec(iso9660_find_in_dir(dir, 2048u64, b"boot"))
+    assert b.is_dir && b.extent_lba == 25u32
+    assert iso9660_find_in_dir(dir, 2048u64, b"missing.sys") == .Err(DRV_STATUS_NOT_FOUND)
+}

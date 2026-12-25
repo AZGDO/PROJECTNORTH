@@ -1,0 +1,641 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Pure x86-64 4-level paging primitives, 2 MiB identity-map builder,
+// caller-backed 4 KiB page map/translate/protect/unmap logic (zero heap),
+// and page-fault error-code decoder.
+
+namespace north_hal.paging
+
+pub const PAGE_TABLE_ENTRIES: u64 = 512
+pub const PAGE_SIZE_4K: u64 = 1 << 12
+pub const PAGE_SIZE_2M: u64 = 2 * 1024 * 1024
+pub const PAGE_SIZE_1G: u64 = 1024 * 1024 * 1024
+pub const IDENTITY_MAP_BYTES_1GIB: u64 = PAGE_SIZE_1G
+
+// Page-table entry architectural flag bits.
+pub const PAGE_PRESENT: u64       = 1 << 0
+pub const PAGE_WRITABLE: u64      = 1 << 1
+pub const PAGE_USER: u64          = 1 << 2
+pub const PAGE_WRITE_THROUGH: u64 = 1 << 3
+pub const PAGE_CACHE_DISABLE: u64 = 1 << 4
+pub const PAGE_ACCESSED: u64      = 1 << 5
+pub const PAGE_DIRTY: u64         = 1 << 6
+pub const PAGE_LARGE: u64         = 1 << 7
+pub const PAGE_GLOBAL: u64        = 1 << 8
+pub const PAGE_NO_EXECUTE: u64    = 1 << 63
+
+pub const PAGE_ADDRESS_MASK: u64    = 0x000F_FFFF_FFFF_F000
+pub const CR3_ADDRESS_MASK: u64     = 0x000F_FFFF_FFFF_F000
+pub const PAGE_OFFSET_MASK_4K: u64  = PAGE_SIZE_4K - 1
+pub const PAGE_OFFSET_MASK_2M: u64  = PAGE_SIZE_2M - 1
+pub const PAGE_OFFSET_MASK_1G: u64  = PAGE_SIZE_1G - 1
+
+/// One 4 KiB architectural page table (512 x u64 entries).
+@repr(C, nopad)
+@align(4096)
+@derive(Copy, Eq)
+pub struct PageTable {
+    pub entries: [u64; 512]
+}
+
+pub fn PageTable.zeroed() -> PageTable {
+    PageTable { entries: [0; 512] }
+}
+
+pub fn PageTable.clear(mut table: PageTable) {
+    for i in 0..PAGE_TABLE_ENTRIES {
+        table.entries[i] = 0
+    }
+}
+
+pub fn PageTable.is_empty(table: PageTable) -> bool {
+    for i in 0..PAGE_TABLE_ENTRIES {
+        if (table.entries[i] & PAGE_PRESENT) != 0 {
+            return false
+        }
+    }
+    true
+}
+
+@derive(Copy, Eq, Show)
+pub enum PageTableLevel {
+    Pml4
+    Pdpt
+    Pd
+    Pt
+}
+
+@derive(Copy, Eq, Show)
+pub enum PagingError {
+    MisalignedTableAddress
+    MisalignedRange
+    RangeOverflow
+    RangeTooLarge
+    NonCanonicalAddress
+    MappingConflict
+    TableAllocationFailed
+    InvalidTableIndex
+}
+
+/// Return the canonical form of the low 48 bits of an x86-64 virtual address.
+pub fn canonical_address(address: u64) -> u64 {
+    if (address & (1 << 47)) == 0 {
+        address & 0x0000_FFFF_FFFF_FFFF
+    } else {
+        address | 0xFFFF_0000_0000_0000
+    }
+}
+
+pub fn is_canonical_address(address: u64) -> bool {
+    canonical_address(address) == address
+}
+
+pub fn pml4_index(address: u64) -> u64 {
+    (address >> 39) & 0x1FF
+}
+
+pub fn pdpt_index(address: u64) -> u64 {
+    (address >> 30) & 0x1FF
+}
+
+pub fn pd_index(address: u64) -> u64 {
+    (address >> 21) & 0x1FF
+}
+
+pub fn pt_index(address: u64) -> u64 {
+    (address >> 12) & 0x1FF
+}
+
+pub fn page_offset(address: u64) -> u64 {
+    address & PAGE_OFFSET_MASK_4K
+}
+
+pub fn page_table_index(address: u64, level: PageTableLevel) -> u64 {
+    match level {
+        .Pml4 => pml4_index(address)
+        .Pdpt => pdpt_index(address)
+        .Pd => pd_index(address)
+        .Pt => pt_index(address)
+    }
+}
+
+priv fn bitnot_u64(x: u64) -> u64 {
+    x ^ 0xFFFF_FFFF_FFFF_FFFF
+}
+
+pub fn valid_table_address(address: u64) -> bool {
+    (address & bitnot_u64(PAGE_ADDRESS_MASK)) == 0
+}
+
+pub fn pte_physical_address(entry: u64) -> u64 {
+    entry & PAGE_ADDRESS_MASK
+}
+
+pub fn pte_is_present(entry: u64) -> bool {
+    (entry & PAGE_PRESENT) != 0
+}
+
+pub fn pte_is_large(entry: u64) -> bool {
+    (entry & PAGE_LARGE) != 0
+}
+
+/// Construct one present/writable 2 MiB large-page entry.
+pub fn large_page_entry_2m(physical_start: u64) -> Result<u64, PagingError> {
+    if (physical_start % PAGE_SIZE_2M) != 0 {
+        return .Err(.MisalignedRange)
+    }
+    if !valid_table_address(physical_start) {
+        return .Err(.RangeOverflow)
+    }
+    .Ok(physical_start | PAGE_PRESENT | PAGE_WRITABLE | PAGE_LARGE)
+}
+
+/// Construct one present/writable 4 KiB page or page-table reference entry.
+pub fn small_page_entry(physical_start: u64, user_accessible: bool) -> Result<u64, PagingError> {
+    if (physical_start % PAGE_SIZE_4K) != 0 {
+        return .Err(.MisalignedRange)
+    }
+    if !valid_table_address(physical_start) {
+        return .Err(.RangeOverflow)
+    }
+    let entry = physical_start | PAGE_PRESENT | PAGE_WRITABLE
+    if user_accessible {
+        entry |= PAGE_USER
+    }
+    .Ok(entry)
+}
+
+/// Construct a top-level identity mapping using 2 MiB large pages covering
+/// a contiguous range within one page directory (at most 1 GiB).
+pub fn initialize_identity_2m(
+    mut pml4: PageTable,
+    mut pdpt: PageTable,
+    mut pd: PageTable,
+    pdpt_physical: u64,
+    pd_physical: u64,
+    physical_start: u64,
+    byte_count: u64,
+) -> Result<(), PagingError> {
+    if !valid_table_address(pdpt_physical) || !valid_table_address(pd_physical) {
+        return .Err(.MisalignedTableAddress)
+    }
+    if (physical_start % PAGE_SIZE_2M) != 0 || (byte_count % PAGE_SIZE_2M) != 0 {
+        return .Err(.MisalignedRange)
+    }
+    if byte_count == 0 {
+        return .Err(.RangeTooLarge)
+    }
+    // Overflow check: physical_start + byte_count must not wrap u64.
+    if physical_start > (0xFFFF_FFFF_FFFF_FFFF - byte_count) {
+        return .Err(.RangeOverflow)
+    }
+    let end = physical_start + byte_count
+    let first_page = physical_start / PAGE_SIZE_2M
+    let page_count = byte_count / PAGE_SIZE_2M
+    if end > PAGE_SIZE_1G || page_count > PAGE_TABLE_ENTRIES {
+        return .Err(.RangeTooLarge)
+    }
+    if physical_start != 0 && !valid_table_address(physical_start) {
+        return .Err(.RangeOverflow)
+    }
+
+    pml4.clear()
+    pdpt.clear()
+    pd.clear()
+    pml4.entries[0] = pdpt_physical | PAGE_PRESENT | PAGE_WRITABLE
+    pdpt.entries[0] = pd_physical | PAGE_PRESENT | PAGE_WRITABLE
+    for i in 0..page_count {
+        let physical = physical_start + i * PAGE_SIZE_2M
+        if !valid_table_address(physical) {
+            return .Err(.RangeOverflow)
+        }
+        pd.entries[first_page + i] = physical | PAGE_PRESENT | PAGE_WRITABLE | PAGE_LARGE
+    }
+    .Ok(())
+}
+
+/// Summary descriptor for a 2 MiB identity-mapped range calculation.
+@repr(C, nopad)
+@derive(Copy, Eq, Show)
+pub struct IdentityMap2mPlan {
+    pub pdpt_index: u64
+    pub pd_first_index: u64
+    pub page_count_2m: u64
+    pub aligned_start: u64
+    pub aligned_end: u64
+}
+
+/// Compute the aligned 2 MiB identity-map descriptor covering `[start, start + len)`.
+pub fn plan_identity_map_2m(start: u64, len: u64) -> Result<IdentityMap2mPlan, PagingError> {
+    if len == 0 {
+        return .Err(.RangeTooLarge)
+    }
+    if start > (0xFFFF_FFFF_FFFF_FFFF - len) {
+        return .Err(.RangeOverflow)
+    }
+    let raw_end = start + len
+    let aligned_start = start & bitnot_u64(PAGE_OFFSET_MASK_2M)
+    let rem = raw_end & PAGE_OFFSET_MASK_2M
+    let aligned_end = if rem == 0 {
+        raw_end
+    } else {
+        if raw_end > (0xFFFF_FFFF_FFFF_FFFF - (PAGE_SIZE_2M - rem)) {
+            return .Err(.RangeOverflow)
+        }
+        raw_end + (PAGE_SIZE_2M - rem)
+    }
+    if aligned_end > PAGE_SIZE_1G {
+        return .Err(.RangeTooLarge)
+    }
+    .Ok(IdentityMap2mPlan {
+        pdpt_index: pdpt_index(aligned_start),
+        pd_first_index: aligned_start / PAGE_SIZE_2M,
+        page_count_2m: (aligned_end - aligned_start) / PAGE_SIZE_2M,
+        aligned_start,
+        aligned_end,
+    })
+}
+
+/// Decoded virtual-to-physical translation result (24 bytes).
+@repr(C, nopad)
+@derive(Copy, Eq, Show)
+pub struct Translation {
+    pub physical_address: u64
+    pub page_size: u64
+    pub user_accessible: bool
+    pub writable: bool
+    pub executable: bool
+    pub pad0: u8 = 0
+    pub pad1: u32 = 0
+}
+
+/// Caller-provided zero-heap page-table frame pool cursor.
+/// Table `i` corresponds to physical address `base_physical + i * 4096`.
+/// Index `0` is conventionally the root PML4 table.
+@repr(C, nopad)
+@derive(Copy, Eq, Show)
+pub struct TablePoolState {
+    pub base_physical: u64
+    pub capacity: u64
+    pub next_free: u64
+}
+
+pub fn TablePoolState.new(base_physical: u64, capacity: u64) -> Result<TablePoolState, PagingError> {
+    if !valid_table_address(base_physical) {
+        return .Err(.MisalignedTableAddress)
+    }
+    .Ok(TablePoolState { base_physical, capacity, next_free: 1 })
+}
+
+pub fn TablePoolState.index_to_physical(state: TablePoolState, index: u64) -> Result<u64, PagingError> {
+    if index >= state.capacity {
+        return .Err(.InvalidTableIndex)
+    }
+    let phys = state.base_physical + index * PAGE_SIZE_4K
+    if !valid_table_address(phys) {
+        return .Err(.RangeOverflow)
+    }
+    .Ok(phys)
+}
+
+pub fn TablePoolState.physical_to_index(state: TablePoolState, phys: u64) -> Result<u64, PagingError> {
+    if !valid_table_address(phys) || phys < state.base_physical {
+        return .Err(.InvalidTableIndex)
+    }
+    let delta = phys - state.base_physical
+    let idx = delta / PAGE_SIZE_4K
+    if idx >= state.capacity {
+        return .Err(.InvalidTableIndex)
+    }
+    .Ok(idx)
+}
+
+/// Allocate the next zeroed table frame index from `tables` using a bump cursor.
+pub fn alloc_pool_table(mut state: TablePoolState, mut tables: [PageTable]) -> Option<u64> {
+    if state.next_free >= state.capacity || state.next_free >= tables.len() {
+        return .None
+    }
+    let idx = state.next_free
+    state.next_free += 1
+    tables[idx].clear()
+    .Some(idx)
+}
+
+/// Map one 4 KiB page inside a caller-provided table pool with explicit leaf permissions.
+/// `allocate_table` receives no state and returns `Option<u64>` table index, OR callers
+/// can use `map_small_page_pool` for the built-in bump cursor.
+pub fn map_small_page_with_allocator(
+    pool_state: TablePoolState,
+    mut tables: [PageTable],
+    root_index: u64,
+    virtual_address: u64,
+    physical_address: u64,
+    user: bool,
+    writable: bool,
+    executable: bool,
+    allocate_table: () -> Option<u64>,
+) -> Result<(), PagingError> {
+    if !is_canonical_address(virtual_address) {
+        return .Err(.NonCanonicalAddress)
+    }
+    if (virtual_address % PAGE_SIZE_4K) != 0 || (physical_address % PAGE_SIZE_4K) != 0 {
+        return .Err(.MisalignedRange)
+    }
+    if !valid_table_address(physical_address) {
+        return .Err(.MisalignedTableAddress)
+    }
+    if root_index >= pool_state.capacity || root_index >= tables.len() {
+        return .Err(.InvalidTableIndex)
+    }
+
+    let levels: [PageTableLevel; 3] = [.Pml4, .Pdpt, .Pd]
+    let current_idx = root_index
+    for d in 0..3 {
+        let eidx = page_table_index(virtual_address, levels[d])
+        let entry = tables[current_idx].entries[eidx]
+        let next_idx: u64 = if (entry & PAGE_PRESENT) == 0 {
+            let .Some(frame_idx) = allocate_table() else {
+                return .Err(.TableAllocationFailed)
+            }
+            if frame_idx >= tables.len() || frame_idx >= pool_state.capacity {
+                return .Err(.InvalidTableIndex)
+            }
+            tables[frame_idx].clear()
+            let frame_phys = pool_state.index_to_physical(frame_idx)?
+            let reference = small_page_entry(frame_phys, user)?
+            tables[current_idx].entries[eidx] = reference
+            frame_idx
+        } else {
+            if (entry & PAGE_LARGE) != 0 {
+                return .Err(.MappingConflict)
+            }
+            if user && (entry & PAGE_USER) == 0 {
+                tables[current_idx].entries[eidx] = entry | PAGE_USER
+            }
+            pool_state.physical_to_index(entry & PAGE_ADDRESS_MASK)?
+        }
+        current_idx = next_idx
+    }
+
+    let leaf_idx = pt_index(virtual_address)
+    if (tables[current_idx].entries[leaf_idx] & PAGE_PRESENT) != 0 {
+        return .Err(.MappingConflict)
+    }
+    let leaf = small_page_entry(physical_address, user)?
+    if !writable {
+        leaf &= bitnot_u64(PAGE_WRITABLE)
+    }
+    if !executable {
+        leaf |= PAGE_NO_EXECUTE
+    }
+    tables[current_idx].entries[leaf_idx] = leaf
+    .Ok(())
+}
+
+/// Map one 4 KiB page using the pool's built-in bump table allocator.
+pub fn map_small_page_pool(
+    mut pool_state: TablePoolState,
+    mut tables: [PageTable],
+    root_index: u64,
+    virtual_address: u64,
+    physical_address: u64,
+    user: bool,
+    writable: bool,
+    executable: bool,
+) -> Result<(), PagingError> {
+    if !is_canonical_address(virtual_address) {
+        return .Err(.NonCanonicalAddress)
+    }
+    if (virtual_address % PAGE_SIZE_4K) != 0 || (physical_address % PAGE_SIZE_4K) != 0 {
+        return .Err(.MisalignedRange)
+    }
+    if !valid_table_address(physical_address) {
+        return .Err(.MisalignedTableAddress)
+    }
+    if root_index >= pool_state.capacity || root_index >= tables.len() {
+        return .Err(.InvalidTableIndex)
+    }
+
+    let levels: [PageTableLevel; 3] = [.Pml4, .Pdpt, .Pd]
+    let current_idx = root_index
+    for d in 0..3 {
+        let eidx = page_table_index(virtual_address, levels[d])
+        let entry = tables[current_idx].entries[eidx]
+        let next_idx: u64 = if (entry & PAGE_PRESENT) == 0 {
+            let .Some(frame_idx) = alloc_pool_table(mut pool_state, mut tables) else {
+                return .Err(.TableAllocationFailed)
+            }
+            let frame_phys = pool_state.index_to_physical(frame_idx)?
+            let reference = small_page_entry(frame_phys, user)?
+            tables[current_idx].entries[eidx] = reference
+            frame_idx
+        } else {
+            if (entry & PAGE_LARGE) != 0 {
+                return .Err(.MappingConflict)
+            }
+            if user && (entry & PAGE_USER) == 0 {
+                tables[current_idx].entries[eidx] = entry | PAGE_USER
+            }
+            pool_state.physical_to_index(entry & PAGE_ADDRESS_MASK)?
+        }
+        current_idx = next_idx
+    }
+
+    let leaf_idx = pt_index(virtual_address)
+    if (tables[current_idx].entries[leaf_idx] & PAGE_PRESENT) != 0 {
+        return .Err(.MappingConflict)
+    }
+    let leaf = small_page_entry(physical_address, user)?
+    if !writable {
+        leaf &= bitnot_u64(PAGE_WRITABLE)
+    }
+    if !executable {
+        leaf |= PAGE_NO_EXECUTE
+    }
+    tables[current_idx].entries[leaf_idx] = leaf
+    .Ok(())
+}
+
+/// Translate a virtual address through a 4-level page-table hierarchy inside a table pool.
+/// Computes effective permissions as the architectural intersection across all levels.
+pub fn translate_pool(
+    pool_state: TablePoolState,
+    tables: [PageTable],
+    root_index: u64,
+    virtual_address: u64,
+) -> Result<Option<Translation>, PagingError> {
+    if !is_canonical_address(virtual_address) {
+        return .Err(.NonCanonicalAddress)
+    }
+    if root_index >= pool_state.capacity || root_index >= tables.len() {
+        return .Err(.InvalidTableIndex)
+    }
+
+    let user_ok = true
+    let write_ok = true
+    let exec_ok = true
+    let current_idx = root_index
+    let levels: [PageTableLevel; 3] = [.Pml4, .Pdpt, .Pd]
+    for d in 0..3 {
+        let level = levels[d]
+        let entry = tables[current_idx].entries[page_table_index(virtual_address, level)]
+        if (entry & PAGE_PRESENT) == 0 {
+            return .Ok(.None)
+        }
+        user_ok = user_ok && ((entry & PAGE_USER) != 0)
+        write_ok = write_ok && ((entry & PAGE_WRITABLE) != 0)
+        exec_ok = exec_ok && ((entry & PAGE_NO_EXECUTE) == 0)
+        if (entry & PAGE_LARGE) != 0 {
+            let page_size: u64 = match level {
+                .Pdpt => PAGE_SIZE_1G
+                .Pd => PAGE_SIZE_2M
+                _ => return .Err(.MappingConflict)
+            }
+            let offset_mask = page_size - 1
+            let phys_base = (entry & PAGE_ADDRESS_MASK) & bitnot_u64(offset_mask)
+            return .Ok(.Some(Translation {
+                physical_address: phys_base + (virtual_address & offset_mask),
+                page_size,
+                user_accessible: user_ok,
+                writable: write_ok,
+                executable: exec_ok,
+            }))
+        }
+        current_idx = pool_state.physical_to_index(entry & PAGE_ADDRESS_MASK)?
+    }
+
+    let leaf = tables[current_idx].entries[pt_index(virtual_address)]
+    if (leaf & PAGE_PRESENT) == 0 {
+        return .Ok(.None)
+    }
+    user_ok = user_ok && ((leaf & PAGE_USER) != 0)
+    write_ok = write_ok && ((leaf & PAGE_WRITABLE) != 0)
+    exec_ok = exec_ok && ((leaf & PAGE_NO_EXECUTE) == 0)
+    .Ok(.Some(Translation {
+        physical_address: (leaf & PAGE_ADDRESS_MASK) + page_offset(virtual_address),
+        page_size: PAGE_SIZE_4K,
+        user_accessible: user_ok,
+        writable: write_ok,
+        executable: exec_ok,
+    }))
+}
+
+/// Update user/writable/executable permission bits on an existing 4 KiB leaf mapping.
+/// Broadens parent user bits if needed without narrowing siblings.
+pub fn protect_small_page_pool(
+    pool_state: TablePoolState,
+    mut tables: [PageTable],
+    root_index: u64,
+    virtual_address: u64,
+    user: bool,
+    writable: bool,
+    executable: bool,
+) -> Result<Option<Translation>, PagingError> {
+    let old = translate_pool(pool_state, tables, root_index, virtual_address)?
+    let .Some(old_t) = old else {
+        return .Ok(.None)
+    }
+    if old_t.page_size != PAGE_SIZE_4K {
+        return .Err(.MappingConflict)
+    }
+
+    let current_idx = root_index
+    let levels: [PageTableLevel; 3] = [.Pml4, .Pdpt, .Pd]
+    for d in 0..3 {
+        let eidx = page_table_index(virtual_address, levels[d])
+        let entry = tables[current_idx].entries[eidx]
+        if (entry & PAGE_PRESENT) == 0 || (entry & PAGE_LARGE) != 0 {
+            return .Err(.MappingConflict)
+        }
+        if user && (entry & PAGE_USER) == 0 {
+            tables[current_idx].entries[eidx] = entry | PAGE_USER
+        }
+        current_idx = pool_state.physical_to_index(entry & PAGE_ADDRESS_MASK)?
+    }
+
+    let lidx = pt_index(virtual_address)
+    let leaf = tables[current_idx].entries[lidx]
+    leaf &= bitnot_u64(PAGE_USER | PAGE_WRITABLE | PAGE_NO_EXECUTE)
+    if user { leaf |= PAGE_USER }
+    if writable { leaf |= PAGE_WRITABLE }
+    if !executable { leaf |= PAGE_NO_EXECUTE }
+    tables[current_idx].entries[lidx] = leaf
+    .Ok(.Some(old_t))
+}
+
+/// Remove one present 4 KiB leaf mapping and return its physical page address.
+pub fn unmap_small_page_pool(
+    pool_state: TablePoolState,
+    mut tables: [PageTable],
+    root_index: u64,
+    virtual_address: u64,
+) -> Result<Option<u64>, PagingError> {
+    if !is_canonical_address(virtual_address) {
+        return .Err(.NonCanonicalAddress)
+    }
+    if (virtual_address % PAGE_SIZE_4K) != 0 {
+        return .Err(.MisalignedRange)
+    }
+    if root_index >= pool_state.capacity || root_index >= tables.len() {
+        return .Err(.InvalidTableIndex)
+    }
+
+    let current_idx = root_index
+    let levels: [PageTableLevel; 3] = [.Pml4, .Pdpt, .Pd]
+    for d in 0..3 {
+        let entry = tables[current_idx].entries[page_table_index(virtual_address, levels[d])]
+        if (entry & PAGE_PRESENT) == 0 {
+            return .Ok(.None)
+        }
+        if (entry & PAGE_LARGE) != 0 {
+            return .Err(.MappingConflict)
+        }
+        current_idx = pool_state.physical_to_index(entry & PAGE_ADDRESS_MASK)?
+    }
+
+    let lidx = pt_index(virtual_address)
+    let leaf = tables[current_idx].entries[lidx]
+    if (leaf & PAGE_PRESENT) == 0 {
+        return .Ok(.None)
+    }
+    tables[current_idx].entries[lidx] = 0
+    .Ok(.Some(leaf & PAGE_ADDRESS_MASK))
+}
+
+/// x86-64 Page-Fault (#PF, vector 14) hardware error-code bit flags.
+pub const PF_ERR_PRESENT: u64         = 1 << 0
+pub const PF_ERR_WRITE: u64           = 1 << 1
+pub const PF_ERR_USER: u64            = 1 << 2
+pub const PF_ERR_RESERVED_BIT: u64    = 1 << 3
+pub const PF_ERR_INSN_FETCH: u64      = 1 << 4
+pub const PF_ERR_PROTECTION_KEY: u64  = 1 << 5
+pub const PF_ERR_SHADOW_STACK: u64    = 1 << 6
+pub const PF_ERR_SGX: u64             = 1 << 15
+
+/// Decoded x86-64 page-fault error code.
+@repr(C, nopad)
+@derive(Copy, Eq, Show, Default)
+pub struct PageFaultErrorCode {
+    pub raw: u64
+    pub present: bool
+    pub write: bool
+    pub user: bool
+    pub reserved: bool
+    pub insn_fetch: bool
+    pub protection_key: bool
+    pub shadow_stack: bool
+    pub sgx: bool
+}
+
+pub fn decode_page_fault_error(code: u64) -> PageFaultErrorCode {
+    PageFaultErrorCode {
+        raw: code,
+        present: (code & PF_ERR_PRESENT) != 0,
+        write: (code & PF_ERR_WRITE) != 0,
+        user: (code & PF_ERR_USER) != 0,
+        reserved: (code & PF_ERR_RESERVED_BIT) != 0,
+        insn_fetch: (code & PF_ERR_INSN_FETCH) != 0,
+        protection_key: (code & PF_ERR_PROTECTION_KEY) != 0,
+        shadow_stack: (code & PF_ERR_SHADOW_STACK) != 0,
+        sgx: (code & PF_ERR_SGX) != 0,
+    }
+}

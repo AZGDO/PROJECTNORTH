@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Default Windows NT `SYSTEM` bootstrap hive generator.
+// Populates canonical keys and values inside the fixed-capacity `RegistryHive`
+// (13 keys incl. root <= 32, 24 values <= 64) with zero heap allocations.
+
+namespace north_cm
+
+priv fn set_dword_val(mut hive: RegistryHive, key_id: u32, name: str, v: u32) -> Result<(), RegistryError> {
+    let b: [u8; 4] = [
+        (v & 0xFF).to_u8(),
+        ((v >> 8) & 0xFF).to_u8(),
+        ((v >> 16) & 0xFF).to_u8(),
+        ((v >> 24) & 0xFF).to_u8(),
+    ]
+    hive.set_value(key_id, name, REG_DWORD, b)
+}
+
+priv fn set_ascii_sz_val(
+    mut hive: RegistryHive,
+    key_id: u32,
+    name: str,
+    value_type: u32,
+    text: str,
+) -> Result<(), RegistryError> {
+    let n: u64 = text.len()
+    if n + 1 > MAX_VALUE_BYTES {
+        return .Err(.ValueTooLarge)
+    }
+    let buf: [u8; 128] = [0; 128]
+    for i in 0..n {
+        buf[i] = text.byte(i)
+    }
+    buf[n] = 0
+    hive.set_value(key_id, name, value_type, buf[..n + 1])
+}
+
+priv fn set_service_entry(
+    mut hive: RegistryHive,
+    services_id: u32,
+    svc_name: str,
+    start_val: u32,
+    image_path: str,
+) -> Result<u32, RegistryError> {
+    let created: CreateKeyResult = hive.create_key(services_id, svc_name)?
+    set_dword_val(mut hive, created.key_id, "Start", start_val)?
+    set_dword_val(mut hive, created.key_id, "Type", 1)?
+    set_dword_val(mut hive, created.key_id, "ErrorControl", 1)?
+    set_ascii_sz_val(mut hive, created.key_id, "ImagePath", REG_EXPAND_SZ, image_path)?
+    .Ok(created.key_id)
+}
+
+/// Populates a canonical default Windows NT `SYSTEM` bootstrap hive:
+/// - `ControlSet001\Control\ProductOptions` (`ProductType = "WinNt"`)
+/// - `ControlSet001\Control\Windows` (`CSDVersion = 0`, `SystemRoot = "C:\Windows"`)
+/// - `ControlSet001\Control\Session Manager\Environment` (`SystemRoot`, `PROCESSOR_ARCHITECTURE = "AMD64"`)
+/// - `ControlSet001\Services\{Beep,Null,PartMgr,StorAhci}` (`Start`, `Type = 1`, `ErrorControl = 1`, `ImagePath`)
+/// - `Select` (`Current = 1`, `Default = 1`, `LastKnownGood = 1`)
+/// Total: 13 keys (including root), 24 values.
+pub fn build_default_system_hive(mut hive: RegistryHive) -> Result<(), RegistryError> {
+    hive.initialize()?
+
+    let prod_opts: CreateKeyResult = hive.create_key_path("\\ControlSet001\\Control\\ProductOptions")?
+    set_ascii_sz_val(mut hive, prod_opts.key_id, "ProductType", REG_SZ, "WinNt")?
+
+    let windows: CreateKeyResult = hive.create_key_path("\\ControlSet001\\Control\\Windows")?
+    set_dword_val(mut hive, windows.key_id, "CSDVersion", 0)?
+    set_ascii_sz_val(mut hive, windows.key_id, "SystemRoot", REG_SZ, "C:\\Windows")?
+
+    let env: CreateKeyResult = hive.create_key_path("\\ControlSet001\\Control\\Session Manager\\Environment")?
+    set_ascii_sz_val(mut hive, env.key_id, "SystemRoot", REG_SZ, "C:\\Windows")?
+    set_ascii_sz_val(mut hive, env.key_id, "PROCESSOR_ARCHITECTURE", REG_SZ, "AMD64")?
+
+    let services: CreateKeyResult = hive.create_key_path("\\ControlSet001\\Services")?
+    let _ = set_service_entry(mut hive, services.key_id, "Beep", 1, "\\SystemRoot\\System32\\drivers\\beep.sys")?
+    let _ = set_service_entry(mut hive, services.key_id, "Null", 1, "\\SystemRoot\\System32\\drivers\\null.sys")?
+    let _ = set_service_entry(mut hive, services.key_id, "PartMgr", 0, "System32\\drivers\\partmgr.sys")?
+    let _ = set_service_entry(mut hive, services.key_id, "StorAhci", 0, "System32\\drivers\\storahci.sys")?
+
+    let sel: CreateKeyResult = hive.create_key_path("\\Select")?
+    set_dword_val(mut hive, sel.key_id, "Current", 1)?
+    set_dword_val(mut hive, sel.key_id, "Default", 1)?
+    set_dword_val(mut hive, sel.key_id, "LastKnownGood", 1)?
+
+    .Ok(())
+}
+
+/// Builds the default NT `SYSTEM` hive, serializes it to a binary `regf`+`hbin`
+/// image in `out_img`, validates the emitted image with `inspect_regf_image`,
+/// and returns total image bytes written.
+pub fn save_and_verify_system_hive(
+    mut hive: RegistryHive,
+    mut out_img: [u8],
+) -> Result<u64, RegistryError> {
+    build_default_system_hive(mut hive)?
+    let written: u64 = save_regf_image(hive, mut out_img)?
+    let info: RegfImageInfo = inspect_regf_image(out_img[..written])?
+    if info.needs_recovery || info.bin_count == 0 {
+        return .Err(.RegistryCorrupt)
+    }
+    .Ok(written)
+}
+
+// ---------------------------------------------------------------------------
+// Boot driver discovery from `ControlSet001\Services\*`
+// ---------------------------------------------------------------------------
+
+// Official WDK service Start values
+pub const SERVICE_BOOT_START: u32 = 0
+pub const SERVICE_SYSTEM_START: u32 = 1
+pub const SERVICE_AUTO_START: u32 = 2
+pub const SERVICE_DEMAND_START: u32 = 3
+pub const SERVICE_DISABLED: u32 = 4
+
+// Official WDK service Type values
+pub const SERVICE_KERNEL_DRIVER: u32 = 1
+pub const SERVICE_FILE_SYSTEM_DRIVER: u32 = 2
+
+@derive(Copy, Eq)
+pub struct ServiceConfig {
+    pub name: FixedName
+    pub start: u32
+    pub service_type: u32
+    pub error_control: u32
+    pub image_path: [u8; 128]
+    pub image_path_len: u16
+    pub pad: u16 = 0
+}
+
+pub fn ServiceConfig.empty() -> ServiceConfig {
+    ServiceConfig {
+        name: FixedName.empty()
+        start: SERVICE_DISABLED
+        service_type: 0
+        error_control: 0
+        image_path: [0; 128]
+        image_path_len: 0
+        pad: 0
+    }
+}
+
+priv fn read_dword_val(hive: RegistryHive, key_id: u32, name: str) -> Result<u32, RegistryError> {
+    let v: RegistryValue = hive.query_value(key_id, name)?
+    v.as_u32_le()
+}
+
+priv fn name_cmp_ci(left: FixedName, right: FixedName) -> i32 {
+    let ll: u64 = left.len.to_u64()
+    let rl: u64 = right.len.to_u64()
+    let n: u64 = if ll < rl { ll } else { rl }
+    for i in 0..n {
+        let a: u16 = upcase_bmp(left.units[i])
+        let b: u16 = upcase_bmp(right.units[i])
+        if a < b {
+            return -1
+        }
+        if a > b {
+            return 1
+        }
+    }
+    if ll < rl {
+        return -1
+    }
+    if ll > rl {
+        return 1
+    }
+    0
+}
+
+/// Reads a `ServiceConfig` directly from an already-resolved service key ID.
+pub fn load_service_by_id(hive: RegistryHive, key_id: u32) -> Result<ServiceConfig, RegistryError> {
+    let info: KeyInfo = hive.query_key(key_id)?
+    let start: u32 = read_dword_val(hive, key_id, "Start")?
+    let svc_type: u32 = read_dword_val(hive, key_id, "Type")?
+    let err_ctrl: u32 = read_dword_val(hive, key_id, "ErrorControl")?
+    let cfg: ServiceConfig = ServiceConfig {
+        name: info.name
+        start: start
+        service_type: svc_type
+        error_control: err_ctrl
+        image_path: [0; 128]
+        image_path_len: 0
+        pad: 0
+    }
+    if hive.query_value(key_id, "ImagePath") is .Ok(img_val) {
+        let raw_len: u64 = img_val.data_len.to_u64()
+        let copy_len: u64 = if raw_len > 0 && img_val.data[raw_len - 1] == 0 {
+            raw_len - 1
+        } else {
+            raw_len
+        }
+        if copy_len > 128 {
+            return .Err(.BufferTooSmall)
+        }
+        for i in 0..copy_len {
+            cfg.image_path[i] = img_val.data[i]
+        }
+        cfg.image_path_len = copy_len.to_u16()
+    }
+    .Ok(cfg)
+}
+
+/// Loads a named service entry from `\ControlSet001\Services\<service_name>`
+/// (case-insensitive lookup, zero heap).
+pub fn load_service_entry(hive: RegistryHive, service_name: str) -> Result<ServiceConfig, RegistryError> {
+    let target: FixedName = FixedName.from_str(service_name)?
+    let services_id: u32 = hive.open_key("\\ControlSet001\\Services")?
+    let idx: u32 = 0
+    while true {
+        match hive.enumerate_key(services_id, idx) {
+            .Ok(child) => {
+                if FixedName.eq_with_case(child.name, target, hive.case_insensitive) {
+                    return load_service_by_id(hive, child.id)
+                }
+                idx += 1
+            }
+            .Err(.NoMoreEntries) => return .Err(.NotFound)
+            .Err(e) => return .Err(e)
+        }
+    }
+    .Err(.NotFound)
+}
+
+/// Discovers all boot-start (`Start = 0`) and system-start (`Start = 1`) drivers
+/// under `\ControlSet001\Services\*`, returning them sorted deterministically by
+/// `(Start, Name)` ascending (modeling Windows `ntoskrnl` boot driver discovery).
+pub fn load_boot_drivers(
+    hive: RegistryHive,
+    mut out: [ServiceConfig],
+) -> Result<u64, RegistryError> {
+    let services_id: u32 = hive.open_key("\\ControlSet001\\Services")?
+    let count: u64 = 0
+    let idx: u32 = 0
+    while true {
+        match hive.enumerate_key(services_id, idx) {
+            .Ok(child) => {
+                idx += 1
+                if load_service_by_id(hive, child.id) is .Ok(cfg) {
+                    if cfg.start == SERVICE_BOOT_START || cfg.start == SERVICE_SYSTEM_START {
+                        if count >= out.len() {
+                            return .Err(.BufferTooSmall)
+                        }
+                        out[count] = cfg
+                        count += 1
+                    }
+                }
+            }
+            .Err(.NoMoreEntries) => break
+            .Err(e) => return .Err(e)
+        }
+    }
+    // Insertion sort ascending by (start, case-insensitive service name).
+    for i in 1..count {
+        let cur: ServiceConfig = out[i]
+        let j: u64 = i
+        while j > 0 {
+            let prev: ServiceConfig = out[j - 1]
+            let greater: bool = (prev.start > cur.start)
+                || (prev.start == cur.start && name_cmp_ci(prev.name, cur.name) > 0)
+            if !greater {
+                break
+            }
+            out[j] = prev
+            j -= 1
+        }
+        out[j] = cur
+    }
+    .Ok(count)
+}

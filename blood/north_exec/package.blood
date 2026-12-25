@@ -1,0 +1,17 @@
+Package {
+    name: "north_exec"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "north_abi", source: .Path { path: "../north_abi" } }
+        Dep { name: "north_hal", source: .Path { path: "../north_hal" } }
+        Dep { name: "north_cm", source: .Path { path: "../north_cm" } }
+        Dep { name: "north_mm", source: .Path { path: "../north_mm" } }
+        Dep { name: "north_ke", source: .Path { path: "../north_ke" } }
+        Dep { name: "north_ob", source: .Path { path: "../north_ob" } }
+        Dep { name: "north_se", source: .Path { path: "../north_se" } }
+        Dep { name: "north_io", source: .Path { path: "../north_io" } }
+        Dep { name: "north_ps", source: .Path { path: "../north_ps" } }
+        Dep { name: "north_alpc", source: .Path { path: "../north_alpc" } }
+        Dep { name: "north_misc", source: .Path { path: "../north_misc" } }
+    ]
+}

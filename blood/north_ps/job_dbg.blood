@@ -1,0 +1,558 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap NT Job Object & Debug Object tables.
+
+namespace north_ps
+
+pub const MAX_JOBS: u64 = 8
+pub const MAX_JOB_MEMBERS: u64 = 8
+pub const MAX_DEBUG_OBJECTS: u64 = 8
+pub const MAX_DEBUG_ATTACHED: u64 = 8
+pub const MAX_DEBUG_EVENTS: u64 = 8
+
+// ---------------------------------------------------------------------------
+// Job objects
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct JobObject {
+    pub in_use: bool
+    pub terminated: bool
+    pub job_id: u64
+    pub member_pids: [u64; 8]
+    pub member_count: u32
+    pub active_limit: u32
+    pub limit_flags: u32
+    pub ui_restrictions: u32
+    pub total_terminated: u32
+    pub job_set_level: u32
+    pub exit_status: u32
+    pub pad0: u32
+    pub ref_count: u32
+    pub name: PsFixedName
+}
+
+pub fn JobObject.empty() -> JobObject {
+    JobObject {
+        in_use: false,
+        terminated: false,
+        job_id: 0,
+        member_pids: [0; 8],
+        member_count: 0,
+        active_limit: 0,
+        limit_flags: 0,
+        ui_restrictions: 0,
+        total_terminated: 0,
+        job_set_level: 0,
+        exit_status: 0,
+        pad0: 0,
+        ref_count: 0,
+        name: PsFixedName.empty(),
+    }
+}
+
+@derive(Copy, Eq)
+pub struct JobTable {
+    pub slots: [JobObject; 8]
+    pub next_job_id: u64
+}
+
+pub fn JobTable.new() -> JobTable {
+    JobTable {
+        slots: [JobObject.empty(); 8],
+        next_job_id: 1,
+    }
+}
+
+pub fn JobTable.find_slot(tbl: JobTable, job_id: u64) -> Option<u64> {
+    for i in 0..MAX_JOBS {
+        if tbl.slots[i].in_use && tbl.slots[i].job_id == job_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn JobTable.find_by_name(tbl: JobTable, name: PsFixedName) -> Option<u64> {
+    if name.len == 0 {
+        return .None
+    }
+    for i in 0..MAX_JOBS {
+        if tbl.slots[i].in_use && tbl.slots[i].name == name {
+            return .Some(tbl.slots[i].job_id)
+        }
+    }
+    .None
+}
+
+pub fn JobTable.create(mut tbl: JobTable, name: PsFixedName) -> Result<u64, u32> {
+    let free: u64 = INVALID_SLOT
+    for i in 0..MAX_JOBS {
+        if !tbl.slots[i].in_use {
+            free = i
+            break
+        }
+    }
+    if free == INVALID_SLOT {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let id: u64 = tbl.next_job_id
+    tbl.next_job_id += 1
+    let job: JobObject = JobObject.empty()
+    job.in_use = true
+    job.job_id = id
+    job.ref_count = 1
+    job.name = name
+    tbl.slots[free] = job
+    .Ok(id)
+}
+
+pub fn JobTable.open(
+    mut tbl: JobTable,
+    name: PsFixedName,
+    desired_access: u32,
+    allowed_access: u32
+) -> Result<u64, u32> {
+    let .Some(job_id) = JobTable.find_by_name(tbl, name) else {
+        return .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+    }
+    if (desired_access & allowed_access) != desired_access {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let .Some(slot) = JobTable.find_slot(tbl, job_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    tbl.slots[slot].ref_count += 1
+    .Ok(job_id)
+}
+
+pub fn JobTable.create_job_set(mut tbl: JobTable, count: u32, levels: [u32]) -> Result<u32, u32> {
+    if count == 0 || levels.len() < count.to_u64() {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if count.to_u64() > MAX_JOBS {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    for i in 0..count.to_u64() {
+        let .Ok(job_id) = JobTable.create(mut tbl, PsFixedName.empty()) else {
+            return .Err(STATUS_INSUFFICIENT_RESOURCES)
+        }
+        let .Some(slot) = JobTable.find_slot(tbl, job_id) else {
+            return .Err(STATUS_UNSUCCESSFUL)
+        }
+        tbl.slots[slot].job_set_level = levels[i]
+    }
+    .Ok(count)
+}
+
+pub fn JobTable.assign_process(
+    mut tbl: JobTable,
+    job_id: u64,
+    pid: u64,
+    granted: u32
+) -> u32 {
+    if (granted & JOB_OBJECT_ASSIGN_PROCESS) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    let .Some(slot) = JobTable.find_slot(tbl, job_id) else {
+        return STATUS_INVALID_HANDLE
+    }
+    if tbl.slots[slot].terminated {
+        return STATUS_PROCESS_IS_TERMINATING
+    }
+    let cnt: u64 = tbl.slots[slot].member_count.to_u64()
+    for i in 0..cnt {
+        if tbl.slots[slot].member_pids[i] == pid {
+            return STATUS_ACCESS_DENIED
+        }
+    }
+    if tbl.slots[slot].active_limit > 0 && tbl.slots[slot].member_count >= tbl.slots[slot].active_limit {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    if cnt >= MAX_JOB_MEMBERS {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    tbl.slots[slot].member_pids[cnt] = pid
+    tbl.slots[slot].member_count += 1
+    STATUS_SUCCESS
+}
+
+pub fn JobTable.is_process_in_job(tbl: JobTable, job_id: u64, pid: u64) -> u32 {
+    if job_id == 0 {
+        for j in 0..MAX_JOBS {
+            if !tbl.slots[j].in_use { continue }
+            let cnt: u64 = tbl.slots[j].member_count.to_u64()
+            for i in 0..cnt {
+                if tbl.slots[j].member_pids[i] == pid {
+                    return STATUS_PROCESS_IN_JOB
+                }
+            }
+        }
+        return STATUS_PROCESS_NOT_IN_JOB
+    }
+    let .Some(slot) = JobTable.find_slot(tbl, job_id) else {
+        return STATUS_INVALID_HANDLE
+    }
+    let cnt: u64 = tbl.slots[slot].member_count.to_u64()
+    for i in 0..cnt {
+        if tbl.slots[slot].member_pids[i] == pid {
+            return STATUS_PROCESS_IN_JOB
+        }
+    }
+    STATUS_PROCESS_NOT_IN_JOB
+}
+
+pub fn JobTable.set_information(
+    mut tbl: JobTable,
+    job_id: u64,
+    granted: u32,
+    info_class: u32,
+    input: [u8],
+    in_len: u64
+) -> u32 {
+    if (granted & JOB_OBJECT_SET_ATTRIBUTES) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    let .Some(slot) = JobTable.find_slot(tbl, job_id) else {
+        return STATUS_INVALID_HANDLE
+    }
+    if input.len() < in_len {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    match info_class {
+        2 => {
+            // BasicLimitInformation: active_limit at +0 (u32), limit_flags at +4 (u32)
+            if in_len < 8 { return STATUS_INFO_LENGTH_MISMATCH }
+            tbl.slots[slot].active_limit = read_u32_le(input, 0)
+            tbl.slots[slot].limit_flags = read_u32_le(input, 4)
+            STATUS_SUCCESS
+        }
+        4 => {
+            // BasicUiRestrictions
+            if in_len != 4 { return STATUS_INFO_LENGTH_MISMATCH }
+            tbl.slots[slot].ui_restrictions = read_u32_le(input, 0)
+            STATUS_SUCCESS
+        }
+        _ => STATUS_INVALID_INFO_CLASS
+    }
+}
+
+pub fn JobTable.query_information(
+    tbl: JobTable,
+    job_id: u64,
+    granted: u32,
+    info_class: u32,
+    mut out: [u8],
+    out_len: u64
+) -> Result<u32, u32> {
+    if (granted & JOB_OBJECT_QUERY) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let .Some(slot) = JobTable.find_slot(tbl, job_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if out.len() < out_len {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let j: JobObject = tbl.slots[slot]
+    match info_class {
+        1 => {
+            // BasicAccountingInformation (48B subset)
+            if out_len < 48 { return .Err(STATUS_INFO_LENGTH_MISMATCH) }
+            zero_bytes(mut out, 0, 48)
+            write_u32_le(mut out, 32, j.member_count)
+            write_u32_le(mut out, 36, j.member_count)
+            write_u32_le(mut out, 40, j.total_terminated)
+            .Ok(48)
+        }
+        2 => {
+            if out_len < 8 { return .Err(STATUS_INFO_LENGTH_MISMATCH) }
+            write_u32_le(mut out, 0, j.active_limit)
+            write_u32_le(mut out, 4, j.limit_flags)
+            .Ok(8)
+        }
+        3 => {
+            // BasicProcessIdList: count at +0 (u32), assigned at +4 (u32), pids u64[] at +8
+            let req: u64 = 8 + j.member_count.to_u64() * 8
+            if out_len < req { return .Err(STATUS_BUFFER_TOO_SMALL) }
+            write_u32_le(mut out, 0, j.member_count)
+            write_u32_le(mut out, 4, j.member_count)
+            for i in 0..j.member_count.to_u64() {
+                write_u64_le(mut out, 8 + i * 8, j.member_pids[i])
+            }
+            .Ok(req.to_u32())
+        }
+        4 => {
+            if out_len != 4 { return .Err(STATUS_INFO_LENGTH_MISMATCH) }
+            write_u32_le(mut out, 0, j.ui_restrictions)
+            .Ok(4)
+        }
+        _ => .Err(STATUS_INVALID_INFO_CLASS)
+    }
+}
+
+pub fn JobTable.terminate(mut tbl: JobTable, job_id: u64, granted: u32, exit_status: u32) -> Result<u32, u32> {
+    if (granted & JOB_OBJECT_TERMINATE) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let .Some(slot) = JobTable.find_slot(tbl, job_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let killed: u32 = tbl.slots[slot].member_count
+    tbl.slots[slot].terminated = true
+    tbl.slots[slot].exit_status = exit_status
+    tbl.slots[slot].total_terminated += killed
+    tbl.slots[slot].member_count = 0
+    .Ok(killed)
+}
+
+// ---------------------------------------------------------------------------
+// Debug objects
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct DebugEventRecord {
+    pub valid: bool
+    pub code: u32
+    pub pid: u64
+    pub tid: u64
+    pub param0: u64
+}
+
+pub fn DebugEventRecord.empty() -> DebugEventRecord {
+    DebugEventRecord { valid: false, code: 0, pid: 0, tid: 0, param0: 0 }
+}
+
+@derive(Copy, Eq)
+pub struct DebugObject {
+    pub in_use: bool
+    pub debug_id: u64
+    pub flags: u32
+    pub attached_count: u32
+    pub attached_pids: [u64; 8]
+    pub events: [DebugEventRecord; 8]
+    pub event_head: u32
+    pub event_count: u32
+    pub last_continue_status: u32
+    pub pad0: u32
+}
+
+pub fn DebugObject.empty() -> DebugObject {
+    DebugObject {
+        in_use: false,
+        debug_id: 0,
+        flags: 0,
+        attached_count: 0,
+        attached_pids: [0; 8],
+        events: [DebugEventRecord.empty(); 8],
+        event_head: 0,
+        event_count: 0,
+        last_continue_status: 0,
+        pad0: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct DebugTable {
+    pub slots: [DebugObject; 8]
+    pub next_debug_id: u64
+}
+
+pub fn DebugTable.new() -> DebugTable {
+    DebugTable {
+        slots: [DebugObject.empty(); 8],
+        next_debug_id: 1,
+    }
+}
+
+pub fn DebugTable.find_slot(tbl: DebugTable, debug_id: u64) -> Option<u64> {
+    for i in 0..MAX_DEBUG_OBJECTS {
+        if tbl.slots[i].in_use && tbl.slots[i].debug_id == debug_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn DebugTable.create(mut tbl: DebugTable, flags: u32) -> Result<u64, u32> {
+    let free: u64 = INVALID_SLOT
+    for i in 0..MAX_DEBUG_OBJECTS {
+        if !tbl.slots[i].in_use {
+            free = i
+            break
+        }
+    }
+    if free == INVALID_SLOT {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let id: u64 = tbl.next_debug_id
+    tbl.next_debug_id += 1
+    let d: DebugObject = DebugObject.empty()
+    d.in_use = true
+    d.debug_id = id
+    d.flags = flags
+    tbl.slots[free] = d
+    .Ok(id)
+}
+
+pub fn DebugTable.attach(mut tbl: DebugTable, debug_id: u64, pid: u64, granted: u32) -> u32 {
+    if (granted & DEBUG_PROCESS_ASSIGN) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    let .Some(slot) = DebugTable.find_slot(tbl, debug_id) else {
+        return STATUS_INVALID_HANDLE
+    }
+    let cnt: u64 = tbl.slots[slot].attached_count.to_u64()
+    for i in 0..cnt {
+        if tbl.slots[slot].attached_pids[i] == pid {
+            return STATUS_PORT_ALREADY_SET
+        }
+    }
+    if cnt >= MAX_DEBUG_ATTACHED {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    tbl.slots[slot].attached_pids[cnt] = pid
+    tbl.slots[slot].attached_count += 1
+    STATUS_SUCCESS
+}
+
+pub fn DebugTable.remove(mut tbl: DebugTable, debug_id: u64, pid: u64, granted: u32) -> u32 {
+    if (granted & DEBUG_PROCESS_ASSIGN) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    let .Some(slot) = DebugTable.find_slot(tbl, debug_id) else {
+        return STATUS_INVALID_HANDLE
+    }
+    let cnt: u64 = tbl.slots[slot].attached_count.to_u64()
+    for i in 0..cnt {
+        if tbl.slots[slot].attached_pids[i] == pid {
+            let last: u64 = cnt - 1
+            tbl.slots[slot].attached_pids[i] = tbl.slots[slot].attached_pids[last]
+            tbl.slots[slot].attached_pids[last] = 0
+            tbl.slots[slot].attached_count -= 1
+            return STATUS_SUCCESS
+        }
+    }
+    STATUS_PORT_DISCONNECTED
+}
+
+pub fn DebugTable.queue_state_change(
+    mut tbl: DebugTable,
+    debug_id: u64,
+    code: u32,
+    pid: u64,
+    tid: u64,
+    param0: u64
+) -> u32 {
+    let .Some(slot) = DebugTable.find_slot(tbl, debug_id) else {
+        return STATUS_INVALID_HANDLE
+    }
+    if tbl.slots[slot].event_count.to_u64() >= MAX_DEBUG_EVENTS {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    let idx: u64 = (tbl.slots[slot].event_head.to_u64() + tbl.slots[slot].event_count.to_u64()) % MAX_DEBUG_EVENTS
+    tbl.slots[slot].events[idx] = DebugEventRecord {
+        valid: true,
+        code: code,
+        pid: pid,
+        tid: tid,
+        param0: param0,
+    }
+    tbl.slots[slot].event_count += 1
+    STATUS_SUCCESS
+}
+
+pub fn DebugTable.wait_state_change(
+    mut tbl: DebugTable,
+    debug_id: u64,
+    granted: u32
+) -> Result<DebugEventRecord, u32> {
+    if (granted & DEBUG_READ_EVENT) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let .Some(slot) = DebugTable.find_slot(tbl, debug_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if tbl.slots[slot].event_count == 0 {
+        return .Err(STATUS_TIMEOUT)
+    }
+    let head: u64 = tbl.slots[slot].event_head.to_u64()
+    let rec: DebugEventRecord = tbl.slots[slot].events[head]
+    tbl.slots[slot].events[head] = DebugEventRecord.empty()
+    tbl.slots[slot].event_head = ((head + 1) % MAX_DEBUG_EVENTS).to_u32()
+    tbl.slots[slot].event_count -= 1
+    .Ok(rec)
+}
+
+pub fn DebugTable.continue_event(
+    mut tbl: DebugTable,
+    debug_id: u64,
+    pid: u64,
+    continue_status: u32,
+    granted: u32
+) -> u32 {
+    if (granted & DEBUG_READ_EVENT) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    let .Some(slot) = DebugTable.find_slot(tbl, debug_id) else {
+        return STATUS_INVALID_HANDLE
+    }
+    let valid_status: bool = continue_status == DBG_CONTINUE
+        || continue_status == DBG_EXCEPTION_NOT_HANDLED
+        || continue_status == DBG_TERMINATE_THREAD
+        || continue_status == DBG_TERMINATE_PROCESS
+        || continue_status == DBG_REPLY_LATER
+    if !valid_status {
+        return STATUS_INVALID_PARAMETER
+    }
+    let found: bool = false
+    let cnt: u64 = tbl.slots[slot].attached_count.to_u64()
+    for i in 0..cnt {
+        if tbl.slots[slot].attached_pids[i] == pid {
+            found = true
+            break
+        }
+    }
+    if !found {
+        return STATUS_PORT_DISCONNECTED
+    }
+    tbl.slots[slot].last_continue_status = continue_status
+    STATUS_SUCCESS
+}
+
+pub fn DebugTable.set_information(
+    mut tbl: DebugTable,
+    debug_id: u64,
+    granted: u32,
+    info_class: u32,
+    input: [u8],
+    in_len: u64
+) -> u32 {
+    if (granted & DEBUG_SET_INFORMATION) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    let .Some(slot) = DebugTable.find_slot(tbl, debug_id) else {
+        return STATUS_INVALID_HANDLE
+    }
+    if input.len() < in_len {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    match info_class {
+        1 => {
+            // DebugObjectKillProcessOnExitInformation (u32, 0 or 1)
+            if in_len != 4 {
+                return STATUS_INFO_LENGTH_MISMATCH
+            }
+            let val: u32 = read_u32_le(input, 0)
+            if val > 1 {
+                return STATUS_INVALID_PARAMETER
+            }
+            if val != 0 {
+                tbl.slots[slot].flags = tbl.slots[slot].flags | 1
+            } else {
+                tbl.slots[slot].flags = tbl.slots[slot].flags & 0xFFFF_FFFE
+            }
+            STATUS_SUCCESS
+        }
+        _ => STATUS_INVALID_INFO_CLASS
+    }
+}

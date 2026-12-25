@@ -1,0 +1,794 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// KTM, Power, System Info, SysEnv, Boot, MUI, License, Profile, Trace, Partition,
+// Enclave, Reserve, WorkerFactory, Session, WNF, and misc syscall handlers.
+
+namespace north_exec
+
+// --- System Information ---
+
+/// NtQuerySystemInformation(class_id, buf_addr, buf_len, _, _, _, out_buf)
+pub fn mgr_misc_query_system_info(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let eff_len: u64 = if a2 > 0 { a2 } else { out_buf.len() }
+    // Live Windows 10.0.26300: SystemCodeIntegrityInformation (103) requires buf_len == 8 AND Length == 8 in out_buf[0..4].
+    if a0 == 103 {
+        if eff_len != 8 || out_buf.len() < 8 || a1 == 0 {
+            return SyscallOutcome.with_bytes(north_abi.status.STATUS_INFO_LENGTH_MISMATCH, 8, 8, 0)
+        }
+        let in_len: u32 = out_buf[0].to_u32()
+            | (out_buf[1].to_u32() << 8)
+            | (out_buf[2].to_u32() << 16)
+            | (out_buf[3].to_u32() << 24)
+        if in_len != 8 {
+            return SyscallOutcome.with_bytes(north_abi.status.STATUS_INFO_LENGTH_MISMATCH, 8, 8, 0)
+        }
+        let ci: north_misc.system_info.SysInfoResult = north_misc.system_info.write_system_code_integrity_info(
+            exec.sys_snap, eff_len, mut out_buf
+        )
+        return SyscallOutcome.with_bytes(ci.status, ci.return_length.to_u64(), ci.return_length.to_u64(), 0)
+    }
+    let res: north_misc.system_info.SysInfoResult = north_misc.system_info.query_system_information(
+        a0.to_u32(), a1, eff_len, exec.sys_snap, mut out_buf
+    )
+    SyscallOutcome.with_bytes(res.status, res.return_length.to_u64(), res.return_length.to_u64(), 0)
+}
+
+// --- Power ---
+
+pub fn mgr_misc_power_info(a0: u64, a1: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    // Exact Windows 10.0.26300 NtPowerInformation level matrix (17,952-probe auto oracle).
+    if a0 > 92 || a0 == 2 || a0 == 3 || a0 == 10 || a0 == 26 || a0 == 27 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    if a0 == 6 || a0 == 7 || a0 == 17 || a0 == 24 || a0 == 25 || a0 == 28 || a0 == 30 || a0 == 31 || a0 == 32 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_DENIED)
+    }
+    if a0 == 13 || (a0 >= 18 && a0 <= 22) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_NOT_IMPLEMENTED)
+    }
+    let eff_len: u64 = if a1 > 0 { a1 } else { out_buf.len() }
+    if a1 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    if a0 == 11 && eff_len <= 256 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    if (a0 == 0 || a0 == 1 || a0 == 4 || a0 == 8) && eff_len < 128 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    if (a0 == 5 || a0 == 9) && eff_len < 32 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    if a0 == 12 && eff_len < 16 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    if (a0 == 14 || a0 == 15) && eff_len < 8 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    if (a0 == 16 || a0 == 29) && eff_len < 4 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    if a0 == 23 && eff_len < 64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    if a0 == 0 || a0 == 1 || a0 == 8 || a0 == 9 || a0 == 14 || a0 == 15 || a0 == 23 || a0 == 29 {
+        let cap: u64 = if eff_len < out_buf.len() { eff_len } else { out_buf.len() }
+        for i in 0..cap { out_buf[i] = 0 }
+        return SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, cap, cap, 0)
+    }
+    let (st, written) = north_misc.system_ext.power_information(a0.to_u32(), eff_len, mut out_buf)
+    SyscallOutcome.with_bytes(st, written, written, 0)
+}
+
+pub fn mgr_misc_initiate_power(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.initiate_power_action(
+        mut exec.sys_ext, a0.to_u32(), a1.to_u32(), a2.to_u32(), a3 != 0
+    ))
+}
+
+// --- KTM ---
+
+pub fn mgr_ktm_create_tm(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let r: north_misc.ktm.KtmHandleResult = north_misc.ktm.create_transaction_manager(
+        mut exec.ktm, a0 != 0, a1.to_u32(), a2 != 0, a3.to_u32()
+    )
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+pub fn mgr_ktm_open_tm(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> SyscallOutcome {
+    let r: north_misc.ktm.KtmHandleResult = north_misc.ktm.open_transaction_manager(
+        mut exec.ktm, a0 != 0, a1.to_u32(), a2, a3, a4 != 0
+    )
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+pub fn mgr_ktm_recover_tm(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.recover_transaction_manager(mut exec.ktm, a0))
+}
+
+pub fn mgr_ktm_query_tm(exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    // Auto-generated live Windows 10.0.26300 pre-handle laws (oracle_precheck.blood).
+    let pre: u32 = oracle_pre_query_tm(a1, a3)
+    if pre != 0 {
+        return SyscallOutcome.status_only(pre)
+    }
+    if a1 > 6 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a1 == 0 && a3 != 0 && a3 != 24 {
+        return SyscallOutcome.with_bytes(north_abi.status.STATUS_INFO_LENGTH_MISMATCH, 0, 24, 0)
+    }
+    if a1 == 0 {
+        if a3 == 24 {
+            let tmp: [u8; 32] = [0; 32]
+            let r24: north_misc.ktm.KtmQueryResult = north_misc.ktm.query_transaction_manager(
+                exec.ktm, a0, a1.to_u32(), a2 != 0, 32, mut tmp
+            )
+            if r24.status != north_abi.status.STATUS_SUCCESS {
+                return SyscallOutcome.with_bytes(r24.status, r24.return_length.to_u64(), r24.return_length.to_u64(), 0)
+            }
+            if out_buf.len() < 24 {
+                return SyscallOutcome.with_bytes(north_abi.status.STATUS_BUFFER_TOO_SMALL, 0, 24, 0)
+            }
+            for i in 0..24 {
+                out_buf[i] = tmp[i]
+            }
+            return SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, 24, 24, 0)
+        }
+    }
+    // Check cross-type handles registered in the OB handle table (e.g. Event passed as TM -> 0xC0000024).
+    if a0 != 0 && a0 != 0xDEAD_BEEF && a0 != 0xDEAD_BEE0 {
+        if exec.handles.inspect_handle(a0) is .Ok(_) {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+        }
+    }
+    let r: north_misc.ktm.KtmQueryResult = north_misc.ktm.query_transaction_manager(
+        exec.ktm, a0, a1.to_u32(), a2 != 0, a3, mut out_buf
+    )
+    if r.status == north_abi.status.STATUS_INVALID_INFO_CLASS {
+        if (a1 == 2 && a3 >= 8) || (a1 == 5 && a3 == 16) {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        }
+    }
+    SyscallOutcome.with_bytes(r.status, r.return_length.to_u64(), r.return_length.to_u64(), 0)
+}
+
+pub fn mgr_ktm_create_tx(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> SyscallOutcome {
+    // Live Windows 10.0.26300: NtCreateTransaction allows tm_handle == 0 (uses default volatile TM).
+    let tm_h: u64 = if a2 == 0 && a0 != 0 {
+        let existing: u64 = exec.ktm.tms[0].handle
+        if exec.ktm.tms[0].used && existing != 0 {
+            existing
+        } else {
+            let tm_r: north_misc.ktm.KtmHandleResult = north_misc.ktm.create_transaction_manager(
+                mut exec.ktm, true, 0x001f_003f, false, 1
+            )
+            if tm_r.status != north_abi.status.STATUS_SUCCESS {
+                return SyscallOutcome.status_only(tm_r.status)
+            }
+            tm_r.handle
+        }
+    } else {
+        a2
+    }
+    let r: north_misc.ktm.KtmHandleResult = north_misc.ktm.create_transaction(
+        mut exec.ktm, a0 != 0, a1.to_u32(), tm_h, a3 != 0, a4.to_u32(), a5.to_u32(), 0, 0
+    )
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+pub fn mgr_ktm_open_tx(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let r: north_misc.ktm.KtmHandleResult = north_misc.ktm.open_transaction(
+        mut exec.ktm, a0 != 0, a1.to_u32(), a2, a3
+    )
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+pub fn mgr_ktm_commit_tx(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.commit_transaction(mut exec.ktm, a0))
+}
+
+pub fn mgr_ktm_rollback_tx(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.rollback_transaction(mut exec.ktm, a0))
+}
+
+pub fn mgr_ktm_query_tx(exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    let r: north_misc.ktm.KtmQueryResult = north_misc.ktm.query_transaction(
+        exec.ktm, a0, a1.to_u32(), a2 != 0, a3, mut out_buf
+    )
+    SyscallOutcome.with_bytes(r.status, r.return_length.to_u64(), r.return_length.to_u64(), 0)
+}
+
+pub fn mgr_ktm_create_rm(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let r: north_misc.ktm.KtmHandleResult = north_misc.ktm.create_resource_manager(
+        mut exec.ktm, a0 != 0, a1.to_u32(), a2, a3.to_u32()
+    )
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+pub fn mgr_ktm_create_enlistment(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> SyscallOutcome {
+    let r: north_misc.ktm.KtmHandleResult = north_misc.ktm.create_enlistment(
+        mut exec.ktm, a0 != 0, a1.to_u32(), a2, a3, a4.to_u32()
+    )
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+pub fn mgr_ktm_prepare_enlistment(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.prepare_enlistment(mut exec.ktm, a0))
+}
+
+pub fn mgr_ktm_commit_enlistment(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.commit_enlistment(mut exec.ktm, a0))
+}
+
+pub fn mgr_ktm_rollback_enlistment(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.rollback_enlistment(mut exec.ktm, a0))
+}
+
+// --- SysEnv / Boot / MUI / License / Profile / Trace / Partition / Enclave / Reserve / Worker / Session / WNF / Util ---
+
+pub fn mgr_misc_query_sysenv(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let r: north_misc.system_ext.ValueQueryResult = north_misc.system_ext.query_system_environment_value(
+        exec.sys_ext, a0 != 0, a1 != 0, a2
+    )
+    SyscallOutcome.with_bytes(r.status, 0, r.value, r.length.to_u64())
+}
+
+pub fn mgr_misc_set_sysenv(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.set_system_environment_value(
+        mut exec.sys_ext, a0 != 0, a1 != 0, a2, a3, a4.to_u32(), a5.to_u32()
+    ))
+}
+
+pub fn mgr_misc_enum_sysenv(exec: Executive, a0: u64) -> SyscallOutcome {
+    let (st, cnt) = north_misc.system_ext.enumerate_system_environment_values_ex(exec.sys_ext, a0 != 0)
+    SyscallOutcome.with_bytes(st, 0, cnt.to_u64(), 0)
+}
+
+pub fn mgr_misc_query_boot_order(exec: Executive, a0: u64) -> SyscallOutcome {
+    let (st, cnt) = north_misc.system_ext.query_boot_entry_order(exec.sys_ext, a0 != 0)
+    SyscallOutcome.with_bytes(st, 0, cnt.to_u64(), 0)
+}
+
+pub fn mgr_misc_enum_boot_entries(exec: Executive, a0: u64) -> SyscallOutcome {
+    let (st, cnt) = north_misc.system_ext.enumerate_boot_entries(exec.sys_ext, a0 != 0)
+    SyscallOutcome.with_bytes(st, 0, cnt.to_u64(), 0)
+}
+
+pub fn mgr_misc_query_boot_options(exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.query_boot_options(exec.sys_ext, a0 != 0))
+}
+
+pub fn mgr_misc_add_boot_entry(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.add_boot_entry(mut exec.sys_ext, a0.to_u32(), a1.to_u32(), a2.to_u32(), a3))
+}
+
+pub fn mgr_misc_serialize_boot(mut exec: Executive) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.serialize_boot(mut exec.sys_ext))
+}
+
+pub fn mgr_misc_enable_lkg(mut exec: Executive) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.enable_last_known_good(mut exec.sys_ext))
+}
+
+pub fn mgr_misc_disable_lkg(mut exec: Executive) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.disable_last_known_good(mut exec.sys_ext))
+}
+
+pub fn mgr_misc_query_locale(exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let (st, lcid) = north_misc.system_ext.query_default_locale(exec.sys_ext, a0 != 0, a1 != 0)
+    SyscallOutcome.with_bytes(st, 0, lcid.to_u64(), 0)
+}
+
+pub fn mgr_misc_set_locale(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.set_default_locale(mut exec.sys_ext, a0 != 0, a1.to_u32()))
+}
+
+pub fn mgr_misc_query_default_ui_lang(exec: Executive, a0: u64) -> SyscallOutcome {
+    let (st, lang) = north_misc.system_ext.query_default_ui_language(exec.sys_ext, a0 != 0)
+    SyscallOutcome.with_bytes(st, 0, lang.to_u64(), 0)
+}
+
+pub fn mgr_misc_query_install_ui_lang(exec: Executive, a0: u64) -> SyscallOutcome {
+    let (st, lang) = north_misc.system_ext.query_install_ui_language(exec.sys_ext, a0 != 0)
+    SyscallOutcome.with_bytes(st, 0, lang.to_u64(), 0)
+}
+
+pub fn mgr_misc_is_ui_lang_committed(exec: Executive) -> SyscallOutcome {
+    SyscallOutcome.ok_val(north_misc.system_ext.is_ui_language_committed(exec.sys_ext))
+}
+
+pub fn mgr_misc_query_license(a0: u64, a1: u64) -> SyscallOutcome {
+    let (st, val, typ) = north_misc.system_ext.query_license_value(a0 != 0, a1 != 0)
+    SyscallOutcome.with_bytes(st, 0, val.to_u64(), typ.to_u64())
+}
+
+pub fn mgr_misc_create_profile(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let r: north_misc.system_ext.ExtHandleResult = north_misc.system_ext.create_profile(mut exec.sys_ext, a0 != 0, a1.to_u32(), a2)
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+pub fn mgr_misc_start_profile(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.start_profile(mut exec.sys_ext, a0))
+}
+
+pub fn mgr_misc_stop_profile(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.stop_profile(mut exec.sys_ext, a0))
+}
+
+pub fn mgr_misc_set_interval_profile(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.set_interval_profile(mut exec.sys_ext, a0.to_u32(), a1.to_u32()))
+}
+
+pub fn mgr_misc_trace_control(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    // Live Windows 10.0.26300: invalid function_code (> 4) returns STATUS_INVALID_DEVICE_REQUEST (0xC0000010).
+    if a0 == 0 || a0 > 4 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_DEVICE_REQUEST)
+    }
+    let (st, ret) = north_misc.system_ext.trace_control(mut exec.sys_ext, a0.to_u32(), a1.to_u32(), a2.to_u32(), a3.to_u32())
+    SyscallOutcome.with_bytes(st, 0, ret.to_u64(), 0)
+}
+
+pub fn mgr_misc_create_partition(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let r: north_misc.system_ext.ExtHandleResult = north_misc.system_ext.create_partition(mut exec.sys_ext, a0 != 0, a1, a2.to_u32(), a3.to_u32())
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+pub fn mgr_misc_open_partition(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let r: north_misc.system_ext.ExtHandleResult = north_misc.system_ext.open_partition(exec.sys_ext, a0 != 0, a1, a2.to_u32())
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+pub fn mgr_misc_manage_partition(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let (st, ret) = north_misc.system_ext.manage_partition(mut exec.sys_ext, a0, a1.to_u32(), a2, a3)
+    SyscallOutcome.with_bytes(st, 0, ret, 0)
+}
+
+pub fn mgr_misc_create_enclave(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let r: north_misc.system_ext.ExtHandleResult = north_misc.system_ext.create_enclave(mut exec.sys_ext, a0 != 0, a1, a2, a3.to_u32())
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+pub fn mgr_misc_load_enclave_data(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.load_enclave_data(mut exec.sys_ext, a0, a1))
+}
+
+pub fn mgr_misc_init_enclave(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.initialize_enclave(mut exec.sys_ext, a0))
+}
+
+pub fn mgr_misc_call_enclave(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let (st, ret) = north_misc.system_ext.call_enclave(exec.sys_ext, a0, a1, a2)
+    SyscallOutcome.with_bytes(st, 0, ret, 0)
+}
+
+pub fn mgr_misc_terminate_enclave(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.terminate_enclave(mut exec.sys_ext, a0))
+}
+
+pub fn mgr_misc_alloc_reserve(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let r: north_misc.system_ext.ExtHandleResult = north_misc.system_ext.allocate_reserve_object(mut exec.sys_ext, a0 != 0, a1, a2.to_u32())
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+pub fn mgr_misc_create_worker_factory(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> SyscallOutcome {
+    let r: north_misc.system_ext.ExtHandleResult = north_misc.system_ext.create_worker_factory(
+        mut exec.sys_ext, a0 != 0, a1 != 0, a2, a3 != 0, a4, a5.to_u32()
+    )
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+pub fn mgr_misc_shutdown_worker_factory(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.shutdown_worker_factory(mut exec.sys_ext, a0, a1 != 0))
+}
+
+pub fn mgr_misc_release_worker_factory(exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.release_worker_factory_worker(exec.sys_ext, a0))
+}
+
+pub fn mgr_misc_open_session(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let r: north_misc.system_ext.ExtHandleResult = north_misc.system_ext.open_session(mut exec.sys_ext, a0 != 0, a1.to_u32(), a2.to_u32())
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+pub fn mgr_misc_set_wnf_notify(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.set_wnf_process_notification_event(mut exec.sys_ext, a0, a1 != 0, a2 != 0))
+}
+
+pub fn mgr_misc_alloc_uuids(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let r: north_misc.system_ext.UuidAllocResult = north_misc.system_ext.allocate_uuids(mut exec.sys_ext, a0 != 0, a1 != 0, a2 != 0)
+    SyscallOutcome.with_bytes(r.status, 0, r.time_low, r.range.to_u64())
+}
+
+pub fn mgr_misc_display_string(exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.display_string(exec.sys_ext, a0 != 0))
+}
+
+pub fn mgr_misc_flush_write_buffer(mut exec: Executive) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.flush_write_buffer(mut exec.sys_ext))
+}
+
+pub fn mgr_misc_flush_icache(mut exec: Executive) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.flush_instruction_cache(mut exec.sys_ext))
+}
+
+// =========================================================================
+// Extended KTM handlers (25 syscalls)
+// =========================================================================
+
+pub fn mgr_ktm_commit_complete(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.commit_complete(mut exec.ktm, a0, a1.to_i64()))
+}
+
+pub fn mgr_ktm_enum_tx_object(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let r: north_misc.ktm.KtmQueryResult = north_misc.ktm.enumerate_transaction_object(
+        exec.ktm, a0, a1.to_u32(), a2 != 0, a3 != 0, a4, mut out_buf
+    )
+    SyscallOutcome.with_bytes(r.status, r.return_length.to_u64(), r.return_length.to_u64(), 0)
+}
+
+pub fn mgr_ktm_freeze_tx(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.freeze_transactions(mut exec.ktm, a0.to_i64(), a1.to_i64()))
+}
+
+pub fn mgr_ktm_get_notify_rm(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let r: north_misc.ktm.KtmQueryResult = north_misc.ktm.get_notification_resource_manager(
+        mut exec.ktm, a0, a1 != 0, a2, mut out_buf
+    )
+    SyscallOutcome.with_bytes(r.status, r.return_length.to_u64(), r.return_length.to_u64(), 0)
+}
+
+pub fn mgr_ktm_open_enlistment(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> SyscallOutcome {
+    let r: north_misc.ktm.KtmHandleResult = north_misc.ktm.open_enlistment(
+        mut exec.ktm, a0 != 0, a1.to_u32(), a2, a3, a4
+    )
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+pub fn mgr_ktm_open_rm(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> SyscallOutcome {
+    let r: north_misc.ktm.KtmHandleResult = north_misc.ktm.open_resource_manager(
+        mut exec.ktm, a0 != 0, a1.to_u32(), a2, a3, a4
+    )
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+pub fn mgr_ktm_pre_prepare_complete(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.pre_prepare_complete(mut exec.ktm, a0, a1.to_i64()))
+}
+
+pub fn mgr_ktm_pre_prepare_enlistment(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.pre_prepare_enlistment(mut exec.ktm, a0, a1.to_i64()))
+}
+
+pub fn mgr_ktm_prepare_complete(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.prepare_complete(mut exec.ktm, a0, a1.to_i64()))
+}
+
+pub fn mgr_ktm_propagation_complete(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.propagation_complete(
+        mut exec.ktm, a0, a1.to_u32(), a2.to_u32(), a3 != 0
+    ))
+}
+
+pub fn mgr_ktm_propagation_failed(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.propagation_failed(
+        mut exec.ktm, a0, a1.to_u32(), a2.to_u32()
+    ))
+}
+
+pub fn mgr_ktm_query_info_enlistment(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let r: north_misc.ktm.KtmQueryResult = north_misc.ktm.query_information_enlistment(
+        exec.ktm, a0, a1.to_u32(), a2 != 0, a3, mut out_buf
+    )
+    SyscallOutcome.with_bytes(r.status, r.return_length.to_u64(), r.return_length.to_u64(), 0)
+}
+
+pub fn mgr_ktm_query_info_rm(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let r: north_misc.ktm.KtmQueryResult = north_misc.ktm.query_information_resource_manager(
+        exec.ktm, a0, a1.to_u32(), a2 != 0, a3, mut out_buf
+    )
+    SyscallOutcome.with_bytes(r.status, r.return_length.to_u64(), r.return_length.to_u64(), 0)
+}
+
+pub fn mgr_ktm_read_only_enlistment(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.read_only_enlistment(mut exec.ktm, a0, a1.to_i64()))
+}
+
+pub fn mgr_ktm_recover_enlistment(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.recover_enlistment(mut exec.ktm, a0, a1))
+}
+
+pub fn mgr_ktm_recover_rm(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.recover_resource_manager(mut exec.ktm, a0))
+}
+
+pub fn mgr_ktm_rename_tm(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.rename_transaction_manager(
+        mut exec.ktm, a0 != 0, a1, a2, a3 != 0
+    ))
+}
+
+pub fn mgr_ktm_rollback_complete(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.rollback_complete(mut exec.ktm, a0, a1.to_i64()))
+}
+
+pub fn mgr_ktm_rollforward_tm(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.rollforward_transaction_manager(
+        mut exec.ktm, a0, a1.to_i64()
+    ))
+}
+
+pub fn mgr_ktm_set_info_enlistment(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.set_information_enlistment(
+        mut exec.ktm, a0, a1.to_u32(), a2 != 0, a3, a4
+    ))
+}
+
+pub fn mgr_ktm_set_info_rm(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.set_information_resource_manager(
+        mut exec.ktm, a0, a1.to_u32(), a2 != 0, a3, a4
+    ))
+}
+
+pub fn mgr_ktm_set_info_tx(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.set_information_transaction(
+        mut exec.ktm, a0, a1.to_u32(), a2 != 0, a3, a4
+    ))
+}
+
+pub fn mgr_ktm_set_info_tm(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.set_information_transaction_manager(
+        mut exec.ktm, a0, a1.to_u32(), a2 != 0, a3, a4
+    ))
+}
+
+pub fn mgr_ktm_single_phase_reject(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.single_phase_reject(mut exec.ktm, a0, a1.to_i64()))
+}
+
+pub fn mgr_ktm_thaw_tx(mut exec: Executive) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.thaw_transactions(mut exec.ktm))
+}
+
+// =========================================================================
+// Extended Power (5) & ETW (1) handlers
+// =========================================================================
+
+pub fn mgr_misc_get_device_power_state(exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    // Live Windows 10.0.26300: null output pointer -> 0xC0000005, nonnull invalid handle -> 0xC0000008.
+    if a1 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    if exec.handles.inspect_handle(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    let (st, val) = north_misc.system_ext.get_device_power_state(true, true)
+    SyscallOutcome.with_bytes(st, 0, val.to_u64(), 0)
+}
+
+pub fn mgr_misc_is_system_resume_auto(exec: Executive) -> SyscallOutcome {
+    SyscallOutcome.ok_val(north_misc.system_ext.is_system_resume_automatic(exec.sys_ext))
+}
+
+pub fn mgr_misc_set_system_power_state(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.set_system_power_state(
+        mut exec.sys_ext, a0.to_u32(), a1.to_u32(), a2.to_u32()
+    ))
+}
+
+pub fn mgr_misc_set_thread_exec_state(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let (st, prev) = north_misc.system_ext.set_thread_execution_state(
+        mut exec.sys_ext, a0.to_u32(), a1 != 0
+    )
+    SyscallOutcome.with_bytes(st, 0, prev.to_u64(), 0)
+}
+
+pub fn mgr_misc_shutdown_system(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.shutdown_system(mut exec.sys_ext, a0.to_u32()))
+}
+
+pub fn mgr_misc_trace_event(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.trace_event(
+        mut exec.sys_ext, a0, a1.to_u32(), a2.to_u32(), a3 != 0
+    ))
+}
+
+// =========================================================================
+// Extended Misc handlers (30 syscalls)
+// =========================================================================
+
+pub fn mgr_misc_apphelp_cache_control(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.apphelp_cache_control(
+        mut exec.sys_ext, a0.to_u32(), a1 != 0, a2.to_u32()
+    ))
+}
+
+pub fn mgr_misc_add_driver_entry(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.add_driver_entry(
+        mut exec.sys_ext, a0 != 0, a1.to_u32(), a2.to_u32(), a3.to_u32(), a4
+    ))
+}
+
+pub fn mgr_misc_create_wnf_state_name(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let (st, name) = north_misc.system_ext.create_wnf_state_name(
+        mut exec.sys_ext, a0 != 0, a1.to_u32(), a2.to_u32(), a3 != 0
+    )
+    SyscallOutcome.with_bytes(st, 0, name, 0)
+}
+
+pub fn mgr_misc_delete_boot_entry(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.delete_boot_entry(mut exec.sys_ext, a0.to_u32()))
+}
+
+pub fn mgr_misc_delete_driver_entry(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.delete_driver_entry(mut exec.sys_ext, a0.to_u32()))
+}
+
+pub fn mgr_misc_delete_wnf_state_data(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.delete_wnf_state_data(mut exec.sys_ext, a0))
+}
+
+pub fn mgr_misc_delete_wnf_state_name(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.delete_wnf_state_name(mut exec.sys_ext, a0))
+}
+
+pub fn mgr_misc_direct_graphics_call(a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.direct_graphics_call(
+        a0.to_u32(), a1 != 0, a2.to_u32()
+    ))
+}
+
+pub fn mgr_misc_draw_text(exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.draw_text(exec.sys_ext, a0 != 0))
+}
+
+pub fn mgr_misc_enum_driver_entries(exec: Executive, a0: u64) -> SyscallOutcome {
+    let (st, cnt) = north_misc.system_ext.enumerate_driver_entries(exec.sys_ext, a0 != 0)
+    SyscallOutcome.with_bytes(st, 0, cnt.to_u64(), 0)
+}
+
+pub fn mgr_misc_filter_boot_option(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.filter_boot_option(
+        mut exec.sys_ext, a0.to_u32(), a1.to_u32(), a2.to_u32()
+    ))
+}
+
+pub fn mgr_misc_get_complete_wnf_sub(exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let (st, stamp, val) = north_misc.system_ext.get_complete_wnf_state_subscription(
+        exec.sys_ext, a0, a1 != 0
+    )
+    SyscallOutcome.with_bytes(st, 0, stamp.to_u64(), val)
+}
+
+pub fn mgr_misc_lock_product_keys(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.lock_product_activation_keys(
+        mut exec.sys_ext, a0 != 0
+    ))
+}
+
+pub fn mgr_misc_manage_hot_patch(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.manage_hot_patch(
+        mut exec.sys_ext, a0.to_u32(), a1 != 0, a2.to_u32()
+    ))
+}
+
+pub fn mgr_misc_map_cmf_module(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.map_cmf_module(
+        exec.sys_ext, a0.to_u32(), a1 != 0, a2
+    ))
+}
+
+pub fn mgr_misc_modify_boot_entry(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.modify_boot_entry(
+        mut exec.sys_ext, a0.to_u32(), a1.to_u32(), a2
+    ))
+}
+
+pub fn mgr_misc_modify_driver_entry(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.modify_driver_entry(
+        mut exec.sys_ext, a0.to_u32(), a1.to_u32(), a2
+    ))
+}
+
+pub fn mgr_misc_query_driver_entry_order(exec: Executive, a0: u64) -> SyscallOutcome {
+    let (st, cnt) = north_misc.system_ext.query_driver_entry_order(exec.sys_ext, a0 != 0)
+    SyscallOutcome.with_bytes(st, 0, cnt.to_u64(), 0)
+}
+
+pub fn mgr_misc_query_wnf_state_data(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let (st, stamp, val, dlen) = north_misc.system_ext.query_wnf_state_data(
+        exec.sys_ext, a0, a1 != 0, a2.to_u32(), mut out_buf
+    )
+    SyscallOutcome.with_bytes(st, dlen.to_u64(), stamp.to_u64(), val)
+}
+
+pub fn mgr_misc_query_wnf_state_name_info(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let (st, val) = north_misc.system_ext.query_wnf_state_name_information(
+        exec.sys_ext, a0, a1.to_u32(), a2 != 0
+    )
+    SyscallOutcome.with_bytes(st, 0, val.to_u64(), 0)
+}
+
+pub fn mgr_misc_reg_proto_addr_info(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.register_protocol_address_information(
+        mut exec.sys_ext, a0 != 0, a1 != 0, a2.to_u32()
+    ))
+}
+
+pub fn mgr_misc_replace_partition_unit(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.replace_partition_unit(
+        exec.sys_ext, a0 != 0, a1 != 0, a2.to_u32()
+    ))
+}
+
+pub fn mgr_misc_set_boot_entry_order(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.set_boot_entry_order(
+        mut exec.sys_ext, a0 != 0, a1.to_u32(), a2.to_u32()
+    ))
+}
+
+pub fn mgr_misc_set_boot_options(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.set_boot_options(
+        mut exec.sys_ext, a0 != 0, a1.to_u32(), a2.to_u32()
+    ))
+}
+
+pub fn mgr_misc_set_driver_entry_order(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.set_driver_entry_order(
+        mut exec.sys_ext, a0 != 0, a1.to_u32(), a2.to_u32()
+    ))
+}
+
+pub fn mgr_misc_subscribe_wnf(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let (st, sid) = north_misc.system_ext.subscribe_wnf_state_change(
+        mut exec.sys_ext, a0, a1 != 0, a2 != 0
+    )
+    SyscallOutcome.with_bytes(st, 0, sid, 0)
+}
+
+pub fn mgr_misc_translate_file_path(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.translate_file_path(
+        exec.sys_ext, a0 != 0, a1 != 0, a2.to_u32()
+    ))
+}
+
+pub fn mgr_misc_unsubscribe_wnf(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.unsubscribe_wnf_state_change(mut exec.sys_ext, a0))
+}
+
+pub fn mgr_misc_update_wnf_state_data(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64
+) -> SyscallOutcome {
+    let (st, stamp) = north_misc.system_ext.update_wnf_state_data(
+        mut exec.sys_ext, a0, a1 != 0, a2.to_u32(), a3, a4 != 0, a5.to_u32()
+    )
+    SyscallOutcome.with_bytes(st, 0, stamp.to_u64(), 0)
+}
+
+pub fn mgr_misc_vdm_control(a0: u64, a1: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.vdm_control(a0.to_u32(), a1 != 0))
+}

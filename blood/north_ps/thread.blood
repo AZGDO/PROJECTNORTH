@@ -1,0 +1,1015 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap NT Thread object table and NtQuery/SetInformationThread
+// contract implementation matching Win11 24H2 `thread_info_classes.json`.
+
+namespace north_ps
+
+pub const MAX_THREADS: u64 = 16
+
+// Core ThreadInformationClass IDs (Windows 11 24H2 / Server 2025)
+pub const THREAD_INFO_BASIC: u32 = 0
+pub const THREAD_INFO_TIMES: u32 = 1
+pub const THREAD_INFO_PRIORITY: u32 = 2
+pub const THREAD_INFO_BASE_PRIORITY: u32 = 3
+pub const THREAD_INFO_AFFINITY_MASK: u32 = 4
+pub const THREAD_INFO_IMPERSONATION_TOKEN: u32 = 5
+pub const THREAD_INFO_WIN32_START_ADDRESS: u32 = 9
+pub const THREAD_INFO_PRIORITY_BOOST: u32 = 12
+pub const THREAD_INFO_IDEAL_PROCESSOR: u32 = 13
+pub const THREAD_INFO_HIDE_FROM_DEBUGGER: u32 = 17
+pub const THREAD_INFO_IS_TERMINATED: u32 = 20
+pub const THREAD_INFO_LAST_SYSTEM_CALL: u32 = 21
+pub const THREAD_INFO_IO_PRIORITY: u32 = 22
+pub const THREAD_INFO_CYCLE_TIME: u32 = 23
+pub const THREAD_INFO_PAGE_PRIORITY: u32 = 24
+pub const THREAD_INFO_TEB_INFORMATION: u32 = 26
+pub const THREAD_INFO_NAME_INFORMATION: u32 = 38
+
+@repr(C, u32)
+@derive(Copy, Eq)
+pub enum ThreadState {
+    Empty
+    Initialized
+    Ready
+    Running
+    Suspended
+    Waiting
+    Terminated
+}
+
+@derive(Copy, Eq)
+pub struct ThreadTimes {
+    pub creation_time: u64
+    pub exit_time: u64
+    pub kernel_time: u64
+    pub user_time: u64
+}
+
+pub fn ThreadTimes.zero() -> ThreadTimes {
+    ThreadTimes {
+        creation_time: 0,
+        exit_time: 0,
+        kernel_time: 0,
+        user_time: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ThreadObject {
+    pub state: ThreadState
+    pub tid: u64
+    pub owner_pid: u64
+    pub teb_address: u64
+    pub start_address: u64
+    pub affinity_mask: u64
+    pub token_id: u64
+    pub priority: i32
+    pub base_priority: i32
+    pub suspend_count: u32
+    pub ideal_processor: u32
+    pub io_priority: u32
+    pub page_priority: u32
+    pub priority_boost_disabled: u8
+    pub hide_from_debugger: u8
+    pub alerted: u8
+    pub impersonating: u8
+    pub exit_status: u32
+    pub ref_count: u32
+    pub last_syscall_arg0: u64
+    pub last_syscall_number: u16
+    pub pad0: u16
+    pub pad1: u32
+    pub cycle_time: u64
+    pub cycle_time_switches: u64
+    pub times: ThreadTimes
+    pub name: PsFixedName
+}
+
+pub fn ThreadObject.empty() -> ThreadObject {
+    ThreadObject {
+        state: .Empty,
+        tid: 0,
+        owner_pid: 0,
+        teb_address: 0,
+        start_address: 0,
+        affinity_mask: 1,
+        token_id: 0,
+        priority: 8,
+        base_priority: 8,
+        suspend_count: 0,
+        ideal_processor: 0,
+        io_priority: 2,
+        page_priority: 5,
+        priority_boost_disabled: 0,
+        hide_from_debugger: 0,
+        alerted: 0,
+        impersonating: 0,
+        exit_status: STATUS_PENDING,
+        ref_count: 0,
+        last_syscall_arg0: 0,
+        last_syscall_number: 0,
+        pad0: 0,
+        pad1: 0,
+        cycle_time: 0,
+        cycle_time_switches: 0,
+        times: ThreadTimes.zero(),
+        name: PsFixedName.empty(),
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ThreadQueryResult {
+    pub status: u32
+    pub return_length: u32
+}
+
+pub const MAX_APCS_PER_THREAD: u64 = 4
+pub const MAX_TOTAL_APCS: u64 = 16
+
+@derive(Copy, Eq)
+pub struct ApcEntry {
+    pub in_use: bool
+    pub flags: u32
+    pub tid: u64
+    pub routine: u64
+    pub arg0: u64
+    pub arg1: u64
+    pub arg2: u64
+}
+
+pub fn ApcEntry.empty() -> ApcEntry {
+    ApcEntry { in_use: false, flags: 0, tid: 0, routine: 0, arg0: 0, arg1: 0, arg2: 0 }
+}
+
+@derive(Copy, Eq)
+pub struct ThreadContextX64 {
+    pub context_flags: u32
+    pub pad0: u32
+    pub rip: u64
+    pub rsp: u64
+    pub rflags: u64
+    pub rax: u64
+    pub rbx: u64
+    pub rcx: u64
+    pub rdx: u64
+    pub rsi: u64
+    pub rdi: u64
+    pub rbp: u64
+    pub r8: u64
+    pub r9: u64
+    pub r10: u64
+    pub r11: u64
+}
+
+pub fn ThreadContextX64.empty() -> ThreadContextX64 {
+    ThreadContextX64 {
+        context_flags: 0,
+        pad0: 0,
+        rip: 0,
+        rsp: 0,
+        rflags: 0x202,
+        rax: 0,
+        rbx: 0,
+        rcx: 0,
+        rdx: 0,
+        rsi: 0,
+        rdi: 0,
+        rbp: 0,
+        r8: 0,
+        r9: 0,
+        r10: 0,
+        r11: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ThreadStateChangeEntry {
+    pub in_use: bool
+    pub target_tid: u64
+    pub access: u32
+    pub pad0: u32
+}
+
+pub fn ThreadStateChangeEntry.empty() -> ThreadStateChangeEntry {
+    ThreadStateChangeEntry { in_use: false, target_tid: 0, access: 0, pad0: 0 }
+}
+
+@derive(Copy, Eq)
+pub struct ThreadTable {
+    pub slots: [ThreadObject; 16]
+    pub apcs: [ApcEntry; 16]
+    pub contexts: [ThreadContextX64; 16]
+    pub state_changes: [ThreadStateChangeEntry; 8]
+    pub next_tid: u64
+    pub active_count: u64
+}
+
+pub fn ThreadTable.new() -> ThreadTable {
+    ThreadTable {
+        slots: [ThreadObject.empty(); 16],
+        apcs: [ApcEntry.empty(); 16],
+        contexts: [ThreadContextX64.empty(); 16],
+        state_changes: [ThreadStateChangeEntry.empty(); 8],
+        next_tid: 8,
+        active_count: 0,
+    }
+}
+
+pub fn ThreadTable.find_slot_by_tid(tbl: ThreadTable, tid: u64) -> Option<u64> {
+    for i in 0..MAX_THREADS {
+        if !(tbl.slots[i].state is .Empty) && tbl.slots[i].tid == tid {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn ThreadTable.create(
+    mut tbl: ThreadTable,
+    owner_pid: u64,
+    teb_address: u64,
+    start_address: u64,
+    base_priority: i32,
+    initially_suspended: bool,
+    creation_time: u64
+) -> Result<u64, u32> {
+    if base_priority < 0 || base_priority > 31 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let free_slot: u64 = INVALID_SLOT
+    for i in 0..MAX_THREADS {
+        if tbl.slots[i].state is .Empty {
+            free_slot = i
+            break
+        }
+    }
+    if free_slot == INVALID_SLOT {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let tid: u64 = tbl.next_tid
+    tbl.next_tid += 4
+    let t: ThreadObject = ThreadObject.empty()
+    t.tid = tid
+    t.owner_pid = owner_pid
+    t.teb_address = teb_address
+    t.start_address = start_address
+    t.priority = base_priority
+    t.base_priority = base_priority
+    t.ref_count = 1
+    t.times.creation_time = creation_time
+    if initially_suspended {
+        t.state = .Suspended
+        t.suspend_count = 1
+    } else {
+        t.state = .Ready
+    }
+    tbl.slots[free_slot] = t
+    tbl.active_count += 1
+    .Ok(tid)
+}
+
+pub fn ThreadTable.open(
+    mut tbl: ThreadTable,
+    tid: u64,
+    desired_access: u32,
+    allowed_access: u32
+) -> Result<u64, u32> {
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return .Err(STATUS_INVALID_CID)
+    }
+    if (desired_access & allowed_access) != desired_access {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    tbl.slots[slot].ref_count += 1
+    .Ok(slot)
+}
+
+pub fn ThreadTable.get_next_thread(
+    tbl: ThreadTable,
+    owner_pid: u64,
+    current_tid: u64
+) -> Result<u64, u32> {
+    let seen_current: bool = current_tid == 0
+    for i in 0..MAX_THREADS {
+        let t: ThreadObject = tbl.slots[i]
+        if t.state is .Empty || t.state is .Terminated {
+            continue
+        }
+        if t.owner_pid != owner_pid {
+            continue
+        }
+        if seen_current {
+            return .Ok(t.tid)
+        }
+        if t.tid == current_tid {
+            seen_current = true
+        }
+    }
+    if !seen_current {
+        return .Err(STATUS_INVALID_CID)
+    }
+    .Err(STATUS_NO_MORE_ENTRIES)
+}
+
+pub fn ThreadTable.suspend(mut tbl: ThreadTable, tid: u64, granted: u32) -> Result<u32, u32> {
+    if (granted & THREAD_SUSPEND_RESUME) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return .Err(STATUS_INVALID_CID)
+    }
+    if tbl.slots[slot].state is .Terminated {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    if tbl.slots[slot].suspend_count >= MAX_SUSPEND_COUNT {
+        return .Err(STATUS_SUSPEND_COUNT_EXCEEDED)
+    }
+    let prev: u32 = tbl.slots[slot].suspend_count
+    tbl.slots[slot].suspend_count = prev + 1
+    tbl.slots[slot].state = .Suspended
+    .Ok(prev)
+}
+
+pub fn ThreadTable.resume(mut tbl: ThreadTable, tid: u64, granted: u32) -> Result<u32, u32> {
+    if (granted & THREAD_SUSPEND_RESUME) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return .Err(STATUS_INVALID_CID)
+    }
+    let prev: u32 = tbl.slots[slot].suspend_count
+    if prev > 0 {
+        tbl.slots[slot].suspend_count = prev - 1
+        if tbl.slots[slot].suspend_count == 0 && !(tbl.slots[slot].state is .Terminated) {
+            tbl.slots[slot].state = .Ready
+        }
+    }
+    .Ok(prev)
+}
+
+pub fn ThreadTable.alert(mut tbl: ThreadTable, tid: u64, granted: u32) -> u32 {
+    if (granted & THREAD_SUSPEND_RESUME) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return STATUS_INVALID_CID
+    }
+    tbl.slots[slot].alerted = 1
+    STATUS_SUCCESS
+}
+
+pub fn ThreadTable.test_alert(mut tbl: ThreadTable, tid: u64) -> u32 {
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return STATUS_INVALID_CID
+    }
+    if tbl.slots[slot].alerted != 0 {
+        tbl.slots[slot].alerted = 0
+        return STATUS_ALERTED
+    }
+    STATUS_SUCCESS
+}
+
+pub fn ThreadTable.terminate(
+    mut tbl: ThreadTable,
+    tid: u64,
+    granted: u32,
+    exit_status: u32,
+    exit_time: u64
+) -> u32 {
+    if (granted & THREAD_TERMINATE) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return STATUS_INVALID_CID
+    }
+    tbl.slots[slot].state = .Terminated
+    tbl.slots[slot].exit_status = exit_status
+    tbl.slots[slot].times.exit_time = exit_time
+    STATUS_SUCCESS
+}
+
+pub fn ThreadTable.close_ref(mut tbl: ThreadTable, tid: u64) -> Result<bool, u32> {
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return .Err(STATUS_INVALID_CID)
+    }
+    if tbl.slots[slot].ref_count > 1 {
+        tbl.slots[slot].ref_count -= 1
+        return .Ok(false)
+    }
+    tbl.slots[slot] = ThreadObject.empty()
+    if tbl.active_count > 0 {
+        tbl.active_count -= 1
+    }
+    .Ok(true)
+}
+
+pub fn ThreadTable.set_name(mut tbl: ThreadTable, tid: u64, name: PsFixedName) -> u32 {
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return STATUS_INVALID_CID
+    }
+    tbl.slots[slot].name = name
+    STATUS_SUCCESS
+}
+
+pub fn ThreadTable.set_impersonation_token(
+    mut tbl: ThreadTable,
+    tid: u64,
+    granted: u32,
+    token_id: u64
+) -> u32 {
+    if (granted & THREAD_SET_THREAD_TOKEN) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return STATUS_INVALID_CID
+    }
+    tbl.slots[slot].token_id = token_id
+    tbl.slots[slot].impersonating = if token_id != 0 { 1 } else { 0 }
+    STATUS_SUCCESS
+}
+
+@overflow(wrap)
+pub fn ThreadTable.record_syscall(mut tbl: ThreadTable, tid: u64, number: u16, arg0: u64) {
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return
+    }
+    tbl.slots[slot].last_syscall_number = number
+    tbl.slots[slot].last_syscall_arg0 = arg0
+}
+
+@overflow(wrap)
+pub fn ThreadTable.add_cycles(mut tbl: ThreadTable, tid: u64, cycles: u64) {
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return
+    }
+    tbl.slots[slot].cycle_time = tbl.slots[slot].cycle_time + cycles
+    tbl.slots[slot].cycle_time_switches = tbl.slots[slot].cycle_time_switches + 1
+}
+
+pub fn ThreadTable.queue_apc(
+    mut tbl: ThreadTable,
+    tid: u64,
+    granted: u32,
+    routine: u64,
+    arg0: u64,
+    arg1: u64,
+    arg2: u64,
+    flags: u32
+) -> u32 {
+    if (granted & THREAD_SET_CONTEXT) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    let .Some(_) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return STATUS_INVALID_CID
+    }
+    if (flags & 0xFFFF_FFFE) != 0 || routine == 0 {
+        return STATUS_INVALID_PARAMETER
+    }
+    let existing: u64 = 0
+    for i in 0..MAX_TOTAL_APCS {
+        if tbl.apcs[i].in_use && tbl.apcs[i].tid == tid {
+            existing += 1
+        }
+    }
+    if existing >= MAX_APCS_PER_THREAD {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    for i in 0..MAX_TOTAL_APCS {
+        if !tbl.apcs[i].in_use {
+            tbl.apcs[i] = ApcEntry {
+                in_use: true,
+                flags: flags,
+                tid: tid,
+                routine: routine,
+                arg0: arg0,
+                arg1: arg1,
+                arg2: arg2,
+            }
+            return STATUS_SUCCESS
+        }
+    }
+    STATUS_INSUFFICIENT_RESOURCES
+}
+
+pub fn ThreadTable.queued_apc_count(tbl: ThreadTable, tid: u64) -> u64 {
+    let cnt: u64 = 0
+    for i in 0..MAX_TOTAL_APCS {
+        if tbl.apcs[i].in_use && tbl.apcs[i].tid == tid {
+            cnt += 1
+        }
+    }
+    cnt
+}
+
+pub fn ThreadTable.dequeue_apc(mut tbl: ThreadTable, tid: u64) -> Option<ApcEntry> {
+    for i in 0..MAX_TOTAL_APCS {
+        if tbl.apcs[i].in_use && tbl.apcs[i].tid == tid {
+            let entry: ApcEntry = tbl.apcs[i]
+            tbl.apcs[i] = ApcEntry.empty()
+            return .Some(entry)
+        }
+    }
+    .None
+}
+
+pub fn ThreadTable.alert_resume(mut tbl: ThreadTable, tid: u64, granted: u32) -> Result<(u32, u8), u32> {
+    if (granted & THREAD_SUSPEND_RESUME) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return .Err(STATUS_INVALID_CID)
+    }
+    let prev: u32 = tbl.slots[slot].suspend_count
+    tbl.slots[slot].alerted = 1
+    if prev > 0 {
+        tbl.slots[slot].suspend_count = prev - 1
+        if tbl.slots[slot].suspend_count == 0 && !(tbl.slots[slot].state is .Terminated) {
+            tbl.slots[slot].state = .Ready
+        }
+    }
+    .Ok((prev, 1))
+}
+
+pub fn ThreadTable.alert_by_id(mut tbl: ThreadTable, tid: u64) -> u32 {
+    if tid == 0 {
+        return STATUS_INVALID_CID
+    }
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return STATUS_INVALID_CID
+    }
+    tbl.slots[slot].alerted = 1
+    STATUS_SUCCESS
+}
+
+pub fn ThreadTable.alert_multiple_by_id(mut tbl: ThreadTable, tids: [u64], count: u64) -> Result<u64, u32> {
+    if count == 0 || count > 16 || tids.len() < count {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    // Validate all TIDs before mutating any thread state.
+    for i in 0..count {
+        if tids[i] == 0 {
+            return .Err(STATUS_INVALID_CID)
+        }
+        if !(ThreadTable.find_slot_by_tid(tbl, tids[i]) is .Some(_)) {
+            return .Err(STATUS_INVALID_CID)
+        }
+    }
+    for i in 0..count {
+        let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tids[i]) else {
+            return .Err(STATUS_INVALID_CID)
+        }
+        tbl.slots[slot].alerted = 1
+    }
+    .Ok(count)
+}
+
+priv fn is_canonical_u64(addr: u64) -> bool {
+    let top: u64 = addr >> 47
+    top == 0 || top == 0x1FFFF
+}
+
+pub fn ThreadTable.get_context(
+    tbl: ThreadTable,
+    tid: u64,
+    granted: u32,
+    context_flags: u32,
+    mut out: [u8]
+) -> u32 {
+    if (granted & THREAD_GET_CONTEXT) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return STATUS_INVALID_CID
+    }
+    if out.len() < 128 {
+        return STATUS_INFO_LENGTH_MISMATCH
+    }
+    let ctx: ThreadContextX64 = tbl.contexts[slot]
+    zero_bytes(mut out, 0, 128)
+    let flags: u32 = if context_flags != 0 { context_flags } else { ctx.context_flags }
+    write_u32_le(mut out, 0, flags)
+    write_u64_le(mut out, 8, ctx.rip)
+    write_u64_le(mut out, 16, ctx.rsp)
+    write_u64_le(mut out, 24, ctx.rflags)
+    write_u64_le(mut out, 32, ctx.rax)
+    write_u64_le(mut out, 40, ctx.rbx)
+    write_u64_le(mut out, 48, ctx.rcx)
+    write_u64_le(mut out, 56, ctx.rdx)
+    write_u64_le(mut out, 64, ctx.rsi)
+    write_u64_le(mut out, 72, ctx.rdi)
+    write_u64_le(mut out, 80, ctx.rbp)
+    write_u64_le(mut out, 88, ctx.r8)
+    write_u64_le(mut out, 96, ctx.r9)
+    write_u64_le(mut out, 104, ctx.r10)
+    write_u64_le(mut out, 112, ctx.r11)
+    STATUS_SUCCESS
+}
+
+pub fn ThreadTable.set_context(
+    mut tbl: ThreadTable,
+    tid: u64,
+    granted: u32,
+    context_flags: u32,
+    input: [u8]
+) -> u32 {
+    if (granted & THREAD_SET_CONTEXT) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return STATUS_INVALID_CID
+    }
+    if input.len() < 128 {
+        return STATUS_INFO_LENGTH_MISMATCH
+    }
+    let rip: u64 = read_u64_le(input, 8)
+    let rsp: u64 = read_u64_le(input, 16)
+    if (rip != 0 && !is_canonical_u64(rip)) || (rsp != 0 && !is_canonical_u64(rsp)) {
+        return STATUS_ACCESS_VIOLATION
+    }
+    let flags: u32 = if context_flags != 0 { context_flags } else { read_u32_le(input, 0) }
+    tbl.contexts[slot] = ThreadContextX64 {
+        context_flags: flags,
+        pad0: 0,
+        rip: rip,
+        rsp: rsp,
+        rflags: read_u64_le(input, 24),
+        rax: read_u64_le(input, 32),
+        rbx: read_u64_le(input, 40),
+        rcx: read_u64_le(input, 48),
+        rdx: read_u64_le(input, 56),
+        rsi: read_u64_le(input, 64),
+        rdi: read_u64_le(input, 72),
+        rbp: read_u64_le(input, 80),
+        r8: read_u64_le(input, 88),
+        r9: read_u64_le(input, 96),
+        r10: read_u64_le(input, 104),
+        r11: read_u64_le(input, 112),
+    }
+    if rip != 0 {
+        tbl.slots[slot].start_address = rip
+    }
+    STATUS_SUCCESS
+}
+
+pub fn ThreadTable.impersonate_thread(
+    mut tbl: ThreadTable,
+    server_tid: u64,
+    server_granted: u32,
+    client_tid: u64,
+    client_granted: u32,
+    impersonation_level: u32,
+    fallback_token_id: u64
+) -> Result<u64, u32> {
+    if (server_granted & THREAD_DIRECT_IMPERSONATION) == 0 || (client_granted & THREAD_IMPERSONATE) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    if impersonation_level > 3 {
+        return .Err(STATUS_BAD_IMPERSONATION_LEVEL)
+    }
+    let .Some(s_slot) = ThreadTable.find_slot_by_tid(tbl, server_tid) else {
+        return .Err(STATUS_INVALID_CID)
+    }
+    let .Some(c_slot) = ThreadTable.find_slot_by_tid(tbl, client_tid) else {
+        return .Err(STATUS_INVALID_CID)
+    }
+    let tok: u64 = if tbl.slots[c_slot].token_id != 0 {
+        tbl.slots[c_slot].token_id
+    } else {
+        fallback_token_id
+    }
+    tbl.slots[s_slot].token_id = tok
+    tbl.slots[s_slot].impersonating = 1
+    .Ok(tok)
+}
+
+pub fn ThreadTable.revert_impersonation(mut tbl: ThreadTable, tid: u64) -> u32 {
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return STATUS_INVALID_CID
+    }
+    tbl.slots[slot].token_id = 0
+    tbl.slots[slot].impersonating = 0
+    STATUS_SUCCESS
+}
+
+pub fn ThreadTable.create_state_change(
+    mut tbl: ThreadTable,
+    tid: u64,
+    granted: u32,
+    desired_access: u32,
+    flags: u32
+) -> Result<u64, u32> {
+    if flags != 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if desired_access == 0 || (granted & THREAD_SUSPEND_RESUME) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let .Some(_) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return .Err(STATUS_INVALID_CID)
+    }
+    for i in 0..8u64 {
+        if !tbl.state_changes[i].in_use {
+            tbl.state_changes[i] = ThreadStateChangeEntry {
+                in_use: true,
+                target_tid: tid,
+                access: desired_access,
+                pad0: 0,
+            }
+            return .Ok(THREAD_STATE_CHANGE_TAG | i)
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+pub fn ThreadTable.change_state(
+    mut tbl: ThreadTable,
+    state_change_payload: u64,
+    target_tid: u64,
+    state_type: u32,
+    flags: u32
+) -> u32 {
+    if (state_change_payload & THREAD_STATE_CHANGE_TAG) == 0 {
+        return STATUS_OBJECT_TYPE_MISMATCH
+    }
+    let idx: u64 = state_change_payload & 0xFFFF_FFFF
+    if idx >= 8 || !tbl.state_changes[idx].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    if flags != 0 {
+        return STATUS_INVALID_PARAMETER
+    }
+    if tbl.state_changes[idx].target_tid != target_tid {
+        return STATUS_INVALID_PARAMETER
+    }
+    match state_type {
+        0 => match ThreadTable.suspend(mut tbl, target_tid, THREAD_SUSPEND_RESUME) {
+            .Ok(_) => STATUS_SUCCESS
+            .Err(e) => e
+        }
+        1 => match ThreadTable.resume(mut tbl, target_tid, THREAD_SUSPEND_RESUME) {
+            .Ok(_) => STATUS_SUCCESS
+            .Err(e) => e
+        }
+        _ => STATUS_INVALID_PARAMETER
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Win11 24H2 NtQueryInformationThread contract validation & serialization
+// ---------------------------------------------------------------------------
+
+priv fn thread_has_access(granted: u32, required_any: u32) -> bool {
+    if required_any == 0 {
+        return true
+    }
+    (granted & required_any) != 0
+}
+
+priv fn validate_thread_query(
+    buf_addr: u64,
+    buf_len: u64,
+    align: u64,
+    granted: u32,
+    required_any: u32,
+    exact_len: u64,
+    min_len: u64,
+    access_first: bool
+) -> ThreadQueryResult {
+    if access_first {
+        if !thread_has_access(granted, required_any) {
+            return ThreadQueryResult { status: STATUS_ACCESS_DENIED, return_length: 0 }
+        }
+        if !is_aligned(buf_addr, align) {
+            return ThreadQueryResult { status: STATUS_DATATYPE_MISALIGNMENT, return_length: 0 }
+        }
+    } else {
+        if !is_aligned(buf_addr, align) {
+            return ThreadQueryResult { status: STATUS_DATATYPE_MISALIGNMENT, return_length: 0 }
+        }
+        if !thread_has_access(granted, required_any) {
+            return ThreadQueryResult { status: STATUS_ACCESS_DENIED, return_length: 0 }
+        }
+    }
+    let ok_len: bool = if min_len > 0 { buf_len >= min_len } else { buf_len == exact_len }
+    if !ok_len {
+        let req: u32 = if min_len > 0 { min_len.to_u32() } else { exact_len.to_u32() }
+        return ThreadQueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: req }
+    }
+    if buf_len > 0 && buf_addr == 0 {
+        return ThreadQueryResult { status: STATUS_ACCESS_VIOLATION, return_length: 0 }
+    }
+    ThreadQueryResult { status: STATUS_SUCCESS, return_length: 0 }
+}
+
+pub fn ThreadTable.query_information(
+    tbl: ThreadTable,
+    tid: u64,
+    granted: u32,
+    class_id: u32,
+    buf_addr: u64,
+    mut out: [u8],
+    buf_len: u64
+) -> ThreadQueryResult {
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return ThreadQueryResult { status: STATUS_INVALID_CID, return_length: 0 }
+    }
+    let t: ThreadObject = tbl.slots[slot]
+    let q_any: u32 = THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION
+    if out.len() < buf_len {
+        return ThreadQueryResult { status: STATUS_BUFFER_TOO_SMALL, return_length: 0 }
+    }
+
+    match class_id {
+        0 => {
+            // ThreadBasicInformation: align=4, access=0x840, len=48
+            let v: ThreadQueryResult = validate_thread_query(buf_addr, buf_len, 4, granted, q_any, 48, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            zero_bytes(mut out, 0, 48)
+            write_u32_le(mut out, 0, t.exit_status)
+            write_u64_le(mut out, 8, t.teb_address)
+            write_u64_le(mut out, 16, t.owner_pid)
+            write_u64_le(mut out, 24, t.tid)
+            write_u64_le(mut out, 32, t.affinity_mask)
+            write_i32_le(mut out, 40, t.priority)
+            write_i32_le(mut out, 44, t.base_priority)
+            ThreadQueryResult { status: STATUS_SUCCESS, return_length: 48 }
+        }
+        1 => {
+            // ThreadTimes: align=4, access=0x840, len=32
+            let v: ThreadQueryResult = validate_thread_query(buf_addr, buf_len, 4, granted, q_any, 32, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u64_le(mut out, 0, t.times.creation_time)
+            write_u64_le(mut out, 8, t.times.exit_time)
+            write_u64_le(mut out, 16, t.times.kernel_time)
+            write_u64_le(mut out, 24, t.times.user_time)
+            ThreadQueryResult { status: STATUS_SUCCESS, return_length: 32 }
+        }
+        9 => {
+            // ThreadQuerySetWin32StartAddress: align=4, access=0x40, len=8
+            let v: ThreadQueryResult = validate_thread_query(buf_addr, buf_len, 4, granted, THREAD_QUERY_INFORMATION, 8, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u64_le(mut out, 0, t.start_address)
+            ThreadQueryResult { status: STATUS_SUCCESS, return_length: 8 }
+        }
+        12 => {
+            // ThreadPriorityBoost: align=4, access=0x0, len=4
+            let v: ThreadQueryResult = validate_thread_query(buf_addr, buf_len, 4, granted, 0, 4, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u32_le(mut out, 0, t.priority_boost_disabled.to_u32())
+            ThreadQueryResult { status: STATUS_SUCCESS, return_length: 4 }
+        }
+        17 => {
+            // ThreadHideFromDebugger: align=1, access=0x40, len=1
+            let v: ThreadQueryResult = validate_thread_query(buf_addr, buf_len, 1, granted, THREAD_QUERY_INFORMATION, 1, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            out[0] = t.hide_from_debugger
+            ThreadQueryResult { status: STATUS_SUCCESS, return_length: 1 }
+        }
+        20 => {
+            // ThreadIsTerminated: align=4, access=0x840, len=4
+            let v: ThreadQueryResult = validate_thread_query(buf_addr, buf_len, 4, granted, q_any, 4, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            let term: u32 = if t.state is .Terminated { 1 } else { 0 }
+            write_u32_le(mut out, 0, term)
+            ThreadQueryResult { status: STATUS_SUCCESS, return_length: 4 }
+        }
+        22 => {
+            // ThreadIoPriority: align=4, access=0x840, len=4
+            let v: ThreadQueryResult = validate_thread_query(buf_addr, buf_len, 4, granted, q_any, 4, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u32_le(mut out, 0, t.io_priority)
+            ThreadQueryResult { status: STATUS_SUCCESS, return_length: 4 }
+        }
+        23 => {
+            // ThreadCycleTime: align=4, access=0x840, len=16
+            let v: ThreadQueryResult = validate_thread_query(buf_addr, buf_len, 4, granted, q_any, 16, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u64_le(mut out, 0, t.cycle_time)
+            write_u64_le(mut out, 8, t.cycle_time_switches)
+            ThreadQueryResult { status: STATUS_SUCCESS, return_length: 16 }
+        }
+        24 => {
+            // ThreadPagePriority: align=4, access=0x840, len=4, AccessThenLength
+            let v: ThreadQueryResult = validate_thread_query(buf_addr, buf_len, 4, granted, q_any, 4, 0, true)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u32_le(mut out, 0, t.page_priority)
+            ThreadQueryResult { status: STATUS_SUCCESS, return_length: 4 }
+        }
+        38 => {
+            // ThreadNameInformation: align=8, access=0x840, min=16+utf16+2
+            if !is_aligned(buf_addr, 8) {
+                return ThreadQueryResult { status: STATUS_DATATYPE_MISALIGNMENT, return_length: 0 }
+            }
+            if !thread_has_access(granted, q_any) {
+                return ThreadQueryResult { status: STATUS_ACCESS_DENIED, return_length: 0 }
+            }
+            let req: u64 = 16 + PsFixedName.utf16_byte_len(t.name) + 2
+            if buf_len < req {
+                return ThreadQueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: req.to_u32() }
+            }
+            let .Ok(written) = write_unicode_string_record(t.name, mut out, buf_len) else {
+                return ThreadQueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: req.to_u32() }
+            }
+            ThreadQueryResult { status: STATUS_SUCCESS, return_length: written.to_u32() }
+        }
+        _ => ThreadQueryResult { status: STATUS_INVALID_INFO_CLASS, return_length: 0 }
+    }
+}
+
+pub fn ThreadTable.set_information(
+    mut tbl: ThreadTable,
+    tid: u64,
+    granted: u32,
+    class_id: u32,
+    input: [u8],
+    in_len: u64
+) -> u32 {
+    let .Some(slot) = ThreadTable.find_slot_by_tid(tbl, tid) else {
+        return STATUS_INVALID_CID
+    }
+    if (granted & THREAD_SET_INFORMATION) == 0 && (granted & THREAD_SET_LIMITED_INFORMATION) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    if input.len() < in_len {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+
+    match class_id {
+        2 => {
+            // ThreadPriority (i32)
+            if in_len != 4 { return STATUS_INFO_LENGTH_MISMATCH }
+            let val: i32 = read_u32_le(input, 0).to_i32()
+            if val < 0 || val > 31 { return STATUS_INVALID_PARAMETER }
+            tbl.slots[slot].priority = val
+            STATUS_SUCCESS
+        }
+        3 => {
+            // ThreadBasePriority (i32 delta or absolute clamped 0..31)
+            if in_len != 4 { return STATUS_INFO_LENGTH_MISMATCH }
+            let val: i32 = read_u32_le(input, 0).to_i32()
+            if val < -16 || val > 31 { return STATUS_INVALID_PARAMETER }
+            tbl.slots[slot].base_priority = val
+            STATUS_SUCCESS
+        }
+        4 => {
+            // ThreadAffinityMask (u64)
+            if in_len != 8 { return STATUS_INFO_LENGTH_MISMATCH }
+            let mask: u64 = read_u64_le(input, 0)
+            if mask == 0 { return STATUS_INVALID_PARAMETER }
+            tbl.slots[slot].affinity_mask = mask
+            STATUS_SUCCESS
+        }
+        5 => {
+            // ThreadImpersonationToken (u64 handle/id)
+            if in_len != 8 { return STATUS_INFO_LENGTH_MISMATCH }
+            let tok: u64 = read_u64_le(input, 0)
+            tbl.slots[slot].token_id = tok
+            tbl.slots[slot].impersonating = if tok != 0 { 1 } else { 0 }
+            STATUS_SUCCESS
+        }
+        9 => {
+            // ThreadQuerySetWin32StartAddress (u64)
+            if in_len != 8 { return STATUS_INFO_LENGTH_MISMATCH }
+            tbl.slots[slot].start_address = read_u64_le(input, 0)
+            STATUS_SUCCESS
+        }
+        12 => {
+            // ThreadPriorityBoost (u32)
+            if in_len != 4 { return STATUS_INFO_LENGTH_MISMATCH }
+            let v: u32 = read_u32_le(input, 0)
+            tbl.slots[slot].priority_boost_disabled = if v != 0 { 1 } else { 0 }
+            STATUS_SUCCESS
+        }
+        13 => {
+            // ThreadIdealProcessor (u32)
+            if in_len != 4 { return STATUS_INFO_LENGTH_MISMATCH }
+            let cpu: u32 = read_u32_le(input, 0)
+            if cpu >= 64 { return STATUS_INVALID_PARAMETER }
+            tbl.slots[slot].ideal_processor = cpu
+            STATUS_SUCCESS
+        }
+        17 => {
+            // ThreadHideFromDebugger (len MUST be 0 on Windows)
+            if in_len != 0 { return STATUS_INFO_LENGTH_MISMATCH }
+            tbl.slots[slot].hide_from_debugger = 1
+            STATUS_SUCCESS
+        }
+        22 => {
+            // ThreadIoPriority (0..=4)
+            if in_len != 4 { return STATUS_INFO_LENGTH_MISMATCH }
+            let prio: u32 = read_u32_le(input, 0)
+            if prio > 4 { return STATUS_INVALID_PARAMETER }
+            tbl.slots[slot].io_priority = prio
+            STATUS_SUCCESS
+        }
+        24 => {
+            // ThreadPagePriority (0..=5)
+            if in_len != 4 { return STATUS_INFO_LENGTH_MISMATCH }
+            let prio: u32 = read_u32_le(input, 0)
+            if prio > 5 { return STATUS_INVALID_PARAMETER }
+            tbl.slots[slot].page_priority = prio
+            STATUS_SUCCESS
+        }
+        _ => STATUS_INVALID_INFO_CLASS
+    }
+}

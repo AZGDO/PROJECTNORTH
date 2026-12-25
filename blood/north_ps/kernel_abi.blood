@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap Windows x64 kernel ABI structures:
+// - `Context64` (1,232 B = 0x4D0, official WDK winnt.h CONTEXT)
+// - `ExceptionRecord64` (152 B = 0x98, official WDK winnt.h EXCEPTION_RECORD64)
+// - `KpcrHeader64` offsets & initializer (independent-reference: Geoff Chappell / Vergilius)
+
+namespace north_ps
+
+// ---------------------------------------------------------------------------
+// CONTEXT_AMD64 flags & exact offsets (official WDK winnt.h)
+// ---------------------------------------------------------------------------
+
+pub const CONTEXT_AMD64: u32 = 0x0010_0000
+pub const CONTEXT_CONTROL: u32 = 0x0010_0001
+pub const CONTEXT_INTEGER: u32 = 0x0010_0002
+pub const CONTEXT_SEGMENTS: u32 = 0x0010_0004
+pub const CONTEXT_FLOATING_POINT: u32 = 0x0010_0008
+pub const CONTEXT_DEBUG_REGISTERS: u32 = 0x0010_0010
+pub const CONTEXT_FULL: u32 = 0x0010_000B
+pub const CONTEXT_ALL: u32 = 0x0010_001F
+
+pub const CONTEXT64_SIZE: u64 = 1232 // 0x4D0
+pub const CONTEXT64_ALIGN: u64 = 16
+
+pub const CTX_OFF_P1_HOME: u64 = 0x000
+pub const CTX_OFF_CONTEXT_FLAGS: u64 = 0x030
+pub const CTX_OFF_MX_CSR: u64 = 0x034
+pub const CTX_OFF_SEG_CS: u64 = 0x038
+pub const CTX_OFF_SEG_DS: u64 = 0x03A
+pub const CTX_OFF_SEG_ES: u64 = 0x03C
+pub const CTX_OFF_SEG_FS: u64 = 0x03E
+pub const CTX_OFF_SEG_GS: u64 = 0x040
+pub const CTX_OFF_SEG_SS: u64 = 0x042
+pub const CTX_OFF_E_FLAGS: u64 = 0x044
+pub const CTX_OFF_DR0: u64 = 0x048
+pub const CTX_OFF_DR7: u64 = 0x070
+pub const CTX_OFF_RAX: u64 = 0x078
+pub const CTX_OFF_RCX: u64 = 0x080
+pub const CTX_OFF_RDX: u64 = 0x088
+pub const CTX_OFF_RBX: u64 = 0x090
+pub const CTX_OFF_RSP: u64 = 0x098
+pub const CTX_OFF_RBP: u64 = 0x0A0
+pub const CTX_OFF_RSI: u64 = 0x0A8
+pub const CTX_OFF_RDI: u64 = 0x0B0
+pub const CTX_OFF_R8: u64 = 0x0B8
+pub const CTX_OFF_R9: u64 = 0x0C0
+pub const CTX_OFF_R10: u64 = 0x0C8
+pub const CTX_OFF_R11: u64 = 0x0D0
+pub const CTX_OFF_R12: u64 = 0x0D8
+pub const CTX_OFF_R13: u64 = 0x0E0
+pub const CTX_OFF_R14: u64 = 0x0E8
+pub const CTX_OFF_R15: u64 = 0x0F0
+pub const CTX_OFF_RIP: u64 = 0x0F8
+pub const CTX_OFF_FLT_SAVE: u64 = 0x100
+pub const CTX_OFF_VECTOR_REGISTER: u64 = 0x300
+pub const CTX_OFF_VECTOR_CONTROL: u64 = 0x4A0
+pub const CTX_OFF_DEBUG_CONTROL: u64 = 0x4A8
+pub const CTX_OFF_LAST_BRANCH_TO_RIP: u64 = 0x4B0
+pub const CTX_OFF_LAST_BRANCH_FROM_RIP: u64 = 0x4B8
+pub const CTX_OFF_LAST_EXCEPTION_TO_RIP: u64 = 0x4C0
+pub const CTX_OFF_LAST_EXCEPTION_FROM_RIP: u64 = 0x4C8
+
+// ---------------------------------------------------------------------------
+// Exact 1,232-byte @repr(C, nopad) CONTEXT64 (official WDK winnt.h)
+// ---------------------------------------------------------------------------
+
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct Context64 {
+    pub p1_home: u64
+    pub p2_home: u64
+    pub p3_home: u64
+    pub p4_home: u64
+    pub p5_home: u64
+    pub p6_home: u64
+    pub context_flags: u32
+    pub mx_csr: u32
+    pub seg_cs: u16
+    pub seg_ds: u16
+    pub seg_es: u16
+    pub seg_fs: u16
+    pub seg_gs: u16
+    pub seg_ss: u16
+    pub e_flags: u32
+    pub dr0: u64
+    pub dr1: u64
+    pub dr2: u64
+    pub dr3: u64
+    pub dr6: u64
+    pub dr7: u64
+    pub rax: u64
+    pub rcx: u64
+    pub rdx: u64
+    pub rbx: u64
+    pub rsp: u64
+    pub rbp: u64
+    pub rsi: u64
+    pub rdi: u64
+    pub r8: u64
+    pub r9: u64
+    pub r10: u64
+    pub r11: u64
+    pub r12: u64
+    pub r13: u64
+    pub r14: u64
+    pub r15: u64
+    pub rip: u64
+    pub flt_save: [u8; 512]
+    pub vector_register: [u8; 416]
+    pub vector_control: u64
+    pub debug_control: u64
+    pub last_branch_to_rip: u64
+    pub last_branch_from_rip: u64
+    pub last_exception_to_rip: u64
+    pub last_exception_from_rip: u64
+}
+
+pub fn Context64.zero() -> Context64 {
+    Context64 {
+        p1_home: 0,
+        p2_home: 0,
+        p3_home: 0,
+        p4_home: 0,
+        p5_home: 0,
+        p6_home: 0,
+        context_flags: 0,
+        mx_csr: 0x1F80,
+        seg_cs: 0,
+        seg_ds: 0,
+        seg_es: 0,
+        seg_fs: 0,
+        seg_gs: 0,
+        seg_ss: 0,
+        e_flags: 0x202,
+        dr0: 0,
+        dr1: 0,
+        dr2: 0,
+        dr3: 0,
+        dr6: 0,
+        dr7: 0,
+        rax: 0,
+        rcx: 0,
+        rdx: 0,
+        rbx: 0,
+        rsp: 0,
+        rbp: 0,
+        rsi: 0,
+        rdi: 0,
+        r8: 0,
+        r9: 0,
+        r10: 0,
+        r11: 0,
+        r12: 0,
+        r13: 0,
+        r14: 0,
+        r15: 0,
+        rip: 0,
+        flt_save: [0; 512],
+        vector_register: [0; 416],
+        vector_control: 0,
+        debug_control: 0,
+        last_branch_to_rip: 0,
+        last_branch_from_rip: 0,
+        last_exception_to_rip: 0,
+        last_exception_from_rip: 0,
+    }
+}
+
+pub fn validate_context64_alignment(addr: u64) -> u32 {
+    if (addr & (CONTEXT64_ALIGN - 1)) != 0 {
+        return STATUS_DATATYPE_MISALIGNMENT
+    }
+    STATUS_SUCCESS
+}
+
+/// Initialize a 1,232-byte raw `CONTEXT` buffer at exact WDK x64 offsets.
+pub fn init_context64(
+    mut out: [u8],
+    flags: u32,
+    rip: u64,
+    rsp: u64,
+    eflags: u32,
+    seg_cs: u16,
+    seg_ss: u16
+) -> u32 {
+    if out.len() < CONTEXT64_SIZE {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    zero_bytes(mut out, 0, CONTEXT64_SIZE)
+    write_u32_le(mut out, CTX_OFF_CONTEXT_FLAGS, flags)
+    write_u32_le(mut out, CTX_OFF_MX_CSR, 0x1F80)
+    write_u16_le(mut out, CTX_OFF_SEG_CS, seg_cs)
+    write_u16_le(mut out, CTX_OFF_SEG_DS, seg_ss)
+    write_u16_le(mut out, CTX_OFF_SEG_ES, seg_ss)
+    write_u16_le(mut out, CTX_OFF_SEG_SS, seg_ss)
+    write_u32_le(mut out, CTX_OFF_E_FLAGS, eflags)
+    write_u64_le(mut out, CTX_OFF_RSP, rsp)
+    write_u64_le(mut out, CTX_OFF_RIP, rip)
+    STATUS_SUCCESS
+}
+
+// ---------------------------------------------------------------------------
+// Exact 152-byte @repr(C, nopad) EXCEPTION_RECORD64 (official WDK winnt.h)
+// ---------------------------------------------------------------------------
+
+pub const EXCEPTION_RECORD64_SIZE: u64 = 152 // 0x98
+pub const EXCEPTION_MAXIMUM_PARAMETERS: u64 = 15
+
+pub const EXC_OFF_CODE: u64 = 0x00
+pub const EXC_OFF_FLAGS: u64 = 0x04
+pub const EXC_OFF_RECORD: u64 = 0x08
+pub const EXC_OFF_ADDRESS: u64 = 0x10
+pub const EXC_OFF_NUM_PARAMS: u64 = 0x18
+pub const EXC_OFF_UNUSED_ALIGN: u64 = 0x1C
+pub const EXC_OFF_INFO: u64 = 0x20
+
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct ExceptionRecord64 {
+    pub exception_code: u32
+    pub exception_flags: u32
+    pub exception_record: u64
+    pub exception_address: u64
+    pub number_parameters: u32
+    pub unused_alignment: u32
+    pub exception_information: [u64; 15]
+}
+
+pub fn ExceptionRecord64.zero() -> ExceptionRecord64 {
+    ExceptionRecord64 {
+        exception_code: 0,
+        exception_flags: 0,
+        exception_record: 0,
+        exception_address: 0,
+        number_parameters: 0,
+        unused_alignment: 0,
+        exception_information: [0; 15],
+    }
+}
+
+/// Initialize an `EXCEPTION_RECORD64` struct and optionally encode into a 152 B buffer.
+pub fn init_exception_record64(
+    code: u32,
+    flags: u32,
+    address: u64,
+    params: [u64],
+    mut out: [u8]
+) -> Result<ExceptionRecord64, u32> {
+    if params.len() > EXCEPTION_MAXIMUM_PARAMETERS {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if out.len() < EXCEPTION_RECORD64_SIZE {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let rec: ExceptionRecord64 = ExceptionRecord64.zero()
+    rec.exception_code = code
+    rec.exception_flags = flags
+    rec.exception_address = address
+    rec.number_parameters = params.len().to_u32()
+    for i in 0..params.len() {
+        rec.exception_information[i] = params[i]
+    }
+    zero_bytes(mut out, 0, EXCEPTION_RECORD64_SIZE)
+    write_u32_le(mut out, EXC_OFF_CODE, rec.exception_code)
+    write_u32_le(mut out, EXC_OFF_FLAGS, rec.exception_flags)
+    write_u64_le(mut out, EXC_OFF_RECORD, rec.exception_record)
+    write_u64_le(mut out, EXC_OFF_ADDRESS, rec.exception_address)
+    write_u32_le(mut out, EXC_OFF_NUM_PARAMS, rec.number_parameters)
+    write_u32_le(mut out, EXC_OFF_UNUSED_ALIGN, 0)
+    for i in 0..params.len() {
+        write_u64_le(mut out, EXC_OFF_INFO + i * 8, rec.exception_information[i])
+    }
+    .Ok(rec)
+}
+
+// ---------------------------------------------------------------------------
+// x64 KPCR / KPRCB header offsets
+// Evidence class: independent-reference (Geoff Chappell / Vergilius catalogs).
+// Note: KPCR.Irql is at 0x50 on modern Windows 10/11 x64 (0x52 is ObsoleteNumber).
+// ---------------------------------------------------------------------------
+
+pub const KPCR_OFF_GDT_BASE: u64 = 0x000
+pub const KPCR_OFF_TSS_BASE: u64 = 0x008
+pub const KPCR_OFF_USER_RSP: u64 = 0x010
+pub const KPCR_OFF_SELF: u64 = 0x018
+pub const KPCR_OFF_CURRENT_PRCB: u64 = 0x020
+pub const KPCR_OFF_IDT_BASE: u64 = 0x038
+pub const KPCR_OFF_IRQL: u64 = 0x050
+pub const KPCR_OFF_OBSOLETE_NUMBER: u64 = 0x052
+pub const KPCR_OFF_PRCB: u64 = 0x180
+pub const KPCR_OFF_PRCB_CURRENT_THREAD: u64 = 0x188 // Prcb + 0x08
+pub const KPCR_MIN_INIT_SIZE: u64 = 0x190
+
+pub fn init_kpcr_header64(
+    mut out: [u8],
+    kpcr_self_va: u64,
+    gdt_base: u64,
+    tss_base: u64,
+    idt_base: u64,
+    current_thread_va: u64,
+    irql: u8
+) -> u32 {
+    if out.len() < KPCR_MIN_INIT_SIZE {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    zero_bytes(mut out, 0, KPCR_MIN_INIT_SIZE)
+    let prcb_va: u64 = kpcr_self_va + KPCR_OFF_PRCB
+    write_u64_le(mut out, KPCR_OFF_GDT_BASE, gdt_base)
+    write_u64_le(mut out, KPCR_OFF_TSS_BASE, tss_base)
+    write_u64_le(mut out, KPCR_OFF_SELF, kpcr_self_va)
+    write_u64_le(mut out, KPCR_OFF_CURRENT_PRCB, prcb_va)
+    write_u64_le(mut out, KPCR_OFF_IDT_BASE, idt_base)
+    out[KPCR_OFF_IRQL] = irql
+    write_u64_le(mut out, KPCR_OFF_PRCB_CURRENT_THREAD, current_thread_va)
+    STATUS_SUCCESS
+}

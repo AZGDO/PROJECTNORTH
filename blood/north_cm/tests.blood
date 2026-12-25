@@ -1,0 +1,1198 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Unit test suite for `north_cm`.
+
+namespace north_cm
+
+priv fn ok_create(r: Result<CreateKeyResult, RegistryError>) -> CreateKeyResult {
+    match r {
+        .Ok(v) => v
+        .Err(_) => CreateKeyResult { key_id: 9999, disposition: 9999 }
+    }
+}
+
+priv fn ok_name(r: Result<FixedName, RegistryError>) -> FixedName {
+    match r {
+        .Ok(v) => v
+        .Err(_) => FixedName.empty()
+    }
+}
+
+priv fn ok_u32(r: Result<u32, RegistryError>) -> u32 {
+    match r {
+        .Ok(v) => v
+        .Err(_) => 999_999
+    }
+}
+
+priv fn ok_u64(r: Result<u64, RegistryError>) -> u64 {
+    match r {
+        .Ok(v) => v
+        .Err(_) => 999_999
+    }
+}
+
+test "sizeof RegistryHive stays modest for UEFI stacks" {
+    assert std.mem.size_of<FixedName>() == 130
+    assert std.mem.size_of<RegistryKey>() == 160
+    assert std.mem.size_of<RegistryValue>() == 268
+    let sz: u64 = std.mem.size_of<RegistryHive>()
+    // 32 keys (5,120 B) + 64 values (17,152 B) + 8 watches + 4 loaded hives + metadata.
+    assert sz > 22_000
+    assert sz <= 32_768
+}
+
+test "RegistryValueType round trips raw REG_* constants" {
+    assert RegistryValueType.RegNone.to_raw() == 0
+    assert RegistryValueType.RegSz.to_raw() == 1
+    assert RegistryValueType.RegExpandSz.to_raw() == 2
+    assert RegistryValueType.RegBinary.to_raw() == 3
+    assert RegistryValueType.RegDword.to_raw() == 4
+    assert RegistryValueType.RegDwordBigEndian.to_raw() == 5
+    assert RegistryValueType.RegLink.to_raw() == 6
+    assert RegistryValueType.RegMultiSz.to_raw() == 7
+    assert RegistryValueType.RegQword.to_raw() == 11
+
+    assert RegistryValueType.from_raw(0) is .Some(.RegNone)
+    assert RegistryValueType.from_raw(1) is .Some(.RegSz)
+    assert RegistryValueType.from_raw(4) is .Some(.RegDword)
+    assert RegistryValueType.from_raw(7) is .Some(.RegMultiSz)
+    assert RegistryValueType.from_raw(11) is .Some(.RegQword)
+    assert RegistryValueType.from_raw(99) is .None
+}
+
+test "RegistryError maps to exact NTSTATUS codes" {
+    assert RegistryError.InvalidName.to_ntstatus() == 0xC000_0033
+    assert RegistryError.InvalidPath.to_ntstatus() == 0xC000_003B
+    assert RegistryError.NotFound.to_ntstatus() == 0xC000_0034
+    assert RegistryError.TableFull.to_ntstatus() == 0xC000_009A
+    assert RegistryError.KeyInUse.to_ntstatus() == 0xC000_0121
+    assert RegistryError.InvalidKey.to_ntstatus() == 0xC000_0008
+    assert RegistryError.ValueTooLarge.to_ntstatus() == 0xC000_0023
+    assert RegistryError.NoMoreEntries.to_ntstatus() == 0x8000_001A
+    assert RegistryError.InvalidParameter.to_ntstatus() == 0xC000_000D
+    assert RegistryError.InvalidInfoClass.to_ntstatus() == 0xC000_0003
+    assert RegistryError.AccessDenied.to_ntstatus() == 0xC000_0022
+    assert RegistryError.AccessViolation.to_ntstatus() == 0xC000_0005
+}
+
+test "BMP case folding handles ASCII, Latin-1, Greek, Cyrillic" {
+    assert upcase_bmp(0x0061) == 0x0041 // 'a' -> 'A'
+    assert upcase_bmp(0x007A) == 0x005A // 'z' -> 'Z'
+    assert upcase_bmp(0x0041) == 0x0041 // 'A' stays 'A'
+    assert upcase_bmp(0x00E9) == 0x00C9 // e-acute -> E-acute
+    assert upcase_bmp(0x00F6) == 0x00D6 // o-umlaut -> O-umlaut
+    assert upcase_bmp(0x03B1) == 0x0391 // Greek alpha -> Alpha
+    assert upcase_bmp(0x03C2) == 0x03A3 // Greek final sigma -> Sigma
+    assert upcase_bmp(0x0430) == 0x0410 // Cyrillic a -> A
+    assert upcase_bmp(0x0451) == 0x0401 // Cyrillic io -> IO
+}
+
+test "create, open, and nested paths with case-insensitive lookup" {
+    let hive: RegistryHive = RegistryHive.new(true)
+    assert hive.initialize() is .Ok(())
+    assert hive.initialized
+    assert hive.key_count() == 1
+    assert hive.value_count() == 0
+
+    let r1: CreateKeyResult = ok_create(hive.create_key(0, "Machine"))
+    assert r1.disposition == REG_CREATED_NEW_KEY
+    assert r1.key_id == 1
+
+    let r2: CreateKeyResult = ok_create(hive.create_key(0, "MACHINE"))
+    assert r2.disposition == REG_OPENED_EXISTING_KEY
+    assert r2.key_id == r1.key_id
+
+    let nested: CreateKeyResult = ok_create(hive.create_key_path("\\Machine\\System\\ControlSet001"))
+    assert nested.disposition == REG_CREATED_NEW_KEY
+    assert hive.key_count() == 4
+
+    let reopened: CreateKeyResult = ok_create(hive.create_key_path("\\machine\\SYSTEM\\controlset001"))
+    assert reopened.disposition == REG_OPENED_EXISTING_KEY
+    assert reopened.key_id == nested.key_id
+
+    let opened: u32 = ok_u32(hive.open_key("\\mAcHiNe\\sYsTeM\\cOnTrOlSeT001"))
+    assert opened == nested.key_id
+
+    assert hive.open_key("\\Missing") is .Err(.NotFound)
+    assert hive.open_key("NoLeadingSlash") is .Err(.InvalidName)
+    assert hive.open_key("") is .Err(.InvalidName)
+    assert hive.open_key("\\") is .Ok(0)
+}
+
+test "case-sensitive hive distinguishes casing" {
+    let hive: RegistryHive = RegistryHive.new(false)
+    let a: CreateKeyResult = ok_create(hive.create_key(0, "Alpha"))
+    let b: CreateKeyResult = ok_create(hive.create_key(0, "ALPHA"))
+    assert a.key_id != b.key_id
+    assert hive.open_key("\\alpha") is .Err(.NotFound)
+    assert ok_u32(hive.open_key("\\Alpha")) == a.key_id
+    assert ok_u32(hive.open_key("\\ALPHA")) == b.key_id
+
+    let v1: [u8; 4] = [1, 0, 0, 0]
+    let v2: [u8; 4] = [2, 0, 0, 0]
+    assert hive.set_value(a.key_id, "Start", REG_DWORD, v1) is .Ok(())
+    assert hive.set_value(a.key_id, "START", REG_DWORD, v2) is .Ok(())
+    assert hive.value_count() == 2
+    assert hive.query_value(a.key_id, "start") is .Err(.NotFound)
+
+    let q1 = hive.query_value(a.key_id, "Start")
+    assert q1 is .Ok(_)
+    if q1 is .Ok(val) {
+        assert ok_u32(val.as_u32_le()) == 1
+    }
+    let q2 = hive.query_value(a.key_id, "START")
+    assert q2 is .Ok(_)
+    if q2 is .Ok(val) {
+        assert ok_u32(val.as_u32_le()) == 2
+    }
+}
+
+test "value overwrite, query, enumerate, delete, and UTF-16 basic info" {
+    let hive: RegistryHive = RegistryHive.new(true)
+    let m: CreateKeyResult = ok_create(hive.create_key(0, "Machine"))
+
+    let d1: [u8; 4] = [1, 0, 0, 0]
+    let d2: [u8; 4] = [0x78, 0x56, 0x34, 0x12]
+    assert hive.set_value(m.key_id, "Start", REG_DWORD, d1) is .Ok(())
+    assert hive.value_count() == 1
+
+    // Case-insensitive overwrite keeps single slot
+    assert hive.set_value(m.key_id, "START", REG_DWORD, d2) is .Ok(())
+    assert hive.value_count() == 1
+
+    let q = hive.query_value(m.key_id, "sTaRt")
+    assert q is .Ok(_)
+    if q is .Ok(val) {
+        assert val.value_type == REG_DWORD
+        assert ok_u32(val.as_u32_le()) == 0x1234_5678
+    }
+
+    // Add a QWORD value
+    let qbytes: [u8; 8] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
+    assert hive.set_value(m.key_id, "Tick", REG_QWORD, qbytes) is .Ok(())
+    assert hive.value_count() == 2
+
+    let qv = hive.query_value(m.key_id, "tick")
+    assert qv is .Ok(_)
+    if qv is .Ok(val) {
+        assert val.value_type == REG_QWORD
+        assert ok_u64(val.as_u64_le()) == 0x0807_0605_0403_0201
+    }
+
+    // Enumerate values
+    assert hive.enumerate_value(m.key_id, 0) is .Ok(_)
+    assert hive.enumerate_value(m.key_id, 1) is .Ok(_)
+    assert hive.enumerate_value(m.key_id, 2) is .Err(.NoMoreEntries)
+
+    // Serialize KEY_VALUE_BASIC_INFORMATION for index 0 ("Start" = 5 chars -> 12 + 10 = 22 bytes)
+    let buf: [u8; 64] = [0; 64]
+    let written = hive.enumerate_value_basic_info(m.key_id, 0, KEY_VALUE_BASIC_INFORMATION_CLASS, mut buf)
+    assert written is .Ok(22)
+    assert buf[4] == 4 // REG_DWORD
+    assert buf[8] == 10 // UTF-16 byte length
+    assert buf[12] == 'S'
+    assert buf[13] == 0
+    assert buf[14] == 't' // original stored name casing "Start" is preserved on overwrite
+    assert buf[15] == 0
+
+    // Invalid info class & tiny buffer
+    assert hive.enumerate_value_basic_info(m.key_id, 0, 99, mut buf) is .Err(.InvalidInfoClass)
+    let tiny: [u8; 4] = [0; 4]
+    assert hive.enumerate_value_basic_info(m.key_id, 0, KEY_VALUE_BASIC_INFORMATION_CLASS, mut tiny) is .Err(.BufferTooSmall)
+
+    // Delete value
+    assert hive.delete_value(m.key_id, "start") is .Ok(())
+    assert hive.value_count() == 1
+    assert hive.delete_value(m.key_id, "start") is .Err(.NotFound)
+}
+
+test "query_multiple_values packs payloads and tracks offsets" {
+    let hive: RegistryHive = RegistryHive.new(true)
+    let k: CreateKeyResult = ok_create(hive.create_key(0, "Svc"))
+
+    let a: [u8; 4] = [0xAA, 0xBB, 0xCC, 0xDD]
+    let b: [u8; 3] = ['o', 'k', 0]
+    let c: [u8; 2] = [0x11, 0x22]
+    assert hive.set_value(k.key_id, "Alpha", REG_DWORD, a) is .Ok(())
+    assert hive.set_value(k.key_id, "Beta", REG_SZ, b) is .Ok(())
+    assert hive.set_value(k.key_id, "Gamma", REG_BINARY, c) is .Ok(())
+
+    let n0: FixedName = ok_name(FixedName.from_str("alpha"))
+    let n1: FixedName = ok_name(FixedName.from_str("BETA"))
+    let n2: FixedName = ok_name(FixedName.from_str("gamma"))
+    let names: [FixedName; 3] = [n0, n1, n2]
+    let out: [u8; 32] = [0; 32]
+
+    let res = hive.query_multiple_values(k.key_id, names, mut out)
+    assert res is .Ok(_)
+    if res is .Ok(m) {
+        assert m.count == 3
+        assert m.bytes_written == 9
+        assert m.entries[0].value_type == REG_DWORD
+        assert m.entries[0].data_offset == 0
+        assert m.entries[0].data_len == 4
+        assert m.entries[1].value_type == REG_SZ
+        assert m.entries[1].data_offset == 4
+        assert m.entries[1].data_len == 3
+        assert m.entries[2].value_type == REG_BINARY
+        assert m.entries[2].data_offset == 7
+        assert m.entries[2].data_len == 2
+        assert out[0] == 0xAA
+        assert out[4] == 'o'
+        assert out[8] == 0x22
+    }
+
+    // Small output buffer fails with BufferTooSmall
+    let small: [u8; 5] = [0; 5]
+    assert hive.query_multiple_values(k.key_id, names, mut small) is .Err(.BufferTooSmall)
+
+    // Missing value fails with NotFound
+    let miss: FixedName = ok_name(FixedName.from_str("nope"))
+    let bad: [FixedName; 1] = [miss]
+    assert hive.query_multiple_values(k.key_id, bad, mut out) is .Err(.NotFound)
+
+    // Empty name list fails with InvalidParameter
+    let empty_names: [FixedName; 0] = []
+    assert hive.query_multiple_values(k.key_id, empty_names, mut out) is .Err(.InvalidParameter)
+}
+
+test "delete_key enforces leaf-only rule and cascades values" {
+    let hive: RegistryHive = RegistryHive.new(true)
+    let p: CreateKeyResult = ok_create(hive.create_key(0, "Parent"))
+    let c: CreateKeyResult = ok_create(hive.create_key(p.key_id, "Child"))
+    let d: [u8; 1] = [7]
+    assert hive.set_value(p.key_id, "Keep", REG_BINARY, d) is .Ok(())
+    assert hive.set_value(c.key_id, "Gone", REG_BINARY, d) is .Ok(())
+
+    assert hive.delete_key(0) is .Err(.KeyInUse)
+    assert hive.delete_key(p.key_id) is .Err(.KeyInUse)
+    assert hive.key_count() == 3
+    assert hive.value_count() == 2
+
+    assert hive.delete_key(c.key_id) is .Ok(())
+    assert hive.key_count() == 2
+    assert hive.value_count() == 1
+    assert hive.delete_key(c.key_id) is .Err(.InvalidKey)
+
+    assert hive.delete_key(p.key_id) is .Ok(())
+    assert hive.key_count() == 1
+    assert hive.value_count() == 0
+    assert hive.query_value(p.key_id, "Keep") is .Err(.InvalidKey)
+}
+
+test "enumerate_key and query_key_basic_info" {
+    let hive: RegistryHive = RegistryHive.new(true)
+    let p: CreateKeyResult = ok_create(hive.create_key(0, "Root"))
+    let _ = hive.create_key_with_flags(p.key_id, "One", KEY_FLAG_VOLATILE)
+    let _ = hive.create_key(p.key_id, "Two")
+
+    let e0 = hive.enumerate_key(p.key_id, 0)
+    assert e0 is .Ok(_)
+    if e0 is .Ok(info) {
+        assert (info.flags & KEY_FLAG_VOLATILE) != 0
+    }
+    assert hive.enumerate_key(p.key_id, 1) is .Ok(_)
+    assert hive.enumerate_key(p.key_id, 2) is .Err(.NoMoreEntries)
+
+    // Serialize KEY_BASIC_INFORMATION for "Root" (4 chars -> 16 + 8 = 24 bytes)
+    let out: [u8; 64] = [0; 64]
+    assert hive.query_key_basic_info(p.key_id, KEY_BASIC_INFORMATION_CLASS, mut out) is .Ok(24)
+    assert out[12] == 8
+    assert out[16] == 'R'
+    assert out[17] == 0
+    assert out[22] == 't'
+    assert out[23] == 0
+    assert hive.query_key_basic_info(p.key_id, 99, mut out) is .Err(.InvalidInfoClass)
+}
+
+test "flush, compress, freeze, thaw, and compact lifecycle" {
+    let hive: RegistryHive = RegistryHive.new(true)
+    assert hive.initialize() is .Ok(())
+    let k: CreateKeyResult = ok_create(hive.create_key(0, "Cfg"))
+    assert hive.dirty
+
+    // Create two values, delete the first to leave a hole for compaction.
+    let v1: [u8; 1] = [1]
+    let v2: [u8; 1] = [2]
+    assert hive.set_value(k.key_id, "First", REG_BINARY, v1) is .Ok(())
+    assert hive.set_value(k.key_id, "Second", REG_BINARY, v2) is .Ok(())
+    assert hive.delete_value(k.key_id, "First") is .Ok(())
+    assert hive.values[1].active
+    assert !hive.values[0].active
+
+    // Compact slides "Second" into slot 0.
+    assert hive.compact_keys(1, false) is .Err(.AccessViolation)
+    assert hive.compact_keys(0, false) is .Ok(())
+    assert hive.compact_count == 1
+    assert hive.values[0].active
+    assert !hive.values[1].active
+
+    // Compress marks key flag.
+    assert hive.compress_key(k.key_id) is .Ok(())
+    let qk = hive.query_key(k.key_id)
+    assert qk is .Ok(_)
+    if qk is .Ok(info) {
+        assert (info.flags & KEY_FLAG_COMPRESSED) != 0
+    }
+
+    // Flush clears dirty on key and root.
+    assert hive.flush_key(k.key_id) is .Ok(())
+    assert hive.flush_key(0) is .Ok(())
+    assert !hive.dirty
+    assert hive.flush_count == 2
+    assert hive.flush_key(99) is .Err(.InvalidKey)
+
+    // Freeze blocks mutations; rejects huge interval.
+    assert hive.freeze_registry(0x1000_0000) is .Err(.InvalidParameter)
+    assert hive.freeze_registry(30) is .Ok(())
+    assert hive.frozen
+    assert hive.create_key(0, "Blocked") is .Err(.Frozen)
+    assert hive.set_value(k.key_id, "X", REG_BINARY, v1) is .Err(.Frozen)
+    assert hive.delete_value(k.key_id, "Second") is .Err(.Frozen)
+    assert hive.delete_key(k.key_id) is .Err(.Frozen)
+    assert hive.compress_key(k.key_id) is .Err(.Frozen)
+    assert hive.compact_keys(0, false) is .Err(.Frozen)
+    // Reads still succeed while frozen.
+    assert ok_u32(hive.open_key("\\Cfg")) == k.key_id
+    assert hive.query_value(k.key_id, "Second") is .Ok(_)
+
+    // Thaw restores mutability.
+    assert hive.thaw_registry() is .Ok(())
+    assert !hive.frozen
+    assert hive.create_key(0, "Allowed") is .Ok(_)
+}
+
+test "capacity exhaustion and invalid input validation" {
+    let hive: RegistryHive = RegistryHive.new(true)
+    // Fill remaining MAX_KEYS - 1 (31) key slots.
+    for i in 1..MAX_KEYS {
+        if i >= 27 {
+            let n2: [u8; 2] = ['Z', ('0' + (i - 27).to_u8())]
+            let fn2: FixedName = ok_name(FixedName.from_ascii(n2))
+            assert hive.create_subkey_name(0, fn2, 0) is .Ok(_)
+        } else {
+            let n1: [u8; 2] = ['K', ('A' + (i % 26).to_u8())]
+            let fn1: FixedName = ok_name(FixedName.from_ascii(n1))
+            assert hive.create_subkey_name(0, fn1, 0) is .Ok(_)
+        }
+    }
+    assert hive.key_count() == MAX_KEYS
+    assert hive.create_key(0, "Overflow") is .Err(.TableFull)
+    // Existing key still opens when table is full.
+    assert hive.open_key("\\KB") is .Ok(_)
+
+    // Fill all MAX_VALUES (64) value slots on root.
+    let one: [u8; 1] = [42]
+    for i in 0..MAX_VALUES {
+        let vname: [u8; 3] = ['V', ('0' + (i / 10).to_u8()), ('0' + (i % 10).to_u8())]
+        let fvn: FixedName = ok_name(FixedName.from_ascii(vname))
+        assert hive.set_value_name(0, fvn, REG_BINARY, one) is .Ok(())
+    }
+    assert hive.value_count() == MAX_VALUES
+    assert hive.set_value(0, "Extra", REG_BINARY, one) is .Err(.TableFull)
+    // Overwrite still works when value table is full.
+    assert hive.set_value(0, "V00", REG_BINARY, one) is .Ok(())
+
+    // Oversized value fails with ValueTooLarge.
+    let big: [u8; 129] = [0; 129]
+    assert hive.set_value(0, "Big", REG_BINARY, big) is .Err(.ValueTooLarge)
+
+    // Invalid names and keys.
+    assert hive.create_key(0, "") is .Err(.InvalidName)
+    assert hive.create_key(0, "bad\\slash") is .Err(.InvalidName)
+    assert hive.create_key(99, "X") is .Err(.InvalidKey)
+    assert hive.query_value(99, "V00") is .Err(.InvalidKey)
+    let too_long: [u8; 65] = ['a'; 65]
+    assert FixedName.from_ascii(too_long) is .Err(.InvalidName)
+    let with_nul: [u8; 3] = ['a', 0, 'b']
+    assert FixedName.from_ascii(with_nul) is .Err(.InvalidName)
+
+    // Deep non-existent path leaves no partial keys when table is full.
+    assert hive.create_key_path("\\P1\\P2\\P3") is .Err(.TableFull)
+    assert hive.key_count() == MAX_KEYS
+    assert hive.open_key("\\P1") is .Err(.NotFound)
+}
+
+test "UTF-16 BMP key and value names round trip case-insensitively" {
+    let hive: RegistryHive = RegistryHive.new(true)
+    let lower_ru: [u16; 4] = [0x043A, 0x043B, 0x044E, 0x0447] // "ключ"
+    let upper_ru: [u16; 4] = [0x041A, 0x041B, 0x042E, 0x0427] // "КЛЮЧ"
+    let n_lo: FixedName = ok_name(FixedName.from_utf16(lower_ru))
+    let n_hi: FixedName = ok_name(FixedName.from_utf16(upper_ru))
+    let created: CreateKeyResult = ok_create(hive.create_subkey_name(0, n_lo, 0))
+    let reopened: CreateKeyResult = ok_create(hive.create_subkey_name(0, n_hi, 0))
+    assert created.key_id == reopened.key_id
+    assert reopened.disposition == REG_OPENED_EXISTING_KEY
+
+    let data: [u8; 2] = [0xCA, 0xFE]
+    assert hive.set_value_name(created.key_id, n_lo, REG_BINARY, data) is .Ok(())
+    assert hive.query_value_name(created.key_id, n_hi) is .Ok(_)
+}
+
+test "rename_key matches NT-CM-0021 semantics" {
+    let hive: RegistryHive = RegistryHive.new(true)
+    let k1: CreateKeyResult = ok_create(hive.create_key(0, "OldName"))
+    let _ = ok_create(hive.create_key(0, "Taken"))
+
+    // Empty name -> InvalidParameter
+    assert hive.rename_key(k1.key_id, FixedName.empty()) is .Err(.InvalidParameter)
+    // Root key -> KeyInUse
+    assert hive.rename_key(0, ok_name(FixedName.from_str("NewRoot"))) is .Err(.KeyInUse)
+    // Same name (case-insensitive) -> KeyInUse (0xC0000121)
+    assert hive.rename_key(k1.key_id, ok_name(FixedName.from_str("oldname"))) is .Err(.KeyInUse)
+    // Sibling collision -> NameCollision
+    assert hive.rename_key(k1.key_id, ok_name(FixedName.from_str("TAKEN"))) is .Err(.NameCollision)
+    // Valid rename opens under new path, old path gone
+    assert hive.rename_key(k1.key_id, ok_name(FixedName.from_str("NewName"))) is .Ok(())
+    assert hive.open_key("\\OldName") is .Err(.NotFound)
+    assert ok_u32(hive.open_key("\\NewName")) == k1.key_id
+    // Invalid key handle
+    assert hive.rename_key(99, ok_name(FixedName.from_str("X"))) is .Err(.InvalidKey)
+}
+
+test "set_information_key enforces exact lengths per NT-CM-0011" {
+    let hive: RegistryHive = RegistryHive.new(true)
+    let k: CreateKeyResult = ok_create(hive.create_key(0, "Meta"))
+
+    let b8: [u8; 8] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]
+    let b4: [u8; 4] = [0xAA, 0xBB, 0x00, 0x00]
+    let b3: [u8; 3] = [1, 2, 3]
+
+    // Class 0: WriteTime requires exact 8 bytes
+    assert hive.set_information_key(k.key_id, 0, b4) is .Err(.InfoLengthMismatch)
+    assert hive.set_information_key(k.key_id, 0, b8) is .Ok(())
+    assert hive.keys[k.key_id.to_u64()].last_write_time == 0x8877_6655_4433_2211
+
+    // Class 1: Wow64Flags requires exact 4 bytes
+    assert hive.set_information_key(k.key_id, 1, b3) is .Err(.InfoLengthMismatch)
+    assert hive.set_information_key(k.key_id, 1, b4) is .Ok(())
+    assert hive.keys[k.key_id.to_u64()].wow64_flags == 0x0000_BBAA
+
+    // Class 2: ControlFlags requires exact 4 bytes
+    assert hive.set_information_key(k.key_id, 2, b8) is .Err(.InfoLengthMismatch)
+    assert hive.set_information_key(k.key_id, 2, b4) is .Ok(())
+    assert hive.keys[k.key_id.to_u64()].control_flags == 0x0000_BBAA
+
+    // Unknown class
+    assert hive.set_information_key(k.key_id, 99, b4) is .Err(.InvalidInfoClass)
+}
+
+test "lock_key blocks delete and rename" {
+    let hive: RegistryHive = RegistryHive.new(true)
+    let k: CreateKeyResult = ok_create(hive.create_key(0, "Locked"))
+    assert hive.lock_key(k.key_id) is .Ok(())
+    assert hive.keys[k.key_id.to_u64()].is_locked()
+    assert hive.delete_key(k.key_id) is .Err(.KeyInUse)
+    assert hive.rename_key(k.key_id, ok_name(FixedName.from_str("Renamed"))) is .Err(.KeyInUse)
+}
+
+test "notify_change_key registers pending and triggers on mutation" {
+    let hive: RegistryHive = RegistryHive.new(true)
+    let p: CreateKeyResult = ok_create(hive.create_key(0, "Watch"))
+
+    // Invalid filter rejected
+    assert hive.notify_change_key(p.key_id, 0xFFFF_FFFF, true, 0, 0) is .Err(.InvalidParameter)
+    assert hive.notify_change_key(p.key_id, 0xFFFF_FFFF, true, 0x80, 0) is .Err(.InvalidParameter)
+
+    // Register watch_tree for value changes
+    let reg = hive.notify_change_key(p.key_id, 0xFFFF_FFFF, true, REG_NOTIFY_CHANGE_LAST_SET, 0x10)
+    assert reg is .Ok(true)
+    assert hive.notify_watch_count() == 1
+
+    // Mutate descendant key value
+    let c: CreateKeyResult = ok_create(hive.create_key(p.key_id, "Sub"))
+    let val: [u8; 4] = [1, 2, 3, 4]
+    assert hive.set_value(c.key_id, "Flag", REG_DWORD, val) is .Ok(())
+
+    // Re-registering consumes already-triggered watch and returns Ok(false)
+    let again = hive.notify_change_key(p.key_id, 0xFFFF_FFFF, true, REG_NOTIFY_CHANGE_LAST_SET, 0x10)
+    assert again is .Ok(false)
+    assert hive.notify_watch_count() == 0
+}
+
+test "regf header serialization, checksum, load, unload, restore, and replace" {
+    let hive: RegistryHive = RegistryHive.new(true)
+    let src_k: CreateKeyResult = ok_create(hive.create_key(0, "SrcHive"))
+    let _ = ok_create(hive.create_key(src_k.key_id, "Child"))
+    let d: [u8; 4] = [9, 8, 7, 6]
+    assert hive.set_value(src_k.key_id, "V", REG_DWORD, d) is .Ok(())
+    assert hive.count_subkeys_recursive(src_k.key_id) == 1
+
+    let regf: [u8; 512] = [0; 512]
+    assert ok_u64(hive.serialize_regf_header(src_k.key_id, 0, mut regf)) == REGF_HEADER_SIZE
+    assert regf[0] == 'r' && regf[1] == 'e' && regf[2] == 'g' && regf[3] == 'f'
+
+    // Validate succeeds on intact header
+    let hdr_res = validate_regf_header(regf)
+    assert hdr_res is .Ok(_)
+    if hdr_res is .Ok(h) {
+        assert h.major_version == 1
+        assert h.sequence1 == h.sequence2
+        assert h.key_count == 1
+        assert h.value_count == 1
+    }
+
+    // Corrupting any byte breaks XOR-32 checksum -> RegistryCorrupt
+    let bad: [u8; 512] = regf
+    bad[0x40] = bad[0x40] ^ 0xFF
+    assert validate_regf_header(bad) is .Err(.RegistryCorrupt)
+
+    // Mismatched sequence numbers -> RegistryCorrupt
+    let dirty: [u8; 512] = regf
+    dirty[0x004] = dirty[0x004] + 1
+    assert validate_regf_header(dirty) is .Err(.RegistryCorrupt)
+
+    // Load hive mounts under root with KEY_FLAG_HIVE_ENTRY
+    let mount_id: u32 = ok_u32(hive.load_hive_from_regf(ok_name(FixedName.from_str("Mounted")), regf, 0))
+    assert hive.loaded_hive_count() == 1
+    assert hive.keys[mount_id.to_u64()].is_hive_entry()
+    let _ = ok_create(hive.create_key(mount_id, "Sub"))
+
+    // Non-forced unload fails while subkey exists; forced unload tears down subtree
+    assert hive.unload_hive(mount_id, false) is .Err(.KeyInUse)
+    assert hive.unload_hive(mount_id, true) is .Ok(())
+    assert hive.loaded_hive_count() == 0
+    assert hive.open_key("\\Mounted") is .Err(.NotFound)
+
+    // Unloading non-hive key fails with InvalidParameter
+    assert hive.unload_hive(src_k.key_id, false) is .Err(.InvalidParameter)
+
+    // Restore key applies REG_WHOLE_HIVE_VOLATILE flag
+    assert hive.restore_key_from_regf(src_k.key_id, regf, REG_WHOLE_HIVE_VOLATILE) is .Ok(())
+    assert hive.keys[src_k.key_id.to_u64()].is_volatile()
+
+    // Replace key writes backup regf header & increments sequence
+    let seq_before: u32 = hive.regf_sequence
+    let backup: [u8; 512] = [0; 512]
+    assert ok_u64(hive.replace_key_with_regf(src_k.key_id, regf, mut backup)) == REGF_HEADER_SIZE
+    assert validate_regf_header(backup) is .Ok(_)
+    assert hive.regf_sequence == seq_before + 1
+}
+
+test "save_regf_image and load_regf_image roundtrip full nested tree and values" {
+    let src: RegistryHive = RegistryHive.new(true)
+    let _ = src.initialize()
+    let sys: CreateKeyResult = ok_create(src.create_key_path("\\Machine\\System\\ControlSet001"))
+    let drv: CreateKeyResult = ok_create(src.create_key(sys.key_id, "Services"))
+    let _ = ok_create(src.create_key_with_flags(drv.key_id, "Temp", KEY_FLAG_VOLATILE))
+
+    // Inline values (<= 4 B: REG_DWORD and short REG_BINARY)
+    let dw: [u8; 4] = [0x78, 0x56, 0x34, 0x12]
+    let tiny: [u8; 2] = [0xAB, 0xCD]
+    assert src.set_value(sys.key_id, "Start", REG_DWORD, dw) is .Ok(())
+    assert src.set_value(sys.key_id, "Tag", REG_BINARY, tiny) is .Ok(())
+
+    // Cell-allocated values (> 4 B: REG_QWORD, REG_SZ, REG_BINARY)
+    let qw: [u8; 8] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
+    let sz: [u8; 10] = ['N', 'O', 'R', 'T', 'H', '_', 'C', 'M', '1', 0]
+    let bin: [u8; 24] = [0x5A; 24]
+    assert src.set_value(sys.key_id, "BootTick", REG_QWORD, qw) is .Ok(())
+    assert src.set_value(drv.key_id, "Banner", REG_SZ, sz) is .Ok(())
+    assert src.set_value(drv.key_id, "Blob", REG_BINARY, bin) is .Ok(())
+
+    // UTF-16 BMP key & value name roundtrip
+    let ru_key: [u16; 3] = [0x041A, 0x043B, 0x044E]
+    let ru_name: FixedName = ok_name(FixedName.from_utf16(ru_key))
+    let ru_created: CreateKeyResult = ok_create(src.create_subkey_name(drv.key_id, ru_name, 0))
+    assert src.set_value_name(ru_created.key_id, ru_name, REG_DWORD, dw) is .Ok(())
+
+    let img: [u8; 8192] = [0; 8192]
+    let written: u64 = ok_u64(save_regf_image(src, mut img))
+    assert written == 8192
+
+    // Inspect image reports healthy clean hive with 1 hbin
+    let info_res = inspect_regf_image(img[..written])
+    assert info_res is .Ok(_)
+    if info_res is .Ok(info) {
+        assert info.bin_count == 1
+        assert !info.needs_recovery
+        assert info.free_cells >= 1
+        assert info.allocated_cells > 10
+    }
+
+    // Load into fresh hive and verify full tree + values + types + flags
+    let dst: RegistryHive = RegistryHive.new(true)
+    assert ok_u32(load_regf_image(img[..written], mut dst)) == ROOT_KEY_ID
+    assert dst.key_count() == src.key_count()
+    assert dst.value_count() == src.value_count()
+
+    let cs_id: u32 = ok_u32(dst.open_key("\\machine\\system\\controlset001"))
+    let svc_id: u32 = ok_u32(dst.open_key("\\Machine\\System\\ControlSet001\\Services"))
+    let tmp_id: u32 = ok_u32(dst.open_key("\\Machine\\System\\ControlSet001\\Services\\Temp"))
+    assert dst.keys[tmp_id.to_u64()].is_volatile()
+
+    if dst.query_value(cs_id, "start") is .Ok(v) {
+        assert v.value_type == REG_DWORD
+        assert ok_u32(v.as_u32_le()) == 0x1234_5678
+    } else {
+        assert false
+    }
+    if dst.query_value(cs_id, "Tag") is .Ok(v) {
+        assert v.data_len == 2
+        assert v.data[0] == 0xAB && v.data[1] == 0xCD
+    } else {
+        assert false
+    }
+    if dst.query_value(cs_id, "BootTick") is .Ok(v) {
+        assert v.value_type == REG_QWORD
+        assert ok_u64(v.as_u64_le()) == 0x0807_0605_0403_0201
+    } else {
+        assert false
+    }
+    if dst.query_value(svc_id, "Banner") is .Ok(v) {
+        assert v.value_type == REG_SZ
+        assert v.data_len == 10
+        assert v.data[0] == 'N' && v.data[8] == '1' && v.data[9] == 0
+    } else {
+        assert false
+    }
+    if dst.query_value(svc_id, "Blob") is .Ok(v) {
+        assert v.value_type == REG_BINARY
+        assert v.data_len == 24
+        assert v.data[23] == 0x5A
+    } else {
+        assert false
+    }
+    // Check UTF-16 key & value survived roundtrip
+    let ru_found: bool = false
+    for ki in 1..MAX_KEYS {
+        if dst.keys[ki].active && FixedName.eq_with_case(dst.keys[ki].name, ru_name, true) {
+            ru_found = true
+            if dst.query_value_name(ki.to_u32(), ru_name) is .Ok(v) {
+                assert v.value_type == REG_DWORD
+                assert ok_u32(v.as_u32_le()) == 0x1234_5678
+            } else {
+                assert false
+            }
+        }
+    }
+    assert ru_found
+    assert dst.value_count() == 6
+}
+
+test "regf_tree rejects corrupt checksum, bad hbin, sequence mismatch, and truncated cells" {
+    let src: RegistryHive = RegistryHive.new(true)
+    let _ = ok_create(src.create_key(0, "Only"))
+    let img: [u8; 8192] = [0; 8192]
+    let n: u64 = ok_u64(save_regf_image(src, mut img))
+    let dst: RegistryHive = RegistryHive.new(true)
+
+    // 1. Corrupt checksum
+    let bad_csum: [u8; 8192] = img
+    bad_csum[0x50] = bad_csum[0x50] ^ 0x01
+    assert load_regf_image(bad_csum[..n], mut dst) is .Err(.RegistryCorrupt)
+    assert inspect_regf_image(bad_csum[..n]) is .Err(.RegistryCorrupt)
+
+    // 2. Bad `hbin` signature (with recomputed base block checksum)
+    let bad_hbin: [u8; 8192] = img
+    bad_hbin[4096] = 'X'
+    assert load_regf_image(bad_hbin[..n], mut dst) is .Err(.RegistryCorrupt)
+
+    // 3. Sequence mismatch -> inspect reports needs_recovery=true; strict load rejects
+    let seq_miss: [u8; 8192] = img
+    seq_miss[0x004] = seq_miss[0x004] + 1
+    let csum2: u32 = regf_checksum(seq_miss[0..508])
+    seq_miss[0x1FC] = (csum2 & 0xFF).to_u8()
+    seq_miss[0x1FD] = ((csum2 >> 8) & 0xFF).to_u8()
+    seq_miss[0x1FE] = ((csum2 >> 16) & 0xFF).to_u8()
+    seq_miss[0x1FF] = ((csum2 >> 24) & 0xFF).to_u8()
+    let insp = inspect_regf_image(seq_miss[..n])
+    assert insp is .Ok(_)
+    if insp is .Ok(info) {
+        assert info.needs_recovery
+    }
+    assert load_regf_image(seq_miss[..n], mut dst) is .Err(.RegistryCorrupt)
+
+    // 4. Truncated buffer & truncated cell size overflowing bin
+    assert load_regf_image(img[..4096], mut dst) is .Err(.RegistryCorrupt)
+    let trunc_cell: [u8; 8192] = img
+    // Overwrite first cell size at 4096 + 32 to claim -0x2000 (larger than 4096B bin).
+    trunc_cell[4128] = 0x00
+    trunc_cell[4129] = 0xE0
+    trunc_cell[4130] = 0xFF
+    trunc_cell[4131] = 0xFF
+    assert load_regf_image(trunc_cell[..n], mut dst) is .Err(.RegistryCorrupt)
+    assert inspect_regf_image(trunc_cell[..n]) is .Err(.RegistryCorrupt)
+}
+
+test "regf_tree lh and ri subkey index list parsing" {
+    // Build a valid minimal regf with root nk -> ri -> lh -> child nk ("SubA")
+    let img: [u8; 8192] = [0; 8192]
+    // Bin header at 4096
+    img[4096] = 'h'; img[4097] = 'b'; img[4098] = 'i'; img[4099] = 'n'
+    img[4104] = 0x00; img[4105] = 0x10 // size = 4096
+
+    // Cell 0x20 (abs 4128): root nk, size = -88 (0xFFFFFFA8)
+    let r: u64 = 4128
+    img[r] = 0xA8; img[r + 1] = 0xFF; img[r + 2] = 0xFF; img[r + 3] = 0xFF
+    img[r + 4] = 'n'; img[r + 5] = 'k'
+    img[r + 6] = 0x2C // flags = HIVE_ENTRY | NO_DELETE | COMP_NAME
+    img[r + 4 + 0x14] = 1 // subkey_count = 1
+    img[r + 4 + 0x1C] = 0xD0 // subkey_list -> ri cell at 0xD0
+    img[r + 4 + 0x28] = 0xFF; img[r + 4 + 0x29] = 0xFF; img[r + 4 + 0x2A] = 0xFF; img[r + 4 + 0x2B] = 0xFF
+    img[r + 4 + 0x48] = 4
+    img[r + 4 + 0x4C] = 'R'; img[r + 4 + 0x4D] = 'O'; img[r + 4 + 0x4E] = 'O'; img[r + 4 + 0x4F] = 'T'
+
+    // Cell 0x78 (abs 4216): child nk ("SubA"), size = -88 (0xFFFFFFA8)
+    let c: u64 = 4096 + 0x78
+    img[c] = 0xA8; img[c + 1] = 0xFF; img[c + 2] = 0xFF; img[c + 3] = 0xFF
+    img[c + 4] = 'n'; img[c + 5] = 'k'
+    img[c + 6] = 0x20 // COMP_NAME
+    img[c + 4 + 0x10] = 0x20 // parent -> root
+    img[c + 4 + 0x28] = 0xFF; img[c + 4 + 0x29] = 0xFF; img[c + 4 + 0x2A] = 0xFF; img[c + 4 + 0x2B] = 0xFF
+    img[c + 4 + 0x48] = 4
+    img[c + 4 + 0x4C] = 'S'; img[c + 4 + 0x4D] = 'u'; img[c + 4 + 0x4E] = 'b'; img[c + 4 + 0x4F] = 'A'
+
+    // Cell 0xD0 (abs 4304): ri cell, size = -16 (0xFFFFFFF0) -> points to lh at 0xE0
+    let ri: u64 = 4096 + 0xD0
+    img[ri] = 0xF0; img[ri + 1] = 0xFF; img[ri + 2] = 0xFF; img[ri + 3] = 0xFF
+    img[ri + 4] = 'r'; img[ri + 5] = 'i'
+    img[ri + 6] = 1
+    img[ri + 8] = 0xE0
+
+    // Cell 0xE0 (abs 4320): lh cell, size = -16 (0xFFFFFFF0) -> points to child nk at 0x78
+    let lh: u64 = 4096 + 0xE0
+    img[lh] = 0xF0; img[lh + 1] = 0xFF; img[lh + 2] = 0xFF; img[lh + 3] = 0xFF
+    img[lh + 4] = 'l'; img[lh + 5] = 'h'
+    img[lh + 6] = 1
+    img[lh + 8] = 0x78
+
+    // Free cell 0xF0..0x1000 (3856 bytes = 0x0F10)
+    let fr: u64 = 4096 + 0xF0
+    img[fr] = 0x10; img[fr + 1] = 0x0F
+
+    // Base block header
+    img[0] = 'r'; img[1] = 'e'; img[2] = 'g'; img[3] = 'f'
+    img[0x004] = 1; img[0x008] = 1
+    img[0x014] = 1; img[0x018] = 5
+    img[0x024] = 0x20 // root cell
+    img[0x028] = 0x00; img[0x029] = 0x10 // bins size = 4096
+    let cs: u32 = regf_checksum(img[0..508])
+    img[0x1FC] = (cs & 0xFF).to_u8()
+    img[0x1FD] = ((cs >> 8) & 0xFF).to_u8()
+    img[0x1FE] = ((cs >> 16) & 0xFF).to_u8()
+    img[0x1FF] = ((cs >> 24) & 0xFF).to_u8()
+
+    let dst: RegistryHive = RegistryHive.new(true)
+    assert load_regf_image(img, mut dst) is .Ok(0)
+    assert dst.open_key("\\SubA") is .Ok(_)
+
+    // Nested ri -> ri MUST be rejected as RegistryCorrupt
+    img[lh + 4] = 'r'; img[lh + 5] = 'i'
+    assert load_regf_image(img, mut dst) is .Err(.RegistryCorrupt)
+}
+
+priv fn eq_bytes_str(buf: [u8], len: u64, expected: str) -> bool {
+    if len != expected.len() {
+        return false
+    }
+    for i in 0..len {
+        if buf[i] != expected.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn canon_str(s: str, mut out_hive: [u8], mut out_subkey: [u8]) -> Result<(u64, u64), RegistryError> {
+    let tmp: [u8; 128] = [0; 128]
+    let n: u64 = s.len()
+    for i in 0..n {
+        tmp[i] = s.byte(i)
+    }
+    canonicalize_registry_path(tmp[..n], mut out_hive, mut out_subkey)
+}
+
+test "canonicalize_registry_path handles standard hives, user SIDs, and rejects malformed" {
+    let hive_out: [u8; 64] = [0; 64]
+    let sub_out: [u8; 128] = [0; 128]
+
+    // All 6 standard Machine hives (case-insensitive)
+    let r_sys = canon_str("\\registry\\machine\\system\\CurrentControlSet\\Services", mut hive_out, mut sub_out)
+    if r_sys is .Ok((hl, sl)) {
+        assert eq_bytes_str(hive_out, hl, "SYSTEM")
+        assert eq_bytes_str(sub_out, sl, "CurrentControlSet\\Services")
+    } else { assert false }
+
+    let r_sw = canon_str("\\REGISTRY\\MACHINE\\software", mut hive_out, mut sub_out)
+    if r_sw is .Ok((hl, sl)) {
+        assert eq_bytes_str(hive_out, hl, "SOFTWARE")
+        assert sl == 0
+    } else { assert false }
+
+    let r_sam = canon_str("\\Registry\\Machine\\sam\\DOMAINS", mut hive_out, mut sub_out)
+    if r_sam is .Ok((hl, sl)) {
+        assert eq_bytes_str(hive_out, hl, "SAM")
+        assert eq_bytes_str(sub_out, sl, "DOMAINS")
+    } else { assert false }
+
+    let r_sec = canon_str("\\Registry\\Machine\\Security\\Policy", mut hive_out, mut sub_out)
+    if r_sec is .Ok((hl, sl)) {
+        assert eq_bytes_str(hive_out, hl, "SECURITY")
+        assert eq_bytes_str(sub_out, sl, "Policy")
+    } else { assert false }
+
+    let r_hw = canon_str("\\Registry\\Machine\\Hardware\\Description", mut hive_out, mut sub_out)
+    if r_hw is .Ok((hl, sl)) {
+        assert eq_bytes_str(hive_out, hl, "HARDWARE")
+        assert eq_bytes_str(sub_out, sl, "Description")
+    } else { assert false }
+
+    let r_def = canon_str("\\Registry\\Machine\\Default", mut hive_out, mut sub_out)
+    if r_def is .Ok((hl, sl)) {
+        assert eq_bytes_str(hive_out, hl, "DEFAULT")
+        assert sl == 0
+    } else { assert false }
+
+    // User SID and .DEFAULT
+    let r_usr = canon_str("\\Registry\\User\\s-1-5-18\\Environment", mut hive_out, mut sub_out)
+    if r_usr is .Ok((hl, sl)) {
+        assert eq_bytes_str(hive_out, hl, "USER\\S-1-5-18")
+        assert eq_bytes_str(sub_out, sl, "Environment")
+    } else { assert false }
+
+    let r_udef = canon_str("\\Registry\\User\\.DEFAULT\\Control Panel", mut hive_out, mut sub_out)
+    if r_udef is .Ok((hl, sl)) {
+        assert eq_bytes_str(hive_out, hl, "USER\\.DEFAULT")
+        assert eq_bytes_str(sub_out, sl, "Control Panel")
+    } else { assert false }
+
+    // Malformed rejections
+    assert canon_str("", mut hive_out, mut sub_out) is .Err(.InvalidPath)
+    assert canon_str("Registry\\Machine\\SYSTEM", mut hive_out, mut sub_out) is .Err(.InvalidPath)
+    assert canon_str("\\Registry\\\\Machine\\SYSTEM", mut hive_out, mut sub_out) is .Err(.InvalidPath)
+    assert canon_str("\\Registry\\Machine\\SYSTEM\\", mut hive_out, mut sub_out) is .Err(.InvalidPath)
+    assert canon_str("\\Registry\\Machine\\SYSTEM\\..\\SAM", mut hive_out, mut sub_out) is .Err(.InvalidPath)
+    assert canon_str("\\Registry\\Machine\\SYSTEM\\.\\Key", mut hive_out, mut sub_out) is .Err(.InvalidPath)
+    assert canon_str("\\Registry\\Machine\\UNKNOWN", mut hive_out, mut sub_out) is .Err(.InvalidPath)
+    assert canon_str("\\Other\\Machine\\SYSTEM", mut hive_out, mut sub_out) is .Err(.InvalidPath)
+    let ctrl: [u8; 4] = ['\\', 'a', 0x07, 'b']
+    assert canonicalize_registry_path(ctrl, mut hive_out, mut sub_out) is .Err(.InvalidPath)
+
+    // Undersized output buffer
+    let tiny_hive: [u8; 3] = [0; 3]
+    assert canon_str("\\Registry\\Machine\\SYSTEM", mut tiny_hive, mut sub_out) is .Err(.BufferTooSmall)
+}
+
+priv fn put_u32(mut buf: [u8], off: u64, v: u32) {
+    buf[off] = (v & 0xFF).to_u8()
+    buf[off + 1] = ((v >> 8) & 0xFF).to_u8()
+    buf[off + 2] = ((v >> 16) & 0xFF).to_u8()
+    buf[off + 3] = ((v >> 24) & 0xFF).to_u8()
+}
+
+test "parse_db_big_data reassembles multi-segment payloads and rejects bad records" {
+    // 2-segment payload: 16,344 + 100 = 16,444 bytes inside a 20,480-byte bins area.
+    let total_sz: u32 = 16_444
+    let img: [u8; 24_576] = [0; 24_576] // 4096 base + 20,480 bins
+
+    // Cell 0x20: db header (total cell 16 bytes -> size = -16)
+    let db_abs: u64 = 4096 + 0x20
+    put_u32(mut img, db_abs, 0u32.wrapping_sub(16))
+    img[db_abs + 4] = 'd'; img[db_abs + 5] = 'b'
+    img[db_abs + 6] = 2 // segment_count = 2
+    put_u32(mut img, db_abs + 8, 0x30) // segment_list cell
+
+    // Cell 0x30: segment list (2 * 4 = 8 bytes data -> total 16 bytes -> -16)
+    let sl_abs: u64 = 4096 + 0x30
+    put_u32(mut img, sl_abs, 0u32.wrapping_sub(16))
+    put_u32(mut img, sl_abs + 4, 0x40) // seg0
+    put_u32(mut img, sl_abs + 8, 0x4020) // seg1
+
+    // Cell 0x40: seg0 (4 + 16344 = 16348 -> align8 = 16352 = 0x3FE0)
+    let s0_abs: u64 = 4096 + 0x40
+    put_u32(mut img, s0_abs, 0u32.wrapping_sub(0x3FE0))
+    for i in 0..16_344 {
+        img[s0_abs + 4 + i] = ((i * 3 + 7) & 0xFF).to_u8()
+    }
+
+    // Cell 0x4020: seg1 (4 + 100 = 104 = 0x68, align8 OK)
+    let s1_abs: u64 = 4096 + 0x4020
+    put_u32(mut img, s1_abs, 0u32.wrapping_sub(104))
+    for i in 0..100 {
+        img[s1_abs + 4 + i] = (0xA0 + (i & 0x3F)).to_u8()
+    }
+
+    let out: [u8; 16_444] = [0; 16_444]
+    assert ok_u64(parse_db_big_data(img, 20_480, 0x20, total_sz, mut out)) == 16_444
+    assert out[0] == 7
+    assert out[100] == ((100u64 * 3 + 7) & 0xFF).to_u8()
+    assert out[16_343] == ((16_343u64 * 3 + 7) & 0xFF).to_u8()
+    assert out[16_344] == 0xA0
+    assert out[16_443] == (0xA0u64 + (99 & 0x3F)).to_u8()
+
+    // Reject buffer too small
+    let small: [u8; 1024] = [0; 1024]
+    assert parse_db_big_data(img, 20_480, 0x20, total_sz, mut small) is .Err(.BufferTooSmall)
+
+    // Reject segment_count == 1
+    img[db_abs + 6] = 1
+    assert parse_db_big_data(img, 20_480, 0x20, total_sz, mut out) is .Err(.RegistryCorrupt)
+
+    // Reject segment_count == 0
+    img[db_abs + 6] = 0
+    assert parse_db_big_data(img, 20_480, 0x20, total_sz, mut out) is .Err(.RegistryCorrupt)
+
+    // Restore count, corrupt signature
+    img[db_abs + 6] = 2
+    img[db_abs + 4] = 'x'
+    assert parse_db_big_data(img, 20_480, 0x20, total_sz, mut out) is .Err(.RegistryCorrupt)
+}
+
+test "3-level nested regf save and load stress test" {
+    let src: RegistryHive = RegistryHive.new(true)
+    let _ = src.initialize()
+    let dw: [u8; 4] = [0x01, 0x00, 0x00, 0x00]
+    let blob: [u8; 16] = [0x3C; 16]
+
+    // Build 3 L1 x 2 L2 x 2 L3 = 3 + 6 + 12 = 21 subkeys (+ root = 22 keys)
+    for a in 0..3 {
+        let n1: [u8; 2] = ['L', ('0' + a.to_u8())]
+        let k1: CreateKeyResult = ok_create(src.create_subkey_name(0, ok_name(FixedName.from_ascii(n1)), 0))
+        assert src.set_value(k1.key_id, "Level", REG_DWORD, dw) is .Ok(())
+        for b in 0..2 {
+            let n2: [u8; 2] = ['M', ('0' + b.to_u8())]
+            let k2: CreateKeyResult = ok_create(src.create_subkey_name(k1.key_id, ok_name(FixedName.from_ascii(n2)), 0))
+            assert src.set_value(k2.key_id, "Payload", REG_BINARY, blob) is .Ok(())
+            for c in 0..2 {
+                let n3: [u8; 2] = ['N', ('0' + c.to_u8())]
+                let k3: CreateKeyResult = ok_create(src.create_subkey_name(k2.key_id, ok_name(FixedName.from_ascii(n3)), 0))
+                assert src.set_value(k3.key_id, "Leaf", REG_DWORD, dw) is .Ok(())
+            }
+        }
+    }
+    assert src.key_count() == 22
+    assert src.value_count() == 21
+
+    let img: [u8; 16_384] = [0; 16_384]
+    let sz: u64 = ok_u64(save_regf_image(src, mut img))
+    assert sz >= 8192 && sz <= 16_384
+
+    let dst: RegistryHive = RegistryHive.new(true)
+    assert ok_u32(load_regf_image(img[..sz], mut dst)) == 0
+    assert dst.key_count() == 22
+    assert dst.value_count() == 21
+    assert dst.open_key("\\L0\\M0\\N0") is .Ok(_)
+    assert dst.open_key("\\L2\\M1\\N1") is .Ok(_)
+    let leaf_id: u32 = ok_u32(dst.open_key("\\L1\\M1\\N0"))
+    assert dst.query_value(leaf_id, "leaf") is .Ok(_)
+    let mid_id: u32 = ok_u32(dst.open_key("\\L2\\M0"))
+    if dst.query_value(mid_id, "payload") is .Ok(v) {
+        assert v.data_len == 16 && v.data[15] == 0x3C
+    } else {
+        assert false
+    }
+}
+
+test "HvLE transaction log validates, replays dirty pages atomically, and rejects bad entries" {
+    // Save a clean baseline regf image (sequence = 1, 8192 bytes).
+    let src: RegistryHive = RegistryHive.new(true)
+    let _ = ok_create(src.create_key(0, "Before"))
+    let img: [u8; 8192] = [0; 8192]
+    let img_sz: u64 = ok_u64(save_regf_image(src, mut img))
+    assert img_sz == 8192
+
+    // Prepare a mutated 512-byte dirty page replacing the first sector of hbin (offset 0).
+    let dirty_page: [u8; 512] = [0; 512]
+    for i in 0..512 {
+        dirty_page[i] = img[4096 + i]
+    }
+    // Mutate a byte in the backup timestamp area inside the dirty page (offset 0x14).
+    dirty_page[0x14] = 0xDE
+    dirty_page[0x15] = 0xAD
+
+    let offs: [u32; 1] = [0]
+    let szs: [u32; 1] = [512]
+    let log: [u8; 1024] = [0; 1024]
+    let log_sz: u64 = ok_u64(hvle_build_entry(2, 1, 4096, offs, szs, dirty_page, mut log))
+    assert log_sz == 1024
+
+    // Validator & dirty_pages_count succeed on intact HvLE entry.
+    assert ok_u32(dirty_pages_count(log[..log_sz])) == 1
+    let info = validate_hvle_entry(log[..log_sz])
+    if info is .Ok(h) {
+        assert h.sequence == 2
+        assert h.flags == 1
+        assert h.dirty_pages_count == 1
+    } else {
+        assert false
+    }
+
+    // 1. Corrupt payload byte -> hash-1 mismatch rejected, image untouched!
+    let bad_p: [u8; 1024] = log
+    bad_p[64] = bad_p[64] ^ 0xFF
+    assert validate_hvle_entry(bad_p[..log_sz]) is .Err(.RegistryCorrupt)
+    let saved_byte: u8 = img[4096 + 0x14]
+    assert regf_apply_dirty_pages(mut img, bad_p[..log_sz]) is .Err(.RegistryCorrupt)
+    assert img[4096 + 0x14] == saved_byte
+
+    // 2. Corrupt header hash-2 -> rejected
+    let bad_h2: [u8; 1024] = log
+    bad_h2[0x20] = bad_h2[0x20] ^ 0x01
+    assert validate_hvle_entry(bad_h2[..log_sz]) is .Err(.RegistryCorrupt)
+
+    // 3. Truncated buffer -> rejected
+    assert validate_hvle_entry(log[..32]) is .Err(.RegistryCorrupt)
+    assert validate_hvle_entry(log[..512]) is .Err(.RegistryCorrupt)
+
+    // 4. Stale sequence (0 < primary_seq1 == 1) -> rejected without mutating image
+    let stale: [u8; 1024] = [0; 1024]
+    let stale_sz: u64 = ok_u64(hvle_build_entry(0, 0, 4096, offs, szs, dirty_page, mut stale))
+    assert regf_apply_dirty_pages(mut img, stale[..stale_sz]) is .Err(.RegistryCorrupt)
+    assert img[4096 + 0x14] == saved_byte
+
+    // 5. Valid replay applies dirty page, reconciles sequence=2, sets flag=1, updates checksum!
+    assert ok_u32(regf_apply_dirty_pages(mut img, log[..log_sz])) == 1
+    assert img[4096 + 0x14] == 0xDE && img[4096 + 0x15] == 0xAD
+    assert img[0x004] == 2 && img[0x008] == 2
+    assert img[0x090] == 1
+    let insp = inspect_regf_image(img)
+    assert insp is .Ok(_)
+    if insp is .Ok(r) {
+        assert !r.needs_recovery
+        assert r.base.sequence1 == 2
+    }
+}
+
+priv fn value_eq_str(v: RegistryValue, expected: str) -> bool {
+    let n: u64 = expected.len()
+    if v.data_len.to_u64() != n + 1 {
+        return false
+    }
+    for i in 0..n {
+        if v.data[i] != expected.byte(i) {
+            return false
+        }
+    }
+    v.data[n] == 0
+}
+
+test "default SYSTEM bootstrap hive roundtrips via regf and canonical path lookup" {
+    let src: RegistryHive = RegistryHive.new(true)
+    let img: [u8; 16_384] = [0; 16_384]
+    let img_sz: u64 = ok_u64(save_and_verify_system_hive(mut src, mut img))
+    assert src.key_count() == 13
+    assert src.value_count() == 24
+    assert img_sz >= 8192 && img_sz <= 16_384
+
+    // Inspect & reload into a fresh hive.
+    let insp = inspect_regf_image(img[..img_sz])
+    assert insp is .Ok(_)
+    if insp is .Ok(info) {
+        assert !info.needs_recovery
+        assert info.bin_count == 1
+        assert info.base.key_count == 12
+        assert info.base.value_count == 24
+    }
+
+    let dst: RegistryHive = RegistryHive.new(true)
+    assert ok_u32(load_regf_image(img[..img_sz], mut dst)) == ROOT_KEY_ID
+    assert dst.key_count() == 13
+    assert dst.value_count() == 24
+
+    // Canonicalize full NT path for StorAhci service and look it up in reloaded hive.
+    let hive_name: [u8; 32] = [0; 32]
+    let subkey: [u8; 128] = [0; 128]
+    let canon = canon_str(
+        "\\Registry\\Machine\\SYSTEM\\ControlSet001\\Services\\StorAhci",
+        mut hive_name,
+        mut subkey,
+    )
+    if canon is .Ok((hl, sl)) {
+        assert eq_bytes_str(hive_name, hl, "SYSTEM")
+        assert eq_bytes_str(subkey, sl, "ControlSet001\\Services\\StorAhci")
+    } else {
+        assert false
+    }
+
+    let stor_id: u32 = ok_u32(dst.open_key("\\ControlSet001\\Services\\StorAhci"))
+    if dst.query_value(stor_id, "Start") is .Ok(v) {
+        assert ok_u32(v.as_u32_le()) == 0
+    } else { assert false }
+    if dst.query_value(stor_id, "Type") is .Ok(v) {
+        assert ok_u32(v.as_u32_le()) == 1
+    } else { assert false }
+    if dst.query_value(stor_id, "ErrorControl") is .Ok(v) {
+        assert ok_u32(v.as_u32_le()) == 1
+    } else { assert false }
+    if dst.query_value(stor_id, "ImagePath") is .Ok(v) {
+        assert v.value_type == REG_EXPAND_SZ
+        assert value_eq_str(v, "System32\\drivers\\storahci.sys")
+    } else { assert false }
+
+    // Spot-check ProductOptions, Windows, Environment, Select, and Beep/Null/PartMgr.
+    let po_id: u32 = ok_u32(dst.open_key("\\ControlSet001\\Control\\ProductOptions"))
+    if dst.query_value(po_id, "ProductType") is .Ok(v) {
+        assert value_eq_str(v, "WinNt")
+    } else { assert false }
+
+    let env_id: u32 = ok_u32(dst.open_key("\\ControlSet001\\Control\\Session Manager\\Environment"))
+    if dst.query_value(env_id, "PROCESSOR_ARCHITECTURE") is .Ok(v) {
+        assert value_eq_str(v, "AMD64")
+    } else { assert false }
+
+    let sel_id: u32 = ok_u32(dst.open_key("\\Select"))
+    if dst.query_value(sel_id, "Current") is .Ok(v) {
+        assert ok_u32(v.as_u32_le()) == 1
+    } else { assert false }
+    if dst.query_value(sel_id, "Default") is .Ok(v) {
+        assert ok_u32(v.as_u32_le()) == 1
+    } else { assert false }
+    if dst.query_value(sel_id, "LastKnownGood") is .Ok(v) {
+        assert ok_u32(v.as_u32_le()) == 1
+    } else { assert false }
+
+    assert dst.open_key("\\ControlSet001\\Services\\Beep") is .Ok(_)
+    assert dst.open_key("\\ControlSet001\\Services\\Null") is .Ok(_)
+    assert dst.open_key("\\ControlSet001\\Services\\PartMgr") is .Ok(_)
+}
+
+test "load_service_entry and load_boot_drivers discover drivers sorted by Start order" {
+    let hive: RegistryHive = RegistryHive.new(true)
+    assert build_default_system_hive(mut hive) is .Ok(())
+
+    // Also add an AUTO_START (2) and DISABLED (4) service to verify they are excluded.
+    let svc_root: u32 = ok_u32(hive.open_key("\\ControlSet001\\Services"))
+    let auto_k: CreateKeyResult = ok_create(hive.create_key(svc_root, "AutoSvc"))
+    let d2: [u8; 4] = [2, 0, 0, 0]
+    let d1: [u8; 4] = [1, 0, 0, 0]
+    let d4: [u8; 4] = [4, 0, 0, 0]
+    assert hive.set_value(auto_k.key_id, "Start", REG_DWORD, d2) is .Ok(())
+    assert hive.set_value(auto_k.key_id, "Type", REG_DWORD, d1) is .Ok(())
+    assert hive.set_value(auto_k.key_id, "ErrorControl", REG_DWORD, d1) is .Ok(())
+    let dis_k: CreateKeyResult = ok_create(hive.create_key(svc_root, "DisabledSvc"))
+    assert hive.set_value(dis_k.key_id, "Start", REG_DWORD, d4) is .Ok(())
+    assert hive.set_value(dis_k.key_id, "Type", REG_DWORD, d1) is .Ok(())
+    assert hive.set_value(dis_k.key_id, "ErrorControl", REG_DWORD, d1) is .Ok(())
+
+    // Single lookup (case-insensitive)
+    let stor = load_service_entry(hive, "storahci")
+    if stor is .Ok(cfg) {
+        assert cfg.start == SERVICE_BOOT_START
+        assert cfg.service_type == SERVICE_KERNEL_DRIVER
+        assert cfg.error_control == 1
+        assert eq_bytes_str(cfg.image_path, cfg.image_path_len.to_u64(), "System32\\drivers\\storahci.sys")
+    } else {
+        assert false
+    }
+    assert load_service_entry(hive, "NoSuchDriver") is .Err(.NotFound)
+
+    // Boot driver discovery returns only Start 0 and 1, sorted (Start, Name):
+    // 0: PartMgr, StorAhci; 1: Beep, Null
+    let out: [ServiceConfig; 8] = [ServiceConfig.empty(); 8]
+    let n: u64 = ok_u64(load_boot_drivers(hive, mut out))
+    assert n == 4
+
+    assert out[0].start == 0
+    assert FixedName.eq_with_case(out[0].name, ok_name(FixedName.from_str("PartMgr")), true)
+    assert out[1].start == 0
+    assert FixedName.eq_with_case(out[1].name, ok_name(FixedName.from_str("StorAhci")), true)
+    assert out[2].start == 1
+    assert FixedName.eq_with_case(out[2].name, ok_name(FixedName.from_str("Beep")), true)
+    assert out[3].start == 1
+    assert FixedName.eq_with_case(out[3].name, ok_name(FixedName.from_str("Null")), true)
+
+    // Undersized output buffer -> BufferTooSmall
+    let tiny: [ServiceConfig; 2] = [ServiceConfig.empty(); 2]
+    assert load_boot_drivers(hive, mut tiny) is .Err(.BufferTooSmall)
+}

@@ -1,0 +1,854 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Fixed-capacity FrameSection and SectionTable supporting:
+// - Anonymous and case-insensitive named sections (NT-MM-0005, NT-MM-0035)
+// - NtOpenSection, NtExtendSection, NtQuerySection (basic 24B & image 64B)
+// - NtMapViewOfSection & NtUnmapViewOfSection (NT-MM-0018, 0020, 0028, 0036)
+// - Shared backing frames across multiple views / processes
+// - Ref-counted handle + view lifetime (closing final handle preserves views)
+// - Protection compatibility checks
+//
+// Zero heap, pure Copy, modest inline capacity.
+
+namespace north_mm
+
+pub const SECTION_MAX_FRAMES: u64 = 16
+pub const SECTION_MAX_SECTIONS: u64 = 8
+pub const SECTION_MAX_VIEWS: u64 = 16
+pub const SECTION_MAX_NAME_LEN: u64 = 32
+pub const SECTION_BASIC_INFO_SIZE: u64 = 24
+pub const SECTION_IMAGE_INFO_SIZE: u64 = 64
+
+// ---------------------------------------------------------------------------
+// SectionName (fixed ASCII/UTF-8 byte buffer, case-insensitive comparison)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+pub struct SectionName {
+    pub bytes: [u8; 32]
+    pub len: u8
+    pub pad0: u8 = 0
+    pub pad1: u16 = 0
+    pub pad2: u32 = 0
+}
+
+pub fn SectionName.empty() -> SectionName {
+    SectionName {
+        bytes: [0u8; 32],
+        len: 0,
+        pad0: 0,
+        pad1: 0,
+        pad2: 0,
+    }
+}
+
+pub fn SectionName.from_bytes(src: [u8]) -> Result<SectionName, u32> {
+    let n = src.len()
+    if n > SECTION_MAX_NAME_LEN {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    let out = [0u8; 32]
+    for i in 0..n {
+        out[i] = src[i]
+    }
+    .Ok(SectionName {
+        bytes: out,
+        len: n.to_u8(),
+        pad0: 0,
+        pad1: 0,
+        pad2: 0,
+    })
+}
+
+pub fn SectionName.is_empty(name: SectionName) -> bool {
+    name.len == 0
+}
+
+fn ascii_lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 {
+        b + 32
+    } else {
+        b
+    }
+}
+
+pub fn section_names_equal_ci(a: SectionName, b: SectionName) -> bool {
+    if a.len != b.len {
+        return false
+    }
+    let n = a.len.to_u64()
+    loop (i: u64 = 0) {
+        if i >= n {
+            break true
+        }
+        if ascii_lower(a.bytes[i]) != ascii_lower(b.bytes[i]) {
+            break false
+        }
+        continue(i + 1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ABI-matching query structs
+// ---------------------------------------------------------------------------
+
+/// Exact 24-byte SECTION_BASIC_INFORMATION (NT-MM-0006, NT-MM-0026, NT-MM-0035).
+@repr(C)
+@derive(Copy, Eq, Show, Default)
+pub struct SectionBasicInformation {
+    pub base_address: u64
+    pub allocation_attributes: u32
+    pub pad: u32 = 0
+    pub maximum_size: u64
+}
+
+/// Exact 64-byte SECTION_IMAGE_INFORMATION layout.
+@repr(C)
+@derive(Copy, Eq, Show, Default)
+pub struct SectionImageInformation {
+    pub transfer_address: u64
+    pub zero_bits: u32
+    pub pad0: u32 = 0
+    pub maximum_stack_size: u64
+    pub committed_stack_size: u64
+    pub subsystem_type: u32
+    pub minor_subsystem_version: u16
+    pub major_subsystem_version: u16
+    pub image_characteristics: u16
+    pub dll_characteristics: u16
+    pub machine: u16
+    pub image_contains_code: u8
+    pub image_flags: u8
+    pub loader_flags: u32
+    pub image_file_size: u32
+    pub checksum: u32
+}
+
+// ---------------------------------------------------------------------------
+// FrameSection & SectionView
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+pub enum SectionError {
+    InvalidSize
+    FrameCountMismatch
+    FrameCapacity
+    InvalidFrame
+}
+
+@derive(Copy, Eq)
+pub struct FrameSection {
+    pub section_id: u32
+    pub alloc_attributes: u32
+    pub max_protection: u32
+    pub frame_count: u32
+    pub size_bytes: u64
+    pub handle_refs: u32
+    pub view_refs: u32
+    pub name: SectionName
+    pub frames: [u64; 16]
+    pub image_info: SectionImageInformation
+    pub is_image: bool
+    pub used: bool
+    pub pad0: u16 = 0
+    pub pad1: u32 = 0
+}
+
+fn empty_image_info() -> SectionImageInformation {
+    SectionImageInformation {
+        transfer_address: 0,
+        zero_bits: 0,
+        pad0: 0,
+        maximum_stack_size: 0,
+        committed_stack_size: 0,
+        subsystem_type: 0,
+        minor_subsystem_version: 0,
+        major_subsystem_version: 0,
+        image_characteristics: 0,
+        dll_characteristics: 0,
+        machine: 0,
+        image_contains_code: 0,
+        image_flags: 0,
+        loader_flags: 0,
+        image_file_size: 0,
+        checksum: 0,
+    }
+}
+
+fn empty_section() -> FrameSection {
+    FrameSection {
+        section_id: 0,
+        alloc_attributes: 0,
+        max_protection: 0,
+        frame_count: 0,
+        size_bytes: 0,
+        handle_refs: 0,
+        view_refs: 0,
+        name: SectionName.empty(),
+        frames: [0u64; 16],
+        image_info: empty_image_info(),
+        is_image: false,
+        used: false,
+        pad0: 0,
+        pad1: 0,
+    }
+}
+
+pub fn FrameSection.new(
+    size_bytes: u64,
+    frames: [u64],
+    max_protection: u32,
+    alloc_attributes: u32,
+) -> Result<FrameSection, SectionError> {
+    if size_bytes == 0 {
+        return .Err(.InvalidSize)
+    }
+    let .Some(page_count) = bytes_to_frames(size_bytes) else {
+        return .Err(.InvalidSize)
+    }
+    let fcount = frames.len()
+    if page_count != fcount {
+        return .Err(.FrameCountMismatch)
+    }
+    if fcount > SECTION_MAX_FRAMES {
+        return .Err(.FrameCapacity)
+    }
+    let stored = [0u64; 16]
+    for i in 0..fcount {
+        if frames[i] == 0 {
+            return .Err(.InvalidFrame)
+        }
+        stored[i] = frames[i]
+    }
+    .Ok(FrameSection {
+        section_id: 0,
+        alloc_attributes,
+        max_protection,
+        frame_count: fcount.to_u32(),
+        size_bytes,
+        handle_refs: 1,
+        view_refs: 0,
+        name: SectionName.empty(),
+        frames: stored,
+        image_info: empty_image_info(),
+        is_image: (alloc_attributes & SEC_IMAGE) != 0,
+        used: true,
+        pad0: 0,
+        pad1: 0,
+    })
+}
+
+@derive(Copy, Eq, Show, Default)
+pub struct SectionView {
+    pub view_id: u32
+    pub section_id: u32
+    pub process_id: u32
+    pub protection: u32
+    pub base_address: u64
+    pub view_size: u64
+    pub section_offset: u64
+    pub inherit_disposition: u32
+    pub used: bool
+    pub pad0: u8 = 0
+    pub pad1: u16 = 0
+}
+
+fn empty_view() -> SectionView {
+    SectionView {
+        view_id: 0,
+        section_id: 0,
+        process_id: 0,
+        protection: 0,
+        base_address: 0,
+        view_size: 0,
+        section_offset: 0,
+        inherit_disposition: 0,
+        used: false,
+        pad0: 0,
+        pad1: 0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SectionTable
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct SectionTable {
+    sections: [FrameSection; 8]
+    views: [SectionView; 16]
+    next_section_id: u32
+    next_view_id: u32
+}
+
+pub fn SectionTable.new() -> SectionTable {
+    SectionTable {
+        sections: [empty_section(); 8],
+        views: [empty_view(); 16],
+        next_section_id: 1,
+        next_view_id: 1,
+    }
+}
+
+fn find_section_idx(tbl: SectionTable, section_id: u32) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= SECTION_MAX_SECTIONS {
+            break .None
+        }
+        if tbl.sections[i].used && tbl.sections[i].section_id == section_id {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+fn find_section_by_name_ci(tbl: SectionTable, name: SectionName) -> Option<u64> {
+    if name.is_empty() {
+        return .None
+    }
+    loop (i: u64 = 0) {
+        if i >= SECTION_MAX_SECTIONS {
+            break .None
+        }
+        let s = tbl.sections[i]
+        if s.used && !s.name.is_empty() && section_names_equal_ci(s.name, name) {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+fn find_empty_section_slot(tbl: SectionTable) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= SECTION_MAX_SECTIONS {
+            break .None
+        }
+        if !tbl.sections[i].used {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+fn find_empty_view_slot(tbl: SectionTable) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= SECTION_MAX_VIEWS {
+            break .None
+        }
+        if !tbl.views[i].used {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+fn validate_section_attrs(alloc_attributes: u32) -> Result<(), u32> {
+    let valid_mask = SEC_COMMIT | SEC_RESERVE | SEC_IMAGE | SEC_NOCACHE | SEC_WRITECOMBINE | SEC_LARGE_PAGES | SEC_NO_CHANGE | SEC_BASED | SEC_FILE
+    if (alloc_attributes & (0xFFFF_FFFF ^ valid_mask)) != 0 {
+        return .Err(STATUS_INVALID_PARAMETER_4)
+    }
+    // Must specify commit, reserve, or image disposition (NT-MM-0022).
+    if (alloc_attributes & (SEC_COMMIT | SEC_RESERVE | SEC_IMAGE)) == 0 {
+        return .Err(STATUS_INVALID_PARAMETER_6)
+    }
+    .Ok(())
+}
+
+fn protection_compatible_with_section(section_max_prot: u32, view_prot: u32) -> bool {
+    // Write-copy is allowed on read-only sections (NT-MM-0023).
+    if protection_is_copy_on_write(view_prot) {
+        return true
+    }
+    if protection_is_writable(view_prot) && !protection_is_writable(section_max_prot) {
+        return false
+    }
+    true
+}
+
+fn access_compatible_with_section(section_max_prot: u32, desired_access: u32) -> bool {
+    if (desired_access & SECTION_MAP_WRITE) != 0 && !protection_is_writable(section_max_prot) {
+        return false
+    }
+    true
+}
+
+/// Create a section backed by caller-supplied physical frame numbers.
+pub fn SectionTable.create_section(
+    mut tbl: SectionTable,
+    size_bytes: u64,
+    frames: [u64],
+    max_protection: u32,
+    alloc_attributes: u32,
+    name: SectionName,
+) -> Result<u32, u32> {
+    if !is_valid_section_protection(max_protection) {
+        return .Err(STATUS_INVALID_PAGE_PROTECTION)
+    }
+    let _ = validate_section_attrs(alloc_attributes)?
+    if size_bytes == 0 {
+        return .Err(STATUS_INVALID_PARAMETER_2)
+    }
+    if !name.is_empty() && find_section_by_name_ci(tbl, name) is .Some(_) {
+        return .Err(STATUS_OBJECT_NAME_COLLISION)
+    }
+    let sec_res = FrameSection.new(size_bytes, frames, max_protection, alloc_attributes)
+    let .Ok(section) = sec_res else {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let .Some(slot) = find_empty_section_slot(tbl) else {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let id = tbl.next_section_id
+    tbl.next_section_id += 1
+    section.section_id = id
+    section.name = name
+    tbl.sections[slot] = section
+    .Ok(id)
+}
+
+/// Create a pagefile-backed section allocating physical frames from `alloc`.
+/// Rolls back allocated frames on any failure.
+pub fn SectionTable.create_section_alloc(
+    mut tbl: SectionTable,
+    mut alloc: BitmapFrameAllocator,
+    size_bytes: u64,
+    max_protection: u32,
+    alloc_attributes: u32,
+    name: SectionName,
+) -> Result<u32, u32> {
+    if !is_valid_section_protection(max_protection) {
+        return .Err(STATUS_INVALID_PAGE_PROTECTION)
+    }
+    let _ = validate_section_attrs(alloc_attributes)?
+    if size_bytes == 0 {
+        return .Err(STATUS_INVALID_PARAMETER_2)
+    }
+    let .Some(page_count) = bytes_to_frames(size_bytes) else {
+        return .Err(STATUS_INVALID_PARAMETER_2)
+    }
+    if page_count > SECTION_MAX_FRAMES {
+        return .Err(STATUS_NO_MEMORY)
+    }
+    if !name.is_empty() && find_section_by_name_ci(tbl, name) is .Some(_) {
+        return .Err(STATUS_OBJECT_NAME_COLLISION)
+    }
+    let .Some(slot) = find_empty_section_slot(tbl) else {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let stored = [0u64; 16]
+    let allocated_so_far: u64 = 0
+    for i in 0..page_count {
+        match alloc.allocate_one() {
+            .Ok(paddr) => {
+                stored[i] = paddr >> PAGE_SHIFT
+                allocated_so_far += 1
+            },
+            .Err(_) => {
+                for j in 0..allocated_so_far {
+                    let _ = alloc.free_one(stored[j] << PAGE_SHIFT)
+                }
+                return .Err(STATUS_NO_MEMORY)
+            },
+        }
+    }
+    let id = tbl.next_section_id
+    tbl.next_section_id += 1
+    tbl.sections[slot] = FrameSection {
+        section_id: id,
+        alloc_attributes,
+        max_protection,
+        frame_count: page_count.to_u32(),
+        size_bytes,
+        handle_refs: 1,
+        view_refs: 0,
+        name,
+        frames: stored,
+        image_info: empty_image_info(),
+        is_image: (alloc_attributes & SEC_IMAGE) != 0,
+        used: true,
+        pad0: 0,
+        pad1: 0,
+    }
+    .Ok(id)
+}
+
+pub fn SectionTable.set_image_info(
+    mut tbl: SectionTable,
+    section_id: u32,
+    info: SectionImageInformation,
+) -> Result<(), u32> {
+    let .Some(idx) = find_section_idx(tbl, section_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    tbl.sections[idx].image_info = info
+    tbl.sections[idx].is_image = true
+    tbl.sections[idx].alloc_attributes = tbl.sections[idx].alloc_attributes | SEC_IMAGE
+    .Ok(())
+}
+
+/// NtOpenSection: case-insensitive name lookup, increments handle_refs.
+pub fn SectionTable.open_section(
+    mut tbl: SectionTable,
+    name: SectionName,
+    desired_access: u32,
+) -> Result<u32, u32> {
+    if name.is_empty() {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    let .Some(idx) = find_section_by_name_ci(tbl, name) else {
+        return .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+    }
+    if !access_compatible_with_section(tbl.sections[idx].max_protection, desired_access) {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    tbl.sections[idx].handle_refs += 1
+    .Ok(tbl.sections[idx].section_id)
+}
+
+/// Close one handle reference to a section. Destroys section and reclaims
+/// backing frames ONLY when both handle_refs and view_refs reach zero.
+pub fn SectionTable.close_section_handle(
+    mut tbl: SectionTable,
+    section_id: u32,
+    mut alloc: BitmapFrameAllocator,
+) -> Result<bool, u32> {
+    let .Some(idx) = find_section_idx(tbl, section_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if tbl.sections[idx].handle_refs == 0 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    tbl.sections[idx].handle_refs -= 1
+    if tbl.sections[idx].handle_refs == 0 && tbl.sections[idx].view_refs == 0 {
+        let count = tbl.sections[idx].frame_count.to_u64()
+        for i in 0..count {
+            let paddr = tbl.sections[idx].frames[i] << PAGE_SHIFT
+            if alloc.is_allocated(paddr) {
+                let _ = alloc.free_one(paddr)
+            }
+        }
+        tbl.sections[idx] = empty_section()
+        .Ok(true)
+    } else {
+        .Ok(false)
+    }
+}
+
+/// NtExtendSection: read-only sections return STATUS_ACCESS_DENIED (NT-MM-0019).
+/// Writable sections grow by allocating additional frames atomically.
+pub fn SectionTable.extend_section(
+    mut tbl: SectionTable,
+    mut alloc: BitmapFrameAllocator,
+    section_id: u32,
+    new_size: u64,
+) -> Result<u64, u32> {
+    let .Some(idx) = find_section_idx(tbl, section_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if !protection_is_writable(tbl.sections[idx].max_protection) {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    if new_size <= tbl.sections[idx].size_bytes {
+        return .Ok(tbl.sections[idx].size_bytes)
+    }
+    let .Some(new_frames) = bytes_to_frames(new_size) else {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if new_frames > SECTION_MAX_FRAMES {
+        return .Err(STATUS_NO_MEMORY)
+    }
+    let cur_frames = tbl.sections[idx].frame_count.to_u64()
+    if new_frames > cur_frames {
+        let added_count = new_frames - cur_frames
+        let temp = [0u64; 16]
+        let got: u64 = 0
+        for i in 0..added_count {
+            match alloc.allocate_one() {
+                .Ok(paddr) => {
+                    temp[i] = paddr >> PAGE_SHIFT
+                    got += 1
+                },
+                .Err(_) => {
+                    for j in 0..got {
+                        let _ = alloc.free_one(temp[j] << PAGE_SHIFT)
+                    }
+                    return .Err(STATUS_NO_MEMORY)
+                },
+            }
+        }
+        for i in 0..added_count {
+            tbl.sections[idx].frames[cur_frames + i] = temp[i]
+        }
+        tbl.sections[idx].frame_count = new_frames.to_u32()
+    }
+    tbl.sections[idx].size_bytes = new_size
+    .Ok(new_size)
+}
+
+/// NtQuerySection class 0 (SectionBasicInformation, 24 bytes).
+/// Base address is always 0 even after mapping (NT-MM-0026).
+pub fn SectionTable.query_basic(
+    tbl: SectionTable,
+    section_id: u32,
+    buffer_len: u64,
+) -> Result<SectionBasicInformation, u32> {
+    if buffer_len < SECTION_BASIC_INFO_SIZE {
+        return .Err(STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let .Some(idx) = find_section_idx(tbl, section_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let s = tbl.sections[idx]
+    .Ok(SectionBasicInformation {
+        base_address: 0,
+        allocation_attributes: s.alloc_attributes,
+        pad: 0,
+        maximum_size: s.size_bytes,
+    })
+}
+
+/// NtQuerySection class 1 (SectionImageInformation, 64 bytes).
+pub fn SectionTable.query_image(
+    tbl: SectionTable,
+    section_id: u32,
+    buffer_len: u64,
+) -> Result<SectionImageInformation, u32> {
+    if buffer_len < SECTION_IMAGE_INFO_SIZE {
+        return .Err(STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let .Some(idx) = find_section_idx(tbl, section_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let s = tbl.sections[idx]
+    if !s.is_image {
+        return .Err(STATUS_SECTION_NOT_IMAGE)
+    }
+    .Ok(s.image_info)
+}
+
+/// NtMapViewOfSection: maps shared backing frames into `aspace`, enforcing
+/// 64 KiB section-offset alignment, view-size rounding, inherit disposition,
+/// protection compatibility, and ref-counted view pinning (NT-MM-0018/20/36).
+pub fn SectionTable.map_view(
+    mut tbl: SectionTable,
+    section_id: u32,
+    mut aspace: AddressSpace,
+    base_hint: u64,
+    section_offset: u64,
+    view_size: u64,
+    inherit_disposition: u32,
+    view_protect: u32,
+) -> Result<SectionView, u32> {
+    if inherit_disposition != VIEW_SHARE && inherit_disposition != VIEW_UNMAP {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if !is_supported_page_protection(view_protect) {
+        return .Err(STATUS_INVALID_PAGE_PROTECTION)
+    }
+    if (section_offset % ALLOCATION_GRANULARITY) != 0 {
+        return .Err(STATUS_MAPPED_ALIGNMENT)
+    }
+    let .Some(sec_idx) = find_section_idx(tbl, section_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let sec = tbl.sections[sec_idx]
+    if !protection_compatible_with_section(sec.max_protection, view_protect) {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    if section_offset >= sec.size_bytes {
+        return .Err(STATUS_INVALID_VIEW_SIZE)
+    }
+    let start_frame = section_offset >> PAGE_SHIFT
+    let remaining_bytes = sec.size_bytes - section_offset
+    let .Some(remaining_aligned) = align_up(remaining_bytes, PAGE_SIZE) else {
+        return .Err(STATUS_INVALID_VIEW_SIZE)
+    }
+    let effective_size = if view_size == 0 {
+        remaining_aligned
+    } else {
+        let .Some(rounded) = align_up(view_size, PAGE_SIZE) else {
+            return .Err(STATUS_INVALID_VIEW_SIZE)
+        }
+        if rounded > remaining_aligned {
+            return .Err(STATUS_INVALID_VIEW_SIZE)
+        }
+        rounded
+    }
+    let view_pages = effective_size >> PAGE_SHIFT
+    if start_frame + view_pages > sec.frame_count.to_u64() {
+        return .Err(STATUS_INVALID_VIEW_SIZE)
+    }
+    let .Some(view_slot) = find_empty_view_slot(tbl) else {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+
+    // Reserve virtual range in target address space.
+    let base_res = if base_hint == 0 {
+        aspace.reserve_pages(view_pages, GRANULE_PAGES)
+    } else {
+        aspace.reserve_at_pages(base_hint, view_pages)
+    }
+    let .Ok(mapped_base) = base_res else {
+        return .Err(STATUS_CONFLICTING_ADDRESSES)
+    }
+
+    // Map shared backing frames (W^X enforced by AddressSpace if configured).
+    let perms = protection_to_permissions(view_protect, true)
+    let mapped_so_far: u64 = 0
+    for i in 0..view_pages {
+        let vaddr = mapped_base + (i * PAGE_SIZE)
+        let pfn = sec.frames[start_frame + i]
+        match aspace.map_reserved_page(vaddr, pfn, perms) {
+            .Ok(()) => { mapped_so_far += 1 },
+            .Err(_) => {
+                let _ = aspace.unmap_and_free(mapped_base, view_pages)
+                return .Err(STATUS_CONFLICTING_ADDRESSES)
+            },
+        }
+    }
+
+    let vid = tbl.next_view_id
+    tbl.next_view_id += 1
+    let view = SectionView {
+        view_id: vid,
+        section_id,
+        process_id: aspace.process_id(),
+        protection: view_protect,
+        base_address: mapped_base,
+        view_size: effective_size,
+        section_offset,
+        inherit_disposition,
+        used: true,
+        pad0: 0,
+        pad1: 0,
+    }
+    tbl.views[view_slot] = view
+    tbl.sections[sec_idx].view_refs += 1
+    .Ok(view)
+}
+
+/// NtUnmapViewOfSection: matches any address inside a mapped view (NT-MM-0028),
+/// unmaps the whole view, decrements view_refs, and destroys the section (freeing
+/// shared backing frames) only when both handle_refs and view_refs reach zero.
+pub fn SectionTable.unmap_view(
+    mut tbl: SectionTable,
+    mut aspace: AddressSpace,
+    address_in_view: u64,
+    mut alloc: BitmapFrameAllocator,
+) -> Result<bool, u32> {
+    if address_in_view == 0 {
+        return .Err(STATUS_NOT_MAPPED_VIEW)
+    }
+    let pid = aspace.process_id()
+    let found: Option<u64> = loop (i: u64 = 0) {
+        if i >= SECTION_MAX_VIEWS {
+            break .None
+        }
+        let v = tbl.views[i]
+        if v.used && v.process_id == pid && address_in_view >= v.base_address && address_in_view < v.base_address + v.view_size {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let .Some(view_idx) = found else {
+        return .Err(STATUS_NOT_MAPPED_VIEW)
+    }
+    let v = tbl.views[view_idx]
+    let view_pages = v.view_size >> PAGE_SHIFT
+    let _ = aspace.unmap_and_free(v.base_address, view_pages)
+    let sec_id = v.section_id
+    tbl.views[view_idx] = empty_view()
+
+    let sec_idx_opt = find_section_idx(tbl, sec_id)
+    if sec_idx_opt is .Some(sec_idx) {
+        if tbl.sections[sec_idx].view_refs > 0 {
+            tbl.sections[sec_idx].view_refs -= 1
+        }
+        if tbl.sections[sec_idx].handle_refs == 0 && tbl.sections[sec_idx].view_refs == 0 {
+            let count = tbl.sections[sec_idx].frame_count.to_u64()
+            for i in 0..count {
+                let paddr = tbl.sections[sec_idx].frames[i] << PAGE_SHIFT
+                if alloc.is_allocated(paddr) {
+                    let _ = alloc.free_one(paddr)
+                }
+            }
+            tbl.sections[sec_idx] = empty_section()
+            return .Ok(true)
+        }
+    }
+    .Ok(false)
+}
+
+pub fn SectionTable.section_ref_counts(tbl: SectionTable, section_id: u32) -> Option<(u32, u32)> {
+    let idx_opt = find_section_idx(tbl, section_id)
+    if idx_opt is .Some(idx) {
+        .Some((tbl.sections[idx].handle_refs, tbl.sections[idx].view_refs))
+    } else {
+        .None
+    }
+}
+
+pub fn SectionTable.active_section_count(tbl: SectionTable) -> u64 {
+    let count: u64 = 0
+    for i in 0..SECTION_MAX_SECTIONS {
+        if tbl.sections[i].used {
+            count += 1
+        }
+    }
+    count
+}
+
+pub fn SectionTable.active_view_count(tbl: SectionTable) -> u64 {
+    let count: u64 = 0
+    for i in 0..SECTION_MAX_VIEWS {
+        if tbl.views[i].used {
+            count += 1
+        }
+    }
+    count
+}
+
+/// Return the owning `section_id` for a mapped view address in `process_id`.
+pub fn SectionTable.section_id_for_address(
+    tbl: SectionTable,
+    process_id: u32,
+    address: u64,
+) -> Option<u32> {
+    if address == 0 {
+        return .None
+    }
+    loop (i: u64 = 0) {
+        if i >= SECTION_MAX_VIEWS {
+            break .None
+        }
+        let v = tbl.views[i]
+        if v.used && v.process_id == process_id && address >= v.base_address && address < v.base_address + v.view_size {
+            break .Some(v.section_id)
+        }
+        continue(i + 1)
+    }
+}
+
+/// Compare two mapped addresses for NtAreMappedFilesTheSame (NT-MM-0025).
+pub fn SectionTable.are_mapped_files_same(
+    tbl: SectionTable,
+    process_id: u32,
+    addr1: u64,
+    addr2: u64,
+) -> u32 {
+    if addr1 == 0 || addr2 == 0 {
+        return STATUS_INVALID_ADDRESS
+    }
+    let s1_opt = tbl.section_id_for_address(process_id, addr1)
+    let s2_opt = tbl.section_id_for_address(process_id, addr2)
+    let .Some(s1) = s1_opt else {
+        return STATUS_INVALID_ADDRESS
+    }
+    let .Some(s2) = s2_opt else {
+        return STATUS_INVALID_ADDRESS
+    }
+    if s1 == s2 {
+        STATUS_SUCCESS
+    } else {
+        STATUS_NOT_SAME_DEVICE
+    }
+}

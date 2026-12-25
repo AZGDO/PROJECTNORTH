@@ -1,0 +1,2156 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Fixed-capacity, zero-heap NT LPC / ALPC port table, lifecycle state machine,
+// synchronous rendezvous / waiter wakeup, impersonation validation + revert,
+// and shared view lifetime tracking.
+//
+// Clean-room Blood port derived from `crates/north-core/src/port.rs` and
+// `analysis/specs/NT-LPC-{0001,0003,0005,0006,0007,0008,0010,0011,0013,0014,
+//                         0015,0016,0017,0018,0019,0020,0021,0022,0023}.toml`.
+
+namespace north_alpc
+
+// ---------------------------------------------------------------------------
+// Capacity & sentinel constants (total sizeof(PortObjectTable) <= ~32 KB)
+// ---------------------------------------------------------------------------
+
+pub const MAX_PORTS: u64 = 8
+pub const MAX_MESSAGES_PER_PORT: u64 = 4
+pub const MAX_PENDING_PER_PORT: u64 = 4
+pub const MAX_REPLY_CONTEXTS: u64 = 4
+pub const MAX_PORT_NAME_LEN: u64 = 32
+pub const MAX_WAITERS: u64 = 8
+pub const MAX_RENDEZVOUS_SLOTS: u64 = 4
+pub const MAX_VIEWS: u64 = 8
+pub const MAX_SECTIONS: u64 = 8
+pub const MAX_THREADS: u64 = 8
+
+pub const INVALID_PORT_ID: u32 = 0
+pub const INVALID_SLOT: u16 = 0xFFFF
+pub const INVALID_RENDEZVOUS_SLOT: u8 = 0xFF
+
+// Synthetic fixed-model virtual bases for shared views (non-zero, 64KB-aligned).
+const CLIENT_VIEW_LOCAL_BASE_START: u64 = 0x0000_0000_4000_0000
+const CLIENT_VIEW_REMOTE_BASE_START: u64 = 0x0000_0000_5000_0000
+const SERVER_VIEW_BASE_START: u64 = 0x0000_0000_6000_0000
+const VIEW_BASE_STRIDE: u64 = 0x0000_0000_0010_0000
+
+// ---------------------------------------------------------------------------
+// Port kinds, waiter kinds, and snapshot/result descriptors
+// ---------------------------------------------------------------------------
+
+@repr(C, u32)
+@derive(Copy, Eq)
+pub enum PortKind {
+    Connection
+    ClientCommunication
+    ServerCommunication
+}
+
+@repr(C, u8)
+@derive(Copy, Eq)
+pub enum WaiterKind {
+    None
+    Connect
+    Listen
+    Receive
+    RequestReply
+}
+
+@repr(C, u32)
+@derive(Copy, Eq)
+pub enum PortCreateDisposition {
+    Created
+    OpenedExisting
+}
+
+@derive(Copy, Eq)
+pub struct CreatePortResult {
+    pub handle: u32
+    pub disposition: PortCreateDisposition
+}
+
+@derive(Copy, Eq)
+pub struct PortSnapshot {
+    pub port_id: u32
+    pub kind: PortKind
+    pub max_message_length: u64
+    pub handle_refs: u32
+    pub accepted: bool
+    pub completed: bool
+    pub connected: bool
+    pub broken: bool
+    pub partner_id: u32
+    pub pending_connections: u64
+    pub queued_messages: u64
+    pub impersonation_level: u8
+    pub required_sid: u64
+}
+
+@derive(Copy, Eq)
+pub struct ConnectPortResult {
+    pub client_handle: u32
+    pub server_port_id: u32
+    pub status: u32
+    pub has_client_view: bool
+    pub client_view: PortView
+    pub client_remote_view: RemotePortView
+}
+
+@derive(Copy)
+pub struct ConnectionOffer {
+    pub client_port_id: u32
+    pub has_message: bool
+    pub message: PortMessage
+}
+
+@derive(Copy, Eq)
+pub struct AcceptResult {
+    pub accepted: bool
+    pub server_handle: u32
+    pub client_port_id: u32
+    pub has_server_view: bool
+    pub server_view: PortView
+    pub client_remote_view: RemotePortView
+}
+
+@derive(Copy, Eq)
+pub struct WaiterStatus {
+    pub active: bool
+    pub woken: bool
+    pub kind: WaiterKind
+    pub port_id: u32
+    pub terminal_status: u32
+    pub has_reply: bool
+    pub reply_slot: u8
+}
+
+// ---------------------------------------------------------------------------
+// Internal fixed-capacity entry structs
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct PortEntry {
+    pub active: bool
+    pub kind: PortKind
+    pub port_id: u32
+    pub name: [u8; 32]
+    pub name_len: u8
+    pub desired_access: u32
+    pub max_message_length: u64
+    pub handle_refs: u32
+    pub accepted: bool
+    pub completed: bool
+    pub connected: bool
+    pub broken: bool
+    pub partner_slot: u16
+    pub pending_head: u8
+    pub pending_count: u8
+    pub pending_clients: [u16; 4]
+    pub message_head: u8
+    pub message_count: u8
+    pub messages: [PortMessage; 4]
+    pub reply_ctx_active: [bool; 4]
+    pub reply_ctx: [PortMessageContext; 4]
+    pub connection_message_valid: bool
+    pub connection_offered: bool
+    pub connection_message: PortMessage
+    pub impersonation_level: u8
+    pub tracking_mode: u8
+    pub effective_only: u8
+    pub required_sid: u64
+    pub client_process_id: u64
+    pub client_thread_id: u64
+    pub offered_client_view_idx: u8
+    pub offered_server_view_idx: u8
+}
+
+pub fn PortEntry.empty() -> PortEntry {
+    PortEntry {
+        active: false
+        kind: .Connection
+        port_id: INVALID_PORT_ID
+        name: [0; 32]
+        name_len: 0
+        desired_access: 0
+        max_message_length: 0
+        handle_refs: 0
+        accepted: false
+        completed: false
+        connected: false
+        broken: false
+        partner_slot: INVALID_SLOT
+        pending_head: 0
+        pending_count: 0
+        pending_clients: [INVALID_SLOT; 4]
+        message_head: 0
+        message_count: 0
+        messages: [PortMessage.empty(); 4]
+        reply_ctx_active: [false; 4]
+        reply_ctx: [PortMessageContext.zero(); 4]
+        connection_message_valid: false
+        connection_offered: false
+        connection_message: PortMessage.empty()
+        impersonation_level: 0
+        tracking_mode: 0
+        effective_only: 0
+        required_sid: 0
+        client_process_id: 0
+        client_thread_id: 0
+        offered_client_view_idx: INVALID_RENDEZVOUS_SLOT
+        offered_server_view_idx: INVALID_RENDEZVOUS_SLOT
+    }
+}
+
+@derive(Copy)
+pub struct PortWaiterEntry {
+    pub active: bool
+    pub woken: bool
+    pub kind: WaiterKind
+    pub close_wakeup: bool
+    pub reply_slot: u8
+    pub has_reply: bool
+    pub thread_id: u64
+    pub port_id: u32
+    pub context: PortMessageContext
+    pub terminal_status: u32
+}
+
+pub fn PortWaiterEntry.empty() -> PortWaiterEntry {
+    PortWaiterEntry {
+        active: false
+        woken: false
+        kind: .None
+        close_wakeup: false
+        reply_slot: INVALID_RENDEZVOUS_SLOT
+        has_reply: false
+        thread_id: 0
+        port_id: INVALID_PORT_ID
+        context: PortMessageContext.zero()
+        terminal_status: STATUS_SUCCESS
+    }
+}
+
+@derive(Copy)
+pub struct RendezvousReplySlot {
+    pub in_use: bool
+    pub message: PortMessage
+}
+
+pub fn RendezvousReplySlot.empty() -> RendezvousReplySlot {
+    RendezvousReplySlot {
+        in_use: false
+        message: PortMessage.empty()
+    }
+}
+
+@derive(Copy, Eq)
+pub struct SectionEntry {
+    pub active: bool
+    pub handle_open: bool
+    pub section_handle: u64
+    pub extent: u64
+}
+
+pub fn SectionEntry.empty() -> SectionEntry {
+    SectionEntry {
+        active: false
+        handle_open: false
+        section_handle: 0
+        extent: 0
+    }
+}
+
+@derive(Copy, Eq)
+pub struct SharedViewEntry {
+    pub active: bool
+    pub mapped: bool
+    pub is_server_view: bool
+    pub section_handle: u64
+    pub owner_port_id: u32
+    pub local_base: u64
+    pub remote_base: u64
+    pub size: u64
+}
+
+pub fn SharedViewEntry.empty() -> SharedViewEntry {
+    SharedViewEntry {
+        active: false
+        mapped: false
+        is_server_view: false
+        section_handle: 0
+        owner_port_id: INVALID_PORT_ID
+        local_base: 0
+        remote_base: 0
+        size: 0
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ThreadImpersonationEntry {
+    pub active: bool
+    pub impersonating: bool
+    pub level: u8
+    pub thread_id: u64
+    pub client_process_id: u64
+    pub client_thread_id: u64
+}
+
+pub fn ThreadImpersonationEntry.empty() -> ThreadImpersonationEntry {
+    ThreadImpersonationEntry {
+        active: false
+        impersonating: false
+        level: 0
+        thread_id: 0
+        client_process_id: 0
+        client_thread_id: 0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PortObjectTable: single self-contained fixed-capacity ALPC/LPC table
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct PortObjectTable {
+    pub entries: [PortEntry; 8]
+    pub waiters: [PortWaiterEntry; 8]
+    pub rendezvous_replies: [RendezvousReplySlot; 4]
+    pub sections: [SectionEntry; 8]
+    pub views: [SharedViewEntry; 8]
+    pub impersonations: [ThreadImpersonationEntry; 8]
+    pub alpc: AlpcExtState
+    pub next_port_id: u32
+    pub next_message_id: u32
+    pub next_callback_id: u32
+    pub next_view_seq: u32
+}
+
+pub fn PortObjectTable.new() -> PortObjectTable {
+    PortObjectTable {
+        entries: [PortEntry.empty(); 8]
+        waiters: [PortWaiterEntry.empty(); 8]
+        rendezvous_replies: [RendezvousReplySlot.empty(); 4]
+        sections: [SectionEntry.empty(); 8]
+        views: [SharedViewEntry.empty(); 8]
+        impersonations: [ThreadImpersonationEntry.empty(); 8]
+        alpc: AlpcExtState.new()
+        next_port_id: 1
+        next_message_id: 1
+        next_callback_id: 1
+        next_view_seq: 0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers: name comparison, slot lookup, ID allocation, ring buffers
+// ---------------------------------------------------------------------------
+
+fn ascii_lower(b: u8) -> u8 {
+    if b >= 0x41 && b <= 0x5A {
+        return b + 0x20
+    }
+    b
+}
+
+fn names_equal(a: [u8], alen: u64, b: [u8], blen: u64, case_insensitive: bool) -> bool {
+    if alen != blen {
+        return false
+    }
+    loop (i: u64 = 0) {
+        if i >= alen {
+            return true
+        }
+        let ca: u8 = if case_insensitive { ascii_lower(a[i]) } else { a[i] }
+        let cb: u8 = if case_insensitive { ascii_lower(b[i]) } else { b[i] }
+        if ca != cb {
+            return false
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortObjectTable.find_slot_by_id(t: PortObjectTable, port_id: u32) -> Option<u64> {
+    if port_id == INVALID_PORT_ID {
+        return .None
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_PORTS {
+            return .None
+        }
+        if t.entries[i].active && t.entries[i].port_id == port_id {
+            return .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortObjectTable.find_named_slot(t: PortObjectTable, name: [u8], case_insensitive: bool) -> Option<u64> {
+    let nlen: u64 = name.len()
+    if nlen == 0 || nlen > MAX_PORT_NAME_LEN {
+        return .None
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_PORTS {
+            return .None
+        }
+        if t.entries[i].active
+            && t.entries[i].kind == .Connection
+            && t.entries[i].name_len > 0
+            && names_equal(
+                t.entries[i].name
+                t.entries[i].name_len.to_u64()
+                name
+                nlen
+                case_insensitive
+            )
+        {
+            return .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortObjectTable.alloc_slot(t: PortObjectTable) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= MAX_PORTS {
+            return .None
+        }
+        if !t.entries[i].active {
+            return .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortObjectTable.alloc_port_id(mut t: PortObjectTable) -> u32 {
+    let id: u32 = t.next_port_id
+    t.next_port_id = t.next_port_id.wrapping_add(1)
+    if t.next_port_id == 0 {
+        t.next_port_id = 1
+    }
+    id
+}
+
+fn PortObjectTable.alloc_message_context(mut t: PortObjectTable) -> PortMessageContext {
+    let ctx: PortMessageContext = PortMessageContext {
+        message_id: t.next_message_id
+        reply_context: t.next_callback_id.to_u64()
+    }
+    t.next_message_id = t.next_message_id.wrapping_add(1)
+    if t.next_message_id == 0 {
+        t.next_message_id = 1
+    }
+    t.next_callback_id = t.next_callback_id.wrapping_add(1)
+    if t.next_callback_id == 0 {
+        t.next_callback_id = 1
+    }
+    ctx
+}
+
+fn PortEntry.push_pending(mut e: PortEntry, client_slot: u16) -> u32 {
+    let count: u64 = e.pending_count.to_u64()
+    if count >= MAX_PENDING_PER_PORT {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    let idx: u64 = (e.pending_head.to_u64() + count) % MAX_PENDING_PER_PORT
+    e.pending_clients[idx] = client_slot
+    e.pending_count = (count + 1).to_u8()
+    STATUS_SUCCESS
+}
+
+fn PortEntry.pending_position(e: PortEntry, client_slot: u16) -> Option<u64> {
+    let count: u64 = e.pending_count.to_u64()
+    let head: u64 = e.pending_head.to_u64()
+    loop (pos: u64 = 0) {
+        if pos >= count {
+            return .None
+        }
+        let idx: u64 = (head + pos) % MAX_PENDING_PER_PORT
+        if e.pending_clients[idx] == client_slot {
+            return .Some(pos)
+        }
+        continue(pos + 1)
+    }
+}
+
+fn PortEntry.remove_pending(mut e: PortEntry, client_slot: u16) -> bool {
+    let pos_opt: Option<u64> = e.pending_position(client_slot)
+    let pos: u64 = if pos_opt is .Some(p) { p } else { return false }
+    let count: u64 = e.pending_count.to_u64()
+    let head: u64 = e.pending_head.to_u64()
+    let last_offset: u64 = if count > 0 { count - 1 } else { 0 }
+    loop (off: u64 = pos) {
+        if off >= last_offset {
+            let last_idx: u64 = (head + last_offset) % MAX_PENDING_PER_PORT
+            e.pending_clients[last_idx] = INVALID_SLOT
+            e.pending_count = last_offset.to_u8()
+            return true
+        }
+        let cur: u64 = (head + off) % MAX_PENDING_PER_PORT
+        let nxt: u64 = (head + off + 1) % MAX_PENDING_PER_PORT
+        e.pending_clients[cur] = e.pending_clients[nxt]
+        continue(off + 1)
+    }
+}
+
+fn PortEntry.enqueue_msg(mut e: PortEntry, msg: PortMessage) -> u32 {
+    let count: u64 = e.message_count.to_u64()
+    if count >= MAX_MESSAGES_PER_PORT {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    let idx: u64 = (e.message_head.to_u64() + count) % MAX_MESSAGES_PER_PORT
+    e.messages[idx] = msg
+    e.message_count = (count + 1).to_u8()
+    STATUS_SUCCESS
+}
+
+fn PortEntry.dequeue_msg(mut e: PortEntry) -> Option<PortMessage> {
+    let count: u64 = e.message_count.to_u64()
+    if count == 0 {
+        return .None
+    }
+    let head: u64 = e.message_head.to_u64()
+    let msg: PortMessage = e.messages[head]
+    e.messages[head] = PortMessage.empty()
+    e.message_head = ((head + 1) % MAX_MESSAGES_PER_PORT).to_u8()
+    e.message_count = (count - 1).to_u8()
+    .Some(msg)
+}
+
+fn PortEntry.remove_msg_at(mut e: PortEntry, pos: u64) -> Option<PortMessage> {
+    let count: u64 = e.message_count.to_u64()
+    if pos >= count {
+        return .None
+    }
+    let head: u64 = e.message_head.to_u64()
+    let idx: u64 = (head + pos) % MAX_MESSAGES_PER_PORT
+    let msg: PortMessage = e.messages[idx]
+    let last_offset: u64 = count - 1
+    loop (off: u64 = pos) {
+        if off >= last_offset {
+            let last_idx: u64 = (head + last_offset) % MAX_MESSAGES_PER_PORT
+            e.messages[last_idx] = PortMessage.empty()
+            e.message_count = last_offset.to_u8()
+            return .Some(msg)
+        }
+        let cur: u64 = (head + off) % MAX_MESSAGES_PER_PORT
+        let nxt: u64 = (head + off + 1) % MAX_MESSAGES_PER_PORT
+        e.messages[cur] = e.messages[nxt]
+        continue(off + 1)
+    }
+}
+
+fn PortEntry.matching_reply_position(e: PortEntry, ctx: PortMessageContext) -> Option<u64> {
+    let count: u64 = e.message_count.to_u64()
+    let head: u64 = e.message_head.to_u64()
+    loop (pos: u64 = 0) {
+        if pos >= count {
+            return .None
+        }
+        let idx: u64 = (head + pos) % MAX_MESSAGES_PER_PORT
+        let msg: PortMessage = e.messages[idx]
+        if msg.msg_type() is .Some(t) {
+            if t == LPC_REPLY {
+                if msg.context() is .Some(rc) {
+                    if ctx.matches_reply(rc) {
+                        return .Some(pos)
+                    }
+                }
+            }
+        }
+        continue(pos + 1)
+    }
+}
+
+fn PortEntry.can_track_reply_ctx(e: PortEntry) -> bool {
+    loop (i: u64 = 0) {
+        if i >= MAX_REPLY_CONTEXTS {
+            return false
+        }
+        if !e.reply_ctx_active[i] {
+            return true
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortEntry.track_reply_ctx(mut e: PortEntry, ctx: PortMessageContext) -> bool {
+    loop (i: u64 = 0) {
+        if i >= MAX_REPLY_CONTEXTS {
+            return false
+        }
+        if !e.reply_ctx_active[i] {
+            e.reply_ctx_active[i] = true
+            e.reply_ctx[i] = ctx
+            return true
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortEntry.has_reply_message_id(e: PortEntry, message_id: u32) -> bool {
+    loop (i: u64 = 0) {
+        if i >= MAX_REPLY_CONTEXTS {
+            return false
+        }
+        if e.reply_ctx_active[i] && e.reply_ctx[i].message_id == message_id {
+            return true
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortEntry.has_reply_ctx(e: PortEntry, reply: PortMessageContext) -> bool {
+    loop (i: u64 = 0) {
+        if i >= MAX_REPLY_CONTEXTS {
+            return false
+        }
+        if e.reply_ctx_active[i] && e.reply_ctx[i].matches_reply(reply) {
+            return true
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortEntry.consume_reply_ctx(mut e: PortEntry, reply: PortMessageContext) -> bool {
+    loop (i: u64 = 0) {
+        if i >= MAX_REPLY_CONTEXTS {
+            return false
+        }
+        if e.reply_ctx_active[i] && e.reply_ctx[i].matches_reply(reply) {
+            e.reply_ctx_active[i] = false
+            e.reply_ctx[i] = PortMessageContext.zero()
+            return true
+        }
+        continue(i + 1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Internal waiter & rendezvous reply helpers
+// ---------------------------------------------------------------------------
+
+fn PortObjectTable.find_waiter_slot_by_thread(t: PortObjectTable, thread_id: u64) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= MAX_WAITERS {
+            return .None
+        }
+        if t.waiters[i].active && t.waiters[i].thread_id == thread_id {
+            return .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortObjectTable.alloc_waiter_slot(t: PortObjectTable, thread_id: u64) -> Result<u64, u32> {
+    if t.find_waiter_slot_by_thread(thread_id) is .Some(_) {
+        return .Err(STATUS_UNSUCCESSFUL)
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_WAITERS {
+            return .Err(STATUS_INSUFFICIENT_RESOURCES)
+        }
+        if !t.waiters[i].active {
+            return .Ok(i)
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortObjectTable.alloc_rendezvous_slot(t: PortObjectTable) -> Option<u8> {
+    loop (i: u64 = 0) {
+        if i >= MAX_RENDEZVOUS_SLOTS {
+            return .None
+        }
+        if !t.rendezvous_replies[i].in_use {
+            return .Some(i.to_u8())
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortObjectTable.register_waiter(
+    mut t: PortObjectTable
+    thread_id: u64
+    kind: WaiterKind
+    port_id: u32
+    ctx: PortMessageContext
+    close_wakeup: bool
+) -> u32 {
+    let slot_res: Result<u64, u32> = t.alloc_waiter_slot(thread_id)
+    let slot: u64 = if slot_res is .Ok(s) { s } else { return STATUS_INSUFFICIENT_RESOURCES }
+    t.waiters[slot] = PortWaiterEntry {
+        active: true
+        woken: false
+        kind: kind
+        close_wakeup: close_wakeup
+        reply_slot: INVALID_RENDEZVOUS_SLOT
+        has_reply: false
+        thread_id: thread_id
+        port_id: port_id
+        context: ctx
+        terminal_status: STATUS_SUCCESS
+    }
+    STATUS_SUCCESS
+}
+
+fn PortObjectTable.wake_one_receiver(mut t: PortObjectTable, port_id: u32) -> bool {
+    loop (i: u64 = 0) {
+        if i >= MAX_WAITERS {
+            return false
+        }
+        if t.waiters[i].active
+            && !t.waiters[i].woken
+            && t.waiters[i].port_id == port_id
+            && (t.waiters[i].kind == .Receive || t.waiters[i].kind == .Listen)
+        {
+            t.waiters[i].woken = true
+            t.waiters[i].terminal_status = STATUS_SUCCESS
+            return true
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortObjectTable.wake_closed_listeners(mut t: PortObjectTable, port_id: u32, status: u32) -> u64 {
+    let woken: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= MAX_WAITERS {
+            return woken
+        }
+        if t.waiters[i].active
+            && t.waiters[i].port_id == port_id
+            && t.waiters[i].close_wakeup
+        {
+            t.waiters[i].woken = true
+            t.waiters[i].terminal_status = status
+            woken += 1
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortObjectTable.wake_connect_waiter(mut t: PortObjectTable, client_port_id: u32, status: u32) -> bool {
+    loop (i: u64 = 0) {
+        if i >= MAX_WAITERS {
+            return false
+        }
+        if t.waiters[i].active
+            && t.waiters[i].kind == .Connect
+            && t.waiters[i].port_id == client_port_id
+        {
+            t.waiters[i].woken = true
+            t.waiters[i].terminal_status = status
+            return true
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortObjectTable.fail_pending_connect_waiters(mut t: PortObjectTable, server_slot: u64, status: u32) -> u64 {
+    let count: u64 = t.entries[server_slot].pending_count.to_u64()
+    let head: u64 = t.entries[server_slot].pending_head.to_u64()
+    let failed: u64 = 0
+    loop (pos: u64 = 0) {
+        if pos >= count {
+            return failed
+        }
+        let idx: u64 = (head + pos) % MAX_PENDING_PER_PORT
+        let cslot_u16: u16 = t.entries[server_slot].pending_clients[idx]
+        if cslot_u16 != INVALID_SLOT {
+            let cslot: u64 = cslot_u16.to_u64()
+            if cslot < MAX_PORTS && t.entries[cslot].active {
+                t.entries[cslot].broken = true
+                if t.wake_connect_waiter(t.entries[cslot].port_id, status) {
+                    failed += 1
+                }
+            }
+        }
+        continue(pos + 1)
+    }
+}
+
+fn PortObjectTable.complete_reply_waiter(
+    mut t: PortObjectTable
+    reply_ctx: PortMessageContext
+    msg: PortMessage
+) -> bool {
+    loop (i: u64 = 0) {
+        if i >= MAX_WAITERS {
+            return false
+        }
+        if t.waiters[i].active
+            && !t.waiters[i].woken
+            && t.waiters[i].kind == .RequestReply
+            && t.waiters[i].context.matches_reply(reply_ctx)
+        {
+            let rslot_opt: Option<u8> = t.alloc_rendezvous_slot()
+            if rslot_opt is .Some(rslot) {
+                t.rendezvous_replies[rslot.to_u64()] = RendezvousReplySlot {
+                    in_use: true
+                    message: msg
+                }
+                t.waiters[i].reply_slot = rslot
+                t.waiters[i].has_reply = true
+                t.waiters[i].woken = true
+                t.waiters[i].terminal_status = STATUS_SUCCESS
+                return true
+            }
+            return false
+        }
+        continue(i + 1)
+    }
+}
+
+/// Inspects a waiter's current status without consuming it.
+pub fn PortObjectTable.waiter_status(t: PortObjectTable, thread_id: u64) -> Option<WaiterStatus> {
+    let slot_opt: Option<u64> = t.find_waiter_slot_by_thread(thread_id)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return .None }
+    let w: PortWaiterEntry = t.waiters[slot]
+    .Some(WaiterStatus {
+        active: w.active
+        woken: w.woken
+        kind: w.kind
+        port_id: w.port_id
+        terminal_status: w.terminal_status
+        has_reply: w.has_reply
+        reply_slot: w.reply_slot
+    })
+}
+
+/// Consumes a woken waiter for `thread_id`. If the waiter holds a staged
+/// synchronous reply, copies it into `out_bytes` and releases the rendezvous slot.
+/// Returns `Ok(bytes_written)` (0 for non-reply wakeups) or `Err(terminal_status)`.
+pub fn PortObjectTable.take_waiter_completion(
+    mut t: PortObjectTable
+    thread_id: u64
+    mut out_bytes: [u8]
+) -> Result<u64, u32> {
+    let slot_opt: Option<u64> = t.find_waiter_slot_by_thread(thread_id)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return .Err(STATUS_UNSUCCESSFUL) }
+    let w: PortWaiterEntry = t.waiters[slot]
+    if !w.woken {
+        return .Err(STATUS_PENDING)
+    }
+    if w.has_reply && w.reply_slot != INVALID_RENDEZVOUS_SLOT {
+        let ridx: u64 = w.reply_slot.to_u64()
+        let copy_res: Result<u64, u32> = t.rendezvous_replies[ridx].message.copy_out(mut out_bytes)
+        if copy_res is .Err(st) {
+            return .Err(st)
+        }
+        let written: u64 = if copy_res is .Ok(n) { n } else { 0 }
+        t.rendezvous_replies[ridx] = RendezvousReplySlot.empty()
+        t.waiters[slot] = PortWaiterEntry.empty()
+        return .Ok(written)
+    }
+    let term: u32 = w.terminal_status
+    t.waiters[slot] = PortWaiterEntry.empty()
+    if term == STATUS_SUCCESS {
+        return .Ok(0)
+    }
+    .Err(term)
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot & handle helpers
+// ---------------------------------------------------------------------------
+
+pub fn PortObjectTable.snapshot(t: PortObjectTable, port_handle: u32) -> Option<PortSnapshot> {
+    let slot_opt: Option<u64> = t.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return .None }
+    let e: PortEntry = t.entries[slot]
+    let partner_id: u32 = if e.partner_slot != INVALID_SLOT && e.partner_slot.to_u64() < MAX_PORTS {
+        t.entries[e.partner_slot.to_u64()].port_id
+    } else {
+        INVALID_PORT_ID
+    }
+    .Some(PortSnapshot {
+        port_id: e.port_id
+        kind: e.kind
+        max_message_length: e.max_message_length
+        handle_refs: e.handle_refs
+        accepted: e.accepted
+        completed: e.completed
+        connected: e.connected
+        broken: e.broken
+        partner_id: partner_id
+        pending_connections: e.pending_count.to_u64()
+        queued_messages: e.message_count.to_u64()
+        impersonation_level: e.impersonation_level
+        required_sid: e.required_sid
+    })
+}
+
+pub fn PortObjectTable.set_port_server_sid(mut t: PortObjectTable, port_handle: u32, sid: u64) -> u32 {
+    let slot_opt: Option<u64> = t.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return STATUS_INVALID_HANDLE }
+    if t.entries[slot].kind != .Connection {
+        return STATUS_OBJECT_TYPE_MISMATCH
+    }
+    t.entries[slot].required_sid = sid
+    STATUS_SUCCESS
+}
+
+pub fn PortObjectTable.duplicate_handle(mut t: PortObjectTable, port_handle: u32) -> Result<u32, u32> {
+    let slot_opt: Option<u64> = t.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return .Err(STATUS_INVALID_HANDLE) }
+    t.entries[slot].handle_refs += 1
+    .Ok(port_handle)
+}
+
+pub fn PortObjectTable.has_reply_message_id(t: PortObjectTable, port_handle: u32, message_id: u32) -> bool {
+    let slot_opt: Option<u64> = t.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return false }
+    t.entries[slot].has_reply_message_id(message_id)
+}
+
+// ---------------------------------------------------------------------------
+// Section handles & shared-view lifetime tracking (NT-LPC-0018, NT-LPC-0021)
+// ---------------------------------------------------------------------------
+
+pub fn PortObjectTable.register_section_handle(
+    mut t: PortObjectTable
+    section_handle: u64
+    extent: u64
+) -> u32 {
+    if section_handle == 0 || extent == 0 {
+        return STATUS_INVALID_PARAMETER
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_SECTIONS {
+            return STATUS_INSUFFICIENT_RESOURCES
+        }
+        if !t.sections[i].active {
+            t.sections[i] = SectionEntry {
+                active: true
+                handle_open: true
+                section_handle: section_handle
+                extent: extent
+            }
+            return STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortObjectTable.find_section(t: PortObjectTable, section_handle: u64) -> Option<u64> {
+    if section_handle == 0 {
+        return .None
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_SECTIONS {
+            return .None
+        }
+        if t.sections[i].active && t.sections[i].section_handle == section_handle {
+            return .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+/// NT-LPC-0021: Closing a section handle marks the handle closed so any future
+/// `accept_connect_port` referencing it fails with `STATUS_INVALID_HANDLE`, but
+/// already-established shared views stay mapped and accessible.
+pub fn PortObjectTable.close_section_handle(mut t: PortObjectTable, section_handle: u64) -> u32 {
+    let idx_opt: Option<u64> = t.find_section(section_handle)
+    let idx: u64 = if idx_opt is .Some(s) { s } else { return STATUS_INVALID_HANDLE }
+    if !t.sections[idx].handle_open {
+        return STATUS_INVALID_HANDLE
+    }
+    t.sections[idx].handle_open = false
+    STATUS_SUCCESS
+}
+
+fn PortObjectTable.alloc_view(
+    mut t: PortObjectTable
+    section_handle: u64
+    owner_port_id: u32
+    size: u64
+    is_server_view: bool
+) -> Result<u8, u32> {
+    loop (i: u64 = 0) {
+        if i >= MAX_VIEWS {
+            return .Err(STATUS_INSUFFICIENT_RESOURCES)
+        }
+        if !t.views[i].active {
+            let seq: u64 = t.next_view_seq.to_u64()
+            t.next_view_seq = t.next_view_seq.wrapping_add(1)
+            let local_base: u64 = if is_server_view {
+                SERVER_VIEW_BASE_START + seq * VIEW_BASE_STRIDE
+            } else {
+                CLIENT_VIEW_LOCAL_BASE_START + seq * VIEW_BASE_STRIDE
+            }
+            let remote_base: u64 = if is_server_view {
+                // NT-LPC-0021: same-process server view shares base with connect side.
+                local_base
+            } else {
+                CLIENT_VIEW_REMOTE_BASE_START + seq * VIEW_BASE_STRIDE
+            }
+            t.views[i] = SharedViewEntry {
+                active: true
+                mapped: true
+                is_server_view: is_server_view
+                section_handle: section_handle
+                owner_port_id: owner_port_id
+                local_base: local_base
+                remote_base: remote_base
+                size: size
+            }
+            return .Ok(i.to_u8())
+        }
+        continue(i + 1)
+    }
+}
+
+/// Explicitly unmaps a shared view by base address (NT-LPC-0021).
+/// Subsequent accessibility checks on that base (and shared peer base for server views) fail.
+pub fn PortObjectTable.unmap_view(mut t: PortObjectTable, base: u64) -> u32 {
+    if base == 0 {
+        return STATUS_INVALID_PARAMETER
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_VIEWS {
+            return STATUS_INVALID_PARAMETER
+        }
+        if t.views[i].active
+            && t.views[i].mapped
+            && (t.views[i].local_base == base || t.views[i].remote_base == base)
+        {
+            t.views[i].mapped = false
+            return STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// Returns true if `base` is currently mapped and accessible in the owning process.
+/// Per NT-LPC-0021: client local base is accessible while mapped; client remote
+/// base is inaccessible in the same-process probe; server base is accessible on
+/// both sides until explicitly unmapped.
+pub fn PortObjectTable.is_view_accessible(t: PortObjectTable, base: u64) -> bool {
+    if base == 0 {
+        return false
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_VIEWS {
+            return false
+        }
+        if t.views[i].active && t.views[i].mapped {
+            if t.views[i].local_base == base {
+                return true
+            }
+            if t.views[i].is_server_view && t.views[i].remote_base == base {
+                return true
+            }
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn PortObjectTable.is_view_mapped(t: PortObjectTable, base: u64) -> bool {
+    if base == 0 {
+        return false
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_VIEWS {
+            return false
+        }
+        if t.views[i].active
+            && t.views[i].mapped
+            && (t.views[i].local_base == base || t.views[i].remote_base == base)
+        {
+            return true
+        }
+        continue(i + 1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Impersonation tracking (NT-LPC-0019, NT-LPC-0020, NT-LPC-0022)
+// ---------------------------------------------------------------------------
+
+fn PortObjectTable.find_impersonation_slot(t: PortObjectTable, thread_id: u64) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= MAX_THREADS {
+            return .None
+        }
+        if t.impersonations[i].active && t.impersonations[i].thread_id == thread_id {
+            return .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+fn PortObjectTable.set_thread_impersonation(
+    mut t: PortObjectTable
+    thread_id: u64
+    level: u8
+    client_pid: u64
+    client_tid: u64
+) -> u32 {
+    if t.find_impersonation_slot(thread_id) is .Some(slot) {
+        t.impersonations[slot].impersonating = true
+        t.impersonations[slot].level = level
+        t.impersonations[slot].client_process_id = client_pid
+        t.impersonations[slot].client_thread_id = client_tid
+        return STATUS_SUCCESS
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_THREADS {
+            return STATUS_INSUFFICIENT_RESOURCES
+        }
+        if !t.impersonations[i].active {
+            t.impersonations[i] = ThreadImpersonationEntry {
+                active: true
+                impersonating: true
+                level: level
+                thread_id: thread_id
+                client_process_id: client_pid
+                client_thread_id: client_tid
+            }
+            return STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// Validates and installs client impersonation per NT-LPC-0020:
+/// 1. Invalid port handle -> `STATUS_INVALID_HANDLE`.
+/// 2. Connection or ClientCommunication port -> `STATUS_ACCESS_DENIED`.
+/// 3. Message buffer smaller than header -> `STATUS_ACCESS_VIOLATION`.
+/// 4. Message type and length fields are IGNORED.
+/// 5. Zero `message_id` at 0x18 -> `STATUS_INVALID_PARAMETER`.
+/// 6. Unknown nonzero `message_id` -> `STATUS_OBJECTID_NOT_FOUND`.
+/// 7. Mismatched nonzero `reply_context` at 0x20 -> `STATUS_PORT_REPLY_MESSAGE_MISMATCH`.
+///    Zero context is accepted as a wildcard.
+/// 8. Repeated calls while the request remains outstanding succeed.
+pub fn impersonate_client_of_port(
+    mut table: PortObjectTable
+    server_handle: u32
+    msg_bytes: [u8]
+    thread_id: u64
+) -> u32 {
+    let slot_opt: Option<u64> = table.find_slot_by_id(server_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return STATUS_INVALID_HANDLE }
+    if table.entries[slot].kind != .ServerCommunication {
+        return STATUS_ACCESS_DENIED
+    }
+    if msg_bytes.len() < PORT_MESSAGE_HEADER_LENGTH {
+        return STATUS_ACCESS_VIOLATION
+    }
+    let msg_id: u32 = read_u32_le(msg_bytes, PORT_MESSAGE_ID_OFFSET)
+    if msg_id == 0 {
+        return STATUS_INVALID_PARAMETER
+    }
+    let reply_ctx_val: u64 = read_u64_le(msg_bytes, PORT_MESSAGE_REPLY_CONTEXT_OFFSET)
+    if !table.entries[slot].has_reply_message_id(msg_id) {
+        return STATUS_OBJECTID_NOT_FOUND
+    }
+    let query: PortMessageContext = PortMessageContext {
+        message_id: msg_id
+        reply_context: reply_ctx_val
+    }
+    if !table.entries[slot].has_reply_ctx(query) {
+        return STATUS_PORT_REPLY_MESSAGE_MISMATCH
+    }
+    let partner_slot_u16: u16 = table.entries[slot].partner_slot
+    if partner_slot_u16 == INVALID_SLOT || partner_slot_u16.to_u64() >= MAX_PORTS {
+        return STATUS_PORT_DISCONNECTED
+    }
+    let cslot: u64 = partner_slot_u16.to_u64()
+    if !table.entries[cslot].active {
+        return STATUS_PORT_DISCONNECTED
+    }
+    let level: u8 = table.entries[cslot].impersonation_level
+    let cpid: u64 = table.entries[cslot].client_process_id
+    let ctid: u64 = table.entries[cslot].client_thread_id
+    table.set_thread_impersonation(thread_id, level, cpid, ctid)
+}
+
+/// Models `NtOpenThreadToken` after LPC impersonation (NT-LPC-0019):
+/// - Not impersonating -> `STATUS_NO_TOKEN`.
+/// - Level 0 (SecurityAnonymous) -> `STATUS_CANT_OPEN_ANONYMOUS`.
+/// - Levels 1..=3 -> `Ok(level)`.
+pub fn open_thread_impersonation_level(table: PortObjectTable, thread_id: u64) -> Result<u8, u32> {
+    let slot_opt: Option<u64> = table.find_impersonation_slot(thread_id)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return .Err(STATUS_NO_TOKEN) }
+    if !table.impersonations[slot].impersonating {
+        return .Err(STATUS_NO_TOKEN)
+    }
+    let lvl: u8 = table.impersonations[slot].level
+    if lvl == 0 {
+        return .Err(STATUS_CANT_OPEN_ANONYMOUS)
+    }
+    .Ok(lvl)
+}
+
+/// Models `NtSetInformationThread(ThreadImpersonationToken, 0)` / `RevertToSelf`
+/// (NT-LPC-0022): idempotent clear restoring `STATUS_NO_TOKEN` on subsequent open.
+pub fn revert_to_self(mut table: PortObjectTable, thread_id: u64) -> u32 {
+    if table.find_impersonation_slot(thread_id) is .Some(slot) {
+        table.impersonations[slot].impersonating = false
+        table.impersonations[slot].level = 0
+        table.impersonations[slot].client_process_id = 0
+        table.impersonations[slot].client_thread_id = 0
+    }
+    STATUS_SUCCESS
+}
+
+// ---------------------------------------------------------------------------
+// Core NT LPC / ALPC port operations
+// ---------------------------------------------------------------------------
+
+/// Create a named or unnamed connection port (`NtCreatePort`).
+/// Empty `name` creates an unnamed port (NT-LPC-0001).
+pub fn create_port_ex(
+    mut table: PortObjectTable
+    name: [u8]
+    desired_access: u32
+    max_message_length: u64
+    open_if: bool
+    case_insensitive: bool
+) -> Result<CreatePortResult, u32> {
+    if max_message_length > PORT_MAX_MESSAGE_LENGTH {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let nlen: u64 = name.len()
+    if nlen > MAX_PORT_NAME_LEN {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    if nlen > 0 {
+        if table.find_named_slot(name, case_insensitive) is .Some(existing) {
+            if !open_if {
+                return .Err(STATUS_OBJECT_NAME_COLLISION)
+            }
+            table.entries[existing].handle_refs += 1
+            return .Ok(CreatePortResult {
+                handle: table.entries[existing].port_id
+                disposition: .OpenedExisting
+            })
+        }
+    }
+    let slot_opt: Option<u64> = table.alloc_slot()
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return .Err(STATUS_INSUFFICIENT_RESOURCES) }
+    let port_id: u32 = table.alloc_port_id()
+    let entry: PortEntry = PortEntry.empty()
+    entry.active = true
+    entry.kind = .Connection
+    entry.port_id = port_id
+    entry.desired_access = desired_access
+    entry.max_message_length = max_message_length
+    entry.handle_refs = 1
+    entry.name_len = nlen.to_u8()
+    for i in 0..nlen {
+        entry.name[i] = name[i]
+    }
+    table.entries[slot] = entry
+    .Ok(CreatePortResult {
+        handle: port_id
+        disposition: .Created
+    })
+}
+
+pub fn create_port(
+    mut table: PortObjectTable
+    name: [u8]
+    desired_access: u32
+    max_message_length: u64
+) -> Result<u32, u32> {
+    let res: Result<CreatePortResult, u32> =
+        create_port_ex(mut table, name, desired_access, max_message_length, false, true)
+    if res is .Ok(created) {
+        return .Ok(created.handle)
+    }
+    if res is .Err(st) {
+        return .Err(st)
+    }
+    .Err(STATUS_UNSUCCESSFUL)
+}
+
+fn connect_port_impl(
+    mut table: PortObjectTable
+    server_name: [u8]
+    desired_access: u32
+    expected_server_sid: u64
+    check_server_sid: bool
+    connect_payload: [u8]
+    has_qos: bool
+    qos: SecurityQualityOfService
+    has_client_view: bool
+    client_view_in: PortView
+    has_remote_view_in: bool
+    remote_view_in: RemotePortView
+    sender: ClientId
+    thread_id: u64
+    register_waiter_on_connect: bool
+) -> Result<ConnectPortResult, u32> {
+    if server_name.len() == 0 {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    if server_name.len() > MAX_PORT_NAME_LEN {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    // NT-LPC-0018: validate SecurityQos before queueing connection.
+    let imp_level: u8 = 0
+    let track_mode: u8 = 0
+    let eff_only: u8 = 0
+    if has_qos {
+        let qos_res: Result<(), u32> = qos.validate()
+        if qos_res is .Err(st) {
+            return .Err(st)
+        }
+        imp_level = qos.impersonation_level.to_u8()
+        track_mode = qos.context_tracking_mode
+        eff_only = qos.effective_only
+    }
+    // NT-LPC-0018: validate present REMOTE_PORT_VIEW input length.
+    if has_remote_view_in {
+        let rv_res: Result<(), u32> = remote_view_in.validate()
+        if rv_res is .Err(st) {
+            return .Err(st)
+        }
+    }
+    // Lookup named server connection port.
+    let server_slot_opt: Option<u64> = table.find_named_slot(server_name, true)
+    let server_slot: u64 = if server_slot_opt is .Some(s) {
+        s
+    } else {
+        return .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+    }
+    if table.entries[server_slot].kind != .Connection {
+        return .Err(STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    if check_server_sid
+        && table.entries[server_slot].required_sid != 0
+        && table.entries[server_slot].required_sid != expected_server_sid
+    {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    // NT-LPC-0018 / NT-LPC-0021: validate client view & open section handle.
+    let resolved_view_size: u64 = 0
+    if has_client_view {
+        let sec_opt: Option<u64> = table.find_section(client_view_in.section_handle)
+        let sec_idx: u64 = if sec_opt is .Some(idx) {
+            idx
+        } else {
+            return .Err(STATUS_INVALID_HANDLE)
+        }
+        if !table.sections[sec_idx].handle_open {
+            return .Err(STATUS_INVALID_HANDLE)
+        }
+        let extent: u64 = table.sections[sec_idx].extent
+        let vres: Result<u64, u32> = client_view_in.validate(extent)
+        if vres is .Err(st) {
+            return .Err(st)
+        }
+        resolved_view_size = if vres is .Ok(sz) { sz } else { 0 }
+    }
+    let max_msg_len: u64 = table.entries[server_slot].max_message_length
+    let server_port_id: u32 = table.entries[server_slot].port_id
+    if table.entries[server_slot].pending_count.to_u64() >= MAX_PENDING_PER_PORT {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let client_slot_opt: Option<u64> = table.alloc_slot()
+    let client_slot: u64 = if client_slot_opt is .Some(s) {
+        s
+    } else {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let client_port_id: u32 = table.alloc_port_id()
+    let req_res: Result<PortMessage, u32> = build_connection_request_envelope(
+        connect_payload
+        client_port_id
+        sender
+        resolved_view_size
+        max_msg_len
+    )
+    if req_res is .Err(st) {
+        return .Err(st)
+    }
+    let req_msg: PortMessage = if req_res is .Ok(m) { m } else { PortMessage.empty() }
+
+    let out_client_view: PortView = client_view_in
+    let view_idx: u8 = INVALID_RENDEZVOUS_SLOT
+    if has_client_view {
+        let valloc_res: Result<u8, u32> =
+            table.alloc_view(client_view_in.section_handle, client_port_id, resolved_view_size, false)
+        if valloc_res is .Err(st) {
+            return .Err(st)
+        }
+        view_idx = if valloc_res is .Ok(idx) { idx } else { INVALID_RENDEZVOUS_SLOT }
+        let vi: u64 = view_idx.to_u64()
+        out_client_view.view_size = resolved_view_size
+        out_client_view.view_base = table.views[vi].local_base
+        out_client_view.view_remote_base = table.views[vi].remote_base
+    }
+
+    let centry: PortEntry = PortEntry.empty()
+    centry.active = true
+    centry.kind = .ClientCommunication
+    centry.port_id = client_port_id
+    centry.desired_access = desired_access
+    centry.max_message_length = max_msg_len
+    centry.handle_refs = 1
+    centry.connection_message_valid = true
+    centry.connection_offered = false
+    centry.connection_message = req_msg
+    centry.impersonation_level = imp_level
+    centry.tracking_mode = track_mode
+    centry.effective_only = eff_only
+    centry.client_process_id = sender.unique_process
+    centry.client_thread_id = sender.unique_thread
+    centry.offered_client_view_idx = view_idx
+    table.entries[client_slot] = centry
+
+    let push_st: u32 = table.entries[server_slot].push_pending(client_slot.to_u16())
+    if push_st != STATUS_SUCCESS {
+        table.entries[client_slot] = PortEntry.empty()
+        if view_idx != INVALID_RENDEZVOUS_SLOT {
+            table.views[view_idx.to_u64()] = SharedViewEntry.empty()
+        }
+        return .Err(push_st)
+    }
+
+    if register_waiter_on_connect && thread_id != 0 {
+        let wst: u32 = table.register_waiter(
+            thread_id
+            .Connect
+            client_port_id
+            PortMessageContext.zero()
+            true
+        )
+        if wst != STATUS_SUCCESS {
+            let _ = table.entries[server_slot].remove_pending(client_slot.to_u16())
+            table.entries[client_slot] = PortEntry.empty()
+            if view_idx != INVALID_RENDEZVOUS_SLOT {
+                table.views[view_idx.to_u64()] = SharedViewEntry.empty()
+            }
+            return .Err(wst)
+        }
+    }
+
+    // Wake a listener / receiver waiting on the server connection port.
+    let _ = table.wake_one_receiver(server_port_id)
+
+    .Ok(ConnectPortResult {
+        client_handle: client_port_id
+        server_port_id: server_port_id
+        status: STATUS_PENDING
+        has_client_view: has_client_view
+        client_view: out_client_view
+        client_remote_view: RemotePortView.zero()
+    })
+}
+
+pub fn connect_port(
+    mut table: PortObjectTable
+    server_name: [u8]
+    desired_access: u32
+    connect_payload: [u8]
+    qos: Option<SecurityQualityOfService>
+    sender: ClientId
+    thread_id: u64
+) -> Result<ConnectPortResult, u32> {
+    let has_qos: bool = qos is .Some(_)
+    let qos_val: SecurityQualityOfService = if qos is .Some(q) {
+        q
+    } else {
+        SecurityQualityOfService.new(SECURITY_ANONYMOUS, 0, 0)
+    }
+    connect_port_impl(
+        mut table
+        server_name
+        desired_access
+        0
+        false
+        connect_payload
+        has_qos
+        qos_val
+        false
+        PortView.zero()
+        false
+        RemotePortView.zero()
+        sender
+        thread_id
+        true
+    )
+}
+
+pub fn connect_port_with_views(
+    mut table: PortObjectTable
+    server_name: [u8]
+    desired_access: u32
+    connect_payload: [u8]
+    qos: Option<SecurityQualityOfService>
+    client_view: Option<PortView>
+    remote_view: Option<RemotePortView>
+    sender: ClientId
+    thread_id: u64
+) -> Result<ConnectPortResult, u32> {
+    let has_qos: bool = qos is .Some(_)
+    let qos_val: SecurityQualityOfService = if qos is .Some(q) {
+        q
+    } else {
+        SecurityQualityOfService.new(SECURITY_ANONYMOUS, 0, 0)
+    }
+    let has_cv: bool = client_view is .Some(_)
+    let cv_val: PortView = if client_view is .Some(v) { v } else { PortView.zero() }
+    let has_rv: bool = remote_view is .Some(_)
+    let rv_val: RemotePortView = if remote_view is .Some(r) { r } else { RemotePortView.zero() }
+    connect_port_impl(
+        mut table
+        server_name
+        desired_access
+        0
+        false
+        connect_payload
+        has_qos
+        qos_val
+        has_cv
+        cv_val
+        has_rv
+        rv_val
+        sender
+        thread_id
+        true
+    )
+}
+
+pub fn secure_connect_port(
+    mut table: PortObjectTable
+    server_name: [u8]
+    desired_access: u32
+    expected_server_sid: u64
+    connect_payload: [u8]
+    qos: Option<SecurityQualityOfService>
+    sender: ClientId
+    thread_id: u64
+) -> Result<ConnectPortResult, u32> {
+    let has_qos: bool = qos is .Some(_)
+    let qos_val: SecurityQualityOfService = if qos is .Some(q) {
+        q
+    } else {
+        SecurityQualityOfService.new(SECURITY_ANONYMOUS, 0, 0)
+    }
+    connect_port_impl(
+        mut table
+        server_name
+        desired_access
+        expected_server_sid
+        true
+        connect_payload
+        has_qos
+        qos_val
+        false
+        PortView.zero()
+        false
+        RemotePortView.zero()
+        sender
+        thread_id
+        true
+    )
+}
+
+/// Nonblocking `NtListenPort`: returns the first unoffered pending connection
+/// request and marks it offered so subsequent listeners don't receive it twice.
+pub fn listen_port(mut table: PortObjectTable, server_handle: u32) -> Result<ConnectionOffer, u32> {
+    let slot_opt: Option<u64> = table.find_slot_by_id(server_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return .Err(STATUS_INVALID_HANDLE) }
+    if table.entries[slot].kind != .Connection {
+        return .Err(STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let count: u64 = table.entries[slot].pending_count.to_u64()
+    let head: u64 = table.entries[slot].pending_head.to_u64()
+    loop (pos: u64 = 0) {
+        if pos >= count {
+            return .Err(STATUS_TIMEOUT)
+        }
+        let idx: u64 = (head + pos) % MAX_PENDING_PER_PORT
+        let cslot_u16: u16 = table.entries[slot].pending_clients[idx]
+        if cslot_u16 != INVALID_SLOT {
+            let cslot: u64 = cslot_u16.to_u64()
+            if cslot < MAX_PORTS
+                && table.entries[cslot].active
+                && table.entries[cslot].connection_message_valid
+                && !table.entries[cslot].connection_offered
+            {
+                table.entries[cslot].connection_offered = true
+                return .Ok(ConnectionOffer {
+                    client_port_id: table.entries[cslot].port_id
+                    has_message: true
+                    message: table.entries[cslot].connection_message
+                })
+            }
+        }
+        continue(pos + 1)
+    }
+}
+
+/// Blocking-aware `NtListenPort`: if no unoffered connection is queued,
+/// registers `thread_id` with `close_wakeup = true` (per NT-LPC-0011) and
+/// returns `Err(STATUS_PENDING)`.
+pub fn listen_port_blocking(
+    mut table: PortObjectTable
+    server_handle: u32
+    thread_id: u64
+) -> Result<ConnectionOffer, u32> {
+    let res: Result<ConnectionOffer, u32> = listen_port(mut table, server_handle)
+    if res is .Ok(offer) {
+        return .Ok(offer)
+    }
+    if res is .Err(st) {
+        if st != STATUS_TIMEOUT {
+            return .Err(st)
+        }
+    }
+    let wst: u32 = table.register_waiter(
+        thread_id
+        .Listen
+        server_handle
+        PortMessageContext.zero()
+        true
+    )
+    if wst != STATUS_SUCCESS {
+        return .Err(wst)
+    }
+    .Err(STATUS_PENDING)
+}
+
+fn find_pending_match(table: PortObjectTable, request_bytes: [u8]) -> Option<(u64, u64)> {
+    loop (s: u64 = 0) {
+        if s >= MAX_PORTS {
+            return .None
+        }
+        if table.entries[s].active && table.entries[s].kind == .Connection {
+            let count: u64 = table.entries[s].pending_count.to_u64()
+            let head: u64 = table.entries[s].pending_head.to_u64()
+            let match_slot: Option<u64> = loop (pos: u64 = 0) {
+                if pos >= count {
+                    return .None
+                }
+                let idx: u64 = (head + pos) % MAX_PENDING_PER_PORT
+                let cslot_u16: u16 = table.entries[s].pending_clients[idx]
+                if cslot_u16 != INVALID_SLOT {
+                    let cslot: u64 = cslot_u16.to_u64()
+                    if cslot < MAX_PORTS
+                        && table.entries[cslot].active
+                        && table.entries[cslot].connection_message_valid
+                        && connection_request_identity_matches(
+                            table.entries[cslot].connection_message.bytes
+                            table.entries[cslot].connection_message.total_len()
+                            request_bytes
+                        )
+                    {
+                        break .Some(cslot)
+                    }
+                }
+                continue(pos + 1)
+            }
+            if match_slot is .Some(cs) {
+                return .Some((s, cs))
+            }
+        }
+        continue(s + 1)
+    }
+}
+
+/// Accept or reject a pending connection identified by the connection request
+/// envelope (NT-LPC-0016, NT-LPC-0017, NT-LPC-0018, NT-LPC-0021).
+/// Validates any server view (including open section handle!) and any
+/// client remote view descriptor BEFORE consuming the pending connection.
+pub fn accept_connect_port(
+    mut table: PortObjectTable
+    request_bytes: [u8]
+    accept: bool
+    desired_access: u32
+    server_view: Option<PortView>
+    client_remote_view_in: Option<RemotePortView>
+) -> Result<AcceptResult, u32> {
+    // NT-LPC-0018: validate REMOTE_PORT_VIEW input length even if no client view.
+    if client_remote_view_in is .Some(rv) {
+        let rv_res: Result<(), u32> = rv.validate()
+        if rv_res is .Err(st) {
+            return .Err(st)
+        }
+    }
+    // NT-LPC-0018 / NT-LPC-0021: validate server view & open section handle first.
+    let has_sv: bool = server_view is .Some(_)
+    let sv_in: PortView = if server_view is .Some(v) { v } else { PortView.zero() }
+    let resolved_sv_size: u64 = 0
+    if has_sv {
+        let sec_opt: Option<u64> = table.find_section(sv_in.section_handle)
+        let sec_idx: u64 = if sec_opt is .Some(idx) {
+            idx
+        } else {
+            return .Err(STATUS_INVALID_HANDLE)
+        }
+        if !table.sections[sec_idx].handle_open {
+            return .Err(STATUS_INVALID_HANDLE)
+        }
+        let vres: Result<u64, u32> = sv_in.validate(table.sections[sec_idx].extent)
+        if vres is .Err(st) {
+            return .Err(st)
+        }
+        resolved_sv_size = if vres is .Ok(sz) { sz } else { 0 }
+    }
+
+    let match_opt: Option<(u64, u64)> = find_pending_match(table, request_bytes)
+    let (server_slot, client_slot): (u64, u64) = if match_opt is .Some(pair) {
+        pair
+    } else {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let client_port_id: u32 = table.entries[client_slot].port_id
+
+    if !accept {
+        let _ = table.entries[server_slot].remove_pending(client_slot.to_u16())
+        table.entries[client_slot].connected = false
+        table.entries[client_slot].broken = true
+        table.entries[client_slot].partner_slot = INVALID_SLOT
+        let _ = table.wake_connect_waiter(client_port_id, STATUS_PORT_CONNECTION_REFUSED)
+        return .Ok(AcceptResult {
+            accepted: false
+            server_handle: INVALID_PORT_ID
+            client_port_id: client_port_id
+            has_server_view: false
+            server_view: PortView.zero()
+            client_remote_view: RemotePortView.zero()
+        })
+    }
+
+    // NT-LPC-0017: accept server-edited data/total lengths and payload.
+    let edited_res: Result<PortMessage, u32> = PortMessage.from_bytes(request_bytes)
+    if edited_res is .Err(st) {
+        return .Err(st)
+    }
+    let edited_msg: PortMessage = if edited_res is .Ok(m) { m } else { PortMessage.empty() }
+
+    let comm_slot_opt: Option<u64> = table.alloc_slot()
+    let comm_slot: u64 = if comm_slot_opt is .Some(s) {
+        s
+    } else {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let comm_port_id: u32 = table.alloc_port_id()
+
+    let out_sv: PortView = sv_in
+    let sv_idx: u8 = INVALID_RENDEZVOUS_SLOT
+    if has_sv {
+        let valloc_res: Result<u8, u32> =
+            table.alloc_view(sv_in.section_handle, comm_port_id, resolved_sv_size, true)
+        if valloc_res is .Err(st) {
+            return .Err(st)
+        }
+        sv_idx = if valloc_res is .Ok(idx) { idx } else { INVALID_RENDEZVOUS_SLOT }
+        let svi: u64 = sv_idx.to_u64()
+        out_sv.view_size = resolved_sv_size
+        out_sv.view_base = table.views[svi].local_base
+        out_sv.view_remote_base = table.views[svi].remote_base
+    }
+
+    let out_crv: RemotePortView = RemotePortView.zero()
+    let cv_idx: u8 = table.entries[client_slot].offered_client_view_idx
+    if cv_idx != INVALID_RENDEZVOUS_SLOT {
+        let cvi: u64 = cv_idx.to_u64()
+        out_crv = RemotePortView {
+            length: REMOTE_PORT_VIEW_LENGTH_X64
+            pad: 0
+            view_size: table.views[cvi].size
+            view_base: table.views[cvi].remote_base
+        }
+    }
+
+    let max_msg_len: u64 = table.entries[server_slot].max_message_length
+    let sentry: PortEntry = PortEntry.empty()
+    sentry.active = true
+    sentry.kind = .ServerCommunication
+    sentry.port_id = comm_port_id
+    sentry.desired_access = desired_access
+    sentry.max_message_length = max_msg_len
+    sentry.handle_refs = 1
+    sentry.connected = true
+    sentry.partner_slot = client_slot.to_u16()
+    sentry.offered_server_view_idx = sv_idx
+    table.entries[comm_slot] = sentry
+
+    let _ = table.entries[server_slot].remove_pending(client_slot.to_u16())
+    table.entries[client_slot].connection_message = edited_msg
+    table.entries[client_slot].accepted = true
+    table.entries[client_slot].connected = true
+    table.entries[client_slot].partner_slot = comm_slot.to_u16()
+
+    // NT-LPC-0016: acceptance wakes the waiting client connect thread.
+    let _ = table.wake_connect_waiter(client_port_id, STATUS_SUCCESS)
+
+    .Ok(AcceptResult {
+        accepted: true
+        server_handle: comm_port_id
+        client_port_id: client_port_id
+        has_server_view: has_sv
+        server_view: out_sv
+        client_remote_view: out_crv
+    })
+}
+
+/// Complete a server-accepted connection (`NtCompleteConnectPort`).
+/// NT-LPC-0003: completing an idle valid port handle succeeds.
+pub fn complete_connect_port(mut table: PortObjectTable, port_handle: u32) -> u32 {
+    let slot_opt: Option<u64> = table.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return STATUS_INVALID_HANDLE }
+    table.entries[slot].completed = true
+    STATUS_SUCCESS
+}
+
+/// Send an unreliable datagram (`NtRequestPort`).
+/// NT-LPC-0007: accepts ONLY type 0 (`LPC_NEW_MESSAGE`), delivers type 3
+/// (`LPC_DATAGRAM`) with kernel-owned sender identity and correlation fields.
+pub fn request_port(
+    mut table: PortObjectTable
+    port_handle: u32
+    msg_bytes: [u8]
+    sender: ClientId
+) -> u32 {
+    let slot_opt: Option<u64> = table.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return STATUS_INVALID_HANDLE }
+    let max_len: u64 = table.entries[slot].max_message_length
+    if validate_port_message_bytes(msg_bytes, max_len) is .Err(_) {
+        return STATUS_INVALID_PARAMETER
+    }
+    if msg_bytes.len() < PORT_MESSAGE_HEADER_LENGTH {
+        return STATUS_INVALID_PARAMETER
+    }
+    if read_u16_le(msg_bytes, PORT_MESSAGE_TYPE_OFFSET) != LPC_NEW_MESSAGE {
+        return STATUS_INVALID_PARAMETER
+    }
+    let partner_u16: u16 = table.entries[slot].partner_slot
+    if partner_u16 == INVALID_SLOT || partner_u16.to_u64() >= MAX_PORTS {
+        return STATUS_PORT_DISCONNECTED
+    }
+    let partner_slot: u64 = partner_u16.to_u64()
+    if !table.entries[partner_slot].active {
+        return STATUS_PORT_DISCONNECTED
+    }
+    let ctx: PortMessageContext = table.alloc_message_context()
+    let env_res: Result<PortMessage, u32> = build_datagram_envelope(msg_bytes, max_len, ctx, sender)
+    let msg: PortMessage = if env_res is .Ok(m) { m } else { return STATUS_INVALID_PARAMETER }
+    let eq_st: u32 = table.entries[partner_slot].enqueue_msg(msg)
+    if eq_st != STATUS_SUCCESS {
+        return eq_st
+    }
+    let _ = table.wake_one_receiver(table.entries[partner_slot].port_id)
+    STATUS_SUCCESS
+}
+
+/// Synchronous request/wait-reply (`NtRequestWaitReplyPort`).
+/// NT-LPC-0008: rejects nonzero `message_id` at 0x18 with
+/// `STATUS_PORT_REPLY_MESSAGE_MISMATCH`, rewrites ANY input type to 1
+/// (`LPC_REQUEST`), registers a rendezvous waiter when `thread_id != 0`, wakes
+/// a blocked partner receiver, and returns `Ok(reply_len)` if a correlated reply
+/// is already queued or `Err(STATUS_PENDING)` otherwise.
+pub fn request_wait_reply_port(
+    mut table: PortObjectTable
+    port_handle: u32
+    msg_bytes: [u8]
+    sender: ClientId
+    thread_id: u64
+    mut out_bytes: [u8]
+) -> Result<u64, u32> {
+    let slot_opt: Option<u64> = table.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return .Err(STATUS_INVALID_HANDLE) }
+    let max_len: u64 = table.entries[slot].max_message_length
+    if validate_port_message_bytes(msg_bytes, max_len) is .Err(_) {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if msg_bytes.len() < PORT_MESSAGE_HEADER_LENGTH {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if read_u32_le(msg_bytes, PORT_MESSAGE_ID_OFFSET) != 0 {
+        return .Err(STATUS_PORT_REPLY_MESSAGE_MISMATCH)
+    }
+    let partner_u16: u16 = table.entries[slot].partner_slot
+    if partner_u16 == INVALID_SLOT || partner_u16.to_u64() >= MAX_PORTS {
+        return .Err(STATUS_PORT_DISCONNECTED)
+    }
+    let partner_slot: u64 = partner_u16.to_u64()
+    if !table.entries[partner_slot].active {
+        return .Err(STATUS_PORT_DISCONNECTED)
+    }
+    if thread_id != 0 && table.find_waiter_slot_by_thread(thread_id) is .Some(_) {
+        return .Err(STATUS_UNSUCCESSFUL)
+    }
+    let ctx: PortMessageContext = table.alloc_message_context()
+    let env_res: Result<PortMessage, u32> = build_request_envelope(msg_bytes, max_len, ctx, sender)
+    if env_res is .Err(st) {
+        return .Err(st)
+    }
+    let req_msg: PortMessage = if env_res is .Ok(m) { m } else { return .Err(STATUS_INVALID_PARAMETER) }
+    let eq_st: u32 = table.entries[partner_slot].enqueue_msg(req_msg)
+    if eq_st != STATUS_SUCCESS {
+        return .Err(eq_st)
+    }
+    let _ = table.wake_one_receiver(table.entries[partner_slot].port_id)
+
+    if table.entries[slot].matching_reply_position(ctx) is .Some(pos) {
+        let rm_opt: Option<PortMessage> = table.entries[slot].remove_msg_at(pos)
+        if rm_opt is .Some(reply_msg) {
+            return reply_msg.copy_out(mut out_bytes)
+        }
+    }
+    if thread_id != 0 {
+        let wst: u32 = table.register_waiter(thread_id, .RequestReply, port_handle, ctx, false)
+        if wst != STATUS_SUCCESS {
+            return .Err(wst)
+        }
+    }
+    .Err(STATUS_PENDING)
+}
+
+/// Reply to an outstanding received request (`NtReplyPort`).
+/// NT-LPC-0006 / NT-LPC-0011 / NT-LPC-0014: validates port handle before
+/// envelope, checks tracked correlation context (rejecting mismatch or absent
+/// request with `STATUS_PORT_REPLY_MESSAGE_MISMATCH`), rewrites ANY input type
+/// to 2 (`LPC_REPLY`), overwrites sender identity, and wakes a matching
+/// synchronous request waiter via rendezvous staging before falling back to the
+/// partner queue.
+pub fn reply_port(
+    mut table: PortObjectTable
+    port_handle: u32
+    msg_bytes: [u8]
+    sender: ClientId
+) -> u32 {
+    let slot_opt: Option<u64> = table.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return STATUS_INVALID_HANDLE }
+    let max_len: u64 = table.entries[slot].max_message_length
+    if validate_port_message_bytes(msg_bytes, max_len) is .Err(_) {
+        return STATUS_INVALID_PARAMETER
+    }
+    let partner_u16: u16 = table.entries[slot].partner_slot
+    if partner_u16 == INVALID_SLOT || partner_u16.to_u64() >= MAX_PORTS {
+        return STATUS_PORT_DISCONNECTED
+    }
+    let partner_slot: u64 = partner_u16.to_u64()
+    if !table.entries[partner_slot].active {
+        return STATUS_PORT_DISCONNECTED
+    }
+    if msg_bytes.len() < PORT_MESSAGE_HEADER_LENGTH {
+        return STATUS_INVALID_PARAMETER
+    }
+    let reply_ctx: PortMessageContext = PortMessageContext {
+        message_id: read_u32_le(msg_bytes, PORT_MESSAGE_ID_OFFSET)
+        reply_context: read_u64_le(msg_bytes, PORT_MESSAGE_REPLY_CONTEXT_OFFSET)
+    }
+    if !table.entries[slot].has_reply_ctx(reply_ctx) {
+        return STATUS_PORT_REPLY_MESSAGE_MISMATCH
+    }
+    let env_res: Result<PortMessage, u32> = build_reply_envelope(msg_bytes, max_len, sender)
+    let reply_msg: PortMessage = if env_res is .Ok(m) { m } else { return STATUS_INVALID_PARAMETER }
+
+    if table.complete_reply_waiter(reply_ctx, reply_msg) {
+        let _ = table.entries[slot].consume_reply_ctx(reply_ctx)
+        return STATUS_SUCCESS
+    }
+    let eq_st: u32 = table.entries[partner_slot].enqueue_msg(reply_msg)
+    if eq_st != STATUS_SUCCESS {
+        return eq_st
+    }
+    let _ = table.entries[slot].consume_reply_ctx(reply_ctx)
+    let _ = table.wake_one_receiver(table.entries[partner_slot].port_id)
+    STATUS_SUCCESS
+}
+
+/// Nonblocking receive of oldest queued message (or pending connection offer on
+/// a Connection port). Tracks reply context when receiving `LPC_REQUEST`.
+pub fn receive_message(
+    mut table: PortObjectTable
+    port_handle: u32
+    mut out_bytes: [u8]
+) -> Result<u64, u32> {
+    let slot_opt: Option<u64> = table.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return .Err(STATUS_INVALID_HANDLE) }
+    // NT-LPC-0010: header writability check before dequeueing.
+    if out_bytes.len() < PORT_MESSAGE_HEADER_LENGTH {
+        return .Err(STATUS_ACCESS_VIOLATION)
+    }
+    if table.entries[slot].message_count == 0 && table.entries[slot].kind == .Connection {
+        let count: u64 = table.entries[slot].pending_count.to_u64()
+        let head: u64 = table.entries[slot].pending_head.to_u64()
+        loop (pos: u64 = 0) {
+            if pos >= count {
+                return .Err(STATUS_TIMEOUT)
+            }
+            let idx: u64 = (head + pos) % MAX_PENDING_PER_PORT
+            let cslot_u16: u16 = table.entries[slot].pending_clients[idx]
+            if cslot_u16 != INVALID_SLOT {
+                let cslot: u64 = cslot_u16.to_u64()
+                if cslot < MAX_PORTS
+                    && table.entries[cslot].active
+                    && table.entries[cslot].connection_message_valid
+                    && !table.entries[cslot].connection_offered
+                {
+                    let copy_res: Result<u64, u32> =
+                        table.entries[cslot].connection_message.copy_out(mut out_bytes)
+                    if copy_res is .Err(st) {
+                        return .Err(st)
+                    }
+                    table.entries[cslot].connection_offered = true
+                    return copy_res
+                }
+            }
+            continue(pos + 1)
+        }
+    }
+    if table.entries[slot].message_count == 0 {
+        return .Err(STATUS_TIMEOUT)
+    }
+    let head_idx: u64 = table.entries[slot].message_head.to_u64()
+    let front: PortMessage = table.entries[slot].messages[head_idx]
+    let need_len: u64 = front.total_len()
+    if out_bytes.len() < need_len {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let is_request: bool = front.msg_type() is .Some(t) && t == LPC_REQUEST
+    if is_request && !table.entries[slot].can_track_reply_ctx() {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let copy_res: Result<u64, u32> = front.copy_out(mut out_bytes)
+    if copy_res is .Err(st) {
+        return .Err(st)
+    }
+    let _ = table.entries[slot].dequeue_msg()
+    if is_request {
+        if front.context() is .Some(ctx) {
+            let _ = table.entries[slot].track_reply_ctx(ctx)
+        }
+    }
+    copy_res
+}
+
+/// `NtReplyWaitReceivePort`: validates output header capacity BEFORE evaluating
+/// the optional reply (NT-LPC-0010). If no message is immediately available and
+/// `thread_id != 0`, registers a receive waiter (without `close_wakeup`, per
+/// NT-LPC-0011) and returns `Err(STATUS_PENDING)`.
+pub fn reply_wait_receive_port(
+    mut table: PortObjectTable
+    port_handle: u32
+    has_reply: bool
+    reply_bytes: [u8]
+    sender: ClientId
+    thread_id: u64
+    mut out_bytes: [u8]
+) -> Result<u64, u32> {
+    if out_bytes.len() < PORT_MESSAGE_HEADER_LENGTH {
+        return .Err(STATUS_ACCESS_VIOLATION)
+    }
+    let slot_opt: Option<u64> = table.find_slot_by_id(port_handle)
+    if slot_opt is .None {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if has_reply {
+        let rst: u32 = reply_port(mut table, port_handle, reply_bytes, sender)
+        if rst != STATUS_SUCCESS {
+            return .Err(rst)
+        }
+    }
+    let rres: Result<u64, u32> = receive_message(mut table, port_handle, mut out_bytes)
+    if rres is .Ok(n) {
+        return .Ok(n)
+    }
+    if rres is .Err(st) {
+        if st != STATUS_TIMEOUT {
+            return .Err(st)
+        }
+    }
+    if thread_id != 0 {
+        let wst: u32 = table.register_waiter(
+            thread_id
+            .Receive
+            port_handle
+            PortMessageContext.zero()
+            false
+        )
+        if wst != STATUS_SUCCESS {
+            return .Err(wst)
+        }
+    }
+    .Err(STATUS_PENDING)
+}
+
+/// Disconnect both sides of a connected communication pair.
+pub fn disconnect_port(mut table: PortObjectTable, port_handle: u32) -> u32 {
+    let slot_opt: Option<u64> = table.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return STATUS_INVALID_HANDLE }
+    let partner_u16: u16 = table.entries[slot].partner_slot
+    table.entries[slot].connected = false
+    table.entries[slot].broken = true
+    table.entries[slot].partner_slot = INVALID_SLOT
+    if partner_u16 != INVALID_SLOT && partner_u16.to_u64() < MAX_PORTS {
+        let pslot: u64 = partner_u16.to_u64()
+        if table.entries[pslot].active {
+            table.entries[pslot].connected = false
+            table.entries[pslot].broken = true
+            table.entries[pslot].partner_slot = INVALID_SLOT
+        }
+    }
+    STATUS_SUCCESS
+}
+
+/// Close a port handle (`NtClose`).
+/// - Decrements `handle_refs`; only final handle close destroys the port (NT-LPC-0015).
+/// - Closing a `ClientCommunication` port queues a type-5 `LPC_PORT_CLOSED`
+///   notification to its partner, marks the partner broken/disconnected, and
+///   wakes a partner receiver (NT-LPC-0011, NT-LPC-0013).
+/// - Closing a `Connection` port wakes blocked `listen_port` waiters with
+///   `STATUS_PORT_CLOSED` (NOT plain `receive` waiters, NT-LPC-0011) and wakes
+///   pending `connect_port` waiters with `STATUS_PORT_CONNECTION_REFUSED`.
+/// - Closing a port NEVER tears down shared views (NT-LPC-0021).
+pub fn close_port(mut table: PortObjectTable, port_handle: u32) -> u32 {
+    let slot_opt: Option<u64> = table.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return STATUS_INVALID_HANDLE }
+    if table.entries[slot].handle_refs > 1 {
+        table.entries[slot].handle_refs -= 1
+        return STATUS_SUCCESS
+    }
+    let kind: PortKind = table.entries[slot].kind
+    let partner_u16: u16 = table.entries[slot].partner_slot
+    let notify_partner_id: u32 = INVALID_PORT_ID
+
+    if kind == .ClientCommunication
+        && partner_u16 != INVALID_SLOT
+        && partner_u16.to_u64() < MAX_PORTS
+    {
+        let pslot: u64 = partner_u16.to_u64()
+        if table.entries[pslot].active {
+            let ctx: PortMessageContext = table.alloc_message_context()
+            let close_msg: PortMessage = build_close_notification_envelope(ctx)
+            if table.entries[pslot].enqueue_msg(close_msg) == STATUS_SUCCESS {
+                notify_partner_id = table.entries[pslot].port_id
+            }
+            table.entries[pslot].connected = false
+            table.entries[pslot].broken = true
+            table.entries[pslot].partner_slot = INVALID_SLOT
+        }
+    } else if kind == .ServerCommunication
+        && partner_u16 != INVALID_SLOT
+        && partner_u16.to_u64() < MAX_PORTS
+    {
+        let pslot: u64 = partner_u16.to_u64()
+        if table.entries[pslot].active {
+            table.entries[pslot].connected = false
+            table.entries[pslot].broken = true
+            table.entries[pslot].partner_slot = INVALID_SLOT
+        }
+    } else if kind == .Connection {
+        let _ = table.fail_pending_connect_waiters(slot, STATUS_PORT_CONNECTION_REFUSED)
+    }
+
+    table.entries[slot] = PortEntry.empty()
+    alpc_cleanup_port(mut table, port_handle)
+
+    if notify_partner_id != INVALID_PORT_ID {
+        let _ = table.wake_one_receiver(notify_partner_id)
+    }
+    if kind == .Connection {
+        let _ = table.wake_closed_listeners(port_handle, STATUS_PORT_CLOSED)
+    }
+    STATUS_SUCCESS
+}

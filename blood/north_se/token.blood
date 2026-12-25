@@ -1,0 +1,2199 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// NT AccessToken, TokenTable, privilege/group adjustment, and NtQueryInformationToken contracts.
+namespace north_se
+
+pub const MAX_TOKEN_GROUPS: u64 = 16
+pub const MAX_TOKEN_RESTRICTED_SIDS: u64 = 8
+pub const MAX_TOKEN_PRIVILEGES: u64 = 16
+pub const MAX_TOKENS: u64 = 16
+pub const MAX_TOKEN_PROCESSES: u64 = 16
+pub const MAX_TOKEN_THREADS: u64 = 16
+pub const MAX_TOKEN_CLAIMS: u64 = 8
+pub const MAX_AUDIT_EVENTS: u64 = 16
+pub const MAX_SIGNING_CACHE: u64 = 16
+pub const MAX_OBJECT_SDS: u64 = 32
+pub const MAX_OBJECT_SD_BYTES: u64 = 256
+
+@derive(Copy, Eq)
+pub struct TokenSecurityAttr {
+    pub in_use: bool
+    pub value_type: u8
+    pub flags: u16
+    pub name_len: u8
+    pub pad0: u8
+    pub pad1: u16
+    pub name: [u8; 24]
+    pub value_u64: u64
+}
+
+pub fn TokenSecurityAttr.empty() -> TokenSecurityAttr {
+    TokenSecurityAttr {
+        in_use: false,
+        value_type: 0,
+        flags: 0,
+        name_len: 0,
+        pad0: 0,
+        pad1: 0,
+        name: [0; 24],
+        value_u64: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct AuditEvent {
+    pub seq: u32
+    pub event_kind: u8
+    pub pad0: u8
+    pub generate_on_close: u8
+    pub pad1: u8
+    pub access_status: u32
+    pub granted_access: u32
+    pub token_id_low: u32
+    pub priv_luid_low: u32
+    pub object_id: u64
+}
+
+pub fn AuditEvent.empty() -> AuditEvent {
+    AuditEvent {
+        seq: 0,
+        event_kind: 0,
+        pad0: 0,
+        generate_on_close: 0,
+        pad1: 0,
+        access_status: 0,
+        granted_access: 0,
+        token_id_low: 0,
+        priv_luid_low: 0,
+        object_id: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct AuditLog {
+    pub events: [AuditEvent; 16]
+    pub write_idx: u32
+    pub total_events: u32
+}
+
+pub fn AuditLog.new() -> AuditLog {
+    AuditLog {
+        events: [AuditEvent.empty(); 16],
+        write_idx: 0,
+        total_events: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct SigningLevelEntry {
+    pub in_use: bool
+    pub signing_level: u8
+    pub flags: u8
+    pub version: u8
+    pub catalog_hint: u32
+    pub file_id: u64
+}
+
+pub fn SigningLevelEntry.empty() -> SigningLevelEntry {
+    SigningLevelEntry {
+        in_use: false,
+        signing_level: SE_SIGNING_LEVEL_UNCHECKED,
+        flags: 0,
+        version: 0,
+        catalog_hint: 0,
+        file_id: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ObjectSdEntry {
+    pub in_use: bool
+    pub pad0: u8
+    pub sd_len: u16
+    pub pad1: u32
+    pub object_id: u64
+    pub sd_bytes: [u8; 256]
+}
+
+pub fn ObjectSdEntry.empty() -> ObjectSdEntry {
+    ObjectSdEntry {
+        in_use: false,
+        pad0: 0,
+        sd_len: 0,
+        pad1: 0,
+        object_id: 0,
+        sd_bytes: [0; 256],
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Token component structs
+// ---------------------------------------------------------------------------
+@derive(Copy, Eq)
+pub struct TokenGroup {
+    pub sid: Sid
+    pub attributes: u32
+}
+
+pub fn TokenGroup.empty() -> TokenGroup {
+    TokenGroup { sid: Sid.empty(), attributes: 0 }
+}
+
+@derive(Copy, Eq)
+pub struct TokenPrivilege {
+    pub luid: Luid
+    pub attributes: u32
+}
+
+pub fn TokenPrivilege.empty() -> TokenPrivilege {
+    TokenPrivilege { luid: Luid.zero(), attributes: 0 }
+}
+
+@derive(Copy, Eq)
+pub struct TokenSource {
+    pub name: [u8; 8]
+    pub identifier: Luid
+}
+
+pub fn TokenSource.empty() -> TokenSource {
+    TokenSource {
+        name: [0, 0, 0, 0, 0, 0, 0, 0],
+        identifier: Luid.zero(),
+    }
+}
+
+pub fn TokenSource.system() -> TokenSource {
+    TokenSource {
+        name: ['*', 'S', 'Y', 'S', 'T', 'E', 'M', '*'],
+        identifier: Luid.from_u64(SYSTEM_LUID),
+    }
+}
+
+@derive(Copy, Eq)
+pub struct GroupSet {
+    pub count: u32
+    pub groups: [TokenGroup; 16]
+}
+
+pub fn GroupSet.empty() -> GroupSet {
+    GroupSet {
+        count: 0,
+        groups: [TokenGroup.empty(); 16],
+    }
+}
+
+pub fn GroupSet.add(mut gs: GroupSet, sid: Sid, attributes: u32) -> u32 {
+    let idx: u64 = gs.count.to_u64()
+    if idx >= MAX_TOKEN_GROUPS {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    gs.groups[idx] = TokenGroup { sid: sid, attributes: attributes }
+    gs.count += 1
+    STATUS_SUCCESS
+}
+
+@derive(Copy, Eq)
+pub struct AdjustPrivilegesResult {
+    pub status: u32
+    pub previous_state: PrivilegeSet
+}
+
+@derive(Copy, Eq)
+pub struct AdjustGroupsResult {
+    pub status: u32
+    pub previous_state: GroupSet
+}
+
+// ---------------------------------------------------------------------------
+// AccessToken (fixed-capacity, zero-heap, pure Copy)
+// ---------------------------------------------------------------------------
+@derive(Copy, Eq)
+pub struct AccessToken {
+    pub in_use: bool
+    pub has_default_dacl: bool
+    pub is_elevated: bool
+    pub is_app_container: bool
+    pub token_type: u32
+    pub impersonation_level: u32
+    pub elevation_type: u32
+    pub session_id: u32
+    pub token_id: Luid
+    pub authentication_id: Luid
+    pub modified_id: Luid
+    pub user: Sid
+    pub owner: Sid
+    pub primary_group: Sid
+    pub integrity_sid: Sid
+    pub group_count: u32
+    pub groups: [TokenGroup; 16]
+    pub restricted_count: u32
+    pub restricted_sids: [TokenGroup; 8]
+    pub privilege_count: u32
+    pub privileges: [TokenPrivilege; 16]
+    pub default_dacl: Acl
+    pub source: TokenSource
+    pub claim_count: u32
+    pub pad_claims: u32
+    pub claims: [TokenSecurityAttr; 8]
+}
+
+pub fn AccessToken.empty() -> AccessToken {
+    AccessToken {
+        in_use: false,
+        has_default_dacl: false,
+        is_elevated: false,
+        is_app_container: false,
+        token_type: TOKEN_TYPE_PRIMARY,
+        impersonation_level: SECURITY_ANONYMOUS,
+        elevation_type: TOKEN_ELEVATION_TYPE_DEFAULT,
+        session_id: 0,
+        token_id: Luid.zero(),
+        authentication_id: Luid.zero(),
+        modified_id: Luid.zero(),
+        user: Sid.empty(),
+        owner: Sid.empty(),
+        primary_group: Sid.empty(),
+        integrity_sid: sid_medium_integrity(),
+        group_count: 0,
+        groups: [TokenGroup.empty(); 16],
+        restricted_count: 0,
+        restricted_sids: [TokenGroup.empty(); 8],
+        privilege_count: 0,
+        privileges: [TokenPrivilege.empty(); 16],
+        default_dacl: Acl.empty(),
+        source: TokenSource.empty(),
+        claim_count: 0,
+        pad_claims: 0,
+        claims: [TokenSecurityAttr.empty(); 8],
+    }
+}
+
+pub fn AccessToken.new_primary(
+    token_id: Luid,
+    auth_id: Luid,
+    user: Sid,
+    primary_group: Sid
+) -> AccessToken {
+    let t: AccessToken = AccessToken.empty()
+    t.in_use = true
+    t.token_type = TOKEN_TYPE_PRIMARY
+    t.impersonation_level = SECURITY_ANONYMOUS
+    t.token_id = token_id
+    t.authentication_id = auth_id
+    t.modified_id = token_id
+    t.user = user
+    t.owner = user
+    t.primary_group = primary_group
+    t.integrity_sid = sid_medium_integrity()
+    t.source = TokenSource.system()
+    t
+}
+
+pub fn AccessToken.new_impersonation(
+    token_id: Luid,
+    auth_id: Luid,
+    user: Sid,
+    primary_group: Sid,
+    level: u32
+) -> Result<AccessToken, u32> {
+    if level > SECURITY_DELEGATION {
+        return .Err(STATUS_BAD_IMPERSONATION_LEVEL)
+    }
+    let t: AccessToken = AccessToken.new_primary(token_id, auth_id, user, primary_group)
+    t.token_type = TOKEN_TYPE_IMPERSONATION
+    t.impersonation_level = level
+    .Ok(t)
+}
+
+pub fn AccessToken.new_system() -> AccessToken {
+    let sys: Sid = sid_local_system()
+    let admins: Sid = sid_administrators()
+    let t: AccessToken = AccessToken.new_primary(
+        Luid.from_u64(SYSTEM_LUID),
+        Luid.from_u64(SYSTEM_LUID),
+        sys,
+        admins
+    )
+    t.is_elevated = true
+    t.elevation_type = TOKEN_ELEVATION_TYPE_FULL
+    t.integrity_sid = sid_system_integrity()
+    let _ = AccessToken.add_group(mut t, admins, SE_GROUP_MANDATORY | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_ENABLED | SE_GROUP_OWNER)
+    let _ = AccessToken.add_group(mut t, sid_authenticated_users(), SE_GROUP_MANDATORY | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_ENABLED)
+    let _ = AccessToken.add_group(mut t, sid_everyone(), SE_GROUP_MANDATORY | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_ENABLED)
+    t.owner = admins
+    let def_dacl: Acl = Acl.empty()
+    let _ = Acl.add_ace(mut def_dacl, Ace.allow(GENERIC_ALL, sys))
+    let _ = Acl.add_ace(mut def_dacl, Ace.allow(GENERIC_ALL, admins))
+    t.default_dacl = def_dacl
+    t.has_default_dacl = true
+    let en: u32 = SE_PRIVILEGE_ENABLED_BY_DEFAULT | SE_PRIVILEGE_ENABLED
+    let _ = AccessToken.assign_privilege(mut t, Luid.from_u32(SE_TCB_PRIVILEGE), en)
+    let _ = AccessToken.assign_privilege(mut t, Luid.from_u32(SE_SECURITY_PRIVILEGE), en)
+    let _ = AccessToken.assign_privilege(mut t, Luid.from_u32(SE_TAKE_OWNERSHIP_PRIVILEGE), en)
+    let _ = AccessToken.assign_privilege(mut t, Luid.from_u32(SE_DEBUG_PRIVILEGE), en)
+    let _ = AccessToken.assign_privilege(mut t, Luid.from_u32(SE_IMPERSONATE_PRIVILEGE), en)
+    let _ = AccessToken.assign_privilege(mut t, Luid.from_u32(SE_ASSIGNPRIMARYTOKEN_PRIVILEGE), en)
+    let _ = AccessToken.assign_privilege(mut t, Luid.from_u32(SE_CREATE_TOKEN_PRIVILEGE), en)
+    let _ = AccessToken.assign_privilege(mut t, Luid.from_u32(SE_CHANGE_NOTIFY_PRIVILEGE), en)
+    t
+}
+
+pub fn AccessToken.new_anonymous(token_id: Luid) -> AccessToken {
+    let anon: Sid = sid_anonymous_logon()
+    let t: AccessToken = AccessToken.new_primary(
+        token_id,
+        Luid.from_u64(ANONYMOUS_LOGON_LUID),
+        anon,
+        anon
+    )
+    t.token_type = TOKEN_TYPE_IMPERSONATION
+    t.impersonation_level = SECURITY_ANONYMOUS
+    t.integrity_sid = sid_low_integrity()
+    let _ = AccessToken.add_group(mut t, sid_everyone(), SE_GROUP_MANDATORY | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_ENABLED)
+    t
+}
+
+pub fn AccessToken.add_group(mut t: AccessToken, sid: Sid, attributes: u32) -> u32 {
+    if Sid.validate(sid) != STATUS_SUCCESS {
+        return STATUS_INVALID_SID
+    }
+    let count: u64 = t.group_count.to_u64()
+    for i in 0..count {
+        if Sid.equal(t.groups[i].sid, sid) {
+            return STATUS_INVALID_PARAMETER
+        }
+    }
+    if count >= MAX_TOKEN_GROUPS {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    t.groups[count] = TokenGroup { sid: sid, attributes: attributes }
+    t.group_count += 1
+    STATUS_SUCCESS
+}
+
+pub fn AccessToken.add_restricted_sid(mut t: AccessToken, sid: Sid, attributes: u32) -> u32 {
+    if Sid.validate(sid) != STATUS_SUCCESS {
+        return STATUS_INVALID_SID
+    }
+    let count: u64 = t.restricted_count.to_u64()
+    for i in 0..count {
+        if Sid.equal(t.restricted_sids[i].sid, sid) {
+            return STATUS_INVALID_PARAMETER
+        }
+    }
+    if count >= MAX_TOKEN_RESTRICTED_SIDS {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    t.restricted_sids[count] = TokenGroup { sid: sid, attributes: attributes }
+    t.restricted_count += 1
+    STATUS_SUCCESS
+}
+
+pub fn AccessToken.assign_privilege(mut t: AccessToken, luid: Luid, attributes: u32) -> u32 {
+    let count: u64 = t.privilege_count.to_u64()
+    for i in 0..count {
+        if Luid.eq_luid(t.privileges[i].luid, luid) {
+            t.privileges[i].attributes = attributes
+            return STATUS_SUCCESS
+        }
+    }
+    if count >= MAX_TOKEN_PRIVILEGES {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    t.privileges[count] = TokenPrivilege { luid: luid, attributes: attributes }
+    t.privilege_count += 1
+    STATUS_SUCCESS
+}
+
+pub fn AccessToken.has_privilege_assigned(t: AccessToken, luid: Luid) -> bool {
+    let count: u64 = t.privilege_count.to_u64()
+    for i in 0..count {
+        if Luid.eq_luid(t.privileges[i].luid, luid)
+            && (t.privileges[i].attributes & SE_PRIVILEGE_REMOVED) == 0
+        {
+            return true
+        }
+    }
+    false
+}
+
+pub fn AccessToken.has_privilege_enabled(t: AccessToken, luid: Luid) -> bool {
+    let count: u64 = t.privilege_count.to_u64()
+    for i in 0..count {
+        if Luid.eq_luid(t.privileges[i].luid, luid) {
+            let attrs: u32 = t.privileges[i].attributes
+            return (attrs & SE_PRIVILEGE_REMOVED) == 0 && (attrs & SE_PRIVILEGE_ENABLED) != 0
+        }
+    }
+    false
+}
+
+pub fn AccessToken.can_act_as_owner(t: AccessToken, owner_sid: Sid) -> bool {
+    if Sid.equal(t.user, owner_sid) {
+        return true
+    }
+    let count: u64 = t.group_count.to_u64()
+    for i in 0..count {
+        let g: TokenGroup = t.groups[i]
+        let enabled: bool = (g.attributes & SE_GROUP_ENABLED) != 0
+        let deny_only: bool = (g.attributes & SE_GROUP_USE_FOR_DENY_ONLY) != 0
+        if enabled && !deny_only && Sid.equal(g.sid, owner_sid) {
+            return true
+        }
+    }
+    false
+}
+
+/// Adjust token privileges (`NtAdjustPrivilegesToken`).
+/// Returns previous states of modified privileges and `STATUS_NOT_ALL_ASSIGNED`
+/// if any requested privilege was not present (or was previously removed).
+pub fn AccessToken.adjust_privileges(
+    mut t: AccessToken,
+    disable_all: bool,
+    new_state: PrivilegeSet
+) -> AdjustPrivilegesResult {
+    let prev: PrivilegeSet = PrivilegeSet.empty(0)
+    let pcount: u64 = t.privilege_count.to_u64()
+    if disable_all {
+        for i in 0..pcount {
+            let attrs: u32 = t.privileges[i].attributes
+            if (attrs & SE_PRIVILEGE_REMOVED) == 0 && (attrs & SE_PRIVILEGE_ENABLED) != 0 {
+                let _ = PrivilegeSet.add(mut prev, t.privileges[i].luid, attrs)
+                t.privileges[i].attributes = attrs & ~SE_PRIVILEGE_ENABLED
+            }
+        }
+        return AdjustPrivilegesResult { status: STATUS_SUCCESS, previous_state: prev }
+    }
+
+    let n: u64 = new_state.count.to_u64()
+    if n > MAX_PRIVILEGE_SET {
+        return AdjustPrivilegesResult { status: STATUS_INVALID_PARAMETER, previous_state: prev }
+    }
+    let all_assigned: bool = true
+    for j in 0..n {
+        let req: PrivilegeAndAttributes = new_state.privileges[j]
+        let found: bool = false
+        for i in 0..pcount {
+            if Luid.eq_luid(t.privileges[i].luid, req.luid) {
+                let old_attrs: u32 = t.privileges[i].attributes
+                if (old_attrs & SE_PRIVILEGE_REMOVED) != 0 {
+                    all_assigned = false
+                    found = true
+                    break
+                }
+                found = true
+                let next_attrs: u32 = old_attrs
+                if (req.attributes & SE_PRIVILEGE_REMOVED) != 0 {
+                    next_attrs = SE_PRIVILEGE_REMOVED
+                } else if (req.attributes & SE_PRIVILEGE_ENABLED) != 0 {
+                    next_attrs = old_attrs | SE_PRIVILEGE_ENABLED
+                } else {
+                    next_attrs = old_attrs & ~SE_PRIVILEGE_ENABLED
+                }
+                if next_attrs != old_attrs {
+                    let _ = PrivilegeSet.add(mut prev, req.luid, old_attrs)
+                    t.privileges[i].attributes = next_attrs
+                }
+                break
+            }
+        }
+        if !found {
+            all_assigned = false
+        }
+    }
+    let status: u32 = if all_assigned { STATUS_SUCCESS } else { STATUS_NOT_ALL_ASSIGNED }
+    AdjustPrivilegesResult { status: status, previous_state: prev }
+}
+
+/// Adjust token groups (`NtAdjustGroupsToken`).
+/// Refuses to disable mandatory groups; returns previous state for modified groups.
+pub fn AccessToken.adjust_groups(
+    mut t: AccessToken,
+    reset_to_default: bool,
+    new_state: GroupSet
+) -> AdjustGroupsResult {
+    let prev: GroupSet = GroupSet.empty()
+    let gcount: u64 = t.group_count.to_u64()
+    if reset_to_default {
+        for i in 0..gcount {
+            let attrs: u32 = t.groups[i].attributes
+            let enabled_default: bool = (attrs & SE_GROUP_ENABLED_BY_DEFAULT) != 0
+            let next: u32 = if enabled_default { attrs | SE_GROUP_ENABLED } else { attrs & ~SE_GROUP_ENABLED }
+            if next != attrs {
+                let _ = GroupSet.add(mut prev, t.groups[i].sid, attrs)
+                t.groups[i].attributes = next
+            }
+        }
+        return AdjustGroupsResult { status: STATUS_SUCCESS, previous_state: prev }
+    }
+
+    let n: u64 = new_state.count.to_u64()
+    if n > MAX_TOKEN_GROUPS {
+        return AdjustGroupsResult { status: STATUS_INVALID_PARAMETER, previous_state: prev }
+    }
+    let all_found: bool = true
+    for j in 0..n {
+        let req: TokenGroup = new_state.groups[j]
+        let found: bool = false
+        for i in 0..gcount {
+            if Sid.equal(t.groups[i].sid, req.sid) {
+                found = true
+                let old_attrs: u32 = t.groups[i].attributes
+                let want_enable: bool = (req.attributes & SE_GROUP_ENABLED) != 0
+                if !want_enable && (old_attrs & SE_GROUP_MANDATORY) != 0 {
+                    return AdjustGroupsResult {
+                        status: STATUS_CANT_DISABLE_MANDATORY,
+                        previous_state: prev,
+                    }
+                }
+                let next_attrs: u32 = if want_enable {
+                    old_attrs | SE_GROUP_ENABLED
+                } else {
+                    old_attrs & ~SE_GROUP_ENABLED
+                }
+                if next_attrs != old_attrs {
+                    let _ = GroupSet.add(mut prev, req.sid, old_attrs)
+                    t.groups[i].attributes = next_attrs
+                }
+                break
+            }
+        }
+        if !found {
+            all_found = false
+        }
+    }
+    let status: u32 = if all_found { STATUS_SUCCESS } else { STATUS_NOT_ALL_ASSIGNED }
+    AdjustGroupsResult { status: status, previous_state: prev }
+}
+
+// ---------------------------------------------------------------------------
+// TokenTable (fixed-capacity kernel token store + process/thread bindings)
+// ---------------------------------------------------------------------------
+@derive(Copy, Eq)
+pub struct ProcessTokenBinding {
+    pub in_use: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub process_id: u32
+    pub token_slot: u32
+    pub pad2: u32
+}
+
+pub fn ProcessTokenBinding.empty() -> ProcessTokenBinding {
+    ProcessTokenBinding { in_use: false, pad0: 0, pad1: 0, process_id: 0, token_slot: 0, pad2: 0 }
+}
+
+@derive(Copy, Eq)
+pub struct ThreadTokenBinding {
+    pub in_use: bool
+    pub open_as_self: bool
+    pub effective_only: bool
+    pub pad0: u8
+    pub thread_id: u32
+    pub token_slot: u32
+    pub pad1: u32
+}
+
+pub fn ThreadTokenBinding.empty() -> ThreadTokenBinding {
+    ThreadTokenBinding {
+        in_use: false,
+        open_as_self: false,
+        effective_only: false,
+        pad0: 0,
+        thread_id: 0,
+        token_slot: 0,
+        pad1: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct TokenTable {
+    pub tokens: [AccessToken; 16]
+    pub processes: [ProcessTokenBinding; 16]
+    pub threads: [ThreadTokenBinding; 16]
+    pub audit_log: AuditLog
+    pub signing_cache: [SigningLevelEntry; 16]
+    pub object_sds: [ObjectSdEntry; 32]
+    pub next_luid: u64
+    pub current_session_id: u32
+    pub pad: u32
+}
+
+pub fn TokenTable.new() -> TokenTable {
+    TokenTable {
+        tokens: [AccessToken.empty(); 16],
+        processes: [ProcessTokenBinding.empty(); 16],
+        threads: [ThreadTokenBinding.empty(); 16],
+        audit_log: AuditLog.new(),
+        signing_cache: [SigningLevelEntry.empty(); 16],
+        object_sds: [ObjectSdEntry.empty(); 32],
+        next_luid: 0x1000,
+        current_session_id: 1,
+        pad: 0,
+    }
+}
+
+priv fn alloc_token_slot(tbl: TokenTable) -> Result<u32, u32> {
+    for i in 0..MAX_TOKENS {
+        if !tbl.tokens[i].in_use {
+            return .Ok(i.to_u32())
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+priv fn next_token_luid(mut tbl: TokenTable) -> Luid {
+    let val: u64 = tbl.next_luid
+    tbl.next_luid += 1
+    Luid.from_u64(val)
+}
+
+/// Create a token inside `TokenTable` and return its slot index.
+pub fn TokenTable.create_token(
+    mut tbl: TokenTable,
+    user: Sid,
+    auth_id: Luid,
+    token_type: u32,
+    impersonation_level: u32,
+    primary_group: Sid,
+    groups: GroupSet,
+    privileges: PrivilegeSet,
+    owner: Sid,
+    default_dacl: Acl,
+    has_default_dacl: bool,
+    session_id: u32
+) -> Result<u32, u32> {
+    if token_type != TOKEN_TYPE_PRIMARY && token_type != TOKEN_TYPE_IMPERSONATION {
+        return .Err(STATUS_BAD_TOKEN_TYPE)
+    }
+    if token_type == TOKEN_TYPE_IMPERSONATION && impersonation_level > SECURITY_DELEGATION {
+        return .Err(STATUS_BAD_IMPERSONATION_LEVEL)
+    }
+    if Sid.validate(user) != STATUS_SUCCESS {
+        return .Err(STATUS_INVALID_SID)
+    }
+    if Sid.validate(primary_group) != STATUS_SUCCESS {
+        return .Err(STATUS_INVALID_PRIMARY_GROUP)
+    }
+    if Sid.validate(owner) != STATUS_SUCCESS {
+        return .Err(STATUS_INVALID_OWNER)
+    }
+    if has_default_dacl && Acl.validate(default_dacl) != STATUS_SUCCESS {
+        return .Err(STATUS_INVALID_ACL)
+    }
+    let slot: u32 = match alloc_token_slot(tbl) {
+        .Ok(s) => s
+        .Err(e) => return .Err(e)
+    }
+    let tid: Luid = next_token_luid(mut tbl)
+    let tok: AccessToken = AccessToken.new_primary(tid, auth_id, user, primary_group)
+    tok.token_type = token_type
+    tok.impersonation_level = if token_type == TOKEN_TYPE_IMPERSONATION {
+        impersonation_level
+    } else {
+        SECURITY_ANONYMOUS
+    }
+    tok.owner = owner
+    tok.session_id = session_id
+    tok.default_dacl = default_dacl
+    tok.has_default_dacl = has_default_dacl
+
+    let gcount: u64 = groups.count.to_u64()
+    if gcount > MAX_TOKEN_GROUPS {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    for i in 0..gcount {
+        let rc: u32 = AccessToken.add_group(mut tok, groups.groups[i].sid, groups.groups[i].attributes)
+        if rc != STATUS_SUCCESS {
+            return .Err(rc)
+        }
+    }
+    let pcount: u64 = privileges.count.to_u64()
+    if pcount > MAX_PRIVILEGE_SET {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    for i in 0..pcount {
+        let rc: u32 = AccessToken.assign_privilege(mut tok, privileges.privileges[i].luid, privileges.privileges[i].attributes)
+        if rc != STATUS_SUCCESS {
+            return .Err(rc)
+        }
+    }
+    tbl.tokens[slot.to_u64()] = tok
+    .Ok(slot)
+}
+
+pub fn TokenTable.insert_token(mut tbl: TokenTable, token: AccessToken) -> Result<u32, u32> {
+    let slot: u32 = match alloc_token_slot(tbl) {
+        .Ok(s) => s
+        .Err(e) => return .Err(e)
+    }
+    let t: AccessToken = token
+    t.in_use = true
+    tbl.tokens[slot.to_u64()] = t
+    .Ok(slot)
+}
+
+pub fn TokenTable.bind_process_token(mut tbl: TokenTable, process_id: u32, token_slot: u32) -> u32 {
+    if token_slot.to_u64() >= MAX_TOKENS || !tbl.tokens[token_slot.to_u64()].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    if tbl.tokens[token_slot.to_u64()].token_type != TOKEN_TYPE_PRIMARY {
+        return STATUS_BAD_TOKEN_TYPE
+    }
+    for i in 0..MAX_TOKEN_PROCESSES {
+        if tbl.processes[i].in_use && tbl.processes[i].process_id == process_id {
+            tbl.processes[i].token_slot = token_slot
+            return STATUS_SUCCESS
+        }
+    }
+    for i in 0..MAX_TOKEN_PROCESSES {
+        if !tbl.processes[i].in_use {
+            tbl.processes[i] = ProcessTokenBinding {
+                in_use: true,
+                pad0: 0,
+                pad1: 0,
+                process_id: process_id,
+                token_slot: token_slot,
+                pad2: 0,
+            }
+            return STATUS_SUCCESS
+        }
+    }
+    STATUS_INSUFFICIENT_RESOURCES
+}
+
+pub fn TokenTable.bind_thread_token(mut tbl: TokenTable, thread_id: u32, token_slot: u32) -> u32 {
+    if token_slot.to_u64() >= MAX_TOKENS || !tbl.tokens[token_slot.to_u64()].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    if tbl.tokens[token_slot.to_u64()].token_type != TOKEN_TYPE_IMPERSONATION {
+        return STATUS_BAD_TOKEN_TYPE
+    }
+    for i in 0..MAX_TOKEN_THREADS {
+        if tbl.threads[i].in_use && tbl.threads[i].thread_id == thread_id {
+            tbl.threads[i].token_slot = token_slot
+            return STATUS_SUCCESS
+        }
+    }
+    for i in 0..MAX_TOKEN_THREADS {
+        if !tbl.threads[i].in_use {
+            tbl.threads[i] = ThreadTokenBinding {
+                in_use: true,
+                open_as_self: false,
+                effective_only: false,
+                pad0: 0,
+                thread_id: thread_id,
+                token_slot: token_slot,
+                pad1: 0,
+            }
+            return STATUS_SUCCESS
+        }
+    }
+    STATUS_INSUFFICIENT_RESOURCES
+}
+
+pub fn TokenTable.clear_thread_token(mut tbl: TokenTable, thread_id: u32) -> u32 {
+    for i in 0..MAX_TOKEN_THREADS {
+        if tbl.threads[i].in_use && tbl.threads[i].thread_id == thread_id {
+            tbl.threads[i] = ThreadTokenBinding.empty()
+            return STATUS_SUCCESS
+        }
+    }
+    STATUS_NO_TOKEN
+}
+
+priv fn resolve_desired_token_access(desired_access: u32) -> u32 {
+    if desired_access == 0 || desired_access == MAXIMUM_ALLOWED {
+        return DEFAULT_TOKEN_ACCESS
+    }
+    map_generic_mask(desired_access, GenericMapping.token_default())
+}
+
+/// `NtOpenProcessToken(ProcessId, DesiredAccess) -> (token_slot, granted_access)`
+pub fn TokenTable.open_process_token(
+    tbl: TokenTable,
+    process_id: u32,
+    desired_access: u32
+) -> Result<(u32, u32), u32> {
+    for i in 0..MAX_TOKEN_PROCESSES {
+        if tbl.processes[i].in_use && tbl.processes[i].process_id == process_id {
+            let slot: u32 = tbl.processes[i].token_slot
+            if slot.to_u64() >= MAX_TOKENS || !tbl.tokens[slot.to_u64()].in_use {
+                return .Err(STATUS_INVALID_HANDLE)
+            }
+            return .Ok((slot, resolve_desired_token_access(desired_access)))
+        }
+    }
+    .Err(STATUS_INVALID_HANDLE)
+}
+
+/// `NtOpenProcessTokenEx` returning `(token_slot, granted_access, handle_attributes)`.
+pub fn TokenTable.open_process_token_ex(
+    tbl: TokenTable,
+    process_id: u32,
+    desired_access: u32,
+    handle_attributes: u32
+) -> Result<(u32, u32, u32), u32> {
+    match TokenTable.open_process_token(tbl, process_id, desired_access) {
+        .Ok((slot, granted)) => .Ok((slot, granted, handle_attributes))
+        .Err(e) => .Err(e)
+    }
+}
+
+/// `NtOpenThreadToken(ThreadId, DesiredAccess, OpenAsSelf) -> (token_slot, granted_access)`
+pub fn TokenTable.open_thread_token(
+    tbl: TokenTable,
+    thread_id: u32,
+    desired_access: u32,
+    _open_as_self: bool
+) -> Result<(u32, u32), u32> {
+    for i in 0..MAX_TOKEN_THREADS {
+        if tbl.threads[i].in_use && tbl.threads[i].thread_id == thread_id {
+            let slot: u32 = tbl.threads[i].token_slot
+            if slot.to_u64() >= MAX_TOKENS || !tbl.tokens[slot.to_u64()].in_use {
+                return .Err(STATUS_NO_TOKEN)
+            }
+            if tbl.tokens[slot.to_u64()].impersonation_level == SECURITY_ANONYMOUS {
+                return .Err(STATUS_CANT_OPEN_ANONYMOUS)
+            }
+            return .Ok((slot, resolve_desired_token_access(desired_access)))
+        }
+    }
+    .Err(STATUS_NO_TOKEN)
+}
+
+/// `NtOpenThreadTokenEx` returning `(token_slot, granted_access, handle_attributes)`.
+pub fn TokenTable.open_thread_token_ex(
+    tbl: TokenTable,
+    thread_id: u32,
+    desired_access: u32,
+    open_as_self: bool,
+    handle_attributes: u32
+) -> Result<(u32, u32, u32), u32> {
+    match TokenTable.open_thread_token(tbl, thread_id, desired_access, open_as_self) {
+        .Ok((slot, granted)) => .Ok((slot, granted, handle_attributes))
+        .Err(e) => .Err(e)
+    }
+}
+
+/// `NtDuplicateToken` with impersonation-level elevation enforcement.
+pub fn TokenTable.duplicate_token(
+    mut tbl: TokenTable,
+    src_slot: u32,
+    src_granted: u32,
+    desired_access: u32,
+    new_type: u32,
+    new_level: u32,
+    effective_only: bool
+) -> Result<(u32, u32), u32> {
+    if src_slot.to_u64() >= MAX_TOKENS || !tbl.tokens[src_slot.to_u64()].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if (src_granted & TOKEN_DUPLICATE) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    if new_type != TOKEN_TYPE_PRIMARY && new_type != TOKEN_TYPE_IMPERSONATION {
+        return .Err(STATUS_BAD_TOKEN_TYPE)
+    }
+    if new_type == TOKEN_TYPE_IMPERSONATION && new_level > SECURITY_DELEGATION {
+        return .Err(STATUS_BAD_IMPERSONATION_LEVEL)
+    }
+    let src: AccessToken = tbl.tokens[src_slot.to_u64()]
+    // Enforce impersonation-level elevation rules:
+    // 1. Duplicating an impersonation token to a higher level is rejected.
+    // 2. Promoting an impersonation token below Impersonation to Primary is rejected.
+    if src.token_type == TOKEN_TYPE_IMPERSONATION {
+        if new_type == TOKEN_TYPE_IMPERSONATION && new_level > src.impersonation_level {
+            return .Err(STATUS_BAD_IMPERSONATION_LEVEL)
+        }
+        if new_type == TOKEN_TYPE_PRIMARY && src.impersonation_level < SECURITY_IMPERSONATION {
+            return .Err(STATUS_BAD_IMPERSONATION_LEVEL)
+        }
+    }
+
+    let dst_slot: u32 = match alloc_token_slot(tbl) {
+        .Ok(s) => s
+        .Err(e) => return .Err(e)
+    }
+    let dup: AccessToken = src
+    dup.in_use = true
+    dup.token_id = next_token_luid(mut tbl)
+    dup.modified_id = dup.token_id
+    dup.token_type = new_type
+    dup.impersonation_level = if new_type == TOKEN_TYPE_IMPERSONATION {
+        new_level
+    } else {
+        SECURITY_ANONYMOUS
+    }
+
+    if effective_only {
+        // Retain only enabled privileges.
+        let kept_privs: [TokenPrivilege; 16] = [TokenPrivilege.empty(); 16]
+        let kept_pcount: u64 = 0
+        for i in 0..dup.privilege_count.to_u64() {
+            let p: TokenPrivilege = dup.privileges[i]
+            if (p.attributes & SE_PRIVILEGE_REMOVED) == 0 && (p.attributes & SE_PRIVILEGE_ENABLED) != 0 {
+                kept_privs[kept_pcount] = p
+                kept_pcount += 1
+            }
+        }
+        dup.privileges = kept_privs
+        dup.privilege_count = kept_pcount.to_u32()
+
+        // Retain mandatory, deny-only, and enabled groups.
+        let kept_groups: [TokenGroup; 16] = [TokenGroup.empty(); 16]
+        let kept_gcount: u64 = 0
+        for i in 0..dup.group_count.to_u64() {
+            let g: TokenGroup = dup.groups[i]
+            let keep: bool = (g.attributes & (SE_GROUP_MANDATORY | SE_GROUP_ENABLED | SE_GROUP_USE_FOR_DENY_ONLY)) != 0
+            if keep {
+                kept_groups[kept_gcount] = g
+                kept_gcount += 1
+            }
+        }
+        dup.groups = kept_groups
+        dup.group_count = kept_gcount.to_u32()
+    }
+
+    tbl.tokens[dst_slot.to_u64()] = dup
+    .Ok((dst_slot, resolve_desired_token_access(desired_access)))
+}
+
+/// `NtImpersonateAnonymousToken(ThreadId)` assigns an anonymous impersonation token.
+pub fn TokenTable.impersonate_anonymous_token(mut tbl: TokenTable, thread_id: u32) -> Result<u32, u32> {
+    let slot: u32 = match alloc_token_slot(tbl) {
+        .Ok(s) => s
+        .Err(e) => return .Err(e)
+    }
+    let tid: Luid = next_token_luid(mut tbl)
+    tbl.tokens[slot.to_u64()] = AccessToken.new_anonymous(tid)
+    let rc: u32 = TokenTable.bind_thread_token(mut tbl, thread_id, slot)
+    if rc != STATUS_SUCCESS {
+        tbl.tokens[slot.to_u64()] = AccessToken.empty()
+        return .Err(rc)
+    }
+    .Ok(slot)
+}
+
+// ---------------------------------------------------------------------------
+// NtQueryInformationToken contracts (matching analysis/evidence/contracts/token_info_classes.json)
+// ---------------------------------------------------------------------------
+pub const LENGTH_RULE_ANY: u8 = 0
+pub const LENGTH_RULE_MIN: u8 = 1
+pub const LENGTH_RULE_EXACT: u8 = 2
+
+@derive(Copy, Eq)
+pub struct TokenInfoContract {
+    pub class_id: u32
+    pub length_kind: u8
+    pub alignment: u8
+    pub pad: u16
+    pub length_value: u32
+    pub length_error: u32
+    pub required_access_any: u32
+    pub supported: bool
+    pub pad2: [u8; 3]
+    pub unsupported_status: u32
+}
+
+priv fn min_contract(class_id: u32, min_len: u32) -> TokenInfoContract {
+    TokenInfoContract {
+        class_id: class_id,
+        length_kind: LENGTH_RULE_MIN,
+        alignment: 4,
+        pad: 0,
+        length_value: min_len,
+        length_error: STATUS_BUFFER_TOO_SMALL,
+        required_access_any: TOKEN_QUERY,
+        supported: true,
+        pad2: [0, 0, 0],
+        unsupported_status: STATUS_SUCCESS,
+    }
+}
+
+priv fn exact_contract(class_id: u32, exact_len: u32) -> TokenInfoContract {
+    TokenInfoContract {
+        class_id: class_id,
+        length_kind: LENGTH_RULE_EXACT,
+        alignment: 4,
+        pad: 0,
+        length_value: exact_len,
+        length_error: STATUS_INFO_LENGTH_MISMATCH,
+        required_access_any: TOKEN_QUERY,
+        supported: true,
+        pad2: [0, 0, 0],
+        unsupported_status: STATUS_SUCCESS,
+    }
+}
+
+priv fn unsupported_contract(class_id: u32, status: u32) -> TokenInfoContract {
+    TokenInfoContract {
+        class_id: class_id,
+        length_kind: LENGTH_RULE_ANY,
+        alignment: 1,
+        pad: 0,
+        length_value: 0,
+        length_error: STATUS_INFO_LENGTH_MISMATCH,
+        required_access_any: 0,
+        supported: false,
+        pad2: [0, 0, 0],
+        unsupported_status: status,
+    }
+}
+
+/// Exact contract lookup matching Windows build 26300 `token_info_classes.json` (classes 1..=49).
+pub fn query_token_info_contract(class_id: u32) -> Option<TokenInfoContract> {
+    match class_id {
+        1 => .Some(min_contract(1, 44))
+        2 => .Some(min_contract(2, 436))
+        3 => .Some(min_contract(3, 64))
+        4 => .Some(min_contract(4, 36))
+        5 => .Some(min_contract(5, 36))
+        6 => .Some(min_contract(6, 100))
+        7 => .Some(unsupported_contract(7, STATUS_ACCESS_DENIED))
+        8 => .Some(min_contract(8, 4))
+        9 => .Some(unsupported_contract(9, STATUS_INVALID_INFO_CLASS))
+        10 => .Some(min_contract(10, 56))
+        11 => .Some(min_contract(11, 8))
+        12 => .Some(min_contract(12, 4))
+        13 => .Some(min_contract(13, 636))
+        14 => .Some(unsupported_contract(14, STATUS_INVALID_INFO_CLASS))
+        15 => .Some(min_contract(15, 4))
+        16 => .Some(unsupported_contract(16, STATUS_PRIVILEGE_NOT_HELD))
+        17 => .Some(min_contract(17, 8))
+        18 => .Some(min_contract(18, 4))
+        19 => .Some(exact_contract(19, 8))
+        20 => .Some(exact_contract(20, 4))
+        21 => .Some(min_contract(21, 1))
+        22 => .Some(min_contract(22, 1808))
+        23 => .Some(min_contract(23, 4))
+        24 => .Some(min_contract(24, 4))
+        25 => .Some(min_contract(25, 28))
+        26 => .Some(min_contract(26, 4))
+        27 => .Some(min_contract(27, 4))
+        28 => .Some(min_contract(28, 44))
+        29 => .Some(min_contract(29, 4))
+        30 => .Some(min_contract(30, 8))
+        31 => .Some(min_contract(31, 8))
+        32 => .Some(min_contract(32, 4))
+        33 => .Some(min_contract(33, 16))
+        34 => .Some(min_contract(34, 16))
+        35 => .Some(unsupported_contract(35, STATUS_INVALID_INFO_CLASS))
+        36 => .Some(unsupported_contract(36, STATUS_INVALID_INFO_CLASS))
+        37 => .Some(min_contract(37, 24))
+        38 => .Some(unsupported_contract(38, STATUS_INVALID_INFO_CLASS))
+        39 => .Some(min_contract(39, 104))
+        40 => .Some(min_contract(40, 4))
+        41 => .Some(min_contract(41, 8))
+        42 => .Some(min_contract(42, 4))
+        43 => .Some(min_contract(43, 16))
+        44 => .Some(min_contract(44, 16))
+        45 => .Some(unsupported_contract(45, STATUS_INVALID_INFO_CLASS))
+        46 => .Some(unsupported_contract(46, STATUS_INVALID_INFO_CLASS))
+        47 => .Some(min_contract(47, 4))
+        48 => .Some(min_contract(48, 4))
+        49 => .Some(unsupported_contract(49, STATUS_INVALID_INFO_CLASS))
+        _ => .None
+    }
+}
+
+/// Validate `NtQueryInformationToken` parameters following contract order:
+/// Unknown/unsupported -> Alignment -> Access -> Length.
+pub fn validate_query_information_token(
+    class_id: u32,
+    granted_access: u32,
+    buf_addr: u64,
+    buf_len: u64
+) -> Result<TokenInfoContract, u32> {
+    let c: TokenInfoContract = match query_token_info_contract(class_id) {
+        .Some(v) => v
+        .None => return .Err(STATUS_INVALID_INFO_CLASS)
+    }
+    if !c.supported {
+        return .Err(c.unsupported_status)
+    }
+    let align: u64 = c.alignment.to_u64()
+    if align > 1 && (buf_addr % align) != 0 {
+        return .Err(STATUS_DATATYPE_MISALIGNMENT)
+    }
+    if c.required_access_any != 0 && (granted_access & c.required_access_any) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let req: u64 = c.length_value.to_u64()
+    if c.length_kind == LENGTH_RULE_MIN && buf_len < req {
+        return .Err(c.length_error)
+    }
+    if c.length_kind == LENGTH_RULE_EXACT && buf_len != req {
+        return .Err(c.length_error)
+    }
+    .Ok(c)
+}
+
+priv fn put_u32_le(mut out: [u8], off: u64, v: u32) {
+    out[off] = (v & 0xFF).to_u8()
+    out[off + 1] = ((v >> 8) & 0xFF).to_u8()
+    out[off + 2] = ((v >> 16) & 0xFF).to_u8()
+    out[off + 3] = ((v >> 24) & 0xFF).to_u8()
+}
+
+priv fn put_u64_le(mut out: [u8], off: u64, v: u64) {
+    put_u32_le(mut out, off, (v & 0xFFFF_FFFF).to_u32())
+    put_u32_le(mut out, off + 4, (v >> 32).to_u32())
+}
+
+priv fn put_luid_le(mut out: [u8], off: u64, l: Luid) {
+    put_u32_le(mut out, off, l.low_part)
+    put_u32_le(mut out, off + 4, l.high_part.to_u32())
+}
+
+/// Encode `NtQueryInformationToken` output for core token information classes.
+/// Returns bytes written on success, or the exact NTSTATUS error.
+pub fn TokenTable.query_information_token(
+    tbl: TokenTable,
+    token_slot: u32,
+    granted_access: u32,
+    class_id: u32,
+    buf_addr: u64,
+    mut out: [u8]
+) -> Result<u64, u32> {
+    if token_slot.to_u64() >= MAX_TOKENS || !tbl.tokens[token_slot.to_u64()].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let tok: AccessToken = tbl.tokens[token_slot.to_u64()]
+    let buf_len: u64 = out.len()
+
+    // TokenImpersonationLevel (9): valid only for impersonation tokens.
+    if class_id == CLASS_TOKEN_IMPERSONATION_LEVEL {
+        if tok.token_type != TOKEN_TYPE_IMPERSONATION {
+            return .Err(STATUS_INVALID_INFO_CLASS)
+        }
+        if (buf_addr % 4) != 0 {
+            return .Err(STATUS_DATATYPE_MISALIGNMENT)
+        }
+        if (granted_access & TOKEN_QUERY) == 0 {
+            return .Err(STATUS_ACCESS_DENIED)
+        }
+        if buf_len < 4 {
+            return .Err(STATUS_BUFFER_TOO_SMALL)
+        }
+        put_u32_le(mut out, 0, tok.impersonation_level)
+        return .Ok(4)
+    }
+
+    let c: TokenInfoContract = match validate_query_information_token(class_id, granted_access, buf_addr, buf_len) {
+        .Ok(v) => v
+        .Err(e) => return .Err(e)
+    }
+
+    match class_id {
+        1 => {
+            // TokenUser: SID_AND_ATTRIBUTES (16B) + SID bytes
+            let sid_len: u64 = Sid.wire_size(tok.user)
+            let needed: u64 = 16 + sid_len
+            if buf_len < needed {
+                return .Err(STATUS_BUFFER_TOO_SMALL)
+            }
+            for i in 0..needed { out[i] = 0 }
+            put_u64_le(mut out, 0, buf_addr + 16)
+            put_u32_le(mut out, 8, 0)
+            if Sid.serialize(tok.user, mut out[16..needed]) is .Err(e) {
+                return .Err(e)
+            }
+            .Ok(needed)
+        }
+        2 => {
+            // TokenGroups: count(u32), pad(u32), SID_AND_ATTRIBUTES[count], SIDs...
+            let gcount: u64 = tok.group_count.to_u64()
+            let sid_area: u64 = 8 + gcount * 16
+            let needed: u64 = sid_area
+            for i in 0..gcount {
+                needed += Sid.wire_size(tok.groups[i].sid)
+            }
+            if buf_len < needed {
+                return .Err(STATUS_BUFFER_TOO_SMALL)
+            }
+            for i in 0..needed { out[i] = 0 }
+            put_u32_le(mut out, 0, tok.group_count)
+            let cursor: u64 = sid_area
+            for i in 0..gcount {
+                let sz: u64 = Sid.wire_size(tok.groups[i].sid)
+                let entry_off: u64 = 8 + i * 16
+                put_u64_le(mut out, entry_off, buf_addr + cursor)
+                put_u32_le(mut out, entry_off + 8, tok.groups[i].attributes)
+                if Sid.serialize(tok.groups[i].sid, mut out[cursor..cursor + sz]) is .Err(e) {
+                    return .Err(e)
+                }
+                cursor += sz
+            }
+            .Ok(needed)
+        }
+        3 => {
+            // TokenPrivileges: count(u32), LUID_AND_ATTRIBUTES[count] (12B each)
+            let pcount: u64 = tok.privilege_count.to_u64()
+            let needed: u64 = 4 + pcount * 12
+            if buf_len < needed {
+                return .Err(STATUS_BUFFER_TOO_SMALL)
+            }
+            for i in 0..needed { out[i] = 0 }
+            put_u32_le(mut out, 0, tok.privilege_count)
+            for i in 0..pcount {
+                let off: u64 = 4 + i * 12
+                put_luid_le(mut out, off, tok.privileges[i].luid)
+                put_u32_le(mut out, off + 8, tok.privileges[i].attributes)
+            }
+            .Ok(needed)
+        }
+        4 => {
+            // TokenOwner: ptr(8) + SID bytes
+            let sid_len: u64 = Sid.wire_size(tok.owner)
+            let needed: u64 = 8 + sid_len
+            if buf_len < needed {
+                return .Err(STATUS_BUFFER_TOO_SMALL)
+            }
+            put_u64_le(mut out, 0, buf_addr + 8)
+            if Sid.serialize(tok.owner, mut out[8..needed]) is .Err(e) {
+                return .Err(e)
+            }
+            .Ok(needed)
+        }
+        5 => {
+            // TokenPrimaryGroup: ptr(8) + SID bytes
+            let sid_len: u64 = Sid.wire_size(tok.primary_group)
+            let needed: u64 = 8 + sid_len
+            if buf_len < needed {
+                return .Err(STATUS_BUFFER_TOO_SMALL)
+            }
+            put_u64_le(mut out, 0, buf_addr + 8)
+            if Sid.serialize(tok.primary_group, mut out[8..needed]) is .Err(e) {
+                return .Err(e)
+            }
+            .Ok(needed)
+        }
+        6 => {
+            // TokenDefaultDacl: ptr(8) + ACL bytes
+            if !tok.has_default_dacl {
+                put_u64_le(mut out, 0, 0)
+                return .Ok(8)
+            }
+            let acl_len: u64 = Acl.wire_size(tok.default_dacl)
+            let needed: u64 = 8 + acl_len
+            if buf_len < needed {
+                return .Err(STATUS_BUFFER_TOO_SMALL)
+            }
+            put_u64_le(mut out, 0, buf_addr + 8)
+            if Acl.serialize(tok.default_dacl, mut out[8..needed]) is .Err(e) {
+                return .Err(e)
+            }
+            .Ok(needed)
+        }
+        8 => {
+            put_u32_le(mut out, 0, tok.token_type)
+            .Ok(4)
+        }
+        10 => {
+            // TokenStatistics (56 bytes, exact Windows x64 layout)
+            for i in 0..56 { out[i] = 0 }
+            put_luid_le(mut out, 0, tok.token_id)
+            put_luid_le(mut out, 8, tok.authentication_id)
+            put_u32_le(mut out, 24, tok.token_type)
+            put_u32_le(mut out, 28, tok.impersonation_level)
+            put_u32_le(mut out, 40, tok.group_count)
+            put_u32_le(mut out, 44, tok.privilege_count)
+            put_luid_le(mut out, 48, tok.modified_id)
+            .Ok(56)
+        }
+        12 => {
+            put_u32_le(mut out, 0, tok.session_id)
+            .Ok(4)
+        }
+        18 => {
+            put_u32_le(mut out, 0, tok.elevation_type)
+            .Ok(4)
+        }
+        20 => {
+            put_u32_le(mut out, 0, if tok.is_elevated { 1 } else { 0 })
+            .Ok(4)
+        }
+        21 => {
+            out[0] = if tok.restricted_count > 0 { 1 } else { 0 }
+            .Ok(1)
+        }
+        25 => {
+            // TokenIntegrityLevel: SID_AND_ATTRIBUTES (16B) + integrity SID (12B)
+            let sid_len: u64 = Sid.wire_size(tok.integrity_sid)
+            let needed: u64 = 16 + sid_len
+            if buf_len < needed {
+                return .Err(STATUS_BUFFER_TOO_SMALL)
+            }
+            for i in 0..needed { out[i] = 0 }
+            put_u64_le(mut out, 0, buf_addr + 16)
+            put_u32_le(mut out, 8, SE_GROUP_INTEGRITY | SE_GROUP_INTEGRITY_ENABLED)
+            if Sid.serialize(tok.integrity_sid, mut out[16..needed]) is .Err(e) {
+                return .Err(e)
+            }
+            .Ok(needed)
+        }
+        29 => {
+            put_u32_le(mut out, 0, if tok.is_app_container { 1 } else { 0 })
+            .Ok(4)
+        }
+        _ => {
+            let write_len: u64 = c.length_value.to_u64()
+            if write_len > buf_len { write_len = buf_len }
+            for i in 0..write_len { out[i] = 0 }
+            .Ok(write_len)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Extended SRM operations for full 38/38 Se SSDT parity
+// ---------------------------------------------------------------------------
+
+priv fn signing_level_rank(level: u8) -> u8 {
+    match level {
+        0 => 0  // UNCHECKED
+        1 => 1  // UNSIGNED
+        2 => 3  // ENTERPRISE
+        3 => 2  // DEVELOPER
+        4 => 4  // AUTHENTICODE
+        5 => 5  // CUSTOM_2
+        6 => 6  // STORE
+        7 => 7  // ANTIMALWARE
+        8 => 8  // MICROSOFT
+        9 => 8  // CUSTOM_4
+        10 => 8 // CUSTOM_5
+        11 => 9 // DYNAMIC_CODEGEN
+        12 => 10 // WINDOWS
+        13 => 10 // CUSTOM_7
+        14 => 11 // WINDOWS_TCB
+        15 => 10 // CUSTOM_6
+        _ => 0
+    }
+}
+
+/// NT `NtCompareSigningLevels(PrioritizingSigningLevel, CheckSigningLevel)`.
+/// Returns `.Ok(true)` if prioritizing dominates or equals check level.
+pub fn compare_signing_levels(prioritizing: u8, check_level: u8) -> Result<bool, u32> {
+    if prioritizing > SE_SIGNING_LEVEL_MAX || check_level > SE_SIGNING_LEVEL_MAX {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(signing_level_rank(prioritizing) >= signing_level_rank(check_level))
+}
+
+/// Record an audit event in the fixed-capacity SRM audit ring buffer.
+pub fn TokenTable.record_audit_event(
+    mut tbl: TokenTable,
+    event_kind: u8,
+    token_id_low: u32,
+    object_id: u64,
+    granted_access: u32,
+    access_status: u32,
+    priv_luid_low: u32,
+    generate_on_close: bool,
+) -> u32 {
+    let seq: u32 = tbl.audit_log.total_events + 1
+    let idx: u64 = (tbl.audit_log.write_idx.to_u64()) % MAX_AUDIT_EVENTS
+    tbl.audit_log.events[idx] = AuditEvent {
+        seq: seq,
+        event_kind: event_kind,
+        pad0: 0,
+        generate_on_close: if generate_on_close { 1 } else { 0 },
+        pad1: 0,
+        access_status: access_status,
+        granted_access: granted_access,
+        token_id_low: token_id_low,
+        priv_luid_low: priv_luid_low,
+        object_id: object_id,
+    }
+    tbl.audit_log.write_idx = ((idx + 1) % MAX_AUDIT_EVENTS).to_u32()
+    tbl.audit_log.total_events = seq
+    seq
+}
+
+/// NT `NtGetCachedSigningLevel(file_id) -> (signing_level, flags, version)`.
+pub fn TokenTable.get_cached_signing_level(tbl: TokenTable, file_id: u64) -> Result<(u8, u8, u8), u32> {
+    if file_id == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    for i in 0..MAX_SIGNING_CACHE {
+        if tbl.signing_cache[i].in_use && tbl.signing_cache[i].file_id == file_id {
+            return .Ok((
+                tbl.signing_cache[i].signing_level,
+                tbl.signing_cache[i].flags,
+                tbl.signing_cache[i].version,
+            ))
+        }
+    }
+    .Err(STATUS_NOT_FOUND)
+}
+
+/// NT `NtSetCachedSigningLevel` / `NtSetCachedSigningLevel2`.
+/// High trust levels (>= `SE_SIGNING_LEVEL_WINDOWS`) require `SE_TCB_PRIVILEGE`.
+pub fn TokenTable.set_cached_signing_level(
+    mut tbl: TokenTable,
+    caller_token_slot: u32,
+    file_id: u64,
+    signing_level: u8,
+    flags: u8,
+    version: u8,
+    catalog_hint: u32,
+) -> u32 {
+    if file_id == 0 || signing_level > SE_SIGNING_LEVEL_MAX {
+        return STATUS_INVALID_PARAMETER
+    }
+    if caller_token_slot.to_u64() >= MAX_TOKENS || !tbl.tokens[caller_token_slot.to_u64()].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    let has_tcb: bool = AccessToken.has_privilege_enabled(
+        tbl.tokens[caller_token_slot.to_u64()],
+        Luid.from_u32(SE_TCB_PRIVILEGE),
+    )
+    if signing_level >= SE_SIGNING_LEVEL_WINDOWS && !has_tcb {
+        return STATUS_PRIVILEGE_NOT_HELD
+    }
+    for i in 0..MAX_SIGNING_CACHE {
+        if tbl.signing_cache[i].in_use && tbl.signing_cache[i].file_id == file_id {
+            if tbl.signing_cache[i].signing_level >= SE_SIGNING_LEVEL_WINDOWS && !has_tcb {
+                return STATUS_ACCESS_DENIED
+            }
+            tbl.signing_cache[i].signing_level = signing_level
+            tbl.signing_cache[i].flags = flags
+            tbl.signing_cache[i].version = version
+            tbl.signing_cache[i].catalog_hint = catalog_hint
+            return STATUS_SUCCESS
+        }
+    }
+    for i in 0..MAX_SIGNING_CACHE {
+        if !tbl.signing_cache[i].in_use {
+            tbl.signing_cache[i] = SigningLevelEntry {
+                in_use: true,
+                signing_level: signing_level,
+                flags: flags,
+                version: version,
+                catalog_hint: catalog_hint,
+                file_id: file_id,
+            }
+            return STATUS_SUCCESS
+        }
+    }
+    STATUS_INSUFFICIENT_RESOURCES
+}
+
+/// NT `NtCompareTokens(slot_a, granted_a, slot_b, granted_b) -> bool`.
+/// Checks `TOKEN_QUERY` on both handles and compares security-relevant identity.
+pub fn TokenTable.compare_tokens(
+    tbl: TokenTable,
+    slot_a: u32,
+    granted_a: u32,
+    slot_b: u32,
+    granted_b: u32,
+) -> Result<bool, u32> {
+    if slot_a.to_u64() >= MAX_TOKENS || !tbl.tokens[slot_a.to_u64()].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if slot_b.to_u64() >= MAX_TOKENS || !tbl.tokens[slot_b.to_u64()].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if (granted_a & TOKEN_QUERY) == 0 || (granted_b & TOKEN_QUERY) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let a: AccessToken = tbl.tokens[slot_a.to_u64()]
+    let b: AccessToken = tbl.tokens[slot_b.to_u64()]
+    if !Sid.equal(a.user, b.user) {
+        return .Ok(false)
+    }
+    if !Luid.eq_luid(a.authentication_id, b.authentication_id) {
+        return .Ok(false)
+    }
+    if a.is_elevated != b.is_elevated || a.is_app_container != b.is_app_container {
+        return .Ok(false)
+    }
+    if !Sid.equal(a.integrity_sid, b.integrity_sid) {
+        return .Ok(false)
+    }
+    if a.group_count != b.group_count
+        || a.restricted_count != b.restricted_count
+        || a.privilege_count != b.privilege_count
+    {
+        return .Ok(false)
+    }
+    let gcount: u64 = a.group_count.to_u64()
+    for i in 0..gcount {
+        let ga: TokenGroup = a.groups[i]
+        let found: bool = false
+        for j in 0..gcount {
+            let gb: TokenGroup = b.groups[j]
+            if Sid.equal(ga.sid, gb.sid) && ga.attributes == gb.attributes {
+                found = true
+                break
+            }
+        }
+        if !found { return .Ok(false) }
+    }
+    let rcount: u64 = a.restricted_count.to_u64()
+    for i in 0..rcount {
+        let ra: TokenGroup = a.restricted_sids[i]
+        let found: bool = false
+        for j in 0..rcount {
+            let rb: TokenGroup = b.restricted_sids[j]
+            if Sid.equal(ra.sid, rb.sid) && ra.attributes == rb.attributes {
+                found = true
+                break
+            }
+        }
+        if !found { return .Ok(false) }
+    }
+    let pcount: u64 = a.privilege_count.to_u64()
+    for i in 0..pcount {
+        let pa: TokenPrivilege = a.privileges[i]
+        let found: bool = false
+        for j in 0..pcount {
+            let pb: TokenPrivilege = b.privileges[j]
+            if Luid.eq_luid(pa.luid, pb.luid) && pa.attributes == pb.attributes {
+                found = true
+                break
+            }
+        }
+        if !found { return .Ok(false) }
+    }
+    .Ok(true)
+}
+
+/// Checked `NtCreateToken` / `NtCreateTokenEx`: requires `SE_CREATE_TOKEN_PRIVILEGE`.
+pub fn TokenTable.create_token_checked(
+    mut tbl: TokenTable,
+    caller_token_slot: u32,
+    user: Sid,
+    auth_id: Luid,
+    token_type: u32,
+    impersonation_level: u32,
+    primary_group: Sid,
+    groups: GroupSet,
+    privileges: PrivilegeSet,
+    owner: Sid,
+    default_dacl: Acl,
+    has_default_dacl: bool,
+    session_id: u32,
+) -> Result<u32, u32> {
+    if caller_token_slot.to_u64() >= MAX_TOKENS || !tbl.tokens[caller_token_slot.to_u64()].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if !AccessToken.has_privilege_enabled(
+        tbl.tokens[caller_token_slot.to_u64()],
+        Luid.from_u32(SE_CREATE_TOKEN_PRIVILEGE),
+    ) {
+        return .Err(STATUS_PRIVILEGE_NOT_HELD)
+    }
+    TokenTable.create_token(
+        mut tbl,
+        user,
+        auth_id,
+        token_type,
+        impersonation_level,
+        primary_group,
+        groups,
+        privileges,
+        owner,
+        default_dacl,
+        has_default_dacl,
+        session_id,
+    )
+}
+
+/// NT `NtFilterToken` / `NtFilterTokenEx`: creates a restricted duplicate token.
+pub fn TokenTable.filter_token(
+    mut tbl: TokenTable,
+    src_slot: u32,
+    src_granted: u32,
+    flags: u32,
+    disable_sids: GroupSet,
+    delete_privs: PrivilegeSet,
+    restricted_sids: GroupSet,
+) -> Result<u32, u32> {
+    if src_slot.to_u64() >= MAX_TOKENS || !tbl.tokens[src_slot.to_u64()].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if (src_granted & TOKEN_DUPLICATE) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    if (flags & ~FILTER_TOKEN_VALID_FLAGS) != 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let dst_slot: u32 = match alloc_token_slot(tbl) {
+        .Ok(s) => s
+        .Err(e) => return .Err(e)
+    }
+    let tok: AccessToken = tbl.tokens[src_slot.to_u64()]
+    tok.in_use = true
+    tok.token_id = next_token_luid(mut tbl)
+    tok.modified_id = tok.token_id
+
+    if (flags & LUA_TOKEN) != 0 {
+        tok.is_elevated = false
+        tok.elevation_type = TOKEN_ELEVATION_TYPE_LIMITED
+    }
+
+    let dn: u64 = disable_sids.count.to_u64()
+    if dn > MAX_TOKEN_GROUPS {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    for j in 0..dn {
+        let target: Sid = disable_sids.groups[j].sid
+        for i in 0..tok.group_count.to_u64() {
+            if Sid.equal(tok.groups[i].sid, target) {
+                tok.groups[i].attributes = (tok.groups[i].attributes & ~SE_GROUP_ENABLED) | SE_GROUP_USE_FOR_DENY_ONLY
+                break
+            }
+        }
+    }
+
+    let kept_privs: [TokenPrivilege; 16] = [TokenPrivilege.empty(); 16]
+    let kept_pcount: u64 = 0
+    let drop_max: bool = (flags & DISABLE_MAX_PRIVILEGE) != 0
+    let del_n: u64 = delete_privs.count.to_u64()
+    for i in 0..tok.privilege_count.to_u64() {
+        let p: TokenPrivilege = tok.privileges[i]
+        let drop_this: bool = false
+        if drop_max && p.luid.low_part != SE_CHANGE_NOTIFY_PRIVILEGE {
+            drop_this = true
+        }
+        if !drop_this {
+            for j in 0..del_n {
+                if Luid.eq_luid(p.luid, delete_privs.privileges[j].luid) {
+                    drop_this = true
+                    break
+                }
+            }
+        }
+        if !drop_this {
+            kept_privs[kept_pcount] = p
+            kept_pcount += 1
+        }
+    }
+    tok.privileges = kept_privs
+    tok.privilege_count = kept_pcount.to_u32()
+
+    let rn: u64 = restricted_sids.count.to_u64()
+    for j in 0..rn {
+        let rc: u32 = AccessToken.add_restricted_sid(
+            mut tok,
+            restricted_sids.groups[j].sid,
+            restricted_sids.groups[j].attributes | SE_GROUP_MANDATORY | SE_GROUP_ENABLED,
+        )
+        if rc != STATUS_SUCCESS {
+            return .Err(rc)
+        }
+    }
+
+    tbl.tokens[dst_slot.to_u64()] = tok
+    .Ok(dst_slot)
+}
+
+/// NT `NtCreateLowBoxToken`: creates a low-integrity AppContainer token from an existing token.
+pub fn TokenTable.create_low_box_token(
+    mut tbl: TokenTable,
+    src_slot: u32,
+    src_granted: u32,
+    desired_access: u32,
+    package_sid: Sid,
+    capabilities: GroupSet,
+) -> Result<(u32, u32), u32> {
+    if src_slot.to_u64() >= MAX_TOKENS || !tbl.tokens[src_slot.to_u64()].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if (src_granted & TOKEN_DUPLICATE) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    if Sid.validate(package_sid) != STATUS_SUCCESS {
+        return .Err(STATUS_INVALID_SID)
+    }
+    let dst_slot: u32 = match alloc_token_slot(tbl) {
+        .Ok(s) => s
+        .Err(e) => return .Err(e)
+    }
+    let tok: AccessToken = tbl.tokens[src_slot.to_u64()]
+    tok.in_use = true
+    tok.token_id = next_token_luid(mut tbl)
+    tok.modified_id = tok.token_id
+    tok.is_app_container = true
+    tok.is_elevated = false
+    tok.elevation_type = TOKEN_ELEVATION_TYPE_LIMITED
+    tok.integrity_sid = sid_low_integrity()
+
+    let kept_privs: [TokenPrivilege; 16] = [TokenPrivilege.empty(); 16]
+    let kept_pcount: u64 = 0
+    for i in 0..tok.privilege_count.to_u64() {
+        let p: TokenPrivilege = tok.privileges[i]
+        let id: u32 = p.luid.low_part
+        if id == SE_CHANGE_NOTIFY_PRIVILEGE
+            || id == SE_INC_WORKING_SET_PRIVILEGE
+            || id == SE_CREATE_GLOBAL_PRIVILEGE
+        {
+            kept_privs[kept_pcount] = p
+            kept_pcount += 1
+        }
+    }
+    tok.privileges = kept_privs
+    tok.privilege_count = kept_pcount.to_u32()
+
+    let rc_pkg: u32 = AccessToken.add_restricted_sid(
+        mut tok,
+        package_sid,
+        SE_GROUP_MANDATORY | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_ENABLED,
+    )
+    if rc_pkg != STATUS_SUCCESS && rc_pkg != STATUS_INVALID_PARAMETER {
+        return .Err(rc_pkg)
+    }
+    let cn: u64 = capabilities.count.to_u64()
+    if cn > MAX_TOKEN_GROUPS {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    for i in 0..cn {
+        let rc: u32 = AccessToken.add_group(
+            mut tok,
+            capabilities.groups[i].sid,
+            capabilities.groups[i].attributes | SE_GROUP_ENABLED,
+        )
+        if rc != STATUS_SUCCESS && rc != STATUS_INVALID_PARAMETER {
+            return .Err(rc)
+        }
+    }
+
+    tbl.tokens[dst_slot.to_u64()] = tok
+    .Ok((dst_slot, resolve_desired_token_access(desired_access)))
+}
+
+/// NT `NtSetInformationToken` for supported mutable token classes (4, 5, 6, 12, 25).
+/// Class 0 or immutable/unknown classes return `STATUS_INVALID_INFO_CLASS` (`NT-SE-0017`).
+pub fn TokenTable.set_information_token(
+    mut tbl: TokenTable,
+    token_slot: u32,
+    granted_access: u32,
+    class_id: u32,
+    value_u64: u64,
+    data: [u8],
+) -> u32 {
+    if token_slot.to_u64() >= MAX_TOKENS || !tbl.tokens[token_slot.to_u64()].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    match class_id {
+        4 => {
+            if (granted_access & TOKEN_ADJUST_DEFAULT) == 0 {
+                return STATUS_ACCESS_DENIED
+            }
+            let (new_owner, _): (Sid, u64) = match Sid.deserialize(data) {
+                .Ok(p) => p
+                .Err(_) => return STATUS_INVALID_OWNER
+            }
+            let tok: AccessToken = tbl.tokens[token_slot.to_u64()]
+            let allowed: bool = AccessToken.can_act_as_owner(tok, new_owner)
+                || AccessToken.has_privilege_enabled(tok, Luid.from_u32(SE_TAKE_OWNERSHIP_PRIVILEGE))
+                || AccessToken.has_privilege_enabled(tok, Luid.from_u32(SE_RESTORE_PRIVILEGE))
+            if !allowed {
+                return STATUS_INVALID_OWNER
+            }
+            tbl.tokens[token_slot.to_u64()].owner = new_owner
+            tbl.tokens[token_slot.to_u64()].modified_id = next_token_luid(mut tbl)
+            STATUS_SUCCESS
+        }
+        5 => {
+            if (granted_access & TOKEN_ADJUST_DEFAULT) == 0 {
+                return STATUS_ACCESS_DENIED
+            }
+            let (new_pg, _): (Sid, u64) = match Sid.deserialize(data) {
+                .Ok(p) => p
+                .Err(_) => return STATUS_INVALID_PRIMARY_GROUP
+            }
+            tbl.tokens[token_slot.to_u64()].primary_group = new_pg
+            tbl.tokens[token_slot.to_u64()].modified_id = next_token_luid(mut tbl)
+            STATUS_SUCCESS
+        }
+        6 => {
+            if (granted_access & TOKEN_ADJUST_DEFAULT) == 0 {
+                return STATUS_ACCESS_DENIED
+            }
+            if data.len() == 0 {
+                tbl.tokens[token_slot.to_u64()].has_default_dacl = false
+                tbl.tokens[token_slot.to_u64()].default_dacl = Acl.empty()
+                tbl.tokens[token_slot.to_u64()].modified_id = next_token_luid(mut tbl)
+                return STATUS_SUCCESS
+            }
+            let (acl, _): (Acl, u64) = match Acl.deserialize(data) {
+                .Ok(p) => p
+                .Err(e) => return e
+            }
+            tbl.tokens[token_slot.to_u64()].default_dacl = acl
+            tbl.tokens[token_slot.to_u64()].has_default_dacl = true
+            tbl.tokens[token_slot.to_u64()].modified_id = next_token_luid(mut tbl)
+            STATUS_SUCCESS
+        }
+        12 => {
+            if (granted_access & TOKEN_ADJUST_SESSIONID) == 0 {
+                return STATUS_ACCESS_DENIED
+            }
+            if !AccessToken.has_privilege_enabled(
+                tbl.tokens[token_slot.to_u64()],
+                Luid.from_u32(SE_TCB_PRIVILEGE),
+            ) {
+                return STATUS_PRIVILEGE_NOT_HELD
+            }
+            let sid_val: u32 = if data.len() >= 4 {
+                data[0].to_u32()
+                    | (data[1].to_u32() << 8)
+                    | (data[2].to_u32() << 16)
+                    | (data[3].to_u32() << 24)
+            } else {
+                value_u64.to_u32()
+            }
+            tbl.tokens[token_slot.to_u64()].session_id = sid_val
+            tbl.tokens[token_slot.to_u64()].modified_id = next_token_luid(mut tbl)
+            STATUS_SUCCESS
+        }
+        25 => {
+            if (granted_access & TOKEN_ADJUST_DEFAULT) == 0 {
+                return STATUS_ACCESS_DENIED
+            }
+            let (new_int, _): (Sid, u64) = match Sid.deserialize(data) {
+                .Ok(p) => p
+                .Err(_) => return STATUS_INVALID_SID
+            }
+            if new_int.sub_authority_count != 1 {
+                return STATUS_INVALID_SID
+            }
+            let cur_rid: u32 = tbl.tokens[token_slot.to_u64()].integrity_sid.sub_authorities[0]
+            let new_rid: u32 = new_int.sub_authorities[0]
+            if new_rid > cur_rid
+                && !AccessToken.has_privilege_enabled(
+                    tbl.tokens[token_slot.to_u64()],
+                    Luid.from_u32(SE_TCB_PRIVILEGE),
+                )
+            {
+                return STATUS_PRIVILEGE_NOT_HELD
+            }
+            tbl.tokens[token_slot.to_u64()].integrity_sid = new_int
+            tbl.tokens[token_slot.to_u64()].modified_id = next_token_luid(mut tbl)
+            STATUS_SUCCESS
+        }
+        _ => STATUS_INVALID_INFO_CLASS
+    }
+}
+
+/// NT `NtAdjustTokenClaimsAndDeviceGroups`: updates/adds a claim attribute or resets all claims.
+pub fn TokenTable.adjust_token_claims_and_device_groups(
+    mut tbl: TokenTable,
+    token_slot: u32,
+    granted_access: u32,
+    reset_to_default: bool,
+    attr_name: [u8],
+    attr_value: u64,
+    attr_type: u8,
+    attr_flags: u16,
+) -> Result<u32, u32> {
+    if token_slot.to_u64() >= MAX_TOKENS || !tbl.tokens[token_slot.to_u64()].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if (granted_access & TOKEN_ADJUST_GROUPS) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    if reset_to_default {
+        tbl.tokens[token_slot.to_u64()].claim_count = 0
+        tbl.tokens[token_slot.to_u64()].claims = [TokenSecurityAttr.empty(); 8]
+        tbl.tokens[token_slot.to_u64()].modified_id = next_token_luid(mut tbl)
+        return .Ok(0)
+    }
+    if attr_name.len() == 0 || attr_name.len() > 24 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let name_len: u64 = attr_name.len()
+    for i in 0..MAX_TOKEN_CLAIMS {
+        let c: TokenSecurityAttr = tbl.tokens[token_slot.to_u64()].claims[i]
+        if c.in_use && c.name_len.to_u64() == name_len {
+            let eq: bool = true
+            for k in 0..name_len {
+                if c.name[k] != attr_name[k] {
+                    eq = false
+                    break
+                }
+            }
+            if eq {
+                tbl.tokens[token_slot.to_u64()].claims[i].value_u64 = attr_value
+                tbl.tokens[token_slot.to_u64()].claims[i].value_type = attr_type
+                tbl.tokens[token_slot.to_u64()].claims[i].flags = attr_flags
+                tbl.tokens[token_slot.to_u64()].modified_id = next_token_luid(mut tbl)
+                return .Ok(tbl.tokens[token_slot.to_u64()].claim_count)
+            }
+        }
+    }
+    for i in 0..MAX_TOKEN_CLAIMS {
+        if !tbl.tokens[token_slot.to_u64()].claims[i].in_use {
+            let nm: [u8; 24] = [0; 24]
+            for k in 0..name_len { nm[k] = attr_name[k] }
+            tbl.tokens[token_slot.to_u64()].claims[i] = TokenSecurityAttr {
+                in_use: true,
+                value_type: attr_type,
+                flags: attr_flags,
+                name_len: name_len.to_u8(),
+                pad0: 0,
+                pad1: 0,
+                name: nm,
+                value_u64: attr_value,
+            }
+            tbl.tokens[token_slot.to_u64()].claim_count += 1
+            tbl.tokens[token_slot.to_u64()].modified_id = next_token_luid(mut tbl)
+            return .Ok(tbl.tokens[token_slot.to_u64()].claim_count)
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+/// NT `NtQuerySecurityAttributesToken`: encodes token claim/security attributes.
+/// Wire format: `version:u32(1), reserved:u32(0), count:u32`, followed by entries
+/// `[name_len:u8, value_type:u8, flags:u16, pad:u32, value:u64, name[name_len]]`.
+pub fn TokenTable.query_security_attributes_token(
+    tbl: TokenTable,
+    token_slot: u32,
+    granted_access: u32,
+    filter_name: [u8],
+    mut out: [u8],
+) -> Result<u64, u32> {
+    if token_slot.to_u64() >= MAX_TOKENS || !tbl.tokens[token_slot.to_u64()].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if (granted_access & TOKEN_QUERY) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    if out.len() < 12 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let tok: AccessToken = tbl.tokens[token_slot.to_u64()]
+    let cursor: u64 = 12
+    let matched_count: u32 = 0
+    for i in 0..MAX_TOKEN_CLAIMS {
+        let c: TokenSecurityAttr = tok.claims[i]
+        if !c.in_use { continue }
+        if filter_name.len() > 0 {
+            if c.name_len.to_u64() != filter_name.len() { continue }
+            let eq: bool = true
+            for k in 0..filter_name.len() {
+                if c.name[k] != filter_name[k] {
+                    eq = false
+                    break
+                }
+            }
+            if !eq { continue }
+        }
+        let nlen: u64 = c.name_len.to_u64()
+        let entry_sz: u64 = 16 + nlen
+        if out.len() - cursor < entry_sz {
+            return .Err(STATUS_BUFFER_TOO_SMALL)
+        }
+        out[cursor] = c.name_len
+        out[cursor + 1] = c.value_type
+        out[cursor + 2] = (c.flags & 0xFF).to_u8()
+        out[cursor + 3] = ((c.flags >> 8) & 0xFF).to_u8()
+        put_u32_le(mut out, cursor + 4, 0)
+        put_u64_le(mut out, cursor + 8, c.value_u64)
+        for k in 0..nlen {
+            out[cursor + 16 + k] = c.name[k]
+        }
+        cursor += entry_sz
+        matched_count += 1
+    }
+    put_u32_le(mut out, 0, 1)
+    put_u32_le(mut out, 4, 0)
+    put_u32_le(mut out, 8, matched_count)
+    .Ok(cursor)
+}
+
+priv fn build_default_object_sd(mut dst: [u8]) -> u64 {
+    let sd: SecurityDescriptor = SecurityDescriptor.with_null_dacl(
+        sid_local_system(),
+        sid_administrators(),
+    )
+    match SecurityDescriptor.marshal(sd, mut dst) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+}
+
+/// NT `NtQuerySecurityObject` backed by `TokenTable.object_sds`.
+pub fn TokenTable.query_security_object(
+    tbl: TokenTable,
+    object_id: u64,
+    granted_access: u32,
+    token_slot: u32,
+    security_info: u32,
+    mut out: [u8],
+) -> Result<u64, u32> {
+    if security_info == 0 {
+        return .Ok(0)
+    }
+    if (security_info & ~(QUERY_SECURITY_INFORMATION_MASK | LABEL_SECURITY_INFORMATION)) != 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let want_sacl: bool = (security_info & SACL_SECURITY_INFORMATION) != 0
+    if want_sacl {
+        if (granted_access & ACCESS_SYSTEM_SECURITY) == 0 {
+            return .Err(STATUS_ACCESS_DENIED)
+        }
+        if token_slot.to_u64() >= MAX_TOKENS || !tbl.tokens[token_slot.to_u64()].in_use {
+            return .Err(STATUS_INVALID_HANDLE)
+        }
+        if !AccessToken.has_privilege_enabled(
+            tbl.tokens[token_slot.to_u64()],
+            Luid.from_u32(SE_SECURITY_PRIVILEGE),
+        ) {
+            return .Err(STATUS_PRIVILEGE_NOT_HELD)
+        }
+    }
+    let need_read_ctrl: bool = (security_info & (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION)) != 0
+    if need_read_ctrl && (granted_access & READ_CONTROL) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let query_mask: u32 = security_info & QUERY_SECURITY_INFORMATION_MASK
+    for i in 0..MAX_OBJECT_SDS {
+        if tbl.object_sds[i].in_use && tbl.object_sds[i].object_id == object_id {
+            let slen: u64 = tbl.object_sds[i].sd_len.to_u64()
+            return sd_query_wire(tbl.object_sds[i].sd_bytes[0..slen], query_mask, mut out)
+        }
+    }
+    let def_buf: [u8; 64] = [0; 64]
+    let def_len: u64 = build_default_object_sd(mut def_buf[0..64])
+    sd_query_wire(def_buf[0..def_len], query_mask, mut out)
+}
+
+/// NT `NtSetSecurityObject` backed by `TokenTable.object_sds` with `sd_set_wire` merge.
+pub fn TokenTable.set_security_object(
+    mut tbl: TokenTable,
+    object_id: u64,
+    granted_access: u32,
+    token_slot: u32,
+    security_info: u32,
+    update_wire: [u8],
+) -> u32 {
+    if security_info == 0 {
+        return STATUS_INVALID_PARAMETER
+    }
+    if (security_info & ~(QUERY_SECURITY_INFORMATION_MASK | LABEL_SECURITY_INFORMATION)) != 0 {
+        return STATUS_INVALID_PARAMETER
+    }
+    if (security_info & DACL_SECURITY_INFORMATION) != 0 && (granted_access & WRITE_DAC) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    if (security_info & (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION)) != 0
+        && (granted_access & WRITE_OWNER) == 0
+    {
+        return STATUS_ACCESS_DENIED
+    }
+    if (security_info & SACL_SECURITY_INFORMATION) != 0 {
+        if (granted_access & ACCESS_SYSTEM_SECURITY) == 0 {
+            return STATUS_ACCESS_DENIED
+        }
+        if token_slot.to_u64() >= MAX_TOKENS || !tbl.tokens[token_slot.to_u64()].in_use {
+            return STATUS_INVALID_HANDLE
+        }
+        if !AccessToken.has_privilege_enabled(
+            tbl.tokens[token_slot.to_u64()],
+            Luid.from_u32(SE_SECURITY_PRIVILEGE),
+        ) {
+            return STATUS_PRIVILEGE_NOT_HELD
+        }
+    }
+    if sd_validate_wire(update_wire) is .Err(e) {
+        return e
+    }
+    let merge_mask: u32 = security_info & QUERY_SECURITY_INFORMATION_MASK
+    let merged: [u8; 256] = [0; 256]
+    let found_idx: u64 = MAX_OBJECT_SDS
+    for i in 0..MAX_OBJECT_SDS {
+        if tbl.object_sds[i].in_use && tbl.object_sds[i].object_id == object_id {
+            found_idx = i
+            break
+        }
+    }
+    let merged_len: u64 = 0
+    if found_idx < MAX_OBJECT_SDS {
+        let elen: u64 = tbl.object_sds[found_idx].sd_len.to_u64()
+        merged_len = match sd_set_wire(
+            tbl.object_sds[found_idx].sd_bytes[0..elen],
+            update_wire,
+            merge_mask,
+            mut merged[0..256],
+        ) {
+            .Ok(n) => n
+            .Err(e) => return e
+        }
+    } else {
+        let def_buf: [u8; 64] = [0; 64]
+        let def_len: u64 = build_default_object_sd(mut def_buf[0..64])
+        merged_len = match sd_set_wire(
+            def_buf[0..def_len],
+            update_wire,
+            merge_mask,
+            mut merged[0..256],
+        ) {
+            .Ok(n) => n
+            .Err(e) => return e
+        }
+        for i in 0..MAX_OBJECT_SDS {
+            if !tbl.object_sds[i].in_use {
+                found_idx = i
+                break
+            }
+        }
+        if found_idx >= MAX_OBJECT_SDS {
+            return STATUS_INSUFFICIENT_RESOURCES
+        }
+    }
+    tbl.object_sds[found_idx].in_use = true
+    tbl.object_sds[found_idx].object_id = object_id
+    tbl.object_sds[found_idx].sd_len = merged_len.to_u16()
+    tbl.object_sds[found_idx].sd_bytes = merged
+    STATUS_SUCCESS
+}
+
+/// NT `NtQuerySecurityPolicy`: returns structured policy metadata for known categories.
+pub fn TokenTable.query_security_policy(
+    tbl: TokenTable,
+    category: u32,
+    sub_category: u32,
+    mut out: [u8],
+) -> Result<u64, u32> {
+    if out.len() < 16 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let val0: u32 = 0
+    let val1: u32 = 0
+    match category {
+        1 => {
+            val0 = tbl.audit_log.total_events
+            val1 = 1
+        }
+        2 => {
+            let cached: u32 = 0
+            for i in 0..MAX_SIGNING_CACHE {
+                if tbl.signing_cache[i].in_use { cached += 1 }
+            }
+            val0 = SE_SIGNING_LEVEL_WINDOWS.to_u32()
+            val1 = cached
+        }
+        3 => {
+            val0 = SE_MIN_WELL_KNOWN_PRIVILEGE
+            val1 = SE_MAX_WELL_KNOWN_PRIVILEGE
+        }
+        4 => {
+            let active: u32 = 0
+            for i in 0..MAX_TOKENS {
+                if tbl.tokens[i].in_use { active += 1 }
+            }
+            val0 = active
+            val1 = tbl.current_session_id
+        }
+        _ => return .Err(STATUS_POLICY_OBJECT_NOT_FOUND)
+    }
+    put_u32_le(mut out, 0, category)
+    put_u32_le(mut out, 4, sub_category)
+    put_u32_le(mut out, 8, val0)
+    put_u32_le(mut out, 12, val1)
+    .Ok(16)
+}

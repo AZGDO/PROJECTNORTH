@@ -1,0 +1,413 @@
+namespace north_ke
+
+priv fn ok_u32(r: Result<u32, u32>) -> u32 {
+    match r {
+        .Ok(v) => v,
+        .Err(e) => {
+            assert e == 0xFFFF_FFFEu32
+            0u32
+        }
+    }
+}
+
+priv fn ok_u16(r: Result<u16, u32>) -> u16 {
+    match r {
+        .Ok(v) => v,
+        .Err(e) => {
+            assert e == 0xFFFF_FFFEu32
+            0u16
+        }
+    }
+}
+
+priv fn ok_luid(r: Result<Luid, u32>) -> Luid {
+    match r {
+        .Ok(v) => v,
+        .Err(e) => {
+            assert e == 0xFFFF_FFFEu32
+            Luid { low_part: 0u32, high_part: 0i32 }
+        }
+    }
+}
+
+priv fn ok_pair(r: Result<(u32, u32), u32>) -> (u32, u32) {
+    match r {
+        .Ok(v) => v,
+        .Err(e) => {
+            assert e == 0xFFFF_FFFEu32
+            (0u32, 0u32)
+        }
+    }
+}
+
+priv fn ok_event(r: Result<Event, u32>) -> Event {
+    match r {
+        .Ok(v) => v,
+        .Err(e) => {
+            assert e == 0xFFFF_FFFEu32
+            Event { event_type: 0u32, signaled: false, waiters: [NO_SLOT; 8] }
+        }
+    }
+}
+
+priv fn ok_sem(r: Result<Semaphore, u32>) -> Semaphore {
+    match r {
+        .Ok(v) => v,
+        .Err(e) => {
+            assert e == 0xFFFF_FFFEu32
+            Semaphore { count: 0u32, limit: 1u32, waiters: [NO_SLOT; 8] }
+        }
+    }
+}
+
+priv fn ok_timer(r: Result<Timer, u32>) -> Timer {
+    match r {
+        .Ok(v) => v,
+        .Err(e) => {
+            assert e == 0xFFFF_FFFEu32
+            Timer {
+                timer_type: 0u32,
+                due_tick: NO_DEADLINE,
+                period_ticks: 0u64,
+                tolerable_delay_ticks: 0u64,
+                signaled: false,
+                is_timer2: false,
+                waiters: [NO_SLOT; 8],
+            }
+        }
+    }
+}
+
+test "ntstatus helpers" {
+    assert nt_success(STATUS_SUCCESS)
+    assert nt_success(STATUS_WAIT_0)
+    assert nt_success(STATUS_TIMEOUT)
+    assert nt_success(STATUS_NO_YIELD_PERFORMED)
+    assert !nt_success(STATUS_INVALID_HANDLE)
+    assert nt_error(STATUS_INVALID_HANDLE)
+    assert nt_error(STATUS_MUTANT_NOT_OWNED)
+    assert nt_severity(STATUS_INVALID_HANDLE) == 3u32
+    assert nt_code(STATUS_SEMAPHORE_LIMIT_EXCEEDED) == 0x0047u16
+    assert status_wait_index(2u32) == 2u32
+    assert status_abandoned_index(1u32) == 0x81u32
+}
+
+test "spinlock pushlock fastmutex" {
+    let lk = SpinLock.new()
+    let irql: u8 = IRQL_PASSIVE
+    let high_irql: u8 = IRQL_HIGH
+    assert lk.try_acquire(0u32, mut high_irql) == STATUS_INVALID_PARAMETER
+    assert lk.try_acquire(0u32, mut irql) == STATUS_SUCCESS
+    assert lk.is_held_by(0u32)
+    assert irql == IRQL_DISPATCH
+    // Re-entrant acquisition rejected
+    assert lk.try_acquire(0u32, mut irql) == STATUS_ACCESS_DENIED
+    assert lk.release(1u32, mut irql) == STATUS_MUTANT_NOT_OWNED
+    assert lk.release(0u32, mut irql) == STATUS_SUCCESS
+    assert irql == IRQL_PASSIVE
+    assert !lk.is_held()
+
+    let pl = ExPushLock.new()
+    assert pl.try_acquire_shared() == STATUS_SUCCESS
+    assert pl.try_acquire_shared() == STATUS_SUCCESS
+    assert pl.try_acquire_exclusive(10u32) == STATUS_ACCESS_DENIED
+    assert pl.release_shared() == STATUS_SUCCESS
+    assert pl.release_shared() == STATUS_SUCCESS
+    assert pl.release_shared() == STATUS_MUTANT_NOT_OWNED
+    assert pl.try_acquire_exclusive(10u32) == STATUS_SUCCESS
+    assert pl.is_exclusive()
+    assert pl.try_acquire_shared() == STATUS_ACCESS_DENIED
+    assert pl.release_exclusive(10u32) == STATUS_SUCCESS
+
+    let fm = FastMutex.new()
+    let fm_irql: u8 = IRQL_PASSIVE
+    let disp_irql: u8 = IRQL_DISPATCH
+    assert fm.try_acquire(4u32, mut disp_irql) == STATUS_INVALID_PARAMETER
+    assert fm.try_acquire(4u32, mut fm_irql) == STATUS_SUCCESS
+    assert fm_irql == IRQL_APC
+    assert fm.try_acquire(8u32, mut fm_irql) == STATUS_ACCESS_DENIED
+    assert fm.contention == 1u32
+    assert fm.release(4u32, mut fm_irql) == STATUS_SUCCESS
+    assert fm_irql == IRQL_PASSIVE
+}
+
+test "scheduler priority round-robin suspend alert" {
+    let s = Scheduler.new()
+    let low = ok_u32(s.spawn(4u8, 2u32))
+    let high = ok_u32(s.spawn(20u8, 1u32))
+    let peer = ok_u32(s.spawn(20u8, 2u32))
+    assert s.schedule_next() == .Ok(high)
+    assert s.tick_preemptive() == .Ok(peer)
+    assert s.thread_state(high) == .Ok(.Ready)
+    assert s.yield_current() == .Ok(high)
+    // Suspend / resume
+    assert s.suspend(high) == .Ok(1u32)
+    assert s.current_thread() == NO_SLOT
+    assert s.schedule_next() == .Ok(peer)
+    assert s.resume(high) == .Ok(1u32)
+    // Alert latched then consumed by test_alert
+    assert s.alert(low) == STATUS_SUCCESS
+    assert s.test_alert(low) == STATUS_ALERTED
+    assert s.test_alert(low) == STATUS_SUCCESS
+    // Alert wakes alertable wait immediately
+    assert s.block_current_with_deadline(100u64, true) == .Ok(high)
+    assert s.alert(peer) == STATUS_SUCCESS
+    assert s.threads[peer].wait_status == STATUS_ALERTED
+    assert s.thread_state(peer) == .Ok(.Ready)
+    // Delay and timeout wake
+    assert s.delay_current(10u64, 5u64, false) == STATUS_SUCCESS
+    assert s.wake_expired(14u64) == 0u32
+    assert s.wake_expired(15u64) == 1u32
+    assert s.threads[high].wait_status == STATUS_TIMEOUT
+}
+
+test "kernel and preemptive thread tables" {
+    let kt = KernelThreadTable.new()
+    let boot = ok_u32(kt.bootstrap(8u8, 2u32))
+    assert boot == 0u32
+    assert kt.bootstrap(8u8, 2u32) == .Err(STATUS_INVALID_PARAMETER)
+    assert kt.spawn_kernel_thread(8u8, 2u32, 0x2001u64, 4096u64, 0x1000u64) == .Err(STATUS_INVALID_PARAMETER)
+    let w = ok_u32(kt.spawn_kernel_thread(8u8, 2u32, 0x3000u64, 4096u64, 0x1000u64))
+    let pair = ok_pair(kt.select_yield_pair())
+    assert pair.0 == boot && pair.1 == w
+
+    let pt = PreemptiveThreadTable.new()
+    let pboot = ok_u32(pt.bootstrap(8u8, 1u32))
+    let pwork = ok_u32(pt.spawn_kernel_thread(8u8, 1u32, 0x5000u64, 4096u64))
+    assert pt.timer_interrupt_frame(0x7000u64) == .Ok(0x5000u64 - PREEMPTIVE_FRAME_BYTES)
+    assert pt.frame_rsp[pboot] == 0x7000u64
+    assert pt.timer_interrupt_frame(pt.frame_rsp[pwork]) == .Ok(0x7000u64)
+}
+
+test "events semaphores mutants timers" {
+    let s = Scheduler.new()
+    let t0 = ok_u32(s.spawn(8u8, 4u32))
+    let t1 = ok_u32(s.spawn(8u8, 4u32))
+    assert s.schedule_next() == .Ok(t0)
+
+    // Notification event wakes all and stays signaled
+    let ne = ok_event(Event.new(EVENT_TYPE_NOTIFICATION, false))
+    assert ne.wait(mut s) == STATUS_PENDING
+    assert s.current_thread() == t1
+    assert ne.wait(mut s) == STATUS_PENDING
+    assert ne.waiter_count() == 2u32
+    let (prev_n, woke_n) = ne.set_previous(mut s)
+    assert !prev_n && woke_n == 2u32 && ne.is_signaled()
+    assert ne.reset() && !ne.is_signaled()
+
+    // Synchronization event wakes one and clears; pulse leaves unsignaled
+    assert s.schedule_next() == .Ok(t0)
+    let se = ok_event(Event.new(EVENT_TYPE_SYNCHRONIZATION, false))
+    assert se.wait(mut s) == STATUS_PENDING
+    assert se.wait(mut s) == STATUS_PENDING
+    let (prev_p, woke_p) = se.pulse(mut s)
+    assert !prev_p && woke_p == 1u32 && !se.is_signaled()
+    assert se.waiter_count() == 1u32
+    let _ = se.set(mut s)
+    assert se.waiter_count() == 0u32 && !se.is_signaled()
+
+    // Semaphore limit checks and FIFO wake
+    assert Semaphore.new(3u32, 2u32) == .Err(STATUS_INVALID_PARAMETER)
+    assert Semaphore.new(0u32, 0u32) == .Err(STATUS_INVALID_PARAMETER)
+    let sem = ok_sem(Semaphore.new(1u32, 2u32))
+    assert s.schedule_next() == .Ok(t0)
+    assert sem.wait(mut s) == STATUS_WAIT_0
+    assert sem.count == 0u32
+    assert sem.wait(mut s) == STATUS_PENDING
+    assert sem.release(mut s, 0u32) == .Err(STATUS_INVALID_PARAMETER)
+    assert sem.release(mut s, 3u32) == .Err(STATUS_SEMAPHORE_LIMIT_EXCEEDED)
+    assert sem.release(mut s, 1u32) == .Ok(0u32)
+    assert sem.count == 0u32
+
+    // Mutant recursion, not-owned, abandonment one-shot
+    let m = Mutant.new()
+    assert s.yield_current() == .Ok(t0)
+    assert m.wait(mut s) == STATUS_WAIT_0
+    assert m.wait(mut s) == STATUS_WAIT_0
+    assert m.recursion == 2u32
+    assert m.signal_count() == -1i32
+    assert m.release_previous(t1, mut s) == .Err(STATUS_MUTANT_NOT_OWNED)
+    assert m.release_previous(t0, mut s) == .Ok(-1i32)
+    assert m.recursion == 1u32
+    assert m.abandon(t0, mut s) == .Ok(false)
+    assert m.wait(mut s) == STATUS_ABANDONED_WAIT_0
+    assert m.wait(mut s) == STATUS_WAIT_0
+    assert m.release_previous(t0, mut s) == .Ok(-1i32)
+    assert m.release_previous(t0, mut s) == .Ok(0i32)
+    assert m.owner == NO_SLOT
+
+    // Timer & Timer2 periodic expiration and cancel
+    let tm = ok_timer(Timer.new_timer2(TIMER_TYPE_NOTIFICATION))
+    assert tm.set_timer2(10u64, 5u64, 5u64, 2u64) == .Ok(false)
+    assert tm.remaining_ticks(12u64) == 3u64
+    assert !tm.expire_due(14u64, mut s)
+    assert tm.expire_due(15u64, mut s)
+    assert tm.signaled && tm.due_tick == 20u64
+    assert tm.cancel()
+    assert !tm.is_armed()
+}
+
+test "multiwait and signal_and_wait" {
+    let b = DispatcherBank.new()
+    let s = Scheduler.new()
+    let mt = MultiWaitTable.new()
+    let t0 = ok_u32(s.spawn(8u8, 4u32))
+    let t1 = ok_u32(s.spawn(8u8, 4u32))
+    assert s.schedule_next() == .Ok(t0)
+
+    let e0 = ok_u32(b.alloc_event(EVENT_TYPE_NOTIFICATION, false))
+    let e1 = ok_u32(b.alloc_event(EVENT_TYPE_SYNCHRONIZATION, false))
+    let sem0 = ok_u32(b.alloc_semaphore(0u32, 2u32))
+    let refs = [WaitObjectRef.event(e0), WaitObjectRef.event(e1)]
+
+    // Validation errors
+    let bad_empty: [WaitObjectRef; 0] = []
+    assert wait_for_multiple_objects(mut b, mut s, mut mt, bad_empty, WAIT_ANY, false, 0u64, 10u64) == STATUS_INVALID_PARAMETER_1
+    assert wait_for_multiple_objects(mut b, mut s, mut mt, refs, 99u32, false, 0u64, 10u64) == STATUS_INVALID_PARAMETER_3
+    let dup = [WaitObjectRef.event(e0), WaitObjectRef.event(e0)]
+    assert wait_for_multiple_objects(mut b, mut s, mut mt, dup, WAIT_ANY, false, 0u64, 10u64) == STATUS_INVALID_PARAMETER
+    assert wait_for_multiple_objects(mut b, mut s, mut mt, refs, WAIT_ANY, false, 0u64, 0u64) == STATUS_TIMEOUT
+
+    // Blocking WAIT_ANY woken by e1, cleans stale e0 waiter
+    assert wait_for_multiple_objects(mut b, mut s, mut mt, refs, WAIT_ANY, false, 0u64, 50u64) == STATUS_PENDING
+    assert mt.active_count() == 1u32
+    assert b.events[e0].waiter_count() == 1u32
+    assert b.events[e1].waiter_count() == 1u32
+    let _ = b.events[e1].set(mut s)
+    assert complete_multiwait_wakeups(mut b, s, mut mt) == 1u32
+    assert mt.active_count() == 0u32
+    assert b.events[e0].waiter_count() == 0u32
+
+    // WAIT_ALL immediate satisfaction
+    let _ = b.events[e0].set(mut s)
+    let _ = b.events[e1].set(mut s)
+    assert s.yield_current() == .Ok(t0)
+    assert wait_for_multiple_objects(mut b, mut s, mut mt, refs, WAIT_ALL, false, 0u64, 10u64) == STATUS_WAIT_0
+    assert !b.events[e1].is_signaled()
+
+    // Timeout expiry cleans up registration and waiters
+    let _ = b.events[e0].reset()
+    assert wait_for_multiple_objects(mut b, mut s, mut mt, refs, WAIT_ANY, false, 10u64, 5u64) == STATUS_PENDING
+    assert expire_multiwait_timeouts(mut b, mut s, mut mt, 14u64) == 0u32
+    assert expire_multiwait_timeouts(mut b, mut s, mut mt, 15u64) == 1u32
+    assert mt.active_count() == 0u32
+    assert b.events[e0].waiter_count() == 0u32
+    assert s.threads[t0].wait_status == STATUS_TIMEOUT
+
+    // NtSignalAndWaitForSingleObject: signals e0, acquires sem0 after release
+    let _ = b.semaphores[sem0].release(mut s, 1u32)
+    assert s.yield_current() == .Ok(t0)
+    assert signal_and_wait_for_single_object(mut b, mut s, WaitObjectRef.event(e0), WaitObjectRef.semaphore(sem0), false, 0u64, 10u64) == STATUS_WAIT_0
+    assert b.events[e0].is_signaled()
+    assert b.semaphores[sem0].count == 0u32
+    let _ = t1
+}
+
+test "executive primitives" {
+    let la = LuidAllocator.new()
+    let l1 = ok_luid(la.allocate())
+    let l2 = ok_luid(la.allocate())
+    assert l1.low_part + 1u32 == l2.low_part
+
+    let ua = UuidAllocator.new(0x1122_3344u32, 0x5566u16)
+    let u1 = ua.allocate()
+    let u2 = ua.allocate()
+    assert u1.data1 != u2.data1
+    assert (u1.data3 & 0xF000u16) == 0x4000u16
+
+    let at = AtomTable.new()
+    let a1 = ok_u16(at.add(b"NorthAtom"))
+    let a2 = ok_u16(at.add(b"northatom"))
+    assert a1 == a2
+    assert at.find(b"NORTHATOM") == .Ok(a1)
+    assert at.query(a1) == .Ok((2u32, 9u8))
+    assert at.delete(a1) == STATUS_SUCCESS
+    assert at.query(a1) == .Ok((1u32, 9u8))
+    assert at.delete(a1) == STATUS_SUCCESS
+    assert at.find(b"NorthAtom") == .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+
+    let clk = SystemClock.new()
+    let t0 = clk.query_system_time()
+    clk.advance_ticks(42u64)
+    assert clk.query_system_time() == t0 + 42u64
+    let (pc, freq) = clk.query_performance_counter()
+    assert pc == 420_000u64 && freq == PERF_FREQUENCY_10MHZ
+
+    assert ProcessorNumber.is_valid(ProcessorNumber.bsp(), 1u8)
+    assert !ProcessorNumber.is_valid(ProcessorNumber.bsp(), 0u8)
+
+    let df = DebugFilterTable.new()
+    assert df.set(2u32, 3u32, true) == STATUS_SUCCESS
+    assert df.query(2u32, 3u32) == .Ok(true)
+    assert df.query(2u32, 4u32) == .Ok(false)
+    assert df.query(99u32, 0u32) == .Err(STATUS_INVALID_PARAMETER)
+
+    assert validate_hard_error(STATUS_UNSUCCESSFUL, 2u32, 3u32) == .Ok(HARDERROR_RESPONSE_OK)
+    assert validate_hard_error(STATUS_UNSUCCESSFUL, 5u32, 3u32) == .Err(STATUS_INVALID_PARAMETER_2)
+    assert validate_hard_error(STATUS_UNSUCCESSFUL, 1u32, 99u32) == .Err(STATUS_INVALID_PARAMETER_5)
+
+    // AtomTable.add_ex pinned + NT-KE-0028 query_basic_info
+    let pinned = ok_u16(at.add_ex(b"Pin", 1u8))
+    assert at.delete(pinned) == STATUS_SUCCESS
+    assert at.find(b"Pin") == .Ok(pinned)
+    let abuf: [u8; 32] = [0u8; 32]
+    let (ast, alen) = at.query_basic_info(pinned, 32u64, mut abuf)
+    assert ast == STATUS_SUCCESS && alen == 12u64
+    assert abuf[0] == 1u8 && abuf[2] == 1u8 && abuf[4] == 6u8
+    assert abuf[6] == 'P' && abuf[8] == 'i' && abuf[10] == 'n'
+    let (short_st, need) = at.query_basic_info(pinned, 4u64, mut abuf)
+    assert short_st == STATUS_INFO_LENGTH_MISMATCH && need == 12u64
+    let (bad_st, _) = at.query_basic_info(0xC01Fu16, 32u64, mut abuf)
+    assert bad_st == STATUS_INVALID_HANDLE
+
+    // Timer resolution clamp & release
+    assert clk.set_timer_resolution(1000u32, true) == 5_000u32
+    assert clk.set_timer_resolution(500_000u32, true) == 156_250u32
+    assert clk.set_timer_resolution(0u32, false) == 156_250u32
+    assert clk.set_timer_resolution(0u32, false) == 156_250u32
+    assert clk.resolution_requests == 0u32
+
+    // UUID seed update
+    ua.set_seed(0xAABB_CCDDu32, 0xEEFFu16)
+    let u3 = ua.allocate()
+    assert u3.data4[2] == 0xEEu8 && u3.data4[3] == 0xFFu8
+    assert u3.data4[4] == 0xAAu8 && u3.data4[7] == 0xDDu8
+}
+
+test "event set boost priority" {
+    let s = Scheduler.new()
+    let low = ok_u32(s.spawn(4u8, 4u32))
+    let high = ok_u32(s.spawn(10u8, 4u32))
+    assert s.schedule_next() == .Ok(high)
+    let ev = ok_event(Event.new(EVENT_TYPE_NOTIFICATION, false))
+    assert s.yield_current() == .Ok(high)
+    assert s.suspend(high) == .Ok(1u32)
+    assert s.schedule_next() == .Ok(low)
+    assert ev.wait(mut s) == STATUS_PENDING
+    let (prev, woke) = ev.set_boost(mut s, 2u8)
+    assert !prev && woke == 1u32
+    assert s.threads[low].priority == 6u8
+    assert s.threads[low].state is .Ready
+}
+
+test "struct layout sizes" {
+    assert std.mem.size_of<Luid>() == 8u64
+    assert std.mem.size_of<Uuid>() == 16u64
+    assert std.mem.size_of<ProcessorNumber>() == 4u64
+    assert std.mem.size_of<SpinLock>() == 16u64
+    assert std.mem.size_of<ExPushLock>() == 40u64
+    assert std.mem.size_of<FastMutex>() == 12u64
+    assert std.mem.size_of<ThreadControlBlock>() == 56u64
+    assert std.mem.size_of<Scheduler>() == 920u64
+    assert std.mem.size_of<KernelThreadTable>() == 1560u64
+    assert std.mem.size_of<PreemptiveThreadTable>() == 1048u64
+    assert std.mem.size_of<Event>() == 40u64
+    assert std.mem.size_of<Semaphore>() == 40u64
+    assert std.mem.size_of<Mutant>() == 44u64
+    assert std.mem.size_of<Timer>() == 64u64
+    assert std.mem.size_of<DispatcherBank>() == 3072u64
+    assert std.mem.size_of<MultiWaitTable>() == 1408u64
+    assert std.mem.size_of<AtomTable>() == 1408u64
+    assert std.mem.size_of<SystemClock>() == 56u64
+    assert std.mem.size_of<DebugFilterTable>() == 72u64
+}

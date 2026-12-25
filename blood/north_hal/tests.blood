@@ -1,0 +1,527 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Comprehensive host test suite for north_hal pure x86-64 HAL primitives.
+
+namespace north_hal.tests
+
+priv fn fix_acpi_checksum(mut data: [u8], len: u64, checksum_offset: u64) {
+    data[checksum_offset] = 0
+    let sum = north_hal.acpi.checksum_sum(data, 0, len)
+    let fix: u8 = wrap_neg_u8(sum)
+    data[checksum_offset] = fix
+}
+
+@overflow(wrap)
+priv fn wrap_neg_u8(x: u8) -> u8 {
+    0 - x
+}
+
+priv fn put_u16_le(mut data: [u8], offset: u64, value: u16) {
+    data[offset] = (value & 0xFF).to_u8()
+    data[offset + 1] = ((value >> 8) & 0xFF).to_u8()
+}
+
+priv fn put_u32_le(mut data: [u8], offset: u64, value: u32) {
+    let v = value.to_u64()
+    for i in 0..4 {
+        data[offset + i] = ((v >> (i * 8)) & 0xFF).to_u8()
+    }
+}
+
+priv fn put_u64_le(mut data: [u8], offset: u64, value: u64) {
+    for i in 0..8 {
+        data[offset + i] = ((value >> (i * 8)) & 0xFF).to_u8()
+    }
+}
+
+priv fn bytes_eq(buf: [u8], len: u64, expected: str) -> bool {
+    if len != expected.len() {
+        return false
+    }
+    for i in 0..len {
+        if buf[i] != expected.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+test "irql ordering and predicates" {
+    assert north_hal.IRQL_PASSIVE.raw == 0
+    assert north_hal.IRQL_APC.raw == 1
+    assert north_hal.IRQL_DISPATCH.raw == 2
+    assert north_hal.IRQL_DIRQL_BASE.raw == 3
+    assert north_hal.IRQL_CLOCK.raw == 13
+    assert north_hal.IRQL_IPI.raw == 14
+    assert north_hal.IRQL_HIGH.raw == 15
+
+    assert north_hal.IRQL_PASSIVE.is_valid()
+    assert north_hal.IRQL_HIGH.is_valid()
+    assert !north_hal.Irql.new(16).is_valid()
+    assert !north_hal.IRQL_APC.is_dispatch_or_above()
+    assert north_hal.IRQL_DISPATCH.is_dispatch_or_above()
+    assert north_hal.IRQL_DIRQL_BASE.is_dirql()
+    assert north_hal.IRQL_DIRQL_MAX.is_dirql()
+    assert !north_hal.IRQL_CLOCK.is_dirql()
+    assert north_hal.Irql.can_preempt(north_hal.IRQL_IPI, north_hal.IRQL_CLOCK)
+    assert !north_hal.Irql.can_preempt(north_hal.IRQL_APC, north_hal.IRQL_DISPATCH)
+}
+
+test "cpuid feature decoder" {
+    let basic0 = north_hal.CpuidResult { eax: 7, ebx: 0, ecx: 0, edx: 0 }
+    let basic1 = north_hal.CpuidResult {
+        eax: 0,
+        ebx: 0,
+        ecx: (1 << 17) | (1 << 21) | (1 << 24) | (1 << 26) | (1 << 27) | (1 << 28),
+        edx: (1 << 4) | (1 << 6) | (1 << 9) | (1 << 13) | (1 << 25) | (1 << 26),
+    }
+    let basic7 = north_hal.CpuidResult {
+        eax: 0,
+        ebx: (1 << 0) | (1 << 5) | (1 << 7) | (1 << 10) | (1 << 20),
+        ecx: 0,
+        edx: 0,
+    }
+    let ext0 = north_hal.CpuidResult { eax: 0x8000_0007, ebx: 0, ecx: 0, edx: 0 }
+    let ext1 = north_hal.CpuidResult { eax: 0, ebx: 0, ecx: 0, edx: (1 << 11) | (1 << 20) | (1 << 29) }
+    let ext7 = north_hal.CpuidResult { eax: 0, ebx: 0, ecx: 0, edx: (1 << 8) }
+
+    let feats = north_hal.decode_cpuid_features(basic0, basic1, basic7, ext0, ext1, ext7)
+    assert feats.has(.Sse)
+    assert feats.has(.Sse2)
+    assert feats.has(.Avx)
+    assert feats.has(.Avx2)
+    assert !feats.has(.Avx512)
+    assert feats.has(.Xsave)
+    assert feats.has(.Osxsave)
+    assert feats.has(.Pae)
+    assert feats.has(.Pge)
+    assert feats.has(.Nx)
+    assert feats.has(.LongMode)
+    assert feats.has(.Syscall)
+    assert feats.has(.Apic)
+    assert feats.has(.X2Apic)
+    assert feats.has(.Fsgsbase)
+    assert feats.has(.Smep)
+    assert feats.has(.Smap)
+    assert feats.has(.Tsc)
+    assert feats.has(.TscDeadline)
+    assert feats.has(.InvariantTsc)
+    assert feats.has(.Pcid)
+    assert feats.has(.Invpcid)
+}
+
+test "struct sizes and alignments match x86-64 ABI" {
+    assert std.mem.size_of<north_hal.BootMemoryDescriptor>() == 24
+    assert std.mem.size_of<north_hal.cpu_tables.TaskStateSegment>() == 104
+    assert std.mem.size_of<north_hal.cpu_tables.KernelGdt>() == 64
+    assert std.mem.size_of<north_hal.cpu_tables.Tss64Descriptor>() == 16
+    assert std.mem.size_of<north_hal.cpu_tables.InterruptGateDescriptor>() == 16
+    assert std.mem.size_of<north_hal.cpu_tables.InterruptDescriptorTable>() == 4096
+    assert std.mem.size_of<north_hal.cpu_tables.DescriptorTablePointer>() == 10
+    assert std.mem.size_of<north_hal.cpu_local.CpuLocalState>() == 64
+    assert std.mem.align_of<north_hal.cpu_local.CpuLocalState>() == 64
+    assert std.mem.size_of<north_hal.context.KernelContext>() == 72
+    assert std.mem.size_of<north_hal.context.SwitchContextWord>() == 8
+    assert std.mem.align_of<north_hal.context.SwitchContextWord>() == 8
+    assert std.mem.size_of<north_hal.context.TrapFrame>() == 160
+    assert std.mem.size_of<north_hal.paging.PageTable>() == 4096
+    assert std.mem.align_of<north_hal.paging.PageTable>() == 4096
+}
+
+test "boot memory descriptor helpers" {
+    let d = north_hal.BootMemoryDescriptor.new(0x10_0000, 16, .Usable)
+    assert d.byte_len() == 65536
+    assert d.physical_end() == 0x11_0000
+    assert north_hal.boot_memory_kind_to_u32(.Bad) == 8
+    assert north_hal.boot_memory_kind_from_u32(5) is .Some(.KernelImage)
+    assert north_hal.boot_memory_kind_from_u32(99) is .None
+}
+
+test "gdt tss idt and descriptor pointer encoding" {
+    let tss = north_hal.cpu_tables.TaskStateSegment.new()
+    assert tss.iomap_base() == 104
+    tss.set_rsp0(0x1122_3344_5566_7788)
+    assert tss.rsp0() == 0x1122_3344_5566_7788
+    assert tss.set_ist(1, 0xAABB_CCDD_EEFF_0011) is .Ok(_)
+    assert tss.set_ist(7, 0xFEED_FACE_CAFE_BEEF) is .Ok(_)
+    assert tss.set_ist(0, 1) is .Err(.InvalidIst)
+    assert tss.set_ist(8, 1) is .Err(.InvalidIst)
+    assert tss.ist(1) is .Ok(0xAABB_CCDD_EEFF_0011)
+    assert tss.ist(7) is .Ok(0xFEED_FACE_CAFE_BEEF)
+
+    let tss_addr: u64 = 0xFFFF_8000_0012_3450
+    let gdt = north_hal.cpu_tables.KernelGdt.new(tss_addr)
+    assert north_hal.cpu_tables.validate_kernel_gdt(gdt, tss_addr)
+    assert !north_hal.cpu_tables.validate_kernel_gdt(gdt, tss_addr + 0x1000)
+
+    let gdt_ptr = north_hal.cpu_tables.KernelGdt.pointer(0x20_0000)
+    assert gdt_ptr.limit() == 63
+    assert gdt_ptr.base() == 0x20_0000
+
+    let idt = north_hal.cpu_tables.InterruptDescriptorTable.new()
+    assert idt.set_exception(north_hal.cpu_tables.VEC_DIVIDE_ERROR, 0x1122_3344_5566_7788, 0) is .Ok(_)
+    assert idt.set_int3(0x8000_1000) is .Ok(_)
+    assert idt.set_double_fault(0x8000_2000, 1) is .Ok(_)
+    assert idt.set_double_fault(0x8000_2000, 0) is .Err(.InvalidIst)
+    assert idt.set_page_fault(0x8000_3000, 2) is .Ok(_)
+    assert idt.set_irq(0x40, 0x8000_4000) is .Ok(_)
+
+    let div_gate = idt.gates[0]
+    assert north_hal.cpu_tables.validate_idt_gate(div_gate)
+    assert div_gate.handler() == 0x1122_3344_5566_7788
+    assert div_gate.dpl() == 0
+    assert div_gate.is_present()
+    assert div_gate.gate_type() == north_hal.cpu_tables.GATE_TYPE_INTERRUPT
+
+    let int3_gate = idt.gates[3]
+    assert int3_gate.dpl() == 3
+    assert int3_gate.gate_type() == north_hal.cpu_tables.GATE_TYPE_TRAP
+    assert idt.gates[8].ist == 1
+    assert idt.gates[14].ist == 2
+
+    let idt_ptr = north_hal.cpu_tables.InterruptDescriptorTable.pointer(0x30_0000)
+    assert idt_ptr.limit() == 4095
+    assert idt_ptr.base() == 0x30_0000
+}
+
+test "cpu local state and msr constants" {
+    assert north_hal.cpu_local.IA32_FS_BASE == 0xC000_0100
+    assert north_hal.cpu_local.IA32_GS_BASE == 0xC000_0101
+    assert north_hal.cpu_local.IA32_KERNEL_GS_BASE == 0xC000_0102
+
+    let state = north_hal.cpu_local.CpuLocalState.new(0xFFFF_8000_0001_0000, 0xFFFF_8000_0002_0000, 0)
+    assert state.has_valid_self()
+    state.record_syscall()
+    state.record_syscall()
+    assert state.syscall_count == 2
+    assert state.set_irql(2)
+    assert state.current_irql == 2
+    assert !state.set_irql(16)
+    state.enter_nested()
+    assert state.nested_entries == 1
+    state.leave_nested()
+    assert state.nested_entries == 0
+
+    let stack = north_hal.cpu_local.KernelStack.new(0x1000, 0x4000)
+    assert stack.top() == 0x5000
+    assert stack.contains_rsp(0x4FFF)
+    assert !stack.contains_rsp(0x5000)
+    assert stack.is_16byte_aligned()
+}
+
+test "context and trap frame initialization" {
+    let kctx_res = north_hal.context.KernelContext.init_kernel_thread(0x10_0000, 0x4000, 0xDEAD_BEEF)
+    let .Ok(kctx) = kctx_res else { assert false; return }
+    assert kctx.rsp == 0x0F_FFF8
+    assert kctx.rip == 0xDEAD_BEEF
+    assert kctx.rflags == 0x202
+    assert north_hal.context.KernelContext.init_kernel_thread(0x10_0001, 0x4000, 1) is .Err(.MisalignedStack)
+    assert north_hal.context.KernelContext.init_kernel_thread(0x10_0000, 32, 1) is .Err(.StackTooSmall)
+
+    let kframe_res = north_hal.context.TrapFrame.init_kernel(0x20_0000, 0x4000, 0xFEED_FACE, 0x08, 0x10, 0x202)
+    let .Ok(kframe) = kframe_res else { assert false; return }
+    assert !kframe.is_user_mode()
+    assert kframe.cs == 0x08
+    assert kframe.ss == 0x10
+    assert kframe.rip == 0xFEED_FACE
+
+    let uframe_res = north_hal.context.TrapFrame.init_user(0x100_0000_2000, 0x100_0000_0000, 0x38, 0x30, 0x11, 0x22)
+    let .Ok(uframe) = uframe_res else { assert false; return }
+    assert uframe.is_user_mode()
+    assert uframe.cs == 0x3B
+    assert uframe.ss == 0x33
+    assert uframe.rcx == 0x11
+    assert uframe.rdx == 0x22
+
+    let words: [u64; 64] = [0; 64]
+    let base: u64 = 0x50_0000
+    let frame_ptr = north_hal.context.write_trap_frame_to_stack(mut words, base, kframe)
+    let .Ok(fp) = frame_ptr else { assert false; return }
+    assert fp == (base + 512 - 8 - 160)
+    assert words[64 - 1 - 20 + 15] == 0xFEED_FACE
+    assert words[64 - 1 - 20 + 16] == 0x08
+    assert words[64 - 1 - 20 + 19] == 0x10
+
+    let sw_words: [u64; 64] = [0xAA; 64]
+    let sw = north_hal.context.init_switch_stack_words(mut sw_words, base, 0xCAFE_BABE)
+    let .Ok(sw_ctx) = sw else { assert false; return }
+    assert sw_ctx.rsp == (base + 512 - 8 - 56)
+    assert sw_words[62] == 0xCAFE_BABE
+    assert sw_words[61] == 0
+    assert sw_words[56] == 0
+}
+
+test "syscall msr builders and validators" {
+    let efer = north_hal.syscall.efer_long_mode_value()
+    assert north_hal.syscall.validate_efer_syscall(efer)
+    assert !north_hal.syscall.validate_efer_syscall(north_hal.syscall.EFER_LME | north_hal.syscall.EFER_LMA)
+
+    let star = north_hal.syscall.star_value(0x08, 0x28)
+    assert star == 0x0028_0008_0000_0000
+    assert north_hal.syscall.star_syscall_cs(star) == 0x08
+    assert north_hal.syscall.star_sysret_base(star) == 0x28
+    assert north_hal.syscall.validate_star(star, 0x30, 0x38)
+    assert !north_hal.syscall.validate_star(star | 1, 0x30, 0x38)
+
+    assert north_hal.syscall.is_valid_lstar(0xFFFF_8000_0010_0000)
+    assert !north_hal.syscall.is_valid_lstar(0)
+    assert !north_hal.syscall.is_valid_lstar(0x0000_8000_0000_0000)
+
+    let sfmask = north_hal.syscall.sfmask_value(true, true, true, true)
+    assert sfmask == north_hal.syscall.DEFAULT_SFMASK
+    assert north_hal.syscall.validate_sfmask(sfmask)
+    assert !north_hal.syscall.validate_sfmask(north_hal.syscall.PROOF_SFMASK)
+}
+
+test "paging indices canonical check 2m identity map 4k pool and pf decode" {
+    let addr: u64 = 0xFFFF_8000_4020_3456
+    assert north_hal.paging.is_canonical_address(addr)
+    assert !north_hal.paging.is_canonical_address(0x0000_8000_0000_0000)
+    assert north_hal.paging.pml4_index(addr) == 256
+    assert north_hal.paging.pdpt_index(addr) == 1
+    assert north_hal.paging.pd_index(addr) == 1
+    assert north_hal.paging.pt_index(addr) == 3
+    assert north_hal.paging.page_offset(addr) == 0x456
+
+    let pml4 = north_hal.paging.PageTable.zeroed()
+    let pdpt = north_hal.paging.PageTable.zeroed()
+    let pd = north_hal.paging.PageTable.zeroed()
+    assert north_hal.paging.initialize_identity_2m(
+        mut pml4,
+        mut pdpt,
+        mut pd,
+        0x2000,
+        0x3000,
+        0,
+        north_hal.paging.PAGE_SIZE_2M * 2,
+    ) is .Ok(_)
+    assert pml4.entries[0] == (0x2000 | north_hal.paging.PAGE_PRESENT | north_hal.paging.PAGE_WRITABLE)
+    assert pd.entries[0] == (north_hal.paging.PAGE_PRESENT | north_hal.paging.PAGE_WRITABLE | north_hal.paging.PAGE_LARGE)
+    assert pd.entries[1] == (north_hal.paging.PAGE_SIZE_2M | north_hal.paging.PAGE_PRESENT | north_hal.paging.PAGE_WRITABLE | north_hal.paging.PAGE_LARGE)
+
+    let plan_res = north_hal.paging.plan_identity_map_2m(0x20_1000, 0x30_0000)
+    let .Ok(plan) = plan_res else { assert false; return }
+    assert plan.aligned_start == 0x20_0000
+    assert plan.aligned_end == 0x60_0000
+    assert plan.page_count_2m == 2
+
+    // 4 KiB map / translate / protect / unmap on a caller-provided table pool.
+    let pool_base: u64 = 0x10_0000
+    let pool_res = north_hal.paging.TablePoolState.new(pool_base, 8)
+    let .Ok(pool) = pool_res else { assert false; return }
+    let z = north_hal.paging.PageTable.zeroed()
+    let tables: [north_hal.paging.PageTable; 8] = [z; 8]
+
+    let va: u64 = 0xC000_0000
+    let pa: u64 = 0x5555_0000
+    assert north_hal.paging.map_small_page_pool(mut pool, mut tables, 0, va, pa, true, true, true) is .Ok(_)
+    assert pool.next_free == 4
+    // Duplicate map conflicts
+    assert north_hal.paging.map_small_page_pool(mut pool, mut tables, 0, va, pa, true, true, true) is .Err(.MappingConflict)
+    // Non-canonical rejected
+    assert north_hal.paging.map_small_page_pool(mut pool, mut tables, 0, 0x0000_8000_0000_0000, pa, false, true, true) is .Err(.NonCanonicalAddress)
+
+    let tr_res = north_hal.paging.translate_pool(pool, tables, 0, va + 0x123)
+    let .Ok(.Some(tr)) = tr_res else { assert false; return }
+    assert tr.physical_address == pa + 0x123
+    assert tr.page_size == 4096
+    assert tr.user_accessible
+    assert tr.writable
+    assert tr.executable
+
+    assert north_hal.paging.protect_small_page_pool(pool, mut tables, 0, va, false, false, false) is .Ok(.Some(_))
+    let restricted_res = north_hal.paging.translate_pool(pool, tables, 0, va)
+    let .Ok(.Some(restricted)) = restricted_res else { assert false; return }
+    assert !restricted.user_accessible
+    assert !restricted.writable
+    assert !restricted.executable
+
+    let unmap_res = north_hal.paging.unmap_small_page_pool(pool, mut tables, 0, va)
+    let .Ok(.Some(unmapped_pa)) = unmap_res else { assert false; return }
+    assert unmapped_pa == pa
+    assert north_hal.paging.translate_pool(pool, tables, 0, va) is .Ok(.None)
+
+    // Page-fault error code decoder.
+    let pf = north_hal.paging.decode_page_fault_error(
+        north_hal.paging.PF_ERR_PRESENT | north_hal.paging.PF_ERR_WRITE | north_hal.paging.PF_ERR_USER | north_hal.paging.PF_ERR_INSN_FETCH
+    )
+    assert pf.present
+    assert pf.write
+    assert pf.user
+    assert !pf.reserved
+    assert pf.insn_fetch
+}
+
+test "acpi rsdp xsdt madt and hpet parsing" {
+    // RSDP v2
+    let rsdp: [u8; 36] = [0; 36]
+    let sig = north_hal.acpi.RSDP_SIGNATURE
+    for i in 0..8 { rsdp[i] = sig[i] }
+    rsdp[15] = 2
+    put_u32_le(mut rsdp, 16, 0x7E00)
+    put_u32_le(mut rsdp, 20, 36)
+    put_u64_le(mut rsdp, 24, 0x7E40)
+    fix_acpi_checksum(mut rsdp, 20, 8)
+    fix_acpi_checksum(mut rsdp, 36, 32)
+
+    let parsed_rsdp = north_hal.acpi.parse_rsdp(rsdp)
+    let .Ok(info) = parsed_rsdp else { assert false; return }
+    assert info.revision == 2
+    assert info.rsdt_physical == 0x7E00
+    assert info.length == 36
+    assert info.xsdt_physical == 0x7E40
+
+    rsdp[24] = rsdp[24] ^ 1
+    assert north_hal.acpi.parse_rsdp(rsdp) is .Err(.BadChecksum)
+
+    // XSDT with 3 entries
+    let xsdt_len: u64 = 36 + 24
+    let xsdt: [u8; 60] = [0; 60]
+    let xsig = north_hal.acpi.XSDT_SIGNATURE
+    for i in 0..4 { xsdt[i] = xsig[i] }
+    put_u32_le(mut xsdt, 4, xsdt_len.to_u32())
+    xsdt[8] = 1
+    put_u64_le(mut xsdt, 36, 0x1000)
+    put_u64_le(mut xsdt, 44, 0x2000)
+    put_u64_le(mut xsdt, 52, 0x3000)
+    fix_acpi_checksum(mut xsdt, xsdt_len, 9)
+
+    let iter_res = north_hal.acpi.XsdtIterator.from_table(xsdt)
+    let .Ok(iter) = iter_res else { assert false; return }
+    assert iter.count == 3
+    assert iter.next(xsdt) is .Some(0x1000)
+    assert iter.next(xsdt) is .Some(0x2000)
+    assert iter.next(xsdt) is .Some(0x3000)
+    assert iter.next(xsdt) is .None
+
+    // MADT with 1 LAPIC, 1 IOAPIC, 1 ISO, 1 unknown entry
+    let madt_len: u64 = 36 + 8 + 8 + 12 + 10 + 4
+    let madt: [u8; 78] = [0; 78]
+    let msig = north_hal.acpi.MADT_SIGNATURE
+    for i in 0..4 { madt[i] = msig[i] }
+    put_u32_le(mut madt, 4, madt_len.to_u32())
+    madt[8] = 3
+    put_u32_le(mut madt, 36, 0xFEE0_0000)
+    put_u32_le(mut madt, 40, 1)
+    // LAPIC (type 0, len 8)
+    madt[44] = 0
+    madt[45] = 8
+    madt[46] = 0
+    madt[47] = 1
+    put_u32_le(mut madt, 48, 1)
+    // IOAPIC (type 1, len 12)
+    madt[52] = 1
+    madt[53] = 12
+    madt[54] = 2
+    put_u32_le(mut madt, 56, 0xFEC0_0000)
+    put_u32_le(mut madt, 60, 0)
+    // ISO (type 2, len 10)
+    madt[64] = 2
+    madt[65] = 10
+    madt[66] = 0
+    madt[67] = 0
+    put_u32_le(mut madt, 68, 2)
+    put_u16_le(mut madt, 72, 0x0000)
+    // Unknown (type 0x7F, len 4)
+    madt[74] = 0x7F
+    madt[75] = 4
+    fix_acpi_checksum(mut madt, madt_len, 9)
+
+    let madt_res = north_hal.acpi.parse_madt(madt)
+    let .Ok(mi) = madt_res else { assert false; return }
+    assert mi.local_apic_address == 0xFEE0_0000
+    assert mi.processor_entries == 1
+    assert mi.enabled_processors == 1
+    assert mi.ioapic_entries == 1
+    assert mi.first_ioapic_id == 2
+    assert mi.first_ioapic_address == 0xFEC0_0000
+    assert mi.interrupt_source_overrides == 1
+    assert mi.first_iso_gsi == 2
+
+    // HPET table (56 bytes)
+    let hpet: [u8; 56] = [0; 56]
+    let hsig = north_hal.acpi.HPET_SIGNATURE
+    for i in 0..4 { hpet[i] = hsig[i] }
+    put_u32_le(mut hpet, 4, 56)
+    hpet[8] = 1
+    put_u32_le(mut hpet, 36, 0x102A_ABBA)
+    hpet[40] = north_hal.acpi.ACPI_ADDRESS_SPACE_SYSTEM_MEMORY
+    hpet[41] = 64
+    put_u64_le(mut hpet, 44, 0xFED0_0000)
+    hpet[52] = 0
+    put_u16_le(mut hpet, 53, 0x0FA0)
+    fix_acpi_checksum(mut hpet, 56, 9)
+
+    let hpet_res = north_hal.acpi.parse_hpet(hpet)
+    let .Ok(hi) = hpet_res else { assert false; return }
+    assert hi.base_address == 0xFED0_0000
+    assert hi.address_space_id == 0
+    assert hi.register_bit_width == 64
+    assert hi.minimum_tick == 0x0FA0
+}
+
+test "apic encoders calibration math and irq dispatcher" {
+    assert north_hal.apic.lapic_register(north_hal.apic.LAPIC_BASE, north_hal.apic.LAPIC_EOI) == 0xFEE0_00B0
+    assert north_hal.apic.spurious_vector_value(0xFF) == 0x1FF
+    assert north_hal.apic.lvt_timer_periodic_vector(0x40) == 0x0002_0040
+    assert north_hal.apic.lvt_timer_masked_vector(0x40) == 0x0001_0040
+    assert north_hal.apic.timer_divisor_from_dcr(north_hal.apic.LAPIC_TIMER_DIVIDE_BY_16) is .Some(16)
+    assert north_hal.apic.ioapic_redirection_low(0x41, true, true) == 0xA041
+    assert north_hal.apic.ioapic_redirection_high(1) == 0x0100_0000
+    assert north_hal.apic.ioapic_redirection_register(2) == 0x14
+    assert north_hal.apic.pit_divisor(1000) == 1193
+    assert north_hal.apic.pit_divisor(0) == 0
+
+    // HPET calibration: 100,000 LAPIC ticks over 10 ms (100,000 HPET ticks * 100,000,000 fs = 10 ms)
+    let hz_hpet = north_hal.apic.calibrate_lapic_hz_from_hpet(100_000, 100_000, 100_000_000)
+    assert hz_hpet is .Some(10_000_000)
+
+    // PIT calibration: 1,193,182 PIT ticks = 1 s
+    let hz_pit = north_hal.apic.calibrate_lapic_hz_from_pit(62_500_000, 1_193_182)
+    assert hz_pit is .Some(62_500_000)
+
+    let init_cnt = north_hal.apic.lapic_initial_count_for_hz(62_500_000, 1000)
+    assert init_cnt is .Some(62_500)
+
+    let disp = north_hal.apic.IrqDispatcherState.new(0x40, 0x40, 0xFF)
+    assert disp.record_interrupt(0x40)
+    assert disp.timer_ticks == 1
+    assert disp.pending_eoi_count == 1
+    assert disp.slot_count(0x40) == 1
+    disp.record_eoi()
+    assert disp.pending_eoi_count == 0
+    assert disp.total_eois == 1
+    assert !disp.record_interrupt(0xFF)
+    assert disp.spurious_count == 1
+    assert disp.pending_eoi_count == 0
+}
+
+test "serial port helpers and zero-heap integer formatters" {
+    assert north_hal.serial.com_port(north_hal.serial.COM1_BASE, north_hal.serial.UART_REG_LSR) == 0x3FD
+    assert north_hal.serial.lsr_can_transmit(0x20)
+    assert !north_hal.serial.lsr_can_transmit(0x00)
+    assert north_hal.serial.lsr_data_ready(0x01)
+    assert north_hal.serial.lsr_has_error(0x08)
+    assert !north_hal.serial.lsr_has_error(0x60)
+
+    let buf: [u8; 32] = [0; 32]
+    let .Ok(n0) = north_hal.serial.format_u64_dec(0, mut buf) else { assert false; return }
+    assert bytes_eq(buf, n0, "0")
+
+    let .Ok(n1) = north_hal.serial.format_u64_dec(1234567890, mut buf) else { assert false; return }
+    assert bytes_eq(buf, n1, "1234567890")
+
+    let .Ok(n2) = north_hal.serial.format_i64_dec(-42, mut buf) else { assert false; return }
+    assert bytes_eq(buf, n2, "-42")
+
+    let .Ok(n3) = north_hal.serial.format_u64_hex(0xDEAD_BEEF, false, mut buf) else { assert false; return }
+    assert bytes_eq(buf, n3, "deadbeef")
+
+    let .Ok(n4) = north_hal.serial.format_u64_hex_padded(0x1A, 8, true, mut buf) else { assert false; return }
+    assert bytes_eq(buf, n4, "0000001A")
+
+    let .Ok(n5) = north_hal.serial.format_u64_hex_prefixed(0xFEE0_0000, false, mut buf) else { assert false; return }
+    assert bytes_eq(buf, n5, "0xfee00000")
+
+    let tiny: [u8; 2] = [0; 2]
+    assert north_hal.serial.format_u64_dec(1234, mut tiny) is .Err(.BufferTooSmall)
+}

@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// NTSTATUS codes, access masks, info-class constants, and zero-heap
+// little-endian / fixed-name helpers for the PROJECTNORTH Blood PS subsystem.
+
+namespace north_ps
+
+// ---------------------------------------------------------------------------
+// NTSTATUS constants (exact Windows x64 values)
+// ---------------------------------------------------------------------------
+
+pub const STATUS_SUCCESS: u32 = 0x0000_0000
+pub const STATUS_WAIT_0: u32 = 0x0000_0000
+pub const STATUS_TIMEOUT: u32 = 0x0000_0102
+pub const STATUS_PENDING: u32 = 0x0000_0103
+pub const STATUS_PROCESS_IN_JOB: u32 = 0x0000_0124
+pub const STATUS_PROCESS_NOT_IN_JOB: u32 = 0x0000_0123
+pub const STATUS_ALERTED: u32 = 0x0000_0101
+pub const STATUS_NO_MORE_ENTRIES: u32 = 0x8000_001A
+pub const STATUS_DATATYPE_MISALIGNMENT: u32 = 0x8000_0002
+pub const STATUS_UNSUCCESSFUL: u32 = 0xC000_0001
+pub const STATUS_NOT_IMPLEMENTED: u32 = 0xC000_0002
+pub const STATUS_INVALID_INFO_CLASS: u32 = 0xC000_0003
+pub const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC000_0004
+pub const STATUS_ACCESS_VIOLATION: u32 = 0xC000_0005
+pub const STATUS_INVALID_HANDLE: u32 = 0xC000_0008
+pub const STATUS_INVALID_CID: u32 = 0xC000_000B
+pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000D
+pub const STATUS_ACCESS_DENIED: u32 = 0xC000_0022
+pub const STATUS_BUFFER_TOO_SMALL: u32 = 0xC000_0023
+pub const STATUS_OBJECT_TYPE_MISMATCH: u32 = 0xC000_0024
+pub const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xC000_0034
+pub const STATUS_SUSPEND_COUNT_EXCEEDED: u32 = 0xC000_004A
+pub const STATUS_PORT_ALREADY_SET: u32 = 0xC000_0048
+pub const STATUS_INSUFFICIENT_RESOURCES: u32 = 0xC000_009A
+pub const STATUS_PROCESS_IS_TERMINATING: u32 = 0xC000_010A
+pub const STATUS_NOT_SUPPORTED: u32 = 0xC000_00BB
+pub const STATUS_DEBUGGER_INACTIVE: u32 = 0xC000_0353
+pub const STATUS_INVALID_IMAGE_FORMAT: u32 = 0xC000_007B
+pub const STATUS_NOT_FOUND: u32 = 0xC000_0225
+pub const STATUS_PORT_DISCONNECTED: u32 = 0xC000_0037
+pub const STATUS_CONFLICTING_ADDRESSES: u32 = 0xC000_0018
+pub const STATUS_INVALID_PARAMETER_MIX: u32 = 0xC000_0030
+pub const STATUS_BAD_IMPERSONATION_LEVEL: u32 = 0xC000_00A5
+pub const STATUS_NO_YIELD_PERFORMED: u32 = 0x4000_0024
+
+// State-change pseudo-payload base tags (disjoint from real PIDs/TIDs)
+pub const PROC_STATE_CHANGE_TAG: u64 = 0x4000_0000_0000_0000
+pub const THREAD_STATE_CHANGE_TAG: u64 = 0x4000_0000_0000_0000
+
+// APC queue flags
+pub const QUEUE_USER_APC_FLAGS_NONE: u32 = 0
+pub const QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC: u32 = 1
+
+// Thread creation flags
+pub const THREAD_CREATE_FLAGS_CREATE_SUSPENDED: u32 = 0x0000_0001
+pub const THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH: u32 = 0x0000_0002
+pub const THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER: u32 = 0x0000_0004
+pub const THREAD_CREATE_FLAGS_BYPASS_PROCESS_FREEZE: u32 = 0x0000_0040
+
+// DebugObjectInformationClass & SYSDBG_COMMAND
+pub const DEBUG_OBJECT_KILL_ON_EXIT: u32 = 1
+pub const SYSDBG_QUERY_MODULE_INFO: u32 = 1
+pub const SYSDBG_BREAKPOINT: u32 = 6
+pub const SYSDBG_QUERY_VERSION: u32 = 37
+
+// Note on historical Windows values: in NTSTATUS headers:
+// STATUS_PROCESS_NOT_IN_JOB = 0x0000_0123, STATUS_PROCESS_IN_JOB = 0x0000_0124
+// matches crates/north-core/src/lib.rs note; we expose constants matching north-core.
+pub const NORTH_STATUS_PROCESS_IN_JOB: u32 = 0x0000_0123
+pub const NORTH_STATUS_PROCESS_NOT_IN_JOB: u32 = 0x0000_0124
+
+// ---------------------------------------------------------------------------
+// Pseudo-handles (Windows x64)
+// ---------------------------------------------------------------------------
+
+pub const CURRENT_PROCESS_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+pub const CURRENT_THREAD_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFE
+pub const INVALID_HANDLE_ID: u32 = 0xFFFF_FFFF
+pub const INVALID_SLOT: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+// ---------------------------------------------------------------------------
+// Process access rights
+// ---------------------------------------------------------------------------
+
+pub const PROCESS_TERMINATE: u32 = 0x0001
+pub const PROCESS_CREATE_THREAD: u32 = 0x0002
+pub const PROCESS_SET_SESSIONID: u32 = 0x0004
+pub const PROCESS_VM_OPERATION: u32 = 0x0008
+pub const PROCESS_VM_READ: u32 = 0x0010
+pub const PROCESS_VM_WRITE: u32 = 0x0020
+pub const PROCESS_DUP_HANDLE: u32 = 0x0040
+pub const PROCESS_CREATE_PROCESS: u32 = 0x0080
+pub const PROCESS_SET_QUOTA: u32 = 0x0100
+pub const PROCESS_SET_INFORMATION: u32 = 0x0200
+pub const PROCESS_QUERY_INFORMATION: u32 = 0x0400
+pub const PROCESS_SUSPEND_RESUME: u32 = 0x0800
+pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000
+pub const PROCESS_SYNCHRONIZE: u32 = 0x0010_0000
+pub const PROCESS_ALL_ACCESS: u32 = 0x001F_FFFF
+
+// ---------------------------------------------------------------------------
+// Thread access rights
+// ---------------------------------------------------------------------------
+
+pub const THREAD_TERMINATE: u32 = 0x0001
+pub const THREAD_SUSPEND_RESUME: u32 = 0x0002
+pub const THREAD_GET_CONTEXT: u32 = 0x0008
+pub const THREAD_SET_CONTEXT: u32 = 0x0010
+pub const THREAD_SET_INFORMATION: u32 = 0x0020
+pub const THREAD_QUERY_INFORMATION: u32 = 0x0040
+pub const THREAD_SET_THREAD_TOKEN: u32 = 0x0080
+pub const THREAD_IMPERSONATE: u32 = 0x0100
+pub const THREAD_DIRECT_IMPERSONATION: u32 = 0x0200
+pub const THREAD_SET_LIMITED_INFORMATION: u32 = 0x0400
+pub const THREAD_QUERY_LIMITED_INFORMATION: u32 = 0x0800
+pub const THREAD_SYNCHRONIZE: u32 = 0x0010_0000
+pub const THREAD_ALL_ACCESS: u32 = 0x001F_FFFF
+
+// ---------------------------------------------------------------------------
+// Job object access rights & info classes
+// ---------------------------------------------------------------------------
+
+pub const JOB_OBJECT_ASSIGN_PROCESS: u32 = 0x0001
+pub const JOB_OBJECT_SET_ATTRIBUTES: u32 = 0x0002
+pub const JOB_OBJECT_QUERY: u32 = 0x0004
+pub const JOB_OBJECT_TERMINATE: u32 = 0x0008
+pub const JOB_OBJECT_SET_SECURITY_ATTRIBUTES: u32 = 0x0010
+pub const JOB_OBJECT_ALL_ACCESS: u32 = 0x001F_001F
+
+pub const JOB_INFO_BASIC_ACCOUNTING: u32 = 1
+pub const JOB_INFO_BASIC_LIMIT: u32 = 2
+pub const JOB_INFO_BASIC_PROCESS_ID_LIST: u32 = 3
+pub const JOB_INFO_BASIC_UI_RESTRICTIONS: u32 = 4
+pub const JOB_INFO_EXTENDED_LIMIT: u32 = 9
+pub const JOB_INFO_NOTIFICATION_LIMIT: u32 = 12
+
+// ---------------------------------------------------------------------------
+// Debug object access rights & continue statuses
+// ---------------------------------------------------------------------------
+
+pub const DEBUG_READ_EVENT: u32 = 0x0001
+pub const DEBUG_PROCESS_ASSIGN: u32 = 0x0002
+pub const DEBUG_SET_INFORMATION: u32 = 0x0004
+pub const DEBUG_QUERY_INFORMATION: u32 = 0x0008
+pub const DEBUG_ALL_ACCESS: u32 = 0x001F_000F
+
+pub const DBG_CONTINUE: u32 = 0x0001_0002
+pub const DBG_EXCEPTION_NOT_HANDLED: u32 = 0x8001_0001
+pub const DBG_TERMINATE_THREAD: u32 = 0x4001_0003
+pub const DBG_TERMINATE_PROCESS: u32 = 0x4001_0004
+pub const DBG_REPLY_LATER: u32 = 0x4001_0001
+
+// ---------------------------------------------------------------------------
+// Fixed inline name buffer (64 ASCII/UTF-8 bytes, pure Copy, zero heap)
+// ---------------------------------------------------------------------------
+
+pub const PS_NAME_CAPACITY: u64 = 64
+
+@derive(Copy, Eq)
+pub struct PsFixedName {
+    pub bytes: [u8; 64]
+    pub len: u8
+}
+
+pub fn PsFixedName.empty() -> PsFixedName {
+    PsFixedName { bytes: [0; 64], len: 0 }
+}
+
+pub fn PsFixedName.from_bytes(src: [u8]) -> Result<PsFixedName, u32> {
+    if src.len() > PS_NAME_CAPACITY {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let out: PsFixedName = PsFixedName.empty()
+    for i in 0..src.len() {
+        out.bytes[i] = src[i]
+    }
+    out.len = src.len().to_u8()
+    .Ok(out)
+}
+
+pub fn PsFixedName.byte_len(name: PsFixedName) -> u64 {
+    name.len.to_u64()
+}
+
+pub fn PsFixedName.utf16_byte_len(name: PsFixedName) -> u64 {
+    name.len.to_u64() * 2
+}
+
+/// Write a `UNICODE_STRING` header (16B) followed by UTF-16LE chars + NUL
+/// into a caller byte buffer. Returns total bytes required/written.
+pub fn write_unicode_string_record(
+    name: PsFixedName,
+    mut out: [u8],
+    out_len: u64
+) -> Result<u64, u32> {
+    let char_bytes: u64 = PsFixedName.utf16_byte_len(name)
+    let required: u64 = 16 + char_bytes + 2
+    if out_len < required {
+        return .Err(STATUS_INFO_LENGTH_MISMATCH)
+    }
+    if out.len() < required {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    // Zero header first
+    zero_bytes(mut out, 0, 16)
+    write_u16_le(mut out, 0, char_bytes.to_u16())
+    write_u16_le(mut out, 2, (char_bytes + 2).to_u16())
+    // Relative buffer pointer offset 16 (host/oracle representation)
+    write_u64_le(mut out, 8, 16)
+    let n: u64 = PsFixedName.byte_len(name)
+    for i in 0..n {
+        write_u16_le(mut out, 16 + i * 2, name.bytes[i].to_u16())
+    }
+    write_u16_le(mut out, 16 + n * 2, 0)
+    .Ok(required)
+}
+
+// ---------------------------------------------------------------------------
+// Zero-heap little-endian encoding/decoding helpers
+// ---------------------------------------------------------------------------
+
+pub fn zero_bytes(mut buf: [u8], start: u64, count: u64) {
+    let end: u64 = start + count
+    let i: u64 = start
+    while i < end && i < buf.len() {
+        buf[i] = 0
+        i += 1
+    }
+}
+
+pub fn read_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1].to_u16() << 8)
+}
+
+pub fn read_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1].to_u32() << 8)
+        | (buf[off + 2].to_u32() << 16)
+        | (buf[off + 3].to_u32() << 24)
+}
+
+pub fn read_u64_le(buf: [u8], off: u64) -> u64 {
+    read_u32_le(buf, off).to_u64() | (read_u32_le(buf, off + 4).to_u64() << 32)
+}
+
+pub fn write_u16_le(mut buf: [u8], off: u64, val: u16) {
+    buf[off] = (val & 0xFF).to_u8()
+    buf[off + 1] = ((val >> 8) & 0xFF).to_u8()
+}
+
+pub fn write_u32_le(mut buf: [u8], off: u64, val: u32) {
+    buf[off] = (val & 0xFF).to_u8()
+    buf[off + 1] = ((val >> 8) & 0xFF).to_u8()
+    buf[off + 2] = ((val >> 16) & 0xFF).to_u8()
+    buf[off + 3] = ((val >> 24) & 0xFF).to_u8()
+}
+
+pub fn write_i32_le(mut buf: [u8], off: u64, val: i32) {
+    write_u32_le(mut buf, off, val.to_u32())
+}
+
+pub fn write_u64_le(mut buf: [u8], off: u64, val: u64) {
+    write_u32_le(mut buf, off, (val & 0xFFFF_FFFF).to_u32())
+    write_u32_le(mut buf, off + 4, (val >> 32).to_u32())
+}
+
+pub fn is_aligned(addr: u64, align: u64) -> bool {
+    if align <= 1 {
+        return true
+    }
+    (addr & (align - 1)) == 0
+}

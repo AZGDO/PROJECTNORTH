@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// CMOS/RTC (MC146818) wall-clock normalizer and exact Windows FILETIME
+// converter (100-nanosecond ticks since 1601-01-01T00:00:00Z). Zero heap, pure Copy.
+
+namespace north_drv
+
+pub const CMOS_ADDR_PORT: u16 = 0x70u16
+pub const CMOS_DATA_PORT: u16 = 0x71u16
+
+pub const RTC_REG_SEC: u8 = 0x00u8
+pub const RTC_REG_MIN: u8 = 0x02u8
+pub const RTC_REG_HOUR: u8 = 0x04u8
+pub const RTC_REG_DAY: u8 = 0x07u8
+pub const RTC_REG_MONTH: u8 = 0x08u8
+pub const RTC_REG_YEAR: u8 = 0x09u8
+pub const RTC_REG_STATUS_A: u8 = 0x0Au8
+pub const RTC_REG_STATUS_B: u8 = 0x0Bu8
+pub const RTC_REG_CENTURY: u8 = 0x32u8
+
+pub const RTC_A_UIP: u8 = 0x80u8
+pub const RTC_B_24H: u8 = 0x02u8
+pub const RTC_B_BINARY: u8 = 0x04u8
+
+pub const FILETIME_TICKS_PER_SEC: u64 = 10_000_000u64
+pub const SECONDS_PER_DAY: u64 = 86_400u64
+
+@derive(Copy, Eq)
+pub struct RtcDateTime {
+    pub year: u16
+    pub month: u8
+    pub day: u8
+    pub hour: u8
+    pub minute: u8
+    pub second: u8
+}
+
+pub fn bcd_to_bin(v: u8) -> u8 {
+    (v & 0x0Fu8) + ((v >> 4u8) * 10u8)
+}
+
+pub fn is_leap_year(year: u16) -> bool {
+    let y: u32 = year.to_u32()
+    (y % 4u32 == 0u32 && y % 100u32 != 0u32) || (y % 400u32 == 0u32)
+}
+
+pub fn days_in_month(year: u16, month: u8) -> u8 {
+    match month {
+        1u8 | 3u8 | 5u8 | 7u8 | 8u8 | 10u8 | 12u8 => 31u8
+        4u8 | 6u8 | 9u8 | 11u8 => 30u8
+        2u8 => if is_leap_year(year) { 29u8 } else { 28u8 }
+        _ => 0u8
+    }
+}
+
+/// Normalize raw CMOS/RTC register readings honoring Status B 12h/24h and BCD/binary flags.
+/// If `century` is 0, assumes `20xx`. Validates calendar bounds strictly.
+pub fn rtc_normalize(
+    sec_raw: u8,
+    min_raw: u8,
+    hour_raw: u8,
+    day_raw: u8,
+    month_raw: u8,
+    year_raw: u8,
+    century_raw: u8,
+    reg_b: u8,
+) -> Result<RtcDateTime, u32> {
+    let is_binary: bool = (reg_b & RTC_B_BINARY) != 0u8
+    let is_24h: bool = (reg_b & RTC_B_24H) != 0u8
+    let is_pm: bool = (hour_raw & 0x80u8) != 0u8
+
+    let sec: u8 = if is_binary { sec_raw } else { bcd_to_bin(sec_raw) }
+    let min: u8 = if is_binary { min_raw } else { bcd_to_bin(min_raw) }
+    let h_masked: u8 = hour_raw & 0x7Fu8
+    let hour: u8 = if is_binary { h_masked } else { bcd_to_bin(h_masked) }
+    let day: u8 = if is_binary { day_raw } else { bcd_to_bin(day_raw) }
+    let month: u8 = if is_binary { month_raw } else { bcd_to_bin(month_raw) }
+    let yr: u8 = if is_binary { year_raw } else { bcd_to_bin(year_raw) }
+    let cent: u8 = if century_raw == 0u8 {
+        20u8
+    } else if is_binary {
+        century_raw
+    } else {
+        bcd_to_bin(century_raw)
+    }
+
+    if !is_24h {
+        if hour == 0u8 || hour > 12u8 {
+            return .Err(DRV_STATUS_INVALID_PARAM)
+        }
+        if is_pm && hour != 12u8 {
+            hour = hour + 12u8
+        } else if !is_pm && hour == 12u8 {
+            hour = 0u8
+        }
+    }
+
+    let year: u16 = cent.to_u16() * 100u16 + yr.to_u16()
+    if year < 1601u16 || month < 1u8 || month > 12u8 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let dim: u8 = days_in_month(year, month)
+    if day < 1u8 || day > dim || hour > 23u8 || min > 59u8 || sec > 59u8 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    .Ok(RtcDateTime {
+        year: year,
+        month: month,
+        day: day,
+        hour: hour,
+        minute: min,
+        second: sec,
+    })
+}
+
+/// Exact Gregorian day count since `1601-01-01`.
+pub fn days_since_1601(dt: RtcDateTime) -> Result<u64, u32> {
+    if dt.year < 1601u16 || dt.month < 1u8 || dt.month > 12u8 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let dim: u8 = days_in_month(dt.year, dt.month)
+    if dt.day < 1u8 || dt.day > dim {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    // Count full years in [1601, dt.year)
+    let y: u64 = (dt.year - 1601u16).to_u64()
+    let leaps: u64 = (y / 4u64) - (y / 100u64) + (y / 400u64)
+    let days: u64 = y * 365u64 + leaps
+    for m in 1u8..dt.month {
+        days = days + days_in_month(dt.year, m).to_u64()
+    }
+    days = days + (dt.day - 1u8).to_u64()
+    .Ok(days)
+}
+
+/// Convert a validated `RtcDateTime` to exact Windows `FILETIME` (100ns ticks since 1601-01-01).
+pub fn rtc_to_filetime_100ns(dt: RtcDateTime) -> Result<u64, u32> {
+    if dt.hour > 23u8 || dt.minute > 59u8 || dt.second > 59u8 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let days: u64 = days_since_1601(dt)?
+    let secs: u64 = days * SECONDS_PER_DAY
+        + dt.hour.to_u64() * 3600u64
+        + dt.minute.to_u64() * 60u64
+        + dt.second.to_u64()
+    .Ok(secs * FILETIME_TICKS_PER_SEC)
+}

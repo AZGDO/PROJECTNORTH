@@ -1,0 +1,388 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap W^X kernel driver/module virtual arena.
+// Manages canonical kernel image slots disjoint from MMIO and MDL system VA
+// windows, enforces strict W^X section protections (RO/RW/RX/NOACCESS, no RWX),
+// inserts unmapped guard pages between loaded modules, supports VA/name lookup,
+// and cleanly frees backing physical frames and scrubs metadata on unload.
+//
+// Pure Copy, freestanding-friendly leaf module.
+// Does NOT alter VirtualMemoryTable or AddressSpace struct layouts/sizes.
+
+namespace north_mm
+
+pub const MODULE_ARENA_BASE: u64 = 0xFFFF_F800_0000_0000
+pub const MODULE_ARENA_LIMIT: u64 = 0xFFFF_F87F_FFFF_F000
+pub const MODULE_MAX_COUNT: u64 = 8
+pub const MODULE_MAX_PAGES: u64 = 16
+
+@derive(Copy, Eq)
+pub struct KernelModuleSlot {
+    pub id: u32
+    pub page_count: u32
+    pub base_va: u64
+    pub name: SectionName
+    pub frames: [u64; 16]
+    pub protections: [u8; 16]
+    pub used: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub pad2: u32
+}
+
+fn empty_module_slot() -> KernelModuleSlot {
+    KernelModuleSlot {
+        id: 0,
+        page_count: 0,
+        base_va: 0,
+        name: SectionName.empty(),
+        frames: [0u64; 16],
+        protections: [0u8; 16],
+        used: false,
+        pad0: 0,
+        pad1: 0,
+        pad2: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ModuleArena {
+    modules: [KernelModuleSlot; 8]
+    active: u32
+    next_id: u32
+}
+
+pub fn ModuleArena.new() -> ModuleArena {
+    ModuleArena {
+        modules: [empty_module_slot(); 8],
+        active: 0,
+        next_id: 1,
+    }
+}
+
+fn is_wx_clean_module_protection(prot: u32) -> bool {
+    match prot {
+        0x01 | 0x02 | 0x04 | 0x10 | 0x20 => true
+        _ => false
+    }
+}
+
+fn find_module_idx(arena: ModuleArena, module_id: u32) -> Option<u64> {
+    if module_id == 0 {
+        return .None
+    }
+    loop (i: u64 = 0) {
+        if i >= MODULE_MAX_COUNT {
+            break .None
+        }
+        if arena.modules[i].used && arena.modules[i].id == module_id {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+fn mod_ranges_overlap(a_start: u64, a_size: u64, b_start: u64, b_size: u64) -> bool {
+    a_start < b_start + b_size && b_start < a_start + a_size
+}
+
+fn find_free_module_va(arena: ModuleArena, span_bytes: u64) -> Option<u64> {
+    // Reserve one extra unmapped guard page after each module image.
+    let stride: u64 = span_bytes + PAGE_SIZE
+    let candidate: u64 = MODULE_ARENA_BASE
+    loop (attempt: u64 = 0) {
+        if attempt > MODULE_MAX_COUNT {
+            break .None
+        }
+        if candidate > MODULE_ARENA_LIMIT || MODULE_ARENA_LIMIT - candidate < stride {
+            break .None
+        }
+        let conflict_end_opt: Option<u64> = loop (i: u64 = 0) {
+            if i >= MODULE_MAX_COUNT {
+                break .None
+            }
+            let m = arena.modules[i]
+            if m.used {
+                let m_stride: u64 = m.page_count.to_u64() * PAGE_SIZE + PAGE_SIZE
+                if mod_ranges_overlap(candidate, stride, m.base_va, m_stride) {
+                    break .Some(m.base_va + m_stride)
+                }
+            }
+            continue(i + 1)
+        }
+        if conflict_end_opt is .Some(end_va) {
+            candidate = end_va
+            continue(attempt + 1)
+        } else {
+            break .Some(candidate)
+        }
+    }
+}
+
+/// Allocate a kernel module image slot in `[MODULE_ARENA_BASE, MODULE_ARENA_LIMIT)`
+/// with backing physical frames from `frames`. Initial protections are `PAGE_READWRITE`
+/// for the loader window; call `set_section_protect` to finalize W^X sections.
+/// Returns `(module_id, base_va)`.
+pub fn ModuleArena.alloc_module(
+    mut arena: ModuleArena,
+    mut frames: BitmapFrameAllocator,
+    name: SectionName,
+    size_bytes: u64,
+) -> Result<(u32, u64), u32> {
+    if name.is_empty() {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    if size_bytes == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let .Some(page_count) = bytes_to_frames(size_bytes) else {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if page_count == 0 || page_count > MODULE_MAX_PAGES {
+        return .Err(STATUS_NO_MEMORY)
+    }
+    // Reject case-insensitive duplicate driver/module name.
+    for i in 0..MODULE_MAX_COUNT {
+        let m = arena.modules[i]
+        if m.used && section_names_equal_ci(m.name, name) {
+            return .Err(STATUS_OBJECT_NAME_COLLISION)
+        }
+    }
+    let slot_opt: Option<u64> = loop (i: u64 = 0) {
+        if i >= MODULE_MAX_COUNT {
+            break .None
+        }
+        if !arena.modules[i].used {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let .Some(slot) = slot_opt else {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let span_bytes: u64 = page_count * PAGE_SIZE
+    let .Some(base_va) = find_free_module_va(arena, span_bytes) else {
+        return .Err(STATUS_NO_MEMORY)
+    }
+
+    // Allocate backing frames transactionally with rollback on OOM.
+    let stored_frames: [u64; 16] = [0u64; 16]
+    let got: u64 = 0
+    for i in 0..page_count {
+        match frames.allocate_one() {
+            .Ok(paddr) => {
+                stored_frames[i] = paddr >> PAGE_SHIFT
+                got += 1
+            }
+            .Err(_) => {
+                for j in 0..got {
+                    let _ = frames.free_one(stored_frames[j] << PAGE_SHIFT)
+                }
+                return .Err(STATUS_NO_MEMORY)
+            }
+        }
+    }
+
+    let prots: [u8; 16] = [0u8; 16]
+    for i in 0..page_count {
+        prots[i] = PAGE_READWRITE.to_u8()
+    }
+    let id: u32 = arena.next_id
+    arena.next_id += 1
+    arena.modules[slot] = KernelModuleSlot {
+        id,
+        page_count: page_count.to_u32(),
+        base_va,
+        name,
+        frames: stored_frames,
+        protections: prots,
+        used: true,
+        pad0: 0,
+        pad1: 0,
+        pad2: 0,
+    }
+    arena.active += 1
+    .Ok((id, base_va))
+}
+
+/// Set section protection for a page-aligned range inside a loaded module.
+/// Enforces strict W^X: only `NOACCESS`, `RO`, `RW`, `X`, and `RX` are permitted;
+/// `RWX` (`PAGE_EXECUTE_READWRITE`) and `WCX` are rejected with
+/// `STATUS_INVALID_PAGE_PROTECTION`.
+pub fn ModuleArena.set_section_protect(
+    mut arena: ModuleArena,
+    module_id: u32,
+    offset_bytes: u64,
+    size_bytes: u64,
+    new_protect: u32,
+) -> Result<(), u32> {
+    if !is_wx_clean_module_protection(new_protect) {
+        return .Err(STATUS_INVALID_PAGE_PROTECTION)
+    }
+    if size_bytes == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if (offset_bytes & PAGE_MASK) != 0 {
+        return .Err(STATUS_DATATYPE_MISALIGNMENT)
+    }
+    let .Some(idx) = find_module_idx(arena, module_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let .Some(span_pages) = bytes_to_frames(size_bytes) else {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let start_page: u64 = offset_bytes >> PAGE_SHIFT
+    let total_pages: u64 = arena.modules[idx].page_count.to_u64()
+    if start_page >= total_pages || span_pages > total_pages - start_page {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let p8: u8 = new_protect.to_u8()
+    for p in 0..span_pages {
+        arena.modules[idx].protections[start_page + p] = p8
+    }
+    .Ok(())
+}
+
+/// Lookup a loaded module containing `va`. Returns `(module_id, base_va, size_bytes)`.
+pub fn ModuleArena.find_module_by_va(
+    arena: ModuleArena,
+    va: u64,
+) -> Option<(u32, u64, u64)> {
+    loop (i: u64 = 0) {
+        if i >= MODULE_MAX_COUNT {
+            break .None
+        }
+        let m = arena.modules[i]
+        if m.used {
+            let size_bytes: u64 = m.page_count.to_u64() * PAGE_SIZE
+            if va >= m.base_va && va < m.base_va + size_bytes {
+                break .Some((m.id, m.base_va, size_bytes))
+            }
+        }
+        continue(i + 1)
+    }
+}
+
+/// Case-insensitive module name lookup. Returns `(module_id, base_va, size_bytes)`.
+pub fn ModuleArena.find_module_by_name(
+    arena: ModuleArena,
+    name: SectionName,
+) -> Option<(u32, u64, u64)> {
+    if name.is_empty() {
+        return .None
+    }
+    loop (i: u64 = 0) {
+        if i >= MODULE_MAX_COUNT {
+            break .None
+        }
+        let m = arena.modules[i]
+        if m.used && section_names_equal_ci(m.name, name) {
+            break .Some((m.id, m.base_va, m.page_count.to_u64() * PAGE_SIZE))
+        }
+        continue(i + 1)
+    }
+}
+
+/// Return the effective W^X page protection at `va`, if inside a loaded module.
+pub fn ModuleArena.page_protection_at(arena: ModuleArena, va: u64) -> Option<u32> {
+    loop (i: u64 = 0) {
+        if i >= MODULE_MAX_COUNT {
+            break .None
+        }
+        let m = arena.modules[i]
+        if m.used {
+            let size_bytes: u64 = m.page_count.to_u64() * PAGE_SIZE
+            if va >= m.base_va && va < m.base_va + size_bytes {
+                let page_idx: u64 = (va - m.base_va) >> PAGE_SHIFT
+                break .Some(m.protections[page_idx].to_u32())
+            }
+        }
+        continue(i + 1)
+    }
+}
+
+/// Unload a kernel module: free all backing physical frames back into `frames`
+/// and scrub all slot metadata. Returns the number of freed frames.
+pub fn ModuleArena.unload_module(
+    mut arena: ModuleArena,
+    mut frames: BitmapFrameAllocator,
+    module_id: u32,
+) -> Result<u64, u32> {
+    let .Some(idx) = find_module_idx(arena, module_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let count: u64 = arena.modules[idx].page_count.to_u64()
+    let freed: u64 = 0
+    for i in 0..count {
+        let paddr: u64 = arena.modules[idx].frames[i] << PAGE_SHIFT
+        if frames.is_allocated(paddr) {
+            let _ = frames.free_one(paddr)
+            freed += 1
+        }
+    }
+    arena.modules[idx] = empty_module_slot()
+    if arena.active > 0 {
+        arena.active -= 1
+    }
+    .Ok(freed)
+}
+
+pub fn ModuleArena.active_count(arena: ModuleArena) -> u64 {
+    arena.active.to_u64()
+}
+
+pub fn ModuleArena.total_allocated_pages(arena: ModuleArena) -> u64 {
+    let total: u64 = 0
+    for i in 0..MODULE_MAX_COUNT {
+        if arena.modules[i].used {
+            total += arena.modules[i].page_count.to_u64()
+        }
+    }
+    total
+}
+
+/// Independently verify all module arena invariants:
+/// - active count matches used slots
+/// - all used slots are aligned, within bounds, non-overlapping, W^X-clean, and have nonzero PFNs
+/// - all unused slots are scrubbed clean
+pub fn ModuleArena.integrity_check(arena: ModuleArena) -> bool {
+    let seen_active: u32 = 0
+    for i in 0..MODULE_MAX_COUNT {
+        let m = arena.modules[i]
+        if !m.used {
+            if m.id != 0 || m.base_va != 0 || m.page_count != 0 || !m.name.is_empty() {
+                return false
+            }
+            continue
+        }
+        seen_active += 1
+        let pc: u64 = m.page_count.to_u64()
+        if pc == 0 || pc > MODULE_MAX_PAGES {
+            return false
+        }
+        if (m.base_va & PAGE_MASK) != 0 || m.base_va < MODULE_ARENA_BASE {
+            return false
+        }
+        let span: u64 = pc * PAGE_SIZE
+        if MODULE_ARENA_LIMIT - m.base_va < span {
+            return false
+        }
+        for p in 0..pc {
+            if m.frames[p] == 0 {
+                return false
+            }
+            if !is_wx_clean_module_protection(m.protections[p].to_u32()) {
+                return false
+            }
+        }
+        for j in (i + 1)..MODULE_MAX_COUNT {
+            let other = arena.modules[j]
+            if other.used {
+                let other_span: u64 = other.page_count.to_u64() * PAGE_SIZE
+                if mod_ranges_overlap(m.base_va, span, other.base_va, other_span) {
+                    return false
+                }
+            }
+        }
+    }
+    seen_active == arena.active
+}

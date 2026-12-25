@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Extended I/O Manager operations backing the 28 remaining NT-IO syscalls:
+// - Scatter/Gather I/O (NT-IO-0026, NT-IO-0044)
+// - CopyFileChunk
+// - FlushBuffersFileEx
+// - Extended Attributes (EA) table query/set
+// - Quota validation
+// - QueryInformationByName (Basic/Standard/NetworkOpen/Stat/StatLx)
+// - QueryDirectoryFileEx (SL_* flags + wildcard filter)
+// - SetVolumeInformationFile (FileFsLabelInformation)
+// - PlugPlayControl query dispatch
+
+namespace north_io
+
+// ---------------------------------------------------------------------------
+// FlushBuffersFileEx
+// ---------------------------------------------------------------------------
+
+pub fn FileStore.flush_buffers_ex(store: FileStore, index: u64, flags: u32) -> u32 {
+    if (flags & (FLUSH_FLAGS_VALID_MASK ^ 0xFFFF_FFFF)) != 0 {
+        return STATUS_INVALID_PARAMETER
+    }
+    if index >= MAX_FILES || !store.entries[index].active {
+        return STATUS_INVALID_HANDLE
+    }
+    STATUS_SUCCESS
+}
+
+// ---------------------------------------------------------------------------
+// Scatter / Gather I/O (NT-IO-0026, NT-IO-0044)
+// Segment header format inside caller buffer: `seg_count` x u32 LE lengths,
+// followed immediately by contiguous payload bytes.
+// ---------------------------------------------------------------------------
+
+pub fn FileStore.read_file_scatter(
+    mut store: FileStore,
+    index: u64,
+    has_offset: bool,
+    explicit_offset: u64,
+    seg_count: u64,
+    total_len: u64,
+    mut out_buf: [u8],
+) -> Result<u64, u32> {
+    if seg_count == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if store.entries[index].is_directory {
+        return .Err(STATUS_FILE_IS_A_DIRECTORY)
+    }
+    let req: u64 = if total_len > 0 && total_len <= out_buf.len() { total_len } else { out_buf.len() }
+    if req == 0 {
+        return .Ok(0)
+    }
+    let base_off: u64 = if has_offset { explicit_offset } else { store.entries[index].position }
+    let clen: u64 = store.entries[index].content_len.to_u64()
+    if has_offset && base_off >= clen {
+        return .Err(STATUS_END_OF_FILE)
+    }
+    let avail: u64 = if base_off < clen { clen - base_off } else { 0 }
+    if avail == 0 {
+        return .Err(STATUS_END_OF_FILE)
+    }
+    let to_read: u64 = if req < avail { req } else { avail }
+    // Divide across `seg_count` segments sequentially into `out_buf`.
+    let seg_sz: u64 = (to_read + seg_count - 1) / seg_count
+    let done: u64 = 0
+    for _ in 0..seg_count {
+        if done >= to_read {
+            break
+        }
+        let rem: u64 = to_read - done
+        let chunk: u64 = if rem < seg_sz { rem } else { seg_sz }
+        match store.read_file(index, true, base_off + done, mut out_buf[done..(done + chunk)]) {
+            .Ok(n) => {
+                done += n
+                if n < chunk {
+                    break
+                }
+            }
+            .Err(e) => {
+                if done > 0 {
+                    return .Ok(done)
+                }
+                return .Err(e.to_ntstatus())
+            }
+        }
+    }
+    .Ok(done)
+}
+
+pub fn FileStore.write_file_gather(
+    mut store: FileStore,
+    index: u64,
+    has_offset: bool,
+    explicit_offset: u64,
+    seg_count: u64,
+    in_buf: [u8],
+) -> Result<u64, u32> {
+    if seg_count == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if store.entries[index].is_directory {
+        return .Err(STATUS_FILE_IS_A_DIRECTORY)
+    }
+    let header_bytes: u64 = seg_count * 4
+    if header_bytes > in_buf.len() {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let payload_off: u64 = header_bytes
+    let total_payload: u64 = 0
+    for s in 0..seg_count {
+        total_payload += read_u32_le(in_buf, s * 4).to_u64()
+    }
+    if total_payload > in_buf.len() - header_bytes {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let base_off: u64 = if has_offset { explicit_offset } else { store.entries[index].position }
+    let written: u64 = 0
+    for s in 0..seg_count {
+        let slen: u64 = read_u32_le(in_buf, s * 4).to_u64()
+        if slen == 0 {
+            continue
+        }
+        match store.write_file(index, true, base_off + written, in_buf[payload_off..(payload_off + slen)], store.entries[index].changed_100ns) {
+            .Ok(n) => {
+                written += n
+                payload_off += slen
+            }
+            .Err(e) => return .Err(e.to_ntstatus())
+        }
+    }
+    .Ok(written)
+}
+
+// ---------------------------------------------------------------------------
+// CopyFileChunk
+// ---------------------------------------------------------------------------
+
+pub fn FileStore.copy_file_chunk(
+    mut store: FileStore,
+    src_index: u64,
+    dst_index: u64,
+    src_offset: u64,
+    dst_offset: u64,
+    length: u64,
+    now_100ns: u64,
+) -> Result<u64, u32> {
+    if length == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if src_index >= MAX_FILES || !store.entries[src_index].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if dst_index >= MAX_FILES || !store.entries[dst_index].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if store.entries[src_index].is_directory || store.entries[dst_index].is_directory {
+        return .Err(STATUS_FILE_IS_A_DIRECTORY)
+    }
+    let clen: u64 = store.entries[src_index].content_len.to_u64()
+    if src_offset >= clen {
+        return .Err(STATUS_END_OF_FILE)
+    }
+    let avail: u64 = clen - src_offset
+    let copy_len: u64 = if length < avail { length } else { avail }
+    if copy_len > MAX_FILE_CONTENT_BYTES {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let tmp: [u8; 512] = [0; 512]
+    let n: u64 = match store.read_file(src_index, true, src_offset, mut tmp[0..copy_len]) {
+        .Ok(r) => r
+        .Err(e) => return .Err(e.to_ntstatus())
+    }
+    match store.write_file(dst_index, true, dst_offset, tmp[0..n], now_100ns) {
+        .Ok(w) => .Ok(w)
+        .Err(e) => .Err(e.to_ntstatus())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Extended Attributes (EA) table query / set
+// FILE_FULL_EA_INFORMATION layout:
+//   +0 u32 NextEntryOffset
+//   +4 u8  Flags
+//   +5 u8  EaNameLength
+//   +6 u16 EaValueLength
+//   +8 ..  EaName (ASCII, NUL-terminated at +8 + EaNameLength)
+//   +9+EaNameLength .. EaValue
+// ---------------------------------------------------------------------------
+
+priv fn is_valid_ea_name(name: [u8]) -> bool {
+    let n: u64 = name.len()
+    if n == 0 || n > MAX_EA_NAME_BYTES {
+        return false
+    }
+    for i in 0..n {
+        let c: u8 = name[i]
+        if c < 0x20 || c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c == ';' || c == ',' || c == '=' || c == '[' || c == ']' || c == '+' {
+            return false
+        }
+    }
+    true
+}
+
+pub fn FileStore.set_ea_file(mut store: FileStore, index: u64, input: [u8]) -> u32 {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return STATUS_INVALID_HANDLE
+    }
+    if input.len() < 9 {
+        return STATUS_INFO_LENGTH_MISMATCH
+    }
+    let flags: u8 = input[4]
+    let name_len: u64 = input[5].to_u64()
+    let val_len: u64 = read_u16_le(input, 6).to_u64()
+    if flags != 0 && flags != 0x80 {
+        return STATUS_INVALID_EA_FLAG
+    }
+    if name_len == 0 || name_len > MAX_EA_NAME_BYTES {
+        return STATUS_INVALID_EA_NAME
+    }
+    if val_len > MAX_EA_VALUE_BYTES {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    let needed: u64 = 9 + name_len + val_len
+    if input.len() < needed {
+        return STATUS_INFO_LENGTH_MISMATCH
+    }
+    let ea_name: [u8] = input[8..(8 + name_len)]
+    if !is_valid_ea_name(ea_name) {
+        return STATUS_INVALID_EA_NAME
+    }
+    let val_off: u64 = 9 + name_len
+    let fidx: u32 = index.to_u32()
+
+    // Update existing EA with matching name (or remove if value_len == 0).
+    for i in 0..MAX_EA_ENTRIES {
+        if store.eas[i].active && store.eas[i].file_index == fidx {
+            let elen: u64 = store.eas[i].name_len.to_u64()
+            if bytes_equal(store.eas[i].name[0..elen], ea_name, true) {
+                if val_len == 0 {
+                    store.eas[i] = EaEntry.empty()
+                    return STATUS_SUCCESS
+                }
+                store.eas[i].flags = flags
+                store.eas[i].value_len = val_len.to_u8()
+                for k in 0..MAX_EA_VALUE_BYTES {
+                    store.eas[i].value[k] = if k < val_len { input[val_off + k] } else { 0 }
+                }
+                return STATUS_SUCCESS
+            }
+        }
+    }
+    // Setting empty value on missing EA is a no-op success.
+    if val_len == 0 {
+        return STATUS_SUCCESS
+    }
+    for i in 0..MAX_EA_ENTRIES {
+        if !store.eas[i].active {
+            let e: EaEntry = EaEntry.empty()
+            e.active = true
+            e.flags = flags
+            e.name_len = name_len.to_u8()
+            e.value_len = val_len.to_u8()
+            e.file_index = fidx
+            for k in 0..name_len {
+                e.name[k] = ea_name[k]
+            }
+            for k in 0..val_len {
+                e.value[k] = input[val_off + k]
+            }
+            store.eas[i] = e
+            return STATUS_SUCCESS
+        }
+    }
+    STATUS_INSUFFICIENT_RESOURCES
+}
+
+pub fn FileStore.query_ea_file(
+    store: FileStore,
+    index: u64,
+    return_single: bool,
+    mut output: [u8],
+) -> Result<u64, u32> {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let fidx: u32 = index.to_u32()
+    let written: u64 = 0
+    let count: u64 = 0
+    let has_prev: bool = false
+    let prev_off: u64 = 0
+
+    for i in 0..MAX_EA_ENTRIES {
+        let e: EaEntry = store.eas[i]
+        if !e.active || e.file_index != fidx {
+            continue
+        }
+        let nlen: u64 = e.name_len.to_u64()
+        let vlen: u64 = e.value_len.to_u64()
+        let rec_len: u64 = 9 + nlen + vlen
+        if output.len() < written || output.len() - written < rec_len {
+            if count == 0 {
+                return .Err(STATUS_BUFFER_TOO_SMALL)
+            }
+            break
+        }
+        write_u32_le(mut output, written, 0)
+        output[written + 4] = e.flags
+        output[written + 5] = e.name_len
+        write_u16_le(mut output, written + 6, vlen.to_u16())
+        for k in 0..nlen {
+            output[written + 8 + k] = e.name[k]
+        }
+        output[written + 8 + nlen] = 0
+        for k in 0..vlen {
+            output[written + 9 + nlen + k] = e.value[k]
+        }
+        if has_prev {
+            write_u32_le(mut output, prev_off, (written - prev_off).to_u32())
+        }
+        has_prev = true
+        prev_off = written
+        let aligned: u64 = (written + rec_len + 3) & 0xFFFF_FFFF_FFFF_FFFC
+        written = if aligned <= output.len() { aligned } else { written + rec_len }
+        count += 1
+        if return_single {
+            break
+        }
+    }
+    if count == 0 {
+        return .Err(STATUS_NO_EAS_ON_FILE)
+    }
+    .Ok(written)
+}
+
+// ---------------------------------------------------------------------------
+// QueryInformationByName (Basic / Standard / NetworkOpen / Stat / StatLx)
+// ---------------------------------------------------------------------------
+
+pub fn FileStore.query_information_by_name(
+    store: FileStore,
+    path: [u8],
+    info_class: u32,
+    mut output: [u8],
+) -> Result<u64, u32> {
+    if path.len() == 0 || path.len() > MAX_FILE_NAME_BYTES {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    let .Some(idx) = store.find_index(path) else {
+        return .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+    }
+    if info_class == FILE_STAT_INFORMATION_CLASS || info_class == FILE_STAT_LX_INFORMATION_CLASS {
+        let needed: u64 = if info_class == FILE_STAT_LX_INFORMATION_CLASS { 88 } else { 72 }
+        if output.len() < needed {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        let e: FileEntry = store.entries[idx]
+        let clen: u64 = e.content_len.to_u64()
+        zero_slice(mut output, 0, needed)
+        write_u64_le(mut output, 0, e.file_id)
+        write_u64_le(mut output, 8, e.created_100ns)
+        write_u64_le(mut output, 16, e.accessed_100ns)
+        write_u64_le(mut output, 24, e.written_100ns)
+        write_u64_le(mut output, 32, e.changed_100ns)
+        write_u64_le(mut output, 40, clen)
+        write_u64_le(mut output, 48, clen)
+        write_u32_le(mut output, 56, e.attributes)
+        write_u32_le(mut output, 60, 0)
+        write_u32_le(mut output, 64, 1)
+        return .Ok(needed)
+    }
+    store.query_information_file(idx, info_class, mut output)
+}
+
+// ---------------------------------------------------------------------------
+// SetVolumeInformationFile (FileFsLabelInformation)
+// ---------------------------------------------------------------------------
+
+pub fn FileStore.set_volume_information(
+    mut store: FileStore,
+    index: u64,
+    info_class: u32,
+    input: [u8],
+) -> u32 {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return STATUS_INVALID_HANDLE
+    }
+    if info_class == FILE_FS_LABEL_INFORMATION_CLASS {
+        if input.len() < 4 {
+            return STATUS_INFO_LENGTH_MISMATCH
+        }
+        let label_bytes: u64 = read_u32_le(input, 0).to_u64()
+        if (label_bytes & 1) != 0 || label_bytes > MAX_VOLUME_LABEL_CHARS * 2 {
+            return STATUS_INVALID_PARAMETER
+        }
+        if input.len() < 4 + label_bytes {
+            return STATUS_INFO_LENGTH_MISMATCH
+        }
+        let chars: u64 = label_bytes / 2
+        for i in 0..MAX_VOLUME_LABEL_CHARS {
+            store.volume_label[i] = if i < chars { read_u16_le(input, 4 + i * 2) } else { 0 }
+        }
+        store.volume_label_len = chars.to_u8()
+        return STATUS_SUCCESS
+    }
+    STATUS_INVALID_INFO_CLASS
+}

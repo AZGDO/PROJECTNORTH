@@ -1,0 +1,593 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// NtQuerySystemInformation contract table (classes 0..127 matching Windows
+// build 26300 black-box evidence) and structured payload serializers.
+// Zero-heap, freestanding-friendly pure Copy definitions.
+
+namespace north_misc.system_info
+
+// Well-known SYSTEM_INFORMATION_CLASS IDs
+pub const SYS_BASIC_INFORMATION: u32 = 0
+pub const SYS_PROCESSOR_INFORMATION: u32 = 1
+pub const SYS_PERFORMANCE_INFORMATION: u32 = 2
+pub const SYS_TIME_OF_DAY_INFORMATION: u32 = 3
+pub const SYS_PROCESS_INFORMATION: u32 = 5
+pub const SYS_PROCESSOR_PERFORMANCE_INFORMATION: u32 = 8
+pub const SYS_MODULE_INFORMATION: u32 = 11
+pub const SYS_HANDLE_INFORMATION: u32 = 16
+pub const SYS_FILE_CACHE_INFORMATION: u32 = 21
+pub const SYS_INTERRUPT_INFORMATION: u32 = 23
+pub const SYS_EXCEPTION_INFORMATION: u32 = 33
+pub const SYS_KERNEL_DEBUGGER_INFORMATION: u32 = 35
+pub const SYS_REGISTRY_QUOTA_INFORMATION: u32 = 37
+pub const SYS_LOOKASIDE_INFORMATION: u32 = 45
+pub const SYS_CODE_INTEGRITY_INFORMATION: u32 = 103
+
+// LengthRule kinds
+pub const RULE_EXACT: u32 = 0
+pub const RULE_MIN: u32 = 1
+pub const RULE_ONE_OF_CLASS3: u32 = 2
+pub const RULE_ONE_OF_CLASS8: u32 = 3
+pub const RULE_ONE_OF_CLASS28: u32 = 4
+pub const RULE_ANY: u32 = 5
+
+// ValidationOrder tags
+pub const ORDER_ALIGN_THEN_LENGTH: u32 = 0
+pub const ORDER_LENGTH_ONLY: u32 = 1
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct SystemBasicInfo {
+    pub reserved: u32
+    pub timer_resolution: u32
+    pub page_size: u32
+    pub number_of_physical_pages: u32
+    pub lowest_physical_page_number: u32
+    pub highest_physical_page_number: u32
+    pub allocation_granularity: u32
+    pub pad0: u32
+    pub minimum_user_mode_address: u64
+    pub maximum_user_mode_address: u64
+    pub active_processors_affinity_mask: u64
+    pub number_of_processors: u8
+    pub pad1: [u8; 7]
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct SystemProcessorInfo {
+    pub processor_architecture: u16
+    pub processor_level: u16
+    pub processor_revision: u16
+    pub maximum_processors: u16
+    pub processor_feature_bits: u32
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct SystemTimeOfDayInfo {
+    pub boot_time: i64
+    pub current_time: i64
+    pub time_zone_bias: i64
+    pub time_zone_id: u32
+    pub reserved: u32
+    pub boot_time_bias: u64
+    pub sleep_time_bias: u64
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct SystemKernelDebuggerInfo {
+    pub kernel_debugger_enabled: u8
+    pub kernel_debugger_not_present: u8
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct SystemCodeIntegrityInfo {
+    pub length: u32
+    pub code_integrity_options: u32
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct SystemRegistryQuotaInfo {
+    pub registry_quota_allowed: u32
+    pub registry_quota_used: u32
+    pub paged_pool_size: u64
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct SystemProcessorPerfInfo {
+    pub idle_time: i64
+    pub kernel_time: i64
+    pub user_time: i64
+    pub dpc_time: i64
+    pub interrupt_time: i64
+    pub interrupt_count: u32
+    pub reserved: u32
+}
+
+@derive(Copy, Eq)
+pub struct SystemSnapshot {
+    pub tick_count: u64
+    pub boot_filetime: u64
+    pub page_size: u32
+    pub physical_pages: u32
+    pub processor_count: u8
+    pub active_mask: u64
+    pub processor_level: u16
+    pub processor_revision: u16
+    pub registry_quota_allowed: u32
+    pub registry_quota_used: u32
+    pub paged_pool_size: u64
+    pub process_count: u32
+    pub thread_count: u32
+    pub handle_count: u32
+    pub code_integrity_options: u32
+    pub kernel_debugger_enabled: bool
+    pub interrupt_count: u32
+}
+
+@derive(Copy, Eq)
+pub struct SysInfoContract {
+    pub supported: bool
+    pub alignment: u32
+    pub rule_kind: u32
+    pub rule_value: u64
+    pub validation_order: u32
+    pub unsupported_status: u32
+}
+
+@derive(Copy, Eq)
+pub struct SysInfoResult {
+    pub status: u32
+    pub return_length: u32
+}
+
+pub fn SystemSnapshot.default_snapshot() -> SystemSnapshot {
+    SystemSnapshot {
+        tick_count: 0,
+        boot_filetime: 134_116_992_000_000_000,
+        page_size: 4096,
+        physical_pages: 65_536,
+        processor_count: 1,
+        active_mask: 1,
+        processor_level: 6,
+        processor_revision: 0x0600,
+        registry_quota_allowed: 0x1000_0000,
+        registry_quota_used: 0x0010_0000,
+        paged_pool_size: 0x0400_0000,
+        process_count: 1,
+        thread_count: 1,
+        handle_count: 4,
+        code_integrity_options: 0x0000_0001,
+        kernel_debugger_enabled: false,
+        interrupt_count: 0
+    }
+}
+
+priv fn write_u16_le(mut out: [u8], off: u64, val: u16) {
+    out[off] = (val & 0xFF).to_u8()
+    out[off + 1] = ((val >> 8) & 0xFF).to_u8()
+}
+
+priv fn write_u32_le(mut out: [u8], off: u64, val: u32) {
+    out[off] = (val & 0xFF).to_u8()
+    out[off + 1] = ((val >> 8) & 0xFF).to_u8()
+    out[off + 2] = ((val >> 16) & 0xFF).to_u8()
+    out[off + 3] = ((val >> 24) & 0xFF).to_u8()
+}
+
+priv fn write_u64_le(mut out: [u8], off: u64, val: u64) {
+    out[off] = (val & 0xFF).to_u8()
+    out[off + 1] = ((val >> 8) & 0xFF).to_u8()
+    out[off + 2] = ((val >> 16) & 0xFF).to_u8()
+    out[off + 3] = ((val >> 24) & 0xFF).to_u8()
+    out[off + 4] = ((val >> 32) & 0xFF).to_u8()
+    out[off + 5] = ((val >> 40) & 0xFF).to_u8()
+    out[off + 6] = ((val >> 48) & 0xFF).to_u8()
+    out[off + 7] = ((val >> 56) & 0xFF).to_u8()
+}
+
+priv fn zero_slice(mut out: [u8], n: u64) {
+    loop (i: u64 = 0) {
+        if i >= n {
+            return
+        }
+        out[i] = 0
+        continue(i + 1)
+    }
+}
+
+priv fn sup_exact(align: u32, len: u64) -> SysInfoContract {
+    SysInfoContract {
+        supported: true,
+        alignment: align,
+        rule_kind: RULE_EXACT,
+        rule_value: len,
+        validation_order: ORDER_ALIGN_THEN_LENGTH,
+        unsupported_status: 0
+    }
+}
+
+priv fn sup_min(align: u32, min_len: u64) -> SysInfoContract {
+    let order: u32 = if align <= 1 { ORDER_LENGTH_ONLY } else { ORDER_ALIGN_THEN_LENGTH }
+    SysInfoContract {
+        supported: true,
+        alignment: align,
+        rule_kind: RULE_MIN,
+        rule_value: min_len,
+        validation_order: order,
+        unsupported_status: 0
+    }
+}
+
+priv fn unsup(status: u32) -> SysInfoContract {
+    SysInfoContract {
+        supported: false,
+        alignment: 1,
+        rule_kind: RULE_ANY,
+        rule_value: 0,
+        validation_order: ORDER_LENGTH_ONLY,
+        unsupported_status: status
+    }
+}
+
+/// Lookup black-box contract for NtQuerySystemInformation classes 0..127
+/// (matches analysis/evidence/contracts/system_info_classes.json).
+pub fn lookup_contract(class_id: u32) -> SysInfoContract {
+    match class_id {
+        0 => sup_exact(4, 64),
+        1 => sup_min(4, 12),
+        2 => sup_min(4, 375),
+        3 => SysInfoContract {
+            supported: true, alignment: 1, rule_kind: RULE_ONE_OF_CLASS3,
+            rule_value: 0, validation_order: ORDER_LENGTH_ONLY, unsupported_status: 0
+        },
+        4 => unsup(north_misc.status.STATUS_NOT_IMPLEMENTED),
+        5 => unsup(north_misc.status.STATUS_INFO_LENGTH_MISMATCH),
+        6 => unsup(north_misc.status.STATUS_NOT_SUPPORTED),
+        7 => sup_exact(4, 24),
+        8 => SysInfoContract {
+            supported: true, alignment: 4, rule_kind: RULE_ONE_OF_CLASS8,
+            rule_value: 48, validation_order: ORDER_ALIGN_THEN_LENGTH, unsupported_status: 0
+        },
+        9 => sup_exact(4, 4),
+        10 => unsup(north_misc.status.STATUS_NOT_IMPLEMENTED),
+        11 => unsup(north_misc.status.STATUS_INFO_LENGTH_MISMATCH),
+        12 => unsup(north_misc.status.STATUS_INFO_LENGTH_MISMATCH),
+        13 => unsup(north_misc.status.STATUS_NOT_IMPLEMENTED),
+        14 => unsup(north_misc.status.STATUS_NOT_IMPLEMENTED),
+        15 => unsup(north_misc.status.STATUS_NOT_IMPLEMENTED),
+        16 => unsup(north_misc.status.STATUS_INFO_LENGTH_MISMATCH),
+        17 => unsup(north_misc.status.STATUS_INFO_LENGTH_MISMATCH),
+        18 => sup_min(4, 72),
+        19 => unsup(north_misc.status.STATUS_NOT_IMPLEMENTED),
+        20 => unsup(north_misc.status.STATUS_INVALID_INFO_CLASS),
+        21 => sup_min(4, 64),
+        22 => unsup(north_misc.status.STATUS_INFO_LENGTH_MISMATCH),
+        23 => sup_min(4, 288),
+        24 => sup_exact(4, 20),
+        25 => unsup(north_misc.status.STATUS_NOT_IMPLEMENTED),
+        26 => unsup(north_misc.status.STATUS_INVALID_INFO_CLASS),
+        27 => unsup(north_misc.status.STATUS_INVALID_INFO_CLASS),
+        28 => SysInfoContract {
+            supported: true, alignment: 4, rule_kind: RULE_ONE_OF_CLASS28,
+            rule_value: 12, validation_order: ORDER_ALIGN_THEN_LENGTH, unsupported_status: 0
+        },
+        29 => unsup(north_misc.status.STATUS_NOT_IMPLEMENTED),
+        30 => unsup(north_misc.status.STATUS_INVALID_INFO_CLASS),
+        31 => unsup(north_misc.status.STATUS_NOT_IMPLEMENTED),
+        32 => unsup(north_misc.status.STATUS_INVALID_INFO_CLASS),
+        33 => sup_min(4, 16),
+        34 => unsup(north_misc.status.STATUS_INVALID_INFO_CLASS),
+        35 => sup_min(1, 2),
+        36 => sup_min(4, 48),
+        37 => sup_min(4, 16),
+        42 => sup_min(4, 576),
+        43 => sup_min(4, 24),
+        44 => sup_min(4, 172),
+        45 => sup_min(1, 0),
+        50 => sup_exact(4, 8),
+        51 => sup_min(4, 144),
+        53 => unsup(north_misc.status.STATUS_DATATYPE_MISALIGNMENT),
+        55 => sup_min(4, 4),
+        56 => unsup(north_misc.status.STATUS_ACCESS_DENIED),
+        57 => unsup(north_misc.status.STATUS_INFO_LENGTH_MISMATCH),
+        58 => sup_min(4, 4),
+        59 => sup_exact(4, 4),
+        60 => sup_min(4, 4),
+        61 => sup_min(4, 960),
+        62 => sup_exact(4, 64),
+        63 => sup_min(4, 12),
+        64 => unsup(north_misc.status.STATUS_INFO_LENGTH_MISMATCH),
+        65 => sup_min(4, 4),
+        66 => unsup(north_misc.status.STATUS_INFO_LENGTH_MISMATCH),
+        69 => unsup(north_misc.status.STATUS_NOT_SUPPORTED),
+        70 => sup_exact(4, 4),
+        72 => unsup(north_misc.status.STATUS_INVALID_PARAMETER),
+        73 => sup_min(4, 864),
+        76 => unsup(north_misc.status.STATUS_NOT_IMPLEMENTED),
+        77 => unsup(north_misc.status.STATUS_INFO_LENGTH_MISMATCH),
+        79 => unsup(north_misc.status.STATUS_INFO_LENGTH_MISMATCH),
+        80 => sup_min(4, 176),
+        81 => sup_min(4, 64),
+        83 => sup_min(4, 96),
+        86 => sup_min(8, 40),
+        87 => sup_exact(4, 8),
+        88 => unsup(north_misc.status.STATUS_INFO_LENGTH_MISMATCH),
+        90 => sup_min(4, 20),
+        91 => sup_exact(4, 16),
+        92 => sup_exact(4, 40),
+        95 => unsup(north_misc.status.STATUS_NOT_SUPPORTED),
+        96 => unsup(north_misc.status.STATUS_NOT_IMPLEMENTED),
+        98 => sup_min(8, 64),
+        99 => sup_min(8, 60),
+        100 => sup_min(4, 536),
+        101 => unsup(north_misc.status.STATUS_NOT_FOUND),
+        102 => sup_min(4, 432),
+        103 => unsup(north_misc.status.STATUS_INFO_LENGTH_MISMATCH),
+        105 => sup_min(4, 49),
+        108 => sup_min(4, 96),
+        109 => unsup(0xC000_0059),
+        112 => sup_min(4, 16),
+        113 => unsup(0xC000_01A9),
+        114 => sup_exact(4, 64),
+        115 => sup_min(4, 8),
+        116 => sup_min(4, 40),
+        117 => unsup(north_misc.status.STATUS_INFO_LENGTH_MISMATCH),
+        118 => sup_min(4, 272),
+        119 => sup_min(4, 64),
+        120 => sup_min(4, 64),
+        122 => unsup(north_misc.status.STATUS_INFO_LENGTH_MISMATCH),
+        123 => sup_exact(4, 32),
+        124 => unsup(north_misc.status.STATUS_NOT_SUPPORTED),
+        126 => sup_exact(4, 32),
+        _ => unsup(north_misc.status.STATUS_INVALID_INFO_CLASS)
+    }
+}
+
+priv fn class3_length_ok(len: u64) -> bool {
+    match len {
+        0 => true,
+        1 => true,
+        2 => true,
+        4 => true,
+        8 => true,
+        12 => true,
+        16 => true,
+        20 => true,
+        24 => true,
+        28 => true,
+        32 => true,
+        40 => true,
+        44 => true,
+        47 => true,
+        48 => true,
+        _ => false
+    }
+}
+
+priv fn class8_length_ok(len: u64) -> bool {
+    match len {
+        48 => true,
+        96 => true,
+        192 => true,
+        576 => true,
+        _ => false
+    }
+}
+
+priv fn class28_length_ok(len: u64) -> bool {
+    len == 12 || len == 24
+}
+
+pub fn length_matches_rule(c: SysInfoContract, buf_len: u64) -> bool {
+    match c.rule_kind {
+        0 => buf_len == c.rule_value,
+        1 => buf_len >= c.rule_value,
+        2 => class3_length_ok(buf_len),
+        3 => class8_length_ok(buf_len),
+        4 => class28_length_ok(buf_len),
+        _ => true
+    }
+}
+
+pub fn min_required_length(c: SysInfoContract) -> u64 {
+    c.rule_value
+}
+
+/// Validates alignment and length for a class according to the build 26300 contract.
+pub fn validate_contract(class_id: u32, buf_addr: u64, buf_len: u64) -> SysInfoResult {
+    let c: SysInfoContract = lookup_contract(class_id)
+    if !c.supported {
+        return SysInfoResult { status: c.unsupported_status, return_length: 0 }
+    }
+    if c.validation_order == ORDER_ALIGN_THEN_LENGTH && c.alignment > 1 {
+        let rem: u64 = buf_addr % c.alignment.to_u64()
+        if rem != 0 {
+            return SysInfoResult {
+                status: north_misc.status.STATUS_DATATYPE_MISALIGNMENT,
+                return_length: 0
+            }
+        }
+    }
+    if !length_matches_rule(c, buf_len) {
+        return SysInfoResult {
+            status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH,
+            return_length: min_required_length(c).to_u32()
+        }
+    }
+    SysInfoResult { status: north_misc.status.STATUS_SUCCESS, return_length: 0 }
+}
+
+/// Serialize SystemBasicInformation (64 bytes, matches ex.rs byte-for-byte)
+pub fn write_system_basic_info(snap: SystemSnapshot, mut out_buf: [u8]) -> SysInfoResult {
+    if out_buf.len() < 64 {
+        return SysInfoResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 64 }
+    }
+    zero_slice(mut out_buf, 64)
+    write_u32_le(mut out_buf, 4, 156_250)
+    write_u32_le(mut out_buf, 8, snap.page_size)
+    write_u32_le(mut out_buf, 12, snap.physical_pages)
+    write_u32_le(mut out_buf, 16, 1)
+    let highest: u32 = if snap.physical_pages > 0 { snap.physical_pages - 1 } else { 0 }
+    write_u32_le(mut out_buf, 20, highest)
+    write_u32_le(mut out_buf, 24, 0x10000)
+    write_u64_le(mut out_buf, 32, 0x0001_0000)
+    write_u64_le(mut out_buf, 40, 0x0000_7FFF_FFFE_FFFF)
+    write_u64_le(mut out_buf, 48, snap.active_mask)
+    out_buf[56] = snap.processor_count
+    SysInfoResult { status: north_misc.status.STATUS_SUCCESS, return_length: 64 }
+}
+
+/// Serialize SystemProcessorInformation (12 bytes)
+pub fn write_system_processor_info(snap: SystemSnapshot, mut out_buf: [u8]) -> SysInfoResult {
+    if out_buf.len() < 12 {
+        return SysInfoResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 12 }
+    }
+    zero_slice(mut out_buf, 12)
+    write_u16_le(mut out_buf, 0, 9)
+    write_u16_le(mut out_buf, 2, snap.processor_level)
+    write_u16_le(mut out_buf, 4, snap.processor_revision)
+    write_u16_le(mut out_buf, 6, snap.processor_count.to_u16())
+    SysInfoResult { status: north_misc.status.STATUS_SUCCESS, return_length: 12 }
+}
+
+/// Serialize SystemTimeOfDayInformation (up to 48 bytes)
+@overflow(wrap)
+pub fn write_system_time_of_day_info(snap: SystemSnapshot, req_len: u64, mut out_buf: [u8]) -> SysInfoResult {
+    let n: u64 = if req_len < 48 { req_len } else { 48 }
+    if out_buf.len() < n {
+        return SysInfoResult { status: north_misc.status.STATUS_BUFFER_TOO_SMALL, return_length: 48 }
+    }
+    // Build full 48-byte record then copy `n` bytes
+    let full: [u8; 48] = [0; 48]
+    let boot: u64 = snap.boot_filetime
+    let curr: u64 = boot + snap.tick_count
+    full[0] = (boot & 0xFF).to_u8()
+    full[1] = ((boot >> 8) & 0xFF).to_u8()
+    full[2] = ((boot >> 16) & 0xFF).to_u8()
+    full[3] = ((boot >> 24) & 0xFF).to_u8()
+    full[4] = ((boot >> 32) & 0xFF).to_u8()
+    full[5] = ((boot >> 40) & 0xFF).to_u8()
+    full[6] = ((boot >> 48) & 0xFF).to_u8()
+    full[7] = ((boot >> 56) & 0xFF).to_u8()
+    full[8] = (curr & 0xFF).to_u8()
+    full[9] = ((curr >> 8) & 0xFF).to_u8()
+    full[10] = ((curr >> 16) & 0xFF).to_u8()
+    full[11] = ((curr >> 24) & 0xFF).to_u8()
+    full[12] = ((curr >> 32) & 0xFF).to_u8()
+    full[13] = ((curr >> 40) & 0xFF).to_u8()
+    full[14] = ((curr >> 48) & 0xFF).to_u8()
+    full[15] = ((curr >> 56) & 0xFF).to_u8()
+    loop (i: u64 = 0) {
+        if i >= n {
+            return SysInfoResult { status: north_misc.status.STATUS_SUCCESS, return_length: n.to_u32() }
+        }
+        out_buf[i] = full[i]
+        continue(i + 1)
+    }
+}
+
+/// Serialize SystemKernelDebuggerInformation (2 bytes)
+pub fn write_system_kernel_debugger_info(snap: SystemSnapshot, mut out_buf: [u8]) -> SysInfoResult {
+    if out_buf.len() < 2 {
+        return SysInfoResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 2 }
+    }
+    out_buf[0] = if snap.kernel_debugger_enabled { 1 } else { 0 }
+    out_buf[1] = if snap.kernel_debugger_enabled { 0 } else { 1 }
+    SysInfoResult { status: north_misc.status.STATUS_SUCCESS, return_length: 2 }
+}
+
+/// Serialize SystemProcessorPerformanceInformation (48 bytes)
+pub fn write_system_processor_perf_info(snap: SystemSnapshot, mut out_buf: [u8]) -> SysInfoResult {
+    if out_buf.len() < 48 {
+        return SysInfoResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 48 }
+    }
+    zero_slice(mut out_buf, 48)
+    write_u64_le(mut out_buf, 8, snap.tick_count)
+    write_u32_le(mut out_buf, 40, snap.interrupt_count)
+    SysInfoResult { status: north_misc.status.STATUS_SUCCESS, return_length: 48 }
+}
+
+/// Serialize SystemRegistryQuotaInformation (16 bytes)
+pub fn write_system_registry_quota_info(snap: SystemSnapshot, mut out_buf: [u8]) -> SysInfoResult {
+    if out_buf.len() < 16 {
+        return SysInfoResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 16 }
+    }
+    write_u32_le(mut out_buf, 0, snap.registry_quota_allowed)
+    write_u32_le(mut out_buf, 4, snap.registry_quota_used)
+    write_u64_le(mut out_buf, 8, snap.paged_pool_size)
+    SysInfoResult { status: north_misc.status.STATUS_SUCCESS, return_length: 16 }
+}
+
+/// Serialize SystemCodeIntegrityInformation (8 bytes)
+pub fn write_system_code_integrity_info(snap: SystemSnapshot, req_len: u64, mut out_buf: [u8]) -> SysInfoResult {
+    if req_len != 8 || out_buf.len() < 8 {
+        return SysInfoResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 8 }
+    }
+    write_u32_le(mut out_buf, 0, 8)
+    write_u32_le(mut out_buf, 4, snap.code_integrity_options)
+    SysInfoResult { status: north_misc.status.STATUS_SUCCESS, return_length: 8 }
+}
+
+/// Serialize minimal SystemProcessInformation entry (104 bytes header)
+pub fn write_system_process_info(snap: SystemSnapshot, req_len: u64, mut out_buf: [u8]) -> SysInfoResult {
+    if req_len < 104 || out_buf.len() < 104 {
+        return SysInfoResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 104 }
+    }
+    zero_slice(mut out_buf, 104)
+    // NextEntryOffset = 0 (single entry)
+    write_u32_le(mut out_buf, 4, snap.thread_count)
+    // UniqueProcessId at offset 80 (Windows x64 SYSTEM_PROCESS_INFORMATION)
+    write_u64_le(mut out_buf, 80, 4)
+    // HandleCount at offset 96
+    write_u32_le(mut out_buf, 96, snap.handle_count)
+    SysInfoResult { status: north_misc.status.STATUS_SUCCESS, return_length: 104 }
+}
+
+/// Full contract-validated NtQuerySystemInformation dispatcher.
+/// Enforces build 26300 alignment/length/unsupported rules from system_info_classes.json.
+pub fn query_system_information(
+    class_id: u32,
+    buf_addr: u64,
+    buf_len: u64,
+    snap: SystemSnapshot,
+    mut out_buf: [u8]
+) -> SysInfoResult {
+    let check: SysInfoResult = validate_contract(class_id, buf_addr, buf_len)
+    if check.status != north_misc.status.STATUS_SUCCESS {
+        return check
+    }
+    if buf_len > 0 && buf_addr == 0 {
+        return SysInfoResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, return_length: 0 }
+    }
+    if class_id == SYS_BASIC_INFORMATION {
+        return write_system_basic_info(snap, mut out_buf)
+    }
+    if class_id == SYS_PROCESSOR_INFORMATION {
+        return write_system_processor_info(snap, mut out_buf)
+    }
+    if class_id == SYS_TIME_OF_DAY_INFORMATION {
+        return write_system_time_of_day_info(snap, buf_len, mut out_buf)
+    }
+    if class_id == SYS_PROCESSOR_PERFORMANCE_INFORMATION {
+        return write_system_processor_perf_info(snap, mut out_buf)
+    }
+    if class_id == SYS_KERNEL_DEBUGGER_INFORMATION {
+        return write_system_kernel_debugger_info(snap, mut out_buf)
+    }
+    if class_id == SYS_REGISTRY_QUOTA_INFORMATION {
+        return write_system_registry_quota_info(snap, mut out_buf)
+    }
+    let c: SysInfoContract = lookup_contract(class_id)
+    let min_req: u64 = min_required_length(c)
+    let n: u64 = if min_req < buf_len { min_req } else { buf_len }
+    if out_buf.len() < n {
+        return SysInfoResult { status: north_misc.status.STATUS_BUFFER_TOO_SMALL, return_length: n.to_u32() }
+    }
+    zero_slice(mut out_buf, n)
+    SysInfoResult { status: north_misc.status.STATUS_SUCCESS, return_length: n.to_u32() }
+}

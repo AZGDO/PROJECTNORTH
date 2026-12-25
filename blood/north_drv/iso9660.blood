@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap ISO-9660 / ECMA-119 (cdfs.sys) Primary Volume Descriptor and
+// both-endian directory record parser/walker. Pure Copy.
+
+namespace north_drv
+
+pub const ISO_SECTOR_SIZE: u64 = 2048u64
+pub const ISO_PVD_SECTOR: u64 = 16u64
+pub const ISO_PVD_OFFSET: u64 = 0x8000u64
+
+pub const ISO_VD_TYPE_PRIMARY: u8 = 1u8
+pub const ISO_VD_TYPE_TERMINATOR: u8 = 255u8
+pub const ISO_FLAG_HIDDEN: u8 = 1u8 << 0u8
+pub const ISO_FLAG_DIRECTORY: u8 = 1u8 << 1u8
+pub const ISO_NAME_MAX: u64 = 64u64
+
+priv fn iso_rd_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn iso_rd_u16_be(buf: [u8], off: u64) -> u16 {
+    (buf[off].to_u16() << 8u16) | buf[off + 1u64].to_u16()
+}
+
+priv fn iso_rd_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn iso_rd_u32_be(buf: [u8], off: u64) -> u32 {
+    (buf[off].to_u32() << 24u32)
+        | (buf[off + 1u64].to_u32() << 16u32)
+        | (buf[off + 2u64].to_u32() << 8u32)
+        | buf[off + 3u64].to_u32()
+}
+
+/// Validate and decode an ECMA-119 both-endian 16-bit integer (LE then BE).
+pub fn iso_read_u16_both(buf: [u8], off: u64) -> Result<u16, u32> {
+    if off + 4u64 > buf.len() {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let le: u16 = iso_rd_u16_le(buf, off)
+    let be: u16 = iso_rd_u16_be(buf, off + 2u64)
+    if le != be {
+        return .Err(DRV_STATUS_IO_ERROR)
+    }
+    .Ok(le)
+}
+
+/// Validate and decode an ECMA-119 both-endian 32-bit integer (LE then BE).
+pub fn iso_read_u32_both(buf: [u8], off: u64) -> Result<u32, u32> {
+    if off + 8u64 > buf.len() {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let le: u32 = iso_rd_u32_le(buf, off)
+    let be: u32 = iso_rd_u32_be(buf, off + 4u64)
+    if le != be {
+        return .Err(DRV_STATUS_IO_ERROR)
+    }
+    .Ok(le)
+}
+
+@derive(Copy, Eq)
+pub struct Iso9660DirRecord {
+    pub record_len: u8
+    pub ext_attr_len: u8
+    pub extent_lba: u32
+    pub data_len: u32
+    pub flags: u8
+    pub is_dir: bool
+    pub name_len: u8
+    pub name: [u8; 64]
+}
+
+pub fn Iso9660DirRecord.empty() -> Iso9660DirRecord {
+    Iso9660DirRecord {
+        record_len: 0u8,
+        ext_attr_len: 0u8,
+        extent_lba: 0u32,
+        data_len: 0u32,
+        flags: 0u8,
+        is_dir: false,
+        name_len: 0u8,
+        name: [0u8; 64],
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Iso9660Pvd {
+    pub volume_id: [u8; 32]
+    pub volume_id_len: u8
+    pub volume_space_size: u32
+    pub logical_block_size: u16
+    pub root_dir: Iso9660DirRecord
+}
+
+/// Parse one ISO-9660 directory record at `off`. Returns `.Ok(.None)` on zero padding.
+pub fn iso9660_parse_dir_record(buf: [u8], off: u64) -> Result<Option<Iso9660DirRecord>, u32> {
+    if off >= buf.len() {
+        return .Ok(.None)
+    }
+    let rlen: u8 = buf[off]
+    if rlen == 0u8 {
+        return .Ok(.None)
+    }
+    if rlen < 34u8 || off + rlen.to_u64() > buf.len() {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let ext_attr: u8 = buf[off + 1u64]
+    let lba: u32 = iso_read_u32_both(buf, off + 2u64)?
+    let dlen: u32 = iso_read_u32_both(buf, off + 10u64)?
+    let flags: u8 = buf[off + 25u64]
+    let fi_len: u8 = buf[off + 32u64]
+    if 33u64 + fi_len.to_u64() > rlen.to_u64() {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let name: [u8; 64] = [0u8; 64]
+    let out_len: u8 = 0u8
+    if fi_len == 1u8 && buf[off + 33u64] == 0u8 {
+        name[0] = '.'
+        out_len = 1u8
+    } else if fi_len == 1u8 && buf[off + 33u64] == 1u8 {
+        name[0] = '.'
+        name[1] = '.'
+        out_len = 2u8
+    } else {
+        let copy_n: u64 = if fi_len.to_u64() <= ISO_NAME_MAX { fi_len.to_u64() } else { ISO_NAME_MAX }
+        for i in 0u64..copy_n {
+            name[i] = buf[off + 33u64 + i]
+        }
+        out_len = copy_n.to_u8()
+    }
+    .Ok(.Some(Iso9660DirRecord {
+        record_len: rlen,
+        ext_attr_len: ext_attr,
+        extent_lba: lba,
+        data_len: dlen,
+        flags: flags,
+        is_dir: (flags & ISO_FLAG_DIRECTORY) != 0u8,
+        name_len: out_len,
+        name: name,
+    }))
+}
+
+/// Parse an ISO-9660 Primary Volume Descriptor from a 2048-byte sector 16 slice.
+pub fn iso9660_parse_pvd_sector(sec: [u8]) -> Result<Iso9660Pvd, u32> {
+    if sec.len() < ISO_SECTOR_SIZE {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    if sec[0] != ISO_VD_TYPE_PRIMARY {
+        return .Err(DRV_STATUS_BAD_STATE)
+    }
+    if sec[1] != 'C' || sec[2] != 'D' || sec[3] != '0' || sec[4] != '0' || sec[5] != '1' {
+        return .Err(DRV_STATUS_BAD_STATE)
+    }
+    if sec[6] != 1u8 {
+        return .Err(DRV_STATUS_NOT_SUPPORTED)
+    }
+    let vol_space: u32 = iso_read_u32_both(sec, 80u64)?
+    let block_size: u16 = iso_read_u16_both(sec, 128u64)?
+    if block_size == 0u16 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let vol_id: [u8; 32] = [0u8; 32]
+    let trimmed: u64 = 32u64
+    for i in 0u64..32u64 {
+        vol_id[i] = sec[40u64 + i]
+    }
+    loop (t: u64 = trimmed) {
+        if t == 0u64 || vol_id[t - 1u64] != ' ' {
+            trimmed = t
+            break
+        }
+        continue(t - 1u64)
+    }
+    let root_opt: Option<Iso9660DirRecord> = iso9660_parse_dir_record(sec, 156u64)?
+    let root: Iso9660DirRecord = match root_opt {
+        .Some(r) => r
+        .None => return .Err(DRV_STATUS_BAD_STATE)
+    }
+    .Ok(Iso9660Pvd {
+        volume_id: vol_id,
+        volume_id_len: trimmed.to_u8(),
+        volume_space_size: vol_space,
+        logical_block_size: block_size,
+        root_dir: root,
+    })
+}
+
+/// Parse the Primary Volume Descriptor at offset `0x8000` (sector 16) of a raw ISO image.
+pub fn iso9660_parse_pvd(disk: [u8]) -> Result<Iso9660Pvd, u32> {
+    if disk.len() < ISO_PVD_OFFSET + ISO_SECTOR_SIZE {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    iso9660_parse_pvd_sector(disk[ISO_PVD_OFFSET..(ISO_PVD_OFFSET + ISO_SECTOR_SIZE)])
+}
+
+priv fn iso_upper(b: u8) -> u8 {
+    if b >= 'a' && b <= 'z' { b - 32u8 } else { b }
+}
+
+priv fn iso_name_matches(rec: Iso9660DirRecord, target: [u8]) -> bool {
+    let eff_len: u64 = rec.name_len.to_u64()
+    // Strip trailing ";1" (or ";N") ISO-9660 version identifier when comparing
+    for i in 0u64..eff_len {
+        if rec.name[i] == ';' {
+            eff_len = i
+            break
+        }
+    }
+    if eff_len != target.len() {
+        return false
+    }
+    for i in 0u64..eff_len {
+        if iso_upper(rec.name[i]) != iso_upper(target[i]) {
+            return false
+        }
+    }
+    true
+}
+
+/// List all directory records in `dir_bytes` across logical blocks of `block_size`.
+pub fn iso9660_list_dir(dir_bytes: [u8], block_size: u64, mut out: [Iso9660DirRecord]) -> Result<u64, u32> {
+    if block_size == 0u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let count: u64 = 0u64
+    let block_start: u64 = 0u64
+    loop (bs: u64 = block_start) {
+        if bs >= dir_bytes.len() {
+            break .Ok(count)
+        }
+        let block_end: u64 = if bs + block_size < dir_bytes.len() { bs + block_size } else { dir_bytes.len() }
+        let pos: u64 = bs
+        loop (p: u64 = pos) {
+            if p >= block_end {
+                break
+            }
+            let r_opt: Option<Iso9660DirRecord> = iso9660_parse_dir_record(dir_bytes[..block_end], p)?
+            match r_opt {
+                .None => break
+                .Some(rec) => {
+                    if count < out.len() {
+                        out[count] = rec
+                        count += 1u64
+                    }
+                    continue(p + rec.record_len.to_u64())
+                }
+            }
+        }
+        continue(bs + block_size)
+    }
+}
+
+/// Find a named entry in an ISO-9660 directory extent (case-insensitive, ignores `;version`).
+pub fn iso9660_find_in_dir(dir_bytes: [u8], block_size: u64, target: [u8]) -> Result<Iso9660DirRecord, u32> {
+    if block_size == 0u64 || target.len() == 0u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let bs: u64 = 0u64
+    loop (cur_bs: u64 = bs) {
+        if cur_bs >= dir_bytes.len() {
+            break .Err(DRV_STATUS_NOT_FOUND)
+        }
+        let block_end: u64 = if cur_bs + block_size < dir_bytes.len() { cur_bs + block_size } else { dir_bytes.len() }
+        let found_opt: Option<Iso9660DirRecord> = loop (p: u64 = cur_bs) {
+            if p >= block_end {
+                break .None
+            }
+            let r_opt: Option<Iso9660DirRecord> = iso9660_parse_dir_record(dir_bytes[..block_end], p)?
+            match r_opt {
+                .None => break .None
+                .Some(rec) => {
+                    if iso_name_matches(rec, target) {
+                        break .Some(rec)
+                    }
+                    continue(p + rec.record_len.to_u64())
+                }
+            }
+        }
+        match found_opt {
+            .Some(rec) => break .Ok(rec)
+            .None => continue(cur_bs + block_size)
+        }
+    }
+}

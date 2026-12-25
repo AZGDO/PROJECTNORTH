@@ -1,0 +1,920 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap NT Process object table and NtQuery/SetInformationProcess
+// contract implementation matching Win11 24H2 `process_info_classes.json`.
+
+namespace north_ps
+
+pub const MAX_PROCESSES: u64 = 8
+pub const MAX_SUSPEND_COUNT: u32 = 127
+
+// Core ProcessInformationClass IDs (Windows 11 24H2 / Server 2025)
+pub const PROC_INFO_BASIC: u32 = 0
+pub const PROC_INFO_QUOTA_LIMITS: u32 = 1
+pub const PROC_INFO_IO_COUNTERS: u32 = 2
+pub const PROC_INFO_VM_COUNTERS: u32 = 3
+pub const PROC_INFO_TIMES: u32 = 4
+pub const PROC_INFO_DEBUG_PORT: u32 = 7
+pub const PROC_INFO_SESSION_INFO: u32 = 12
+pub const PROC_INFO_DEFAULT_HARD_ERROR_MODE: u32 = 18
+pub const PROC_INFO_POOLED_USAGE_LIMITS: u32 = 20
+pub const PROC_INFO_AFFINITY_OR_CLASS21: u32 = 21
+pub const PROC_INFO_USER_MODE_IOPL: u32 = 22
+pub const PROC_INFO_PRIORITY_CLASS: u32 = 24
+pub const PROC_INFO_WOW64_INFO: u32 = 26
+pub const PROC_INFO_IMAGE_FILE_NAME: u32 = 27
+pub const PROC_INFO_IO_PRIORITY: u32 = 33
+pub const PROC_INFO_EXECUTE_FLAGS: u32 = 34
+pub const PROC_INFO_IMAGE_INFO: u32 = 37
+pub const PROC_INFO_PRIORITY_BOOST: u32 = 39
+pub const PROC_INFO_IMAGE_FILE_NAME_WIN32: u32 = 43
+pub const PROC_INFO_COMMAND_LINE: u32 = 60
+
+// Note: Legacy aliases referenced by older specs/tools.
+pub const PROC_INFO_BASE_PRIORITY: u32 = 5
+pub const PROC_INFO_RAISE_PRIORITY: u32 = 6
+pub const PROC_INFO_EXCEPTION_PORT: u32 = 8
+pub const PROC_INFO_ACCESS_TOKEN: u32 = 9
+pub const PROC_INFO_DEVICE_MAP: u32 = 23
+
+pub const PROCESS_PRIORITY_IDLE: u8 = 1
+pub const PROCESS_PRIORITY_NORMAL: u8 = 2
+pub const PROCESS_PRIORITY_HIGH: u8 = 3
+pub const PROCESS_PRIORITY_REALTIME: u8 = 4
+pub const PROCESS_PRIORITY_BELOW_NORMAL: u8 = 5
+pub const PROCESS_PRIORITY_ABOVE_NORMAL: u8 = 6
+
+@repr(C, u32)
+@derive(Copy, Eq)
+pub enum ProcessState {
+    Empty
+    Created
+    Active
+    Suspended
+    Terminated
+}
+
+@derive(Copy, Eq)
+pub struct ProcessVmCounters {
+    pub peak_virtual_size: u64
+    pub virtual_size: u64
+    pub page_fault_count: u32
+    pub pad0: u32
+    pub peak_working_set_size: u64
+    pub working_set_size: u64
+    pub quota_peak_paged_pool: u64
+    pub quota_paged_pool: u64
+    pub quota_peak_non_paged_pool: u64
+    pub quota_non_paged_pool: u64
+    pub pagefile_usage: u64
+    pub peak_pagefile_usage: u64
+    pub private_usage: u64
+}
+
+pub fn ProcessVmCounters.zero() -> ProcessVmCounters {
+    ProcessVmCounters {
+        peak_virtual_size: 0,
+        virtual_size: 0,
+        page_fault_count: 0,
+        pad0: 0,
+        peak_working_set_size: 0,
+        working_set_size: 0,
+        quota_peak_paged_pool: 0,
+        quota_paged_pool: 0,
+        quota_peak_non_paged_pool: 0,
+        quota_non_paged_pool: 0,
+        pagefile_usage: 0,
+        peak_pagefile_usage: 0,
+        private_usage: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ProcessIoCounters {
+    pub read_ops: u64
+    pub write_ops: u64
+    pub other_ops: u64
+    pub read_bytes: u64
+    pub write_bytes: u64
+    pub other_bytes: u64
+}
+
+pub fn ProcessIoCounters.zero() -> ProcessIoCounters {
+    ProcessIoCounters {
+        read_ops: 0,
+        write_ops: 0,
+        other_ops: 0,
+        read_bytes: 0,
+        write_bytes: 0,
+        other_bytes: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ProcessQuotaLimits {
+    pub paged_pool_limit: u64
+    pub non_paged_pool_limit: u64
+    pub min_working_set_size: u64
+    pub max_working_set_size: u64
+    pub pagefile_limit: u64
+    pub time_limit: i64
+}
+
+pub fn ProcessQuotaLimits.default_limits() -> ProcessQuotaLimits {
+    ProcessQuotaLimits {
+        paged_pool_limit: 0x1000_0000,
+        non_paged_pool_limit: 0x0400_0000,
+        min_working_set_size: 0x0003_2000,
+        max_working_set_size: 0x0015_E000,
+        pagefile_limit: 0,
+        time_limit: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ProcessTimes {
+    pub creation_time: u64
+    pub exit_time: u64
+    pub kernel_time: u64
+    pub user_time: u64
+}
+
+pub fn ProcessTimes.zero() -> ProcessTimes {
+    ProcessTimes {
+        creation_time: 0,
+        exit_time: 0,
+        kernel_time: 0,
+        user_time: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ProcessObject {
+    pub state: ProcessState
+    pub pid: u64
+    pub parent_pid: u64
+    pub session_id: u32
+    pub pad0: u32
+    pub address_space_id: u64
+    pub peb_address: u64
+    pub token_id: u64
+    pub debug_port_id: u64
+    pub exception_port_id: u64
+    pub job_id: u64
+    pub affinity_mask: u64
+    pub base_priority: i32
+    pub priority_class: u8
+    pub priority_boost_disabled: u8
+    pub hard_error_mode: u16
+    pub io_priority: u32
+    pub execute_flags: u32
+    pub handle_count: u32
+    pub suspend_count: u32
+    pub exit_status: u32
+    pub ref_count: u32
+    pub image_base: u64
+    pub entry_point: u64
+    pub image_size: u64
+    pub vm: ProcessVmCounters
+    pub io: ProcessIoCounters
+    pub quota: ProcessQuotaLimits
+    pub times: ProcessTimes
+    pub image_file_name: PsFixedName
+    pub command_line: PsFixedName
+}
+
+pub fn ProcessObject.empty() -> ProcessObject {
+    ProcessObject {
+        state: .Empty,
+        pid: 0,
+        parent_pid: 0,
+        session_id: 0,
+        pad0: 0,
+        address_space_id: 0,
+        peb_address: 0,
+        token_id: 0,
+        debug_port_id: 0,
+        exception_port_id: 0,
+        job_id: INVALID_SLOT,
+        affinity_mask: 1,
+        base_priority: 8,
+        priority_class: PROCESS_PRIORITY_NORMAL,
+        priority_boost_disabled: 0,
+        hard_error_mode: 0,
+        io_priority: 2,
+        execute_flags: 0,
+        handle_count: 0,
+        suspend_count: 0,
+        exit_status: STATUS_PENDING,
+        ref_count: 0,
+        image_base: 0,
+        entry_point: 0,
+        image_size: 0,
+        vm: ProcessVmCounters.zero(),
+        io: ProcessIoCounters.zero(),
+        quota: ProcessQuotaLimits.default_limits(),
+        times: ProcessTimes.zero(),
+        image_file_name: PsFixedName.empty(),
+        command_line: PsFixedName.empty(),
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ProcessQueryResult {
+    pub status: u32
+    pub return_length: u32
+}
+
+@derive(Copy, Eq)
+pub struct ProcessStateChangeEntry {
+    pub in_use: bool
+    pub target_pid: u64
+    pub access: u32
+    pub pad0: u32
+}
+
+pub fn ProcessStateChangeEntry.empty() -> ProcessStateChangeEntry {
+    ProcessStateChangeEntry { in_use: false, target_pid: 0, access: 0, pad0: 0 }
+}
+
+@derive(Copy, Eq)
+pub struct ProcessTable {
+    pub slots: [ProcessObject; 8]
+    pub activity_refs: [u32; 8]
+    pub state_changes: [ProcessStateChangeEntry; 8]
+    pub next_activity_seq: u32
+    pub next_pid: u64
+    pub active_count: u64
+}
+
+pub fn ProcessTable.new() -> ProcessTable {
+    ProcessTable {
+        slots: [ProcessObject.empty(); 8],
+        activity_refs: [0; 8],
+        state_changes: [ProcessStateChangeEntry.empty(); 8],
+        next_activity_seq: 1,
+        next_pid: 4,
+        active_count: 0,
+    }
+}
+
+pub fn ProcessTable.find_slot_by_pid(tbl: ProcessTable, pid: u64) -> Option<u64> {
+    for i in 0..MAX_PROCESSES {
+        if !(tbl.slots[i].state is .Empty) && tbl.slots[i].pid == pid {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn ProcessTable.create(
+    mut tbl: ProcessTable,
+    parent_pid: u64,
+    session_id: u32,
+    address_space_id: u64,
+    peb_address: u64,
+    token_id: u64,
+    creation_time: u64
+) -> Result<u64, u32> {
+    let free_slot: u64 = INVALID_SLOT
+    for i in 0..MAX_PROCESSES {
+        if tbl.slots[i].state is .Empty {
+            free_slot = i
+            break
+        }
+    }
+    if free_slot == INVALID_SLOT {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let pid: u64 = tbl.next_pid
+    tbl.next_pid += 4
+    let p: ProcessObject = ProcessObject.empty()
+    p.state = .Active
+    p.pid = pid
+    p.parent_pid = parent_pid
+    p.session_id = session_id
+    p.address_space_id = address_space_id
+    p.peb_address = peb_address
+    p.token_id = token_id
+    p.ref_count = 1
+    p.times.creation_time = creation_time
+    tbl.slots[free_slot] = p
+    tbl.active_count += 1
+    .Ok(pid)
+}
+
+pub fn ProcessTable.open(
+    mut tbl: ProcessTable,
+    pid: u64,
+    desired_access: u32,
+    allowed_access: u32
+) -> Result<u64, u32> {
+    let .Some(slot) = ProcessTable.find_slot_by_pid(tbl, pid) else {
+        return .Err(STATUS_INVALID_CID)
+    }
+    if (desired_access & allowed_access) != desired_access {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    tbl.slots[slot].ref_count += 1
+    .Ok(slot)
+}
+
+pub fn ProcessTable.get_next_process(tbl: ProcessTable, current_pid: u64) -> Result<u64, u32> {
+    let seen_current: bool = current_pid == 0
+    for i in 0..MAX_PROCESSES {
+        let s: ProcessState = tbl.slots[i].state
+        if s is .Empty || s is .Terminated {
+            continue
+        }
+        if seen_current {
+            return .Ok(tbl.slots[i].pid)
+        }
+        if tbl.slots[i].pid == current_pid {
+            seen_current = true
+        }
+    }
+    if !seen_current {
+        return .Err(STATUS_INVALID_CID)
+    }
+    .Err(STATUS_NO_MORE_ENTRIES)
+}
+
+pub fn ProcessTable.suspend(mut tbl: ProcessTable, pid: u64, granted: u32) -> Result<u32, u32> {
+    if (granted & PROCESS_SUSPEND_RESUME) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let .Some(slot) = ProcessTable.find_slot_by_pid(tbl, pid) else {
+        return .Err(STATUS_INVALID_CID)
+    }
+    if tbl.slots[slot].state is .Terminated {
+        return .Err(STATUS_PROCESS_IS_TERMINATING)
+    }
+    if tbl.slots[slot].suspend_count >= MAX_SUSPEND_COUNT {
+        return .Err(STATUS_SUSPEND_COUNT_EXCEEDED)
+    }
+    let prev: u32 = tbl.slots[slot].suspend_count
+    tbl.slots[slot].suspend_count = prev + 1
+    tbl.slots[slot].state = .Suspended
+    .Ok(prev)
+}
+
+pub fn ProcessTable.resume(mut tbl: ProcessTable, pid: u64, granted: u32) -> Result<u32, u32> {
+    if (granted & PROCESS_SUSPEND_RESUME) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let .Some(slot) = ProcessTable.find_slot_by_pid(tbl, pid) else {
+        return .Err(STATUS_INVALID_CID)
+    }
+    if tbl.slots[slot].state is .Terminated {
+        return .Err(STATUS_PROCESS_IS_TERMINATING)
+    }
+    let prev: u32 = tbl.slots[slot].suspend_count
+    if prev > 0 {
+        tbl.slots[slot].suspend_count = prev - 1
+        if tbl.slots[slot].suspend_count == 0 {
+            tbl.slots[slot].state = .Active
+        }
+    }
+    .Ok(prev)
+}
+
+pub fn ProcessTable.terminate(
+    mut tbl: ProcessTable,
+    pid: u64,
+    granted: u32,
+    exit_status: u32,
+    exit_time: u64
+) -> u32 {
+    if (granted & PROCESS_TERMINATE) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    let .Some(slot) = ProcessTable.find_slot_by_pid(tbl, pid) else {
+        return STATUS_INVALID_CID
+    }
+    if tbl.slots[slot].state is .Terminated {
+        return STATUS_PROCESS_IS_TERMINATING
+    }
+    tbl.slots[slot].state = .Terminated
+    tbl.slots[slot].exit_status = exit_status
+    tbl.slots[slot].times.exit_time = exit_time
+    STATUS_SUCCESS
+}
+
+pub fn ProcessTable.close_ref(mut tbl: ProcessTable, pid: u64) -> Result<bool, u32> {
+    let .Some(slot) = ProcessTable.find_slot_by_pid(tbl, pid) else {
+        return .Err(STATUS_INVALID_CID)
+    }
+    if tbl.slots[slot].ref_count > 1 {
+        tbl.slots[slot].ref_count -= 1
+        return .Ok(false)
+    }
+    tbl.slots[slot] = ProcessObject.empty()
+    if tbl.active_count > 0 {
+        tbl.active_count -= 1
+    }
+    .Ok(true)
+}
+
+pub fn ProcessTable.set_image_name(mut tbl: ProcessTable, pid: u64, name: PsFixedName) -> u32 {
+    let .Some(slot) = ProcessTable.find_slot_by_pid(tbl, pid) else {
+        return STATUS_INVALID_CID
+    }
+    tbl.slots[slot].image_file_name = name
+    STATUS_SUCCESS
+}
+
+pub fn ProcessTable.set_command_line(mut tbl: ProcessTable, pid: u64, cmd: PsFixedName) -> u32 {
+    let .Some(slot) = ProcessTable.find_slot_by_pid(tbl, pid) else {
+        return STATUS_INVALID_CID
+    }
+    tbl.slots[slot].command_line = cmd
+    STATUS_SUCCESS
+}
+
+pub fn ProcessTable.set_image_info(
+    mut tbl: ProcessTable,
+    pid: u64,
+    base: u64,
+    entry: u64,
+    size: u64
+) -> u32 {
+    let .Some(slot) = ProcessTable.find_slot_by_pid(tbl, pid) else {
+        return STATUS_INVALID_CID
+    }
+    tbl.slots[slot].image_base = base
+    tbl.slots[slot].entry_point = entry
+    tbl.slots[slot].image_size = size
+    STATUS_SUCCESS
+}
+
+pub fn ProcessTable.set_debug_port(mut tbl: ProcessTable, pid: u64, port_id: u64) -> u32 {
+    let .Some(slot) = ProcessTable.find_slot_by_pid(tbl, pid) else {
+        return STATUS_INVALID_CID
+    }
+    if port_id != 0 && tbl.slots[slot].debug_port_id != 0 {
+        return STATUS_PORT_ALREADY_SET
+    }
+    tbl.slots[slot].debug_port_id = port_id
+    STATUS_SUCCESS
+}
+
+pub fn ProcessTable.set_job(mut tbl: ProcessTable, pid: u64, job_id: u64) -> u32 {
+    let .Some(slot) = ProcessTable.find_slot_by_pid(tbl, pid) else {
+        return STATUS_INVALID_CID
+    }
+    tbl.slots[slot].job_id = job_id
+    STATUS_SUCCESS
+}
+
+pub fn ProcessTable.acquire_activity_reference(
+    mut tbl: ProcessTable,
+    pid: u64,
+    granted: u32,
+    ref_type: u32,
+    reserved: u32
+) -> Result<(u64, u32), u32> {
+    if (granted & (PROCESS_QUERY_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION)) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    if ref_type > 1 || reserved != 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let .Some(slot) = ProcessTable.find_slot_by_pid(tbl, pid) else {
+        return .Err(STATUS_INVALID_CID)
+    }
+    if tbl.slots[slot].state is .Terminated {
+        return .Err(STATUS_PROCESS_IS_TERMINATING)
+    }
+    let seq: u32 = tbl.next_activity_seq
+    tbl.next_activity_seq += 1
+    tbl.activity_refs[slot] += 1
+    let token: u64 = (pid << 32) | seq.to_u64()
+    .Ok((token, tbl.activity_refs[slot]))
+}
+
+pub fn ProcessTable.create_state_change(
+    mut tbl: ProcessTable,
+    pid: u64,
+    granted: u32,
+    desired_access: u32,
+    flags: u32
+) -> Result<u64, u32> {
+    if flags != 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if desired_access == 0 || (granted & PROCESS_SUSPEND_RESUME) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let .Some(_) = ProcessTable.find_slot_by_pid(tbl, pid) else {
+        return .Err(STATUS_INVALID_CID)
+    }
+    for i in 0..8u64 {
+        if !tbl.state_changes[i].in_use {
+            tbl.state_changes[i] = ProcessStateChangeEntry {
+                in_use: true,
+                target_pid: pid,
+                access: desired_access,
+                pad0: 0,
+            }
+            return .Ok(PROC_STATE_CHANGE_TAG | i)
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+pub fn ProcessTable.change_state(
+    mut tbl: ProcessTable,
+    state_change_payload: u64,
+    target_pid: u64,
+    state_type: u32,
+    flags: u32
+) -> u32 {
+    if (state_change_payload & PROC_STATE_CHANGE_TAG) == 0 {
+        return STATUS_OBJECT_TYPE_MISMATCH
+    }
+    let idx: u64 = state_change_payload & 0xFFFF_FFFF
+    if idx >= 8 || !tbl.state_changes[idx].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    if flags != 0 {
+        return STATUS_INVALID_PARAMETER
+    }
+    if tbl.state_changes[idx].target_pid != target_pid {
+        return STATUS_INVALID_PARAMETER
+    }
+    match state_type {
+        0 => match ProcessTable.suspend(mut tbl, target_pid, PROCESS_SUSPEND_RESUME) {
+            .Ok(_) => STATUS_SUCCESS
+            .Err(e) => e
+        }
+        1 => match ProcessTable.resume(mut tbl, target_pid, PROCESS_SUSPEND_RESUME) {
+            .Ok(_) => STATUS_SUCCESS
+            .Err(e) => e
+        }
+        _ => STATUS_INVALID_PARAMETER
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Win11 24H2 NtQueryInformationProcess contract validation & serialization
+// ---------------------------------------------------------------------------
+
+priv fn proc_has_access(granted: u32, required_any: u32) -> bool {
+    if required_any == 0 {
+        return true
+    }
+    (granted & required_any) != 0
+}
+
+priv fn validate_query_align_access_len(
+    buf_addr: u64,
+    buf_len: u64,
+    align: u64,
+    granted: u32,
+    required_any: u32,
+    exact_len_a: u64,
+    exact_len_b: u64,
+    min_len: u64,
+    access_first: bool
+) -> ProcessQueryResult {
+    if access_first {
+        if !proc_has_access(granted, required_any) {
+            return ProcessQueryResult { status: STATUS_ACCESS_DENIED, return_length: 0 }
+        }
+        if !is_aligned(buf_addr, align) {
+            return ProcessQueryResult { status: STATUS_DATATYPE_MISALIGNMENT, return_length: 0 }
+        }
+    } else {
+        if !is_aligned(buf_addr, align) {
+            return ProcessQueryResult { status: STATUS_DATATYPE_MISALIGNMENT, return_length: 0 }
+        }
+        if !proc_has_access(granted, required_any) {
+            return ProcessQueryResult { status: STATUS_ACCESS_DENIED, return_length: 0 }
+        }
+    }
+    let ok_len: bool = false
+    if min_len > 0 {
+        ok_len = buf_len >= min_len
+    } else if exact_len_b > 0 {
+        ok_len = buf_len == exact_len_a || buf_len == exact_len_b
+    } else {
+        ok_len = buf_len == exact_len_a
+    }
+    if !ok_len {
+        let req: u32 = if min_len > 0 { min_len.to_u32() } else { exact_len_a.to_u32() }
+        return ProcessQueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: req }
+    }
+    if buf_len > 0 && buf_addr == 0 {
+        return ProcessQueryResult { status: STATUS_ACCESS_VIOLATION, return_length: 0 }
+    }
+    ProcessQueryResult { status: STATUS_SUCCESS, return_length: 0 }
+}
+
+pub fn ProcessTable.query_information(
+    tbl: ProcessTable,
+    pid: u64,
+    granted: u32,
+    class_id: u32,
+    buf_addr: u64,
+    mut out: [u8],
+    buf_len: u64
+) -> ProcessQueryResult {
+    let .Some(slot) = ProcessTable.find_slot_by_pid(tbl, pid) else {
+        return ProcessQueryResult { status: STATUS_INVALID_CID, return_length: 0 }
+    }
+    let p: ProcessObject = tbl.slots[slot]
+    let q_any: u32 = PROCESS_QUERY_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION
+    if out.len() < buf_len {
+        return ProcessQueryResult { status: STATUS_BUFFER_TOO_SMALL, return_length: 0 }
+    }
+
+    match class_id {
+        0 => {
+            // ProcessBasicInformation: align=4, access=0x1400, len=48 or 64
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, q_any, 48, 64, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            zero_bytes(mut out, 0, buf_len)
+            write_u32_le(mut out, 0, p.exit_status)
+            write_u64_le(mut out, 8, p.peb_address)
+            write_u64_le(mut out, 16, p.affinity_mask)
+            write_i32_le(mut out, 24, p.base_priority)
+            write_u64_le(mut out, 32, p.pid)
+            write_u64_le(mut out, 40, p.parent_pid)
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: buf_len.to_u32() }
+        }
+        1 => {
+            // ProcessQuotaLimits: align=4, access=0x1400, len=48
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, q_any, 48, 0, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u64_le(mut out, 0, p.quota.paged_pool_limit)
+            write_u64_le(mut out, 8, p.quota.non_paged_pool_limit)
+            write_u64_le(mut out, 16, p.quota.min_working_set_size)
+            write_u64_le(mut out, 24, p.quota.max_working_set_size)
+            write_u64_le(mut out, 32, p.quota.pagefile_limit)
+            write_u64_le(mut out, 40, p.quota.time_limit.to_u64())
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: 48 }
+        }
+        2 => {
+            // ProcessIoCounters: align=4, access=0x1400, len=48
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, q_any, 48, 0, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u64_le(mut out, 0, p.io.read_ops)
+            write_u64_le(mut out, 8, p.io.write_ops)
+            write_u64_le(mut out, 16, p.io.other_ops)
+            write_u64_le(mut out, 24, p.io.read_bytes)
+            write_u64_le(mut out, 32, p.io.write_bytes)
+            write_u64_le(mut out, 40, p.io.other_bytes)
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: 48 }
+        }
+        3 => {
+            // ProcessVmCounters: align=4, access=0x1400, len=96 or 112
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, q_any, 96, 112, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            zero_bytes(mut out, 0, buf_len)
+            write_u64_le(mut out, 0, p.vm.peak_virtual_size)
+            write_u64_le(mut out, 8, p.vm.virtual_size)
+            write_u32_le(mut out, 16, p.vm.page_fault_count)
+            write_u64_le(mut out, 24, p.vm.peak_working_set_size)
+            write_u64_le(mut out, 32, p.vm.working_set_size)
+            write_u64_le(mut out, 40, p.vm.quota_peak_paged_pool)
+            write_u64_le(mut out, 48, p.vm.quota_paged_pool)
+            write_u64_le(mut out, 56, p.vm.quota_peak_non_paged_pool)
+            write_u64_le(mut out, 64, p.vm.quota_non_paged_pool)
+            write_u64_le(mut out, 72, p.vm.pagefile_usage)
+            write_u64_le(mut out, 80, p.vm.peak_pagefile_usage)
+            write_u64_le(mut out, 88, p.vm.private_usage)
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: buf_len.to_u32() }
+        }
+        4 => {
+            // ProcessTimes: align=4, access=0x1400, len=32
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, q_any, 32, 0, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u64_le(mut out, 0, p.times.creation_time)
+            write_u64_le(mut out, 8, p.times.exit_time)
+            write_u64_le(mut out, 16, p.times.kernel_time)
+            write_u64_le(mut out, 24, p.times.user_time)
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: 32 }
+        }
+        7 => {
+            // ProcessDebugPort: align=4, access=0x400, len=8
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, PROCESS_QUERY_INFORMATION, 8, 0, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            let val: u64 = if p.debug_port_id != 0 { 0xFFFF_FFFF_FFFF_FFFF } else { 0 }
+            write_u64_le(mut out, 0, val)
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: 8 }
+        }
+        12 => {
+            // ProcessSessionInformation: align=4, access=0x1400, len=4
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, q_any, 4, 0, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u32_le(mut out, 0, p.session_id)
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: 4 }
+        }
+        18 => {
+            // ProcessDefaultHardErrorMode: align=1, access=0x1400, len=2, AccessThenLength
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 1, granted, q_any, 2, 0, 0, true)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u16_le(mut out, 0, p.hard_error_mode)
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: 2 }
+        }
+        20 => {
+            // ProcessHandleCount / PooledUsage: align=4, access=0x1400, len=4 or 8
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, q_any, 4, 8, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            zero_bytes(mut out, 0, buf_len)
+            write_u32_le(mut out, 0, p.handle_count)
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: buf_len.to_u32() }
+        }
+        21 => {
+            // ProcessClass21 / AffinityMask: align=4, access=0x1400, len=8 or 16
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, q_any, 8, 16, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            zero_bytes(mut out, 0, buf_len)
+            write_u64_le(mut out, 0, p.affinity_mask)
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: buf_len.to_u32() }
+        }
+        22 => {
+            // ProcessUserModeIOPL: align=4, access=0x1400, len=4
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, q_any, 4, 0, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u32_le(mut out, 0, 0)
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: 4 }
+        }
+        24 => {
+            // ProcessPriorityClass / SessionId contract: align=4, access=0x1400, len=4
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, q_any, 4, 0, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u32_le(mut out, 0, p.priority_class.to_u32())
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: 4 }
+        }
+        26 => {
+            // ProcessWow64Information: align=4, access=0x1400, len=8
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, q_any, 8, 0, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u64_le(mut out, 0, 0)
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: 8 }
+        }
+        27 => {
+            // ProcessImageFileName: align=4, access=0x1400, min=16+utf16+2 (contract reports min=190 for target process)
+            if !is_aligned(buf_addr, 4) {
+                return ProcessQueryResult { status: STATUS_DATATYPE_MISALIGNMENT, return_length: 0 }
+            }
+            if !proc_has_access(granted, q_any) {
+                return ProcessQueryResult { status: STATUS_ACCESS_DENIED, return_length: 0 }
+            }
+            let req: u64 = 16 + PsFixedName.utf16_byte_len(p.image_file_name) + 2
+            if buf_len < req {
+                return ProcessQueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: req.to_u32() }
+            }
+            let .Ok(written) = write_unicode_string_record(p.image_file_name, mut out, buf_len) else {
+                return ProcessQueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: req.to_u32() }
+            }
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: written.to_u32() }
+        }
+        33 => {
+            // ProcessIoPriority: align=4, access=0x1400, len=4
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, q_any, 4, 0, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u32_le(mut out, 0, p.io_priority)
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: 4 }
+        }
+        34 => {
+            // ProcessExecuteFlags: align=4, access=0x400, len=4
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, PROCESS_QUERY_INFORMATION, 4, 0, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u32_le(mut out, 0, p.execute_flags)
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: 4 }
+        }
+        37 => {
+            // ProcessImageInformation (SECTION_IMAGE_INFORMATION = 64B): align=4, access=0x1400, len=64
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, q_any, 64, 0, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            zero_bytes(mut out, 0, 64)
+            write_u64_le(mut out, 0, p.entry_point)
+            write_u64_le(mut out, 16, p.image_size)
+            write_u16_le(mut out, 32, 0x8664)
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: 64 }
+        }
+        39 => {
+            // ProcessPriorityBoost: align=4, access=0x1400, len=4
+            let v: ProcessQueryResult = validate_query_align_access_len(buf_addr, buf_len, 4, granted, q_any, 4, 0, 0, false)
+            if v.status != STATUS_SUCCESS { return v }
+            write_u32_le(mut out, 0, p.priority_boost_disabled.to_u32())
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: 4 }
+        }
+        43 => {
+            // ProcessImageFileNameWin32
+            if !is_aligned(buf_addr, 4) {
+                return ProcessQueryResult { status: STATUS_DATATYPE_MISALIGNMENT, return_length: 0 }
+            }
+            if !proc_has_access(granted, q_any) {
+                return ProcessQueryResult { status: STATUS_ACCESS_DENIED, return_length: 0 }
+            }
+            let req: u64 = 16 + PsFixedName.utf16_byte_len(p.image_file_name) + 2
+            if buf_len < req {
+                return ProcessQueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: req.to_u32() }
+            }
+            let .Ok(written) = write_unicode_string_record(p.image_file_name, mut out, buf_len) else {
+                return ProcessQueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: req.to_u32() }
+            }
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: written.to_u32() }
+        }
+        60 => {
+            // ProcessCommandLineInformation
+            if !is_aligned(buf_addr, 4) {
+                return ProcessQueryResult { status: STATUS_DATATYPE_MISALIGNMENT, return_length: 0 }
+            }
+            if !proc_has_access(granted, q_any) {
+                return ProcessQueryResult { status: STATUS_ACCESS_DENIED, return_length: 0 }
+            }
+            let req: u64 = 16 + PsFixedName.utf16_byte_len(p.command_line) + 2
+            if buf_len < req {
+                return ProcessQueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: req.to_u32() }
+            }
+            let .Ok(written) = write_unicode_string_record(p.command_line, mut out, buf_len) else {
+                return ProcessQueryResult { status: STATUS_INFO_LENGTH_MISMATCH, return_length: req.to_u32() }
+            }
+            ProcessQueryResult { status: STATUS_SUCCESS, return_length: written.to_u32() }
+        }
+        _ => ProcessQueryResult { status: STATUS_INVALID_INFO_CLASS, return_length: 0 }
+    }
+}
+
+pub fn ProcessTable.set_information(
+    mut tbl: ProcessTable,
+    pid: u64,
+    granted: u32,
+    class_id: u32,
+    input: [u8],
+    in_len: u64
+) -> u32 {
+    let .Some(slot) = ProcessTable.find_slot_by_pid(tbl, pid) else {
+        return STATUS_INVALID_CID
+    }
+    if (granted & PROCESS_SET_INFORMATION) == 0 {
+        return STATUS_ACCESS_DENIED
+    }
+    if input.len() < in_len {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+
+    match class_id {
+        5 => {
+            // BasePriority (i32)
+            if in_len != 4 { return STATUS_INFO_LENGTH_MISMATCH }
+            let val: i32 = read_u32_le(input, 0).to_i32()
+            if val < -16 || val > 31 { return STATUS_INVALID_PARAMETER }
+            tbl.slots[slot].base_priority = val
+            STATUS_SUCCESS
+        }
+        18 => {
+            // DefaultHardErrorMode (u16 or u32)
+            if in_len != 2 && in_len != 4 { return STATUS_INFO_LENGTH_MISMATCH }
+            tbl.slots[slot].hard_error_mode = read_u16_le(input, 0)
+            STATUS_SUCCESS
+        }
+        21 => {
+            // AffinityMask (u64)
+            if in_len != 8 { return STATUS_INFO_LENGTH_MISMATCH }
+            let mask: u64 = read_u64_le(input, 0)
+            if mask == 0 { return STATUS_INVALID_PARAMETER }
+            tbl.slots[slot].affinity_mask = mask
+            STATUS_SUCCESS
+        }
+        24 => {
+            // PriorityClass (2 bytes or 4 bytes)
+            if in_len != 2 && in_len != 4 { return STATUS_INFO_LENGTH_MISMATCH }
+            let cls: u8 = input[1]
+            if in_len == 4 {
+                let raw: u32 = read_u32_le(input, 0)
+                if raw > 6 { return STATUS_INVALID_PARAMETER }
+                tbl.slots[slot].priority_class = raw.to_u8()
+            } else {
+                if cls > 6 { return STATUS_INVALID_PARAMETER }
+                tbl.slots[slot].priority_class = cls
+            }
+            STATUS_SUCCESS
+        }
+        33 => {
+            // ProcessIoPriority (0..=4)
+            if in_len != 4 { return STATUS_INFO_LENGTH_MISMATCH }
+            let prio: u32 = read_u32_le(input, 0)
+            if prio > 4 { return STATUS_INVALID_PARAMETER }
+            tbl.slots[slot].io_priority = prio
+            STATUS_SUCCESS
+        }
+        34 => {
+            // ProcessExecuteFlags
+            if in_len != 4 { return STATUS_INFO_LENGTH_MISMATCH }
+            tbl.slots[slot].execute_flags = read_u32_le(input, 0)
+            STATUS_SUCCESS
+        }
+        39 => {
+            // ProcessPriorityBoost
+            if in_len != 4 { return STATUS_INFO_LENGTH_MISMATCH }
+            let v: u32 = read_u32_le(input, 0)
+            tbl.slots[slot].priority_boost_disabled = if v != 0 { 1 } else { 0 }
+            STATUS_SUCCESS
+        }
+        _ => STATUS_INVALID_INFO_CLASS
+    }
+}

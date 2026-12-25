@@ -1,0 +1,1625 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// x64 NT system-service number inventory (Windows 11 24H2 / Server 2025).
+// Generated from crates/north-abi/src/syscall_inventory.rs (489 unique entries, 0x0000..=0x01e8).
+// Zero-heap, freestanding-friendly pure Copy types and O(1) classification.
+
+namespace north_abi.syscall_inventory
+
+/// External x64 NT syscall table count for Windows 11 24H2 / Server 2025.
+pub const NT_SYSCALL_COUNT: u64 = 489
+pub const NT_SYSCALL_MAX_ID: u32 = 0x01e8
+
+/// win32k counts recorded for scope boundary (outside initial ntoskrnl scope).
+pub const EXTERNAL_WIN32K_SYSCALL_COUNT_SERVER2025: u64 = 1480
+pub const EXTERNAL_WIN32K_SYSCALL_COUNT_WIN11_25H2: u64 = 1485
+
+/// Compatibility state mirrored by machine-readable matrices.
+@derive(Copy, Eq)
+pub enum CompatibilityState {
+    Missing
+    Specified
+    Partial
+    Implemented
+    BlackBoxPass
+    DriverPass
+    ParityClaimed
+    VersionedOut
+    NotApplicable
+}
+
+/// Broad kernel manager responsible for a syscall or export.
+@derive(Copy, Eq)
+pub enum Manager {
+    Alpc
+    Cache
+    Configuration
+    Debug
+    Executive
+    Io
+    Kernel
+    Memory
+    Object
+    Power
+    Process
+    Security
+    Transaction
+    Trace
+    Other
+}
+
+/// 15-manager dispatch ownership classification for the 489-entry x64 NT table.
+@derive(Copy, Eq)
+pub enum SyscallManager {
+    Ob
+    Mm
+    Ps
+    Io
+    Cm
+    Se
+    Ex
+    Ke
+    Alpc
+    Ktm
+    Etw
+    Dbg
+    Power
+    Job
+    Misc
+}
+
+/// Map dispatch SyscallManager to the broad Manager enum.
+pub fn to_manager(m: SyscallManager) -> Manager {
+    match m {
+        .Ob => .Object
+        .Mm => .Memory
+        .Ps => .Process
+        .Io => .Io
+        .Cm => .Configuration
+        .Se => .Security
+        .Ex => .Executive
+        .Ke => .Kernel
+        .Alpc => .Alpc
+        .Ktm => .Transaction
+        .Etw => .Trace
+        .Dbg => .Debug
+        .Power => .Power
+        .Job => .Process
+        .Misc => .Other
+    }
+}
+
+/// Returns true when `id` is a valid x64 NT syscall number in 0..489.
+pub fn syscall_exists(id: u32) -> bool {
+    id <= NT_SYSCALL_MAX_ID
+}
+
+// --- 489 x64 NT syscall number constants (ordered by service ID 0x0000..=0x01e8) ---
+
+/// NtAccessCheck (Se)
+pub const SYS_NT_ACCESS_CHECK: u32 = 0x0000
+/// NtWorkerFactoryWorkerReady (Ex)
+pub const SYS_NT_WORKER_FACTORY_WORKER_READY: u32 = 0x0001
+/// NtAcceptConnectPort (Alpc)
+pub const SYS_NT_ACCEPT_CONNECT_PORT: u32 = 0x0002
+/// NtMapUserPhysicalPagesScatter (Mm)
+pub const SYS_NT_MAP_USER_PHYSICAL_PAGES_SCATTER: u32 = 0x0003
+/// NtWaitForSingleObject (Ke)
+pub const SYS_NT_WAIT_FOR_SINGLE_OBJECT: u32 = 0x0004
+/// NtCallbackReturn (Ke)
+pub const SYS_NT_CALLBACK_RETURN: u32 = 0x0005
+/// NtReadFile (Io)
+pub const SYS_NT_READ_FILE: u32 = 0x0006
+/// NtDeviceIoControlFile (Io)
+pub const SYS_NT_DEVICE_IO_CONTROL_FILE: u32 = 0x0007
+/// NtWriteFile (Io)
+pub const SYS_NT_WRITE_FILE: u32 = 0x0008
+/// NtRemoveIoCompletion (Io)
+pub const SYS_NT_REMOVE_IO_COMPLETION: u32 = 0x0009
+/// NtReleaseSemaphore (Ke)
+pub const SYS_NT_RELEASE_SEMAPHORE: u32 = 0x000a
+/// NtReplyWaitReceivePort (Alpc)
+pub const SYS_NT_REPLY_WAIT_RECEIVE_PORT: u32 = 0x000b
+/// NtReplyPort (Alpc)
+pub const SYS_NT_REPLY_PORT: u32 = 0x000c
+/// NtSetInformationThread (Ps)
+pub const SYS_NT_SET_INFORMATION_THREAD: u32 = 0x000d
+/// NtSetEvent (Ke)
+pub const SYS_NT_SET_EVENT: u32 = 0x000e
+/// NtClose (Ob)
+pub const SYS_NT_CLOSE: u32 = 0x000f
+/// NtQueryObject (Ob)
+pub const SYS_NT_QUERY_OBJECT: u32 = 0x0010
+/// NtQueryInformationFile (Io)
+pub const SYS_NT_QUERY_INFORMATION_FILE: u32 = 0x0011
+/// NtOpenKey (Cm)
+pub const SYS_NT_OPEN_KEY: u32 = 0x0012
+/// NtEnumerateValueKey (Cm)
+pub const SYS_NT_ENUMERATE_VALUE_KEY: u32 = 0x0013
+/// NtFindAtom (Ex)
+pub const SYS_NT_FIND_ATOM: u32 = 0x0014
+/// NtQueryDefaultLocale (Ex)
+pub const SYS_NT_QUERY_DEFAULT_LOCALE: u32 = 0x0015
+/// NtQueryKey (Cm)
+pub const SYS_NT_QUERY_KEY: u32 = 0x0016
+/// NtQueryValueKey (Cm)
+pub const SYS_NT_QUERY_VALUE_KEY: u32 = 0x0017
+/// NtAllocateVirtualMemory (Mm)
+pub const SYS_NT_ALLOCATE_VIRTUAL_MEMORY: u32 = 0x0018
+/// NtQueryInformationProcess (Ps)
+pub const SYS_NT_QUERY_INFORMATION_PROCESS: u32 = 0x0019
+/// NtWaitForMultipleObjects32 (Ke)
+pub const SYS_NT_WAIT_FOR_MULTIPLE_OBJECTS32: u32 = 0x001a
+/// NtWriteFileGather (Io)
+pub const SYS_NT_WRITE_FILE_GATHER: u32 = 0x001b
+/// NtSetInformationProcess (Ps)
+pub const SYS_NT_SET_INFORMATION_PROCESS: u32 = 0x001c
+/// NtCreateKey (Cm)
+pub const SYS_NT_CREATE_KEY: u32 = 0x001d
+/// NtFreeVirtualMemory (Mm)
+pub const SYS_NT_FREE_VIRTUAL_MEMORY: u32 = 0x001e
+/// NtImpersonateClientOfPort (Alpc)
+pub const SYS_NT_IMPERSONATE_CLIENT_OF_PORT: u32 = 0x001f
+/// NtReleaseMutant (Ke)
+pub const SYS_NT_RELEASE_MUTANT: u32 = 0x0020
+/// NtQueryInformationToken (Se)
+pub const SYS_NT_QUERY_INFORMATION_TOKEN: u32 = 0x0021
+/// NtRequestWaitReplyPort (Alpc)
+pub const SYS_NT_REQUEST_WAIT_REPLY_PORT: u32 = 0x0022
+/// NtQueryVirtualMemory (Mm)
+pub const SYS_NT_QUERY_VIRTUAL_MEMORY: u32 = 0x0023
+/// NtOpenThreadToken (Se)
+pub const SYS_NT_OPEN_THREAD_TOKEN: u32 = 0x0024
+/// NtQueryInformationThread (Ps)
+pub const SYS_NT_QUERY_INFORMATION_THREAD: u32 = 0x0025
+/// NtOpenProcess (Ps)
+pub const SYS_NT_OPEN_PROCESS: u32 = 0x0026
+/// NtSetInformationFile (Io)
+pub const SYS_NT_SET_INFORMATION_FILE: u32 = 0x0027
+/// NtMapViewOfSection (Mm)
+pub const SYS_NT_MAP_VIEW_OF_SECTION: u32 = 0x0028
+/// NtAccessCheckAndAuditAlarm (Se)
+pub const SYS_NT_ACCESS_CHECK_AND_AUDIT_ALARM: u32 = 0x0029
+/// NtUnmapViewOfSection (Mm)
+pub const SYS_NT_UNMAP_VIEW_OF_SECTION: u32 = 0x002a
+/// NtReplyWaitReceivePortEx (Alpc)
+pub const SYS_NT_REPLY_WAIT_RECEIVE_PORT_EX: u32 = 0x002b
+/// NtTerminateProcess (Ps)
+pub const SYS_NT_TERMINATE_PROCESS: u32 = 0x002c
+/// NtSetEventBoostPriority (Ke)
+pub const SYS_NT_SET_EVENT_BOOST_PRIORITY: u32 = 0x002d
+/// NtReadFileScatter (Io)
+pub const SYS_NT_READ_FILE_SCATTER: u32 = 0x002e
+/// NtOpenThreadTokenEx (Se)
+pub const SYS_NT_OPEN_THREAD_TOKEN_EX: u32 = 0x002f
+/// NtOpenProcessTokenEx (Se)
+pub const SYS_NT_OPEN_PROCESS_TOKEN_EX: u32 = 0x0030
+/// NtQueryPerformanceCounter (Ke)
+pub const SYS_NT_QUERY_PERFORMANCE_COUNTER: u32 = 0x0031
+/// NtEnumerateKey (Cm)
+pub const SYS_NT_ENUMERATE_KEY: u32 = 0x0032
+/// NtOpenFile (Io)
+pub const SYS_NT_OPEN_FILE: u32 = 0x0033
+/// NtDelayExecution (Ke)
+pub const SYS_NT_DELAY_EXECUTION: u32 = 0x0034
+/// NtQueryDirectoryFile (Io)
+pub const SYS_NT_QUERY_DIRECTORY_FILE: u32 = 0x0035
+/// NtQuerySystemInformation (Ex)
+pub const SYS_NT_QUERY_SYSTEM_INFORMATION: u32 = 0x0036
+/// NtOpenSection (Mm)
+pub const SYS_NT_OPEN_SECTION: u32 = 0x0037
+/// NtQueryTimer (Ke)
+pub const SYS_NT_QUERY_TIMER: u32 = 0x0038
+/// NtFsControlFile (Io)
+pub const SYS_NT_FS_CONTROL_FILE: u32 = 0x0039
+/// NtWriteVirtualMemory (Mm)
+pub const SYS_NT_WRITE_VIRTUAL_MEMORY: u32 = 0x003a
+/// NtCloseObjectAuditAlarm (Se)
+pub const SYS_NT_CLOSE_OBJECT_AUDIT_ALARM: u32 = 0x003b
+/// NtDuplicateObject (Ob)
+pub const SYS_NT_DUPLICATE_OBJECT: u32 = 0x003c
+/// NtQueryAttributesFile (Io)
+pub const SYS_NT_QUERY_ATTRIBUTES_FILE: u32 = 0x003d
+/// NtClearEvent (Ke)
+pub const SYS_NT_CLEAR_EVENT: u32 = 0x003e
+/// NtReadVirtualMemory (Mm)
+pub const SYS_NT_READ_VIRTUAL_MEMORY: u32 = 0x003f
+/// NtOpenEvent (Ke)
+pub const SYS_NT_OPEN_EVENT: u32 = 0x0040
+/// NtAdjustPrivilegesToken (Se)
+pub const SYS_NT_ADJUST_PRIVILEGES_TOKEN: u32 = 0x0041
+/// NtDuplicateToken (Se)
+pub const SYS_NT_DUPLICATE_TOKEN: u32 = 0x0042
+/// NtContinue (Ke)
+pub const SYS_NT_CONTINUE: u32 = 0x0043
+/// NtQueryDefaultUILanguage (Ex)
+pub const SYS_NT_QUERY_DEFAULT_UI_LANGUAGE: u32 = 0x0044
+/// NtQueueApcThread (Ps)
+pub const SYS_NT_QUEUE_APC_THREAD: u32 = 0x0045
+/// NtYieldExecution (Ke)
+pub const SYS_NT_YIELD_EXECUTION: u32 = 0x0046
+/// NtAddAtom (Ex)
+pub const SYS_NT_ADD_ATOM: u32 = 0x0047
+/// NtCreateEvent (Ke)
+pub const SYS_NT_CREATE_EVENT: u32 = 0x0048
+/// NtQueryVolumeInformationFile (Io)
+pub const SYS_NT_QUERY_VOLUME_INFORMATION_FILE: u32 = 0x0049
+/// NtCreateSection (Mm)
+pub const SYS_NT_CREATE_SECTION: u32 = 0x004a
+/// NtFlushBuffersFile (Io)
+pub const SYS_NT_FLUSH_BUFFERS_FILE: u32 = 0x004b
+/// NtApphelpCacheControl (Misc)
+pub const SYS_NT_APPHELP_CACHE_CONTROL: u32 = 0x004c
+/// NtCreateProcessEx (Ps)
+pub const SYS_NT_CREATE_PROCESS_EX: u32 = 0x004d
+/// NtCreateThread (Ps)
+pub const SYS_NT_CREATE_THREAD: u32 = 0x004e
+/// NtIsProcessInJob (Job)
+pub const SYS_NT_IS_PROCESS_IN_JOB: u32 = 0x004f
+/// NtProtectVirtualMemory (Mm)
+pub const SYS_NT_PROTECT_VIRTUAL_MEMORY: u32 = 0x0050
+/// NtQuerySection (Mm)
+pub const SYS_NT_QUERY_SECTION: u32 = 0x0051
+/// NtResumeThread (Ps)
+pub const SYS_NT_RESUME_THREAD: u32 = 0x0052
+/// NtTerminateThread (Ps)
+pub const SYS_NT_TERMINATE_THREAD: u32 = 0x0053
+/// NtReadRequestData (Alpc)
+pub const SYS_NT_READ_REQUEST_DATA: u32 = 0x0054
+/// NtCreateFile (Io)
+pub const SYS_NT_CREATE_FILE: u32 = 0x0055
+/// NtQueryEvent (Ke)
+pub const SYS_NT_QUERY_EVENT: u32 = 0x0056
+/// NtWriteRequestData (Alpc)
+pub const SYS_NT_WRITE_REQUEST_DATA: u32 = 0x0057
+/// NtOpenDirectoryObject (Ob)
+pub const SYS_NT_OPEN_DIRECTORY_OBJECT: u32 = 0x0058
+/// NtAccessCheckByTypeAndAuditAlarm (Se)
+pub const SYS_NT_ACCESS_CHECK_BY_TYPE_AND_AUDIT_ALARM: u32 = 0x0059
+/// NtQuerySystemTime (Ke)
+pub const SYS_NT_QUERY_SYSTEM_TIME: u32 = 0x005a
+/// NtWaitForMultipleObjects (Ke)
+pub const SYS_NT_WAIT_FOR_MULTIPLE_OBJECTS: u32 = 0x005b
+/// NtSetInformationObject (Ob)
+pub const SYS_NT_SET_INFORMATION_OBJECT: u32 = 0x005c
+/// NtCancelIoFile (Io)
+pub const SYS_NT_CANCEL_IO_FILE: u32 = 0x005d
+/// NtTraceEvent (Etw)
+pub const SYS_NT_TRACE_EVENT: u32 = 0x005e
+/// NtPowerInformation (Power)
+pub const SYS_NT_POWER_INFORMATION: u32 = 0x005f
+/// NtSetValueKey (Cm)
+pub const SYS_NT_SET_VALUE_KEY: u32 = 0x0060
+/// NtCancelTimer (Ke)
+pub const SYS_NT_CANCEL_TIMER: u32 = 0x0061
+/// NtSetTimer (Ke)
+pub const SYS_NT_SET_TIMER: u32 = 0x0062
+/// NtAccessCheckByType (Se)
+pub const SYS_NT_ACCESS_CHECK_BY_TYPE: u32 = 0x0063
+/// NtAccessCheckByTypeResultList (Se)
+pub const SYS_NT_ACCESS_CHECK_BY_TYPE_RESULT_LIST: u32 = 0x0064
+/// NtAccessCheckByTypeResultListAndAuditAlarm (Se)
+pub const SYS_NT_ACCESS_CHECK_BY_TYPE_RESULT_LIST_AND_AUDIT_ALARM: u32 = 0x0065
+/// NtAccessCheckByTypeResultListAndAuditAlarmByHandle (Se)
+pub const SYS_NT_ACCESS_CHECK_BY_TYPE_RESULT_LIST_AND_AUDIT_ALARM_BY_HANDLE: u32 = 0x0066
+/// NtAcquireCrossVmMutant (Mm)
+pub const SYS_NT_ACQUIRE_CROSS_VM_MUTANT: u32 = 0x0067
+/// NtAcquireProcessActivityReference (Ps)
+pub const SYS_NT_ACQUIRE_PROCESS_ACTIVITY_REFERENCE: u32 = 0x0068
+/// NtAddAtomEx (Ex)
+pub const SYS_NT_ADD_ATOM_EX: u32 = 0x0069
+/// NtAddBootEntry (Misc)
+pub const SYS_NT_ADD_BOOT_ENTRY: u32 = 0x006a
+/// NtAddDriverEntry (Misc)
+pub const SYS_NT_ADD_DRIVER_ENTRY: u32 = 0x006b
+/// NtAdjustGroupsToken (Se)
+pub const SYS_NT_ADJUST_GROUPS_TOKEN: u32 = 0x006c
+/// NtAdjustTokenClaimsAndDeviceGroups (Se)
+pub const SYS_NT_ADJUST_TOKEN_CLAIMS_AND_DEVICE_GROUPS: u32 = 0x006d
+/// NtAlertMultipleThreadByThreadId (Ps)
+pub const SYS_NT_ALERT_MULTIPLE_THREAD_BY_THREAD_ID: u32 = 0x006e
+/// NtAlertResumeThread (Ps)
+pub const SYS_NT_ALERT_RESUME_THREAD: u32 = 0x006f
+/// NtAlertThread (Ps)
+pub const SYS_NT_ALERT_THREAD: u32 = 0x0070
+/// NtAlertThreadByThreadId (Ps)
+pub const SYS_NT_ALERT_THREAD_BY_THREAD_ID: u32 = 0x0071
+/// NtAlertThreadByThreadIdEx (Ps)
+pub const SYS_NT_ALERT_THREAD_BY_THREAD_ID_EX: u32 = 0x0072
+/// NtAllocateLocallyUniqueId (Ex)
+pub const SYS_NT_ALLOCATE_LOCALLY_UNIQUE_ID: u32 = 0x0073
+/// NtAllocateReserveObject (Mm)
+pub const SYS_NT_ALLOCATE_RESERVE_OBJECT: u32 = 0x0074
+/// NtAllocateUserPhysicalPages (Mm)
+pub const SYS_NT_ALLOCATE_USER_PHYSICAL_PAGES: u32 = 0x0075
+/// NtAllocateUserPhysicalPagesEx (Mm)
+pub const SYS_NT_ALLOCATE_USER_PHYSICAL_PAGES_EX: u32 = 0x0076
+/// NtAllocateUuids (Ex)
+pub const SYS_NT_ALLOCATE_UUIDS: u32 = 0x0077
+/// NtAllocateVirtualMemoryEx (Mm)
+pub const SYS_NT_ALLOCATE_VIRTUAL_MEMORY_EX: u32 = 0x0078
+/// NtAlpcAcceptConnectPort (Alpc)
+pub const SYS_NT_ALPC_ACCEPT_CONNECT_PORT: u32 = 0x0079
+/// NtAlpcCancelMessage (Alpc)
+pub const SYS_NT_ALPC_CANCEL_MESSAGE: u32 = 0x007a
+/// NtAlpcConnectPort (Alpc)
+pub const SYS_NT_ALPC_CONNECT_PORT: u32 = 0x007b
+/// NtAlpcConnectPortEx (Alpc)
+pub const SYS_NT_ALPC_CONNECT_PORT_EX: u32 = 0x007c
+/// NtAlpcCreatePort (Alpc)
+pub const SYS_NT_ALPC_CREATE_PORT: u32 = 0x007d
+/// NtAlpcCreatePortSection (Alpc)
+pub const SYS_NT_ALPC_CREATE_PORT_SECTION: u32 = 0x007e
+/// NtAlpcCreateResourceReserve (Alpc)
+pub const SYS_NT_ALPC_CREATE_RESOURCE_RESERVE: u32 = 0x007f
+/// NtAlpcCreateSectionView (Alpc)
+pub const SYS_NT_ALPC_CREATE_SECTION_VIEW: u32 = 0x0080
+/// NtAlpcCreateSecurityContext (Alpc)
+pub const SYS_NT_ALPC_CREATE_SECURITY_CONTEXT: u32 = 0x0081
+/// NtAlpcDeletePortSection (Alpc)
+pub const SYS_NT_ALPC_DELETE_PORT_SECTION: u32 = 0x0082
+/// NtAlpcDeleteResourceReserve (Alpc)
+pub const SYS_NT_ALPC_DELETE_RESOURCE_RESERVE: u32 = 0x0083
+/// NtAlpcDeleteSectionView (Alpc)
+pub const SYS_NT_ALPC_DELETE_SECTION_VIEW: u32 = 0x0084
+/// NtAlpcDeleteSecurityContext (Alpc)
+pub const SYS_NT_ALPC_DELETE_SECURITY_CONTEXT: u32 = 0x0085
+/// NtAlpcDisconnectPort (Alpc)
+pub const SYS_NT_ALPC_DISCONNECT_PORT: u32 = 0x0086
+/// NtAlpcImpersonateClientContainerOfPort (Alpc)
+pub const SYS_NT_ALPC_IMPERSONATE_CLIENT_CONTAINER_OF_PORT: u32 = 0x0087
+/// NtAlpcImpersonateClientOfPort (Alpc)
+pub const SYS_NT_ALPC_IMPERSONATE_CLIENT_OF_PORT: u32 = 0x0088
+/// NtAlpcOpenSenderProcess (Alpc)
+pub const SYS_NT_ALPC_OPEN_SENDER_PROCESS: u32 = 0x0089
+/// NtAlpcOpenSenderThread (Alpc)
+pub const SYS_NT_ALPC_OPEN_SENDER_THREAD: u32 = 0x008a
+/// NtAlpcQueryInformation (Alpc)
+pub const SYS_NT_ALPC_QUERY_INFORMATION: u32 = 0x008b
+/// NtAlpcQueryInformationMessage (Alpc)
+pub const SYS_NT_ALPC_QUERY_INFORMATION_MESSAGE: u32 = 0x008c
+/// NtAlpcRevokeSecurityContext (Alpc)
+pub const SYS_NT_ALPC_REVOKE_SECURITY_CONTEXT: u32 = 0x008d
+/// NtAlpcSendWaitReceivePort (Alpc)
+pub const SYS_NT_ALPC_SEND_WAIT_RECEIVE_PORT: u32 = 0x008e
+/// NtAlpcSetInformation (Alpc)
+pub const SYS_NT_ALPC_SET_INFORMATION: u32 = 0x008f
+/// NtAreMappedFilesTheSame (Mm)
+pub const SYS_NT_ARE_MAPPED_FILES_THE_SAME: u32 = 0x0090
+/// NtAssignProcessToJobObject (Job)
+pub const SYS_NT_ASSIGN_PROCESS_TO_JOB_OBJECT: u32 = 0x0091
+/// NtAssociateWaitCompletionPacket (Io)
+pub const SYS_NT_ASSOCIATE_WAIT_COMPLETION_PACKET: u32 = 0x0092
+/// NtCallEnclave (Mm)
+pub const SYS_NT_CALL_ENCLAVE: u32 = 0x0093
+/// NtCancelIoFileEx (Io)
+pub const SYS_NT_CANCEL_IO_FILE_EX: u32 = 0x0094
+/// NtCancelSynchronousIoFile (Io)
+pub const SYS_NT_CANCEL_SYNCHRONOUS_IO_FILE: u32 = 0x0095
+/// NtCancelTimer2 (Ke)
+pub const SYS_NT_CANCEL_TIMER2: u32 = 0x0096
+/// NtCancelWaitCompletionPacket (Io)
+pub const SYS_NT_CANCEL_WAIT_COMPLETION_PACKET: u32 = 0x0097
+/// NtChangeProcessState (Ps)
+pub const SYS_NT_CHANGE_PROCESS_STATE: u32 = 0x0098
+/// NtChangeThreadState (Ps)
+pub const SYS_NT_CHANGE_THREAD_STATE: u32 = 0x0099
+/// NtCommitComplete (Ktm)
+pub const SYS_NT_COMMIT_COMPLETE: u32 = 0x009a
+/// NtCommitEnlistment (Ktm)
+pub const SYS_NT_COMMIT_ENLISTMENT: u32 = 0x009b
+/// NtCommitRegistryTransaction (Cm)
+pub const SYS_NT_COMMIT_REGISTRY_TRANSACTION: u32 = 0x009c
+/// NtCommitTransaction (Ktm)
+pub const SYS_NT_COMMIT_TRANSACTION: u32 = 0x009d
+/// NtCompactKeys (Cm)
+pub const SYS_NT_COMPACT_KEYS: u32 = 0x009e
+/// NtCompareObjects (Ob)
+pub const SYS_NT_COMPARE_OBJECTS: u32 = 0x009f
+/// NtCompareSigningLevels (Se)
+pub const SYS_NT_COMPARE_SIGNING_LEVELS: u32 = 0x00a0
+/// NtCompareTokens (Se)
+pub const SYS_NT_COMPARE_TOKENS: u32 = 0x00a1
+/// NtCompleteConnectPort (Alpc)
+pub const SYS_NT_COMPLETE_CONNECT_PORT: u32 = 0x00a2
+/// NtCompressKey (Cm)
+pub const SYS_NT_COMPRESS_KEY: u32 = 0x00a3
+/// NtConnectPort (Alpc)
+pub const SYS_NT_CONNECT_PORT: u32 = 0x00a4
+/// NtContinueEx (Ke)
+pub const SYS_NT_CONTINUE_EX: u32 = 0x00a5
+/// NtConvertBetweenAuxiliaryCounterAndPerformanceCounter (Ke)
+pub const SYS_NT_CONVERT_BETWEEN_AUXILIARY_COUNTER_AND_PERFORMANCE_COUNTER: u32 = 0x00a6
+/// NtCopyFileChunk (Io)
+pub const SYS_NT_COPY_FILE_CHUNK: u32 = 0x00a7
+/// NtCreateCpuPartition (Ke)
+pub const SYS_NT_CREATE_CPU_PARTITION: u32 = 0x00a8
+/// NtCreateCrossVmEvent (Mm)
+pub const SYS_NT_CREATE_CROSS_VM_EVENT: u32 = 0x00a9
+/// NtCreateCrossVmMutant (Mm)
+pub const SYS_NT_CREATE_CROSS_VM_MUTANT: u32 = 0x00aa
+/// NtCreateDebugObject (Dbg)
+pub const SYS_NT_CREATE_DEBUG_OBJECT: u32 = 0x00ab
+/// NtCreateDirectoryObject (Ob)
+pub const SYS_NT_CREATE_DIRECTORY_OBJECT: u32 = 0x00ac
+/// NtCreateDirectoryObjectEx (Ob)
+pub const SYS_NT_CREATE_DIRECTORY_OBJECT_EX: u32 = 0x00ad
+/// NtCreateEnclave (Mm)
+pub const SYS_NT_CREATE_ENCLAVE: u32 = 0x00ae
+/// NtCreateEnlistment (Ktm)
+pub const SYS_NT_CREATE_ENLISTMENT: u32 = 0x00af
+/// NtCreateEventPair (Ke)
+pub const SYS_NT_CREATE_EVENT_PAIR: u32 = 0x00b0
+/// NtCreateIRTimer (Ke)
+pub const SYS_NT_CREATE_IR_TIMER: u32 = 0x00b1
+/// NtCreateIoCompletion (Io)
+pub const SYS_NT_CREATE_IO_COMPLETION: u32 = 0x00b2
+/// NtCreateIoRing (Io)
+pub const SYS_NT_CREATE_IO_RING: u32 = 0x00b3
+/// NtCreateJobObject (Job)
+pub const SYS_NT_CREATE_JOB_OBJECT: u32 = 0x00b4
+/// NtCreateJobSet (Job)
+pub const SYS_NT_CREATE_JOB_SET: u32 = 0x00b5
+/// NtCreateKeyTransacted (Cm)
+pub const SYS_NT_CREATE_KEY_TRANSACTED: u32 = 0x00b6
+/// NtCreateKeyedEvent (Ke)
+pub const SYS_NT_CREATE_KEYED_EVENT: u32 = 0x00b7
+/// NtCreateLowBoxToken (Se)
+pub const SYS_NT_CREATE_LOW_BOX_TOKEN: u32 = 0x00b8
+/// NtCreateMailslotFile (Io)
+pub const SYS_NT_CREATE_MAILSLOT_FILE: u32 = 0x00b9
+/// NtCreateMutant (Ke)
+pub const SYS_NT_CREATE_MUTANT: u32 = 0x00ba
+/// NtCreateNamedPipeFile (Io)
+pub const SYS_NT_CREATE_NAMED_PIPE_FILE: u32 = 0x00bb
+/// NtCreatePagingFile (Mm)
+pub const SYS_NT_CREATE_PAGING_FILE: u32 = 0x00bc
+/// NtCreatePartition (Mm)
+pub const SYS_NT_CREATE_PARTITION: u32 = 0x00bd
+/// NtCreatePort (Alpc)
+pub const SYS_NT_CREATE_PORT: u32 = 0x00be
+/// NtCreatePrivateNamespace (Ob)
+pub const SYS_NT_CREATE_PRIVATE_NAMESPACE: u32 = 0x00bf
+/// NtCreateProcess (Ps)
+pub const SYS_NT_CREATE_PROCESS: u32 = 0x00c0
+/// NtCreateProcessStateChange (Ps)
+pub const SYS_NT_CREATE_PROCESS_STATE_CHANGE: u32 = 0x00c1
+/// NtCreateProfile (Ke)
+pub const SYS_NT_CREATE_PROFILE: u32 = 0x00c2
+/// NtCreateProfileEx (Ke)
+pub const SYS_NT_CREATE_PROFILE_EX: u32 = 0x00c3
+/// NtCreateRegistryTransaction (Cm)
+pub const SYS_NT_CREATE_REGISTRY_TRANSACTION: u32 = 0x00c4
+/// NtCreateResourceManager (Ktm)
+pub const SYS_NT_CREATE_RESOURCE_MANAGER: u32 = 0x00c5
+/// NtCreateSectionEx (Mm)
+pub const SYS_NT_CREATE_SECTION_EX: u32 = 0x00c6
+/// NtCreateSemaphore (Ke)
+pub const SYS_NT_CREATE_SEMAPHORE: u32 = 0x00c7
+/// NtCreateSymbolicLinkObject (Ob)
+pub const SYS_NT_CREATE_SYMBOLIC_LINK_OBJECT: u32 = 0x00c8
+/// NtCreateThreadEx (Ps)
+pub const SYS_NT_CREATE_THREAD_EX: u32 = 0x00c9
+/// NtCreateThreadStateChange (Ps)
+pub const SYS_NT_CREATE_THREAD_STATE_CHANGE: u32 = 0x00ca
+/// NtCreateTimer (Ke)
+pub const SYS_NT_CREATE_TIMER: u32 = 0x00cb
+/// NtCreateTimer2 (Ke)
+pub const SYS_NT_CREATE_TIMER2: u32 = 0x00cc
+/// NtCreateToken (Se)
+pub const SYS_NT_CREATE_TOKEN: u32 = 0x00cd
+/// NtCreateTokenEx (Se)
+pub const SYS_NT_CREATE_TOKEN_EX: u32 = 0x00ce
+/// NtCreateTransaction (Ktm)
+pub const SYS_NT_CREATE_TRANSACTION: u32 = 0x00cf
+/// NtCreateTransactionManager (Ktm)
+pub const SYS_NT_CREATE_TRANSACTION_MANAGER: u32 = 0x00d0
+/// NtCreateUserProcess (Ps)
+pub const SYS_NT_CREATE_USER_PROCESS: u32 = 0x00d1
+/// NtCreateWaitCompletionPacket (Io)
+pub const SYS_NT_CREATE_WAIT_COMPLETION_PACKET: u32 = 0x00d2
+/// NtCreateWaitablePort (Alpc)
+pub const SYS_NT_CREATE_WAITABLE_PORT: u32 = 0x00d3
+/// NtCreateWnfStateName (Misc)
+pub const SYS_NT_CREATE_WNF_STATE_NAME: u32 = 0x00d4
+/// NtCreateWorkerFactory (Ex)
+pub const SYS_NT_CREATE_WORKER_FACTORY: u32 = 0x00d5
+/// NtDebugActiveProcess (Dbg)
+pub const SYS_NT_DEBUG_ACTIVE_PROCESS: u32 = 0x00d6
+/// NtDebugContinue (Dbg)
+pub const SYS_NT_DEBUG_CONTINUE: u32 = 0x00d7
+/// NtDeleteAtom (Ex)
+pub const SYS_NT_DELETE_ATOM: u32 = 0x00d8
+/// NtDeleteBootEntry (Misc)
+pub const SYS_NT_DELETE_BOOT_ENTRY: u32 = 0x00d9
+/// NtDeleteDriverEntry (Misc)
+pub const SYS_NT_DELETE_DRIVER_ENTRY: u32 = 0x00da
+/// NtDeleteFile (Io)
+pub const SYS_NT_DELETE_FILE: u32 = 0x00db
+/// NtDeleteKey (Cm)
+pub const SYS_NT_DELETE_KEY: u32 = 0x00dc
+/// NtDeleteObjectAuditAlarm (Se)
+pub const SYS_NT_DELETE_OBJECT_AUDIT_ALARM: u32 = 0x00dd
+/// NtDeletePrivateNamespace (Ob)
+pub const SYS_NT_DELETE_PRIVATE_NAMESPACE: u32 = 0x00de
+/// NtDeleteValueKey (Cm)
+pub const SYS_NT_DELETE_VALUE_KEY: u32 = 0x00df
+/// NtDeleteWnfStateData (Misc)
+pub const SYS_NT_DELETE_WNF_STATE_DATA: u32 = 0x00e0
+/// NtDeleteWnfStateName (Misc)
+pub const SYS_NT_DELETE_WNF_STATE_NAME: u32 = 0x00e1
+/// NtDirectGraphicsCall (Misc)
+pub const SYS_NT_DIRECT_GRAPHICS_CALL: u32 = 0x00e2
+/// NtDisableLastKnownGood (Cm)
+pub const SYS_NT_DISABLE_LAST_KNOWN_GOOD: u32 = 0x00e3
+/// NtDisplayString (Misc)
+pub const SYS_NT_DISPLAY_STRING: u32 = 0x00e4
+/// NtDrawText (Misc)
+pub const SYS_NT_DRAW_TEXT: u32 = 0x00e5
+/// NtEnableLastKnownGood (Cm)
+pub const SYS_NT_ENABLE_LAST_KNOWN_GOOD: u32 = 0x00e6
+/// NtEnumerateBootEntries (Misc)
+pub const SYS_NT_ENUMERATE_BOOT_ENTRIES: u32 = 0x00e7
+/// NtEnumerateDriverEntries (Misc)
+pub const SYS_NT_ENUMERATE_DRIVER_ENTRIES: u32 = 0x00e8
+/// NtEnumerateSystemEnvironmentValuesEx (Ex)
+pub const SYS_NT_ENUMERATE_SYSTEM_ENVIRONMENT_VALUES_EX: u32 = 0x00e9
+/// NtEnumerateTransactionObject (Ktm)
+pub const SYS_NT_ENUMERATE_TRANSACTION_OBJECT: u32 = 0x00ea
+/// NtExtendSection (Mm)
+pub const SYS_NT_EXTEND_SECTION: u32 = 0x00eb
+/// NtFilterBootOption (Misc)
+pub const SYS_NT_FILTER_BOOT_OPTION: u32 = 0x00ec
+/// NtFilterToken (Se)
+pub const SYS_NT_FILTER_TOKEN: u32 = 0x00ed
+/// NtFilterTokenEx (Se)
+pub const SYS_NT_FILTER_TOKEN_EX: u32 = 0x00ee
+/// NtFlushBuffersFileEx (Io)
+pub const SYS_NT_FLUSH_BUFFERS_FILE_EX: u32 = 0x00ef
+/// NtFlushInstallUILanguage (Ex)
+pub const SYS_NT_FLUSH_INSTALL_UI_LANGUAGE: u32 = 0x00f0
+/// NtFlushInstructionCache (Ke)
+pub const SYS_NT_FLUSH_INSTRUCTION_CACHE: u32 = 0x00f1
+/// NtFlushKey (Cm)
+pub const SYS_NT_FLUSH_KEY: u32 = 0x00f2
+/// NtFlushProcessWriteBuffers (Ke)
+pub const SYS_NT_FLUSH_PROCESS_WRITE_BUFFERS: u32 = 0x00f3
+/// NtFlushVirtualMemory (Mm)
+pub const SYS_NT_FLUSH_VIRTUAL_MEMORY: u32 = 0x00f4
+/// NtFlushWriteBuffer (Ke)
+pub const SYS_NT_FLUSH_WRITE_BUFFER: u32 = 0x00f5
+/// NtFreeUserPhysicalPages (Mm)
+pub const SYS_NT_FREE_USER_PHYSICAL_PAGES: u32 = 0x00f6
+/// NtFreezeRegistry (Cm)
+pub const SYS_NT_FREEZE_REGISTRY: u32 = 0x00f7
+/// NtFreezeTransactions (Ktm)
+pub const SYS_NT_FREEZE_TRANSACTIONS: u32 = 0x00f8
+/// NtGetCachedSigningLevel (Se)
+pub const SYS_NT_GET_CACHED_SIGNING_LEVEL: u32 = 0x00f9
+/// NtGetCompleteWnfStateSubscription (Misc)
+pub const SYS_NT_GET_COMPLETE_WNF_STATE_SUBSCRIPTION: u32 = 0x00fa
+/// NtGetContextThread (Ps)
+pub const SYS_NT_GET_CONTEXT_THREAD: u32 = 0x00fb
+/// NtGetCurrentProcessorNumber (Ke)
+pub const SYS_NT_GET_CURRENT_PROCESSOR_NUMBER: u32 = 0x00fc
+/// NtGetCurrentProcessorNumberEx (Ke)
+pub const SYS_NT_GET_CURRENT_PROCESSOR_NUMBER_EX: u32 = 0x00fd
+/// NtGetDevicePowerState (Power)
+pub const SYS_NT_GET_DEVICE_POWER_STATE: u32 = 0x00fe
+/// NtGetMUIRegistryInfo (Ex)
+pub const SYS_NT_GET_MUI_REGISTRY_INFO: u32 = 0x00ff
+/// NtGetNextProcess (Ps)
+pub const SYS_NT_GET_NEXT_PROCESS: u32 = 0x0100
+/// NtGetNextThread (Ps)
+pub const SYS_NT_GET_NEXT_THREAD: u32 = 0x0101
+/// NtGetNlsSectionPtr (Ex)
+pub const SYS_NT_GET_NLS_SECTION_PTR: u32 = 0x0102
+/// NtGetNotificationResourceManager (Ktm)
+pub const SYS_NT_GET_NOTIFICATION_RESOURCE_MANAGER: u32 = 0x0103
+/// NtGetWriteWatch (Mm)
+pub const SYS_NT_GET_WRITE_WATCH: u32 = 0x0104
+/// NtImpersonateAnonymousToken (Se)
+pub const SYS_NT_IMPERSONATE_ANONYMOUS_TOKEN: u32 = 0x0105
+/// NtImpersonateThread (Ps)
+pub const SYS_NT_IMPERSONATE_THREAD: u32 = 0x0106
+/// NtInitializeEnclave (Mm)
+pub const SYS_NT_INITIALIZE_ENCLAVE: u32 = 0x0107
+/// NtInitializeNlsFiles (Ex)
+pub const SYS_NT_INITIALIZE_NLS_FILES: u32 = 0x0108
+/// NtInitializeRegistry (Cm)
+pub const SYS_NT_INITIALIZE_REGISTRY: u32 = 0x0109
+/// NtInitiatePowerAction (Power)
+pub const SYS_NT_INITIATE_POWER_ACTION: u32 = 0x010a
+/// NtIsSystemResumeAutomatic (Power)
+pub const SYS_NT_IS_SYSTEM_RESUME_AUTOMATIC: u32 = 0x010b
+/// NtIsUILanguageComitted (Ex)
+pub const SYS_NT_IS_UI_LANGUAGE_COMITTED: u32 = 0x010c
+/// NtListenPort (Alpc)
+pub const SYS_NT_LISTEN_PORT: u32 = 0x010d
+/// NtLoadDriver (Io)
+pub const SYS_NT_LOAD_DRIVER: u32 = 0x010e
+/// NtLoadEnclaveData (Mm)
+pub const SYS_NT_LOAD_ENCLAVE_DATA: u32 = 0x010f
+/// NtLoadKey (Cm)
+pub const SYS_NT_LOAD_KEY: u32 = 0x0110
+/// NtLoadKey2 (Cm)
+pub const SYS_NT_LOAD_KEY2: u32 = 0x0111
+/// NtLoadKey3 (Cm)
+pub const SYS_NT_LOAD_KEY3: u32 = 0x0112
+/// NtLoadKeyEx (Cm)
+pub const SYS_NT_LOAD_KEY_EX: u32 = 0x0113
+/// NtLockFile (Io)
+pub const SYS_NT_LOCK_FILE: u32 = 0x0114
+/// NtLockProductActivationKeys (Misc)
+pub const SYS_NT_LOCK_PRODUCT_ACTIVATION_KEYS: u32 = 0x0115
+/// NtLockRegistryKey (Cm)
+pub const SYS_NT_LOCK_REGISTRY_KEY: u32 = 0x0116
+/// NtLockVirtualMemory (Mm)
+pub const SYS_NT_LOCK_VIRTUAL_MEMORY: u32 = 0x0117
+/// NtMakePermanentObject (Ob)
+pub const SYS_NT_MAKE_PERMANENT_OBJECT: u32 = 0x0118
+/// NtMakeTemporaryObject (Ob)
+pub const SYS_NT_MAKE_TEMPORARY_OBJECT: u32 = 0x0119
+/// NtManageHotPatch (Misc)
+pub const SYS_NT_MANAGE_HOT_PATCH: u32 = 0x011a
+/// NtManagePartition (Mm)
+pub const SYS_NT_MANAGE_PARTITION: u32 = 0x011b
+/// NtMapCMFModule (Misc)
+pub const SYS_NT_MAP_CMF_MODULE: u32 = 0x011c
+/// NtMapUserPhysicalPages (Mm)
+pub const SYS_NT_MAP_USER_PHYSICAL_PAGES: u32 = 0x011d
+/// NtMapViewOfSectionEx (Mm)
+pub const SYS_NT_MAP_VIEW_OF_SECTION_EX: u32 = 0x011e
+/// NtModifyBootEntry (Misc)
+pub const SYS_NT_MODIFY_BOOT_ENTRY: u32 = 0x011f
+/// NtModifyDriverEntry (Misc)
+pub const SYS_NT_MODIFY_DRIVER_ENTRY: u32 = 0x0120
+/// NtNotifyChangeDirectoryFile (Io)
+pub const SYS_NT_NOTIFY_CHANGE_DIRECTORY_FILE: u32 = 0x0121
+/// NtNotifyChangeDirectoryFileEx (Io)
+pub const SYS_NT_NOTIFY_CHANGE_DIRECTORY_FILE_EX: u32 = 0x0122
+/// NtNotifyChangeKey (Cm)
+pub const SYS_NT_NOTIFY_CHANGE_KEY: u32 = 0x0123
+/// NtNotifyChangeMultipleKeys (Cm)
+pub const SYS_NT_NOTIFY_CHANGE_MULTIPLE_KEYS: u32 = 0x0124
+/// NtNotifyChangeSession (Io)
+pub const SYS_NT_NOTIFY_CHANGE_SESSION: u32 = 0x0125
+/// NtOpenCpuPartition (Ke)
+pub const SYS_NT_OPEN_CPU_PARTITION: u32 = 0x0126
+/// NtOpenEnlistment (Ktm)
+pub const SYS_NT_OPEN_ENLISTMENT: u32 = 0x0127
+/// NtOpenEventPair (Ke)
+pub const SYS_NT_OPEN_EVENT_PAIR: u32 = 0x0128
+/// NtOpenIoCompletion (Io)
+pub const SYS_NT_OPEN_IO_COMPLETION: u32 = 0x0129
+/// NtOpenJobObject (Job)
+pub const SYS_NT_OPEN_JOB_OBJECT: u32 = 0x012a
+/// NtOpenKeyEx (Cm)
+pub const SYS_NT_OPEN_KEY_EX: u32 = 0x012b
+/// NtOpenKeyTransacted (Cm)
+pub const SYS_NT_OPEN_KEY_TRANSACTED: u32 = 0x012c
+/// NtOpenKeyTransactedEx (Cm)
+pub const SYS_NT_OPEN_KEY_TRANSACTED_EX: u32 = 0x012d
+/// NtOpenKeyedEvent (Ke)
+pub const SYS_NT_OPEN_KEYED_EVENT: u32 = 0x012e
+/// NtOpenMutant (Ke)
+pub const SYS_NT_OPEN_MUTANT: u32 = 0x012f
+/// NtOpenObjectAuditAlarm (Se)
+pub const SYS_NT_OPEN_OBJECT_AUDIT_ALARM: u32 = 0x0130
+/// NtOpenPartition (Mm)
+pub const SYS_NT_OPEN_PARTITION: u32 = 0x0131
+/// NtOpenPrivateNamespace (Ob)
+pub const SYS_NT_OPEN_PRIVATE_NAMESPACE: u32 = 0x0132
+/// NtOpenProcessToken (Se)
+pub const SYS_NT_OPEN_PROCESS_TOKEN: u32 = 0x0133
+/// NtOpenRegistryTransaction (Cm)
+pub const SYS_NT_OPEN_REGISTRY_TRANSACTION: u32 = 0x0134
+/// NtOpenResourceManager (Ktm)
+pub const SYS_NT_OPEN_RESOURCE_MANAGER: u32 = 0x0135
+/// NtOpenSemaphore (Ke)
+pub const SYS_NT_OPEN_SEMAPHORE: u32 = 0x0136
+/// NtOpenSession (Mm)
+pub const SYS_NT_OPEN_SESSION: u32 = 0x0137
+/// NtOpenSymbolicLinkObject (Ob)
+pub const SYS_NT_OPEN_SYMBOLIC_LINK_OBJECT: u32 = 0x0138
+/// NtOpenThread (Ps)
+pub const SYS_NT_OPEN_THREAD: u32 = 0x0139
+/// NtOpenTimer (Ke)
+pub const SYS_NT_OPEN_TIMER: u32 = 0x013a
+/// NtOpenTransaction (Ktm)
+pub const SYS_NT_OPEN_TRANSACTION: u32 = 0x013b
+/// NtOpenTransactionManager (Ktm)
+pub const SYS_NT_OPEN_TRANSACTION_MANAGER: u32 = 0x013c
+/// NtPlugPlayControl (Io)
+pub const SYS_NT_PLUG_PLAY_CONTROL: u32 = 0x013d
+/// NtPrePrepareComplete (Ktm)
+pub const SYS_NT_PRE_PREPARE_COMPLETE: u32 = 0x013e
+/// NtPrePrepareEnlistment (Ktm)
+pub const SYS_NT_PRE_PREPARE_ENLISTMENT: u32 = 0x013f
+/// NtPrepareComplete (Ktm)
+pub const SYS_NT_PREPARE_COMPLETE: u32 = 0x0140
+/// NtPrepareEnlistment (Ktm)
+pub const SYS_NT_PREPARE_ENLISTMENT: u32 = 0x0141
+/// NtPrivilegeCheck (Se)
+pub const SYS_NT_PRIVILEGE_CHECK: u32 = 0x0142
+/// NtPrivilegeObjectAuditAlarm (Se)
+pub const SYS_NT_PRIVILEGE_OBJECT_AUDIT_ALARM: u32 = 0x0143
+/// NtPrivilegedServiceAuditAlarm (Se)
+pub const SYS_NT_PRIVILEGED_SERVICE_AUDIT_ALARM: u32 = 0x0144
+/// NtPropagationComplete (Ktm)
+pub const SYS_NT_PROPAGATION_COMPLETE: u32 = 0x0145
+/// NtPropagationFailed (Ktm)
+pub const SYS_NT_PROPAGATION_FAILED: u32 = 0x0146
+/// NtPssCaptureVaSpaceBulk (Mm)
+pub const SYS_NT_PSS_CAPTURE_VA_SPACE_BULK: u32 = 0x0147
+/// NtPulseEvent (Ke)
+pub const SYS_NT_PULSE_EVENT: u32 = 0x0148
+/// NtQueryAuxiliaryCounterFrequency (Ke)
+pub const SYS_NT_QUERY_AUXILIARY_COUNTER_FREQUENCY: u32 = 0x0149
+/// NtQueryBootEntryOrder (Misc)
+pub const SYS_NT_QUERY_BOOT_ENTRY_ORDER: u32 = 0x014a
+/// NtQueryBootOptions (Misc)
+pub const SYS_NT_QUERY_BOOT_OPTIONS: u32 = 0x014b
+/// NtQueryDebugFilterState (Dbg)
+pub const SYS_NT_QUERY_DEBUG_FILTER_STATE: u32 = 0x014c
+/// NtQueryDirectoryFileEx (Io)
+pub const SYS_NT_QUERY_DIRECTORY_FILE_EX: u32 = 0x014d
+/// NtQueryDirectoryObject (Ob)
+pub const SYS_NT_QUERY_DIRECTORY_OBJECT: u32 = 0x014e
+/// NtQueryDriverEntryOrder (Misc)
+pub const SYS_NT_QUERY_DRIVER_ENTRY_ORDER: u32 = 0x014f
+/// NtQueryEaFile (Io)
+pub const SYS_NT_QUERY_EA_FILE: u32 = 0x0150
+/// NtQueryFullAttributesFile (Io)
+pub const SYS_NT_QUERY_FULL_ATTRIBUTES_FILE: u32 = 0x0151
+/// NtQueryInformationAtom (Ex)
+pub const SYS_NT_QUERY_INFORMATION_ATOM: u32 = 0x0152
+/// NtQueryInformationByName (Io)
+pub const SYS_NT_QUERY_INFORMATION_BY_NAME: u32 = 0x0153
+/// NtQueryInformationCpuPartition (Ke)
+pub const SYS_NT_QUERY_INFORMATION_CPU_PARTITION: u32 = 0x0154
+/// NtQueryInformationEnlistment (Ktm)
+pub const SYS_NT_QUERY_INFORMATION_ENLISTMENT: u32 = 0x0155
+/// NtQueryInformationJobObject (Job)
+pub const SYS_NT_QUERY_INFORMATION_JOB_OBJECT: u32 = 0x0156
+/// NtQueryInformationPort (Alpc)
+pub const SYS_NT_QUERY_INFORMATION_PORT: u32 = 0x0157
+/// NtQueryInformationResourceManager (Ktm)
+pub const SYS_NT_QUERY_INFORMATION_RESOURCE_MANAGER: u32 = 0x0158
+/// NtQueryInformationTransaction (Ktm)
+pub const SYS_NT_QUERY_INFORMATION_TRANSACTION: u32 = 0x0159
+/// NtQueryInformationTransactionManager (Ktm)
+pub const SYS_NT_QUERY_INFORMATION_TRANSACTION_MANAGER: u32 = 0x015a
+/// NtQueryInformationWorkerFactory (Ex)
+pub const SYS_NT_QUERY_INFORMATION_WORKER_FACTORY: u32 = 0x015b
+/// NtQueryInstallUILanguage (Ex)
+pub const SYS_NT_QUERY_INSTALL_UI_LANGUAGE: u32 = 0x015c
+/// NtQueryIntervalProfile (Ke)
+pub const SYS_NT_QUERY_INTERVAL_PROFILE: u32 = 0x015d
+/// NtQueryIoCompletion (Io)
+pub const SYS_NT_QUERY_IO_COMPLETION: u32 = 0x015e
+/// NtQueryIoRingCapabilities (Io)
+pub const SYS_NT_QUERY_IO_RING_CAPABILITIES: u32 = 0x015f
+/// NtQueryLicenseValue (Misc)
+pub const SYS_NT_QUERY_LICENSE_VALUE: u32 = 0x0160
+/// NtQueryMultipleValueKey (Cm)
+pub const SYS_NT_QUERY_MULTIPLE_VALUE_KEY: u32 = 0x0161
+/// NtQueryMutant (Ke)
+pub const SYS_NT_QUERY_MUTANT: u32 = 0x0162
+/// NtQueryOpenSubKeys (Cm)
+pub const SYS_NT_QUERY_OPEN_SUB_KEYS: u32 = 0x0163
+/// NtQueryOpenSubKeysEx (Cm)
+pub const SYS_NT_QUERY_OPEN_SUB_KEYS_EX: u32 = 0x0164
+/// NtQueryPortInformationProcess (Alpc)
+pub const SYS_NT_QUERY_PORT_INFORMATION_PROCESS: u32 = 0x0165
+/// NtQueryQuotaInformationFile (Io)
+pub const SYS_NT_QUERY_QUOTA_INFORMATION_FILE: u32 = 0x0166
+/// NtQuerySecurityAttributesToken (Se)
+pub const SYS_NT_QUERY_SECURITY_ATTRIBUTES_TOKEN: u32 = 0x0167
+/// NtQuerySecurityObject (Se)
+pub const SYS_NT_QUERY_SECURITY_OBJECT: u32 = 0x0168
+/// NtQuerySecurityPolicy (Se)
+pub const SYS_NT_QUERY_SECURITY_POLICY: u32 = 0x0169
+/// NtQuerySemaphore (Ke)
+pub const SYS_NT_QUERY_SEMAPHORE: u32 = 0x016a
+/// NtQuerySymbolicLinkObject (Ob)
+pub const SYS_NT_QUERY_SYMBOLIC_LINK_OBJECT: u32 = 0x016b
+/// NtQuerySystemEnvironmentValue (Ex)
+pub const SYS_NT_QUERY_SYSTEM_ENVIRONMENT_VALUE: u32 = 0x016c
+/// NtQuerySystemEnvironmentValueEx (Ex)
+pub const SYS_NT_QUERY_SYSTEM_ENVIRONMENT_VALUE_EX: u32 = 0x016d
+/// NtQuerySystemInformationEx (Ex)
+pub const SYS_NT_QUERY_SYSTEM_INFORMATION_EX: u32 = 0x016e
+/// NtQueryTimerResolution (Ke)
+pub const SYS_NT_QUERY_TIMER_RESOLUTION: u32 = 0x016f
+/// NtQueryWnfStateData (Misc)
+pub const SYS_NT_QUERY_WNF_STATE_DATA: u32 = 0x0170
+/// NtQueryWnfStateNameInformation (Misc)
+pub const SYS_NT_QUERY_WNF_STATE_NAME_INFORMATION: u32 = 0x0171
+/// NtQueueApcThreadEx (Ps)
+pub const SYS_NT_QUEUE_APC_THREAD_EX: u32 = 0x0172
+/// NtQueueApcThreadEx2 (Ps)
+pub const SYS_NT_QUEUE_APC_THREAD_EX2: u32 = 0x0173
+/// NtRaiseException (Ke)
+pub const SYS_NT_RAISE_EXCEPTION: u32 = 0x0174
+/// NtRaiseHardError (Ex)
+pub const SYS_NT_RAISE_HARD_ERROR: u32 = 0x0175
+/// NtReadOnlyEnlistment (Ktm)
+pub const SYS_NT_READ_ONLY_ENLISTMENT: u32 = 0x0176
+/// NtReadVirtualMemoryEx (Mm)
+pub const SYS_NT_READ_VIRTUAL_MEMORY_EX: u32 = 0x0177
+/// NtRecoverEnlistment (Ktm)
+pub const SYS_NT_RECOVER_ENLISTMENT: u32 = 0x0178
+/// NtRecoverResourceManager (Ktm)
+pub const SYS_NT_RECOVER_RESOURCE_MANAGER: u32 = 0x0179
+/// NtRecoverTransactionManager (Ktm)
+pub const SYS_NT_RECOVER_TRANSACTION_MANAGER: u32 = 0x017a
+/// NtRegisterProtocolAddressInformation (Misc)
+pub const SYS_NT_REGISTER_PROTOCOL_ADDRESS_INFORMATION: u32 = 0x017b
+/// NtRegisterThreadTerminatePort (Alpc)
+pub const SYS_NT_REGISTER_THREAD_TERMINATE_PORT: u32 = 0x017c
+/// NtReleaseKeyedEvent (Ke)
+pub const SYS_NT_RELEASE_KEYED_EVENT: u32 = 0x017d
+/// NtReleaseWorkerFactoryWorker (Ex)
+pub const SYS_NT_RELEASE_WORKER_FACTORY_WORKER: u32 = 0x017e
+/// NtRemoveIoCompletionEx (Io)
+pub const SYS_NT_REMOVE_IO_COMPLETION_EX: u32 = 0x017f
+/// NtRemoveProcessDebug (Dbg)
+pub const SYS_NT_REMOVE_PROCESS_DEBUG: u32 = 0x0180
+/// NtRenameKey (Cm)
+pub const SYS_NT_RENAME_KEY: u32 = 0x0181
+/// NtRenameTransactionManager (Ktm)
+pub const SYS_NT_RENAME_TRANSACTION_MANAGER: u32 = 0x0182
+/// NtReplaceKey (Cm)
+pub const SYS_NT_REPLACE_KEY: u32 = 0x0183
+/// NtReplacePartitionUnit (Misc)
+pub const SYS_NT_REPLACE_PARTITION_UNIT: u32 = 0x0184
+/// NtReplyWaitReplyPort (Alpc)
+pub const SYS_NT_REPLY_WAIT_REPLY_PORT: u32 = 0x0185
+/// NtRequestPort (Alpc)
+pub const SYS_NT_REQUEST_PORT: u32 = 0x0186
+/// NtResetEvent (Ke)
+pub const SYS_NT_RESET_EVENT: u32 = 0x0187
+/// NtResetWriteWatch (Mm)
+pub const SYS_NT_RESET_WRITE_WATCH: u32 = 0x0188
+/// NtRestoreKey (Cm)
+pub const SYS_NT_RESTORE_KEY: u32 = 0x0189
+/// NtResumeProcess (Ps)
+pub const SYS_NT_RESUME_PROCESS: u32 = 0x018a
+/// NtRevertContainerImpersonation (Ps)
+pub const SYS_NT_REVERT_CONTAINER_IMPERSONATION: u32 = 0x018b
+/// NtRollbackComplete (Ktm)
+pub const SYS_NT_ROLLBACK_COMPLETE: u32 = 0x018c
+/// NtRollbackEnlistment (Ktm)
+pub const SYS_NT_ROLLBACK_ENLISTMENT: u32 = 0x018d
+/// NtRollbackRegistryTransaction (Cm)
+pub const SYS_NT_ROLLBACK_REGISTRY_TRANSACTION: u32 = 0x018e
+/// NtRollbackTransaction (Ktm)
+pub const SYS_NT_ROLLBACK_TRANSACTION: u32 = 0x018f
+/// NtRollforwardTransactionManager (Ktm)
+pub const SYS_NT_ROLLFORWARD_TRANSACTION_MANAGER: u32 = 0x0190
+/// NtSaveKey (Cm)
+pub const SYS_NT_SAVE_KEY: u32 = 0x0191
+/// NtSaveKeyEx (Cm)
+pub const SYS_NT_SAVE_KEY_EX: u32 = 0x0192
+/// NtSaveMergedKeys (Cm)
+pub const SYS_NT_SAVE_MERGED_KEYS: u32 = 0x0193
+/// NtSecureConnectPort (Alpc)
+pub const SYS_NT_SECURE_CONNECT_PORT: u32 = 0x0194
+/// NtSerializeBoot (Misc)
+pub const SYS_NT_SERIALIZE_BOOT: u32 = 0x0195
+/// NtSetBootEntryOrder (Misc)
+pub const SYS_NT_SET_BOOT_ENTRY_ORDER: u32 = 0x0196
+/// NtSetBootOptions (Misc)
+pub const SYS_NT_SET_BOOT_OPTIONS: u32 = 0x0197
+/// NtSetCachedSigningLevel (Se)
+pub const SYS_NT_SET_CACHED_SIGNING_LEVEL: u32 = 0x0198
+/// NtSetCachedSigningLevel2 (Se)
+pub const SYS_NT_SET_CACHED_SIGNING_LEVEL2: u32 = 0x0199
+/// NtSetContextThread (Ps)
+pub const SYS_NT_SET_CONTEXT_THREAD: u32 = 0x019a
+/// NtSetDebugFilterState (Dbg)
+pub const SYS_NT_SET_DEBUG_FILTER_STATE: u32 = 0x019b
+/// NtSetDefaultHardErrorPort (Ex)
+pub const SYS_NT_SET_DEFAULT_HARD_ERROR_PORT: u32 = 0x019c
+/// NtSetDefaultLocale (Ex)
+pub const SYS_NT_SET_DEFAULT_LOCALE: u32 = 0x019d
+/// NtSetDefaultUILanguage (Ex)
+pub const SYS_NT_SET_DEFAULT_UI_LANGUAGE: u32 = 0x019e
+/// NtSetDriverEntryOrder (Misc)
+pub const SYS_NT_SET_DRIVER_ENTRY_ORDER: u32 = 0x019f
+/// NtSetEaFile (Io)
+pub const SYS_NT_SET_EA_FILE: u32 = 0x01a0
+/// NtSetEventEx (Ke)
+pub const SYS_NT_SET_EVENT_EX: u32 = 0x01a1
+/// NtSetHighEventPair (Ke)
+pub const SYS_NT_SET_HIGH_EVENT_PAIR: u32 = 0x01a2
+/// NtSetHighWaitLowEventPair (Ke)
+pub const SYS_NT_SET_HIGH_WAIT_LOW_EVENT_PAIR: u32 = 0x01a3
+/// NtSetIRTimer (Ke)
+pub const SYS_NT_SET_IR_TIMER: u32 = 0x01a4
+/// NtSetInformationCpuPartition (Ke)
+pub const SYS_NT_SET_INFORMATION_CPU_PARTITION: u32 = 0x01a5
+/// NtSetInformationDebugObject (Dbg)
+pub const SYS_NT_SET_INFORMATION_DEBUG_OBJECT: u32 = 0x01a6
+/// NtSetInformationEnlistment (Ktm)
+pub const SYS_NT_SET_INFORMATION_ENLISTMENT: u32 = 0x01a7
+/// NtSetInformationIoRing (Io)
+pub const SYS_NT_SET_INFORMATION_IO_RING: u32 = 0x01a8
+/// NtSetInformationJobObject (Job)
+pub const SYS_NT_SET_INFORMATION_JOB_OBJECT: u32 = 0x01a9
+/// NtSetInformationKey (Cm)
+pub const SYS_NT_SET_INFORMATION_KEY: u32 = 0x01aa
+/// NtSetInformationResourceManager (Ktm)
+pub const SYS_NT_SET_INFORMATION_RESOURCE_MANAGER: u32 = 0x01ab
+/// NtSetInformationSymbolicLink (Ob)
+pub const SYS_NT_SET_INFORMATION_SYMBOLIC_LINK: u32 = 0x01ac
+/// NtSetInformationToken (Se)
+pub const SYS_NT_SET_INFORMATION_TOKEN: u32 = 0x01ad
+/// NtSetInformationTransaction (Ktm)
+pub const SYS_NT_SET_INFORMATION_TRANSACTION: u32 = 0x01ae
+/// NtSetInformationTransactionManager (Ktm)
+pub const SYS_NT_SET_INFORMATION_TRANSACTION_MANAGER: u32 = 0x01af
+/// NtSetInformationVirtualMemory (Mm)
+pub const SYS_NT_SET_INFORMATION_VIRTUAL_MEMORY: u32 = 0x01b0
+/// NtSetInformationWorkerFactory (Ex)
+pub const SYS_NT_SET_INFORMATION_WORKER_FACTORY: u32 = 0x01b1
+/// NtSetIntervalProfile (Ke)
+pub const SYS_NT_SET_INTERVAL_PROFILE: u32 = 0x01b2
+/// NtSetIoCompletion (Io)
+pub const SYS_NT_SET_IO_COMPLETION: u32 = 0x01b3
+/// NtSetIoCompletionEx (Io)
+pub const SYS_NT_SET_IO_COMPLETION_EX: u32 = 0x01b4
+/// NtSetLdtEntries (Ke)
+pub const SYS_NT_SET_LDT_ENTRIES: u32 = 0x01b5
+/// NtSetLowEventPair (Ke)
+pub const SYS_NT_SET_LOW_EVENT_PAIR: u32 = 0x01b6
+/// NtSetLowWaitHighEventPair (Ke)
+pub const SYS_NT_SET_LOW_WAIT_HIGH_EVENT_PAIR: u32 = 0x01b7
+/// NtSetQuotaInformationFile (Io)
+pub const SYS_NT_SET_QUOTA_INFORMATION_FILE: u32 = 0x01b8
+/// NtSetSecurityObject (Se)
+pub const SYS_NT_SET_SECURITY_OBJECT: u32 = 0x01b9
+/// NtSetSystemEnvironmentValue (Ex)
+pub const SYS_NT_SET_SYSTEM_ENVIRONMENT_VALUE: u32 = 0x01ba
+/// NtSetSystemEnvironmentValueEx (Ex)
+pub const SYS_NT_SET_SYSTEM_ENVIRONMENT_VALUE_EX: u32 = 0x01bb
+/// NtSetSystemInformation (Ex)
+pub const SYS_NT_SET_SYSTEM_INFORMATION: u32 = 0x01bc
+/// NtSetSystemPowerState (Power)
+pub const SYS_NT_SET_SYSTEM_POWER_STATE: u32 = 0x01bd
+/// NtSetSystemTime (Ke)
+pub const SYS_NT_SET_SYSTEM_TIME: u32 = 0x01be
+/// NtSetThreadExecutionState (Power)
+pub const SYS_NT_SET_THREAD_EXECUTION_STATE: u32 = 0x01bf
+/// NtSetTimer2 (Ke)
+pub const SYS_NT_SET_TIMER2: u32 = 0x01c0
+/// NtSetTimerEx (Ke)
+pub const SYS_NT_SET_TIMER_EX: u32 = 0x01c1
+/// NtSetTimerResolution (Ke)
+pub const SYS_NT_SET_TIMER_RESOLUTION: u32 = 0x01c2
+/// NtSetUuidSeed (Ex)
+pub const SYS_NT_SET_UUID_SEED: u32 = 0x01c3
+/// NtSetVolumeInformationFile (Io)
+pub const SYS_NT_SET_VOLUME_INFORMATION_FILE: u32 = 0x01c4
+/// NtSetWnfProcessNotificationEvent (Misc)
+pub const SYS_NT_SET_WNF_PROCESS_NOTIFICATION_EVENT: u32 = 0x01c5
+/// NtShutdownSystem (Power)
+pub const SYS_NT_SHUTDOWN_SYSTEM: u32 = 0x01c6
+/// NtShutdownWorkerFactory (Ex)
+pub const SYS_NT_SHUTDOWN_WORKER_FACTORY: u32 = 0x01c7
+/// NtSignalAndWaitForSingleObject (Ke)
+pub const SYS_NT_SIGNAL_AND_WAIT_FOR_SINGLE_OBJECT: u32 = 0x01c8
+/// NtSinglePhaseReject (Ktm)
+pub const SYS_NT_SINGLE_PHASE_REJECT: u32 = 0x01c9
+/// NtStartProfile (Ke)
+pub const SYS_NT_START_PROFILE: u32 = 0x01ca
+/// NtStopProfile (Ke)
+pub const SYS_NT_STOP_PROFILE: u32 = 0x01cb
+/// NtSubmitIoRing (Io)
+pub const SYS_NT_SUBMIT_IO_RING: u32 = 0x01cc
+/// NtSubscribeWnfStateChange (Misc)
+pub const SYS_NT_SUBSCRIBE_WNF_STATE_CHANGE: u32 = 0x01cd
+/// NtSuspendProcess (Ps)
+pub const SYS_NT_SUSPEND_PROCESS: u32 = 0x01ce
+/// NtSuspendThread (Ps)
+pub const SYS_NT_SUSPEND_THREAD: u32 = 0x01cf
+/// NtSystemDebugControl (Dbg)
+pub const SYS_NT_SYSTEM_DEBUG_CONTROL: u32 = 0x01d0
+/// NtTerminateEnclave (Mm)
+pub const SYS_NT_TERMINATE_ENCLAVE: u32 = 0x01d1
+/// NtTerminateJobObject (Job)
+pub const SYS_NT_TERMINATE_JOB_OBJECT: u32 = 0x01d2
+/// NtTestAlert (Ps)
+pub const SYS_NT_TEST_ALERT: u32 = 0x01d3
+/// NtThawRegistry (Cm)
+pub const SYS_NT_THAW_REGISTRY: u32 = 0x01d4
+/// NtThawTransactions (Ktm)
+pub const SYS_NT_THAW_TRANSACTIONS: u32 = 0x01d5
+/// NtTraceControl (Etw)
+pub const SYS_NT_TRACE_CONTROL: u32 = 0x01d6
+/// NtTranslateFilePath (Misc)
+pub const SYS_NT_TRANSLATE_FILE_PATH: u32 = 0x01d7
+/// NtUmsThreadYield (Ps)
+pub const SYS_NT_UMS_THREAD_YIELD: u32 = 0x01d8
+/// NtUnloadDriver (Io)
+pub const SYS_NT_UNLOAD_DRIVER: u32 = 0x01d9
+/// NtUnloadKey (Cm)
+pub const SYS_NT_UNLOAD_KEY: u32 = 0x01da
+/// NtUnloadKey2 (Cm)
+pub const SYS_NT_UNLOAD_KEY2: u32 = 0x01db
+/// NtUnloadKeyEx (Cm)
+pub const SYS_NT_UNLOAD_KEY_EX: u32 = 0x01dc
+/// NtUnlockFile (Io)
+pub const SYS_NT_UNLOCK_FILE: u32 = 0x01dd
+/// NtUnlockVirtualMemory (Mm)
+pub const SYS_NT_UNLOCK_VIRTUAL_MEMORY: u32 = 0x01de
+/// NtUnmapViewOfSectionEx (Mm)
+pub const SYS_NT_UNMAP_VIEW_OF_SECTION_EX: u32 = 0x01df
+/// NtUnsubscribeWnfStateChange (Misc)
+pub const SYS_NT_UNSUBSCRIBE_WNF_STATE_CHANGE: u32 = 0x01e0
+/// NtUpdateWnfStateData (Misc)
+pub const SYS_NT_UPDATE_WNF_STATE_DATA: u32 = 0x01e1
+/// NtVdmControl (Misc)
+pub const SYS_NT_VDM_CONTROL: u32 = 0x01e2
+/// NtWaitForAlertByThreadId (Ke)
+pub const SYS_NT_WAIT_FOR_ALERT_BY_THREAD_ID: u32 = 0x01e3
+/// NtWaitForDebugEvent (Dbg)
+pub const SYS_NT_WAIT_FOR_DEBUG_EVENT: u32 = 0x01e4
+/// NtWaitForKeyedEvent (Ke)
+pub const SYS_NT_WAIT_FOR_KEYED_EVENT: u32 = 0x01e5
+/// NtWaitForWorkViaWorkerFactory (Ex)
+pub const SYS_NT_WAIT_FOR_WORK_VIA_WORKER_FACTORY: u32 = 0x01e6
+/// NtWaitHighEventPair (Ke)
+pub const SYS_NT_WAIT_HIGH_EVENT_PAIR: u32 = 0x01e7
+/// NtWaitLowEventPair (Ke)
+pub const SYS_NT_WAIT_LOW_EVENT_PAIR: u32 = 0x01e8
+
+/// O(1) classification of an x64 NT syscall ID into its owning SyscallManager.
+/// Returns .None for IDs >= 489.
+pub fn classify_syscall(id: u32) -> Option<SyscallManager> {
+    match id {
+        0x0000 => .Some(.Se)
+        0x0001 => .Some(.Ex)
+        0x0002 => .Some(.Alpc)
+        0x0003 => .Some(.Mm)
+        0x0004 => .Some(.Ke)
+        0x0005 => .Some(.Ke)
+        0x0006 => .Some(.Io)
+        0x0007 => .Some(.Io)
+        0x0008 => .Some(.Io)
+        0x0009 => .Some(.Io)
+        0x000a => .Some(.Ke)
+        0x000b => .Some(.Alpc)
+        0x000c => .Some(.Alpc)
+        0x000d => .Some(.Ps)
+        0x000e => .Some(.Ke)
+        0x000f => .Some(.Ob)
+        0x0010 => .Some(.Ob)
+        0x0011 => .Some(.Io)
+        0x0012 => .Some(.Cm)
+        0x0013 => .Some(.Cm)
+        0x0014 => .Some(.Ex)
+        0x0015 => .Some(.Ex)
+        0x0016 => .Some(.Cm)
+        0x0017 => .Some(.Cm)
+        0x0018 => .Some(.Mm)
+        0x0019 => .Some(.Ps)
+        0x001a => .Some(.Ke)
+        0x001b => .Some(.Io)
+        0x001c => .Some(.Ps)
+        0x001d => .Some(.Cm)
+        0x001e => .Some(.Mm)
+        0x001f => .Some(.Alpc)
+        0x0020 => .Some(.Ke)
+        0x0021 => .Some(.Se)
+        0x0022 => .Some(.Alpc)
+        0x0023 => .Some(.Mm)
+        0x0024 => .Some(.Se)
+        0x0025 => .Some(.Ps)
+        0x0026 => .Some(.Ps)
+        0x0027 => .Some(.Io)
+        0x0028 => .Some(.Mm)
+        0x0029 => .Some(.Se)
+        0x002a => .Some(.Mm)
+        0x002b => .Some(.Alpc)
+        0x002c => .Some(.Ps)
+        0x002d => .Some(.Ke)
+        0x002e => .Some(.Io)
+        0x002f => .Some(.Se)
+        0x0030 => .Some(.Se)
+        0x0031 => .Some(.Ke)
+        0x0032 => .Some(.Cm)
+        0x0033 => .Some(.Io)
+        0x0034 => .Some(.Ke)
+        0x0035 => .Some(.Io)
+        0x0036 => .Some(.Ex)
+        0x0037 => .Some(.Mm)
+        0x0038 => .Some(.Ke)
+        0x0039 => .Some(.Io)
+        0x003a => .Some(.Mm)
+        0x003b => .Some(.Se)
+        0x003c => .Some(.Ob)
+        0x003d => .Some(.Io)
+        0x003e => .Some(.Ke)
+        0x003f => .Some(.Mm)
+        0x0040 => .Some(.Ke)
+        0x0041 => .Some(.Se)
+        0x0042 => .Some(.Se)
+        0x0043 => .Some(.Ke)
+        0x0044 => .Some(.Ex)
+        0x0045 => .Some(.Ps)
+        0x0046 => .Some(.Ke)
+        0x0047 => .Some(.Ex)
+        0x0048 => .Some(.Ke)
+        0x0049 => .Some(.Io)
+        0x004a => .Some(.Mm)
+        0x004b => .Some(.Io)
+        0x004c => .Some(.Misc)
+        0x004d => .Some(.Ps)
+        0x004e => .Some(.Ps)
+        0x004f => .Some(.Job)
+        0x0050 => .Some(.Mm)
+        0x0051 => .Some(.Mm)
+        0x0052 => .Some(.Ps)
+        0x0053 => .Some(.Ps)
+        0x0054 => .Some(.Alpc)
+        0x0055 => .Some(.Io)
+        0x0056 => .Some(.Ke)
+        0x0057 => .Some(.Alpc)
+        0x0058 => .Some(.Ob)
+        0x0059 => .Some(.Se)
+        0x005a => .Some(.Ke)
+        0x005b => .Some(.Ke)
+        0x005c => .Some(.Ob)
+        0x005d => .Some(.Io)
+        0x005e => .Some(.Etw)
+        0x005f => .Some(.Power)
+        0x0060 => .Some(.Cm)
+        0x0061 => .Some(.Ke)
+        0x0062 => .Some(.Ke)
+        0x0063 => .Some(.Se)
+        0x0064 => .Some(.Se)
+        0x0065 => .Some(.Se)
+        0x0066 => .Some(.Se)
+        0x0067 => .Some(.Mm)
+        0x0068 => .Some(.Ps)
+        0x0069 => .Some(.Ex)
+        0x006a => .Some(.Misc)
+        0x006b => .Some(.Misc)
+        0x006c => .Some(.Se)
+        0x006d => .Some(.Se)
+        0x006e => .Some(.Ps)
+        0x006f => .Some(.Ps)
+        0x0070 => .Some(.Ps)
+        0x0071 => .Some(.Ps)
+        0x0072 => .Some(.Ps)
+        0x0073 => .Some(.Ex)
+        0x0074 => .Some(.Mm)
+        0x0075 => .Some(.Mm)
+        0x0076 => .Some(.Mm)
+        0x0077 => .Some(.Ex)
+        0x0078 => .Some(.Mm)
+        0x0079 => .Some(.Alpc)
+        0x007a => .Some(.Alpc)
+        0x007b => .Some(.Alpc)
+        0x007c => .Some(.Alpc)
+        0x007d => .Some(.Alpc)
+        0x007e => .Some(.Alpc)
+        0x007f => .Some(.Alpc)
+        0x0080 => .Some(.Alpc)
+        0x0081 => .Some(.Alpc)
+        0x0082 => .Some(.Alpc)
+        0x0083 => .Some(.Alpc)
+        0x0084 => .Some(.Alpc)
+        0x0085 => .Some(.Alpc)
+        0x0086 => .Some(.Alpc)
+        0x0087 => .Some(.Alpc)
+        0x0088 => .Some(.Alpc)
+        0x0089 => .Some(.Alpc)
+        0x008a => .Some(.Alpc)
+        0x008b => .Some(.Alpc)
+        0x008c => .Some(.Alpc)
+        0x008d => .Some(.Alpc)
+        0x008e => .Some(.Alpc)
+        0x008f => .Some(.Alpc)
+        0x0090 => .Some(.Mm)
+        0x0091 => .Some(.Job)
+        0x0092 => .Some(.Io)
+        0x0093 => .Some(.Mm)
+        0x0094 => .Some(.Io)
+        0x0095 => .Some(.Io)
+        0x0096 => .Some(.Ke)
+        0x0097 => .Some(.Io)
+        0x0098 => .Some(.Ps)
+        0x0099 => .Some(.Ps)
+        0x009a => .Some(.Ktm)
+        0x009b => .Some(.Ktm)
+        0x009c => .Some(.Cm)
+        0x009d => .Some(.Ktm)
+        0x009e => .Some(.Cm)
+        0x009f => .Some(.Ob)
+        0x00a0 => .Some(.Se)
+        0x00a1 => .Some(.Se)
+        0x00a2 => .Some(.Alpc)
+        0x00a3 => .Some(.Cm)
+        0x00a4 => .Some(.Alpc)
+        0x00a5 => .Some(.Ke)
+        0x00a6 => .Some(.Ke)
+        0x00a7 => .Some(.Io)
+        0x00a8 => .Some(.Ke)
+        0x00a9 => .Some(.Mm)
+        0x00aa => .Some(.Mm)
+        0x00ab => .Some(.Dbg)
+        0x00ac => .Some(.Ob)
+        0x00ad => .Some(.Ob)
+        0x00ae => .Some(.Mm)
+        0x00af => .Some(.Ktm)
+        0x00b0 => .Some(.Ke)
+        0x00b1 => .Some(.Ke)
+        0x00b2 => .Some(.Io)
+        0x00b3 => .Some(.Io)
+        0x00b4 => .Some(.Job)
+        0x00b5 => .Some(.Job)
+        0x00b6 => .Some(.Cm)
+        0x00b7 => .Some(.Ke)
+        0x00b8 => .Some(.Se)
+        0x00b9 => .Some(.Io)
+        0x00ba => .Some(.Ke)
+        0x00bb => .Some(.Io)
+        0x00bc => .Some(.Mm)
+        0x00bd => .Some(.Mm)
+        0x00be => .Some(.Alpc)
+        0x00bf => .Some(.Ob)
+        0x00c0 => .Some(.Ps)
+        0x00c1 => .Some(.Ps)
+        0x00c2 => .Some(.Ke)
+        0x00c3 => .Some(.Ke)
+        0x00c4 => .Some(.Cm)
+        0x00c5 => .Some(.Ktm)
+        0x00c6 => .Some(.Mm)
+        0x00c7 => .Some(.Ke)
+        0x00c8 => .Some(.Ob)
+        0x00c9 => .Some(.Ps)
+        0x00ca => .Some(.Ps)
+        0x00cb => .Some(.Ke)
+        0x00cc => .Some(.Ke)
+        0x00cd => .Some(.Se)
+        0x00ce => .Some(.Se)
+        0x00cf => .Some(.Ktm)
+        0x00d0 => .Some(.Ktm)
+        0x00d1 => .Some(.Ps)
+        0x00d2 => .Some(.Io)
+        0x00d3 => .Some(.Alpc)
+        0x00d4 => .Some(.Misc)
+        0x00d5 => .Some(.Ex)
+        0x00d6 => .Some(.Dbg)
+        0x00d7 => .Some(.Dbg)
+        0x00d8 => .Some(.Ex)
+        0x00d9 => .Some(.Misc)
+        0x00da => .Some(.Misc)
+        0x00db => .Some(.Io)
+        0x00dc => .Some(.Cm)
+        0x00dd => .Some(.Se)
+        0x00de => .Some(.Ob)
+        0x00df => .Some(.Cm)
+        0x00e0 => .Some(.Misc)
+        0x00e1 => .Some(.Misc)
+        0x00e2 => .Some(.Misc)
+        0x00e3 => .Some(.Cm)
+        0x00e4 => .Some(.Misc)
+        0x00e5 => .Some(.Misc)
+        0x00e6 => .Some(.Cm)
+        0x00e7 => .Some(.Misc)
+        0x00e8 => .Some(.Misc)
+        0x00e9 => .Some(.Ex)
+        0x00ea => .Some(.Ktm)
+        0x00eb => .Some(.Mm)
+        0x00ec => .Some(.Misc)
+        0x00ed => .Some(.Se)
+        0x00ee => .Some(.Se)
+        0x00ef => .Some(.Io)
+        0x00f0 => .Some(.Ex)
+        0x00f1 => .Some(.Ke)
+        0x00f2 => .Some(.Cm)
+        0x00f3 => .Some(.Ke)
+        0x00f4 => .Some(.Mm)
+        0x00f5 => .Some(.Ke)
+        0x00f6 => .Some(.Mm)
+        0x00f7 => .Some(.Cm)
+        0x00f8 => .Some(.Ktm)
+        0x00f9 => .Some(.Se)
+        0x00fa => .Some(.Misc)
+        0x00fb => .Some(.Ps)
+        0x00fc => .Some(.Ke)
+        0x00fd => .Some(.Ke)
+        0x00fe => .Some(.Power)
+        0x00ff => .Some(.Ex)
+        0x0100 => .Some(.Ps)
+        0x0101 => .Some(.Ps)
+        0x0102 => .Some(.Ex)
+        0x0103 => .Some(.Ktm)
+        0x0104 => .Some(.Mm)
+        0x0105 => .Some(.Se)
+        0x0106 => .Some(.Ps)
+        0x0107 => .Some(.Mm)
+        0x0108 => .Some(.Ex)
+        0x0109 => .Some(.Cm)
+        0x010a => .Some(.Power)
+        0x010b => .Some(.Power)
+        0x010c => .Some(.Ex)
+        0x010d => .Some(.Alpc)
+        0x010e => .Some(.Io)
+        0x010f => .Some(.Mm)
+        0x0110 => .Some(.Cm)
+        0x0111 => .Some(.Cm)
+        0x0112 => .Some(.Cm)
+        0x0113 => .Some(.Cm)
+        0x0114 => .Some(.Io)
+        0x0115 => .Some(.Misc)
+        0x0116 => .Some(.Cm)
+        0x0117 => .Some(.Mm)
+        0x0118 => .Some(.Ob)
+        0x0119 => .Some(.Ob)
+        0x011a => .Some(.Misc)
+        0x011b => .Some(.Mm)
+        0x011c => .Some(.Misc)
+        0x011d => .Some(.Mm)
+        0x011e => .Some(.Mm)
+        0x011f => .Some(.Misc)
+        0x0120 => .Some(.Misc)
+        0x0121 => .Some(.Io)
+        0x0122 => .Some(.Io)
+        0x0123 => .Some(.Cm)
+        0x0124 => .Some(.Cm)
+        0x0125 => .Some(.Io)
+        0x0126 => .Some(.Ke)
+        0x0127 => .Some(.Ktm)
+        0x0128 => .Some(.Ke)
+        0x0129 => .Some(.Io)
+        0x012a => .Some(.Job)
+        0x012b => .Some(.Cm)
+        0x012c => .Some(.Cm)
+        0x012d => .Some(.Cm)
+        0x012e => .Some(.Ke)
+        0x012f => .Some(.Ke)
+        0x0130 => .Some(.Se)
+        0x0131 => .Some(.Mm)
+        0x0132 => .Some(.Ob)
+        0x0133 => .Some(.Se)
+        0x0134 => .Some(.Cm)
+        0x0135 => .Some(.Ktm)
+        0x0136 => .Some(.Ke)
+        0x0137 => .Some(.Mm)
+        0x0138 => .Some(.Ob)
+        0x0139 => .Some(.Ps)
+        0x013a => .Some(.Ke)
+        0x013b => .Some(.Ktm)
+        0x013c => .Some(.Ktm)
+        0x013d => .Some(.Io)
+        0x013e => .Some(.Ktm)
+        0x013f => .Some(.Ktm)
+        0x0140 => .Some(.Ktm)
+        0x0141 => .Some(.Ktm)
+        0x0142 => .Some(.Se)
+        0x0143 => .Some(.Se)
+        0x0144 => .Some(.Se)
+        0x0145 => .Some(.Ktm)
+        0x0146 => .Some(.Ktm)
+        0x0147 => .Some(.Mm)
+        0x0148 => .Some(.Ke)
+        0x0149 => .Some(.Ke)
+        0x014a => .Some(.Misc)
+        0x014b => .Some(.Misc)
+        0x014c => .Some(.Dbg)
+        0x014d => .Some(.Io)
+        0x014e => .Some(.Ob)
+        0x014f => .Some(.Misc)
+        0x0150 => .Some(.Io)
+        0x0151 => .Some(.Io)
+        0x0152 => .Some(.Ex)
+        0x0153 => .Some(.Io)
+        0x0154 => .Some(.Ke)
+        0x0155 => .Some(.Ktm)
+        0x0156 => .Some(.Job)
+        0x0157 => .Some(.Alpc)
+        0x0158 => .Some(.Ktm)
+        0x0159 => .Some(.Ktm)
+        0x015a => .Some(.Ktm)
+        0x015b => .Some(.Ex)
+        0x015c => .Some(.Ex)
+        0x015d => .Some(.Ke)
+        0x015e => .Some(.Io)
+        0x015f => .Some(.Io)
+        0x0160 => .Some(.Misc)
+        0x0161 => .Some(.Cm)
+        0x0162 => .Some(.Ke)
+        0x0163 => .Some(.Cm)
+        0x0164 => .Some(.Cm)
+        0x0165 => .Some(.Alpc)
+        0x0166 => .Some(.Io)
+        0x0167 => .Some(.Se)
+        0x0168 => .Some(.Se)
+        0x0169 => .Some(.Se)
+        0x016a => .Some(.Ke)
+        0x016b => .Some(.Ob)
+        0x016c => .Some(.Ex)
+        0x016d => .Some(.Ex)
+        0x016e => .Some(.Ex)
+        0x016f => .Some(.Ke)
+        0x0170 => .Some(.Misc)
+        0x0171 => .Some(.Misc)
+        0x0172 => .Some(.Ps)
+        0x0173 => .Some(.Ps)
+        0x0174 => .Some(.Ke)
+        0x0175 => .Some(.Ex)
+        0x0176 => .Some(.Ktm)
+        0x0177 => .Some(.Mm)
+        0x0178 => .Some(.Ktm)
+        0x0179 => .Some(.Ktm)
+        0x017a => .Some(.Ktm)
+        0x017b => .Some(.Misc)
+        0x017c => .Some(.Alpc)
+        0x017d => .Some(.Ke)
+        0x017e => .Some(.Ex)
+        0x017f => .Some(.Io)
+        0x0180 => .Some(.Dbg)
+        0x0181 => .Some(.Cm)
+        0x0182 => .Some(.Ktm)
+        0x0183 => .Some(.Cm)
+        0x0184 => .Some(.Misc)
+        0x0185 => .Some(.Alpc)
+        0x0186 => .Some(.Alpc)
+        0x0187 => .Some(.Ke)
+        0x0188 => .Some(.Mm)
+        0x0189 => .Some(.Cm)
+        0x018a => .Some(.Ps)
+        0x018b => .Some(.Ps)
+        0x018c => .Some(.Ktm)
+        0x018d => .Some(.Ktm)
+        0x018e => .Some(.Cm)
+        0x018f => .Some(.Ktm)
+        0x0190 => .Some(.Ktm)
+        0x0191 => .Some(.Cm)
+        0x0192 => .Some(.Cm)
+        0x0193 => .Some(.Cm)
+        0x0194 => .Some(.Alpc)
+        0x0195 => .Some(.Misc)
+        0x0196 => .Some(.Misc)
+        0x0197 => .Some(.Misc)
+        0x0198 => .Some(.Se)
+        0x0199 => .Some(.Se)
+        0x019a => .Some(.Ps)
+        0x019b => .Some(.Dbg)
+        0x019c => .Some(.Ex)
+        0x019d => .Some(.Ex)
+        0x019e => .Some(.Ex)
+        0x019f => .Some(.Misc)
+        0x01a0 => .Some(.Io)
+        0x01a1 => .Some(.Ke)
+        0x01a2 => .Some(.Ke)
+        0x01a3 => .Some(.Ke)
+        0x01a4 => .Some(.Ke)
+        0x01a5 => .Some(.Ke)
+        0x01a6 => .Some(.Dbg)
+        0x01a7 => .Some(.Ktm)
+        0x01a8 => .Some(.Io)
+        0x01a9 => .Some(.Job)
+        0x01aa => .Some(.Cm)
+        0x01ab => .Some(.Ktm)
+        0x01ac => .Some(.Ob)
+        0x01ad => .Some(.Se)
+        0x01ae => .Some(.Ktm)
+        0x01af => .Some(.Ktm)
+        0x01b0 => .Some(.Mm)
+        0x01b1 => .Some(.Ex)
+        0x01b2 => .Some(.Ke)
+        0x01b3 => .Some(.Io)
+        0x01b4 => .Some(.Io)
+        0x01b5 => .Some(.Ke)
+        0x01b6 => .Some(.Ke)
+        0x01b7 => .Some(.Ke)
+        0x01b8 => .Some(.Io)
+        0x01b9 => .Some(.Se)
+        0x01ba => .Some(.Ex)
+        0x01bb => .Some(.Ex)
+        0x01bc => .Some(.Ex)
+        0x01bd => .Some(.Power)
+        0x01be => .Some(.Ke)
+        0x01bf => .Some(.Power)
+        0x01c0 => .Some(.Ke)
+        0x01c1 => .Some(.Ke)
+        0x01c2 => .Some(.Ke)
+        0x01c3 => .Some(.Ex)
+        0x01c4 => .Some(.Io)
+        0x01c5 => .Some(.Misc)
+        0x01c6 => .Some(.Power)
+        0x01c7 => .Some(.Ex)
+        0x01c8 => .Some(.Ke)
+        0x01c9 => .Some(.Ktm)
+        0x01ca => .Some(.Ke)
+        0x01cb => .Some(.Ke)
+        0x01cc => .Some(.Io)
+        0x01cd => .Some(.Misc)
+        0x01ce => .Some(.Ps)
+        0x01cf => .Some(.Ps)
+        0x01d0 => .Some(.Dbg)
+        0x01d1 => .Some(.Mm)
+        0x01d2 => .Some(.Job)
+        0x01d3 => .Some(.Ps)
+        0x01d4 => .Some(.Cm)
+        0x01d5 => .Some(.Ktm)
+        0x01d6 => .Some(.Etw)
+        0x01d7 => .Some(.Misc)
+        0x01d8 => .Some(.Ps)
+        0x01d9 => .Some(.Io)
+        0x01da => .Some(.Cm)
+        0x01db => .Some(.Cm)
+        0x01dc => .Some(.Cm)
+        0x01dd => .Some(.Io)
+        0x01de => .Some(.Mm)
+        0x01df => .Some(.Mm)
+        0x01e0 => .Some(.Misc)
+        0x01e1 => .Some(.Misc)
+        0x01e2 => .Some(.Misc)
+        0x01e3 => .Some(.Ke)
+        0x01e4 => .Some(.Dbg)
+        0x01e5 => .Some(.Ke)
+        0x01e6 => .Some(.Ex)
+        0x01e7 => .Some(.Ke)
+        0x01e8 => .Some(.Ke)
+        _ => .None
+    }
+}
+
+/// O(1) classification of an x64 NT syscall ID into the broad Manager enum.
+pub fn classify_manager(id: u32) -> Option<Manager> {
+    match classify_syscall(id) {
+        .Some(m) => .Some(to_manager(m))
+        .None => .None
+    }
+}
+
+/// Expected count of syscalls owned by each SyscallManager in Windows 11 24H2 / Server 2025.
+pub fn manager_syscall_count(m: SyscallManager) -> u64 {
+    match m {
+        .Ob => 18
+        .Mm => 44
+        .Ps => 38
+        .Io => 52
+        .Cm => 45
+        .Se => 38
+        .Ex => 35
+        .Ke => 74
+        .Alpc => 42
+        .Ktm => 39
+        .Etw => 2
+        .Dbg => 9
+        .Power => 7
+        .Job => 8
+        .Misc => 38
+    }
+}
+
+/// Build-versioned SSN constant for Windows 11 24H2 cumulative update 10.0.26100.10248.
+/// Inserted alphabetically at 0x011c, shifting all subsequent SSNs (0x011d..=0x01e9) by +1.
+pub const SYS_NT_MANAGE_WOB_TICKET_26100_10248: u32 = 0x011c
+pub const NT_SYSCALL_MAX_ID_26100_10248: u32 = 0x01e9
+
+/// Translate a live Windows 10.0.26100.10248 x64 SSN into the base 24H2/Server 2025
+/// inventory ID (0x0000..=0x01e8).
+/// - 0x0000..=0x011b map 1:1 (preserving 0x005a NtQuerySystemTime for kernel SSDT parity).
+/// - 0x011c (NtManageWobTicket, new in 26100.10248) returns .None.
+/// - 0x011d..=0x01e9 shift down by 1.
+/// - Out-of-range (> 0x01e9) returns .None.
+pub fn translate_ssn_26100_10248(ssn: u32) -> Option<u32> {
+    if ssn <= 0x011b {
+        return .Some(ssn)
+    }
+    if ssn == SYS_NT_MANAGE_WOB_TICKET_26100_10248 {
+        return .None
+    }
+    if ssn <= NT_SYSCALL_MAX_ID_26100_10248 {
+        return .Some(ssn - 1)
+    }
+    .None
+}

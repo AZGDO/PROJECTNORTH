@@ -1,0 +1,969 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Security Reference Monitor (Se) syscall handlers routed from SSDT.
+
+namespace north_exec
+
+/// NtOpenProcessToken / NtOpenProcessTokenEx(proc_handle, desired_access, handle_attrs)
+pub fn mgr_se_open_process_token(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let (pid, _) = match exec.resolve_process_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let (slot, granted, attrs) = match exec.tokens.open_process_token_ex(pid.to_u32(), a1.to_u32(), a2.to_u32()) {
+        .Ok(t) => t
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.handles.create_object_with_handle(.Token, slot.to_u64(), 0, false, granted, attrs) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, slot.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtOpenThreadToken / NtOpenThreadTokenEx(thread_handle, desired_access, open_as_self, handle_attrs)
+pub fn mgr_se_open_thread_token(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let (tid, _) = match exec.resolve_thread_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let (slot, granted, attrs) = match exec.tokens.open_thread_token_ex(tid.to_u32(), a1.to_u32(), a2 != 0, a3.to_u32()) {
+        .Ok(t) => t
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.handles.create_object_with_handle(.Token, slot.to_u64(), 0, false, granted, attrs) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, slot.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtDuplicateToken(existing_handle, desired_access, new_type, new_level, effective_only, handle_attrs)
+pub fn mgr_se_duplicate_token(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64
+) -> SyscallOutcome {
+    // Live Windows 10.0.26300: TokenType (1=Primary, 2=Impersonation) validated BEFORE handle lookup -> 0xC000000D.
+    if a2 != 1 && a2 != 2 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if insp.object_type != .Token {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let src_slot: u64 = match exec.handles.object_payload_id(insp.object_id) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let (new_slot, granted) = match exec.tokens.duplicate_token(
+        src_slot.to_u32(),
+        insp.granted_access,
+        a1.to_u32(),
+        a2.to_u32(),
+        a3.to_u32(),
+        a4 != 0,
+    ) {
+        .Ok(r) => r
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.handles.create_object_with_handle(.Token, new_slot.to_u64(), 0, false, granted, a5.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, new_slot.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtQueryInformationToken(handle, class_id, buf_addr, buf_len, _, _, out_buf)
+pub fn mgr_se_query_info_token(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    // Auto-generated live Windows 10.0.26300 pre-handle laws (oracle_precheck.blood).
+    let pre: u32 = oracle_pre_query_token(a1, a3)
+    if pre != 0 {
+        return SyscallOutcome.status_only(pre)
+    }
+    if a1 == 0 || a1 == 14 || a1 > 52 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a1 == 16 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    if a1 == 20 && a3 != 4 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if insp.object_type != .Token {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let tok_slot: u64 = match exec.handles.object_payload_id(insp.object_id) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a3 > 0 && a3 <= out_buf.len() { a3 } else { out_buf.len() }
+    // Live Windows 10.0.26300 (v1 auto oracle): zero-length buffer returns STATUS_BUFFER_TOO_SMALL on valid handle
+    // (except class 7 access denied, 9 invalid class on primary, 19/20 exact length mismatch).
+    if a3 == 0 && a1 != 7 && a1 != 9 && a1 != 19 && a1 != 20 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    // Live Windows 10.0.26300: TokenImpersonationLevel (class 9) returns 0xC0000003 on primary tokens,
+    // and 4-byte SecurityImpersonationLevel on impersonation tokens (token_type == 2).
+    if a1 == 9 {
+        let tok: north_se.AccessToken = exec.tokens.tokens[tok_slot]
+        if tok.token_type != north_se.TOKEN_TYPE_IMPERSONATION {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+        }
+        if eff_len < 4 {
+            return SyscallOutcome.with_bytes(north_abi.status.STATUS_INFO_LENGTH_MISMATCH, 4, 4, 0)
+        }
+        let _ = exec_write_u32_le(mut out_buf, 0, tok.impersonation_level)
+        return SyscallOutcome.ok_bytes(4)
+    }
+    match exec.tokens.query_information_token(
+        tok_slot.to_u32(),
+        insp.granted_access,
+        a1.to_u32(),
+        a2,
+        mut out_buf[..eff_len],
+    ) {
+        .Ok(n) => SyscallOutcome.ok_bytes(n)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtAdjustPrivilegesToken(handle, disable_all, priv_luid, attributes)
+pub fn mgr_se_adjust_privileges(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if insp.object_type != .Token {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    if (insp.granted_access & north_abi.types.TOKEN_ADJUST_PRIVILEGES) == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_DENIED)
+    }
+    let slot: u64 = match exec.handles.object_payload_id(insp.object_id) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if slot >= 16 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_HANDLE)
+    }
+    let ps: north_se.PrivilegeSet = north_se.PrivilegeSet.empty(0)
+    if a2 != 0 {
+        let _ = ps.add(north_se.Luid { low_part: a2.to_u32(), high_part: 0 }, a3.to_u32())
+    }
+    let res: north_se.AdjustPrivilegesResult = exec.tokens.tokens[slot].adjust_privileges(a1 != 0, ps)
+    SyscallOutcome.with_bytes(res.status, 0, res.previous_state.count.to_u64(), 0)
+}
+
+/// NtAdjustGroupsToken(handle, reset_to_default)
+pub fn mgr_se_adjust_groups(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if insp.object_type != .Token {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    if (insp.granted_access & north_abi.types.TOKEN_ADJUST_GROUPS) == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_DENIED)
+    }
+    let slot: u64 = match exec.handles.object_payload_id(insp.object_id) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if slot >= 16 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_HANDLE)
+    }
+    let empty_groups: north_se.GroupSet = north_se.GroupSet.empty()
+    let res: north_se.AdjustGroupsResult = exec.tokens.tokens[slot].adjust_groups(a1 != 0, empty_groups)
+    SyscallOutcome.with_bytes(res.status, 0, res.previous_state.count.to_u64(), 0)
+}
+
+/// NtAccessCheck(token_handle, desired_access, sd_len, _, _, _, in_buf)
+/// Returns granted_access in value0 and access_status in value1.
+pub fn mgr_se_access_check(exec: Executive, a0: u64, a1: u64, a2: u64, in_buf: [u8]) -> SyscallOutcome {
+    let slot: u64 = match exec.resolve_payload(a0, .Token, north_abi.types.TOKEN_QUERY) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if slot >= 16 || a2 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let mapping: north_se.GenericMapping = north_se.GenericMapping {
+        generic_read: north_abi.types.STANDARD_RIGHTS_READ | 1
+        generic_write: north_abi.types.STANDARD_RIGHTS_WRITE | 2
+        generic_execute: north_abi.types.STANDARD_RIGHTS_EXECUTE | 4
+        generic_all: north_abi.types.STANDARD_RIGHTS_ALL | 0x0f
+    }
+    let res: north_se.AccessCheckResult = north_se.se_access_check_wire(
+        in_buf[..a2],
+        exec.tokens.tokens[slot],
+        a1.to_u32(),
+        mapping,
+    )
+    SyscallOutcome.with_bytes(res.access_status, 0, res.granted_access.to_u64(), res.access_status.to_u64())
+}
+
+/// NtPrivilegeCheck(token_handle, priv_luid, control) -> value0 = result (0 or 1)
+pub fn mgr_se_privilege_check(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let slot: u64 = match exec.resolve_payload(a0, .Token, north_abi.types.TOKEN_QUERY) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if slot >= 16 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_HANDLE)
+    }
+    let ps: north_se.PrivilegeSet = north_se.PrivilegeSet.empty(a2.to_u32())
+    let _ = ps.add(north_se.Luid { low_part: a1.to_u32(), high_part: 0 }, 0)
+    match north_se.privilege_check(exec.tokens.tokens[slot], ps) {
+        .Ok(ok) => SyscallOutcome.ok_val(if ok { 1 } else { 0 })
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtImpersonateAnonymousToken(thread_handle)
+pub fn mgr_se_impersonate_anonymous(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let (tid, _) = match exec.resolve_thread_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.tokens.impersonate_anonymous_token(tid.to_u32()) {
+        .Ok(slot) => SyscallOutcome.ok_val(slot.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtPrivilegedServiceAuditAlarm()
+pub fn mgr_se_audit_alarm(mut exec: Executive) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.privileged_service_audit_alarm(mut exec.sys_ext))
+}
+
+// ---------------------------------------------------------------------------
+// Remaining 26 Se SSDT syscalls (38/38 complete)
+// ---------------------------------------------------------------------------
+
+priv fn se_default_mapping() -> north_se.GenericMapping {
+    north_se.GenericMapping {
+        generic_read: north_abi.types.STANDARD_RIGHTS_READ | 1
+        generic_write: north_abi.types.STANDARD_RIGHTS_WRITE | 2
+        generic_execute: north_abi.types.STANDARD_RIGHTS_EXECUTE | 4
+        generic_all: north_abi.types.STANDARD_RIGHTS_ALL | 0x0f
+    }
+}
+
+priv fn se_resolve_token_slot(exec: Executive, handle: u64, required_access: u32) -> Result<(u32, u32), u32> {
+    let insp: north_ob.HandleInspect = match exec.handles.inspect_handle(handle) {
+        .Ok(i) => i
+        .Err(e) => return .Err(e)
+    }
+    if insp.object_type != .Token {
+        return .Err(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    if required_access != 0 && (insp.granted_access & required_access) == 0 {
+        return .Err(north_abi.status.STATUS_ACCESS_DENIED)
+    }
+    let slot: u64 = match exec.handles.object_payload_id(insp.object_id) {
+        .Ok(s) => s
+        .Err(e) => return .Err(e)
+    }
+    if slot >= 16 {
+        return .Err(north_abi.status.STATUS_INVALID_HANDLE)
+    }
+    .Ok((slot.to_u32(), insp.granted_access))
+}
+
+priv fn se_caller_token_slot(exec: Executive) -> u32 {
+    exec.system_token_slot
+}
+
+/// 0x0029 NtAccessCheckAndAuditAlarm(token_handle, desired_access, sd_len, generate_on_close, sd_buf)
+pub fn mgr_se_access_check_and_audit_alarm(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8],
+) -> SyscallOutcome {
+    let (slot, _) = match se_resolve_token_slot(exec, a0, north_abi.types.TOKEN_QUERY) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a2 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let tok: north_se.AccessToken = exec.tokens.tokens[slot.to_u64()]
+    if !north_se.token_has_audit_privilege(tok) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    let res: north_se.AccessCheckResult = north_se.se_access_check_wire(
+        in_buf[..a2],
+        tok,
+        a1.to_u32(),
+        se_default_mapping(),
+    )
+    let _ = exec.tokens.record_audit_event(
+        north_se.AUDIT_KIND_ACCESS_CHECK,
+        tok.token_id.low_part,
+        a0,
+        res.granted_access,
+        res.access_status,
+        north_se.SE_AUDIT_PRIVILEGE,
+        a3 != 0,
+    )
+    SyscallOutcome.with_bytes(res.access_status, 0, res.granted_access.to_u64(), if a3 != 0 { 1 } else { 0 })
+}
+
+/// 0x003b NtCloseObjectAuditAlarm(object_id, generate_on_close)
+pub fn mgr_se_close_object_audit_alarm(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    if a1 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+    }
+    let caller: u32 = se_caller_token_slot(exec)
+    if caller.to_u64() >= 16 || !exec.tokens.tokens[caller.to_u64()].in_use {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    let tok: north_se.AccessToken = exec.tokens.tokens[caller.to_u64()]
+    if !north_se.token_has_audit_privilege(tok) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    let seq: u32 = exec.tokens.record_audit_event(
+        north_se.AUDIT_KIND_CLOSE,
+        tok.token_id.low_part,
+        a0,
+        0,
+        north_abi.status.STATUS_SUCCESS,
+        north_se.SE_AUDIT_PRIVILEGE,
+        true,
+    )
+    SyscallOutcome.ok_val(seq.to_u64())
+}
+
+/// 0x0063 NtAccessCheckByType(token_handle, desired_access, sd_len, type_list_len, sd_buf)
+pub fn mgr_se_access_check_by_type(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8],
+) -> SyscallOutcome {
+    let (slot, _) = match se_resolve_token_slot(exec, a0, north_abi.types.TOKEN_QUERY) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a2 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let results: [north_se.AccessCheckResult; 16] = [north_se.AccessCheckResult.denied(north_abi.status.STATUS_ACCESS_DENIED); 16]
+    let count: u32 = match north_se.se_access_check_by_type_wire(
+        in_buf[..a2],
+        exec.tokens.tokens[slot.to_u64()],
+        a1.to_u32(),
+        se_default_mapping(),
+        a3.to_u32(),
+        mut results[0..16],
+    ) {
+        .Ok(c) => c
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let r0: north_se.AccessCheckResult = results[0]
+    SyscallOutcome.with_bytes(r0.access_status, 0, r0.granted_access.to_u64(), count.to_u64())
+}
+
+/// 0x0064 NtAccessCheckByTypeResultList(token_handle, desired_access, sd_len, type_list_len, buf)
+pub fn mgr_se_access_check_by_type_result_list(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    mut buf: [u8],
+) -> SyscallOutcome {
+    let (slot, _) = match se_resolve_token_slot(exec, a0, north_abi.types.TOKEN_QUERY) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a2 > buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let sd_copy: [u8; 256] = [0; 256]
+    if a2 > 256 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    for i in 0..a2 { sd_copy[i] = buf[i] }
+    let results: [north_se.AccessCheckResult; 16] = [north_se.AccessCheckResult.denied(north_abi.status.STATUS_ACCESS_DENIED); 16]
+    let count: u32 = match north_se.se_access_check_by_type_wire(
+        sd_copy[..a2],
+        exec.tokens.tokens[slot.to_u64()],
+        a1.to_u32(),
+        se_default_mapping(),
+        a3.to_u32(),
+        mut results[0..16],
+    ) {
+        .Ok(c) => c
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let needed: u64 = count.to_u64() * 8
+    if buf.len() < needed {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    for i in 0..count.to_u64() {
+        let _ = exec_write_u32_le(mut buf, i * 8, results[i].granted_access)
+        let _ = exec_write_u32_le(mut buf, i * 8 + 4, results[i].access_status)
+    }
+    SyscallOutcome.with_bytes(results[0].access_status, needed, results[0].granted_access.to_u64(), count.to_u64())
+}
+
+/// 0x0059 NtAccessCheckByTypeAndAuditAlarm(token_handle, desired_access, sd_len, type_list_len, generate_on_close, buf)
+pub fn mgr_se_access_check_by_type_and_audit_alarm(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    in_buf: [u8],
+) -> SyscallOutcome {
+    let (slot, _) = match se_resolve_token_slot(exec, a0, north_abi.types.TOKEN_QUERY) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a2 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let tok: north_se.AccessToken = exec.tokens.tokens[slot.to_u64()]
+    if !north_se.token_has_audit_privilege(tok) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    let results: [north_se.AccessCheckResult; 16] = [north_se.AccessCheckResult.denied(north_abi.status.STATUS_ACCESS_DENIED); 16]
+    let count: u32 = match north_se.se_access_check_by_type_wire(
+        in_buf[..a2],
+        tok,
+        a1.to_u32(),
+        se_default_mapping(),
+        a3.to_u32(),
+        mut results[0..16],
+    ) {
+        .Ok(c) => c
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let _ = exec.tokens.record_audit_event(
+        north_se.AUDIT_KIND_BY_TYPE,
+        tok.token_id.low_part,
+        a0,
+        results[0].granted_access,
+        results[0].access_status,
+        north_se.SE_AUDIT_PRIVILEGE,
+        a4 != 0,
+    )
+    SyscallOutcome.with_bytes(results[0].access_status, 0, results[0].granted_access.to_u64(), count.to_u64())
+}
+
+/// 0x0065 NtAccessCheckByTypeResultListAndAuditAlarm
+pub fn mgr_se_access_check_by_type_result_list_audit(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    mut buf: [u8],
+) -> SyscallOutcome {
+    let (slot, _) = match se_resolve_token_slot(exec, a0, north_abi.types.TOKEN_QUERY) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a2 > buf.len() || a2 > 256 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let tok: north_se.AccessToken = exec.tokens.tokens[slot.to_u64()]
+    if !north_se.token_has_audit_privilege(tok) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    let sd_copy: [u8; 256] = [0; 256]
+    for i in 0..a2 { sd_copy[i] = buf[i] }
+    let results: [north_se.AccessCheckResult; 16] = [north_se.AccessCheckResult.denied(north_abi.status.STATUS_ACCESS_DENIED); 16]
+    let count: u32 = match north_se.se_access_check_by_type_wire(
+        sd_copy[..a2],
+        tok,
+        a1.to_u32(),
+        se_default_mapping(),
+        a3.to_u32(),
+        mut results[0..16],
+    ) {
+        .Ok(c) => c
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let needed: u64 = count.to_u64() * 8
+    if buf.len() < needed {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    for i in 0..count.to_u64() {
+        let _ = exec_write_u32_le(mut buf, i * 8, results[i].granted_access)
+        let _ = exec_write_u32_le(mut buf, i * 8 + 4, results[i].access_status)
+    }
+    let _ = exec.tokens.record_audit_event(
+        north_se.AUDIT_KIND_BY_TYPE,
+        tok.token_id.low_part,
+        a0,
+        results[0].granted_access,
+        results[0].access_status,
+        north_se.SE_AUDIT_PRIVILEGE,
+        a4 != 0,
+    )
+    SyscallOutcome.with_bytes(results[0].access_status, needed, results[0].granted_access.to_u64(), count.to_u64())
+}
+
+/// 0x0066 NtAccessCheckByTypeResultListAndAuditAlarmByHandle
+pub fn mgr_se_access_check_by_type_result_list_audit_by_handle(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    mut buf: [u8],
+) -> SyscallOutcome {
+    mgr_se_access_check_by_type_result_list_audit(mut exec, a0, a1, a2, a3, a4, mut buf)
+}
+
+/// 0x006d NtAdjustTokenClaimsAndDeviceGroups(token_handle, reset_to_default, attr_value, attr_type, attr_flags, name_bytes)
+pub fn mgr_se_adjust_token_claims(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    in_buf: [u8],
+) -> SyscallOutcome {
+    let (slot, granted) = match se_resolve_token_slot(exec, a0, north_abi.types.TOKEN_ADJUST_GROUPS) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.tokens.adjust_token_claims_and_device_groups(
+        slot,
+        granted,
+        a1 != 0,
+        in_buf,
+        a2,
+        a3.to_u8(),
+        a4.to_u16(),
+    ) {
+        .Ok(count) => SyscallOutcome.ok_val(count.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x00a0 NtCompareSigningLevels(prioritizing_level, check_level)
+pub fn mgr_se_compare_signing_levels(a0: u64, a1: u64) -> SyscallOutcome {
+    if a0 > 255 || a1 > 255 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    match north_se.compare_signing_levels(a0.to_u8(), a1.to_u8()) {
+        .Ok(true) => SyscallOutcome.ok_val(1)
+        // Live Windows 10.0.26300: NtCompareSigningLevels(4, 8) returns STATUS_INVALID_IMAGE_HASH (0xC0000428).
+        .Ok(false) => SyscallOutcome.status_only(0xC000_0428)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x00a1 NtCompareTokens(first_token_handle, second_token_handle)
+pub fn mgr_se_compare_tokens(exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let (slot_a, granted_a) = match se_resolve_token_slot(exec, a0, north_abi.types.TOKEN_QUERY) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let (slot_b, granted_b) = match se_resolve_token_slot(exec, a1, north_abi.types.TOKEN_QUERY) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.tokens.compare_tokens(slot_a, granted_a, slot_b, granted_b) {
+        .Ok(eq) => SyscallOutcome.ok_val(if eq { 1 } else { 0 })
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x00b8 NtCreateLowBoxToken(existing_token, desired_access, handle_attrs, pkg_sid_len, pkg_sid_bytes)
+pub fn mgr_se_create_low_box_token(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8],
+) -> SyscallOutcome {
+    let (src_slot, src_granted) = match se_resolve_token_slot(exec, a0, north_abi.types.TOKEN_DUPLICATE) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a3 > in_buf.len() {
+        return SyscallOutcome.status_only(north_se.STATUS_INVALID_SID)
+    }
+    let (pkg_sid, _): (north_se.Sid, u64) = match north_se.Sid.deserialize(in_buf[..a3]) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let caps: north_se.GroupSet = north_se.GroupSet.empty()
+    let (new_slot, granted) = match exec.tokens.create_low_box_token(
+        src_slot,
+        src_granted,
+        a1.to_u32(),
+        pkg_sid,
+        caps,
+    ) {
+        .Ok(r) => r
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.handles.create_object_with_handle(.Token, new_slot.to_u64(), 0, false, granted, a2.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, new_slot.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x00cd NtCreateToken(desired_access, token_type, imp_level, auth_id, session_id, user_sid_len, user_sid_bytes)
+pub fn mgr_se_create_token(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64,
+    in_buf: [u8],
+) -> SyscallOutcome {
+    let user_sid: north_se.Sid = if a5 == 0 {
+        north_se.sid_local_system()
+    } else if a5 <= in_buf.len() {
+        match north_se.Sid.deserialize(in_buf[..a5]) {
+            .Ok((s, _)) => s
+            .Err(e) => return SyscallOutcome.status_only(e)
+        }
+    } else {
+        return SyscallOutcome.status_only(north_se.STATUS_INVALID_SID)
+    }
+    let caller: u32 = se_caller_token_slot(exec)
+    let auth_id: north_se.Luid = if a3 == 0 {
+        north_se.Luid.from_u64(north_se.SYSTEM_LUID)
+    } else {
+        north_se.Luid.from_u64(a3)
+    }
+    let slot: u32 = match exec.tokens.create_token_checked(
+        caller,
+        user_sid,
+        auth_id,
+        a1.to_u32(),
+        a2.to_u32(),
+        north_se.sid_users(),
+        north_se.GroupSet.empty(),
+        north_se.PrivilegeSet.empty(0),
+        user_sid,
+        north_se.Acl.empty(),
+        false,
+        a4.to_u32(),
+    ) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let granted: u32 = if a0 == 0 || a0.to_u32() == north_se.MAXIMUM_ALLOWED {
+        north_se.DEFAULT_TOKEN_ACCESS
+    } else {
+        a0.to_u32()
+    }
+    match exec.handles.create_object_with_handle(.Token, slot.to_u64(), 0, false, granted, 0) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, slot.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x00ce NtCreateTokenEx
+pub fn mgr_se_create_token_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64,
+    in_buf: [u8],
+) -> SyscallOutcome {
+    mgr_se_create_token(mut exec, a0, a1, a2, a3, a4, a5, in_buf)
+}
+
+/// 0x00dd NtDeleteObjectAuditAlarm(object_id)
+pub fn mgr_se_delete_object_audit_alarm(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    if a0 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+    }
+    let caller: u32 = se_caller_token_slot(exec)
+    if caller.to_u64() >= 16 || !exec.tokens.tokens[caller.to_u64()].in_use {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    let tok: north_se.AccessToken = exec.tokens.tokens[caller.to_u64()]
+    if !north_se.token_has_audit_privilege(tok) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    let seq: u32 = exec.tokens.record_audit_event(
+        north_se.AUDIT_KIND_DELETE,
+        tok.token_id.low_part,
+        a0,
+        0,
+        north_abi.status.STATUS_SUCCESS,
+        north_se.SE_AUDIT_PRIVILEGE,
+        false,
+    )
+    SyscallOutcome.ok_val(seq.to_u64())
+}
+
+/// 0x00ed NtFilterToken(existing_token, flags, desired_access, handle_attrs, optional_spec_bytes)
+pub fn mgr_se_filter_token(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8],
+) -> SyscallOutcome {
+    let (src_slot, src_granted) = match se_resolve_token_slot(exec, a0, north_abi.types.TOKEN_DUPLICATE) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let disable_sids: north_se.GroupSet = north_se.GroupSet.empty()
+    let delete_privs: north_se.PrivilegeSet = north_se.PrivilegeSet.empty(0)
+    let restricted_sids: north_se.GroupSet = north_se.GroupSet.empty()
+    // Optional compact spec: [disable_sid_count:u8, delete_priv_count:u8, restricted_sid_count:u8, pad:u8, payload...]
+    if in_buf.len() >= 4 {
+        let d_cnt: u64 = in_buf[0].to_u64()
+        let p_cnt: u64 = in_buf[1].to_u64()
+        let r_cnt: u64 = in_buf[2].to_u64()
+        let cursor: u64 = 4
+        for _ in 0..d_cnt {
+            if cursor >= in_buf.len() { return SyscallOutcome.status_only(north_se.STATUS_INVALID_SID) }
+            let (s, n) = match north_se.Sid.deserialize(in_buf[cursor..in_buf.len()]) {
+                .Ok(p) => p
+                .Err(e) => return SyscallOutcome.status_only(e)
+            }
+            let _ = north_se.GroupSet.add(mut disable_sids, s, 0)
+            cursor += n
+        }
+        for _ in 0..p_cnt {
+            let luid_low: u32 = match exec_read_u32_le(in_buf, cursor) {
+                .Some(v) => v
+                .None => return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+            }
+            let _ = north_se.PrivilegeSet.add(mut delete_privs, north_se.Luid.from_u32(luid_low), 0)
+            cursor += 4
+        }
+        for _ in 0..r_cnt {
+            if cursor >= in_buf.len() { return SyscallOutcome.status_only(north_se.STATUS_INVALID_SID) }
+            let (s, n) = match north_se.Sid.deserialize(in_buf[cursor..in_buf.len()]) {
+                .Ok(p) => p
+                .Err(e) => return SyscallOutcome.status_only(e)
+            }
+            let _ = north_se.GroupSet.add(mut restricted_sids, s, 0)
+            cursor += n
+        }
+    }
+    let new_slot: u32 = match exec.tokens.filter_token(
+        src_slot,
+        src_granted,
+        a1.to_u32(),
+        disable_sids,
+        delete_privs,
+        restricted_sids,
+    ) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let granted: u32 = if a2 == 0 || a2.to_u32() == north_se.MAXIMUM_ALLOWED {
+        src_granted
+    } else {
+        a2.to_u32()
+    }
+    match exec.handles.create_object_with_handle(.Token, new_slot.to_u64(), 0, false, granted, a3.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, new_slot.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x00ee NtFilterTokenEx
+pub fn mgr_se_filter_token_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8],
+) -> SyscallOutcome {
+    mgr_se_filter_token(mut exec, a0, a1, a2, a3, in_buf)
+}
+
+/// 0x00f9 NtGetCachedSigningLevel(file_handle, out_buf)
+pub fn mgr_se_get_cached_signing_level(exec: Executive, a0: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    let insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if insp.object_type != .File {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    let (level, flags, version) = match exec.tokens.get_cached_signing_level(insp.object_id.to_u64()) {
+        .Ok(t) => t
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let written: u64 = 0
+    if out_buf.len() >= 3 {
+        out_buf[0] = level
+        out_buf[1] = flags
+        out_buf[2] = version
+        written = 3
+    }
+    SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, written, level.to_u64(), flags.to_u64())
+}
+
+/// 0x0130 NtOpenObjectAuditAlarm(token_handle, object_id, desired_access, access_granted)
+pub fn mgr_se_open_object_audit_alarm(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+) -> SyscallOutcome {
+    let (slot, _) = match se_resolve_token_slot(exec, a0, north_abi.types.TOKEN_QUERY) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let tok: north_se.AccessToken = exec.tokens.tokens[slot.to_u64()]
+    if !north_se.token_has_audit_privilege(tok) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    let status: u32 = if a3 != 0 { north_abi.status.STATUS_SUCCESS } else { north_abi.status.STATUS_ACCESS_DENIED }
+    let seq: u32 = exec.tokens.record_audit_event(
+        north_se.AUDIT_KIND_OPEN,
+        tok.token_id.low_part,
+        a1,
+        a2.to_u32(),
+        status,
+        north_se.SE_AUDIT_PRIVILEGE,
+        a3 != 0,
+    )
+    SyscallOutcome.ok_val(seq.to_u64())
+}
+
+/// 0x0143 NtPrivilegeObjectAuditAlarm(token_handle, object_id, priv_luid, access_granted)
+pub fn mgr_se_privilege_object_audit_alarm(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+) -> SyscallOutcome {
+    let (slot, _) = match se_resolve_token_slot(exec, a0, north_abi.types.TOKEN_QUERY) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let tok: north_se.AccessToken = exec.tokens.tokens[slot.to_u64()]
+    if !north_se.token_has_audit_privilege(tok) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    let held: bool = north_se.AccessToken.has_privilege_enabled(tok, north_se.Luid.from_u32(a2.to_u32()))
+    let status: u32 = if held && a3 != 0 {
+        north_abi.status.STATUS_SUCCESS
+    } else {
+        north_abi.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    let seq: u32 = exec.tokens.record_audit_event(
+        north_se.AUDIT_KIND_PRIVILEGE,
+        tok.token_id.low_part,
+        a1,
+        0,
+        status,
+        a2.to_u32(),
+        false,
+    )
+    SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, 0, seq.to_u64(), if held { 1 } else { 0 })
+}
+
+/// 0x0167 NtQuerySecurityAttributesToken(token_handle, buf_len, out_buf)
+pub fn mgr_se_query_security_attributes_token(
+    exec: Executive,
+    a0: u64, a1: u64,
+    mut out_buf: [u8],
+) -> SyscallOutcome {
+    let (slot, granted) = match se_resolve_token_slot(exec, a0, north_abi.types.TOKEN_QUERY) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a1 > 0 && a1 <= out_buf.len() { a1 } else { out_buf.len() }
+    let no_filter: [u8; 0] = []
+    match exec.tokens.query_security_attributes_token(slot, granted, no_filter, mut out_buf[..eff_len]) {
+        .Ok(n) => SyscallOutcome.ok_bytes(n)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0168 NtQuerySecurityObject(handle, security_info, buf_len, out_buf)
+pub fn mgr_se_query_security_object(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut out_buf: [u8],
+) -> SyscallOutcome {
+    let insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a2 > 0 && a2 <= out_buf.len() { a2 } else { out_buf.len() }
+    match exec.tokens.query_security_object(
+        insp.object_id.to_u64(),
+        insp.granted_access,
+        se_caller_token_slot(exec),
+        a1.to_u32(),
+        mut out_buf[..eff_len],
+    ) {
+        .Ok(n) => SyscallOutcome.ok_bytes(n)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0169 NtQuerySecurityPolicy(category, sub_category, out_buf)
+pub fn mgr_se_query_security_policy(
+    exec: Executive,
+    a0: u64, a1: u64,
+    mut out_buf: [u8],
+) -> SyscallOutcome {
+    match exec.tokens.query_security_policy(a0.to_u32(), a1.to_u32(), mut out_buf) {
+        .Ok(n) => SyscallOutcome.ok_bytes(n)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0198 NtSetCachedSigningLevel(file_handle, signing_level, flags, version, catalog_hint)
+pub fn mgr_se_set_cached_signing_level(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+) -> SyscallOutcome {
+    let insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if insp.object_type != .File {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    if a1 > 255 || a2 > 255 || a3 > 255 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let st: u32 = exec.tokens.set_cached_signing_level(
+        se_caller_token_slot(exec),
+        insp.object_id.to_u64(),
+        a1.to_u8(),
+        a2.to_u8(),
+        a3.to_u8(),
+        a4.to_u32(),
+    )
+    SyscallOutcome.status_only(st)
+}
+
+/// 0x0199 NtSetCachedSigningLevel2
+pub fn mgr_se_set_cached_signing_level2(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+) -> SyscallOutcome {
+    mgr_se_set_cached_signing_level(mut exec, a0, a1, a2, a3, a4)
+}
+
+/// 0x01ad NtSetInformationToken(token_handle, class_id, value_u64, data_len, in_buf)
+pub fn mgr_se_set_information_token(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8],
+) -> SyscallOutcome {
+    let (slot, granted) = match se_resolve_token_slot(exec, a0, 0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a3 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let st: u32 = exec.tokens.set_information_token(slot, granted, a1.to_u32(), a2, in_buf[..a3])
+    SyscallOutcome.status_only(st)
+}
+
+/// 0x01b9 NtSetSecurityObject(handle, security_info, sd_len, sd_buf)
+pub fn mgr_se_set_security_object(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8],
+) -> SyscallOutcome {
+    let insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a2 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_SECURITY_DESCR)
+    }
+    let st: u32 = exec.tokens.set_security_object(
+        insp.object_id.to_u64(),
+        insp.granted_access,
+        se_caller_token_slot(exec),
+        a1.to_u32(),
+        in_buf[..a2],
+    )
+    SyscallOutcome.status_only(st)
+}

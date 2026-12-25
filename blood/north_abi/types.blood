@@ -1,0 +1,555 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Core Windows x64 NT ABI structs, BootHandoff ABI, FILETIME helpers, and access mask constants.
+// All structs are exact @repr(C, nopad) layouts with explicit padding fields and pure Copy semantics.
+
+namespace north_abi.types
+
+// --- NT handle / pseudo-handle constants ---
+
+pub const NT_HANDLE_INVALID: u64 = 0xffff_ffff_ffff_ffff
+pub const CURRENT_PROCESS_HANDLE: u64 = 0xffff_ffff_ffff_ffff
+pub const CURRENT_THREAD_HANDLE: u64 = 0xffff_ffff_ffff_fffe
+pub const CURRENT_PROCESS_TOKEN_HANDLE: u64 = 0xffff_ffff_ffff_fffc
+pub const CURRENT_THREAD_TOKEN_HANDLE: u64 = 0xffff_ffff_ffff_fffb
+pub const MAX_USER_ADDRESS: u64 = 0x0000_7fff_ffff_0000
+pub const PAGE_SIZE: u64 = 4096
+pub const PAGE_SHIFT: u32 = 12
+
+// --- Standard and generic access masks ---
+
+pub const DELETE: u32 = 0x0001_0000
+pub const READ_CONTROL: u32 = 0x0002_0000
+pub const WRITE_DAC: u32 = 0x0004_0000
+pub const WRITE_OWNER: u32 = 0x0008_0000
+pub const SYNCHRONIZE: u32 = 0x0010_0000
+pub const STANDARD_RIGHTS_REQUIRED: u32 = 0x000f_0000
+pub const STANDARD_RIGHTS_READ: u32 = 0x0002_0000
+pub const STANDARD_RIGHTS_WRITE: u32 = 0x0002_0000
+pub const STANDARD_RIGHTS_EXECUTE: u32 = 0x0002_0000
+pub const STANDARD_RIGHTS_ALL: u32 = 0x001f_0000
+pub const SPECIFIC_RIGHTS_ALL: u32 = 0x0000_ffff
+pub const ACCESS_SYSTEM_SECURITY: u32 = 0x0100_0000
+pub const MAXIMUM_ALLOWED: u32 = 0x0200_0000
+pub const GENERIC_ALL: u32 = 0x1000_0000
+pub const GENERIC_EXECUTE: u32 = 0x2000_0000
+pub const GENERIC_WRITE: u32 = 0x4000_0000
+pub const GENERIC_READ: u32 = 0x8000_0000
+
+// --- OBJECT_ATTRIBUTES flags ---
+
+pub const OBJ_INHERIT: u32 = 0x0000_0002
+pub const OBJ_PERMANENT: u32 = 0x0000_0010
+pub const OBJ_EXCLUSIVE: u32 = 0x0000_0020
+pub const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040
+pub const OBJ_OPENIF: u32 = 0x0000_0080
+pub const OBJ_OPENLINK: u32 = 0x0000_0100
+pub const OBJ_KERNEL_HANDLE: u32 = 0x0000_0200
+pub const OBJ_FORCE_ACCESS_CHECK: u32 = 0x0000_0400
+pub const OBJ_IGNORE_IMPERSONATED_DEVICEMAP: u32 = 0x0000_0800
+pub const OBJ_DONT_REPARSE: u32 = 0x0000_1000
+pub const OBJ_VALID_ATTRIBUTES: u32 = 0x0000_07f2
+
+// --- Handle info flags ---
+
+pub const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001
+pub const HANDLE_FLAG_PROTECT_FROM_CLOSE: u32 = 0x0000_0002
+
+// --- Virtual memory protection & allocation flags ---
+
+pub const PAGE_NOACCESS: u32 = 0x0000_0001
+pub const PAGE_READONLY: u32 = 0x0000_0002
+pub const PAGE_READWRITE: u32 = 0x0000_0004
+pub const PAGE_WRITECOPY: u32 = 0x0000_0008
+pub const PAGE_EXECUTE: u32 = 0x0000_0010
+pub const PAGE_EXECUTE_READ: u32 = 0x0000_0020
+pub const PAGE_EXECUTE_READWRITE: u32 = 0x0000_0040
+pub const PAGE_EXECUTE_WRITECOPY: u32 = 0x0000_0080
+pub const PAGE_GUARD: u32 = 0x0000_0100
+pub const PAGE_NOCACHE: u32 = 0x0000_0200
+pub const PAGE_WRITECOMBINE: u32 = 0x0000_0400
+
+pub const MEM_COMMIT: u32 = 0x0000_1000
+pub const MEM_RESERVE: u32 = 0x0000_2000
+pub const MEM_DECOMMIT: u32 = 0x0000_4000
+pub const MEM_RELEASE: u32 = 0x0000_8000
+pub const MEM_FREE: u32 = 0x0001_0000
+pub const MEM_PRIVATE: u32 = 0x0002_0000
+pub const MEM_MAPPED: u32 = 0x0004_0000
+pub const MEM_RESET: u32 = 0x0008_0000
+pub const MEM_TOP_DOWN: u32 = 0x0010_0000
+pub const MEM_IMAGE: u32 = 0x0100_0000
+
+// --- File access, disposition, and I/O status info ---
+
+pub const FILE_READ_DATA: u32 = 0x0001
+pub const FILE_LIST_DIRECTORY: u32 = 0x0001
+pub const FILE_WRITE_DATA: u32 = 0x0002
+pub const FILE_ADD_FILE: u32 = 0x0002
+pub const FILE_APPEND_DATA: u32 = 0x0004
+pub const FILE_ADD_SUBDIRECTORY: u32 = 0x0004
+pub const FILE_READ_EA: u32 = 0x0008
+pub const FILE_WRITE_EA: u32 = 0x0010
+pub const FILE_EXECUTE: u32 = 0x0020
+pub const FILE_TRAVERSE: u32 = 0x0020
+pub const FILE_DELETE_CHILD: u32 = 0x0040
+pub const FILE_READ_ATTRIBUTES: u32 = 0x0080
+pub const FILE_WRITE_ATTRIBUTES: u32 = 0x0100
+pub const FILE_ALL_ACCESS: u32 = 0x001f_01ff
+pub const FILE_GENERIC_READ: u32 = 0x0012_0089
+pub const FILE_GENERIC_WRITE: u32 = 0x0012_0116
+pub const FILE_GENERIC_EXECUTE: u32 = 0x0012_00a0
+
+pub const FILE_SUPERSEDE: u32 = 0
+pub const FILE_OPEN: u32 = 1
+pub const FILE_CREATE: u32 = 2
+pub const FILE_OPEN_IF: u32 = 3
+pub const FILE_OVERWRITE: u32 = 4
+pub const FILE_OVERWRITE_IF: u32 = 5
+
+pub const FILE_SUPERSEDED: u32 = 0
+pub const FILE_OPENED: u32 = 1
+pub const FILE_CREATED: u32 = 2
+pub const FILE_OVERWRITTEN: u32 = 3
+pub const FILE_EXISTS: u32 = 4
+pub const FILE_DOES_NOT_EXIST: u32 = 5
+
+pub const FILE_SHARE_READ: u32 = 0x0000_0001
+pub const FILE_SHARE_WRITE: u32 = 0x0000_0002
+pub const FILE_SHARE_DELETE: u32 = 0x0000_0004
+
+// --- Registry key access rights ---
+
+pub const KEY_QUERY_VALUE: u32 = 0x0001
+pub const KEY_SET_VALUE: u32 = 0x0002
+pub const KEY_CREATE_SUB_KEY: u32 = 0x0004
+pub const KEY_ENUMERATE_SUB_KEYS: u32 = 0x0008
+pub const KEY_NOTIFY: u32 = 0x0010
+pub const KEY_CREATE_LINK: u32 = 0x0020
+pub const KEY_WOW64_64KEY: u32 = 0x0100
+pub const KEY_WOW64_32KEY: u32 = 0x0200
+pub const KEY_READ: u32 = 0x0002_0019
+pub const KEY_WRITE: u32 = 0x0002_0006
+pub const KEY_EXECUTE: u32 = 0x0002_0019
+pub const KEY_ALL_ACCESS: u32 = 0x000f_003f
+
+// --- Dispatcher object access rights ---
+
+pub const EVENT_QUERY_STATE: u32 = 0x0001
+pub const EVENT_MODIFY_STATE: u32 = 0x0002
+pub const EVENT_SYNCHRONIZE: u32 = 0x0010_0000
+pub const EVENT_ALL_ACCESS: u32 = 0x001f_0003
+
+pub const SEMAPHORE_QUERY_STATE: u32 = 0x0001
+pub const SEMAPHORE_MODIFY_STATE: u32 = 0x0002
+pub const SEMAPHORE_ALL_ACCESS: u32 = 0x001f_0003
+
+pub const MUTANT_QUERY_STATE: u32 = 0x0001
+pub const MUTANT_ALL_ACCESS: u32 = 0x001f_0001
+
+pub const TIMER_QUERY_STATE: u32 = 0x0001
+pub const TIMER_MODIFY_STATE: u32 = 0x0002
+pub const TIMER_ALL_ACCESS: u32 = 0x001f_0003
+
+// --- Section access rights ---
+
+pub const SECTION_QUERY: u32 = 0x0001
+pub const SECTION_MAP_WRITE: u32 = 0x0002
+pub const SECTION_MAP_READ: u32 = 0x0004
+pub const SECTION_MAP_EXECUTE: u32 = 0x0008
+pub const SECTION_EXTEND_SIZE: u32 = 0x0010
+pub const SECTION_MAP_EXECUTE_EXPLICIT: u32 = 0x0020
+pub const SECTION_ALL_ACCESS: u32 = 0x000f_001f
+
+// --- Process access rights ---
+
+pub const PROCESS_TERMINATE: u32 = 0x0001
+pub const PROCESS_CREATE_THREAD: u32 = 0x0002
+pub const PROCESS_SET_SESSIONID: u32 = 0x0004
+pub const PROCESS_VM_OPERATION: u32 = 0x0008
+pub const PROCESS_VM_READ: u32 = 0x0010
+pub const PROCESS_VM_WRITE: u32 = 0x0020
+pub const PROCESS_DUP_HANDLE: u32 = 0x0040
+pub const PROCESS_CREATE_PROCESS: u32 = 0x0080
+pub const PROCESS_SET_QUOTA: u32 = 0x0100
+pub const PROCESS_SET_INFORMATION: u32 = 0x0200
+pub const PROCESS_QUERY_INFORMATION: u32 = 0x0400
+pub const PROCESS_SUSPEND_RESUME: u32 = 0x0800
+pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000
+pub const PROCESS_ALL_ACCESS: u32 = 0x001f_ffff
+
+// --- Thread access rights ---
+
+pub const THREAD_TERMINATE: u32 = 0x0001
+pub const THREAD_SUSPEND_RESUME: u32 = 0x0002
+pub const THREAD_ALERT: u32 = 0x0004
+pub const THREAD_GET_CONTEXT: u32 = 0x0008
+pub const THREAD_SET_CONTEXT: u32 = 0x0010
+pub const THREAD_SET_INFORMATION: u32 = 0x0020
+pub const THREAD_QUERY_INFORMATION: u32 = 0x0040
+pub const THREAD_SET_THREAD_TOKEN: u32 = 0x0080
+pub const THREAD_IMPERSONATE: u32 = 0x0100
+pub const THREAD_DIRECT_IMPERSONATION: u32 = 0x0200
+pub const THREAD_SET_LIMITED_INFORMATION: u32 = 0x0400
+pub const THREAD_QUERY_LIMITED_INFORMATION: u32 = 0x0800
+pub const THREAD_ALL_ACCESS: u32 = 0x001f_ffff
+
+// --- Token access rights ---
+
+pub const TOKEN_ASSIGN_PRIMARY: u32 = 0x0001
+pub const TOKEN_DUPLICATE: u32 = 0x0002
+pub const TOKEN_IMPERSONATE: u32 = 0x0004
+pub const TOKEN_QUERY: u32 = 0x0008
+pub const TOKEN_QUERY_SOURCE: u32 = 0x0010
+pub const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020
+pub const TOKEN_ADJUST_GROUPS: u32 = 0x0040
+pub const TOKEN_ADJUST_DEFAULT: u32 = 0x0080
+pub const TOKEN_ADJUST_SESSIONID: u32 = 0x0100
+pub const TOKEN_READ: u32 = 0x0002_0008
+pub const TOKEN_WRITE: u32 = 0x0002_00e0
+pub const TOKEN_ALL_ACCESS: u32 = 0x000f_01ff
+
+// --- Job, Directory, SymbolicLink, Port, IoCompletion access rights ---
+
+pub const JOB_OBJECT_ASSIGN_PROCESS: u32 = 0x0001
+pub const JOB_OBJECT_SET_ATTRIBUTES: u32 = 0x0002
+pub const JOB_OBJECT_QUERY: u32 = 0x0004
+pub const JOB_OBJECT_TERMINATE: u32 = 0x0008
+pub const JOB_OBJECT_SET_SECURITY_ATTRIBUTES: u32 = 0x0010
+pub const JOB_OBJECT_ALL_ACCESS: u32 = 0x001f_001f
+
+pub const DIRECTORY_QUERY: u32 = 0x0001
+pub const DIRECTORY_TRAVERSE: u32 = 0x0002
+pub const DIRECTORY_CREATE_OBJECT: u32 = 0x0004
+pub const DIRECTORY_CREATE_SUBDIRECTORY: u32 = 0x0008
+pub const DIRECTORY_ALL_ACCESS: u32 = 0x000f_000f
+
+pub const SYMBOLIC_LINK_QUERY: u32 = 0x0001
+pub const SYMBOLIC_LINK_SET: u32 = 0x0002
+pub const SYMBOLIC_LINK_ALL_ACCESS: u32 = 0x000f_0001
+
+pub const PORT_CONNECT: u32 = 0x0001
+pub const PORT_ALL_ACCESS: u32 = 0x001f_0001
+
+pub const IO_COMPLETION_QUERY_STATE: u32 = 0x0001
+pub const IO_COMPLETION_MODIFY_STATE: u32 = 0x0002
+pub const IO_COMPLETION_ALL_ACCESS: u32 = 0x001f_0003
+
+// --- Exact Windows x64 ABI structures ---
+
+/// Documented x64 UNICODE_STRING layout (16 bytes, align 8).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct UnicodeString {
+    pub length: u16
+    pub maximum_length: u16
+    pub pad: u32
+    pub buffer: u64
+}
+
+pub fn UnicodeString.empty() -> UnicodeString {
+    UnicodeString {
+        length: 0
+        maximum_length: 0
+        pad: 0
+        buffer: 0
+    }
+}
+
+pub fn UnicodeString.len_bytes(s: UnicodeString) -> u64 {
+    s.length.to_u64()
+}
+
+pub fn UnicodeString.len_chars(s: UnicodeString) -> u64 {
+    (s.length / 2).to_u64()
+}
+
+pub fn UnicodeString.is_empty(s: UnicodeString) -> bool {
+    s.length == 0
+}
+
+pub fn UnicodeString.structurally_valid(s: UnicodeString) -> bool {
+    (s.length % 2 == 0)
+        && (s.maximum_length % 2 == 0)
+        && (s.length <= s.maximum_length)
+        && (s.length == 0 || s.buffer != 0)
+        && (s.buffer == 0 || (s.buffer % 2 == 0))
+}
+
+/// Documented x64 OBJECT_ATTRIBUTES layout (48 bytes, align 8).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct ObjectAttributes {
+    pub length: u32
+    pub pad0: u32
+    pub root_directory: u64
+    pub object_name: u64
+    pub attributes: u32
+    pub pad1: u32
+    pub security_descriptor: u64
+    pub security_quality_of_service: u64
+}
+
+pub fn ObjectAttributes.empty() -> ObjectAttributes {
+    ObjectAttributes {
+        length: 48
+        pad0: 0
+        root_directory: 0
+        object_name: 0
+        attributes: 0
+        pad1: 0
+        security_descriptor: 0
+        security_quality_of_service: 0
+    }
+}
+
+pub fn ObjectAttributes.structurally_valid(a: ObjectAttributes) -> bool {
+    a.length == 48
+}
+
+pub fn ObjectAttributes.validate(a: ObjectAttributes) -> Result<(), u32> {
+    if a.length != 48 {
+        return .Err(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    if (a.attributes & ~OBJ_VALID_ATTRIBUTES) != 0 {
+        return .Err(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    .Ok(())
+}
+
+/// Documented x64 CLIENT_ID layout (16 bytes, align 8).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct ClientId {
+    pub unique_process: u64
+    pub unique_thread: u64
+}
+
+pub fn ClientId.empty() -> ClientId {
+    ClientId { unique_process: 0, unique_thread: 0 }
+}
+
+/// Documented x64 IO_STATUS_BLOCK layout (16 bytes, align 8).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct IoStatusBlock {
+    pub status_or_pointer: u64
+    pub information: u64
+}
+
+pub fn IoStatusBlock.new(status: u32, information: u64) -> IoStatusBlock {
+    IoStatusBlock {
+        status_or_pointer: status.to_u64()
+        information
+    }
+}
+
+pub fn IoStatusBlock.status(b: IoStatusBlock) -> u32 {
+    (b.status_or_pointer & 0xffff_ffff).to_u32()
+}
+
+/// Documented LARGE_INTEGER layout (8 bytes, align 8).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct LargeInteger {
+    pub quad_part: i64
+}
+
+pub fn LargeInteger.from_i64(v: i64) -> LargeInteger {
+    LargeInteger { quad_part: v }
+}
+
+pub fn LargeInteger.low_part(li: LargeInteger) -> u32 {
+    (li.quad_part.to_u64() & 0xffff_ffff).to_u32()
+}
+
+pub fn LargeInteger.high_part(li: LargeInteger) -> i32 {
+    (li.quad_part.to_u64() >> 32).to_u32().to_i32()
+}
+
+pub fn LargeInteger.from_parts(low: u32, high: i32) -> LargeInteger {
+    let bits: u64 = low.to_u64() | (high.to_u32().to_u64() << 32)
+    LargeInteger { quad_part: bits.to_i64() }
+}
+
+// --- Boot handoff ABI (PROJECTNORTH internal, matching north-hal-x64 & north-kernel) ---
+
+pub const BOOT_MEMORY_USABLE: u32 = 0
+pub const BOOT_MEMORY_RESERVED: u32 = 1
+pub const BOOT_MEMORY_ACPI_RECLAIM: u32 = 2
+pub const BOOT_MEMORY_ACPI_NVS: u32 = 3
+pub const BOOT_MEMORY_MMIO: u32 = 4
+pub const BOOT_MEMORY_KERNEL_IMAGE: u32 = 5
+pub const BOOT_MEMORY_BOOT_SERVICES: u32 = 6
+pub const BOOT_MEMORY_LOADER_DATA: u32 = 7
+pub const BOOT_MEMORY_BAD: u32 = 8
+
+/// Memory-map entry passed from boot loader (24 bytes, align 8).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct BootMemoryDescriptor {
+    pub physical_start: u64
+    pub page_count: u64
+    pub kind: u32
+    pub pad: u32
+}
+
+pub fn BootMemoryDescriptor.new(physical_start: u64, page_count: u64, kind: u32) -> BootMemoryDescriptor {
+    BootMemoryDescriptor {
+        physical_start
+        page_count
+        kind
+        pad: 0
+    }
+}
+
+/// "NORTH_BK" encoded as little-endian u64.
+pub const BOOT_HANDOFF_MAGIC: u64 = 0x4b42_5f48_5452_4f4e
+pub const BOOT_HANDOFF_ABI_VERSION: u32 = 1
+
+/// Versioned handoff from the North boot loader (128 bytes, align 8).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct BootHandoff {
+    pub magic: u64
+    pub abi_version: u32
+    pub flags: u32
+    pub memory_descriptors: u64
+    pub memory_descriptor_count: u64
+    pub acpi_rsdp_physical: u64
+    pub serial_port: u16
+    pub pad0: u16
+    pub pad1: u32
+    pub reserved: [u64; 10]
+}
+
+@derive(Copy, Eq)
+pub enum BootHandoffError {
+    BadMagic
+    UnsupportedAbiVersion
+    NullMemoryMap
+    MisalignedMemoryMap
+    NoUsableMemory
+    DescriptorOutOfRange
+    OverlappingUsableMemory
+}
+
+pub fn BootHandoff.empty() -> BootHandoff {
+    BootHandoff {
+        magic: BOOT_HANDOFF_MAGIC
+        abi_version: BOOT_HANDOFF_ABI_VERSION
+        flags: 0
+        memory_descriptors: 0
+        memory_descriptor_count: 0
+        acpi_rsdp_physical: 0
+        serial_port: 0x3f8
+        pad0: 0
+        pad1: 0
+        reserved: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    }
+}
+
+/// Validate BootHandoff fields that do not require dereferencing memory.
+pub fn validate_boot_handoff_static(h: BootHandoff) -> Result<(), BootHandoffError> {
+    if h.magic != BOOT_HANDOFF_MAGIC {
+        return .Err(.BadMagic)
+    }
+    if h.abi_version != BOOT_HANDOFF_ABI_VERSION {
+        return .Err(.UnsupportedAbiVersion)
+    }
+    if h.memory_descriptor_count != 0 && h.memory_descriptors == 0 {
+        return .Err(.NullMemoryMap)
+    }
+    if h.memory_descriptor_count != 0 && (h.memory_descriptors % 8) != 0 {
+        return .Err(.MisalignedMemoryMap)
+    }
+    .Ok(())
+}
+
+/// Validate a slice of BootMemoryDescriptor entries without dereferencing pointers:
+/// checks page-count/address-space overflow and pairwise disjointness of Usable ranges.
+pub fn validate_memory_descriptors(descs: [BootMemoryDescriptor]) -> Result<(), BootHandoffError> {
+    let n: u64 = descs.len()
+    let max_pages: u64 = 0xffff_ffff_ffff_ffff / PAGE_SIZE
+    for i in 0..n {
+        let d: BootMemoryDescriptor = descs[i]
+        if d.page_count > max_pages {
+            return .Err(.DescriptorOutOfRange)
+        }
+        let byte_len: u64 = d.page_count * PAGE_SIZE
+        if d.physical_start > 0xffff_ffff_ffff_ffff - byte_len {
+            return .Err(.DescriptorOutOfRange)
+        }
+        if d.kind == BOOT_MEMORY_USABLE {
+            let end: u64 = d.physical_start + byte_len
+            for j in 0..i {
+                let other: BootMemoryDescriptor = descs[j]
+                if other.kind != BOOT_MEMORY_USABLE {
+                    continue
+                }
+                let other_end: u64 = other.physical_start + other.page_count * PAGE_SIZE
+                if d.physical_start < other_end && end > other.physical_start {
+                    return .Err(.OverlappingUsableMemory)
+                }
+            }
+        }
+    }
+    .Ok(())
+}
+
+// --- FILETIME conversion helpers (100ns quanta since 1601-01-01) ---
+
+pub const FILETIME_TICKS_PER_SECOND: u64 = 10_000_000
+pub const FILETIME_UNIX_EPOCH_SECONDS: u64 = 11_644_473_600
+pub const FILETIME_UNIX_EPOCH_OFFSET: u64 = 116_444_736_000_000_000
+
+/// Convert Unix (seconds, nanoseconds) to Windows FILETIME without 128-bit integers.
+pub fn unix_time_to_filetime(seconds: i64, nanoseconds: u32) -> Option<u64> {
+    if nanoseconds >= 1_000_000_000 {
+        return .None
+    }
+    let sub_ticks: u64 = (nanoseconds / 100).to_u64()
+    if seconds >= 0 {
+        let sec: u64 = seconds.to_u64()
+        let max_rem: u64 = 0xffff_ffff_ffff_ffff - FILETIME_UNIX_EPOCH_OFFSET
+        let max_sec: u64 = max_rem / FILETIME_TICKS_PER_SECOND
+        if sec > max_sec {
+            return .None
+        }
+        let ticks: u64 = sec * FILETIME_TICKS_PER_SECOND
+        if ticks > max_rem - sub_ticks {
+            return .None
+        }
+        return .Some(FILETIME_UNIX_EPOCH_OFFSET + ticks + sub_ticks)
+    }
+    // Negative Unix timestamp: compute absolute magnitude safely without overflowing i64::MIN.
+    let abs_sec: u64 = (-(seconds + 1)).to_u64() + 1
+    if abs_sec > FILETIME_UNIX_EPOCH_SECONDS {
+        return .None
+    }
+    let neg_ticks: u64 = abs_sec * FILETIME_TICKS_PER_SECOND
+    if neg_ticks > FILETIME_UNIX_EPOCH_OFFSET {
+        return .None
+    }
+    let base: u64 = FILETIME_UNIX_EPOCH_OFFSET - neg_ticks
+    if base > 0xffff_ffff_ffff_ffff - sub_ticks {
+        return .None
+    }
+    .Some(base + sub_ticks)
+}
+
+/// Convert Windows FILETIME to Unix (seconds, nanoseconds) without 128-bit integers.
+pub fn filetime_to_unix_time(filetime: u64) -> (i64, u32) {
+    if filetime >= FILETIME_UNIX_EPOCH_OFFSET {
+        let diff: u64 = filetime - FILETIME_UNIX_EPOCH_OFFSET
+        let sec: i64 = (diff / FILETIME_TICKS_PER_SECOND).to_i64()
+        let rem: u64 = diff % FILETIME_TICKS_PER_SECOND
+        return (sec, (rem * 100).to_u32())
+    }
+    let diff: u64 = FILETIME_UNIX_EPOCH_OFFSET - filetime
+    let q: u64 = diff / FILETIME_TICKS_PER_SECOND
+    let r: u64 = diff % FILETIME_TICKS_PER_SECOND
+    if r == 0 {
+        return (-(q.to_i64()), 0)
+    }
+    (-((q + 1).to_i64()), ((FILETIME_TICKS_PER_SECOND - r) * 100).to_u32())
+}

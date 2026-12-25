@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Windows NTSTATUS constants and classification helpers.
+// Zero-heap, freestanding-friendly pure Copy definitions.
+
+namespace north_abi.status
+
+/// Wrapped NTSTATUS value matching the 32-bit Windows ABI scalar.
+@repr(transparent)
+@derive(Copy, Eq, Ord, Hash)
+pub struct NtStatus {
+    pub raw: u32
+}
+
+pub fn NtStatus.new(raw: u32) -> NtStatus {
+    NtStatus { raw }
+}
+
+pub fn NtStatus.severity(s: NtStatus) -> u32 {
+    nt_severity(s.raw)
+}
+
+pub fn NtStatus.facility(s: NtStatus) -> u32 {
+    nt_facility(s.raw)
+}
+
+pub fn NtStatus.code(s: NtStatus) -> u16 {
+    nt_code(s.raw)
+}
+
+pub fn NtStatus.is_customer_defined(s: NtStatus) -> bool {
+    nt_is_customer_defined(s.raw)
+}
+
+pub fn NtStatus.is_success(s: NtStatus) -> bool {
+    nt_success(s.raw)
+}
+
+pub fn NtStatus.is_informational(s: NtStatus) -> bool {
+    nt_informational(s.raw)
+}
+
+pub fn NtStatus.is_warning(s: NtStatus) -> bool {
+    nt_warning(s.raw)
+}
+
+pub fn NtStatus.is_error(s: NtStatus) -> bool {
+    nt_error(s.raw)
+}
+
+/// Extract severity field (bits 31:30): 0=success, 1=informational, 2=warning, 3=error.
+pub fn nt_severity(status: u32) -> u32 {
+    status >> 30
+}
+
+/// Extract facility field (bits 27:16).
+pub fn nt_facility(status: u32) -> u32 {
+    (status >> 16) & 0x0fff
+}
+
+/// Extract status code field (bits 15:0).
+pub fn nt_code(status: u32) -> u16 {
+    (status & 0xffff).to_u16()
+}
+
+/// Returns true if the customer-defined bit (bit 29) is set.
+pub fn nt_is_customer_defined(status: u32) -> bool {
+    (status & 0x2000_0000) != 0
+}
+
+/// NT_SUCCESS(status): severity 0 or 1 (non-negative when interpreted as i32).
+pub fn nt_success(status: u32) -> bool {
+    (status & 0x8000_0000) == 0
+}
+
+/// Returns true for severity 1 (informational).
+pub fn nt_informational(status: u32) -> bool {
+    nt_severity(status) == 1
+}
+
+/// NT_WARNING(status): severity 2.
+pub fn nt_warning(status: u32) -> bool {
+    nt_severity(status) == 2
+}
+
+/// NT_ERROR(status): severity 3.
+pub fn nt_error(status: u32) -> bool {
+    nt_severity(status) == 3
+}
+
+// --- Success / wait / informational NTSTATUS codes ---
+
+pub const STATUS_SUCCESS: u32 = 0x0000_0000
+pub const STATUS_WAIT_0: u32 = 0x0000_0000
+pub const STATUS_WAIT_1: u32 = 0x0000_0001
+pub const STATUS_WAIT_2: u32 = 0x0000_0002
+pub const STATUS_WAIT_3: u32 = 0x0000_0003
+pub const STATUS_WAIT_63: u32 = 0x0000_003f
+pub const STATUS_MORE_PROCESSING_REQUIRED: u32 = 0x0000_0016
+pub const STATUS_ABANDONED: u32 = 0x0000_0080
+pub const STATUS_ABANDONED_WAIT_0: u32 = 0x0000_0080
+pub const STATUS_ABANDONED_WAIT_63: u32 = 0x0000_00bf
+pub const STATUS_USER_APC: u32 = 0x0000_00c0
+pub const STATUS_KERNEL_APC: u32 = 0x0000_0100
+pub const STATUS_ALERTED: u32 = 0x0000_0101
+pub const STATUS_TIMEOUT: u32 = 0x0000_0102
+pub const STATUS_PENDING: u32 = 0x0000_0103
+pub const STATUS_REPARSE: u32 = 0x0000_0104
+pub const STATUS_NOT_ALL_ASSIGNED: u32 = 0x0000_0106
+pub const STATUS_PROCESS_NOT_IN_JOB: u32 = 0x0000_0123
+pub const STATUS_PROCESS_IN_JOB: u32 = 0x0000_0124
+pub const STATUS_NO_YIELD_PERFORMED: u32 = 0x4000_0024
+
+// --- Warning NTSTATUS codes ---
+
+pub const STATUS_BUFFER_OVERFLOW: u32 = 0x8000_0005
+pub const STATUS_DATATYPE_MISALIGNMENT: u32 = 0x8000_0002
+pub const STATUS_NO_MORE_FILES: u32 = 0x8000_0006
+pub const STATUS_PARTIAL_COPY: u32 = 0x8000_000d
+pub const STATUS_NO_MORE_ENTRIES: u32 = 0x8000_001a
+
+// --- Error NTSTATUS codes ---
+
+pub const STATUS_UNSUCCESSFUL: u32 = 0xc000_0001
+pub const STATUS_NOT_IMPLEMENTED: u32 = 0xc000_0002
+pub const STATUS_INVALID_INFO_CLASS: u32 = 0xc000_0003
+pub const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xc000_0004
+pub const STATUS_ACCESS_VIOLATION: u32 = 0xc000_0005
+pub const STATUS_IN_PAGE_ERROR: u32 = 0xc000_0006
+pub const STATUS_INVALID_HANDLE: u32 = 0xc000_0008
+pub const STATUS_INVALID_CID: u32 = 0xc000_000b
+pub const STATUS_INVALID_PARAMETER: u32 = 0xc000_000d
+pub const STATUS_NO_SUCH_FILE: u32 = 0xc000_000f
+pub const STATUS_END_OF_FILE: u32 = 0xc000_0011
+pub const STATUS_NO_MEMORY: u32 = 0xc000_0017
+pub const STATUS_CONFLICTING_ADDRESSES: u32 = 0xc000_0018
+pub const STATUS_NOT_MAPPED_VIEW: u32 = 0xc000_0019
+pub const STATUS_UNABLE_TO_FREE_VM: u32 = 0xc000_001a
+pub const STATUS_INVALID_VIEW_SIZE: u32 = 0xc000_001f
+pub const STATUS_ACCESS_DENIED: u32 = 0xc000_0022
+pub const STATUS_BUFFER_TOO_SMALL: u32 = 0xc000_0023
+pub const STATUS_OBJECT_TYPE_MISMATCH: u32 = 0xc000_0024
+pub const STATUS_NOT_COMMITTED: u32 = 0xc000_002d
+pub const STATUS_INVALID_PARAMETER_MIX: u32 = 0xc000_0030
+pub const STATUS_OBJECT_NAME_INVALID: u32 = 0xc000_0033
+pub const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xc000_0034
+pub const STATUS_OBJECT_NAME_COLLISION: u32 = 0xc000_0035
+pub const STATUS_PORT_DISCONNECTED: u32 = 0xc000_0037
+pub const STATUS_OBJECT_PATH_INVALID: u32 = 0xc000_0039
+pub const STATUS_OBJECT_PATH_NOT_FOUND: u32 = 0xc000_003a
+pub const STATUS_OBJECT_PATH_SYNTAX_BAD: u32 = 0xc000_003b
+pub const STATUS_OBJECT_PATH_SYNTAX_INVALID: u32 = 0xc000_003b
+pub const STATUS_PORT_CONNECTION_REFUSED: u32 = 0xc000_0041
+pub const STATUS_SHARING_VIOLATION: u32 = 0xc000_0043
+pub const STATUS_INVALID_PAGE_PROTECTION: u32 = 0xc000_0045
+pub const STATUS_MUTANT_NOT_OWNED: u32 = 0xc000_0046
+pub const STATUS_SEMAPHORE_LIMIT_EXCEEDED: u32 = 0xc000_0047
+pub const STATUS_PORT_ALREADY_SET: u32 = 0xc000_0048
+pub const STATUS_LOCK_NOT_GRANTED: u32 = 0xc000_0055
+pub const STATUS_UNKNOWN_REVISION: u32 = 0xc000_0058
+pub const STATUS_PRIVILEGE_NOT_HELD: u32 = 0xc000_0061
+pub const STATUS_INVALID_SECURITY_DESCR: u32 = 0xc000_0079
+pub const STATUS_NO_TOKEN: u32 = 0xc000_007c
+pub const STATUS_INSUFFICIENT_RESOURCES: u32 = 0xc000_009a
+pub const STATUS_FREE_VM_NOT_AT_BASE: u32 = 0xc000_009f
+pub const STATUS_MEMORY_NOT_ALLOCATED: u32 = 0xc000_00a0
+pub const STATUS_BAD_IMPERSONATION_LEVEL: u32 = 0xc000_00a5
+pub const STATUS_CANT_OPEN_ANONYMOUS: u32 = 0xc000_00a6
+pub const STATUS_PIPE_NOT_AVAILABLE: u32 = 0xc000_00ab
+pub const STATUS_INVALID_DEVICE_REQUEST: u32 = 0xc000_0010
+pub const STATUS_NOT_SUPPORTED: u32 = 0xc000_00bb
+pub const STATUS_FILE_SYSTEM_CONTROL_REJECTED: u32 = 0xc000_00e2
+pub const STATUS_INVALID_PARAMETER_1: u32 = 0xc000_00ef
+pub const STATUS_INVALID_PARAMETER_2: u32 = 0xc000_00f0
+pub const STATUS_INVALID_PARAMETER_3: u32 = 0xc000_00f1
+pub const STATUS_INVALID_PARAMETER_4: u32 = 0xc000_00f2
+pub const STATUS_INVALID_PARAMETER_5: u32 = 0xc000_00f3
+pub const STATUS_INVALID_PARAMETER_6: u32 = 0xc000_00f4
+pub const STATUS_INVALID_PARAMETER_7: u32 = 0xc000_00f5
+pub const STATUS_INVALID_PARAMETER_8: u32 = 0xc000_00f6
+pub const STATUS_INVALID_PARAMETER_9: u32 = 0xc000_00f7
+pub const STATUS_INVALID_PARAMETER_10: u32 = 0xc000_00f8
+pub const STATUS_INVALID_PARAMETER_11: u32 = 0xc000_00f9
+pub const STATUS_INVALID_PARAMETER_12: u32 = 0xc000_00fa
+pub const STATUS_NAME_TOO_LONG: u32 = 0xc000_0106
+pub const STATUS_CANNOT_DELETE: u32 = 0xc000_0121
+pub const STATUS_KEY_DELETED: u32 = 0xc000_017c
+pub const STATUS_KEY_HAS_CHILDREN: u32 = 0xc000_017d
+pub const STATUS_REGISTRY_IO_FAILED: u32 = 0xc000_014d
+pub const STATUS_INVALID_PORT_HANDLE: u32 = 0xc000_0042
+pub const STATUS_REPLY_MESSAGE_MISMATCH: u32 = 0xc000_021f
+pub const STATUS_MAPPED_ALIGNMENT: u32 = 0xc000_0220
+pub const STATUS_NOT_FOUND: u32 = 0xc000_0225
+pub const STATUS_HANDLE_NOT_CLOSABLE: u32 = 0xc000_0235
+pub const STATUS_NOT_SAME_OBJECT: u32 = 0xc000_0237
+pub const STATUS_INVALID_ALIGNMENT: u32 = 0xc000_0270
+pub const STATUS_OBJECTID_NOT_FOUND: u32 = 0xc000_02f0
+pub const STATUS_DEBUGGER_INACTIVE: u32 = 0xc000_0353
+pub const STATUS_PORT_CLOSED: u32 = 0xc000_0700
+pub const STATUS_PORT_MESSAGE_TOO_LONG: u32 = 0xc000_0701
+pub const STATUS_PORT_REPLY_MESSAGE_MISMATCH: u32 = 0xc000_0702
+pub const STATUS_PORT_NOT_SET: u32 = 0xc000_0353
+pub const STATUS_CANNOT_MAKE: u32 = 0xc000_02ea

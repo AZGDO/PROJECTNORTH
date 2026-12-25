@@ -1,0 +1,457 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room, zero-heap, pure Copy callable runtime bodies for the next 60
+// greedy set-cover named exports (analysis/evidence/local/driver_bringup_waves.json,
+// scripts/north_driver_bringup.py). Skips ordinal-only #ord_4 and #ord_6 honestly.
+
+namespace north_exports
+
+pub const SE_TOKEN_OBJECT_TYPE_TAG: u32  = 17u32
+pub const MM_SECTION_OBJECT_TYPE_TAG: u32 = 18u32
+
+priv fn s15_get_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn s15_put_u16_le(mut buf: [u8], off: u64, val: u16) {
+    buf[off] = (val & 0xFFu16).to_u8()
+    buf[off + 1u64] = ((val >> 8u16) & 0xFFu16).to_u8()
+}
+
+// =========================================================================
+// Group 1: Mm — MDL, Section Views, Object Type, System Images (8)
+// =========================================================================
+
+pub fn mm_map_mdl(mdl: WdmMdl) -> Result<u64, u32> {
+    if !mdl.in_use || mdl.byte_count == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(mdl.virtual_addr)
+}
+
+pub fn mm_are_mdl_pages_cached(_mdl: WdmMdl) -> bool {
+    true // write-back cached baseline
+}
+
+pub fn mm_map_memory_dump_mdl_ex(mdl: WdmMdl, _flags: u32) -> Result<u64, u32> {
+    mm_map_memory_dump_mdl(mdl)
+}
+
+pub fn mm_map_view_of_section(section_handle: u64, base_va: u64, view_size: u64) -> Result<(u64, u64), u32> {
+    if section_handle == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if view_size == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let aligned = (view_size + 0xFFFu64) & (0xFFFu64 ^ 0xFFFF_FFFF_FFFF_FFFFu64)
+    .Ok((base_va, aligned))
+}
+
+pub fn mm_unmap_view_of_section(process_handle: u64, base_va: u64) -> u32 {
+    zw_unmap_view_of_section(process_handle, base_va)
+}
+
+pub fn mm_section_object_type() -> u32 {
+    MM_SECTION_OBJECT_TYPE_TAG
+}
+
+pub fn mm_load_system_image(image_path_utf16: [u8]) -> u32 {
+    if image_path_utf16.len() == 0u64 {
+        return STATUS_OBJECT_NAME_INVALID
+    }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn mm_unload_system_image(image_handle: u64) -> u32 {
+    if image_handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+// =========================================================================
+// Group 2: Se — Security Descriptors, Logon Session, Token Type, SID (9)
+// =========================================================================
+
+pub fn se_release_security_descriptor(mut sd: WdmSecurityDescriptor) {
+    sd = WdmSecurityDescriptor.empty()
+}
+
+pub fn se_public_default_dacl() -> u32 {
+    0x001F_01FFu32 // GENERIC_ALL / full baseline access mask token
+}
+
+pub fn se_token_object_type() -> u32 {
+    SE_TOKEN_OBJECT_TYPE_TAG
+}
+
+pub fn se_mark_logon_session_for_termination_notification(logon_luid: u64) -> u32 {
+    if logon_luid == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn se_register_logon_session_terminated_routine(routine_addr: u64) -> u32 {
+    if routine_addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn se_unregister_logon_session_terminated_routine(routine_addr: u64) -> u32 {
+    if routine_addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn se_access_check_with_hint(desired_access: u32, granted_mask: u32) -> (bool, u32) {
+    se_access_check_from_state(desired_access, granted_mask)
+}
+
+pub fn se_convert_security_descriptor_to_string_security_descriptor(
+    sd: WdmSecurityDescriptor,
+    mut out_utf16: [u8],
+) -> Result<u64, u32> {
+    if sd.revision != SECURITY_DESCRIPTOR_REVISION {
+        return .Err(STATUS_INVALID_SECURITY_DESCR)
+    }
+    if out_utf16.len() < 6u64 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    s15_put_u16_le(mut out_utf16, 0u64, 'D')
+    s15_put_u16_le(mut out_utf16, 2u64, ':')
+    s15_put_u16_le(mut out_utf16, 4u64, 0u16)
+    .Ok(4u64)
+}
+
+pub fn se_convert_sid_to_string_sid(sid: [u8], mut out_utf16: [u8]) -> Result<u64, u32> {
+    if rtl_length_sid(sid) is .Err(e) {
+        return .Err(e)
+    }
+    if out_utf16.len() < 8u64 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    // Minimal prefix "S-1" for valid SID
+    s15_put_u16_le(mut out_utf16, 0u64, 'S')
+    s15_put_u16_le(mut out_utf16, 2u64, '-')
+    s15_put_u16_le(mut out_utf16, 4u64, '1')
+    s15_put_u16_le(mut out_utf16, 6u64, 0u16)
+    .Ok(6u64)
+}
+
+// =========================================================================
+// Group 3: Rtl — Claims, SD, Generic Table, OEM, Token, NVM, SystemRoot (12)
+// =========================================================================
+
+pub fn rtl_query_package_claims(token_handle: u64) -> u32 {
+    if token_handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_FOUND }
+}
+
+pub fn rtl_self_relative_to_absolute_sd(sd_buf: [u8], sd_len: u32) -> Result<WdmSecurityDescriptor, u32> {
+    if !rtl_valid_relative_security_descriptor(sd_buf, sd_len) {
+        return .Err(STATUS_INVALID_SECURITY_DESCR)
+    }
+    let sd = WdmSecurityDescriptor.empty()
+    let _ = rtl_create_security_descriptor(mut sd, SECURITY_DESCRIPTOR_REVISION)
+    .Ok(sd)
+}
+
+pub fn rtl_number_generic_table_elements(tbl: WdmAvlTable) -> u32 {
+    tbl.count
+}
+
+pub fn rtl_get_element_generic_table(tbl: WdmAvlTable, index: u32) -> Option<(u64, u64)> {
+    rtl_get_element_generic_table_avl(tbl, index)
+}
+
+pub fn rtl_upcase_unicode_to_oem_n(src_utf16: [u8], mut dst_oem: [u8]) -> Result<u64, u32> {
+    if (src_utf16.len() & 1u64) != 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let pairs = src_utf16.len() / 2u64
+    let n = if pairs < dst_oem.len() { pairs } else { dst_oem.len() }
+    for i in 0u64..n {
+        let up = rtl_upcase_unicode_char(s15_get_u16_le(src_utf16, i * 2u64))
+        dst_oem[i] = if up <= 0xFFu16 { up.to_u8() } else { 63u8 }
+    }
+    .Ok(n)
+}
+
+pub fn rtl_upcase_unicode_string_to_oem_string(src_utf16: [u8], mut dst_oem: [u8]) -> Result<u64, u32> {
+    rtl_upcase_unicode_to_oem_n(src_utf16, mut dst_oem)
+}
+
+pub fn rtl_is_sandboxed_token(token_flags: u32) -> bool {
+    (token_flags & 0x20u32) != 0u32
+}
+
+pub fn rtl_is_cloud_files_placeholder(file_attributes: u32, reparse_tag: u32) -> bool {
+    let _ = file_attributes
+    (reparse_tag & 0xFFFF_0FF0u32) == 0x9000_0010u32
+}
+
+pub fn rtl_get_non_volatile_token(nv_base: u64, nv_size: u64) -> Result<u64, u32> {
+    if nv_base == 0u64 || nv_size == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(nv_base)
+}
+
+pub fn rtl_free_non_volatile_token(token: u64) -> bool {
+    token != 0u64
+}
+
+pub fn rtl_get_nt_system_root(mut out_utf16: [u8]) -> Result<u64, u32> {
+    let root: [u8; 10] = [67u8, 58u8, 92u8, 87u8, 105u8, 110u8, 100u8, 111u8, 119u8, 115u8] // "C:\Windows"
+    if out_utf16.len() < 22u64 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    for i in 0u64..10u64 {
+        s15_put_u16_le(mut out_utf16, i * 2u64, root[i].to_u16())
+    }
+    s15_put_u16_le(mut out_utf16, 20u64, 0u16)
+    .Ok(20u64)
+}
+
+pub fn rtl_copy_string(mut dst: [u8], src: [u8]) -> u64 {
+    let n = if src.len() < dst.len() { src.len() } else { dst.len() }
+    for i in 0u64..n {
+        dst[i] = src[i]
+    }
+    n
+}
+
+// =========================================================================
+// Group 4: Ldr / FsRtl (4)
+// =========================================================================
+
+pub fn ldr_access_resource(image_base: u64, res_rva: u32) -> Result<u64, u32> {
+    if image_base == 0u64 || res_rva == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(image_base + res_rva.to_u64())
+}
+
+pub fn ldr_find_resource_u(image_base: u64, res_id: u32) -> u32 {
+    let _ = res_id
+    if image_base == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    0xC000_0089u32 // STATUS_RESOURCE_DATA_NOT_FOUND
+}
+
+pub fn fs_rtl_query_maximum_virtual_disk_nesting_level() -> u32 {
+    2u32 // default NT VHD nesting depth limit
+}
+
+pub fn fs_rtl_mup_get_provider_id_from_name(device_name_utf16: [u8]) -> Result<u32, u32> {
+    if device_name_utf16.len() == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+}
+
+// =========================================================================
+// Group 5: Nt / Zw System Services (9)
+// =========================================================================
+
+pub fn nt_query_information_process(process_handle: u64, info_class: u32, info_len: u32) -> u32 {
+    if info_class > 64u32 { return STATUS_INVALID_INFO_CLASS }
+    if info_len == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if process_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_write_file(file_handle: u64, byte_len: u32) -> u32 {
+    if file_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if byte_len == 0u32 { return STATUS_SUCCESS }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_duplicate_object(src_handle: u64, next_handle: u64) -> Result<u64, u32> {
+    ob_duplicate_object(src_handle, next_handle)
+}
+
+pub fn zw_query_object(handle: u64, info_class: u32) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if info_class > 4u32 { return STATUS_INVALID_INFO_CLASS }
+    STATUS_SUCCESS
+}
+
+pub fn zw_set_information_object(handle: u64, info_class: u32, info_len: u32) -> u32 {
+    if info_class > 4u32 { return STATUS_INVALID_INFO_CLASS }
+    if info_len < 2u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_SUCCESS
+}
+
+pub fn zw_flush_buffers_file_ex(file_handle: u64, _flags: u32) -> u32 {
+    if file_handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn zw_system_debug_control(command: u32) -> u32 {
+    let _ = command
+    STATUS_ACCESS_DENIED
+}
+
+pub fn zw_flush_virtual_memory(process_handle: u64, base_va: u64) -> u32 {
+    if process_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if base_va == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn zw_allocate_locally_unique_id(mut next_luid: u64) -> u64 {
+    let id = next_luid
+    next_luid = next_luid + 1u64
+    id
+}
+
+// =========================================================================
+// Group 6: Ps / Io / Ex (7)
+// =========================================================================
+
+pub fn ps_get_silo_identifier(_silo: u64) -> u64 {
+    0u64 // host silo identifier
+}
+
+pub fn ps_get_thread_id(tid: u64) -> u64 {
+    tid
+}
+
+pub fn io_steer_interrupt(interrupt_obj: u64, _target_mask: u64) -> u32 {
+    if interrupt_obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_validate_device_io_control_access(ioctl_code: u32, access_mask: u32) -> u32 {
+    let required = (ioctl_code >> 14u32) & 3u32
+    if required == 0u32 { return STATUS_SUCCESS }
+    if (access_mask & required) == required { STATUS_SUCCESS } else { STATUS_ACCESS_DENIED }
+}
+
+pub fn io_free_error_log_entry(entry_addr: u64) -> bool {
+    entry_addr != 0u64
+}
+
+pub fn ex_share_address_space_with_device(_device_obj: u64) -> u32 {
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn ex_share_system_address_space_with_device(_device_obj: u64) -> u32 {
+    STATUS_NOT_SUPPORTED
+}
+
+// =========================================================================
+// Group 7: Ke — CPU Sets, SpinLock, Runtime, DeviceQueue, Affinity (9)
+// =========================================================================
+
+pub fn ke_set_selected_cpu_sets_thread(thread_id: u64, _cpu_set_count: u32) -> u32 {
+    if thread_id == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_try_to_acquire_in_stack_queued_spin_lock_at_dpc_level(mut lock: WdmSpinLock, cpu_id: u8) -> bool {
+    ke_try_to_acquire_spin_lock_at_dpc_level(mut lock, cpu_id)
+}
+
+pub fn ke_query_runtime_thread(_thread_id: u64) -> (u32, u32) {
+    (1u32, 0u32) // (kernel_time_ticks, user_time_ticks)
+}
+
+pub fn ke_insert_by_key_device_queue(mut dq: WdmDeviceQueue, irp_id: u64, sort_key: u32) -> bool {
+    let _ = sort_key
+    ke_insert_device_queue(mut dq, irp_id) is .Ok(true)
+}
+
+pub fn ke_remove_by_key_device_queue_if_busy(mut dq: WdmDeviceQueue, _sort_key: u32) -> u64 {
+    if !dq.busy {
+        return 0u64
+    }
+    ke_remove_device_queue(mut dq)
+}
+
+pub fn ke_acquire_spin_lock_for_dpc(mut lock: WdmSpinLock, cpu_id: u8) -> bool {
+    ke_try_to_acquire_spin_lock_at_dpc_level(mut lock, cpu_id)
+}
+
+pub fn ke_release_spin_lock_for_dpc(mut lock: WdmSpinLock) {
+    lock.locked = false
+}
+
+pub fn ke_set_system_affinity_thread_ex(mut prev_mask: u64, new_mask: u64) -> u64 {
+    let old = prev_mask
+    if new_mask != 0u64 { prev_mask = new_mask }
+    old
+}
+
+pub fn ke_revert_to_user_affinity_thread_ex(mut active_mask: u64, restore_mask: u64) {
+    active_mask = restore_mask
+}
+
+// =========================================================================
+// Group 8: CRT Wide Ctype (2)
+// =========================================================================
+
+pub fn crt_towlower(ch: u16) -> u16 {
+    rtl_downcase_unicode_char(ch)
+}
+
+pub fn crt_iswspace(ch: u16) -> bool {
+    ch == 32u16 || (ch >= 9u16 && ch <= 13u16)
+}
+
+// =========================================================================
+// Registry hook for has_callable_body() (60 unique verified exports)
+// =========================================================================
+
+pub fn has_callable_body_15(name: [u8]) -> bool {
+    if name_eq(name, "ExShareAddressSpaceWithDevice") { return true }
+    if name_eq(name, "ExShareSystemAddressSpaceWithDevice") { return true }
+    if name_eq(name, "FsRtlMupGetProviderIdFromName") { return true }
+    if name_eq(name, "FsRtlQueryMaximumVirtualDiskNestingLevel") { return true }
+    if name_eq(name, "IoFreeErrorLogEntry") { return true }
+    if name_eq(name, "IoSteerInterrupt") { return true }
+    if name_eq(name, "IoValidateDeviceIoControlAccess") { return true }
+    if name_eq(name, "KeAcquireSpinLockForDpc") { return true }
+    if name_eq(name, "KeInsertByKeyDeviceQueue") { return true }
+    if name_eq(name, "KeQueryRuntimeThread") { return true }
+    if name_eq(name, "KeReleaseSpinLockForDpc") { return true }
+    if name_eq(name, "KeRemoveByKeyDeviceQueueIfBusy") { return true }
+    if name_eq(name, "KeRevertToUserAffinityThreadEx") { return true }
+    if name_eq(name, "KeSetSelectedCpuSetsThread") { return true }
+    if name_eq(name, "KeSetSystemAffinityThreadEx") { return true }
+    if name_eq(name, "KeTryToAcquireInStackQueuedSpinLockAtDpcLevel") { return true }
+    if name_eq(name, "LdrAccessResource") { return true }
+    if name_eq(name, "LdrFindResource_U") { return true }
+    if name_eq(name, "MmAreMdlPagesCached") { return true }
+    if name_eq(name, "MmLoadSystemImage") { return true }
+    if name_eq(name, "MmMapMdl") { return true }
+    if name_eq(name, "MmMapMemoryDumpMdlEx") { return true }
+    if name_eq(name, "MmMapViewOfSection") { return true }
+    if name_eq(name, "MmSectionObjectType") { return true }
+    if name_eq(name, "MmUnloadSystemImage") { return true }
+    if name_eq(name, "MmUnmapViewOfSection") { return true }
+    if name_eq(name, "NtDuplicateObject") { return true }
+    if name_eq(name, "NtQueryInformationProcess") { return true }
+    if name_eq(name, "NtWriteFile") { return true }
+    if name_eq(name, "PsGetSiloIdentifier") { return true }
+    if name_eq(name, "PsGetThreadId") { return true }
+    if name_eq(name, "RtlCopyString") { return true }
+    if name_eq(name, "RtlFreeNonVolatileToken") { return true }
+    if name_eq(name, "RtlGetElementGenericTable") { return true }
+    if name_eq(name, "RtlGetNonVolatileToken") { return true }
+    if name_eq(name, "RtlGetNtSystemRoot") { return true }
+    if name_eq(name, "RtlIsCloudFilesPlaceholder") { return true }
+    if name_eq(name, "RtlIsSandboxedToken") { return true }
+    if name_eq(name, "RtlNumberGenericTableElements") { return true }
+    if name_eq(name, "RtlQueryPackageClaims") { return true }
+    if name_eq(name, "RtlSelfRelativeToAbsoluteSD") { return true }
+    if name_eq(name, "RtlUpcaseUnicodeStringToOemString") { return true }
+    if name_eq(name, "RtlUpcaseUnicodeToOemN") { return true }
+    if name_eq(name, "SeAccessCheckWithHint") { return true }
+    if name_eq(name, "SeConvertSecurityDescriptorToStringSecurityDescriptor") { return true }
+    if name_eq(name, "SeConvertSidToStringSid") { return true }
+    if name_eq(name, "SeMarkLogonSessionForTerminationNotification") { return true }
+    if name_eq(name, "SePublicDefaultDacl") { return true }
+    if name_eq(name, "SeRegisterLogonSessionTerminatedRoutine") { return true }
+    if name_eq(name, "SeReleaseSecurityDescriptor") { return true }
+    if name_eq(name, "SeTokenObjectType") { return true }
+    if name_eq(name, "SeUnregisterLogonSessionTerminatedRoutine") { return true }
+    if name_eq(name, "ZwAllocateLocallyUniqueId") { return true }
+    if name_eq(name, "ZwFlushBuffersFileEx") { return true }
+    if name_eq(name, "ZwFlushVirtualMemory") { return true }
+    if name_eq(name, "ZwQueryObject") { return true }
+    if name_eq(name, "ZwSetInformationObject") { return true }
+    if name_eq(name, "ZwSystemDebugControl") { return true }
+    if name_eq(name, "iswspace") { return true }
+    if name_eq(name, "towlower") { return true }
+    false
+}

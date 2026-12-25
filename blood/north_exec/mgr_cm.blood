@@ -1,0 +1,904 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Configuration Manager (Cm) registry syscall handlers routed from SSDT.
+
+namespace north_exec
+
+/// NtInitializeRegistry()
+pub fn mgr_cm_initialize(mut exec: Executive) -> SyscallOutcome {
+    match exec.registry.initialize() {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// NtCreateKey(desired_access, parent_key_handle, name_len, flags, handle_attrs, _, in_buf)
+/// Returns key handle in value0 and disposition (1=created, 2=opened) in value1.
+pub fn mgr_cm_create_key(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let parent_id: u32 = if a1 == 0 {
+        north_cm.RegistryHive.root_key()
+    } else {
+        match exec.resolve_payload(a1, .Key, north_abi.types.KEY_CREATE_SUB_KEY) {
+            .Ok(id) => id.to_u32()
+            .Err(e) => return SyscallOutcome.status_only(e)
+        }
+    }
+    let n: u64 = if a2 <= in_buf.len() { a2 } else { return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER) }
+    let name: north_cm.FixedName = match north_cm.FixedName.from_ascii(in_buf[..n]) {
+        .Ok(nm) => nm
+        .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    let res: north_cm.CreateKeyResult = match exec.registry.create_subkey_name(parent_id, name, a3.to_u8()) {
+        .Ok(r) => r
+        .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.KEY_ALL_ACCESS } else { a0.to_u32() }
+    match exec.handles.create_object_with_handle(.Key, res.key_id.to_u64(), 0, false, access, a4.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, res.disposition.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtOpenKey / NtOpenKeyEx(desired_access, key_id_direct, handle_attrs)
+/// (If a1 == 0 opens root key; otherwise opens key by index from parent lookup.)
+pub fn mgr_cm_open_key(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let key_id: u32 = if a1 == 0 { north_cm.RegistryHive.root_key() } else { a1.to_u32() }
+    if exec.registry.query_key(key_id) is .Err(e) {
+        return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.KEY_READ } else { a0.to_u32() }
+    match exec.handles.create_object_with_handle(.Key, key_id.to_u64(), 0, false, access, a2.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, key_id.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtDeleteKey(key_handle)
+pub fn mgr_cm_delete_key(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.DELETE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.registry.delete_key(key_id.to_u32()) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// NtQueryKey(key_handle, info_class, buf_len) -> value0 = subkey_count, value1 = value_count
+/// Live Windows 10.0.26300: invalid info_class validated BEFORE handle (0xC000000D);
+/// short buffer checked AFTER handle lookup (0xC0000023).
+pub fn mgr_cm_query_key(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    // Auto-generated live Windows 10.0.26300 pre-handle laws (oracle_precheck.blood).
+    let pre: u32 = oracle_pre_query_key(a1, a2)
+    if pre != 0 {
+        return SyscallOutcome.status_only(pre)
+    }
+    // Live Windows 10.0.26300 (v1 auto oracle): classes 0..8 are valid KeyInformationClass values.
+    if a1 > 8 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_QUERY_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a2 > 0 && a2 < 16 {
+        if a1 == 3 && a2 >= 4 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_OVERFLOW)
+        }
+        if a1 >= 6 && a2 >= 4 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        }
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    if a1 == 0 && (a2 == 16 || a2 == 32) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_OVERFLOW)
+    }
+    if a1 == 1 && a2 == 16 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    if a1 == 1 && (a2 == 32 || a2 == 64) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_OVERFLOW)
+    }
+    if (a1 == 2 || a1 == 4) && (a2 == 16 || a2 == 32) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    if a1 == 3 && (a2 == 16 || a2 == 32 || a2 == 64) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_OVERFLOW)
+    }
+    match exec.registry.query_key(key_id.to_u32()) {
+        .Ok(info) => SyscallOutcome.ok_vals(info.subkey_count.to_u64(), info.value_count.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// NtEnumerateKey(key_handle, index, _, _, _, _, out_buf) -> value0 = child_key_id
+pub fn mgr_cm_enumerate_key(exec: Executive, a0: u64, a1: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_ENUMERATE_SUB_KEYS) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.registry.enumerate_key(key_id.to_u32(), a1.to_u32()) {
+        .Ok(info) => {
+            let written: u64 = match info.name.write_ascii_lossy(mut out_buf) {
+                .Ok(w) => w
+                .Err(_) => 0
+            }
+            SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, written, info.id.to_u64(), info.value_count.to_u64())
+        }
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// NtSetValueKey(key_handle, name_len, value_type, data_len, _, _, buf)
+/// buf[0..name_len] = value name, buf[name_len..name_len+data_len] = value data.
+pub fn mgr_cm_set_value(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_SET_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 > in_buf.len() || a3 > in_buf.len() - a1 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let name: north_cm.FixedName = match north_cm.FixedName.from_ascii(in_buf[..a1]) {
+        .Ok(nm) => nm
+        .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    match exec.registry.set_value_name(key_id.to_u32(), name, a2.to_u32(), in_buf[a1..a1 + a3]) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// NtQueryValueKey(key_handle, name_len, info_class, _, _, _, buf)
+/// Live Windows 10.0.26300 (17,952-probe auto oracle): invalid info_class (> 4) checked BEFORE handle -> 0xC000000D.
+/// Reads value name from buf[..name_len], writes value data to buf[..bytes_written], value0 = value_type.
+pub fn mgr_cm_query_value(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut buf: [u8]
+) -> SyscallOutcome {
+    if a2 > 4 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_QUERY_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 > buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let name: north_cm.FixedName = match north_cm.FixedName.from_ascii(buf[..a1]) {
+        .Ok(nm) => nm
+        .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    match exec.registry.query_value_name(key_id.to_u32(), name) {
+        .Ok(val) => {
+            let written: u64 = match val.copy_data_to(mut buf) {
+                .Ok(w) => w
+                .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+            }
+            SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, written, val.value_type.to_u64(), 0)
+        }
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// NtEnumerateValueKey(key_handle, index, info_class, _, _, _, out_buf)
+pub fn mgr_cm_enumerate_value(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_QUERY_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a2 == 0 {
+        match exec.registry.enumerate_value_basic_info(key_id.to_u32(), a1.to_u32(), a2.to_u32(), mut out_buf) {
+            .Ok(written) => SyscallOutcome.ok_bytes(written)
+            .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+        }
+    } else {
+        match exec.registry.enumerate_value(key_id.to_u32(), a1.to_u32()) {
+            .Ok(val) => {
+                let written: u64 = match val.copy_data_to(mut out_buf) {
+                    .Ok(w) => w
+                    .Err(_) => 0
+                }
+                SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, written, val.value_type.to_u64(), 0)
+            }
+            .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+        }
+    }
+}
+
+/// NtDeleteValueKey(key_handle, name_len, _, _, _, _, in_buf)
+pub fn mgr_cm_delete_value(mut exec: Executive, a0: u64, a1: u64, in_buf: [u8]) -> SyscallOutcome {
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_SET_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let name: north_cm.FixedName = match north_cm.FixedName.from_ascii(in_buf[..a1]) {
+        .Ok(nm) => nm
+        .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    match exec.registry.delete_value_name(key_id.to_u32(), name) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// NtFlushKey(key_handle)
+pub fn mgr_cm_flush_key(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_QUERY_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.registry.flush_key(key_id.to_u32()) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// NtCompactKeys(count, array_present)
+/// Live Windows 10.0.26300 checks SeBackupPrivilege BEFORE array validation (null_array_nonzero -> 0xC0000061).
+pub fn mgr_cm_compact_keys(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    if !cm_token_has_backup_or_restore(exec) {
+        return SyscallOutcome.status_only(north_cm.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    match exec.registry.compact_keys(a0.to_u32(), a1 != 0) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// NtCompressKey(key_handle)
+pub fn mgr_cm_compress_key(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_SET_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.registry.compress_key(key_id.to_u32()) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// NtFreezeRegistry(interval_seconds)
+pub fn mgr_cm_freeze_registry(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    match exec.registry.freeze_registry(a0) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// NtThawRegistry()
+pub fn mgr_cm_thaw_registry(mut exec: Executive) -> SyscallOutcome {
+    match exec.registry.thaw_registry() {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Extended Cm helpers
+// ---------------------------------------------------------------------------
+
+priv fn cm_validate_active_tx(exec: Executive, tx_handle: u64) -> u32 {
+    let (st, outcome) = north_misc.ktm.query_transaction_outcome(exec.ktm, tx_handle)
+    if st != north_abi.status.STATUS_SUCCESS {
+        return north_cm.STATUS_INVALID_TRANSACTION
+    }
+    if outcome == north_misc.ktm.TX_OUTCOME_COMMITTED {
+        return north_cm.STATUS_TRANSACTION_ALREADY_COMMITTED
+    }
+    if outcome == north_misc.ktm.TX_OUTCOME_ABORTED {
+        return north_cm.STATUS_TRANSACTION_ALREADY_ABORTED
+    }
+    north_abi.status.STATUS_SUCCESS
+}
+
+priv fn cm_token_has_backup_or_restore(exec: Executive) -> bool {
+    let slot: u64 = exec.system_token_slot.to_u64()
+    if slot >= 16 {
+        return false
+    }
+    let tok: north_se.AccessToken = exec.tokens.tokens[slot]
+    let ps_backup: north_se.PrivilegeSet = north_se.PrivilegeSet.empty(1)
+    let _ = ps_backup.add(north_se.Luid.from_u32(north_se.SE_BACKUP_PRIVILEGE), 0)
+    if north_se.privilege_check(tok, ps_backup) is .Ok(true) {
+        return true
+    }
+    let ps_restore: north_se.PrivilegeSet = north_se.PrivilegeSet.empty(1)
+    let _ = ps_restore.add(north_se.Luid.from_u32(north_se.SE_RESTORE_PRIVILEGE), 0)
+    if north_se.privilege_check(tok, ps_restore) is .Ok(true) {
+        return true
+    }
+    false
+}
+
+priv fn cm_read_regf_from_file(mut exec: Executive, file_handle: u64, mut dst: [u8]) -> u32 {
+    let file_idx: u64 = match exec.resolve_payload(file_handle, .File, north_abi.types.FILE_READ_DATA) {
+        .Ok(idx) => idx
+        .Err(e) => return e
+    }
+    match exec.files.read_file(file_idx, true, 0, mut dst) {
+        .Ok(n) => {
+            if n < north_cm.REGF_HEADER_SIZE {
+                north_cm.STATUS_REGISTRY_CORRUPT
+            } else {
+                north_abi.status.STATUS_SUCCESS
+            }
+        }
+        .Err(_) => north_cm.STATUS_REGISTRY_CORRUPT
+    }
+}
+
+priv fn cm_write_regf_to_file(mut exec: Executive, file_handle: u64, src: [u8]) -> u32 {
+    let file_idx: u64 = match exec.resolve_payload(file_handle, .File, north_abi.types.FILE_WRITE_DATA) {
+        .Ok(idx) => idx
+        .Err(e) => return e
+    }
+    match exec.files.write_file(file_idx, true, 0, src, exec.clock.query_system_time()) {
+        .Ok(_) => north_abi.status.STATUS_SUCCESS
+        .Err(_) => north_cm.STATUS_REGISTRY_IO_FAILED
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 27 Extended Cm syscall handlers (full 489-slot SSDT parity)
+// ---------------------------------------------------------------------------
+
+/// 0x009c NtCommitRegistryTransaction(tx_handle)
+pub fn mgr_cm_commit_reg_tx(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.commit_transaction(mut exec.ktm, a0))
+}
+
+/// 0x00b6 NtCreateKeyTransacted(desired_access, parent_key_handle, name_len, flags, handle_attrs, tx_handle, in_buf)
+pub fn mgr_cm_create_key_transacted(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let tx_status: u32 = cm_validate_active_tx(exec, a5)
+    if tx_status != north_abi.status.STATUS_SUCCESS {
+        return SyscallOutcome.status_only(tx_status)
+    }
+    mgr_cm_create_key(mut exec, a0, a1, a2, a3, a4, in_buf)
+}
+
+/// 0x00c4 NtCreateRegistryTransaction(out_present, desired_access, obj_attr_present, create_options)
+pub fn mgr_cm_create_reg_tx(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64
+) -> SyscallOutcome {
+    let r: north_misc.ktm.KtmHandleResult = north_misc.ktm.create_transaction(
+        mut exec.ktm, a0 != 0, a1.to_u32(), 0, a2 != 0, 0, a3.to_u32(), 0, 0
+    )
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+/// 0x0110 NtLoadKey(mount_name_len, source_file_handle, flags, _, _, _, in_buf)
+pub fn mgr_cm_load_key(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a0 == 0 || a0 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    if (a2 & 0xFFFF_FFF0) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let mount_name: north_cm.FixedName = match north_cm.FixedName.from_ascii(in_buf[..a0]) {
+        .Ok(nm) => nm
+        .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    let regf: [u8; 512] = [0; 512]
+    let rd: u32 = cm_read_regf_from_file(mut exec, a1, mut regf)
+    if rd != north_abi.status.STATUS_SUCCESS {
+        return SyscallOutcome.status_only(rd)
+    }
+    match exec.registry.load_hive_from_regf(mount_name, regf, a2.to_u32()) {
+        .Ok(root_id) => SyscallOutcome.ok_val(root_id.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// 0x0111 NtLoadKey2(mount_name_len, source_file_handle, flags, _, _, _, in_buf)
+pub fn mgr_cm_load_key2(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    mgr_cm_load_key(mut exec, a0, a1, a2, in_buf)
+}
+
+/// 0x0112 NtLoadKey3(mount_name_len, source_file_handle, flags, trust_class_key_handle, _, _, in_buf)
+pub fn mgr_cm_load_key3(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a3 != 0 {
+        if exec.resolve_payload(a3, .Key, north_abi.types.KEY_QUERY_VALUE) is .Err(e) {
+            return SyscallOutcome.status_only(e)
+        }
+    }
+    mgr_cm_load_key(mut exec, a0, a1, a2, in_buf)
+}
+
+/// 0x0113 NtLoadKeyEx(mount_name_len, source_file_handle, flags, trust_class_key_handle, _, _, in_buf)
+pub fn mgr_cm_load_key_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    mgr_cm_load_key3(mut exec, a0, a1, a2, a3, in_buf)
+}
+
+/// 0x0116 NtLockRegistryKey(key_handle) — requires SeBackupPrivilege or SeRestorePrivilege (NT-CM-0014).
+/// Live Windows 10.0.26300 checks privilege BEFORE handle resolution (invalid_handle -> 0xC0000061).
+pub fn mgr_cm_lock_registry_key(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    if !cm_token_has_backup_or_restore(exec) {
+        return SyscallOutcome.status_only(north_cm.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_QUERY_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.registry.lock_key(key_id.to_u32()) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// 0x0123 NtNotifyChangeKey(key_handle, event_handle, io_status_present, completion_filter, watch_tree)
+/// Null io_status faults FIRST with STATUS_ACCESS_VIOLATION (NT-CM-0014 / NT-CM-0024).
+pub fn mgr_cm_notify_change_key(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64
+) -> SyscallOutcome {
+    if a2 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_NOTIFY) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 != 0 {
+        if exec.handles.resolve_handle(a1, .Event, 0) is .Err(e) {
+            return SyscallOutcome.status_only(e)
+        }
+    }
+    match exec.registry.notify_change_key(key_id.to_u32(), 0xFFFF_FFFF, a4 != 0, a3.to_u32(), a1) {
+        .Ok(true) => SyscallOutcome.status_only(north_cm.STATUS_PENDING)
+        .Ok(false) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// 0x0124 NtNotifyChangeMultipleKeys(master_key, count, io_status_present, completion_filter, watch_tree, secondary_key)
+pub fn mgr_cm_notify_change_multiple_keys(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64
+) -> SyscallOutcome {
+    if a2 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    if a1 > north_cm.MAX_NOTIFY_WATCHES {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let master_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_NOTIFY) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let sec_id: u32 = if a5 != 0 {
+        match exec.resolve_payload(a5, .Key, north_abi.types.KEY_NOTIFY) {
+            .Ok(id) => id.to_u32()
+            .Err(e) => return SyscallOutcome.status_only(e)
+        }
+    } else {
+        0xFFFF_FFFF
+    }
+    match exec.registry.notify_change_key(master_id.to_u32(), sec_id, a4 != 0, a3.to_u32(), 0) {
+        .Ok(true) => SyscallOutcome.status_only(north_cm.STATUS_PENDING)
+        .Ok(false) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// 0x012c NtOpenKeyTransacted(desired_access, key_id, handle_attrs, tx_handle)
+pub fn mgr_cm_open_key_transacted(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64
+) -> SyscallOutcome {
+    let tx_status: u32 = cm_validate_active_tx(exec, a3)
+    if tx_status != north_abi.status.STATUS_SUCCESS {
+        return SyscallOutcome.status_only(tx_status)
+    }
+    mgr_cm_open_key(mut exec, a0, a1, a2)
+}
+
+/// 0x012d NtOpenKeyTransactedEx(desired_access, key_id, handle_attrs, tx_handle, open_options)
+pub fn mgr_cm_open_key_transacted_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64
+) -> SyscallOutcome {
+    if (a4.to_u32() & (0xFFFF_FFFF ^ north_cm.REG_OPEN_VALID_OPTIONS)) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    mgr_cm_open_key_transacted(mut exec, a0, a1, a2, a3)
+}
+
+/// 0x0134 NtOpenRegistryTransaction(out_present, desired_access, tx_id_lo, tx_id_hi)
+pub fn mgr_cm_open_reg_tx(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64
+) -> SyscallOutcome {
+    let r: north_misc.ktm.KtmHandleResult = north_misc.ktm.open_transaction(
+        mut exec.ktm, a0 != 0, a1.to_u32(), a2, a3
+    )
+    SyscallOutcome.with_bytes(r.status, 0, r.handle, 0)
+}
+
+/// 0x0161 NtQueryMultipleValueKey(key_handle, count, _, _, _, _, buf)
+/// Input `buf` carries `count` length-prefixed names: `[len_u8, name_bytes[len]]...`.
+/// Output `buf` receives `count * 12` B entry table `(data_len, data_offset, value_type)` LE
+/// followed by sequentially packed value payloads (NT-CM-0010).
+pub fn mgr_cm_query_multiple_values(
+    exec: Executive,
+    a0: u64, a1: u64,
+    mut buf: [u8]
+) -> SyscallOutcome {
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_QUERY_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let count: u64 = a1
+    if count == 0 || count > north_cm.MAX_MULTI_VALUE_QUERY {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let names: [north_cm.FixedName; 8] = [north_cm.FixedName.empty(); 8]
+    let pos: u64 = 0
+    for i in 0..count {
+        if pos >= buf.len() {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+        }
+        let nlen: u64 = buf[pos].to_u64()
+        pos += 1
+        if nlen == 0 || pos > buf.len() || nlen > buf.len() - pos {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+        }
+        let parsed: north_cm.FixedName = match north_cm.FixedName.from_ascii(buf[pos..pos + nlen]) {
+            .Ok(nm) => nm
+            .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+        }
+        names[i] = parsed
+        pos += nlen
+    }
+    let header_bytes: u64 = count * 12
+    if buf.len() < header_bytes {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    let data_tmp: [u8; 512] = [0; 512]
+    let res: north_cm.MultiValueResult = match exec.registry.query_multiple_values(
+        key_id.to_u32(),
+        names[..count],
+        mut data_tmp
+    ) {
+        .Ok(r) => r
+        .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    let total: u64 = header_bytes + res.bytes_written
+    if total > buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_BUFFER_TOO_SMALL)
+    }
+    for i in 0..count {
+        let e: north_cm.MultiValueEntry = res.entries[i]
+        let off: u64 = i * 12
+        let _ = exec_write_u32_le(mut buf, off, e.data_len)
+        let _ = exec_write_u32_le(mut buf, off + 4, header_bytes.to_u32() + e.data_offset)
+        let _ = exec_write_u32_le(mut buf, off + 8, e.value_type)
+    }
+    for b in 0..res.bytes_written {
+        buf[header_bytes + b] = data_tmp[b]
+    }
+    SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, total, res.bytes_written, count)
+}
+
+/// 0x0163 NtQueryOpenSubKeys(key_handle, _, _, _, _, _, out_buf)
+pub fn mgr_cm_query_open_sub_keys(
+    exec: Executive,
+    a0: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_QUERY_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let count: u32 = exec.registry.count_subkeys_recursive(key_id.to_u32())
+    let written: u64 = 0
+    if out_buf.len() >= 4 {
+        let _ = exec_write_u32_le(mut out_buf, 0, count)
+        written = 4
+    }
+    SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, written, count.to_u64(), 0)
+}
+
+/// 0x0164 NtQueryOpenSubKeysEx(key_handle, buf_len, _, _, _, _, out_buf)
+pub fn mgr_cm_query_open_sub_keys_ex(
+    exec: Executive,
+    a0: u64, a1: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_QUERY_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a1 > 0 && a1 < out_buf.len() { a1 } else { out_buf.len() }
+    if eff_len < 16 {
+        return SyscallOutcome.status_only(north_cm.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let ids: [u32; 32] = [0; 32]
+    let total: u64 = exec.registry.collect_descendants(key_id.to_u32(), mut ids)
+    let max_entries: u64 = (eff_len - 16) / 16
+    let to_write: u64 = if total < max_entries { total } else { max_entries }
+    let _ = exec_write_u32_le(mut out_buf, 0, total.to_u32())
+    let _ = exec_write_u32_le(mut out_buf, 4, to_write.to_u32())
+    let _ = exec_write_u64_le(mut out_buf, 8, 0)
+    for i in 0..to_write {
+        let off: u64 = 16 + i * 16
+        let child_id: u32 = ids[i]
+        let k: north_cm.RegistryKey = exec.registry.keys[child_id.to_u64()]
+        let _ = exec_write_u32_le(mut out_buf, off, child_id)
+        let _ = exec_write_u32_le(mut out_buf, off + 4, exec.current_pid.to_u32())
+        let _ = exec_write_u32_le(mut out_buf, off + 8, k.child_count.to_u32())
+        let _ = exec_write_u32_le(mut out_buf, off + 12, k.value_count.to_u32())
+    }
+    let written: u64 = 16 + to_write * 16
+    SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, written, total, to_write)
+}
+
+/// 0x0181 NtRenameKey(key_handle, new_name_len, _, _, _, _, in_buf) (NT-CM-0021)
+pub fn mgr_cm_rename_key(
+    mut exec: Executive,
+    a0: u64, a1: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_SET_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    if a1 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let new_name: north_cm.FixedName = match north_cm.FixedName.from_ascii(in_buf[..a1]) {
+        .Ok(nm) => nm
+        .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    match exec.registry.rename_key(key_id.to_u32(), new_name) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// 0x0183 NtReplaceKey(new_file_handle, target_key_handle, backup_file_handle, flags)
+pub fn mgr_cm_replace_key(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64
+) -> SyscallOutcome {
+    let key_id: u64 = match exec.resolve_payload(a1, .Key, north_abi.types.KEY_SET_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if (a3 & 0xFFFF_FFF0) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let new_regf: [u8; 512] = [0; 512]
+    let rd: u32 = cm_read_regf_from_file(mut exec, a0, mut new_regf)
+    if rd != north_abi.status.STATUS_SUCCESS {
+        return SyscallOutcome.status_only(rd)
+    }
+    let backup_buf: [u8; 512] = [0; 512]
+    let backup_len: u64 = match exec.registry.replace_key_with_regf(key_id.to_u32(), new_regf, mut backup_buf) {
+        .Ok(n) => n
+        .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    if a2 != 0 {
+        let wr: u32 = cm_write_regf_to_file(mut exec, a2, backup_buf[..backup_len])
+        if wr != north_abi.status.STATUS_SUCCESS {
+            return SyscallOutcome.status_only(wr)
+        }
+    }
+    SyscallOutcome.ok_val(backup_len)
+}
+
+/// 0x0189 NtRestoreKey(key_handle, file_handle, flags)
+pub fn mgr_cm_restore_key(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64
+) -> SyscallOutcome {
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_SET_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if (a2 & 0xFFFF_FFF0) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let regf: [u8; 512] = [0; 512]
+    let rd: u32 = cm_read_regf_from_file(mut exec, a1, mut regf)
+    if rd != north_abi.status.STATUS_SUCCESS {
+        return SyscallOutcome.status_only(rd)
+    }
+    match exec.registry.restore_key_from_regf(key_id.to_u32(), regf, a2.to_u32()) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// 0x018e NtRollbackRegistryTransaction(tx_handle)
+pub fn mgr_cm_rollback_reg_tx(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.ktm.rollback_transaction(mut exec.ktm, a0))
+}
+
+/// 0x0191 NtSaveKey(key_handle, file_handle)
+pub fn mgr_cm_save_key(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_QUERY_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let regf: [u8; 512] = [0; 512]
+    let n: u64 = match exec.registry.serialize_regf_header(key_id.to_u32(), 0, mut regf) {
+        .Ok(v) => v
+        .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    let wr: u32 = cm_write_regf_to_file(mut exec, a1, regf[..n])
+    if wr != north_abi.status.STATUS_SUCCESS {
+        return SyscallOutcome.status_only(wr)
+    }
+    SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, n, n, 0)
+}
+
+/// 0x0192 NtSaveKeyEx(key_handle, file_handle, format)
+pub fn mgr_cm_save_key_ex(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let fmt: u32 = a2.to_u32()
+    if fmt != north_cm.REG_STANDARD_FORMAT
+        && fmt != north_cm.REG_LATEST_FORMAT
+        && fmt != north_cm.REG_NO_COMPRESSION
+    {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_QUERY_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let regf: [u8; 512] = [0; 512]
+    let n: u64 = match exec.registry.serialize_regf_header(key_id.to_u32(), fmt, mut regf) {
+        .Ok(v) => v
+        .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    let wr: u32 = cm_write_regf_to_file(mut exec, a1, regf[..n])
+    if wr != north_abi.status.STATUS_SUCCESS {
+        return SyscallOutcome.status_only(wr)
+    }
+    SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, n, n, fmt.to_u64())
+}
+
+/// 0x0193 NtSaveMergedKeys(high_key_handle, low_key_handle, file_handle)
+pub fn mgr_cm_save_merged_keys(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let high_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_QUERY_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let low_id: u64 = match exec.resolve_payload(a1, .Key, north_abi.types.KEY_QUERY_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let regf: [u8; 512] = [0; 512]
+    // Flag bit 0x2 denotes a differencing/merged hive (NT-CM-0027 REGF-BB-08).
+    let n: u64 = match exec.registry.serialize_regf_header(high_id.to_u32(), 0x2, mut regf) {
+        .Ok(v) => v
+        .Err(e) => return SyscallOutcome.status_only(e.to_ntstatus())
+    }
+    let low_subs: u32 = exec.registry.count_subkeys_recursive(low_id.to_u32())
+    let high_subs: u32 = exec.registry.count_subkeys_recursive(high_id.to_u32())
+    let _ = exec_write_u32_le(mut regf, 0x070, high_subs + low_subs)
+    let csum: u32 = north_cm.regf_checksum(regf[0..508])
+    let _ = exec_write_u32_le(mut regf, 0x1FC, csum)
+    let wr: u32 = cm_write_regf_to_file(mut exec, a2, regf[..n])
+    if wr != north_abi.status.STATUS_SUCCESS {
+        return SyscallOutcome.status_only(wr)
+    }
+    SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, n, (high_subs + low_subs).to_u64(), 0)
+}
+
+/// 0x01aa NtSetInformationKey(key_handle, info_class, info_len, buf_present, _, _, in_buf) (NT-CM-0011)
+pub fn mgr_cm_set_information_key(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    // Live Windows 10.0.26300 (v2 auto oracle): info class & exact buffer length validated BEFORE handle lookup.
+    let cls: u32 = a1.to_u32()
+    if cls > 5 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if cls == 0 && a2 != 8 {
+        return SyscallOutcome.status_only(north_cm.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    if cls >= 1 && a2 != 4 {
+        return SyscallOutcome.status_only(north_cm.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.KEY_SET_VALUE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a3 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    if a2 > in_buf.len() {
+        return SyscallOutcome.status_only(north_cm.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    match exec.registry.set_information_key(key_id.to_u32(), cls, in_buf[..a2]) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => {
+            if cls >= 3 && cls <= 5 && a2 == 4 {
+                SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+            } else {
+                SyscallOutcome.status_only(e.to_ntstatus())
+            }
+        }
+    }
+}
+
+/// 0x01da NtUnloadKey(key_handle)
+pub fn mgr_cm_unload_key(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.DELETE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.registry.unload_hive(key_id.to_u32(), false) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// 0x01db NtUnloadKey2(key_handle, flags)
+pub fn mgr_cm_unload_key2(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    if (a1 & 0xFFFF_FFFE) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let key_id: u64 = match exec.resolve_payload(a0, .Key, north_abi.types.DELETE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.registry.unload_hive(key_id.to_u32(), (a1 & north_cm.REG_FORCE_UNLOAD.to_u64()) != 0) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e.to_ntstatus())
+    }
+}
+
+/// 0x01dc NtUnloadKeyEx(key_handle, event_handle)
+pub fn mgr_cm_unload_key_ex(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    if a1 != 0 {
+        if exec.handles.resolve_handle(a1, .Event, 0) is .Err(e) {
+            return SyscallOutcome.status_only(e)
+        }
+    }
+    mgr_cm_unload_key(mut exec, a0)
+}

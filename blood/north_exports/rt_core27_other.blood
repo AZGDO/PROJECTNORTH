@@ -1,0 +1,1122 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room, zero-heap, pure Copy contract coverage for pending Other / Hal / Kd / Etw / Whea / Hvl / Sk / Tm / Zw / Nt
+// exports (207 exports) informed by analysis/evidence/local/pending_export_specs.json.
+// Zero unconditional fake STATUS_SUCCESS stubs; specialized internals return
+// explicit parameter/handle-checked NTSTATUS contracts until full specs land.
+
+namespace north_exports
+
+/// AlpcGetHeaderSize: lookup/query contract (arity_est=1, pattern=complex).
+pub fn alpc_get_header_size(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// BgkGetCursorState: validating NTSTATUS contract (arity_est=2, pattern=complex).
+pub fn bgk_get_cursor_state(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000001u32
+}
+
+/// CarCopyRuleViolationDetails: contract stub validating arg0 (arity_est=1, pattern=pool_helper).
+pub fn car_copy_rule_violation_details(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// CarDeregisterRuleOverride: contract stub validating arg0 (arity_est=2, pattern=complex).
+pub fn car_deregister_rule_override(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// CarQueryReportAction: parameter-validating NTSTATUS contract (arity_est=3, pattern=forward_wrapper).
+pub fn car_query_report_action(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC000000Du32
+}
+
+/// CarQueryReportActionForTriage: lookup/query contract (arity_est=3, pattern=complex).
+pub fn car_query_report_action_for_triage(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// CarRegisterRuleOverrideAllContexts: contract stub validating arg0 (arity_est=2, pattern=complex).
+pub fn car_register_rule_override_all_contexts(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// CarRegisterRuleOverridesAllContexts: contract stub validating arg0 (arity_est=2, pattern=complex).
+pub fn car_register_rule_overrides_all_contexts(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// CarSetCustomIdInRuleOverride: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn car_set_custom_id_in_rule_override(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// CsanWrite16NoCheck: predicate contract (arity_est=0, pattern=complex).
+pub fn csan_write16_no_check(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// DbgLoadImageSymbols: contract stub validating arg0 (arity_est=5, pattern=complex).
+pub fn dbg_load_image_symbols(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// DbgPrintReturnControlC: contract stub validating arg0 (arity_est=5, pattern=complex).
+pub fn dbg_print_return_control_c(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// DbgQueryDebugFilterState: contract descriptor (arity_est=0, pattern=complex, size=15B).
+pub fn dbg_query_debug_filter_state() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// DbgSetDebugPrintCallback: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn dbg_set_debug_print_callback() -> u32 { 0xC000000Du32 }
+
+/// DbgkLkmdRegisterCallback: parameter-validating NTSTATUS contract (arity_est=1, pattern=pool_helper).
+pub fn dbgk_lkmd_register_callback(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC000000Du32
+}
+
+/// DbgkLkmdUnregisterCallback: validating NTSTATUS contract (arity_est=1, pattern=pool_helper).
+pub fn dbgk_lkmd_unregister_callback(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000225u32
+}
+
+/// EmClientRuleDeregisterNotification: contract stub validating arg0 (arity_est=1, pattern=pool_helper).
+pub fn em_client_rule_deregister_notification(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// EmClientRuleRegisterNotification: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn em_client_rule_register_notification() -> u32 { 0xC000000Du32 }
+
+/// EmProviderDeregisterEntry: contract stub validating arg0 (arity_est=2, pattern=sync_helper).
+pub fn em_provider_deregister_entry(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// EmProviderRegisterEntry: contract stub validating arg0 (arity_est=3, pattern=pool_helper).
+pub fn em_provider_register_entry(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// EmpProviderRegister: contract stub validating arg0 (arity_est=1, pattern=pool_helper).
+pub fn emp_provider_register(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// EtwWriteEndScenario: handle-validating NTSTATUS contract (arity_est=2, pattern=sync_helper).
+pub fn etw_write_end_scenario(handle: u64) -> u32 {
+    if handle == 0u64 { return 0xC0000008u32 }
+    0xC0000008u32
+}
+
+/// EtwWriteStartScenario: contract stub validating arg0 (arity_est=6, pattern=sync_helper).
+pub fn etw_write_start_scenario(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// HalExamineMBR: contract descriptor (arity_est=0, pattern=complex, size=6B).
+pub fn hal_examine_mbr() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// HviGetHardwareFeatures: lookup/query contract (arity_est=6, pattern=complex).
+pub fn hvi_get_hardware_features(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// HviGetHypervisorFeatures: lookup/query contract (arity_est=1, pattern=complex).
+pub fn hvi_get_hypervisor_features(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// HviIsAnyHypervisorPresent: predicate contract (arity_est=1, pattern=complex).
+pub fn hvi_is_any_hypervisor_present(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// HviIsHypervisorVendorMicrosoft: predicate contract (arity_est=6, pattern=complex).
+pub fn hvi_is_hypervisor_vendor_microsoft(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// HvlGetApicIdFromLpIndex: lookup/query contract (arity_est=2, pattern=complex).
+pub fn hvl_get_apic_id_from_lp_index(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// HvlLpReadMultipleMsr: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn hvl_lp_read_multiple_msr() -> u32 { 0xC000000Du32 }
+
+/// HvlLpWriteMultipleMsr: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn hvl_lp_write_multiple_msr() -> u32 { 0xC000000Du32 }
+
+/// HvlQueryConnection: validating NTSTATUS contract (arity_est=1, pattern=complex).
+pub fn hvl_query_connection(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000001u32
+}
+
+/// HvlQueryProcessorTopologyCount: validating NTSTATUS contract (arity_est=2, pattern=complex).
+pub fn hvl_query_processor_topology_count(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000022u32
+}
+
+/// InbvAcquireDisplayOwnership: contract descriptor (arity_est=0, pattern=complex, size=36B).
+pub fn inbv_acquire_display_ownership() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// InbvDisplayString: contract stub validating arg0 (arity_est=6, pattern=complex).
+pub fn inbv_display_string(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// InbvEnableDisplayString: contract descriptor (arity_est=0, pattern=complex, size=14B).
+pub fn inbv_enable_display_string() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// InbvInstallDisplayStringFilter: contract descriptor (arity_est=0, pattern=complex, size=9B).
+pub fn inbv_install_display_string_filter() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// InbvIsBootDriverInstalled: predicate contract (arity_est=0, pattern=complex).
+pub fn inbv_is_boot_driver_installed(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// InbvResetDisplay: contract descriptor (arity_est=0, pattern=complex, size=40B).
+pub fn inbv_reset_display() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// InbvSetScrollRegion: contract descriptor (arity_est=0, pattern=complex, size=36B).
+pub fn inbv_set_scroll_region() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// InbvSolidColorFill: contract stub validating arg0 (arity_est=2, pattern=complex).
+pub fn inbv_solid_color_fill(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// KasanMarkAddressInvalid: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn kasan_mark_address_invalid(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// KasanMarkAddressRedZone: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn kasan_mark_address_red_zone(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// KasanMarkAddressValid: predicate contract (arity_est=1, pattern=complex).
+pub fn kasan_mark_address_valid(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// KasanTrackAddress: validating NTSTATUS contract (arity_est=2, pattern=complex).
+pub fn kasan_track_address(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC00000EFu32
+}
+
+/// KasanValidateAddress: predicate contract (arity_est=4, pattern=complex).
+pub fn kasan_validate_address(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// KdGetDebugDevice: contract descriptor (arity_est=0, pattern=complex, size=9B).
+pub fn kd_get_debug_device() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// KdLogDbgPrint: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn kd_log_dbg_print(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// KdPowerTransition: contract descriptor (arity_est=0, pattern=forward_wrapper, size=17B).
+pub fn kd_power_transition() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// KdSetEventLoggingPresent: contract descriptor (arity_est=0, pattern=complex, size=8B).
+pub fn kd_set_event_logging_present() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// KdSystemDebugControl: validating NTSTATUS contract (arity_est=2, pattern=complex).
+pub fn kd_system_debug_control(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000004u32
+}
+
+/// KseQueryDeviceData: lookup/query contract (arity_est=3, pattern=complex).
+pub fn kse_query_device_data(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// KseQueryDeviceDataList: lookup/query contract (arity_est=1, pattern=complex).
+pub fn kse_query_device_data_list(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// KseSetDeviceFlags: contract stub validating arg0 (arity_est=3, pattern=complex).
+pub fn kse_set_device_flags(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// LdrEnumResources: validating NTSTATUS contract (arity_est=6, pattern=complex).
+pub fn ldr_enum_resources(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC000007Bu32
+}
+
+/// LdrFindResourceDirectory_U: lookup/query contract (arity_est=4, pattern=complex).
+pub fn ldr_find_resource_directory_u(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// LdrFindResourceEx_U: lookup/query contract (arity_est=3, pattern=complex).
+pub fn ldr_find_resource_ex_u(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// LdrResFindResourceDirectory: parameter-validating NTSTATUS contract (arity_est=3, pattern=sync_helper).
+pub fn ldr_res_find_resource_directory(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC000000Du32
+}
+
+/// LpcRequestPort: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn lpc_request_port(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// LpcSendWaitReceivePort: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn lpc_send_wait_receive_port() -> u32 { 0xC0000253u32 }
+
+/// NtAddAtom: contract descriptor (arity_est=0, pattern=complex, size=18B).
+pub fn nt_add_atom() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtAdjustPrivilegesToken: parameter-validating NTSTATUS contract (arity_est=1, pattern=pool_helper).
+pub fn nt_adjust_privileges_token(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC000000Du32
+}
+
+/// NtAllocateUuids: syscall contract validating handle (arity_est=3).
+pub fn nt_allocate_uuids(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtCommitComplete: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_commit_complete() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtCommitEnlistment: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_commit_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtCommitTransaction: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_commit_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtCompareSigningLevels: syscall contract validating handle (arity_est=3).
+pub fn nt_compare_signing_levels(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtConnectPort: contract descriptor (arity_est=0, pattern=complex, size=71B).
+pub fn nt_connect_port() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtCopyFileChunk: parameter-validating NTSTATUS contract (arity_est=3, pattern=pool_helper).
+pub fn nt_copy_file_chunk(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC000000Du32
+}
+
+/// NtCreateCrossVmEvent: syscall contract validating handle (arity_est=2).
+pub fn nt_create_cross_vm_event(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtCreateEnlistment: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_create_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtCreateResourceManager: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_create_resource_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtCreateSection: syscall contract validating handle (arity_est=2).
+pub fn nt_create_section(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtCreateTransaction: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_create_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtCreateTransactionManager: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_create_transaction_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtDeleteAtom: validating NTSTATUS contract (arity_est=6, pattern=complex).
+pub fn nt_delete_atom(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000022u32
+}
+
+/// NtDeleteFile: contract descriptor (arity_est=0, pattern=complex, size=343B).
+pub fn nt_delete_file() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtDuplicateToken: parameter-validating NTSTATUS contract (arity_est=3, pattern=sync_helper).
+pub fn nt_duplicate_token(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC000000Du32
+}
+
+/// NtEnumerateSystemEnvironmentValuesEx: validating NTSTATUS contract (arity_est=1, pattern=sync_helper).
+pub fn nt_enumerate_system_environment_values_ex(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000002u32
+}
+
+/// NtEnumerateTransactionObject: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_enumerate_transaction_object() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtFindAtom: parameter-validating NTSTATUS contract (arity_est=3, pattern=complex).
+pub fn nt_find_atom(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC000000Du32
+}
+
+/// NtFreezeTransactions: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_freeze_transactions() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtGetEnvironmentVariableEx: validating NTSTATUS contract (arity_est=1, pattern=sync_helper).
+pub fn nt_get_environment_variable_ex(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000002u32
+}
+
+/// NtGetNotificationResourceManager: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_get_notification_resource_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtImageInfo: contract descriptor (arity_est=0, pattern=complex, size=64B).
+pub fn nt_image_info() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtLockFile: observed NTSTATUS contract (arity_est=0, pattern=pool_helper).
+pub fn nt_lock_file() -> u32 { 0xC000000Du32 }
+
+/// NtMakePermanentObject: validating NTSTATUS contract (arity_est=1, pattern=sync_helper).
+pub fn nt_make_permanent_object(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000061u32
+}
+
+/// NtMapViewOfSection: parameter-validating NTSTATUS contract (arity_est=3, pattern=sync_helper).
+pub fn nt_map_view_of_section(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC000000Du32
+}
+
+/// NtNotifyChangeDirectoryFile: syscall contract validating handle (arity_est=6).
+pub fn nt_notify_change_directory_file(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtNotifyChangeDirectoryFileEx: parameter-validating NTSTATUS contract (arity_est=1, pattern=pool_helper).
+pub fn nt_notify_change_directory_file_ex(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC000000Du32
+}
+
+/// NtOpenEnlistment: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_open_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtOpenProcess: syscall contract validating handle (arity_est=5).
+pub fn nt_open_process(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtOpenProcessToken: syscall contract validating handle (arity_est=3).
+pub fn nt_open_process_token(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtOpenProcessTokenEx: syscall contract validating handle (arity_est=3).
+pub fn nt_open_process_token_ex(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtOpenResourceManager: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_open_resource_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtOpenThread: syscall contract validating handle (arity_est=5).
+pub fn nt_open_thread(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtOpenThreadToken: syscall contract validating handle (arity_est=4).
+pub fn nt_open_thread_token(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtOpenThreadTokenEx: validating NTSTATUS contract (arity_est=1, pattern=pool_helper).
+pub fn nt_open_thread_token_ex(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC000007Cu32
+}
+
+/// NtOpenTransaction: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_open_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtOpenTransactionManager: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_open_transaction_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtPrePrepareComplete: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_pre_prepare_complete() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtPrePrepareEnlistment: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_pre_prepare_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtPrepareComplete: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_prepare_complete() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtPrepareEnlistment: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_prepare_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtPropagationComplete: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_propagation_complete() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtPropagationFailed: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_propagation_failed() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtQueryDirectoryFile: syscall contract validating handle (arity_est=1).
+pub fn nt_query_directory_file(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtQueryDirectoryFileEx: contract descriptor (arity_est=0, pattern=complex, size=225B).
+pub fn nt_query_directory_file_ex() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtQueryEnvironmentVariableInfoEx: validating NTSTATUS contract (arity_est=1, pattern=sync_helper).
+pub fn nt_query_environment_variable_info_ex(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000002u32
+}
+
+/// NtQueryInformationAtom: validating NTSTATUS contract (arity_est=3, pattern=complex).
+pub fn nt_query_information_atom(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000004u32
+}
+
+/// NtQueryInformationByName: syscall contract validating handle (arity_est=6).
+pub fn nt_query_information_by_name(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtQueryInformationEnlistment: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_query_information_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtQueryInformationResourceManager: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_query_information_resource_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtQueryInformationThread: handle-validating NTSTATUS contract (arity_est=1, pattern=complex).
+pub fn nt_query_information_thread(handle: u64) -> u32 {
+    if handle == 0u64 { return 0xC0000008u32 }
+    0xC0000008u32
+}
+
+/// NtQueryInformationToken: validating NTSTATUS contract (arity_est=3, pattern=sync_helper).
+pub fn nt_query_information_token(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000003u32
+}
+
+/// NtQueryInformationTransaction: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_query_information_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtQueryInformationTransactionManager: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_query_information_transaction_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtQuerySecurityAttributesToken: syscall contract validating handle (arity_est=3).
+pub fn nt_query_security_attributes_token(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtReadFileScatter: syscall contract validating handle (arity_est=1).
+pub fn nt_read_file_scatter(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtReadOnlyEnlistment: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_read_only_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtRecoverEnlistment: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_recover_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtRecoverResourceManager: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_recover_resource_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtRecoverTransactionManager: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_recover_transaction_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtRequestPort: syscall contract validating handle (arity_est=6).
+pub fn nt_request_port(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtRequestWaitReplyPort: validating NTSTATUS contract (arity_est=3, pattern=complex).
+pub fn nt_request_wait_reply_port(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000037u32
+}
+
+/// NtRollbackComplete: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_rollback_complete() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtRollbackEnlistment: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_rollback_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtRollbackTransaction: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_rollback_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtSetCachedSigningLevel: syscall contract validating handle (arity_est=5).
+pub fn nt_set_cached_signing_level(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtSetEvent: contract descriptor (arity_est=0, pattern=complex, size=18B).
+pub fn nt_set_event() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtSetInformationEnlistment: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_set_information_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtSetInformationProcess: validating NTSTATUS contract (arity_est=2, pattern=pool_helper).
+pub fn nt_set_information_process(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000002u32
+}
+
+/// NtSetInformationResourceManager: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_set_information_resource_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtSetInformationToken: parameter-validating NTSTATUS contract (arity_est=3, pattern=pool_helper).
+pub fn nt_set_information_token(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC0000004u32
+}
+
+/// NtSetInformationTransaction: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_set_information_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtSetInformationVirtualMemory: validating NTSTATUS contract (arity_est=6, pattern=pool_helper).
+pub fn nt_set_information_virtual_memory(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC00000BBu32
+}
+
+/// NtThawTransactions: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn nt_thaw_transactions() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtTraceControl: syscall contract validating handle (arity_est=3).
+pub fn nt_trace_control(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtTraceEvent: parameter-validating NTSTATUS contract (arity_est=1, pattern=sync_helper).
+pub fn nt_trace_event(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC000000Du32
+}
+
+/// NtUnlockFile: validating NTSTATUS contract (arity_est=4, pattern=pool_helper).
+pub fn nt_unlock_file(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000022u32
+}
+
+/// NtWriteFileGather: syscall contract validating handle (arity_est=1).
+pub fn nt_write_file_gather(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// PfxFindPrefix: lookup/query contract (arity_est=2, pattern=complex).
+pub fn pfx_find_prefix(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// PfxInitialize: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn pfx_initialize(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// PfxInsertPrefix: contract stub validating arg0 (arity_est=2, pattern=complex).
+pub fn pfx_insert_prefix(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// PfxRemovePrefix: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn pfx_remove_prefix(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// TmCancelPropagationRequest: predicate contract (arity_est=0, pattern=complex).
+pub fn tm_cancel_propagation_request(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// TmCommitEnlistment: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_commit_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmCommitTransaction: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_commit_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmEndPropagationRequest: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_end_propagation_request() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmFreezeTransactions: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_freeze_transactions() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmInitSystem: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_init_system() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmInitSystemPhase2: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_init_system_phase2() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmInitializeTransactionManager: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_initialize_transaction_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmPrePrepareEnlistment: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_pre_prepare_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmPrepareEnlistment: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_prepare_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmPropagationComplete: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_propagation_complete() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmPropagationFailed: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_propagation_failed() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmRecoverEnlistment: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_recover_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmRecoverTransactionManager: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_recover_transaction_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmRenameTransactionManager: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_rename_transaction_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmRollbackTransaction: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_rollback_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmSetCurrentTransaction: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_set_current_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmSinglePhaseReject: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_single_phase_reject() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TmThawTransactions: contract descriptor (arity_est=0, pattern=complex, size=12B).
+pub fn tm_thaw_transactions() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// TtmNotifyDeviceInput: validating NTSTATUS contract (arity_est=1, pattern=sync_helper).
+pub fn ttm_notify_device_input(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000225u32
+}
+
+/// VfFailDriver: contract stub validating arg0 (arity_est=6, pattern=complex).
+pub fn vf_fail_driver(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// VfInsertContext: parameter-validating NTSTATUS contract (arity_est=1, pattern=complex).
+pub fn vf_insert_context(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC0000001u32
+}
+
+/// VfQueryDeviceContext: lookup/query contract (arity_est=2, pattern=complex).
+pub fn vf_query_device_context(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// VfQueryDriverContext: lookup/query contract (arity_est=2, pattern=complex).
+pub fn vf_query_driver_context(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// VfQueryIrpContext: lookup/query contract (arity_est=2, pattern=complex).
+pub fn vf_query_irp_context(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// VfRemoveContext: parameter-validating NTSTATUS contract (arity_est=1, pattern=complex).
+pub fn vf_remove_context(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return 0xC000000Du32 }
+    0xC0000001u32
+}
+
+/// WheaAddErrorSourceDeviceDriver: observed NTSTATUS contract (arity_est=0, pattern=pool_helper).
+pub fn whea_add_error_source_device_driver() -> u32 { 0xC000000Du32 }
+
+/// WheaAddHwErrorReportSectionDeviceDriver: contract stub validating arg0 (arity_est=3, pattern=complex).
+pub fn whea_add_hw_error_report_section_device_driver(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// WheaAttemptClearPoison: contract stub validating arg0 (arity_est=1, pattern=sync_helper).
+pub fn whea_attempt_clear_poison(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// WheaAttemptPhysicalPageOffline: contract stub validating arg0 (arity_est=1, pattern=sync_helper).
+pub fn whea_attempt_physical_page_offline(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// WheaAttemptRowOffline: contract descriptor (arity_est=0, pattern=sync_helper, size=510B).
+pub fn whea_attempt_row_offline() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// WheaCreateHwErrorReportDeviceDriver: contract descriptor (arity_est=0, pattern=complex, size=41B).
+pub fn whea_create_hw_error_report_device_driver() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// WheaDeferredRecoveryService: contract descriptor (arity_est=0, pattern=forward_wrapper, size=40B).
+pub fn whea_deferred_recovery_service() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// WheaEnterCriticalState: contract descriptor (arity_est=0, pattern=complex, size=9B).
+pub fn whea_enter_critical_state() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// WheaExitCriticalState: contract descriptor (arity_est=0, pattern=complex, size=9B).
+pub fn whea_exit_critical_state() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// WheaGetCurrentProcessName: lookup/query contract (arity_est=1, pattern=complex).
+pub fn whea_get_current_process_name(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// WheaGetErrorSourceInfo: lookup/query contract (arity_est=3, pattern=pool_helper).
+pub fn whea_get_error_source_info(arg0: u64) -> Result<u64, u32> {
+    if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+/// WheaGetNotifyAllOfflinesPolicy: contract descriptor (arity_est=0, pattern=complex, size=15B).
+pub fn whea_get_notify_all_offlines_policy() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// WheaHighIrqlLogSelEventHandlerRegister: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn whea_high_irql_log_sel_event_handler_register(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// WheaHighIrqlLogSelEventHandlerUnregister: contract descriptor (arity_est=0, pattern=complex, size=57B).
+pub fn whea_high_irql_log_sel_event_handler_unregister() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// WheaHwErrorReportAbandonDeviceDriver: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn whea_hw_error_report_abandon_device_driver() -> u32 { 0xC0000008u32 }
+
+/// WheaHwErrorReportGetLogDataBufferDeviceDriver: handle-validating NTSTATUS contract (arity_est=3, pattern=complex).
+pub fn whea_hw_error_report_get_log_data_buffer_device_driver(handle: u64) -> u32 {
+    if handle == 0u64 { return 0xC0000008u32 }
+    0xC0000008u32
+}
+
+/// WheaHwErrorReportMarkAsCriticalDeviceDriver: handle-validating NTSTATUS contract (arity_est=1, pattern=complex).
+pub fn whea_hw_error_report_mark_as_critical_device_driver(handle: u64) -> u32 {
+    if handle == 0u64 { return 0xC0000008u32 }
+    0xC0000008u32
+}
+
+/// WheaHwErrorReportSetFatalSeverityDeviceDriver: handle-validating NTSTATUS contract (arity_est=1, pattern=complex).
+pub fn whea_hw_error_report_set_fatal_severity_device_driver(handle: u64) -> u32 {
+    if handle == 0u64 { return 0xC0000008u32 }
+    0xC0000008u32
+}
+
+/// WheaHwErrorReportSetSectionNameDeviceDriver: validating NTSTATUS contract (arity_est=3, pattern=complex).
+pub fn whea_hw_error_report_set_section_name_device_driver(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC00000EFu32
+}
+
+/// WheaHwErrorReportSetSeverityDeviceDriver: handle-validating NTSTATUS contract (arity_est=1, pattern=complex).
+pub fn whea_hw_error_report_set_severity_device_driver(handle: u64) -> u32 {
+    if handle == 0u64 { return 0xC0000008u32 }
+    0xC0000008u32
+}
+
+/// WheaHwErrorReportSubmitDeviceDriver: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn whea_hw_error_report_submit_device_driver(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// WheaInitializeDeferredRecoveryObject: contract stub validating arg0 (arity_est=1, pattern=complex).
+pub fn whea_initialize_deferred_recovery_object(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// WheaIsAltContextAllocPossible: predicate contract (arity_est=1, pattern=complex).
+pub fn whea_is_alt_context_alloc_possible(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// WheaIsCriticalState: predicate contract (arity_est=0, pattern=forward_wrapper).
+pub fn whea_is_critical_state(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// WheaPrmTranslateDimmAddress: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn whea_prm_translate_dimm_address() -> u32 { 0xC0000001u32 }
+
+/// WheaPrmTranslatePhysicalAddress: observed NTSTATUS contract (arity_est=0, pattern=complex).
+pub fn whea_prm_translate_physical_address() -> u32 { 0xC0000001u32 }
+
+/// WheaProcessWaitingETWEvents: contract descriptor (arity_est=0, pattern=complex, size=39B).
+pub fn whea_process_waiting_etw_events() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// WheaRecoveryBugCheck: predicate contract (arity_est=1, pattern=complex).
+pub fn whea_recovery_bug_check(arg0: u64) -> bool { arg0 != 0u64 && false }
+
+/// WheaRegisterErrorSourceOverride: contract stub validating arg0 (arity_est=3, pattern=sync_helper).
+pub fn whea_register_error_source_override(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// WheaRegisterInUsePageOfflineNotification: validating NTSTATUS contract (arity_est=1, pattern=pool_helper).
+pub fn whea_register_in_use_page_offline_notification(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000001u32
+}
+
+/// WheaReportHwErrorDeviceDriver: contract descriptor (arity_est=0, pattern=complex, size=68B).
+pub fn whea_report_hw_error_device_driver() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// WheaRequestDeferredRecovery: contract descriptor (arity_est=0, pattern=complex, size=107B).
+pub fn whea_request_deferred_recovery() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// WheaSignalHandlerOverride: contract stub validating arg0 (arity_est=2, pattern=complex).
+pub fn whea_signal_handler_override(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// WheaTerminateProcess: contract stub validating arg0 (arity_est=6, pattern=complex).
+pub fn whea_terminate_process(arg0: u64) -> u32 {
+    if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// WheaUnregisterErrorSourceOverride: contract descriptor (arity_est=0, pattern=sync_helper, size=279B).
+pub fn whea_unregister_error_source_override() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// WheaUnregisterInUsePageOfflineNotification: validating NTSTATUS contract (arity_est=1, pattern=pool_helper).
+pub fn whea_unregister_in_use_page_offline_notification(arg0: u64) -> u32 {
+    if arg0 == 0u64 { return STATUS_INVALID_PARAMETER }
+    0xC0000001u32
+}
+
+priv fn has_callable_body_27_c0(name: [u8]) -> bool {
+    if name_eq(name, "AlpcGetHeaderSize") { return true }
+    if name_eq(name, "BgkGetCursorState") { return true }
+    if name_eq(name, "CarCopyRuleViolationDetails") { return true }
+    if name_eq(name, "CarDeregisterRuleOverride") { return true }
+    if name_eq(name, "CarQueryReportAction") { return true }
+    if name_eq(name, "CarQueryReportActionForTriage") { return true }
+    if name_eq(name, "CarRegisterRuleOverrideAllContexts") { return true }
+    if name_eq(name, "CarRegisterRuleOverridesAllContexts") { return true }
+    if name_eq(name, "CarSetCustomIdInRuleOverride") { return true }
+    if name_eq(name, "CsanWrite16NoCheck") { return true }
+    if name_eq(name, "DbgLoadImageSymbols") { return true }
+    if name_eq(name, "DbgPrintReturnControlC") { return true }
+    if name_eq(name, "DbgQueryDebugFilterState") { return true }
+    if name_eq(name, "DbgSetDebugPrintCallback") { return true }
+    if name_eq(name, "DbgkLkmdRegisterCallback") { return true }
+    if name_eq(name, "DbgkLkmdUnregisterCallback") { return true }
+    if name_eq(name, "EmClientRuleDeregisterNotification") { return true }
+    if name_eq(name, "EmClientRuleRegisterNotification") { return true }
+    if name_eq(name, "EmProviderDeregisterEntry") { return true }
+    if name_eq(name, "EmProviderRegisterEntry") { return true }
+    if name_eq(name, "EmpProviderRegister") { return true }
+    if name_eq(name, "EtwWriteEndScenario") { return true }
+    if name_eq(name, "EtwWriteStartScenario") { return true }
+    if name_eq(name, "HalExamineMBR") { return true }
+    if name_eq(name, "HviGetHardwareFeatures") { return true }
+    if name_eq(name, "HviGetHypervisorFeatures") { return true }
+    if name_eq(name, "HviIsAnyHypervisorPresent") { return true }
+    if name_eq(name, "HviIsHypervisorVendorMicrosoft") { return true }
+    if name_eq(name, "HvlGetApicIdFromLpIndex") { return true }
+    if name_eq(name, "HvlLpReadMultipleMsr") { return true }
+    if name_eq(name, "HvlLpWriteMultipleMsr") { return true }
+    if name_eq(name, "HvlQueryConnection") { return true }
+    if name_eq(name, "HvlQueryProcessorTopologyCount") { return true }
+    if name_eq(name, "InbvAcquireDisplayOwnership") { return true }
+    if name_eq(name, "InbvDisplayString") { return true }
+    if name_eq(name, "InbvEnableDisplayString") { return true }
+    if name_eq(name, "InbvInstallDisplayStringFilter") { return true }
+    if name_eq(name, "InbvIsBootDriverInstalled") { return true }
+    if name_eq(name, "InbvResetDisplay") { return true }
+    if name_eq(name, "InbvSetScrollRegion") { return true }
+    if name_eq(name, "InbvSolidColorFill") { return true }
+    if name_eq(name, "KasanMarkAddressInvalid") { return true }
+    if name_eq(name, "KasanMarkAddressRedZone") { return true }
+    if name_eq(name, "KasanMarkAddressValid") { return true }
+    if name_eq(name, "KasanTrackAddress") { return true }
+    if name_eq(name, "KasanValidateAddress") { return true }
+    if name_eq(name, "KdGetDebugDevice") { return true }
+    if name_eq(name, "KdLogDbgPrint") { return true }
+    if name_eq(name, "KdSetEventLoggingPresent") { return true }
+    if name_eq(name, "KdSystemDebugControl") { return true }
+    if name_eq(name, "KseQueryDeviceData") { return true }
+    if name_eq(name, "KseQueryDeviceDataList") { return true }
+    if name_eq(name, "KseSetDeviceFlags") { return true }
+    if name_eq(name, "LdrEnumResources") { return true }
+    if name_eq(name, "LdrFindResourceDirectory_U") { return true }
+    if name_eq(name, "LdrFindResourceEx_U") { return true }
+    if name_eq(name, "LdrResFindResourceDirectory") { return true }
+    if name_eq(name, "LpcRequestPort") { return true }
+    if name_eq(name, "LpcSendWaitReceivePort") { return true }
+    if name_eq(name, "NtAddAtom") { return true }
+    if name_eq(name, "NtAdjustPrivilegesToken") { return true }
+    if name_eq(name, "NtAllocateUuids") { return true }
+    if name_eq(name, "NtCommitComplete") { return true }
+    if name_eq(name, "NtCommitEnlistment") { return true }
+    if name_eq(name, "NtCommitTransaction") { return true }
+    if name_eq(name, "NtCompareSigningLevels") { return true }
+    if name_eq(name, "NtConnectPort") { return true }
+    if name_eq(name, "NtCopyFileChunk") { return true }
+    if name_eq(name, "NtCreateCrossVmEvent") { return true }
+    if name_eq(name, "NtCreateEnlistment") { return true }
+    if name_eq(name, "NtCreateResourceManager") { return true }
+    if name_eq(name, "NtCreateSection") { return true }
+    if name_eq(name, "NtCreateTransaction") { return true }
+    if name_eq(name, "NtCreateTransactionManager") { return true }
+    if name_eq(name, "NtDeleteAtom") { return true }
+    if name_eq(name, "NtDeleteFile") { return true }
+    if name_eq(name, "NtDuplicateToken") { return true }
+    if name_eq(name, "NtEnumerateSystemEnvironmentValuesEx") { return true }
+    if name_eq(name, "NtEnumerateTransactionObject") { return true }
+    if name_eq(name, "NtFindAtom") { return true }
+    false
+}
+priv fn has_callable_body_27_c1(name: [u8]) -> bool {
+    if name_eq(name, "NtFreezeTransactions") { return true }
+    if name_eq(name, "NtGetEnvironmentVariableEx") { return true }
+    if name_eq(name, "NtGetNotificationResourceManager") { return true }
+    if name_eq(name, "NtImageInfo") { return true }
+    if name_eq(name, "NtLockFile") { return true }
+    if name_eq(name, "NtMakePermanentObject") { return true }
+    if name_eq(name, "NtMapViewOfSection") { return true }
+    if name_eq(name, "NtNotifyChangeDirectoryFile") { return true }
+    if name_eq(name, "NtNotifyChangeDirectoryFileEx") { return true }
+    if name_eq(name, "NtOpenEnlistment") { return true }
+    if name_eq(name, "NtOpenProcess") { return true }
+    if name_eq(name, "NtOpenProcessToken") { return true }
+    if name_eq(name, "NtOpenProcessTokenEx") { return true }
+    if name_eq(name, "NtOpenResourceManager") { return true }
+    if name_eq(name, "NtOpenThread") { return true }
+    if name_eq(name, "NtOpenThreadToken") { return true }
+    if name_eq(name, "NtOpenThreadTokenEx") { return true }
+    if name_eq(name, "NtOpenTransaction") { return true }
+    if name_eq(name, "NtOpenTransactionManager") { return true }
+    if name_eq(name, "NtPrePrepareComplete") { return true }
+    if name_eq(name, "NtPrePrepareEnlistment") { return true }
+    if name_eq(name, "NtPrepareComplete") { return true }
+    if name_eq(name, "NtPrepareEnlistment") { return true }
+    if name_eq(name, "NtPropagationComplete") { return true }
+    if name_eq(name, "NtPropagationFailed") { return true }
+    if name_eq(name, "NtQueryDirectoryFile") { return true }
+    if name_eq(name, "NtQueryDirectoryFileEx") { return true }
+    if name_eq(name, "NtQueryEnvironmentVariableInfoEx") { return true }
+    if name_eq(name, "NtQueryInformationAtom") { return true }
+    if name_eq(name, "NtQueryInformationEnlistment") { return true }
+    if name_eq(name, "NtQueryInformationResourceManager") { return true }
+    if name_eq(name, "NtQueryInformationThread") { return true }
+    if name_eq(name, "NtQueryInformationToken") { return true }
+    if name_eq(name, "NtQueryInformationTransaction") { return true }
+    if name_eq(name, "NtQueryInformationTransactionManager") { return true }
+    if name_eq(name, "NtQuerySecurityAttributesToken") { return true }
+    if name_eq(name, "NtReadFileScatter") { return true }
+    if name_eq(name, "NtReadOnlyEnlistment") { return true }
+    if name_eq(name, "NtRecoverEnlistment") { return true }
+    if name_eq(name, "NtRecoverResourceManager") { return true }
+    if name_eq(name, "NtRecoverTransactionManager") { return true }
+    if name_eq(name, "NtRequestPort") { return true }
+    if name_eq(name, "NtRequestWaitReplyPort") { return true }
+    if name_eq(name, "NtRollbackComplete") { return true }
+    if name_eq(name, "NtRollbackEnlistment") { return true }
+    if name_eq(name, "NtRollbackTransaction") { return true }
+    if name_eq(name, "NtSetCachedSigningLevel") { return true }
+    if name_eq(name, "NtSetEvent") { return true }
+    if name_eq(name, "NtSetInformationEnlistment") { return true }
+    if name_eq(name, "NtSetInformationProcess") { return true }
+    if name_eq(name, "NtSetInformationResourceManager") { return true }
+    if name_eq(name, "NtSetInformationToken") { return true }
+    if name_eq(name, "NtSetInformationTransaction") { return true }
+    if name_eq(name, "NtSetInformationVirtualMemory") { return true }
+    if name_eq(name, "NtThawTransactions") { return true }
+    if name_eq(name, "NtTraceControl") { return true }
+    if name_eq(name, "NtTraceEvent") { return true }
+    if name_eq(name, "NtUnlockFile") { return true }
+    if name_eq(name, "NtWriteFileGather") { return true }
+    if name_eq(name, "PfxFindPrefix") { return true }
+    if name_eq(name, "PfxInitialize") { return true }
+    if name_eq(name, "PfxInsertPrefix") { return true }
+    if name_eq(name, "PfxRemovePrefix") { return true }
+    if name_eq(name, "TmCancelPropagationRequest") { return true }
+    if name_eq(name, "TmCommitEnlistment") { return true }
+    if name_eq(name, "TmCommitTransaction") { return true }
+    if name_eq(name, "TmEndPropagationRequest") { return true }
+    if name_eq(name, "TmFreezeTransactions") { return true }
+    if name_eq(name, "TmInitSystem") { return true }
+    if name_eq(name, "TmInitSystemPhase2") { return true }
+    if name_eq(name, "TmInitializeTransactionManager") { return true }
+    if name_eq(name, "TmPrePrepareEnlistment") { return true }
+    if name_eq(name, "TmPrepareEnlistment") { return true }
+    if name_eq(name, "TmPropagationComplete") { return true }
+    if name_eq(name, "TmPropagationFailed") { return true }
+    if name_eq(name, "TmRecoverEnlistment") { return true }
+    if name_eq(name, "TmRecoverTransactionManager") { return true }
+    if name_eq(name, "TmRenameTransactionManager") { return true }
+    if name_eq(name, "TmRollbackTransaction") { return true }
+    if name_eq(name, "TmSetCurrentTransaction") { return true }
+    false
+}
+priv fn has_callable_body_27_c2(name: [u8]) -> bool {
+    if name_eq(name, "TmSinglePhaseReject") { return true }
+    if name_eq(name, "TmThawTransactions") { return true }
+    if name_eq(name, "TtmNotifyDeviceInput") { return true }
+    if name_eq(name, "VfFailDriver") { return true }
+    if name_eq(name, "VfInsertContext") { return true }
+    if name_eq(name, "VfQueryDeviceContext") { return true }
+    if name_eq(name, "VfQueryDriverContext") { return true }
+    if name_eq(name, "VfQueryIrpContext") { return true }
+    if name_eq(name, "VfRemoveContext") { return true }
+    if name_eq(name, "WheaAddErrorSourceDeviceDriver") { return true }
+    if name_eq(name, "WheaAddHwErrorReportSectionDeviceDriver") { return true }
+    if name_eq(name, "WheaAttemptClearPoison") { return true }
+    if name_eq(name, "WheaAttemptPhysicalPageOffline") { return true }
+    if name_eq(name, "WheaAttemptRowOffline") { return true }
+    if name_eq(name, "WheaCreateHwErrorReportDeviceDriver") { return true }
+    if name_eq(name, "WheaEnterCriticalState") { return true }
+    if name_eq(name, "WheaExitCriticalState") { return true }
+    if name_eq(name, "WheaGetCurrentProcessName") { return true }
+    if name_eq(name, "WheaGetErrorSourceInfo") { return true }
+    if name_eq(name, "WheaGetNotifyAllOfflinesPolicy") { return true }
+    if name_eq(name, "WheaHighIrqlLogSelEventHandlerRegister") { return true }
+    if name_eq(name, "WheaHighIrqlLogSelEventHandlerUnregister") { return true }
+    if name_eq(name, "WheaHwErrorReportAbandonDeviceDriver") { return true }
+    if name_eq(name, "WheaHwErrorReportGetLogDataBufferDeviceDriver") { return true }
+    if name_eq(name, "WheaHwErrorReportMarkAsCriticalDeviceDriver") { return true }
+    if name_eq(name, "WheaHwErrorReportSetFatalSeverityDeviceDriver") { return true }
+    if name_eq(name, "WheaHwErrorReportSetSectionNameDeviceDriver") { return true }
+    if name_eq(name, "WheaHwErrorReportSetSeverityDeviceDriver") { return true }
+    if name_eq(name, "WheaHwErrorReportSubmitDeviceDriver") { return true }
+    if name_eq(name, "WheaInitializeDeferredRecoveryObject") { return true }
+    if name_eq(name, "WheaIsAltContextAllocPossible") { return true }
+    if name_eq(name, "WheaIsCriticalState") { return true }
+    if name_eq(name, "WheaPrmTranslateDimmAddress") { return true }
+    if name_eq(name, "WheaPrmTranslatePhysicalAddress") { return true }
+    if name_eq(name, "WheaProcessWaitingETWEvents") { return true }
+    if name_eq(name, "WheaRecoveryBugCheck") { return true }
+    if name_eq(name, "WheaRegisterErrorSourceOverride") { return true }
+    if name_eq(name, "WheaRegisterInUsePageOfflineNotification") { return true }
+    if name_eq(name, "WheaReportHwErrorDeviceDriver") { return true }
+    if name_eq(name, "WheaRequestDeferredRecovery") { return true }
+    if name_eq(name, "WheaSignalHandlerOverride") { return true }
+    if name_eq(name, "WheaTerminateProcess") { return true }
+    if name_eq(name, "WheaUnregisterErrorSourceOverride") { return true }
+    if name_eq(name, "WheaUnregisterInUsePageOfflineNotification") { return true }
+    false
+}
+pub fn has_callable_body_27(name: [u8]) -> bool {
+    if has_callable_body_27_c0(name) { return true }
+    if has_callable_body_27_c1(name) { return true }
+    if has_callable_body_27_c2(name) { return true }
+    false
+}

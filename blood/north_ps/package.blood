@@ -1,0 +1,4 @@
+Package {
+    name: "north_ps"
+    version: "0.1.0"
+}

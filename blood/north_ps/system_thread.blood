@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap Windows `PreviousMode` (`KernelMode=0` / `UserMode=1`) probe & access-gate
+// helpers plus `PsCreateSystemThread` / `PsTerminateSystemThread` /
+// `IoGetCurrentProcess` / `PsGetCurrentProcessId` / `PsGetCurrentThreadId` model.
+//
+// Evidence class: official (WDK wdm.h / ntddk.h documented contracts).
+
+namespace north_ps
+
+pub const PREVIOUS_MODE_KERNEL: u8 = 0
+pub const PREVIOUS_MODE_USER: u8 = 1
+
+/// Highest canonical user-mode probe address on 4-level x64 Windows (`MM_USER_PROBE_ADDRESS`).
+pub const MM_USER_PROBE_ADDRESS: u64 = 0x0000_7FFF_FFFF_0000
+
+/// `OBJ_FORCE_ACCESS_CHECK` attribute flag (forces access checks even in KernelMode).
+pub const OBJ_FORCE_ACCESS_CHECK: u32 = 0x0000_0400
+
+/// Default System process PID on Windows NT.
+pub const SYSTEM_PROCESS_ID: u64 = 4
+
+@repr(C, u8)
+@derive(Copy, Eq)
+pub enum PreviousMode {
+    KernelMode
+    UserMode
+}
+
+pub fn PreviousMode.to_u8(m: PreviousMode) -> u8 {
+    match m {
+        .KernelMode => PREVIOUS_MODE_KERNEL
+        .UserMode => PREVIOUS_MODE_USER
+    }
+}
+
+pub fn PreviousMode.is_kernel(m: PreviousMode) -> bool {
+    m is .KernelMode
+}
+
+/// Returns true when access checks may be bypassed (KernelMode without OBJ_FORCE_ACCESS_CHECK).
+pub fn should_skip_access_check(mode: PreviousMode, object_attributes: u32) -> bool {
+    (mode is .KernelMode) && ((object_attributes & OBJ_FORCE_ACCESS_CHECK) == 0)
+}
+
+/// Compute effective access mask under `mode` and `object_attributes`.
+/// In `KernelMode` without `OBJ_FORCE_ACCESS_CHECK`, desired access is granted directly.
+/// In `UserMode` (or with `OBJ_FORCE_ACCESS_CHECK`), `(desired & allowed) == desired` must hold.
+pub fn gate_access_for_mode(
+    mode: PreviousMode,
+    object_attributes: u32,
+    desired_access: u32,
+    allowed_access: u32
+) -> Result<u32, u32> {
+    if should_skip_access_check(mode, object_attributes) {
+        return .Ok(desired_access)
+    }
+    if (desired_access & allowed_access) != desired_access {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    .Ok(desired_access)
+}
+
+/// Model of WDK `ProbeForRead(Address, Length, Alignment)`.
+/// - Zero-length probes succeed immediately without touching alignment or range.
+/// - In `KernelMode`, returns `STATUS_SUCCESS` without rejecting kernel-space addresses.
+/// - In `UserMode`, checks alignment (`STATUS_DATATYPE_MISALIGNMENT`) then non-null,
+///   no wraparound, and `addr + len <= MM_USER_PROBE_ADDRESS` (`STATUS_ACCESS_VIOLATION`).
+pub fn probe_for_read(addr: u64, len: u64, align: u64, mode: PreviousMode) -> u32 {
+    if len == 0 {
+        return STATUS_SUCCESS
+    }
+    if mode is .KernelMode {
+        return STATUS_SUCCESS
+    }
+    if align > 1 && (addr & (align - 1)) != 0 {
+        return STATUS_DATATYPE_MISALIGNMENT
+    }
+    if addr == 0 {
+        return STATUS_ACCESS_VIOLATION
+    }
+    if addr >= MM_USER_PROBE_ADDRESS || len > (MM_USER_PROBE_ADDRESS - addr) {
+        return STATUS_ACCESS_VIOLATION
+    }
+    STATUS_SUCCESS
+}
+
+/// Model of WDK `ProbeForWrite(Address, Length, Alignment)`.
+/// Applies identical alignment/range rules as `probe_for_read` plus rejects
+/// the read-only `KUSER_SHARED_DATA` page (`0x7FFE_0000..0x7FFE_1000`) in `UserMode`.
+pub fn probe_for_write(addr: u64, len: u64, align: u64, mode: PreviousMode) -> u32 {
+    let st: u32 = probe_for_read(addr, len, align, mode)
+    if st != STATUS_SUCCESS || len == 0 || (mode is .KernelMode) {
+        return st
+    }
+    let end: u64 = addr + len
+    let kusd_start: u64 = KUSER_SHARED_DATA_USER_VA
+    let kusd_end: u64 = kusd_start + KUSER_SHARED_DATA_SIZE
+    if addr < kusd_end && end > kusd_start {
+        return STATUS_ACCESS_VIOLATION
+    }
+    STATUS_SUCCESS
+}
+
+// ---------------------------------------------------------------------------
+// System thread lifecycle & current-process/thread helpers
+// ---------------------------------------------------------------------------
+
+/// Model of `PsCreateSystemThread`:
+/// Creates a kernel-mode system thread inside `target_pid` (or `SYSTEM_PROCESS_ID=4`
+/// when `target_pid == 0`). Rejects zero `desired_access` and missing target process.
+pub fn ps_create_system_thread(
+    mut ptbl: ProcessTable,
+    mut ttbl: ThreadTable,
+    desired_access: u32,
+    target_pid: u64,
+    start_routine: u64,
+    creation_time: u64
+) -> Result<u64, u32> {
+    if desired_access == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    if start_routine == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let pid: u64 = if target_pid == 0 { SYSTEM_PROCESS_ID } else { target_pid }
+    if !(ProcessTable.find_slot_by_pid(ptbl, pid) is .Some(_)) {
+        return .Err(STATUS_INVALID_CID)
+    }
+    let tid: u64 = ThreadTable.create(mut ttbl, pid, 0, start_routine, 8, false, creation_time)?
+    let .Some(slot) = ThreadTable.find_slot_by_tid(ttbl, tid) else {
+        return .Err(STATUS_INVALID_CID)
+    }
+    // System threads execute with kernel context (no TEB / user stack).
+    ttbl.slots[slot].teb_address = 0
+    .Ok(tid)
+}
+
+/// Model of `PsTerminateSystemThread(ExitStatus)`:
+/// Only callable in `KernelMode`; terminates the current thread inside `ThreadTable`.
+pub fn ps_terminate_system_thread(
+    mut ttbl: ThreadTable,
+    mode: PreviousMode,
+    current_tid: u64,
+    exit_status: u32,
+    exit_time: u64
+) -> u32 {
+    if !(mode is .KernelMode) {
+        return STATUS_ACCESS_DENIED
+    }
+    ThreadTable.terminate(mut ttbl, current_tid, THREAD_TERMINATE, exit_status, exit_time)
+}
+
+/// Model of `IoGetCurrentProcess()`: returns the `ProcessTable` slot index for `current_pid`.
+pub fn io_get_current_process(ptbl: ProcessTable, current_pid: u64) -> Option<u64> {
+    ProcessTable.find_slot_by_pid(ptbl, current_pid)
+}
+
+/// Model of `PsGetCurrentProcessId()`.
+pub fn ps_get_current_process_id(current_pid: u64) -> u64 {
+    current_pid
+}
+
+/// Model of `PsGetCurrentThreadId()`.
+pub fn ps_get_current_thread_id(current_tid: u64) -> u64 {
+    current_tid
+}

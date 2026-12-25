@@ -1,0 +1,823 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// LPC / ALPC Port syscall handlers routed from SSDT.
+
+namespace north_exec
+
+/// NtCreatePort / NtCreateWaitablePort / NtAlpcCreatePort(desired_access, name_len, max_msg_len, open_if, handle_attrs, _, in_buf)
+pub fn mgr_alpc_create_port(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a1 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let max_len: u64 = if a2 == 0 { north_alpc.PORT_MAX_MESSAGE_LENGTH } else { a2 }
+    let access: u32 = if a0 == 0 { north_abi.types.PORT_ALL_ACCESS } else { a0.to_u32() }
+    let created: north_alpc.CreatePortResult = match north_alpc.create_port_ex(
+        mut exec.ports, in_buf[..a1], access, max_len, a3 != 0, true
+    ) {
+        .Ok(r) => r
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.handles.create_object_with_handle(.Port, created.handle.to_u64(), 0, false, access, a4.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, created.handle.to_u64())
+        .Err(e) => {
+            let _ = north_alpc.close_port(mut exec.ports, created.handle)
+            SyscallOutcome.status_only(e)
+        }
+    }
+}
+
+/// NtConnectPort / NtAlpcConnectPort(desired_access, name_len, payload_len, handle_attrs, _, _, in_buf)
+/// in_buf[0..name_len] = server port name, in_buf[name_len..name_len+payload_len] = connect payload.
+pub fn mgr_alpc_connect_port(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a1 > in_buf.len() || a2 > in_buf.len() - a1 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.PORT_CONNECT } else { a0.to_u32() }
+    let sender: north_alpc.ClientId = north_alpc.ClientId.new(exec.current_pid, exec.current_tid)
+    let res: north_alpc.ConnectPortResult = match north_alpc.connect_port(
+        mut exec.ports,
+        in_buf[..a1],
+        access,
+        in_buf[a1..a1 + a2],
+        .None,
+        sender,
+        exec.current_tid,
+    ) {
+        .Ok(r) => r
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.handles.create_object_with_handle(.Port, res.client_handle.to_u64(), 0, false, access, a3.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, res.client_handle.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtListenPort(server_handle, _, _, _, _, _, out_buf)
+pub fn mgr_alpc_listen_port(mut exec: Executive, a0: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match north_alpc.listen_port(mut exec.ports, port_id.to_u32()) {
+        .Ok(offer) => {
+            let written: u64 = if offer.has_message {
+                match offer.message.copy_out(mut out_buf) {
+                    .Ok(w) => w
+                    .Err(_) => 0
+                }
+            } else {
+                0
+            }
+            SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, written, offer.client_port_id.to_u64(), 0)
+        }
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtAcceptConnectPort / NtAlpcAcceptConnectPort(accept_flag, req_len, desired_access, handle_attrs, _, _, in_buf)
+pub fn mgr_alpc_accept_connect_port(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a1 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let access: u32 = if a2 == 0 { north_abi.types.PORT_ALL_ACCESS } else { a2.to_u32() }
+    match north_alpc.accept_connect_port(mut exec.ports, in_buf[..a1], a0 != 0, access, .None, .None) {
+        .Ok(acc) => {
+            if a0 == 0 {
+                return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+            }
+            match exec.handles.create_object_with_handle(.Port, acc.server_handle.to_u64(), 0, false, access, a3.to_u32()) {
+                .Ok((_, h)) => SyscallOutcome.ok_vals(h, acc.server_handle.to_u64())
+                .Err(e) => SyscallOutcome.status_only(e)
+            }
+        }
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtCompleteConnectPort(port_handle)
+pub fn mgr_alpc_complete_connect_port(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(north_alpc.complete_connect_port(mut exec.ports, port_id.to_u32()))
+}
+
+/// NtRequestPort(port_handle, msg_len, _, _, _, _, in_buf)
+pub fn mgr_alpc_request_port(mut exec: Executive, a0: u64, a1: u64, in_buf: [u8]) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let sender: north_alpc.ClientId = north_alpc.ClientId.new(exec.current_pid, exec.current_tid)
+    SyscallOutcome.status_only(north_alpc.request_port(mut exec.ports, port_id.to_u32(), in_buf[..a1], sender))
+}
+
+/// NtReplyPort(port_handle, msg_len, _, _, _, _, in_buf)
+pub fn mgr_alpc_reply_port(mut exec: Executive, a0: u64, a1: u64, in_buf: [u8]) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let sender: north_alpc.ClientId = north_alpc.ClientId.new(exec.current_pid, exec.current_tid)
+    SyscallOutcome.status_only(north_alpc.reply_port(mut exec.ports, port_id.to_u32(), in_buf[..a1], sender))
+}
+
+/// NtReplyWaitReceivePort(port_handle, has_reply, reply_len, _, _, _, buf)
+pub fn mgr_alpc_reply_wait_receive(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut buf: [u8]
+) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let reply_copy: [u8; 648] = [0; 648]
+    let rlen: u64 = if a1 != 0 {
+        if a2 > 648 || a2 > buf.len() {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+        }
+        for i in 0..a2 { reply_copy[i] = buf[i] }
+        a2
+    } else {
+        0
+    }
+    let sender: north_alpc.ClientId = north_alpc.ClientId.new(exec.current_pid, exec.current_tid)
+    match north_alpc.reply_wait_receive_port(
+        mut exec.ports, port_id.to_u32(), a1 != 0, reply_copy[..rlen], sender, exec.current_tid, mut buf
+    ) {
+        .Ok(written) => SyscallOutcome.ok_bytes(written)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtAlpcDisconnectPort(port_handle)
+pub fn mgr_alpc_disconnect_port(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(north_alpc.disconnect_port(mut exec.ports, port_id.to_u32()))
+}
+
+/// NtImpersonateClientOfPort / NtAlpcImpersonateClientOfPort(server_handle, msg_len, _, _, _, _, in_buf)
+pub fn mgr_alpc_impersonate_client(mut exec: Executive, a0: u64, a1: u64, in_buf: [u8]) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    SyscallOutcome.status_only(north_alpc.impersonate_client_of_port(mut exec.ports, port_id.to_u32(), in_buf[..a1], exec.current_tid))
+}
+
+// ---------------------------------------------------------------------------
+// 27 extended LPC / ALPC syscalls (SSDT 0x0022..0x0194)
+// ---------------------------------------------------------------------------
+
+/// 0x0022 NtRequestWaitReplyPort(port_handle, msg_len, flags, _, _, _, buf)
+pub fn mgr_alpc_request_wait_reply_port(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut buf: [u8]
+) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 > 648 || a1 > buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let req_copy: [u8; 648] = [0; 648]
+    for i in 0..a1 { req_copy[i] = buf[i] }
+    let sender: north_alpc.ClientId = north_alpc.ClientId.new(exec.current_pid, exec.current_tid)
+    let waiter_tid: u64 = if a2 == 0 { exec.current_tid } else { a2 }
+    match north_alpc.request_wait_reply_port(
+        mut exec.ports, port_id.to_u32(), req_copy[..a1], sender, waiter_tid, mut buf
+    ) {
+        .Ok(written) => SyscallOutcome.ok_bytes(written)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x002b NtReplyWaitReceivePortEx(port_handle, has_reply, reply_len, immediate_poll, _, _, buf)
+pub fn mgr_alpc_reply_wait_receive_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    mut buf: [u8]
+) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if buf.len() < north_alpc.PORT_MESSAGE_HEADER_LENGTH {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    if a1 != 0 {
+        if a2 > 648 || a2 > buf.len() {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+        }
+        let reply_copy: [u8; 648] = [0; 648]
+        for i in 0..a2 { reply_copy[i] = buf[i] }
+        let sender: north_alpc.ClientId = north_alpc.ClientId.new(exec.current_pid, exec.current_tid)
+        let rst: u32 = north_alpc.reply_port(mut exec.ports, port_id.to_u32(), reply_copy[..a2], sender)
+        if rst != north_abi.status.STATUS_SUCCESS {
+            return SyscallOutcome.status_only(rst)
+        }
+    }
+    if a3 != 0 {
+        match north_alpc.receive_message(mut exec.ports, port_id.to_u32(), mut buf) {
+            .Ok(written) => SyscallOutcome.ok_bytes(written)
+            .Err(e) => SyscallOutcome.status_only(e)
+        }
+    } else {
+        let empty_rep: [u8; 0] = []
+        let sender: north_alpc.ClientId = north_alpc.ClientId.new(exec.current_pid, exec.current_tid)
+        match north_alpc.reply_wait_receive_port(
+            mut exec.ports, port_id.to_u32(), false, empty_rep, sender, exec.current_tid, mut buf
+        ) {
+            .Ok(written) => SyscallOutcome.ok_bytes(written)
+            .Err(e) => SyscallOutcome.status_only(e)
+        }
+    }
+}
+
+/// 0x0054 NtReadRequestData(port_handle, message_id, data_index, req_len, _, _, out_buf)
+pub fn mgr_alpc_read_request_data(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match north_alpc.alpc_read_request_data(exec.ports, port_id.to_u32(), a1.to_u32(), a2, a3, mut out_buf) {
+        .Ok(n) => SyscallOutcome.ok_bytes(n)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0057 NtWriteRequestData(port_handle, message_id, data_index, data_len, _, _, in_buf)
+pub fn mgr_alpc_write_request_data(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a3 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    match north_alpc.alpc_write_request_data(mut exec.ports, port_id.to_u32(), a1.to_u32(), a2, in_buf[..a3]) {
+        .Ok(n) => SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, 0, n, 0)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x007a NtAlpcCancelMessage(port_handle, flags, message_id)
+pub fn mgr_alpc_cancel_message(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(north_alpc.alpc_cancel_message(mut exec.ports, port_id.to_u32(), a1.to_u32(), a2.to_u32()))
+}
+
+/// 0x007c NtAlpcConnectPortEx(desired_access, name_len, payload_len, flags, qos_level_or_ffff, _, in_buf)
+pub fn mgr_alpc_connect_port_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a1 > in_buf.len() || a2 > in_buf.len() - a1 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    if (a3.to_u32() & (north_alpc.ALPC_CONNECT_VALID_FLAGS ^ 0xFFFF_FFFF)) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let qos: Option<north_alpc.SecurityQualityOfService> = if a4 == 0xFFFF {
+        .None
+    } else {
+        .Some(north_alpc.SecurityQualityOfService.new(a4.to_u32(), 0, 0))
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.PORT_CONNECT } else { a0.to_u32() }
+    let sender: north_alpc.ClientId = north_alpc.ClientId.new(exec.current_pid, exec.current_tid)
+    let res: north_alpc.ConnectPortResult = match north_alpc.connect_port(
+        mut exec.ports,
+        in_buf[..a1],
+        access,
+        in_buf[a1..a1 + a2],
+        qos,
+        sender,
+        exec.current_tid,
+    ) {
+        .Ok(r) => r
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.handles.create_object_with_handle(.Port, res.client_handle.to_u64(), 0, false, access, 0) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, res.client_handle.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x007e NtAlpcCreatePortSection(port_handle, flags, section_handle, section_size)
+pub fn mgr_alpc_create_port_section(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64
+) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let backing: u64 = if a2 == 0 {
+        0
+    } else {
+        match exec.resolve_payload(a2, .Section, 0) {
+            .Ok(_) => 0
+            .Err(e) => return SyscallOutcome.status_only(e)
+        }
+    }
+    match north_alpc.alpc_create_port_section(mut exec.ports, port_id.to_u32(), a1.to_u32(), backing, a3) {
+        .Ok((sec_id, actual_sz)) => SyscallOutcome.ok_vals(sec_id, actual_sz)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x007f NtAlpcCreateResourceReserve(port_handle, flags, message_size)
+pub fn mgr_alpc_create_resource_reserve(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64
+) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match north_alpc.alpc_create_resource_reserve(mut exec.ports, port_id.to_u32(), a1.to_u32(), a2) {
+        .Ok(rid) => SyscallOutcome.ok_val(rid)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0080 NtAlpcCreateSectionView(port_handle, flags, section_id, offset, view_size, _, out_buf)
+pub fn mgr_alpc_create_section_view(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match north_alpc.alpc_create_section_view(mut exec.ports, port_id.to_u32(), a1.to_u32(), a2, a3, a4) {
+        .Ok((base, sz)) => {
+            let written: u64 = if out_buf.len() >= 16 {
+                let _ = exec_write_u64_le(mut out_buf, 0, base)
+                let _ = exec_write_u64_le(mut out_buf, 8, sz)
+                16
+            } else {
+                0
+            }
+            SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, written, base, sz)
+        }
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0081 NtAlpcCreateSecurityContext(port_handle, flags, impersonation_level, tracking_mode)
+pub fn mgr_alpc_create_security_context(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64
+) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let qos: north_alpc.SecurityQualityOfService =
+        north_alpc.SecurityQualityOfService.new(a2.to_u32(), a3.to_u8(), 0)
+    match north_alpc.alpc_create_security_context(
+        mut exec.ports, port_id.to_u32(), a1.to_u32(), qos, exec.current_pid, exec.current_tid
+    ) {
+        .Ok(cid) => SyscallOutcome.ok_val(cid)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0082 NtAlpcDeletePortSection(port_handle, flags, section_id)
+pub fn mgr_alpc_delete_port_section(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(north_alpc.alpc_delete_port_section(mut exec.ports, port_id.to_u32(), a1.to_u32(), a2))
+}
+
+/// 0x0083 NtAlpcDeleteResourceReserve(port_handle, flags, reserve_id)
+pub fn mgr_alpc_delete_resource_reserve(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(north_alpc.alpc_delete_resource_reserve(mut exec.ports, port_id.to_u32(), a1.to_u32(), a2))
+}
+
+/// 0x0084 NtAlpcDeleteSectionView(port_handle, flags, view_base)
+pub fn mgr_alpc_delete_section_view(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(north_alpc.alpc_delete_section_view(mut exec.ports, port_id.to_u32(), a1.to_u32(), a2))
+}
+
+/// 0x0085 NtAlpcDeleteSecurityContext(port_handle, flags, context_id)
+pub fn mgr_alpc_delete_security_context(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(north_alpc.alpc_delete_security_context(mut exec.ports, port_id.to_u32(), a1.to_u32(), a2))
+}
+
+/// 0x0087 NtAlpcImpersonateClientContainerOfPort(server_handle, flags, msg_len, _, _, _, in_buf)
+pub fn mgr_alpc_impersonate_client_container(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER_2)
+    }
+    if a2 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    SyscallOutcome.status_only(
+        north_alpc.impersonate_client_of_port(mut exec.ports, port_id.to_u32(), in_buf[..a2], exec.current_tid)
+    )
+}
+
+/// 0x0089 NtAlpcOpenSenderProcess(port_handle, desired_access, flags, msg_len, _, _, in_buf)
+pub fn mgr_alpc_open_sender_process(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a2 != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER_3)
+    }
+    if a3 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let sender: north_alpc.ClientId = match north_alpc.alpc_validate_request_sender(
+        exec.ports, port_id.to_u32(), in_buf[..a3]
+    ) {
+        .Ok(cid) => cid
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if exec.processes.find_slot_by_pid(sender.unique_process) is .None {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_CID)
+    }
+    let access: u32 = if a1 == 0 { north_abi.types.PROCESS_ALL_ACCESS } else { a1.to_u32() }
+    match exec.handles.create_object_with_handle(.Process, sender.unique_process, 0, false, access, 0) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, sender.unique_process)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x008a NtAlpcOpenSenderThread(port_handle, desired_access, flags, msg_len, _, _, in_buf)
+pub fn mgr_alpc_open_sender_thread(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a2 != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER_3)
+    }
+    if a3 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let sender: north_alpc.ClientId = match north_alpc.alpc_validate_request_sender(
+        exec.ports, port_id.to_u32(), in_buf[..a3]
+    ) {
+        .Ok(cid) => cid
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if exec.threads.find_slot_by_tid(sender.unique_thread) is .None {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_CID)
+    }
+    let access: u32 = if a1 == 0 { north_abi.types.THREAD_ALL_ACCESS } else { a1.to_u32() }
+    match exec.handles.create_object_with_handle(.Thread, sender.unique_thread, 0, false, access, 0) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, sender.unique_thread)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x008b NtAlpcQueryInformation(port_handle, info_class, buf_len, _, _, _, out_buf)
+pub fn mgr_alpc_query_information(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    // Live Windows 10.0.26300 (17,952-probe auto oracle): NULL port handle returns 0xC000000D (except class 4 len >= 8 -> 0xC0000008).
+    if a0 == 0 {
+        if a1 == 4 && a2 >= 8 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_HANDLE)
+        }
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    // Live Windows 10.0.26300 (v1 auto oracle): classes 1,2,4,5,6,7,8 return STATUS_INVALID_PARAMETER on valid handle.
+    if a1 == 1 || a1 == 2 || (a1 >= 4 && a1 <= 8) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    if a1 == 3 {
+        return SyscallOutcome.status_only(0xC000_0078)
+    }
+    if (a1 == 11 || a1 == 12) && a2 >= 4 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+    }
+    match north_alpc.alpc_query_information(exec.ports, port_id.to_u32(), a1.to_u32(), a2, mut out_buf) {
+        .Ok(written) => SyscallOutcome.ok_bytes(written)
+        // Live Windows 10.0.26300: invalid AlpcPortInformationClass returns STATUS_INVALID_PARAMETER (0xC000000D).
+        .Err(e) => {
+            let out_e: u32 = if e == north_abi.status.STATUS_INVALID_INFO_CLASS {
+                north_abi.status.STATUS_INVALID_PARAMETER
+            } else {
+                e
+            }
+            SyscallOutcome.status_only(out_e)
+        }
+    }
+}
+
+/// 0x008c NtAlpcQueryInformationMessage(port_handle, info_class, message_id, buf_len, _, _, out_buf)
+pub fn mgr_alpc_query_information_message(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    // Live Windows 10.0.26300: zero message ID / header validated before handle lookup -> 0xC000000D.
+    if a1 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match north_alpc.alpc_query_information_message(exec.ports, port_id.to_u32(), a1.to_u32(), a2.to_u32(), a3, mut out_buf) {
+        .Ok(written) => SyscallOutcome.ok_bytes(written)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x008d NtAlpcRevokeSecurityContext(port_handle, flags, context_id)
+pub fn mgr_alpc_revoke_security_context(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(north_alpc.alpc_revoke_security_context(mut exec.ports, port_id.to_u32(), a1.to_u32(), a2))
+}
+
+/// 0x008e NtAlpcSendWaitReceivePort(port_handle, flags, send_len, recv_len, mode, _, buf)
+pub fn mgr_alpc_send_wait_receive_port(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    mut buf: [u8]
+) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if (a1.to_u32() & (north_alpc.ALPC_SEND_VALID_FLAGS ^ 0xFFFF_FFFF)) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER_2)
+    }
+    let sender: north_alpc.ClientId = north_alpc.ClientId.new(exec.current_pid, exec.current_tid)
+    if a2 > 0 {
+        if a2 > 648 || a2 > buf.len() {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+        }
+        let send_copy: [u8; 648] = [0; 648]
+        for i in 0..a2 { send_copy[i] = buf[i] }
+        let msg_type: u16 = if a2 >= north_alpc.PORT_MESSAGE_HEADER_LENGTH {
+            north_alpc.read_u16_le(send_copy, north_alpc.PORT_MESSAGE_TYPE_OFFSET)
+        } else {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+        }
+        if a4 == 2 || msg_type == north_alpc.LPC_REPLY {
+            let rst: u32 = north_alpc.reply_port(mut exec.ports, port_id.to_u32(), send_copy[..a2], sender)
+            if rst != north_abi.status.STATUS_SUCCESS {
+                return SyscallOutcome.status_only(rst)
+            }
+        } else if a4 == 1 || (a3 == 0 && msg_type == north_alpc.LPC_NEW_MESSAGE) {
+            let dst: u32 = north_alpc.request_port(mut exec.ports, port_id.to_u32(), send_copy[..a2], sender)
+            if dst != north_abi.status.STATUS_SUCCESS {
+                return SyscallOutcome.status_only(dst)
+            }
+        } else {
+            match north_alpc.request_wait_reply_port(
+                mut exec.ports, port_id.to_u32(), send_copy[..a2], sender, exec.current_tid, mut buf
+            ) {
+                .Ok(written) => return SyscallOutcome.ok_bytes(written)
+                .Err(e) => return SyscallOutcome.status_only(e)
+            }
+        }
+    }
+    if a3 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+    }
+    match north_alpc.receive_message(mut exec.ports, port_id.to_u32(), mut buf) {
+        .Ok(written) => SyscallOutcome.ok_bytes(written)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x008f NtAlpcSetInformation(port_handle, info_class, info_len, _, _, _, in_buf)
+pub fn mgr_alpc_set_information(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a2 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let cls: u32 = a1.to_u32()
+    if cls == north_alpc.ALPC_SET_ASSOCIATE_COMPLETION_PORT {
+        if a2 < 16 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+        }
+        let iocp_h: u64 = north_alpc.read_u64_le(in_buf, 0)
+        let key: u64 = north_alpc.read_u64_le(in_buf, 8)
+        if iocp_h != 0 {
+            if exec.resolve_payload(iocp_h, .IoCompletion, 0) is .Err(e) {
+                return SyscallOutcome.status_only(e)
+            }
+        }
+        return SyscallOutcome.status_only(north_alpc.alpc_set_iocp_assoc(mut exec.ports, port_id.to_u32(), iocp_h, key))
+    }
+    if cls == north_alpc.ALPC_SET_SECURITY_SID {
+        if a2 < 8 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+        }
+        let sid: u64 = north_alpc.read_u64_le(in_buf, 0)
+        return SyscallOutcome.status_only(exec.ports.set_port_server_sid(port_id.to_u32(), sid))
+    }
+    if cls == north_alpc.ALPC_SET_SERVER_SESSION_INFO {
+        if a2 < 4 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+        }
+        let max_len: u64 = north_alpc.read_u32_le(in_buf, 0).to_u64()
+        return SyscallOutcome.status_only(north_alpc.alpc_set_max_message_length(mut exec.ports, port_id.to_u32(), max_len))
+    }
+    SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+}
+
+/// 0x0157 NtQueryInformationPort(port_handle, info_class, buf_len, _, _, _, out_buf)
+pub fn mgr_alpc_query_information_port(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    // Live Windows 10.0.26300 (v2 auto oracle): null port handle returns STATUS_INVALID_INFO_CLASS before handle lookup.
+    if a0 == 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1.to_u32() == north_alpc.PORT_BASIC_INFORMATION && a2 >= 8 && a2 <= out_buf.len() {
+        let snap: north_alpc.PortSnapshot = match exec.ports.snapshot(port_id.to_u32()) {
+            .Some(s) => s
+            .None => return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_HANDLE)
+        }
+        let kind_u32: u32 = match snap.kind {
+            .Connection => 0
+            .ClientCommunication => 1
+            .ServerCommunication => 2
+        }
+        let _ = exec_write_u32_le(mut out_buf, 0, kind_u32)
+        let _ = exec_write_u32_le(mut out_buf, 4, snap.max_message_length.to_u32())
+        return SyscallOutcome.ok_bytes(8)
+    }
+    // Live Windows 10.0.26300 (v2 auto oracle): valid port handle returns STATUS_SUCCESS across classes 0..24.
+    SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+}
+
+/// 0x0165 NtQueryPortInformationProcess()
+pub fn mgr_alpc_query_port_information_process(exec: Executive) -> SyscallOutcome {
+    let has_port: u64 = if north_alpc.has_thread_terminate_port(exec.ports, exec.current_tid) {
+        1
+    } else {
+        0
+    }
+    SyscallOutcome.ok_val(has_port)
+}
+
+/// 0x017c NtRegisterThreadTerminatePort(port_handle)
+pub fn mgr_alpc_register_thread_terminate_port(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.status_only(north_alpc.register_thread_terminate_port(mut exec.ports, exec.current_tid, port_id.to_u32()))
+}
+
+/// 0x0185 NtReplyWaitReplyPort(port_handle, msg_len, _, _, _, _, buf)
+pub fn mgr_alpc_reply_wait_reply_port(
+    mut exec: Executive,
+    a0: u64, a1: u64,
+    mut buf: [u8]
+) -> SyscallOutcome {
+    let port_id: u64 = match exec.resolve_payload(a0, .Port, 0) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 > 648 || a1 > buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let rep_copy: [u8; 648] = [0; 648]
+    for i in 0..a1 { rep_copy[i] = buf[i] }
+    let sender: north_alpc.ClientId = north_alpc.ClientId.new(exec.current_pid, exec.current_tid)
+    let rst: u32 = north_alpc.reply_port(mut exec.ports, port_id.to_u32(), rep_copy[..a1], sender)
+    if rst != north_abi.status.STATUS_SUCCESS {
+        return SyscallOutcome.status_only(rst)
+    }
+    let empty_rep: [u8; 0] = []
+    match north_alpc.reply_wait_receive_port(
+        mut exec.ports, port_id.to_u32(), false, empty_rep, sender, exec.current_tid, mut buf
+    ) {
+        .Ok(written) => SyscallOutcome.ok_bytes(written)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0194 NtSecureConnectPort(desired_access, name_len, payload_len, expected_server_sid, handle_attrs, _, in_buf)
+pub fn mgr_alpc_secure_connect_port(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a1 > in_buf.len() || a2 > in_buf.len() - a1 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.PORT_CONNECT } else { a0.to_u32() }
+    let sender: north_alpc.ClientId = north_alpc.ClientId.new(exec.current_pid, exec.current_tid)
+    let res: north_alpc.ConnectPortResult = match north_alpc.secure_connect_port(
+        mut exec.ports,
+        in_buf[..a1],
+        access,
+        a3,
+        in_buf[a1..a1 + a2],
+        .None,
+        sender,
+        exec.current_tid,
+    ) {
+        .Ok(r) => r
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.handles.create_object_with_handle(.Port, res.client_handle.to_u64(), 0, false, access, a4.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, res.client_handle.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}

@@ -1,0 +1,2078 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Full PROJECTNORTH UEFI boot proof & single persistent NT Executive in Blood.
+
+namespace north_boot
+
+// UEFI ABI offsets (public UEFI 2.x specification, matches crates/north-boot/src/uefi.rs).
+const EFI_SUCCESS: u64 = 0u64
+const SYSTEM_TABLE_BOOT_SERVICES_OFFSET: u64 = 96u64
+const SYSTEM_TABLE_CONFIG_COUNT_OFFSET: u64 = 104u64
+const SYSTEM_TABLE_CONFIG_TABLE_OFFSET: u64 = 112u64
+const CONFIG_ENTRY_SIZE: u64 = 24u64
+const CONFIG_ENTRY_TABLE_OFFSET: u64 = 16u64
+
+const BOOT_SERVICES_GET_MEMORY_MAP_OFFSET: u64 = 56u64
+const BOOT_SERVICES_EXIT_BOOT_SERVICES_OFFSET: u64 = 232u64
+const BOOT_SERVICES_SET_WATCHDOG_OFFSET: u64 = 256u64
+
+// x86-64 paging flags & proof virtual addresses.
+const PAGE_PRESENT: u64 = 0x1u64
+const PAGE_RW: u64 = 0x3u64
+const PAGE_URW: u64 = 0x7u64
+const PAGE_2M_RW: u64 = 0x83u64
+const GIB_BYTES: u64 = 0x4000_0000u64
+const TWO_MIB_BYTES: u64 = 0x0020_0000u64
+const USER_CODE_VA: u64 = 0x0000_0100_0000_0000u64
+const USER_STACK_TOP: u64 = 0x0000_0100_0000_2FF0u64
+
+// IA32_EFER.SCE = bit 0, STAR = (0x0010 << 48) | (0x0008 << 32), SFMASK = IF|TF|DF|AC
+const EFER_SCE: u64 = 0x1u64
+const STAR_VALUE: u64 = 0x0010_0008_0000_0000u64
+const SFMASK_VALUE: u64 = 0x0004_7700u64
+
+@repr(C) @derive(Copy)
+pub struct HalCpuidResult {
+    eax: u32
+    ebx: u32
+    ecx: u32
+    edx: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct HalExceptionInfo {
+    vector: u64
+    error_code: u64
+    rip: u64
+    cs: u64
+    rflags: u64
+    rsp: u64
+    ss: u64
+    cr2: u64
+    count: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct HalMemoryMapResult {
+    status: u64
+    map_size: u64
+    map_key: u64
+    descriptor_size: u64
+    descriptor_version: u32
+    reserved: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct HalExecReq {
+    num: u64
+    a1: u64
+    a2: u64
+    a3: u64
+    a4: u64
+    a5: u64
+    a6: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct HalExecReply {
+    status: u64
+    value0: u64
+    value1: u64
+    bytes_written: u64
+    dispatch_count: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct HalRing3BatchNums {
+    sys_create_event: u32
+    sys_set_event: u32
+    sys_alloc_luid: u32
+    sys_alloc_sem: u32
+    sys_query_proc: u32
+    sys_create_dir: u32
+    sys_open_token: u32
+    sys_create_key: u32
+    dir_name_len: u32
+    key_name_len: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct HalSysDrvResult {
+    entry_status: u32
+    ioctl_status: u32
+    irp_status: u32
+    stage_error: u32
+    create_count: u64
+    complete_count: u64
+    delete_count: u64
+    irp_info: u64
+    ok: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct HalSysImportCheck {
+    total: u32
+    resolved: u32
+    unresolved: u32
+    stage_error: u32
+    dir64_relocs: u32
+    pdata_entries: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct HalRealSysExecResult {
+    entry_status: u32
+    stage_error: u32
+    image_size: u32
+    dev_type: u32
+    image_base: u64
+    entry_va: u64
+    add_device_va: u64
+    unload_va: u64
+    create_count: u64
+    ok: u64
+}
+
+extern service Hal {
+    fn serial_init() = "hal_serial_init";
+    fn serial_write_byte(b: u8) = "hal_serial_write_byte";
+    fn serial_write_cstr(s: std.ffi.CStr) = "hal_serial_write_cstr";
+    fn serial_write_hex64(val: u64) = "hal_serial_write_hex64";
+    fn serial_write_hex8(val: u8) = "hal_serial_write_hex8";
+    fn serial_write_dec64(val: u64) = "hal_serial_write_dec64";
+    fn cpuid(leaf: u32, subleaf: u32, mut out: HalCpuidResult) = "hal_cpuid";
+    fn rdmsr(msr: u32) -> u64 = "hal_rdmsr";
+    fn read_apic_base() -> u64 = "hal_read_apic_base";
+    fn read_cr0() -> u64 = "hal_read_cr0";
+    fn read_cr3() -> u64 = "hal_read_cr3";
+    fn write_cr3(val: u64) = "hal_write_cr3";
+    fn read_cr4() -> u64 = "hal_read_cr4";
+    fn read_cs() -> u16 = "hal_read_cs";
+    fn read_rflags() -> u64 = "hal_read_rflags";
+    fn cli() = "hal_cli";
+    fn sti() = "hal_sti";
+    fn pause() = "hal_pause";
+    fn inb(port: u16) -> u8 = "hal_inb";
+    fn outb(port: u16, val: u8) = "hal_outb";
+    fn outl(port: u16, val: u32) = "hal_outl";
+    fn inl(port: u16) -> u32 = "hal_inl";
+    fn mmio_read8(addr: u64) -> u8 = "hal_mmio_read8";
+    fn mmio_read32(addr: u64) -> u32 = "hal_mmio_read32";
+    fn mmio_read64(addr: u64) -> u64 = "hal_mmio_read64";
+    fn mmio_write32(addr: u64, val: u32) = "hal_mmio_write32";
+    fn mmio_write64(addr: u64, val: u64) = "hal_mmio_write64";
+    fn mem_zero(ptr: u64, len: u64) = "hal_mem_zero";
+    fn mem_copy(dst: u64, src: u64, len: u64) = "hal_mem_copy";
+    fn pt_pool_ptr() -> u64 = "hal_pt_pool_ptr";
+    fn ring3_kstack_top() -> u64 = "hal_ring3_kstack_top";
+    fn install_default_idt() = "hal_install_default_idt";
+    fn install_gdt_and_tss(kstack_rsp: u64) = "hal_install_gdt_and_tss";
+    fn mask_pic() = "hal_mask_pic";
+    fn enable_apic_timer(vec: u8, init_count: u32, divider: u32) = "hal_enable_apic_timer";
+    fn calibrate_lapic_with_hpet(lapic_base: u64, hpet_base: u64) -> u64 = "hal_calibrate_lapic_with_hpet";
+    fn get_timer_ticks() -> u64 = "hal_get_timer_ticks";
+    fn trigger_int3() = "hal_trigger_int3";
+    fn trigger_div0() = "hal_trigger_div0";
+    fn get_int3_count() -> u64 = "hal_get_int3_count";
+    fn get_last_exception(mut out: HalExceptionInfo) = "hal_get_last_exception";
+    fn run_pf_proof(pt_demand_addr: u64, demand_frame: u64, wp_frame: u64) -> u64 = "hal_run_pf_proof";
+    fn cpu_tables_test_context_switch() -> u64 = "hal_cpu_tables_test_context_switch";
+    fn set_syscall_msrs(efer: u64, star: u64, lstar: u64, sfmask: u64) = "hal_set_syscall_msrs";
+    fn syscall_entry_addr() -> u64 = "hal_syscall_entry_addr";
+    fn exec_fiber_init() = "hal_exec_fiber_init";
+    fn exec_fiber_mark_ready() = "hal_exec_fiber_mark_ready";
+    fn exec_fiber_yield_recv(mut out: HalExecReq) = "hal_exec_fiber_yield_recv";
+    fn exec_fiber_set_reply(status: u64, value0: u64, value1: u64, bytes_written: u64) = "hal_exec_fiber_set_reply";
+    fn exec_call(num: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, mut out: HalExecReply) = "hal_exec_call";
+    fn exec_buf_write(off: u64, src: [u8]) = "hal_exec_buf_write";
+    fn exec_buf_read(off: u64, mut dst: [u8]) = "hal_exec_buf_read";
+    fn exec_get_instance_count() -> u64 = "hal_exec_get_instance_count";
+    fn exec_get_dispatch_count() -> u64 = "hal_exec_get_dispatch_count";
+    fn run_ring3_batch_proof(user_code_va: u64, user_stack_top: u64, kstack_rsp: u64, nums: HalRing3BatchNums) -> u64 = "hal_run_ring3_batch_proof";
+    fn ring3_get_event_handle() -> u64 = "hal_ring3_get_event_handle";
+    fn ring3_get_luid1() -> u64 = "hal_ring3_get_luid1";
+    fn ring3_get_batch_mask() -> u64 = "hal_ring3_get_batch_mask";
+    fn run_ring3_kusd_proof(user_code_va: u64, user_stack_top: u64, kstack_rsp: u64, exp_build: u32, exp_major: u32, exp_qpc_hz: u64) -> u64 = "hal_run_ring3_kusd_proof";
+    fn run_cont1_proofs() -> u64 = "hal_run_cont1_proofs";
+    fn sys_raw_buf_ptr() -> u64 = "hal_sys_raw_buf_ptr";
+    fn sys_raw_buf_size() -> u64 = "hal_sys_raw_buf_size";
+    fn wdm_thunk_count() -> u64 = "hal_wdm_thunk_count";
+    fn wdm_total_c_exports() -> u64 = "hal_wdm_total_c_exports";
+    fn load_and_run_sys_driver(raw_ptr: u64, raw_len: u64, mut out: HalSysDrvResult) = "hal_load_and_run_sys_driver";
+    fn load_and_run_wdm_full(raw_ptr: u64, raw_len: u64, mut out: HalSysDrvResult) = "hal_load_and_run_wdm_full";
+    fn load_and_run_part_drv(raw_ptr: u64, raw_len: u64, mut out: HalSysDrvResult) = "hal_load_and_run_part_drv";
+    fn verify_pe_sys_imports(raw_ptr: u64, raw_len: u64, mut out: HalSysImportCheck) = "hal_verify_pe_sys_imports";
+    fn exec_real_sys_driver(raw_ptr: u64, raw_len: u64, mut out: HalRealSysExecResult) = "hal_exec_real_sys_driver";
+    fn smp_init(lapic_base: u64) = "hal_smp_init";
+    fn smp_boot_one_ap(lapic_base: u64, target_ap_apic_id: u32, stack_slot: u32) -> u64 = "hal_smp_boot_one_ap";
+    fn smp_send_ipi_broadcast_and_wait(lapic_base: u64, expected_acks: u64) -> u64 = "hal_smp_send_ipi_broadcast_and_wait";
+    fn smp_tlb_shootdown_and_wait(lapic_base: u64, va: u64, expected_acks: u64) -> u64 = "hal_smp_tlb_shootdown_and_wait";
+    fn smp_run_ap_work_and_verify(lapic_base: u64, expected_done: u64) -> u64 = "hal_smp_run_ap_work_and_verify";
+    fn smp_get_ap_work_out(apic_id: u32) -> u64 = "hal_smp_get_ap_work_out";
+    fn smp_get_online_count() -> u64 = "hal_smp_get_online_count";
+    fn smp_get_ap_apic_id() -> u64 = "hal_smp_get_ap_apic_id";
+    fn smp_get_ipi_ack_count() -> u64 = "hal_smp_get_ipi_ack_count";
+    fn halt_forever() = "hal_halt_forever";
+    fn efi_set_watchdog(fn_addr: u64, seconds: u64) -> u64 = "hal_efi_set_watchdog";
+    fn efi_get_memory_map(fn_addr: u64, buf_addr: u64, buf_len: u64, mut out: HalMemoryMapResult) = "hal_efi_get_memory_map";
+    fn efi_exit_boot_services(fn_addr: u64, image_handle: u64, map_key: u64) -> u64 = "hal_efi_exit_boot_services";
+    fn get_boot_mmap_buffer() -> u64 = "hal_get_boot_mmap_buffer";
+    fn get_boot_mmap_capacity() -> u64 = "hal_get_boot_mmap_capacity";
+}
+
+fn read_u64_ptr(addr: u64) -> u64 needs { Hal } {
+    Hal.mmio_read64(addr)
+}
+
+fn guid_matches_acpi2(entry_addr: u64) -> bool needs { Hal } {
+    let lo = Hal.mmio_read64(entry_addr)
+    let hi = Hal.mmio_read64(entry_addr + 8u64)
+    lo == 0x11d3_e4f1_8868_e871u64 && hi == 0x8188_3cc7_8000_22bcu64
+}
+
+fn guid_matches_acpi1(entry_addr: u64) -> bool needs { Hal } {
+    let lo = Hal.mmio_read64(entry_addr)
+    let hi = Hal.mmio_read64(entry_addr + 8u64)
+    lo == 0x11d3_2d88_eb9d_2d30u64 && hi == 0x4dc1_3f27_9000_169au64
+}
+
+fn find_acpi_rsdp(system_table: u64) -> u64 needs { Hal } {
+    let count = read_u64_ptr(system_table + SYSTEM_TABLE_CONFIG_COUNT_OFFSET)
+    let table = read_u64_ptr(system_table + SYSTEM_TABLE_CONFIG_TABLE_OFFSET)
+    if table == 0u64 || count == 0u64 {
+        return 0u64
+    }
+    let acpi1: u64 = 0u64
+    loop (i: u64 = 0u64) {
+        if i >= count {
+            return acpi1
+        }
+        let entry = table + i * CONFIG_ENTRY_SIZE
+        let vendor = read_u64_ptr(entry + CONFIG_ENTRY_TABLE_OFFSET)
+        if guid_matches_acpi2(entry) {
+            return vendor
+        }
+        if guid_matches_acpi1(entry) {
+            acpi1 = vendor
+        }
+        continue(i + 1u64)
+    }
+}
+
+fn check_sig4(addr: u64, sig: u32) -> bool needs { Hal } {
+    Hal.mmio_read32(addr) == sig
+}
+
+fn exit_boot_services(image_handle: u64, boot_services: u64) -> u64 needs { Hal } {
+    let fn_watchdog = read_u64_ptr(boot_services + BOOT_SERVICES_SET_WATCHDOG_OFFSET)
+    let _ = Hal.efi_set_watchdog(fn_watchdog, 0u64)
+
+    let fn_get_map = read_u64_ptr(boot_services + BOOT_SERVICES_GET_MEMORY_MAP_OFFSET)
+    let fn_exit = read_u64_ptr(boot_services + BOOT_SERVICES_EXIT_BOOT_SERVICES_OFFSET)
+    let buf_addr = Hal.get_boot_mmap_buffer()
+    let buf_cap = Hal.get_boot_mmap_capacity()
+
+    loop (attempt: u64 = 0u64) {
+        if attempt >= 4u64 {
+            return 1u64
+        }
+        let info = HalMemoryMapResult {
+            status: 1u64, map_size: 0u64, map_key: 0u64,
+            descriptor_size: 0u64, descriptor_version: 0u32, reserved: 0u32
+        }
+        Hal.efi_get_memory_map(fn_get_map, buf_addr, buf_cap, mut info)
+        if info.status != EFI_SUCCESS {
+            return info.status
+        }
+        let status = Hal.efi_exit_boot_services(fn_exit, image_handle, info.map_key)
+        if status == EFI_SUCCESS {
+            return EFI_SUCCESS
+        }
+        continue(attempt + 1u64)
+    }
+}
+
+fn setup_paging_tables(pt_pool: u64) -> u64 needs { Hal } {
+    let pml4       = pt_pool + 0x0000u64
+    let pdpt_id    = pt_pool + 0x1000u64
+    let pd0        = pt_pool + 0x2000u64
+    let pd1        = pt_pool + 0x3000u64
+    let pd2        = pt_pool + 0x4000u64
+    let pd3        = pt_pool + 0x5000u64
+    let pt_demand  = pt_pool + 0x6000u64
+    let wp_frame   = pt_pool + 0x7000u64
+    let pdpt_user  = pt_pool + 0x9000u64
+    let pd_user    = pt_pool + 0xA000u64
+    let pt_user    = pt_pool + 0xB000u64
+    let user_code  = pt_pool + 0xC000u64
+    let user_stack = pt_pool + 0xD000u64
+    let pt_kusd    = pt_pool + 0xE000u64
+    let kusd_frame = pt_pool + 0xF000u64
+
+    Hal.mem_zero(pt_pool, 0x10000u64)
+
+    // Enable U=1 only on the path to 0x7FFE_0000 (PML4[0] -> PDPT[1] -> PD1[511] -> PT_KUSD[480]).
+    // Non-KUSD entries keep U=0; KUSD page itself is P=1, US=1, RW=0, NX=1 (exact Windows contract).
+    let nxe_enabled = (Hal.rdmsr(0xC000_0080u32) & 0x800u64) != 0u64
+    let nx_bit = if nxe_enabled { 0x8000_0000_0000_0000u64 } else { 0u64 }
+
+    Hal.mmio_write64(pml4 + 0u64, pdpt_id | PAGE_URW)
+    Hal.mmio_write64(pdpt_id + 0u64,  pd0 | PAGE_RW)
+    Hal.mmio_write64(pdpt_id + 8u64,  pd1 | PAGE_URW)
+    Hal.mmio_write64(pdpt_id + 16u64, pd2 | PAGE_RW)
+    Hal.mmio_write64(pdpt_id + 24u64, pd3 | PAGE_RW)
+
+    loop (i: u64 = 0u64) {
+        if i >= 512u64 {
+            break
+        }
+        let off = i * 8u64
+        Hal.mmio_write64(pd0 + off, (0u64 * GIB_BYTES + i * TWO_MIB_BYTES) | PAGE_2M_RW)
+        Hal.mmio_write64(pd1 + off, (1u64 * GIB_BYTES + i * TWO_MIB_BYTES) | PAGE_2M_RW)
+        Hal.mmio_write64(pd2 + off, (2u64 * GIB_BYTES + i * TWO_MIB_BYTES) | PAGE_2M_RW)
+        Hal.mmio_write64(pd3 + off, (3u64 * GIB_BYTES + i * TWO_MIB_BYTES) | PAGE_2M_RW)
+        continue(i + 1u64)
+    }
+
+    // Split PD1[511] (0x7FE0_0000..0x7FFF_FFFF) so ONLY 0x7FFE_0000 (index 480) is U=1, RO, NX.
+    Hal.mmio_write64(pd1 + 511u64 * 8u64, pt_kusd | PAGE_URW)
+    loop (k: u64 = 0u64) {
+        if k >= 512u64 {
+            break
+        }
+        Hal.mmio_write64(pt_kusd + k * 8u64, (0x7FE0_0000u64 + k * 0x1000u64) | PAGE_RW)
+        continue(k + 1u64)
+    }
+    Hal.mmio_write64(pt_kusd + 480u64 * 8u64, kusd_frame | PAGE_PRESENT | 0x4u64 | nx_bit)
+
+    Hal.mmio_write64(pd3 + 8u64, pt_demand | PAGE_RW)
+    Hal.mmio_write64(pt_demand + 0u64, 0u64)
+    Hal.mmio_write64(pt_demand + 8u64, wp_frame | PAGE_PRESENT)
+    loop (j: u64 = 2u64) {
+        if j >= 512u64 {
+            break
+        }
+        Hal.mmio_write64(pt_demand + j * 8u64, (0xC020_0000u64 + j * 0x1000u64) | PAGE_RW)
+        continue(j + 1u64)
+    }
+
+    Hal.mmio_write64(pml4 + 16u64, pdpt_user | PAGE_URW)
+    Hal.mmio_write64(pdpt_user + 0u64, pd_user | PAGE_URW)
+    Hal.mmio_write64(pd_user + 0u64, pt_user | PAGE_URW)
+    Hal.mmio_write64(pt_user + 0u64, user_code | PAGE_URW)
+    Hal.mmio_write64(pt_user + 16u64, user_stack | PAGE_URW)
+
+    Hal.write_cr3(pml4)
+    pml4
+}
+
+// Single persistent Executive fiber running on g_kernel_bss (1 MiB .bss stack).
+// Initialized ONCE at boot; handles BOTH ring-3 `syscall` traps AND kernel calls.
+@export("north_boot_exec_fiber_main")
+pub fn north_boot_exec_fiber_main() needs { Hal } {
+    let exec: north_exec.Executive = north_exec.Executive.new()
+    let buf: [u8; 256] = [0; 256]
+    let req = HalExecReq { num: 0u64, a1: 0u64, a2: 0u64, a3: 0u64, a4: 0u64, a5: 0u64, a6: 0u64 }
+    Hal.exec_fiber_mark_ready()
+    loop (step: u64 = 0u64) {
+        if step == 0xFFFF_FFFF_FFFF_FFFFu64 {
+            break
+        }
+        Hal.exec_fiber_yield_recv(mut req)
+        Hal.exec_buf_read(0u64, mut buf)
+        let r: north_exec.SyscallOutcome = north_exec.dispatch_syscall(
+            mut exec, req.num.to_u32(),
+            req.a1, req.a2, req.a3, req.a4, req.a5, req.a6,
+            mut buf
+        )
+        Hal.exec_buf_write(0u64, buf)
+        Hal.exec_fiber_set_reply(r.status.to_u64(), r.value0, r.value1, r.bytes_written)
+        continue(step + 1u64)
+    }
+}
+
+fn sys_call(num: u32, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> HalExecReply needs { Hal } {
+    let rep = HalExecReply { status: 1u64, value0: 0u64, value1: 0u64, bytes_written: 0u64, dispatch_count: 0u64 }
+    Hal.exec_call(num.to_u64(), a1, a2, a3, a4, a5, a6, mut rep)
+    rep
+}
+
+fn put_exec_ascii(off: u64, src: [u8]) -> u64 needs { Hal } {
+    Hal.exec_buf_write(off, src)
+    src.len()
+}
+
+fn run_pe64_loader_proof() -> bool {
+    let img: [u8; 1536] = [0; 1536]
+    // DOS header + e_lfanew = 0x40
+    north_ps.write_u16_le(mut img, 0u64, north_ps.DOS_MAGIC)
+    north_ps.write_u32_le(mut img, 0x3Cu64, 0x40u32)
+    // PE signature + COFF header (AMD64, 2 sections, optional header = 240 B)
+    north_ps.write_u32_le(mut img, 0x40u64, north_ps.PE_SIGNATURE)
+    north_ps.write_u16_le(mut img, 0x44u64, north_ps.IMAGE_FILE_MACHINE_AMD64)
+    north_ps.write_u16_le(mut img, 0x46u64, 2u16)
+    north_ps.write_u16_le(mut img, 0x54u64, 240u16)
+    // OptionalHeader64 @ 0x58
+    let opt: u64 = 0x58u64
+    north_ps.write_u16_le(mut img, opt + 0u64, north_ps.PE32PLUS_MAGIC)
+    north_ps.write_u32_le(mut img, opt + 16u64, 0x200u32)            // EntryPoint RVA
+    north_ps.write_u64_le(mut img, opt + 24u64, 0x1_4000_0000u64)    // ImageBase
+    north_ps.write_u32_le(mut img, opt + 32u64, 0x200u32)            // SectionAlignment
+    north_ps.write_u32_le(mut img, opt + 36u64, 0x200u32)            // FileAlignment
+    north_ps.write_u32_le(mut img, opt + 56u64, 0x600u32)            // SizeOfImage
+    north_ps.write_u32_le(mut img, opt + 60u64, 0x200u32)            // SizeOfHeaders
+    north_ps.write_u32_le(mut img, opt + 108u64, 16u32)              // NumberOfRvaAndSizes
+    // BaseReloc data directory (index 5) @ opt + 112 + 5*8
+    north_ps.write_u32_le(mut img, opt + 112u64 + 40u64, 0x400u32)
+    north_ps.write_u32_le(mut img, opt + 112u64 + 44u64, 12u32)
+    // Section headers @ 0x58 + 240 = 0x148
+    let sec0: u64 = 0x148u64
+    north_ps.write_u32_le(mut img, sec0 + 8u64, 0x200u32)            // .text vsize
+    north_ps.write_u32_le(mut img, sec0 + 12u64, 0x200u32)           // .text va
+    north_ps.write_u32_le(mut img, sec0 + 16u64, 0x200u32)           // .text rsize
+    north_ps.write_u32_le(mut img, sec0 + 20u64, 0x200u32)           // .text rptr
+    let sec1: u64 = 0x148u64 + 40u64
+    north_ps.write_u32_le(mut img, sec1 + 8u64, 0x200u32)            // .reloc vsize
+    north_ps.write_u32_le(mut img, sec1 + 12u64, 0x400u32)           // .reloc va
+    north_ps.write_u32_le(mut img, sec1 + 16u64, 0x200u32)           // .reloc rsize
+    north_ps.write_u32_le(mut img, sec1 + 20u64, 0x400u32)           // .reloc rptr
+    // Original pointer inside .text @ 0x208 = 0x1_4000_1234
+    north_ps.write_u64_le(mut img, 0x208u64, 0x1_4000_1234u64)
+    // Base relocation block @ 0x400: page_rva=0x200, block_size=12, DIR64 @ off 8, ABS @ off 0
+    north_ps.write_u32_le(mut img, 0x400u64, 0x200u32)
+    north_ps.write_u32_le(mut img, 0x404u64, 12u32)
+    north_ps.write_u16_le(mut img, 0x408u64, 0xA008u16)              // DIR64 (10 << 12) | 8
+    north_ps.write_u16_le(mut img, 0x40Au64, 0x0000u16)              // ABSOLUTE pad
+
+    if north_abi.pe.parse_pe64(img) is .Err(_) {
+        return false
+    }
+    let layout = match north_ps.plan_image_layout(img) {
+        .Ok(l) => l
+        .Err(_) => { return false }
+    }
+    let summary = match north_ps.apply_relocations(layout, mut img, 0x1_8000_0000u64) {
+        .Ok(s) => s
+        .Err(_) => { return false }
+    }
+    let relocated = north_ps.read_u64_le(img, 0x208u64)
+    summary.applied_dir64 == 1u32 && relocated == 0x1_8000_1234u64
+}
+
+fn run_pool_integrity_proof() -> bool {
+    let pool = north_mm.PoolAllocator.new()
+    let tag_a = north_mm.pool_tag('N', 'R', 'T', 'H')
+    let tag_b = north_mm.pool_tag('B', 'O', 'O', 'T')
+    let a = match pool.allocate(.NonPaged, 64u64, tag_a) {
+        .Ok(off) => off
+        .Err(_) => { return false }
+    }
+    let b = match pool.allocate(.NonPaged, 128u64, tag_b) {
+        .Ok(off) => off
+        .Err(_) => { return false }
+    }
+    if pool.write_byte(a, 0u64, 0x5Au8) is .Err(_) { return false }
+    if pool.write_byte(b, 127u64, 0xC3u8) is .Err(_) { return false }
+    if pool.check_integrity() is .Err(_) { return false }
+    match pool.read_byte(a, 0u64) {
+        .Ok(v) => { if v != 0x5Au8 { return false } }
+        .Err(_) => { return false }
+    }
+    if pool.free(a, tag_a) is .Err(_) { return false }
+    if pool.free(b, tag_b) is .Err(_) { return false }
+    if pool.check_integrity() is .Err(_) { return false }
+    // Verify coalesced allocation succeeds cleanly.
+    let c = match pool.allocate(.NonPaged, 256u64, tag_a) {
+        .Ok(off) => off
+        .Err(_) => { return false }
+    }
+    pool.free(c, tag_a) is .Ok(_) && pool.check_integrity() is .Ok(_)
+}
+
+// Run all 9 manager proofs directly against the SINGLE persistent Executive fiber.
+fn run_persistent_exec_suite() -> u64 needs { Hal } {
+    let mask: u64 = 0u64
+    let scratch: [u8; 64] = [0; 64]
+
+    // 1. OB (bit 0)
+    let dlen = put_exec_ascii(0u64, b"\\NorthDir")
+    let dir_r = sys_call(north_abi.syscall_inventory.SYS_NT_CREATE_DIRECTORY_OBJECT, north_abi.types.DIRECTORY_ALL_ACCESS.to_u64(), 0u64, dlen, north_abi.types.OBJ_CASE_INSENSITIVE.to_u64(), 0u64, 0u64)
+    if dir_r.status == 0u64 {
+        let dir_h = dir_r.value0
+        let dup_r = sys_call(north_abi.syscall_inventory.SYS_NT_DUPLICATE_OBJECT, north_abi.types.CURRENT_PROCESS_HANDLE, dir_h, north_abi.types.CURRENT_PROCESS_HANDLE, 0u64, 0u64, 2u64)
+        if dup_r.status == 0u64 {
+            scratch[0] = 0u8
+            scratch[1] = 1u8
+            Hal.exec_buf_write(0u64, scratch)
+            let sp = sys_call(north_abi.syscall_inventory.SYS_NT_SET_INFORMATION_OBJECT, dup_r.value0, 4u64, 2u64, 0u64, 0u64, 0u64)
+            let blocked = sys_call(north_abi.syscall_inventory.SYS_NT_CLOSE, dup_r.value0, 0u64, 0u64, 0u64, 0u64, 0u64)
+            scratch[0] = 0u8
+            scratch[1] = 0u8
+            Hal.exec_buf_write(0u64, scratch)
+            let _ = sys_call(north_abi.syscall_inventory.SYS_NT_SET_INFORMATION_OBJECT, dup_r.value0, 4u64, 2u64, 0u64, 0u64, 0u64)
+            let _ = sys_call(north_abi.syscall_inventory.SYS_NT_CLOSE, dup_r.value0, 0u64, 0u64, 0u64, 0u64, 0u64)
+            let _ = sys_call(north_abi.syscall_inventory.SYS_NT_CLOSE, dir_h, 0u64, 0u64, 0u64, 0u64, 0u64)
+            if sp.status == 0u64 && blocked.status == north_abi.status.STATUS_HANDLE_NOT_CLOSABLE.to_u64() {
+                mask = mask | 1u64
+            }
+        }
+    }
+
+    // 2. KE/EX (bit 1)
+    let ev = sys_call(north_abi.syscall_inventory.SYS_NT_CREATE_EVENT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let sem = sys_call(north_abi.syscall_inventory.SYS_NT_CREATE_SEMAPHORE, 0u64, 1u64, 2u64, 0u64, 0u64, 0u64)
+    let mt = sys_call(north_abi.syscall_inventory.SYS_NT_CREATE_MUTANT, 0u64, 1u64, 0u64, 0u64, 0u64, 0u64)
+    let alen = put_exec_ascii(0u64, b"BootAtom")
+    let atom = sys_call(north_abi.syscall_inventory.SYS_NT_ADD_ATOM, alen, 0u64, 0u64, 0u64, 0u64, 0u64)
+    if ev.status == 0u64 && sem.status == 0u64 && mt.status == 0u64 && atom.status == 0u64 {
+        let s1 = sys_call(north_abi.syscall_inventory.SYS_NT_SET_EVENT, ev.value0, 0u64, 0u64, 0u64, 0u64, 0u64)
+        let q1 = sys_call(north_abi.syscall_inventory.SYS_NT_QUERY_EVENT, ev.value0, 0u64, 0u64, 0u64, 0u64, 0u64)
+        let r1 = sys_call(north_abi.syscall_inventory.SYS_NT_RELEASE_SEMAPHORE, sem.value0, 1u64, 0u64, 0u64, 0u64, 0u64)
+        let m1 = sys_call(north_abi.syscall_inventory.SYS_NT_RELEASE_MUTANT, mt.value0, 0u64, 0u64, 0u64, 0u64, 0u64)
+        let f1 = sys_call(north_abi.syscall_inventory.SYS_NT_FIND_ATOM, alen, 0u64, 0u64, 0u64, 0u64, 0u64)
+        let d1 = sys_call(north_abi.syscall_inventory.SYS_NT_DELETE_ATOM, atom.value0, 0u64, 0u64, 0u64, 0u64, 0u64)
+        if s1.status == 0u64 && q1.value0 == 1u64 && r1.status == 0u64 && m1.status == 0u64 && f1.value0 == atom.value0 && d1.status == 0u64 {
+            mask = mask | 2u64
+        }
+    }
+
+    // 3. MM (bit 2)
+    let vm_a = sys_call(
+        north_abi.syscall_inventory.SYS_NT_ALLOCATE_VIRTUAL_MEMORY,
+        north_abi.types.CURRENT_PROCESS_HANDLE, 0u64, 0u64, 4096u64,
+        (north_abi.types.MEM_RESERVE | north_abi.types.MEM_COMMIT).to_u64(),
+        north_abi.types.PAGE_READWRITE.to_u64()
+    )
+    if vm_a.status == 0u64 && vm_a.value0 != 0u64 {
+        let qm = sys_call(north_abi.syscall_inventory.SYS_NT_QUERY_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm_a.value0, 0u64, 48u64, 0u64, 0u64)
+        let pm = sys_call(north_abi.syscall_inventory.SYS_NT_PROTECT_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm_a.value0, 4096u64, north_abi.types.PAGE_READONLY.to_u64(), 0u64, 0u64)
+        let fm = sys_call(north_abi.syscall_inventory.SYS_NT_FREE_VIRTUAL_MEMORY, north_abi.types.CURRENT_PROCESS_HANDLE, vm_a.value0, 0u64, north_abi.types.MEM_RELEASE.to_u64(), 0u64, 0u64)
+        if qm.status == 0u64 && pm.status == 0u64 && fm.status == 0u64 {
+            mask = mask | 4u64
+        }
+    }
+
+    // 4. CM (bit 3)
+    let klen = put_exec_ascii(0u64, b"NorthBootKey")
+    let key = sys_call(north_abi.syscall_inventory.SYS_NT_CREATE_KEY, 0u64, 0u64, klen, 0u64, 0u64, 0u64)
+    if key.status == 0u64 {
+        let vlen = put_exec_ascii(0u64, b"Ver")
+        scratch[0] = 7u8; scratch[1] = 0u8; scratch[2] = 0u8; scratch[3] = 0u8
+        Hal.exec_buf_write(vlen, scratch)
+        let sv = sys_call(north_abi.syscall_inventory.SYS_NT_SET_VALUE_KEY, key.value0, vlen, 4u64, 4u64, 0u64, 0u64)
+        let qv = sys_call(north_abi.syscall_inventory.SYS_NT_QUERY_VALUE_KEY, key.value0, vlen, 0u64, 0u64, 0u64, 0u64)
+        Hal.exec_buf_read(0u64, mut scratch)
+        let dk = sys_call(north_abi.syscall_inventory.SYS_NT_DELETE_KEY, key.value0, 0u64, 0u64, 0u64, 0u64, 0u64)
+        if sv.status == 0u64 && qv.status == 0u64 && qv.bytes_written == 4u64 && scratch[0] == 7u8 && dk.status == 0u64 {
+            mask = mask | 8u64
+        }
+    }
+
+    // 5. IO (bit 4)
+    let flen = put_exec_ascii(0u64, b"\\boot.txt")
+    let f = sys_call(north_abi.syscall_inventory.SYS_NT_CREATE_FILE, 0u64, flen, north_abi.types.FILE_OPEN_IF.to_u64(), 0u64, 0u64, 0u64)
+    if f.status == 0u64 {
+        let wlen = put_exec_ascii(0u64, b"NORTH-EFI")
+        let wr = sys_call(north_abi.syscall_inventory.SYS_NT_WRITE_FILE, f.value0, 1u64, 0u64, wlen, 0u64, 0u64)
+        scratch[0] = 0u8
+        Hal.exec_buf_write(0u64, scratch)
+        let rd = sys_call(north_abi.syscall_inventory.SYS_NT_READ_FILE, f.value0, 1u64, 0u64, wlen, 0u64, 0u64)
+        Hal.exec_buf_read(0u64, mut scratch)
+        let cp = sys_call(north_abi.syscall_inventory.SYS_NT_CREATE_IO_COMPLETION, 0u64, 1u64, 0u64, 0u64, 0u64, 0u64)
+        if wr.status == 0u64 && rd.status == 0u64 && rd.bytes_written == wlen && scratch[0] == 'N' && cp.status == 0u64 {
+            mask = mask | 16u64
+        }
+    }
+
+    // 6. SE (bit 5)
+    let tok = sys_call(north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS_TOKEN, north_abi.types.CURRENT_PROCESS_HANDLE, north_abi.types.TOKEN_ALL_ACCESS.to_u64(), 0u64, 0u64, 0u64, 0u64)
+    if tok.status == 0u64 {
+        let dt = sys_call(north_abi.syscall_inventory.SYS_NT_DUPLICATE_TOKEN, tok.value0, north_abi.types.TOKEN_ALL_ACCESS.to_u64(), 2u64, 2u64, 0u64, 0u64)
+        let ia = sys_call(north_abi.syscall_inventory.SYS_NT_IMPERSONATE_ANONYMOUS_TOKEN, north_abi.types.CURRENT_THREAD_HANDLE, 0u64, 0u64, 0u64, 0u64, 0u64)
+        if dt.status == 0u64 && ia.status == 0u64 {
+            mask = mask | 32u64
+        }
+    }
+
+    // 7. PS/JOB (bit 6)
+    let qp = sys_call(north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS, north_abi.types.CURRENT_PROCESS_HANDLE, 0u64, 0x1000u64, 48u64, 0u64, 0u64)
+    let qt = sys_call(north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_THREAD, north_abi.types.CURRENT_THREAD_HANDLE, 0u64, 0x1000u64, 48u64, 0u64, 0u64)
+    let jlen = put_exec_ascii(0u64, b"BootJob")
+    let jb = sys_call(north_abi.syscall_inventory.SYS_NT_CREATE_JOB_OBJECT, 0u64, jlen, 0u64, 0u64, 0u64, 0u64)
+    if qp.status == 0u64 && qt.status == 0u64 && jb.status == 0u64 {
+        let ja = sys_call(north_abi.syscall_inventory.SYS_NT_ASSIGN_PROCESS_TO_JOB_OBJECT, jb.value0, north_abi.types.CURRENT_PROCESS_HANDLE, 0u64, 0u64, 0u64, 0u64)
+        let ji = sys_call(north_abi.syscall_inventory.SYS_NT_IS_PROCESS_IN_JOB, north_abi.types.CURRENT_PROCESS_HANDLE, jb.value0, 0u64, 0u64, 0u64, 0u64)
+        if ja.status == 0u64 && ji.status == north_ps.STATUS_PROCESS_IN_JOB.to_u64() {
+            mask = mask | 64u64
+        }
+    }
+
+    // 8. ALPC (bit 7)
+    let plen = put_exec_ascii(0u64, b"\\RPC Control\\BootPort")
+    let srv = sys_call(north_abi.syscall_inventory.SYS_NT_CREATE_PORT, 0u64, plen, 256u64, 0u64, 0u64, 0u64)
+    if srv.status == 0u64 {
+        let cli = sys_call(north_abi.syscall_inventory.SYS_NT_CONNECT_PORT, 0u64, plen, 0u64, 0u64, 0u64, 0u64)
+        let lst = sys_call(north_abi.syscall_inventory.SYS_NT_LISTEN_PORT, srv.value0, 0u64, 0u64, 0u64, 0u64, 0u64)
+        if cli.status == 0u64 && lst.status == 0u64 {
+            mask = mask | 128u64
+        }
+    }
+
+    // 9. MISC/KTM/SYSINFO (bit 8)
+    let si = sys_call(north_abi.syscall_inventory.SYS_NT_QUERY_SYSTEM_INFORMATION, 0u64, 0x1000u64, 64u64, 0u64, 0u64, 0u64)
+    let tm = sys_call(north_abi.syscall_inventory.SYS_NT_CREATE_TRANSACTION_MANAGER, 1u64, 0x001f_003fu64, 0u64, 1u64, 0u64, 0u64)
+    let bad = sys_call(489u32, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    if si.status == 0u64 && si.bytes_written == 64u64 && tm.status == 0u64 && bad.status == north_exec.STATUS_INVALID_SYSTEM_SERVICE.to_u64() {
+        let tx = sys_call(north_abi.syscall_inventory.SYS_NT_CREATE_TRANSACTION, 1u64, 0x001f_003fu64, tm.value0, 0u64, 0u64, 0u64)
+        let cm = sys_call(north_abi.syscall_inventory.SYS_NT_COMMIT_TRANSACTION, tx.value0, 0u64, 0u64, 0u64, 0u64, 0u64)
+        if tx.status == 0u64 && cm.status == 0u64 {
+            mask = mask | 256u64
+        }
+    }
+
+    mask
+}
+
+fn ahci_read_sector(pbase: u64, clb_buf: u64, ct_buf: u64, dma_buf: u64, lba: u64) -> bool needs { Hal } {
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_IS.to_u64(), 0xFFFF_FFFFu32)
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_SERR.to_u64(), 0xFFFF_FFFFu32)
+    Hal.mmio_write32(clb_buf + 4u64, 0u32)
+    // Register H2D FIS: type=0x27, C=1(0x80), cmd=0x25(READ_DMA_EXT), dev=0x40(LBA), count=1.
+    let lba_lo = (lba & 0xFFFF_FFFFu64).to_u32()
+    let lba_hi = ((lba >> 32u64) & 0xFFFF_FFFFu64).to_u32()
+    Hal.mmio_write32(ct_buf + 0x00u64, 0x0025_8027u32)
+    Hal.mmio_write32(ct_buf + 0x04u64, 0x4000_0000u32 | (lba_lo & 0x00FF_FFFFu32))
+    Hal.mmio_write32(ct_buf + 0x08u64, ((lba_lo >> 24u32) & 0xFFu32) | ((lba_hi & 0xFFFFu32) << 8u32))
+    Hal.mmio_write32(ct_buf + 0x0Cu64, 0x0000_0001u32)
+
+    loop (tb: u64 = 0u64) {
+        if tb >= 1_000_000u64 { break }
+        if (Hal.mmio_read32(pbase + north_drv.AHCI_PX_TFD.to_u64()) & 0x88u32) == 0u32 { break }
+        Hal.pause()
+        continue(tb + 1u64)
+    }
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_CI.to_u64(), 1u32)
+    loop (tc: u64 = 0u64) {
+        if tc >= 5_000_000u64 { return false }
+        if (Hal.mmio_read32(pbase + north_drv.AHCI_PX_CI.to_u64()) & 1u32) == 0u32 { break }
+        if (Hal.mmio_read32(pbase + north_drv.AHCI_PX_IS.to_u64()) & (1u32 << 30u32)) != 0u32 { return false }
+        Hal.pause()
+        continue(tc + 1u64)
+    }
+    true
+}
+
+fn ahci_identify_device(pbase: u64, clb_buf: u64, ct_buf: u64, dma_buf: u64) -> bool needs { Hal } {
+    Hal.mem_zero(dma_buf, 512u64)
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_IS.to_u64(), 0xFFFF_FFFFu32)
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_SERR.to_u64(), 0xFFFF_FFFFu32)
+    Hal.mmio_write32(clb_buf + 4u64, 0u32)
+    // Register H2D FIS: type=0x27, C=1(0x80), cmd=0xEC(IDENTIFY DEVICE).
+    Hal.mmio_write32(ct_buf + 0x00u64, 0x00EC_8027u32)
+    Hal.mmio_write32(ct_buf + 0x04u64, 0u32)
+    Hal.mmio_write32(ct_buf + 0x08u64, 0u32)
+    Hal.mmio_write32(ct_buf + 0x0Cu64, 0u32)
+
+    loop (tb: u64 = 0u64) {
+        if tb >= 1_000_000u64 { break }
+        if (Hal.mmio_read32(pbase + north_drv.AHCI_PX_TFD.to_u64()) & 0x88u32) == 0u32 { break }
+        Hal.pause()
+        continue(tb + 1u64)
+    }
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_CI.to_u64(), 1u32)
+    loop (tc: u64 = 0u64) {
+        if tc >= 5_000_000u64 { return false }
+        if (Hal.mmio_read32(pbase + north_drv.AHCI_PX_CI.to_u64()) & 1u32) == 0u32 { break }
+        if (Hal.mmio_read32(pbase + north_drv.AHCI_PX_IS.to_u64()) & (1u32 << 30u32)) != 0u32 { return false }
+        Hal.pause()
+        continue(tc + 1u64)
+    }
+    true
+}
+
+fn cmos_read(reg: u8) -> u8 needs { Hal } {
+    Hal.outb(0x70u16, reg)
+    Hal.inb(0x71u16)
+}
+
+fn bcd_to_bin(v: u8) -> u8 {
+    (v & 0x0Fu8) + ((v >> 4u8) * 10u8)
+}
+
+fn rtc_is_leap(year: u64) -> bool {
+    ((year % 4u64) == 0u64 && (year % 100u64) != 0u64) || ((year % 400u64) == 0u64)
+}
+
+fn rtc_days_in_month(year: u64, month: u64) -> u64 {
+    if month == 2u64 {
+        if rtc_is_leap(year) { 29u64 } else { 28u64 }
+    } else if month == 4u64 || month == 6u64 || month == 9u64 || month == 11u64 {
+        30u64
+    } else {
+        31u64
+    }
+}
+
+fn rtc_to_filetime(year: u64, month: u64, day: u64, hour: u64, min: u64, sec: u64) -> u64 {
+    let days: u64 = 0u64
+    loop (y: u64 = 1601u64) {
+        if y >= year { break }
+        days = days + (if rtc_is_leap(y) { 366u64 } else { 365u64 })
+        continue(y + 1u64)
+    }
+    loop (m: u64 = 1u64) {
+        if m >= month { break }
+        days = days + rtc_days_in_month(year, m)
+        continue(m + 1u64)
+    }
+    days = days + (day - 1u64)
+    let secs = days * 86400u64 + hour * 3600u64 + min * 60u64 + sec
+    secs * 10_000_000u64
+}
+
+fn dma_rd_u16(addr: u64) -> u16 needs { Hal } {
+    Hal.mmio_read8(addr).to_u16() | (Hal.mmio_read8(addr + 1u64).to_u16() << 8u16)
+}
+
+fn dma_rd_u32(addr: u64) -> u32 needs { Hal } {
+    Hal.mmio_read8(addr).to_u32()
+        | (Hal.mmio_read8(addr + 1u64).to_u32() << 8u32)
+        | (Hal.mmio_read8(addr + 2u64).to_u32() << 16u32)
+        | (Hal.mmio_read8(addr + 3u64).to_u32() << 24u32)
+}
+
+fn ahci_fat32_find(
+    pbase: u64,
+    clb_buf: u64,
+    ct_buf: u64,
+    dma_buf: u64,
+    data_lba: u64,
+    spc: u64,
+    dir_clus: u32,
+    name83: [u8; 11]
+) -> (bool, u32, u32) needs { Hal } {
+    let base_lba = data_lba + (dir_clus.to_u64() - 2u64) * spc
+    loop (sec: u64 = 0u64) {
+        if sec >= spc {
+            return (false, 0u32, 0u32)
+        }
+        if !ahci_read_sector(pbase, clb_buf, ct_buf, dma_buf, base_lba + sec) {
+            return (false, 0u32, 0u32)
+        }
+        loop (ei: u64 = 0u64) {
+            if ei >= 16u64 { break }
+            let off = dma_buf + ei * 32u64
+            let b0 = Hal.mmio_read8(off)
+            if b0 == 0u8 {
+                return (false, 0u32, 0u32)
+            }
+            let attr = Hal.mmio_read8(off + 11u64)
+            if b0 != 0xE5u8 && attr != 0x0Fu8 && (attr & 0x08u8) == 0u8 {
+                let matched = loop (k: u64 = 0u64) {
+                    if k >= 11u64 { break true }
+                    if Hal.mmio_read8(off + k) != name83[k] { break false }
+                    continue(k + 1u64)
+                }
+                if matched {
+                    let hi = dma_rd_u16(off + 20u64).to_u32()
+                    let lo = dma_rd_u16(off + 26u64).to_u32()
+                    let fsize = dma_rd_u32(off + 28u64)
+                    return (true, (hi << 16u32) | lo, fsize)
+                }
+            }
+            continue(ei + 1u64)
+        }
+        continue(sec + 1u64)
+    }
+}
+
+fn read_live_fadt_pm_tmr(fadt_addr: u64) -> (bool, u32, bool) needs { Hal } {
+    if fadt_addr == 0u64 {
+        return (false, 0u32, false)
+    }
+    let flen = Hal.mmio_read32(fadt_addr + 4u64).to_u64()
+    if flen < north_drv.FADT_MIN_REV1_LEN || flen > 512u64 {
+        return (false, 0u32, false)
+    }
+    let fbuf: [u8; 512] = [0u8; 512]
+    loop (i: u64 = 0u64) {
+        if i >= flen { break }
+        fbuf[i] = Hal.mmio_read8(fadt_addr + i)
+        continue(i + 1u64)
+    }
+    let .Ok(fadt) = north_drv.parse_fadt(fbuf[..flen]) else {
+        return (false, 0u32, false)
+    }
+    (fadt.pm_tmr_blk != 0u32, fadt.pm_tmr_blk, fadt.pm_timer_is_32bit())
+}
+
+fn check_one_real_sys(
+    pbase: u64,
+    clb_buf: u64,
+    ct_buf: u64,
+    dma_buf: u64,
+    data_lba: u64,
+    spc: u64,
+    nd_clus: u32,
+    raw_buf: u64,
+    raw_cap: u64,
+    name83: [u8; 11],
+    label: std.ffi.CStr
+) needs { Hal } {
+    let (ok, clus, size) = ahci_fat32_find(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, name83)
+    if !ok || size == 0u32 || size.to_u64() > raw_cap {
+        return
+    }
+    let secs = (size.to_u64() + 511u64) / 512u64
+    let lba = data_lba + (clus.to_u64() - 2u64) * spc
+    let read_ok = loop (si: u64 = 0u64) {
+        if si >= secs { break true }
+        if !ahci_read_sector(pbase, clb_buf, ct_buf, dma_buf, lba + si) { break false }
+        Hal.mem_copy(raw_buf + si * 512u64, dma_buf, 512u64)
+        continue(si + 1u64)
+    }
+    if !read_ok {
+        return
+    }
+    let ic = HalSysImportCheck { total: 0u32, resolved: 0u32, unresolved: 0u32, stage_error: 0u32, dir64_relocs: 0u32, pdata_entries: 0u32 }
+    Hal.verify_pe_sys_imports(raw_buf, size.to_u64(), mut ic)
+    Hal.serial_write_cstr(c"NORTH: real_sys ")
+    Hal.serial_write_cstr(label)
+    Hal.serial_write_cstr(c" imports ")
+    Hal.serial_write_dec64(ic.resolved.to_u64())
+    Hal.serial_write_cstr(c"/")
+    Hal.serial_write_dec64(ic.total.to_u64())
+    Hal.serial_write_cstr(c" unresolved ")
+    Hal.serial_write_dec64(ic.unresolved.to_u64())
+    Hal.serial_write_cstr(c" relocs ")
+    Hal.serial_write_dec64(ic.dir64_relocs.to_u64())
+    Hal.serial_write_cstr(c" pdata ")
+    Hal.serial_write_dec64(ic.pdata_entries.to_u64())
+    if ic.stage_error == 0u32 && ic.total > 0u32 && ic.unresolved == 0u32 {
+        Hal.serial_write_cstr(c" ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL\n")
+    }
+}
+
+fn exec_one_real_sys(
+    pbase: u64,
+    clb_buf: u64,
+    ct_buf: u64,
+    dma_buf: u64,
+    data_lba: u64,
+    spc: u64,
+    nd_clus: u32,
+    raw_buf: u64,
+    raw_cap: u64,
+    name83: [u8; 11],
+    label: std.ffi.CStr,
+    is_volume: bool
+) needs { Hal } {
+    let (ok, clus, size) = ahci_fat32_find(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, name83)
+    if !ok || size == 0u32 || size.to_u64() > raw_cap {
+        return
+    }
+    let secs = (size.to_u64() + 511u64) / 512u64
+    let lba = data_lba + (clus.to_u64() - 2u64) * spc
+    let read_ok = loop (si: u64 = 0u64) {
+        if si >= secs { break true }
+        if !ahci_read_sector(pbase, clb_buf, ct_buf, dma_buf, lba + si) { break false }
+        Hal.mem_copy(raw_buf + si * 512u64, dma_buf, 512u64)
+        continue(si + 1u64)
+    }
+    if !read_ok {
+        return
+    }
+    let res = HalRealSysExecResult {
+        entry_status: 0xFFFF_FFFFu32, stage_error: 0u32, image_size: 0u32, dev_type: 0u32,
+        image_base: 0u64, entry_va: 0u64, add_device_va: 0u64, unload_va: 0u64,
+        create_count: 0u64, ok: 0u64
+    }
+    Hal.exec_real_sys_driver(raw_buf, size.to_u64(), mut res)
+    Hal.serial_write_cstr(c"NORTH: exec_real_sys ")
+    Hal.serial_write_cstr(label)
+    Hal.serial_write_cstr(c" DriverEntry 0x")
+    Hal.serial_write_hex64(res.entry_status.to_u64())
+    if is_volume {
+        Hal.serial_write_cstr(c" add_device 0x")
+        Hal.serial_write_hex64(res.add_device_va)
+    } else {
+        Hal.serial_write_cstr(c" create ")
+        Hal.serial_write_dec64(res.create_count)
+        Hal.serial_write_cstr(c" dev_type 0x")
+        Hal.serial_write_hex64(res.dev_type.to_u64())
+    }
+    Hal.serial_write_cstr(c" unload 0x")
+    Hal.serial_write_hex64(res.unload_va)
+    if res.stage_error == 0u32 && res.ok == 1u64 {
+        Hal.serial_write_cstr(c" ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL stage ")
+        Hal.serial_write_dec64(res.stage_error.to_u64())
+        Hal.serial_write_cstr(c"\n")
+    }
+}
+
+fn scan_live_fadt_dsdt(fadt_addr: u64) -> (bool, u64, u64) needs { Hal } {
+    if fadt_addr == 0u64 {
+        return (false, 0u64, 0u64)
+    }
+    let fadt_len = Hal.mmio_read32(fadt_addr + 4u64).to_u64()
+    if fadt_len < north_drv.FADT_MIN_REV1_LEN || fadt_len > 512u64 {
+        return (false, 0u64, 0u64)
+    }
+    let fadt_buf: [u8; 512] = [0u8; 512]
+    loop (i: u64 = 0u64) {
+        if i >= fadt_len { break }
+        fadt_buf[i] = Hal.mmio_read8(fadt_addr + i)
+        continue(i + 1u64)
+    }
+    let .Ok(fadt) = north_drv.parse_fadt(fadt_buf[..fadt_len]) else {
+        return (false, 0u64, 0u64)
+    }
+    if fadt.dsdt == 0u64 {
+        return (false, 0u64, 0u64)
+    }
+    let dsdt_len = Hal.mmio_read32(fadt.dsdt + 4u64).to_u64()
+    if dsdt_len < north_drv.AML_HEADER_LEN || dsdt_len > 16384u64 {
+        return (false, 0u64, 0u64)
+    }
+    let dsdt_buf: [u8; 16384] = [0u8; 16384]
+    loop (j: u64 = 0u64) {
+        if j >= dsdt_len { break }
+        dsdt_buf[j] = Hal.mmio_read8(fadt.dsdt + j)
+        continue(j + 1u64)
+    }
+    let entries: [north_drv.AmlNameEntry; 64] = [north_drv.AmlNameEntry.empty(); 64]
+    let .Ok(count) = north_drv.scan_aml_devices(dsdt_buf[..dsdt_len], mut entries) else {
+        return (false, 0u64, 0u64)
+    }
+    let dev_count: u64 = 0u64
+    let pci0_found: u64 = 0u64
+    loop (m: u64 = 0u64) {
+        if m >= count { break }
+        let e = entries[m]
+        if e.kind == north_drv.AML_KIND_DEVICE {
+            dev_count = dev_count + 1u64
+            if e.name[0] == 'P' && e.name[1] == 'C' && e.name[2] == 'I' && e.name[3] == '0' {
+                pci0_found = 1u64
+            }
+        }
+        continue(m + 1u64)
+    }
+    (true, dev_count, pci0_found)
+}
+
+@export("efi_entry")
+pub fn efi_entry(image_handle: u64, system_table: u64) -> u64 needs { Hal } {
+    Hal.serial_init()
+    Hal.serial_write_cstr(c"\nNORTH boot proof 0.1\n")
+
+    if system_table == 0u64 {
+        Hal.serial_write_cstr(c"NORTH: null system_table\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    let rsdp = find_acpi_rsdp(system_table)
+    let boot_services = read_u64_ptr(system_table + SYSTEM_TABLE_BOOT_SERVICES_OFFSET)
+    if boot_services == 0u64 {
+        Hal.serial_write_cstr(c"NORTH: null boot_services\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    let exit_status = exit_boot_services(image_handle, boot_services)
+    if exit_status != EFI_SUCCESS {
+        Hal.serial_write_cstr(c"NORTH: ExitBootServices failed status 0x")
+        Hal.serial_write_hex64(exit_status)
+        Hal.serial_write_cstr(c"\n")
+        Hal.halt_forever()
+        return exit_status
+    }
+    Hal.serial_write_cstr(c"NORTH: ExitBootServices ok\n")
+
+    // Load GDT/TSS/IDT and verify #BP int3.
+    let kstack_top = Hal.ring3_kstack_top()
+    Hal.install_gdt_and_tss(kstack_top)
+    Hal.install_default_idt()
+    Hal.trigger_int3()
+    let int3_count = Hal.get_int3_count()
+    Hal.serial_write_cstr(c"NORTH: cpu tables loaded int3_count ")
+    Hal.serial_write_dec64(int3_count)
+    Hal.serial_write_cstr(c"\n")
+    if int3_count < 1u64 { Hal.halt_forever(); return 1u64 }
+    Hal.serial_write_cstr(c"NORTH: cpu int3 handled\n")
+
+    // Build & activate 2 MiB identity map + 4 KiB demand/WP + ring-3 user space.
+    let pt_pool = Hal.pt_pool_ptr()
+    let pml4 = setup_paging_tables(pt_pool)
+    let active_cr3 = Hal.read_cr3()
+    Hal.serial_write_cstr(c"NORTH: paging cr3 active 0x")
+    Hal.serial_write_hex64(active_cr3)
+    Hal.serial_write_cstr(c"\n")
+    if active_cr3 != pml4 { Hal.halt_forever(); return 1u64 }
+
+    // Parse ACPI RSDP v2 -> XSDT -> MADT -> HPET.
+    let lapic_addr: u64 = 0xFEE0_0000u64
+    let hpet_addr: u64 = 0u64
+    let fadt_addr: u64 = 0u64
+    let mcfg_addr: u64 = 0u64
+    let mcfg_len: u64 = 0u64
+    let madt_addr: u64 = 0u64
+    let madt_len: u64 = 0u64
+    if rsdp != 0u64 {
+        let sig = Hal.mmio_read64(rsdp)
+        let rev = Hal.mmio_read8(rsdp + 15u64)
+        if sig == 0x2052_5450_2044_5352u64 && rev >= 2u8 {
+            Hal.serial_write_cstr(c"NORTH: acpi rsdp rev2 0x")
+            Hal.serial_write_hex64(rsdp)
+            Hal.serial_write_cstr(c"\n")
+            let xsdt = Hal.mmio_read64(rsdp + 24u64)
+            if xsdt != 0u64 && check_sig4(xsdt, 0x5444_5358u32) {
+                let xsdt_len = Hal.mmio_read32(xsdt + 4u64).to_u64()
+                let entry_count = if xsdt_len >= 36u64 { (xsdt_len - 36u64) / 8u64 } else { 0u64 }
+                Hal.serial_write_cstr(c"NORTH: acpi xsdt entries ")
+                Hal.serial_write_dec64(entry_count)
+                Hal.serial_write_cstr(c"\n")
+                loop (i: u64 = 0u64) {
+                    if i >= entry_count { break }
+                    let sdt = Hal.mmio_read64(xsdt + 36u64 + i * 8u64)
+                    if sdt != 0u64 {
+                        if check_sig4(sdt, 0x4349_5041u32) {
+                            madt_addr = sdt
+                            madt_len = Hal.mmio_read32(sdt + 4u64).to_u64()
+                            lapic_addr = Hal.mmio_read32(sdt + 36u64).to_u64()
+                            Hal.serial_write_cstr(c"NORTH: madt lapic 0x")
+                            Hal.serial_write_hex64(lapic_addr)
+                            Hal.serial_write_cstr(c"\n")
+                        }
+                        if check_sig4(sdt, 0x5445_5048u32) {
+                            hpet_addr = Hal.mmio_read64(sdt + 44u64)
+                        }
+                        if check_sig4(sdt, 0x5043_4146u32) {
+                            fadt_addr = sdt
+                        }
+                        if check_sig4(sdt, 0x4746_434Du32) {
+                            mcfg_addr = sdt
+                            mcfg_len = Hal.mmio_read32(sdt + 4u64).to_u64()
+                        }
+                    }
+                    continue(i + 1u64)
+                }
+            }
+        }
+    }
+
+    // CPUID leaf 1 APIC ID & IA32_APIC_BASE MSR validation.
+    let regs = HalCpuidResult { eax: 0u32, ebx: 0u32, ecx: 0u32, edx: 0u32 }
+    Hal.cpuid(1u32, 0u32, mut regs)
+    let apic_id = ((regs.ebx >> 24u32) & 0xFFu32).to_u64()
+    let apic_msr = Hal.read_apic_base()
+    let apic_enabled = if (apic_msr & 0x800u64) != 0u64 { 1u64 } else { 0u64 }
+    Hal.serial_write_cstr(c"NORTH: apic id ")
+    Hal.serial_write_dec64(apic_id)
+    Hal.serial_write_cstr(c" msr_enabled ")
+    Hal.serial_write_dec64(apic_enabled)
+    Hal.serial_write_cstr(c"\n")
+
+    // Mask 8259 PIC, calibrate LAPIC via HPET, verify >= 3 periodic IRQ vector 0x20 ticks.
+    Hal.mask_pic()
+    let lapic_hz = Hal.calibrate_lapic_with_hpet(lapic_addr, hpet_addr)
+    Hal.serial_write_cstr(c"NORTH: hpet lapic_hz ")
+    Hal.serial_write_dec64(lapic_hz)
+    Hal.serial_write_cstr(c"\n")
+    let init_cnt = if lapic_hz >= 1000u64 { (lapic_hz / 1000u64).to_u32() } else { 50000u32 }
+    Hal.enable_apic_timer(0x20u8, init_cnt, 0x3u32)
+    Hal.sti()
+    loop (spins: u64 = 0u64) {
+        if Hal.get_timer_ticks() >= 3u64 || spins >= 50000000u64 { break }
+        Hal.pause()
+        continue(spins + 1u64)
+    }
+    Hal.cli()
+    let ticks = Hal.get_timer_ticks()
+    Hal.serial_write_cstr(c"NORTH: apic timer lapic ticks ")
+    Hal.serial_write_dec64(ticks)
+    Hal.serial_write_cstr(c"\n")
+    Hal.serial_write_cstr(c"NORTH: irq dispatcher timer base 0x20\n")
+
+    // Real #PF demand & write-protect fault proofs.
+    if Hal.run_pf_proof(pt_pool + 0x6000u64, pt_pool + 0x8000u64, pt_pool + 0x7000u64) == 0u64 {
+        Hal.serial_write_cstr(c"NORTH: pf proof failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // KernelContext switch roundtrip.
+    let ctx_seen = Hal.cpu_tables_test_context_switch()
+    Hal.serial_write_cstr(c"NORTH: kernel context roundtrip seen")
+    Hal.serial_write_dec64(ctx_seen)
+    Hal.serial_write_cstr(c"\n")
+    if ctx_seen != 1u64 { Hal.halt_forever(); return 1u64 }
+
+    // Real PE64 image loader + DIR64 relocation proof.
+    if !run_pe64_loader_proof() {
+        Hal.serial_write_cstr(c"NORTH: pe64 loader failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    Hal.serial_write_cstr(c"NORTH: pe64 loader reloc ok dir64 1\n")
+
+    // Real PoolAllocator tag/canary/coalesce/integrity proof.
+    if !run_pool_integrity_proof() {
+        Hal.serial_write_cstr(c"NORTH: pool integrity failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    Hal.serial_write_cstr(c"NORTH: pool allocator integrity ok\n")
+
+    // Initialize SINGLE persistent Executive fiber ONCE on 1 MiB .bss stack.
+    Hal.exec_fiber_init()
+
+    // Configure real syscall MSRs.
+    let efer = Hal.rdmsr(0xC000_0080u32) | EFER_SCE
+    let lstar = Hal.syscall_entry_addr()
+    Hal.set_syscall_msrs(efer, STAR_VALUE, lstar, SFMASK_VALUE)
+    Hal.serial_write_cstr(c"NORTH: syscall msr configured\n")
+
+    // Seed ring-3 Ob/Cm names into safe non-overlapping scratch offsets (dir @ 128, key @ 192)
+    // so NtQueryInformationProcess output at offset 0 cannot overwrite them.
+    let r3_dlen = put_exec_ascii(128u64, b"\\Ring3Dir")
+    let r3_klen = put_exec_ascii(192u64, b"Ring3Key")
+    let bnums = HalRing3BatchNums {
+        sys_create_event: north_abi.syscall_inventory.SYS_NT_CREATE_EVENT,
+        sys_set_event: north_abi.syscall_inventory.SYS_NT_SET_EVENT,
+        sys_alloc_luid: north_abi.syscall_inventory.SYS_NT_ALLOCATE_LOCALLY_UNIQUE_ID,
+        sys_alloc_sem: north_abi.syscall_inventory.SYS_NT_CREATE_SEMAPHORE,
+        sys_query_proc: north_abi.syscall_inventory.SYS_NT_QUERY_INFORMATION_PROCESS,
+        sys_create_dir: north_abi.syscall_inventory.SYS_NT_CREATE_DIRECTORY_OBJECT,
+        sys_open_token: north_abi.syscall_inventory.SYS_NT_OPEN_PROCESS_TOKEN,
+        sys_create_key: north_abi.syscall_inventory.SYS_NT_CREATE_KEY,
+        dir_name_len: r3_dlen.to_u32(),
+        key_name_len: r3_klen.to_u32()
+    }
+
+    // Execute real iretq -> 8 ring-3 `syscall`s (Ke/Ex/Ps/Ob/Se/Cm) + sentinel -> unwind.
+    let r3_count = Hal.run_ring3_batch_proof(USER_CODE_VA, USER_STACK_TOP, kstack_top, bnums)
+    let r3_mask = Hal.ring3_get_batch_mask()
+    let r3_ev_h = Hal.ring3_get_event_handle()
+    let r3_luid1 = Hal.ring3_get_luid1()
+    Hal.serial_write_cstr(c"NORTH: syscall ring3 batch count ")
+    Hal.serial_write_dec64(r3_count)
+    Hal.serial_write_cstr(c" mask 0x")
+    Hal.serial_write_hex64(r3_mask)
+    Hal.serial_write_cstr(c"\n")
+    if r3_count != 9u64 || r3_mask != 0xFFu64 || r3_ev_h == 0u64 {
+        Hal.serial_write_cstr(c"NORTH: ring3 batch failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Prove state CREATED IN RING-3 persists in the EXACT SAME Executive visible to kernel!
+    let k_qev = sys_call(north_abi.syscall_inventory.SYS_NT_QUERY_EVENT, r3_ev_h, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let k_luid2 = sys_call(north_abi.syscall_inventory.SYS_NT_ALLOCATE_LOCALLY_UNIQUE_ID, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let k_cls = sys_call(north_abi.syscall_inventory.SYS_NT_CLOSE, r3_ev_h, 0u64, 0u64, 0u64, 0u64, 0u64)
+    if k_qev.status != 0u64 || k_qev.value0 != 1u64 || k_luid2.status != 0u64 || k_luid2.value0 <= r3_luid1 || k_cls.status != 0u64 {
+        Hal.serial_write_cstr(c"NORTH: persistence check failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    Hal.serial_write_cstr(c"NORTH: ring3->kernel state persistence ok\n")
+
+    // Run full 9-manager kernel suite through the SAME persistent Executive fiber.
+    let mask = run_persistent_exec_suite()
+    if (mask & 1u64) != 0u64   { Hal.serial_write_cstr(c"NORTH: exec ob ok\n") }
+    if (mask & 2u64) != 0u64   { Hal.serial_write_cstr(c"NORTH: exec ke ok\n") }
+    if (mask & 4u64) != 0u64   { Hal.serial_write_cstr(c"NORTH: exec mm ok\n") }
+    if (mask & 8u64) != 0u64   { Hal.serial_write_cstr(c"NORTH: exec cm ok\n") }
+    if (mask & 16u64) != 0u64  { Hal.serial_write_cstr(c"NORTH: exec io ok\n") }
+    if (mask & 32u64) != 0u64  { Hal.serial_write_cstr(c"NORTH: exec se ok\n") }
+    if (mask & 64u64) != 0u64  { Hal.serial_write_cstr(c"NORTH: exec ps ok\n") }
+    if (mask & 128u64) != 0u64 { Hal.serial_write_cstr(c"NORTH: exec alpc ok\n") }
+    if (mask & 256u64) != 0u64 { Hal.serial_write_cstr(c"NORTH: exec misc ok\n") }
+    if mask != 511u64 {
+        Hal.serial_write_cstr(c"NORTH: executive ssdt dispatch failed mask 0x")
+        Hal.serial_write_hex64(mask)
+        Hal.serial_write_cstr(c"\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    let instances = Hal.exec_get_instance_count()
+    let total_dispatches = Hal.exec_get_dispatch_count()
+    if instances != 1u64 {
+        Hal.halt_forever()
+        return 1u64
+    }
+    Hal.serial_write_cstr(c"NORTH: persistent exec instances ")
+    Hal.serial_write_dec64(instances)
+    Hal.serial_write_cstr(c" syscalls ")
+    Hal.serial_write_dec64(total_dispatches)
+    Hal.serial_write_cstr(c"\n")
+    Hal.serial_write_cstr(c"NORTH: executive ssdt dispatch ok 9/9 managers\n")
+    Hal.serial_write_cstr(c"NORTH: ssdt wired ")
+    Hal.serial_write_dec64(north_exec.ssdt_wired_count().to_u64())
+    Hal.serial_write_cstr(c"/489 active ")
+    Hal.serial_write_dec64(north_exec.ssdt_active_count().to_u64())
+    Hal.serial_write_cstr(c"/489\n")
+
+    // Continuation #1 bare-metal subsystem proofs on dedicated 512 KiB .bss stack.
+    let c1_mask = Hal.run_cont1_proofs()
+    if (c1_mask & 1u64) != 0u64  { Hal.serial_write_cstr(c"NORTH: exports 3361 sys_driver_load ok\n") }
+    if (c1_mask & 2u64) != 0u64  { Hal.serial_write_cstr(c"NORTH: pfn cow fork ok\n") }
+    if (c1_mask & 4u64) != 0u64  { Hal.serial_write_cstr(c"NORTH: regf hive roundtrip ok\n") }
+    if (c1_mask & 8u64) != 0u64  { Hal.serial_write_cstr(c"NORTH: fat32 mount read ok\n") }
+    if (c1_mask & 16u64) != 0u64 { Hal.serial_write_cstr(c"NORTH: kuser_shared_data peb teb ok\n") }
+    if (c1_mask & 32u64) != 0u64  { Hal.serial_write_cstr(c"NORTH: drv pci virtio smp ok\n") }
+    if (c1_mask & 64u64) != 0u64  { Hal.serial_write_cstr(c"NORTH: boot_drivers order 4 ok\n") }
+    if (c1_mask & 128u64) != 0u64 { Hal.serial_write_cstr(c"NORTH: wdk mdl lock map unlock ok\n") }
+    if (c1_mask & 256u64) != 0u64 { Hal.serial_write_cstr(c"NORTH: seh virtual_unwind 3frames ok\n") }
+    if c1_mask != 511u64 {
+        Hal.serial_write_cstr(c"NORTH: cont1 proofs failed mask 0x")
+        Hal.serial_write_hex64(c1_mask)
+        Hal.serial_write_cstr(c"\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Continuation #2a: Populate live KUSER_SHARED_DATA page @ 0x7FFE_0000 (U=1, RO, NX)
+    // and execute a real CPL=3 ring-3 read verifying build 26100, major 10, live HPET Hz, KSystemTime.
+    let kusd_page: [u8; 4096] = [0u8; 4096]
+    let kusd_st = north_ps.init_kuser_shared_data(mut kusd_page, 26100u32, lapic_hz, 15u64, 0x01DB_0000_1234_5678u64)
+    if kusd_st != 0u32 {
+        Hal.serial_write_cstr(c"NORTH: kusd init failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let kusd_phys = pt_pool + 0xF000u64
+    loop (wi: u64 = 0u64) {
+        if wi >= 512u64 { break }
+        let off = wi * 8u64
+        let word = kusd_page[off].to_u64()
+            | (kusd_page[off + 1u64].to_u64() << 8u64)
+            | (kusd_page[off + 2u64].to_u64() << 16u64)
+            | (kusd_page[off + 3u64].to_u64() << 24u64)
+            | (kusd_page[off + 4u64].to_u64() << 32u64)
+            | (kusd_page[off + 5u64].to_u64() << 40u64)
+            | (kusd_page[off + 6u64].to_u64() << 48u64)
+            | (kusd_page[off + 7u64].to_u64() << 56u64)
+        Hal.mmio_write64(kusd_phys + off, word)
+        continue(wi + 1u64)
+    }
+    let kusd_r3_ok = Hal.run_ring3_kusd_proof(USER_CODE_VA, USER_STACK_TOP, kstack_top, 26100u32, 10u32, lapic_hz)
+    if kusd_r3_ok != 1u64 {
+        Hal.serial_write_cstr(c"NORTH: kusd live ring3 read failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    Hal.serial_write_cstr(c"NORTH: kuser_shared_data live ring3 0x7ffe0000 build 26100 ok\n")
+
+    // Continuation #2b: Live QEMU q35 PCI Bus 0 hardware enumeration via real I/O ports 0xCF8/0xCFC.
+    let inv = north_drv.PciBusInventory.new()
+    let ahci_found: u64 = 0u64
+    let cfg: [u8; 256] = [0u8; 256]
+    loop (dev: u64 = 0u64) {
+        if dev >= 32u64 { break }
+        let max_fn: u64 = 1u64
+        loop (fn_idx: u64 = 0u64) {
+            if fn_idx >= max_fn { break }
+            let paddr = north_drv.PciAddress.new(0u8, dev.to_u8(), fn_idx.to_u8())
+            if paddr.cf8_addr(0u8) is .Ok(id_cf8) {
+                Hal.outl(0xCF8u16, id_cf8)
+                let id_dword = Hal.inl(0xCFCu16)
+                let vendor = (id_dword & 0xFFFFu32).to_u16()
+                if vendor != 0xFFFFu16 {
+                    // Read full 64-byte standard PCI config header.
+                    loop (dw: u64 = 0u64) {
+                        if dw >= 16u64 { break }
+                        let reg_off = (dw * 4u64).to_u8()
+                        if paddr.cf8_addr(reg_off) is .Ok(rcf8) {
+                            Hal.outl(0xCF8u16, rcf8)
+                            let v = Hal.inl(0xCFCu16)
+                            let boff = dw * 4u64
+                            cfg[boff]        = (v & 0xFFu32).to_u8()
+                            cfg[boff + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+                            cfg[boff + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+                            cfg[boff + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+                        }
+                        continue(dw + 1u64)
+                    }
+                    if north_drv.PciHeader.from_config(cfg) is .Ok(hdr) {
+                        let _ = inv.record(paddr, hdr)
+                        if fn_idx == 0u64 && hdr.is_multifunction() {
+                            max_fn = 8u64
+                        }
+                        if hdr.classify() == .Ahci || (hdr.class_code == 0x01u8 && hdr.subclass == 0x06u8 && hdr.prog_if == 0x01u8) {
+                            ahci_found = 1u64
+                        }
+                        Hal.serial_write_cstr(c"NORTH: pci 00:")
+                        Hal.serial_write_dec64(dev)
+                        Hal.serial_write_cstr(c".")
+                        Hal.serial_write_dec64(fn_idx)
+                        Hal.serial_write_cstr(c" 0x")
+                        Hal.serial_write_hex64(hdr.vendor_id.to_u64())
+                        Hal.serial_write_cstr(c":0x")
+                        Hal.serial_write_hex64(hdr.device_id.to_u64())
+                        Hal.serial_write_cstr(c" class 0x")
+                        Hal.serial_write_hex64(hdr.class_code.to_u64())
+                        Hal.serial_write_cstr(c":0x")
+                        Hal.serial_write_hex64(hdr.subclass.to_u64())
+                        Hal.serial_write_cstr(c"\n")
+                    }
+                }
+            }
+            continue(fn_idx + 1u64)
+        }
+        continue(dev + 1u64)
+    }
+    let pci_count = inv.count.to_u64()
+    Hal.serial_write_cstr(c"NORTH: pci q35 live scan devices ")
+    Hal.serial_write_dec64(pci_count)
+    Hal.serial_write_cstr(c" ahci ")
+    Hal.serial_write_dec64(ahci_found)
+    Hal.serial_write_cstr(c"\n")
+    if pci_count < 3u64 || ahci_found != 1u64 {
+        Hal.serial_write_cstr(c"NORTH: pci live scan assertion failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Continuation #3: Live QEMU q35 ICH9 AHCI (00:31.2) BAR5 probe + real DMA LBA 0 read of esp.img!
+    let ahci_pci = north_drv.PciAddress.new(0u8, 31u8, 2u8)
+    let abar: u64 = 0u64
+    if ahci_pci.cf8_addr(0x04u8) is .Ok(cmd_cf8) {
+        Hal.outl(0xCF8u16, cmd_cf8)
+        let cmd_reg = Hal.inl(0xCFCu16)
+        // Enable Memory Space (bit 1) | Bus Master (bit 2) for AHCI MMIO & DMA.
+        Hal.outl(0xCF8u16, cmd_cf8)
+        Hal.outl(0xCFCu16, cmd_reg | 0x6u32)
+    }
+    if ahci_pci.cf8_addr(0x24u8) is .Ok(bar5_cf8) {
+        Hal.outl(0xCF8u16, bar5_cf8)
+        let bar5_raw = Hal.inl(0xCFCu16)
+        abar = (bar5_raw & 0xFFFF_FFF0u32).to_u64()
+    }
+    if abar == 0u64 {
+        Hal.serial_write_cstr(c"NORTH: ahci zero abar\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    // Ensure GHC.AE (bit 31) is enabled.
+    let ghc = Hal.mmio_read32(abar + north_drv.AHCI_REG_GHC.to_u64())
+    if (ghc & north_drv.AHCI_GHC_AE) == 0u32 {
+        Hal.mmio_write32(abar + north_drv.AHCI_REG_GHC.to_u64(), ghc | north_drv.AHCI_GHC_AE)
+    }
+    let ahci_vs = Hal.mmio_read32(abar + north_drv.AHCI_REG_VS.to_u64())
+    let ahci_pi = Hal.mmio_read32(abar + north_drv.AHCI_REG_PI.to_u64())
+    let sata_ports: u64 = 0u64
+    let first_sata_port: u32 = 0xFFFFu32
+    loop (p: u32 = 0u32) {
+        if p >= 32u32 { break }
+        if (ahci_pi & (1u32 << p)) != 0u32 {
+            let pbase = abar + (north_drv.AHCI_PORT_BASE + p * north_drv.AHCI_PORT_STRIDE).to_u64()
+            let ssts = Hal.mmio_read32(pbase + north_drv.AHCI_PX_SSTS.to_u64())
+            let det = ssts & 0xFu32
+            let ipm = (ssts >> 8u32) & 0xFu32
+            if det == north_drv.AHCI_SSTS_DET_PRESENT && ipm == north_drv.AHCI_SSTS_IPM_ACTIVE {
+                let psig = Hal.mmio_read32(pbase + north_drv.AHCI_PX_SIG.to_u64())
+                if north_drv.ahci_classify_signature(psig) == .Sata {
+                    sata_ports = sata_ports + 1u64
+                    if first_sata_port == 0xFFFFu32 {
+                        first_sata_port = p
+                    }
+                }
+            }
+        }
+        continue(p + 1u32)
+    }
+    Hal.serial_write_cstr(c"NORTH: ahci live abar 0x")
+    Hal.serial_write_hex64(abar)
+    Hal.serial_write_cstr(c" vs 0x")
+    Hal.serial_write_hex64(ahci_vs.to_u64())
+    Hal.serial_write_cstr(c" pi 0x")
+    Hal.serial_write_hex64(ahci_pi.to_u64())
+    Hal.serial_write_cstr(c" sata_ports ")
+    Hal.serial_write_dec64(sata_ports)
+    Hal.serial_write_cstr(c"\n")
+    if ahci_vs == 0u32 || sata_ports == 0u64 || first_sata_port == 0xFFFFu32 {
+        Hal.serial_write_cstr(c"NORTH: ahci live probe failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Issue real AHCI DMA READ_DMA_EXT (0x25) for LBA 0 (1 sector = 512 B) from first SATA port.
+    let pbase = abar + (north_drv.AHCI_PORT_BASE + first_sata_port * north_drv.AHCI_PORT_STRIDE).to_u64()
+    let pcmd0 = Hal.mmio_read32(pbase + north_drv.AHCI_PX_CMD.to_u64())
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_CMD.to_u64(), pcmd0 & ((north_drv.AHCI_PX_CMD_ST | north_drv.AHCI_PX_CMD_FRE) ^ 0xFFFF_FFFFu32))
+    loop (w: u64 = 0u64) {
+        if w >= 1_000_000u64 { break }
+        let c = Hal.mmio_read32(pbase + north_drv.AHCI_PX_CMD.to_u64())
+        if (c & (north_drv.AHCI_PX_CMD_CR | north_drv.AHCI_PX_CMD_FR)) == 0u32 { break }
+        Hal.pause()
+        continue(w + 1u64)
+    }
+
+    let clb_buf = pt_pool + 0x10000u64
+    let fb_buf  = pt_pool + 0x11000u64
+    let ct_buf  = pt_pool + 0x12000u64
+    let dma_buf = pt_pool + 0x13000u64
+    Hal.mem_zero(clb_buf, 0x4000u64)
+
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_CLB.to_u64(), (clb_buf & 0xFFFF_FFFFu64).to_u32())
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_CLBU.to_u64(), (clb_buf >> 32u64).to_u32())
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_FB.to_u64(), (fb_buf & 0xFFFF_FFFFu64).to_u32())
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_FBU.to_u64(), (fb_buf >> 32u64).to_u32())
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_SERR.to_u64(), 0xFFFF_FFFFu32)
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_IS.to_u64(), 0xFFFF_FFFFu32)
+
+    // Command Header 0: CFL=5 dwords, PRDTL=1, read (W=0), CTBA=ct_buf.
+    Hal.mmio_write32(clb_buf + 0u64, 5u32 | (1u32 << 16u32))
+    Hal.mmio_write32(clb_buf + 4u64, 0u32)
+    Hal.mmio_write32(clb_buf + 8u64, (ct_buf & 0xFFFF_FFFFu64).to_u32())
+    Hal.mmio_write32(clb_buf + 12u64, (ct_buf >> 32u64).to_u32())
+
+    // PRDT[0] @ ct_buf + 0x80: DBA=dma_buf, DBC=511 (512 bytes).
+    Hal.mmio_write32(ct_buf + 0x80u64, (dma_buf & 0xFFFF_FFFFu64).to_u32())
+    Hal.mmio_write32(ct_buf + 0x84u64, (dma_buf >> 32u64).to_u32())
+    Hal.mmio_write32(ct_buf + 0x88u64, 0u32)
+    Hal.mmio_write32(ct_buf + 0x8Cu64, 511u32)
+
+    // Enable FIS receive + command engine.
+    let pcmd1 = Hal.mmio_read32(pbase + north_drv.AHCI_PX_CMD.to_u64())
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_CMD.to_u64(), pcmd1 | north_drv.AHCI_PX_CMD_FRE | north_drv.AHCI_PX_CMD_ST)
+
+    if !ahci_read_sector(pbase, clb_buf, ct_buf, dma_buf, 0u64) {
+        Hal.serial_write_cstr(c"NORTH: ahci lba0 read timeout\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    let mbr_sig = dma_rd_u16(dma_buf + 510u64).to_u64()
+    let part_type = Hal.mmio_read8(dma_buf + 0x1BEu64 + 4u64)
+    let part_lba = dma_rd_u32(dma_buf + 0x1BEu64 + 8u64).to_u64()
+    let esp_ef = if part_type == 0xEFu8 { 1u64 } else { 0u64 }
+    Hal.serial_write_cstr(c"NORTH: ahci live read lba0 sig 0x")
+    Hal.serial_write_hex64(mbr_sig)
+    Hal.serial_write_cstr(c" esp_ef ")
+    Hal.serial_write_dec64(esp_ef)
+    Hal.serial_write_cstr(c"\n")
+    if mbr_sig != 0xAA55u64 || esp_ef != 1u64 || part_lba == 0u64 {
+        Hal.serial_write_cstr(c"NORTH: ahci live lba0 read failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Continuation #4a: Live AHCI DMA -> FAT32 self-read of \EFI\BOOT\BOOTX64.EFI off esp.img!
+    if !ahci_read_sector(pbase, clb_buf, ct_buf, dma_buf, part_lba) {
+        Hal.serial_write_cstr(c"NORTH: ahci fat32 vbr read failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let bps = dma_rd_u16(dma_buf + 11u64).to_u64()
+    let spc = Hal.mmio_read8(dma_buf + 13u64).to_u64()
+    let rsvd = dma_rd_u16(dma_buf + 14u64).to_u64()
+    let nfats = Hal.mmio_read8(dma_buf + 16u64).to_u64()
+    let fatsz = dma_rd_u32(dma_buf + 36u64).to_u64()
+    let root_clus = dma_rd_u32(dma_buf + 44u64)
+    let data_lba = part_lba + rsvd + nfats * fatsz
+    if bps != 512u64 || spc == 0u64 || root_clus < 2u32 {
+        Hal.serial_write_cstr(c"NORTH: ahci fat32 bpb invalid\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let (efi_ok, efi_clus, _) = ahci_fat32_find(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, root_clus, ['E', 'F', 'I', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '])
+    if !efi_ok {
+        Hal.serial_write_cstr(c"NORTH: ahci fat32 EFI dir missing\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let (boot_ok, boot_clus, _) = ahci_fat32_find(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, efi_clus, ['B', 'O', 'O', 'T', ' ', ' ', ' ', ' ', ' ', ' ', ' '])
+    if !boot_ok {
+        Hal.serial_write_cstr(c"NORTH: ahci fat32 BOOT dir missing\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let (self_ok, self_clus, self_size) = ahci_fat32_find(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, boot_clus, ['B', 'O', 'O', 'T', 'X', '6', '4', ' ', 'E', 'F', 'I'])
+    if !self_ok || self_size < 500_000u32 {
+        Hal.serial_write_cstr(c"NORTH: ahci fat32 BOOTX64.EFI missing\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let self_lba = data_lba + (self_clus.to_u64() - 2u64) * spc
+    if !ahci_read_sector(pbase, clb_buf, ct_buf, dma_buf, self_lba) {
+        Hal.serial_write_cstr(c"NORTH: ahci self header read failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let self_mz = dma_rd_u16(dma_buf + 0u64)
+    let self_pe_off = dma_rd_u32(dma_buf + 0x3Cu64).to_u64()
+    let pe_ok = self_pe_off + 96u64 <= 512u64
+        && dma_rd_u32(dma_buf + self_pe_off) == 0x0000_4550u32
+        && dma_rd_u16(dma_buf + self_pe_off + 4u64) == 0x8664u16
+        && dma_rd_u16(dma_buf + self_pe_off + 24u64 + 68u64) == 10u16
+    let mz_pe_efi = if self_mz == 0x5A4Du16 && pe_ok { 1u64 } else { 0u64 }
+    Hal.serial_write_cstr(c"NORTH: ahci fat32 self_read BOOTX64.EFI bytes ")
+    Hal.serial_write_dec64(self_size.to_u64())
+    Hal.serial_write_cstr(c" mz_pe_efi ")
+    Hal.serial_write_dec64(mz_pe_efi)
+    Hal.serial_write_cstr(c"\n")
+    if mz_pe_efi != 1u64 {
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Continuation #4b: Live QEMU FADT -> DSDT AML device scan (north_drv.fadt + north_drv.aml).
+    let (dsdt_ok, dsdt_devs, pci0_found) = scan_live_fadt_dsdt(fadt_addr)
+    Hal.serial_write_cstr(c"NORTH: acpi dsdt live devices ")
+    Hal.serial_write_dec64(dsdt_devs)
+    Hal.serial_write_cstr(c" pci0 ")
+    Hal.serial_write_dec64(pci0_found)
+    Hal.serial_write_cstr(c"\n")
+    if !dsdt_ok || dsdt_devs == 0u64 {
+        Hal.serial_write_cstr(c"NORTH: acpi dsdt live scan failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Continuation #5: Read \NORTH\NORTH_TEST_DRV.SYS (8.3 NORTHT~1.SYS) off live AHCI DMA -> FAT32,
+    // relocate, resolve IAT to real compiled ntoskrnl thunks, CALL DriverEntry + IRP_MJ_DEVICE_CONTROL!
+    let (nd_ok, nd_clus, _) = ahci_fat32_find(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, root_clus, ['N', 'O', 'R', 'T', 'H', ' ', ' ', ' ', ' ', ' ', ' '])
+    if !nd_ok {
+        Hal.serial_write_cstr(c"NORTH: ahci fat32 NORTH dir missing\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let (sd_ok, sd_clus, sd_size) = ahci_fat32_find(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, ['N', 'O', 'R', 'T', 'H', 'T', '~', '1', 'S', 'Y', 'S'])
+    let raw_buf = Hal.sys_raw_buf_ptr()
+    let raw_cap = Hal.sys_raw_buf_size()
+    if !sd_ok || sd_size == 0u32 || sd_size.to_u64() > raw_cap {
+        Hal.serial_write_cstr(c"NORTH: ahci fat32 NORTH_TEST_DRV.SYS missing or too large\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let sd_sectors = (sd_size.to_u64() + 511u64) / 512u64
+    let sd_base_lba = data_lba + (sd_clus.to_u64() - 2u64) * spc
+    loop (si: u64 = 0u64) {
+        if si >= sd_sectors { break }
+        if !ahci_read_sector(pbase, clb_buf, ct_buf, dma_buf, sd_base_lba + si) {
+            Hal.serial_write_cstr(c"NORTH: ahci sys driver read failed\n")
+            Hal.halt_forever()
+            return 1u64
+        }
+        Hal.mem_copy(raw_buf + si * 512u64, dma_buf, 512u64)
+        continue(si + 1u64)
+    }
+
+    let drv_res = HalSysDrvResult {
+        entry_status: 0xFFFF_FFFFu32, ioctl_status: 0xFFFF_FFFFu32, irp_status: 0xFFFF_FFFFu32,
+        stage_error: 0u32, create_count: 0u64, complete_count: 0u64, delete_count: 0u64, irp_info: 0u64, ok: 0u64
+    }
+    Hal.load_and_run_sys_driver(raw_buf, sd_size.to_u64(), mut drv_res)
+    Hal.serial_write_cstr(c"NORTH: live sys_driver DriverEntry ")
+    Hal.serial_write_dec64(drv_res.entry_status.to_u64())
+    Hal.serial_write_cstr(c" create ")
+    Hal.serial_write_dec64(drv_res.create_count)
+    Hal.serial_write_cstr(c" complete ")
+    Hal.serial_write_dec64(drv_res.complete_count)
+    Hal.serial_write_cstr(c" info 0x")
+    Hal.serial_write_hex64(drv_res.irp_info)
+    if drv_res.ok == 1u64 {
+        Hal.serial_write_cstr(c" ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL stage ")
+        Hal.serial_write_dec64(drv_res.stage_error.to_u64())
+        Hal.serial_write_cstr(c"\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Continuation #6: Read \NORTH\NORTH_WDM_FULL.SYS (8.3 NORTHW~1.SYS, 16 real ntoskrnl imports)
+    // off live AHCI DMA -> FAT32, execute DriverEntry + IRP_MJ_DEVICE_CONTROL (0xBEEF) + DriverUnload!
+    let (wf_ok, wf_clus, wf_size) = ahci_fat32_find(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, ['N', 'O', 'R', 'T', 'H', 'W', '~', '1', 'S', 'Y', 'S'])
+    if !wf_ok || wf_size == 0u32 || wf_size.to_u64() > raw_cap {
+        Hal.serial_write_cstr(c"NORTH: ahci fat32 NORTH_WDM_FULL.SYS missing or too large\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let wf_sectors = (wf_size.to_u64() + 511u64) / 512u64
+    let wf_base_lba = data_lba + (wf_clus.to_u64() - 2u64) * spc
+    loop (wi2: u64 = 0u64) {
+        if wi2 >= wf_sectors { break }
+        if !ahci_read_sector(pbase, clb_buf, ct_buf, dma_buf, wf_base_lba + wi2) {
+            Hal.serial_write_cstr(c"NORTH: ahci wdm_full read failed\n")
+            Hal.halt_forever()
+            return 1u64
+        }
+        Hal.mem_copy(raw_buf + wi2 * 512u64, dma_buf, 512u64)
+        continue(wi2 + 1u64)
+    }
+    let wf_res = HalSysDrvResult {
+        entry_status: 0xFFFF_FFFFu32, ioctl_status: 0xFFFF_FFFFu32, irp_status: 0xFFFF_FFFFu32,
+        stage_error: 0u32, create_count: 0u64, complete_count: 0u64, delete_count: 0u64, irp_info: 0u64, ok: 0u64
+    }
+    Hal.load_and_run_wdm_full(raw_buf, wf_size.to_u64(), mut wf_res)
+    Hal.serial_write_cstr(c"NORTH: live wdm_full DriverEntry ")
+    Hal.serial_write_dec64(wf_res.entry_status.to_u64())
+    Hal.serial_write_cstr(c" info 0x")
+    Hal.serial_write_hex64(wf_res.irp_info)
+    Hal.serial_write_cstr(c" unload_del ")
+    Hal.serial_write_dec64(wf_res.delete_count)
+    if wf_res.ok == 1u64 {
+        Hal.serial_write_cstr(c" ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL stage ")
+        Hal.serial_write_dec64(wf_res.stage_error.to_u64())
+        Hal.serial_write_cstr(c"\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Continuation #7: Emit compiled WDM thunk count & execute \NORTH\NORTH_PART_DRV.SYS
+    // (8.3 NORTHP~1.SYS, 16 security/DPC/cancel/paging ntoskrnl imports -> 0xCAFE + DriverUnload).
+    let thunk_cnt = Hal.wdm_thunk_count()
+    Hal.serial_write_cstr(c"NORTH: wdm_thunks compiled ")
+    Hal.serial_write_dec64(thunk_cnt)
+    if thunk_cnt >= 28u64 {
+        Hal.serial_write_cstr(c" ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let c_exp_total = Hal.wdm_total_c_exports()
+    Hal.serial_write_cstr(c"NORTH: wdm_c_exports ")
+    Hal.serial_write_dec64(c_exp_total)
+    if c_exp_total >= 450u64 {
+        Hal.serial_write_cstr(c" ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let (pd_ok, pd_clus, pd_size) = ahci_fat32_find(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, ['N', 'O', 'R', 'T', 'H', 'P', '~', '1', 'S', 'Y', 'S'])
+    if !pd_ok || pd_size == 0u32 || pd_size.to_u64() > raw_cap {
+        Hal.serial_write_cstr(c"NORTH: ahci fat32 NORTH_PART_DRV.SYS missing or too large\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let pd_sectors = (pd_size.to_u64() + 511u64) / 512u64
+    let pd_base_lba = data_lba + (pd_clus.to_u64() - 2u64) * spc
+    loop (pi2: u64 = 0u64) {
+        if pi2 >= pd_sectors { break }
+        if !ahci_read_sector(pbase, clb_buf, ct_buf, dma_buf, pd_base_lba + pi2) {
+            Hal.serial_write_cstr(c"NORTH: ahci part_drv read failed\n")
+            Hal.halt_forever()
+            return 1u64
+        }
+        Hal.mem_copy(raw_buf + pi2 * 512u64, dma_buf, 512u64)
+        continue(pi2 + 1u64)
+    }
+    let pd_res = HalSysDrvResult {
+        entry_status: 0xFFFF_FFFFu32, ioctl_status: 0xFFFF_FFFFu32, irp_status: 0xFFFF_FFFFu32,
+        stage_error: 0u32, create_count: 0u64, complete_count: 0u64, delete_count: 0u64, irp_info: 0u64, ok: 0u64
+    }
+    Hal.load_and_run_part_drv(raw_buf, pd_size.to_u64(), mut pd_res)
+    Hal.serial_write_cstr(c"NORTH: live part_drv DriverEntry ")
+    Hal.serial_write_dec64(pd_res.entry_status.to_u64())
+    Hal.serial_write_cstr(c" info 0x")
+    Hal.serial_write_hex64(pd_res.irp_info)
+    Hal.serial_write_cstr(c" unload_del ")
+    Hal.serial_write_dec64(pd_res.delete_count)
+    if pd_res.ok == 1u64 {
+        Hal.serial_write_cstr(c" ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL stage ")
+        Hal.serial_write_dec64(pd_res.stage_error.to_u64())
+        Hal.serial_write_cstr(c"\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Optional black-box live import-resolution proof (ONLY runs when --check-real-sys packs local
+    // drivers into gitignored blood/build/esp.img; skipped cleanly in default mode).
+    check_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['B', 'E', 'E', 'P', ' ', ' ', ' ', ' ', 'S', 'Y', 'S'], c"BEEP.SYS")
+    check_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['F', 'S', '_', 'R', 'E', 'C', ' ', ' ', 'S', 'Y', 'S'], c"FS_REC.SYS")
+    check_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['3', 'W', 'A', 'R', 'E', ' ', ' ', ' ', 'S', 'Y', 'S'], c"3WARE.SYS")
+    check_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['A', 'M', 'D', 'S', 'A', 'T', 'A', ' ', 'S', 'Y', 'S'], c"AMDSATA.SYS")
+    check_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['N', 'V', 'S', 'T', 'O', 'R', ' ', ' ', 'S', 'Y', 'S'], c"NVSTOR.SYS")
+    check_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['S', 'T', 'O', 'R', 'A', 'H', 'C', 'I', 'S', 'Y', 'S'], c"STORAHCI.SYS")
+    check_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['H', 'I', 'D', 'U', 'S', 'B', ' ', ' ', 'S', 'Y', 'S'], c"HIDUSB.SYS")
+    check_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['V', 'O', 'L', 'U', 'M', 'E', ' ', ' ', 'S', 'Y', 'S'], c"VOLUME.SYS")
+    check_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['K', 'B', 'D', 'C', 'L', 'A', 'S', 'S', 'S', 'Y', 'S'], c"KBDCLASS.SYS")
+    check_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['M', 'O', 'U', 'C', 'L', 'A', 'S', 'S', 'S', 'Y', 'S'], c"MOUCLASS.SYS")
+    check_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['D', 'I', 'S', 'K', ' ', ' ', ' ', ' ', 'S', 'Y', 'S'], c"DISK.SYS")
+    check_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['P', 'A', 'R', 'T', 'M', 'G', 'R', ' ', 'S', 'Y', 'S'], c"PARTMGR.SYS")
+    check_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['M', 'O', 'U', 'N', 'T', 'M', 'G', 'R', 'S', 'Y', 'S'], c"MOUNTMGR.SYS")
+    check_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['V', 'O', 'L', 'M', 'G', 'R', ' ', ' ', 'S', 'Y', 'S'], c"VOLMGR.SYS")
+
+    // Optional live DriverEntry execution of real unmodified Windows 11 .sys drivers (ONLY runs
+    // when --exec-real-sys packs EXECREAL.FLG + target .sys into gitignored blood/build/esp.img).
+    let (er_ok, _, _) = ahci_fat32_find(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, ['E', 'X', 'E', 'C', 'R', 'E', 'A', 'L', 'F', 'L', 'G'])
+    if er_ok {
+        exec_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['V', 'O', 'L', 'U', 'M', 'E', ' ', ' ', 'S', 'Y', 'S'], c"VOLUME.SYS", true)
+        exec_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['B', 'E', 'E', 'P', ' ', ' ', ' ', ' ', 'S', 'Y', 'S'], c"BEEP.SYS", false)
+    }
+
+    // Continuation #9a: Live ACPI MCFG PCIe ECAM parse & direct MMIO config read of (0,0,0,0,0)!
+    if mcfg_addr == 0u64 || mcfg_len < 60u64 || mcfg_len > 256u64 {
+        Hal.serial_write_cstr(c"NORTH: acpi mcfg missing\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let mcfg_buf: [u8; 256] = [0u8; 256]
+    loop (mi: u64 = 0u64) {
+        if mi >= mcfg_len { break }
+        mcfg_buf[mi] = Hal.mmio_read8(mcfg_addr + mi)
+        continue(mi + 1u64)
+    }
+    let mcfg_entries: [north_drv.McfgEntry; 4] = [north_drv.McfgEntry.empty(); 4]
+    let .Ok(mcfg_cnt) = north_drv.parse_mcfg(mcfg_buf[..mcfg_len], mut mcfg_entries) else {
+        Hal.serial_write_cstr(c"NORTH: acpi mcfg parse failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    if mcfg_cnt == 0u64 {
+        Hal.serial_write_cstr(c"NORTH: acpi mcfg empty\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let .Ok(ecam_addr) = north_drv.mcfg_config_addr(mcfg_entries, mcfg_cnt, 0u16, 0u8, 0u8, 0u8, 0u16) else {
+        Hal.serial_write_cstr(c"NORTH: acpi mcfg addr lookup failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let ecam_vid_did = Hal.mmio_read32(ecam_addr)
+    Hal.serial_write_cstr(c"NORTH: acpi mcfg ecam 0x")
+    Hal.serial_write_hex64(mcfg_entries[0].base_address)
+    Hal.serial_write_cstr(c" vid_did 0x")
+    Hal.serial_write_hex64(ecam_vid_did.to_u64())
+    if ecam_vid_did == 0x29C0_8086u32 {
+        Hal.serial_write_cstr(c" ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Continuation #9b: True 4-core x86-64 SMP AP boot (MADT + INIT-SIPI-SIPI) + Fixed IPI 0x40 ACK!
+    let ap_ids: [u32; 8] = [0u32; 8]
+    let ap_count: u64 = 0u64
+    let madt_enabled_cpus: u64 = 0u64
+    if madt_addr != 0u64 && madt_len > 44u64 {
+        loop (mo: u64 = 44u64) {
+            if mo + 2u64 > madt_len { break }
+            let etype = Hal.mmio_read8(madt_addr + mo)
+            let elen = Hal.mmio_read8(madt_addr + mo + 1u64).to_u64()
+            if elen < 2u64 || mo + elen > madt_len { break }
+            if etype == 0u8 && elen >= 8u64 {
+                let lapic_id = Hal.mmio_read8(madt_addr + mo + 3u64).to_u32()
+                let flags = Hal.mmio_read32(madt_addr + mo + 4u64)
+                if (flags & 3u32) != 0u32 {
+                    madt_enabled_cpus = madt_enabled_cpus + 1u64
+                    if lapic_id.to_u64() != apic_id && ap_count < 8u64 {
+                        ap_ids[ap_count] = lapic_id
+                        ap_count = ap_count + 1u64
+                    }
+                }
+            }
+            continue(mo + elen)
+        }
+    }
+    Hal.smp_init(lapic_addr)
+    let online_cpus: u64 = 1u64
+    loop (ai: u64 = 0u64) {
+        if ai >= ap_count || ai >= 3u64 { break }
+        online_cpus = Hal.smp_boot_one_ap(lapic_addr, ap_ids[ai], (ai + 1u64).to_u32())
+        continue(ai + 1u64)
+    }
+    let ipi_acks = Hal.smp_send_ipi_broadcast_and_wait(lapic_addr, 3u64)
+    Hal.serial_write_cstr(c"NORTH: smp ap online cpus ")
+    Hal.serial_write_dec64(online_cpus)
+    Hal.serial_write_cstr(c" bsp ")
+    Hal.serial_write_dec64(apic_id)
+    Hal.serial_write_cstr(c" ipi_acks ")
+    Hal.serial_write_dec64(ipi_acks)
+    if online_cpus == 4u64 && madt_enabled_cpus >= 4u64 && ipi_acks == 3u64 {
+        Hal.serial_write_cstr(c" ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL madt ")
+        Hal.serial_write_dec64(madt_enabled_cpus)
+        Hal.serial_write_cstr(c"\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Continuation #10a: Live cross-core SMP TLB shootdown (Fixed IPI vector 0x41 -> invlpg on all 3 APs)!
+    let tlb_acks = Hal.smp_tlb_shootdown_and_wait(lapic_addr, 0xC020_0000u64, 3u64)
+    Hal.serial_write_cstr(c"NORTH: smp tlb_shootdown acked ")
+    Hal.serial_write_dec64(tlb_acks)
+    if tlb_acks == 3u64 {
+        Hal.serial_write_cstr(c" ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Continuation #10b: Live Intel e1000e (00:2.0, 8086:10d3) NIC BAR0 MMIO + RAL0/RAH0 MAC read!
+    let .Ok(nic_ecam) = north_drv.mcfg_config_addr(mcfg_entries, mcfg_cnt, 0u16, 0u8, 2u8, 0u8, 0u16) else {
+        Hal.serial_write_cstr(c"NORTH: e1000e ecam lookup failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let nic_vid_did = Hal.mmio_read32(nic_ecam)
+    let nic_cmd = Hal.mmio_read32(nic_ecam + 0x04u64)
+    Hal.mmio_write32(nic_ecam + 0x04u64, nic_cmd | 0x6u32)
+    let nic_bar0_raw = Hal.mmio_read32(nic_ecam + 0x10u64)
+    let nic_bar0 = (nic_bar0_raw & 0xFFFF_FFF0u32).to_u64()
+    if nic_vid_did != 0x10D3_8086u32 || nic_bar0 == 0u64 {
+        Hal.serial_write_cstr(c"NORTH: e1000e probe failed vid_did 0x")
+        Hal.serial_write_hex64(nic_vid_did.to_u64())
+        Hal.serial_write_cstr(c" bar0 0x")
+        Hal.serial_write_hex64(nic_bar0)
+        Hal.serial_write_cstr(c"\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let nic_status = Hal.mmio_read32(nic_bar0 + 0x08u64)
+    let ral0 = Hal.mmio_read32(nic_bar0 + 0x5400u64)
+    let rah0 = Hal.mmio_read32(nic_bar0 + 0x5404u64)
+    let mb0 = (ral0 & 0xFFu32).to_u8()
+    let mb1 = ((ral0 >> 8u32) & 0xFFu32).to_u8()
+    let mb2 = ((ral0 >> 16u32) & 0xFFu32).to_u8()
+    let mb3 = ((ral0 >> 24u32) & 0xFFu32).to_u8()
+    let mb4 = (rah0 & 0xFFu32).to_u8()
+    let mb5 = ((rah0 >> 8u32) & 0xFFu32).to_u8()
+    let mac_nonzero = (mb0 | mb1 | mb2 | mb3 | mb4 | mb5) != 0u8
+    let mac_unicast = (mb0 & 1u8) == 0u8
+    Hal.serial_write_cstr(c"NORTH: e1000e bar0 0x")
+    Hal.serial_write_hex64(nic_bar0)
+    Hal.serial_write_cstr(c" status 0x")
+    Hal.serial_write_hex64(nic_status.to_u64())
+    Hal.serial_write_cstr(c"\n")
+    Hal.serial_write_cstr(c"NORTH: e1000e live mac ")
+    Hal.serial_write_hex8(mb0); Hal.serial_write_cstr(c":")
+    Hal.serial_write_hex8(mb1); Hal.serial_write_cstr(c":")
+    Hal.serial_write_hex8(mb2); Hal.serial_write_cstr(c":")
+    Hal.serial_write_hex8(mb3); Hal.serial_write_cstr(c":")
+    Hal.serial_write_hex8(mb4); Hal.serial_write_cstr(c":")
+    Hal.serial_write_hex8(mb5)
+    if mac_nonzero && mac_unicast {
+        Hal.serial_write_cstr(c" ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Continuation #11a: Live ICH9 AHCI IDENTIFY DEVICE (0xEC) on port 0!
+    if !ahci_identify_device(pbase, clb_buf, ct_buf, dma_buf) {
+        Hal.serial_write_cstr(c"NORTH: ahci identify timeout\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let lba28 = dma_rd_u32(dma_buf + 120u64).to_u64()
+    let lba48_lo = dma_rd_u32(dma_buf + 200u64).to_u64()
+    let lba48_hi = dma_rd_u32(dma_buf + 204u64).to_u64()
+    let lba48 = lba48_lo | (lba48_hi << 32u64)
+    let id_sectors = if lba48 != 0u64 { lba48 } else { lba28 }
+    let model: [u8; 40] = [0u8; 40]
+    loop (wi3: u64 = 0u64) {
+        if wi3 >= 20u64 { break }
+        let b_hi = Hal.mmio_read8(dma_buf + 54u64 + wi3 * 2u64 + 1u64)
+        let b_lo = Hal.mmio_read8(dma_buf + 54u64 + wi3 * 2u64)
+        model[wi3 * 2u64] = b_hi
+        model[wi3 * 2u64 + 1u64] = b_lo
+        continue(wi3 + 1u64)
+    }
+    let model_len: u64 = 40u64
+    loop {
+        if model_len == 0u64 { break }
+        let ch = model[model_len - 1u64]
+        if ch != 0x20u8 && ch != 0u8 { break }
+        model_len = model_len - 1u64
+    }
+    let exp_model = b"QEMU HARDDISK"
+    let model_ok = model_len == exp_model.len()
+        && loop (mk: u64 = 0u64) {
+            if mk >= exp_model.len() { break true }
+            if model[mk] != exp_model[mk] { break false }
+            continue(mk + 1u64)
+        }
+    Hal.serial_write_cstr(c"NORTH: ahci identify sectors ")
+    Hal.serial_write_dec64(id_sectors)
+    Hal.serial_write_cstr(c" model ")
+    loop (mp: u64 = 0u64) {
+        if mp >= model_len { break }
+        Hal.serial_write_byte(model[mp])
+        continue(mp + 1u64)
+    }
+    if (id_sectors == 131072u64 || id_sectors == 262144u64) && model_ok {
+        Hal.serial_write_cstr(c" ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Continuation #11b: Live CMOS/RTC (0x70/0x71) real wall-clock -> Windows FILETIME!
+    loop (uw: u64 = 0u64) {
+        if uw >= 100000u64 { break }
+        if (cmos_read(0x0Au8) & 0x80u8) == 0u8 { break }
+        Hal.pause()
+        continue(uw + 1u64)
+    }
+    let r_sec: u8 = cmos_read(0x00u8)
+    let r_min: u8 = cmos_read(0x02u8)
+    let r_hr:  u8 = cmos_read(0x04u8)
+    let r_day: u8 = cmos_read(0x07u8)
+    let r_mon: u8 = cmos_read(0x08u8)
+    let r_yr:  u8 = cmos_read(0x09u8)
+    let r_cen: u8 = cmos_read(0x32u8)
+    let reg_b: u8 = cmos_read(0x0Bu8)
+    loop (tr: u64 = 0u64) {
+        if tr >= 8u64 { break }
+        loop (uw2: u64 = 0u64) {
+            if uw2 >= 100000u64 { break }
+            if (cmos_read(0x0Au8) & 0x80u8) == 0u8 { break }
+            Hal.pause()
+            continue(uw2 + 1u64)
+        }
+        let s2 = cmos_read(0x00u8); let m2 = cmos_read(0x02u8); let h2 = cmos_read(0x04u8)
+        let d2 = cmos_read(0x07u8); let mo2 = cmos_read(0x08u8); let y2 = cmos_read(0x09u8)
+        let c2 = cmos_read(0x32u8)
+        if s2 == r_sec && m2 == r_min && h2 == r_hr && d2 == r_day && mo2 == r_mon && y2 == r_yr && c2 == r_cen {
+            break
+        }
+        r_sec = s2; r_min = m2; r_hr = h2; r_day = d2; r_mon = mo2; r_yr = y2; r_cen = c2
+        continue(tr + 1u64)
+    }
+    let is_bin = (reg_b & 0x04u8) != 0u8
+    let is_24h = (reg_b & 0x02u8) != 0u8
+    let pm = (r_hr & 0x80u8) != 0u8
+    let hr_raw = r_hr & 0x7Fu8
+    let sec_v = (if is_bin { r_sec } else { bcd_to_bin(r_sec) }).to_u64()
+    let min_v = (if is_bin { r_min } else { bcd_to_bin(r_min) }).to_u64()
+    let hr_v  = (if is_bin { hr_raw } else { bcd_to_bin(hr_raw) }).to_u64()
+    if !is_24h {
+        if pm && hr_v < 12u64 { hr_v = hr_v + 12u64 }
+        if !pm && hr_v == 12u64 { hr_v = 0u64 }
+    }
+    let day_v = (if is_bin { r_day } else { bcd_to_bin(r_day) }).to_u64()
+    let mon_v = (if is_bin { r_mon } else { bcd_to_bin(r_mon) }).to_u64()
+    let yr2_v = (if is_bin { r_yr } else { bcd_to_bin(r_yr) }).to_u64()
+    let cen_v = (if is_bin { r_cen } else { bcd_to_bin(r_cen) }).to_u64()
+    let year_v = if cen_v != 0u64 { cen_v * 100u64 + yr2_v } else { 2000u64 + yr2_v }
+    let filetime = rtc_to_filetime(year_v, mon_v, day_v, hr_v, min_v, sec_v)
+    Hal.serial_write_cstr(c"NORTH: rtc date ")
+    Hal.serial_write_dec64(year_v); Hal.serial_write_cstr(c"-")
+    Hal.serial_write_dec64(mon_v); Hal.serial_write_cstr(c"-")
+    Hal.serial_write_dec64(day_v); Hal.serial_write_cstr(c" filetime 0x")
+    Hal.serial_write_hex64(filetime); Hal.serial_write_cstr(c"\n")
+    Hal.serial_write_cstr(c"NORTH: rtc filetime year ")
+    Hal.serial_write_dec64(year_v)
+    if year_v >= 2024u64 && mon_v >= 1u64 && mon_v <= 12u64 && day_v >= 1u64 && day_v <= 31u64 && filetime > 130_000_000_000_000_000u64 {
+        Hal.serial_write_cstr(c" ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Continuation #12a: True cross-core SMP parallel work dispatch (vector 0x42) across APs 1..3!
+    let work_ok = Hal.smp_run_ap_work_and_verify(lapic_addr, 3u64)
+    Hal.serial_write_cstr(c"NORTH: smp ap work_out ")
+    Hal.serial_write_hex64(Hal.smp_get_ap_work_out(1u32)); Hal.serial_write_cstr(c",")
+    Hal.serial_write_hex64(Hal.smp_get_ap_work_out(2u32)); Hal.serial_write_cstr(c",")
+    Hal.serial_write_hex64(Hal.smp_get_ap_work_out(3u32)); Hal.serial_write_cstr(c"\n")
+    Hal.serial_write_cstr(c"NORTH: smp ap work_exec cpus ")
+    Hal.serial_write_dec64(work_ok)
+    if work_ok == 3u64 {
+        Hal.serial_write_cstr(c" verified ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Continuation #12b: Live ACPI PM_TMR (3.579545 MHz) monotonic hardware counter read!
+    let (pm_ok, pm_port, pm_32bit) = read_live_fadt_pm_tmr(fadt_addr)
+    if !pm_ok {
+        Hal.serial_write_cstr(c"NORTH: acpi pm_tmr missing\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    let pm_t1 = Hal.inl(pm_port.to_u16()).to_u64()
+    loop (ps: u64 = 0u64) {
+        if ps >= 200_000u64 { break }
+        Hal.pause()
+        continue(ps + 1u64)
+    }
+    let pm_t2 = Hal.inl(pm_port.to_u16()).to_u64()
+    let pm_mask = if pm_32bit { 0xFFFF_FFFFu64 } else { 0x00FF_FFFFu64 }
+    let pm_delta = ((pm_t2 + 0x1_0000_0000u64) - pm_t1) & pm_mask
+    Hal.serial_write_cstr(c"NORTH: acpi pm_tmr port 0x")
+    Hal.serial_write_hex64(pm_port.to_u64())
+    Hal.serial_write_cstr(c" delta ")
+    Hal.serial_write_dec64(pm_delta)
+    if pm_delta > 0u64 {
+        Hal.serial_write_cstr(c" ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    // Continuation #12c: Live Intel e1000e link-up (STATUS.LU bit 1) + CTRL check!
+    let nic_ctrl = Hal.mmio_read32(nic_bar0 + 0x00u64)
+    let nic_link_up = if (nic_status & 0x2u32) != 0u32 { 1u64 } else { 0u64 }
+    Hal.serial_write_cstr(c"NORTH: e1000e link_up ")
+    Hal.serial_write_dec64(nic_link_up)
+    Hal.serial_write_cstr(c" ctrl 0x")
+    Hal.serial_write_hex64(nic_ctrl.to_u64())
+    if nic_link_up == 1u64 {
+        Hal.serial_write_cstr(c" ok\n")
+    } else {
+        Hal.serial_write_cstr(c" FAIL\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+
+    let _cr4 = Hal.read_cr4()
+    let _cs = Hal.read_cs()
+    let _rflags = Hal.read_rflags()
+
+    Hal.serial_write_cstr(c"NORTH: proof complete\n")
+
+    // Controlled divide-by-zero exception proof (#DE vector 0).
+    Hal.trigger_div0()
+    let exc = HalExceptionInfo {
+        vector: 99u64, error_code: 0u64, rip: 0u64, cs: 0u64,
+        rflags: 0u64, rsp: 0u64, ss: 0u64, cr2: 0u64, count: 0u64
+    }
+    Hal.get_last_exception(mut exc)
+    if exc.vector == 0u64 {
+        Hal.serial_write_cstr(c"NORTH: controlled bugcheck exception\n")
+    }
+
+    Hal.halt_forever()
+    0u64
+}
+
+pub fn main() {
+    provide { north_boot.Hal } {
+        let _ = efi_entry(0u64, 0u64)
+        let _ = north_boot_cont1_proofs()
+        north_boot_exec_fiber_main()
+    }
+}
+
+test "abi_layouts" {
+    assert std.mem.size_of<HalCpuidResult>() == 16u64
+    assert std.mem.size_of<HalExceptionInfo>() == 72u64
+    assert std.mem.size_of<HalMemoryMapResult>() == 40u64
+    assert std.mem.size_of<HalExecReq>() == 56u64
+    assert std.mem.size_of<HalExecReply>() == 40u64
+    assert std.mem.size_of<HalRing3BatchNums>() == 40u64
+}

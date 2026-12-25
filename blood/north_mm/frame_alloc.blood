@@ -1,0 +1,477 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap dual-bitplane physical frame allocator.
+// Clean-room Blood port of `crates/north-mm/src/lib.rs` (NT-MM-0001).
+//
+// Two inline bitplanes track:
+//   - `usable`: frames made usable by the boot memory map (and not reserved).
+//   - `allocated`: frames currently allocated to callers.
+// Freeing a frame that is usable but not currently allocated returns DoubleFree;
+// freeing a frame that is outside usable memory returns NotAllocated.
+
+namespace north_mm
+
+pub const MAX_BITMAP_WORDS: u64 = 16
+pub const MAX_TRACKED_FRAMES: u64 = 1024
+
+// BootMemoryKind numeric encoding matching `north_hal.BootMemoryKind`.
+pub const BOOT_MEM_USABLE: u32 = 0
+pub const BOOT_MEM_RESERVED: u32 = 1
+pub const BOOT_MEM_ACPI_RECLAIM: u32 = 2
+pub const BOOT_MEM_ACPI_NVS: u32 = 3
+pub const BOOT_MEM_MMIO: u32 = 4
+pub const BOOT_MEM_KERNEL_IMAGE: u32 = 5
+pub const BOOT_MEM_BOOT_SERVICES: u32 = 6
+pub const BOOT_MEM_LOADER_DATA: u32 = 7
+pub const BOOT_MEM_BAD: u32 = 8
+
+@repr(C)
+@derive(Copy, Eq, Show, Default)
+pub struct BootMemoryDescriptor {
+    pub physical_start: u64
+    pub page_count: u64
+    pub kind: u32
+    pub reserved: u32 = 0
+}
+
+pub fn BootMemoryDescriptor.new(
+    physical_start: u64,
+    page_count: u64,
+    kind: u32,
+) -> BootMemoryDescriptor {
+    BootMemoryDescriptor { physical_start, page_count, kind, reserved: 0 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum MemoryError {
+    BitmapTooSmall
+    InvalidAlignment
+    InvalidRange
+    NoUsableMemory
+    NotAllocated
+    DoubleFree
+    OutOfMemory
+    Overflow
+}
+
+@derive(Copy, Eq, Show, Default)
+pub struct MemoryMapStats {
+    pub usable_frames: u64
+    pub lowest_frame: u64
+    pub highest_exclusive_frame: u64
+}
+
+fn usable_range(desc: BootMemoryDescriptor) -> Option<(u64, u64)> {
+    if desc.kind != BOOT_MEM_USABLE {
+        return .None
+    }
+    if desc.page_count == 0 {
+        return .None
+    }
+    let byte_len = desc.page_count * PAGE_SIZE
+    if byte_len / PAGE_SIZE != desc.page_count {
+        return .None
+    }
+    let end = desc.physical_start + byte_len
+    if end < desc.physical_start {
+        return .None
+    }
+    let start_opt = align_up(desc.physical_start, PAGE_SIZE)
+    let .Some(start) = start_opt else { return .None }
+    let end_aligned = align_down(end, PAGE_SIZE)
+    if end_aligned > start {
+        .Some((start, end_aligned))
+    } else {
+        .None
+    }
+}
+
+fn unique_bytes_before(
+    descriptors: [BootMemoryDescriptor],
+    upto: u64,
+    start: u64,
+    end: u64,
+) -> u64 {
+    if start >= end {
+        return 0
+    }
+    loop (i: u64 = 0) {
+        if i >= upto {
+            break end - start
+        }
+        let prior_opt = usable_range(descriptors[i])
+        if prior_opt is .Some((prior_start, prior_end)) {
+            let overlap_start = if start > prior_start { start } else { prior_start }
+            let overlap_end = if end < prior_end { end } else { prior_end }
+            if overlap_start < overlap_end {
+                let left = unique_bytes_before(descriptors, upto, start, overlap_start)
+                let right = unique_bytes_before(descriptors, upto, overlap_end, end)
+                break left + right
+            }
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn memory_map_stats(descriptors: [BootMemoryDescriptor]) -> Option<MemoryMapStats> {
+    let stats = MemoryMapStats { usable_frames: 0, lowest_frame: 0, highest_exclusive_frame: 0 }
+    let found = false
+    let count = descriptors.len()
+    for i in 0..count {
+        let range_opt = usable_range(descriptors[i])
+        if range_opt is .Some((start, end)) {
+            let first = start >> PAGE_SHIFT
+            let last = end >> PAGE_SHIFT
+            if !found {
+                stats.lowest_frame = first
+                stats.highest_exclusive_frame = last
+                found = true
+            } else {
+                if first < stats.lowest_frame {
+                    stats.lowest_frame = first
+                }
+                if last > stats.highest_exclusive_frame {
+                    stats.highest_exclusive_frame = last
+                }
+            }
+            let unique = unique_bytes_before(descriptors, i, start, end)
+            stats.usable_frames += unique >> PAGE_SHIFT
+        }
+    }
+    if found {
+        .Some(stats)
+    } else {
+        .None
+    }
+}
+
+@derive(Copy, Eq)
+pub struct BitmapFrameAllocator {
+    usable: [u64; 16]
+    allocated: [u64; 16]
+    base_frame: u64
+    frame_count: u64
+    usable_count: u64
+    free_count: u64
+}
+
+pub fn BitmapFrameAllocator.new_empty(
+    base_frame: u64,
+    frame_count: u64,
+) -> Result<BitmapFrameAllocator, MemoryError> {
+    if frame_count == 0 {
+        return .Err(.InvalidRange)
+    }
+    if frame_count > MAX_TRACKED_FRAMES {
+        return .Err(.BitmapTooSmall)
+    }
+    if base_frame + frame_count < base_frame {
+        return .Err(.Overflow)
+    }
+    .Ok(BitmapFrameAllocator {
+        usable: [0u64; 16],
+        allocated: [0u64; 16],
+        base_frame,
+        frame_count,
+        usable_count: 0,
+        free_count: 0,
+    })
+}
+
+pub fn BitmapFrameAllocator.from_memory_map(
+    descriptors: [BootMemoryDescriptor],
+) -> Result<BitmapFrameAllocator, MemoryError> {
+    let .Some(stats) = memory_map_stats(descriptors) else {
+        return .Err(.NoUsableMemory)
+    }
+    let span = stats.highest_exclusive_frame - stats.lowest_frame
+    if span > MAX_TRACKED_FRAMES {
+        return .Err(.BitmapTooSmall)
+    }
+    let alloc = BitmapFrameAllocator {
+        usable: [0u64; 16],
+        allocated: [0u64; 16],
+        base_frame: stats.lowest_frame,
+        frame_count: span,
+        usable_count: 0,
+        free_count: 0,
+    }
+    let count = descriptors.len()
+    for i in 0..count {
+        let range_opt = usable_range(descriptors[i])
+        if range_opt is .Some((start, end)) {
+            let first = (start >> PAGE_SHIFT) - alloc.base_frame
+            let len = (end - start) >> PAGE_SHIFT
+            let added = alloc.mark_usable_range(first, len)
+            alloc.usable_count += added
+            alloc.free_count += added
+        }
+    }
+    .Ok(alloc)
+}
+
+fn bit_is_set(plane: [u64; 16], index: u64) -> bool {
+    let word = index / 64
+    let bit = index % 64
+    (plane[word] & (1u64 << bit)) != 0
+}
+
+fn BitmapFrameAllocator.mark_usable_range(
+    mut alloc: BitmapFrameAllocator,
+    index: u64,
+    frames: u64,
+) -> u64 {
+    let newly_usable: u64 = 0
+    for offset in 0..frames {
+        let idx = index + offset
+        let word = idx / 64
+        let mask = 1u64 << (idx % 64)
+        if (alloc.usable[word] & mask) == 0 {
+            alloc.usable[word] = alloc.usable[word] | mask
+            newly_usable += 1
+        }
+    }
+    newly_usable
+}
+
+fn BitmapFrameAllocator.clear_usable_range(
+    mut alloc: BitmapFrameAllocator,
+    index: u64,
+    frames: u64,
+) -> (u64, u64) {
+    let removed_usable: u64 = 0
+    let removed_free: u64 = 0
+    for offset in 0..frames {
+        let idx = index + offset
+        let word = idx / 64
+        let mask = 1u64 << (idx % 64)
+        if (alloc.usable[word] & mask) != 0 {
+            alloc.usable[word] = alloc.usable[word] & (0xFFFF_FFFF_FFFF_FFFF ^ mask)
+            removed_usable += 1
+            if (alloc.allocated[word] & mask) == 0 {
+                removed_free += 1
+            } else {
+                alloc.allocated[word] = alloc.allocated[word] & (0xFFFF_FFFF_FFFF_FFFF ^ mask)
+            }
+        }
+    }
+    (removed_usable, removed_free)
+}
+
+/// Reserve a boot/kernel/MMIO physical region so it cannot be allocated.
+pub fn BitmapFrameAllocator.reserve_region(
+    mut alloc: BitmapFrameAllocator,
+    physical_start: u64,
+    page_count: u64,
+) -> Result<(), MemoryError> {
+    if page_count == 0 {
+        return .Err(.InvalidRange)
+    }
+    let aligned = align_down(physical_start, PAGE_SIZE)
+    let start_frame = aligned >> PAGE_SHIFT
+    let end_frame = start_frame + page_count
+    if end_frame < start_frame {
+        return .Err(.Overflow)
+    }
+    let max_frame = alloc.base_frame + alloc.frame_count
+    let clamp_start = if start_frame > alloc.base_frame { start_frame } else { alloc.base_frame }
+    let clamp_end = if end_frame < max_frame { end_frame } else { max_frame }
+    if clamp_start >= clamp_end {
+        return .Ok(())
+    }
+    let (rem_usable, rem_free) = alloc.clear_usable_range(
+        clamp_start - alloc.base_frame,
+        clamp_end - clamp_start,
+    )
+    alloc.usable_count -= rem_usable
+    alloc.free_count -= rem_free
+    .Ok(())
+}
+
+/// Add a page-aligned usable region within the allocator's tracked span.
+pub fn BitmapFrameAllocator.add_usable_region(
+    mut alloc: BitmapFrameAllocator,
+    physical_start: u64,
+    page_count: u64,
+) -> Result<u64, MemoryError> {
+    if page_count == 0 || (physical_start % PAGE_SIZE) != 0 {
+        return .Err(.InvalidRange)
+    }
+    let start_frame = physical_start >> PAGE_SHIFT
+    if start_frame < alloc.base_frame {
+        return .Err(.InvalidRange)
+    }
+    let first = start_frame - alloc.base_frame
+    if first + page_count > alloc.frame_count {
+        return .Err(.InvalidRange)
+    }
+    let added = alloc.mark_usable_range(first, page_count)
+    alloc.usable_count += added
+    alloc.free_count += added
+    .Ok(added)
+}
+
+pub fn BitmapFrameAllocator.total_frames(alloc: BitmapFrameAllocator) -> u64 {
+    alloc.frame_count
+}
+
+pub fn BitmapFrameAllocator.usable_frames(alloc: BitmapFrameAllocator) -> u64 {
+    alloc.usable_count
+}
+
+pub fn BitmapFrameAllocator.free_frames(alloc: BitmapFrameAllocator) -> u64 {
+    alloc.free_count
+}
+
+pub fn BitmapFrameAllocator.allocated_frames(alloc: BitmapFrameAllocator) -> u64 {
+    alloc.usable_count - alloc.free_count
+}
+
+pub fn BitmapFrameAllocator.base_frame(alloc: BitmapFrameAllocator) -> u64 {
+    alloc.base_frame
+}
+
+fn range_is_free(alloc: BitmapFrameAllocator, index: u64, frames: u64) -> bool {
+    loop (i: u64 = 0) {
+        if i >= frames {
+            break true
+        }
+        let bit = index + i
+        if !bit_is_set(alloc.usable, bit) || bit_is_set(alloc.allocated, bit) {
+            break false
+        }
+        continue(i + 1)
+    }
+}
+
+fn mark_alloc_range(mut alloc: BitmapFrameAllocator, index: u64, frames: u64) {
+    for i in 0..frames {
+        let bit = index + i
+        let word = bit / 64
+        let mask = 1u64 << (bit % 64)
+        alloc.allocated[word] = alloc.allocated[word] | mask
+    }
+}
+
+/// Allocate `frames` contiguous physical frames aligned to `align_frames`
+/// (power of two). Returns the physical byte address of the first frame.
+pub fn BitmapFrameAllocator.allocate(
+    mut alloc: BitmapFrameAllocator,
+    frames: u64,
+    align_frames: u64,
+) -> Result<u64, MemoryError> {
+    if frames == 0 || frames > alloc.frame_count {
+        return .Err(.InvalidRange)
+    }
+    if !is_power_of_two(align_frames) {
+        return .Err(.InvalidAlignment)
+    }
+    if frames > alloc.free_count {
+        return .Err(.OutOfMemory)
+    }
+    let limit = alloc.frame_count - frames
+    loop (index: u64 = 0) {
+        if index > limit {
+            break .Err(.OutOfMemory)
+        }
+        let global_frame = alloc.base_frame + index
+        if (global_frame % align_frames) == 0 && range_is_free(alloc, index, frames) {
+            mark_alloc_range(mut alloc, index, frames)
+            alloc.free_count -= frames
+            let addr = global_frame * PAGE_SIZE
+            if addr / PAGE_SIZE != global_frame {
+                break .Err(.Overflow)
+            }
+            break .Ok(addr)
+        }
+        continue(index + 1)
+    }
+}
+
+/// Allocate a single 4 KiB physical frame. Returns physical byte address.
+pub fn BitmapFrameAllocator.allocate_one(
+    mut alloc: BitmapFrameAllocator,
+) -> Result<u64, MemoryError> {
+    alloc.allocate(1, 1)
+}
+
+/// Free a contiguous range of physical frames previously allocated.
+/// Returns `DoubleFree` if any frame is usable but not currently allocated,
+/// and `NotAllocated` if any frame is reserved/hole/unusable.
+pub fn BitmapFrameAllocator.free(
+    mut alloc: BitmapFrameAllocator,
+    address: u64,
+    frames: u64,
+) -> Result<(), MemoryError> {
+    if frames == 0 || frames > alloc.frame_count || (address % PAGE_SIZE) != 0 {
+        return .Err(.InvalidRange)
+    }
+    let frame = address >> PAGE_SHIFT
+    if frame < alloc.base_frame {
+        return .Err(.InvalidRange)
+    }
+    let index = frame - alloc.base_frame
+    if index + frames > alloc.frame_count {
+        return .Err(.InvalidRange)
+    }
+    // Validate whole range atomically before mutating.
+    for i in 0..frames {
+        let bit = index + i
+        if !bit_is_set(alloc.usable, bit) {
+            return .Err(.NotAllocated)
+        }
+        if !bit_is_set(alloc.allocated, bit) {
+            return .Err(.DoubleFree)
+        }
+    }
+    for i in 0..frames {
+        let bit = index + i
+        let word = bit / 64
+        let mask = 1u64 << (bit % 64)
+        alloc.allocated[word] = alloc.allocated[word] & (0xFFFF_FFFF_FFFF_FFFF ^ mask)
+    }
+    alloc.free_count += frames
+    .Ok(())
+}
+
+pub fn BitmapFrameAllocator.free_one(
+    mut alloc: BitmapFrameAllocator,
+    address: u64,
+) -> Result<(), MemoryError> {
+    alloc.free(address, 1)
+}
+
+pub fn BitmapFrameAllocator.is_usable(alloc: BitmapFrameAllocator, address: u64) -> bool {
+    if (address % PAGE_SIZE) != 0 {
+        return false
+    }
+    let frame = address >> PAGE_SHIFT
+    if frame < alloc.base_frame {
+        return false
+    }
+    let index = frame - alloc.base_frame
+    index < alloc.frame_count && bit_is_set(alloc.usable, index)
+}
+
+pub fn BitmapFrameAllocator.is_allocated(alloc: BitmapFrameAllocator, address: u64) -> bool {
+    if (address % PAGE_SIZE) != 0 {
+        return false
+    }
+    let frame = address >> PAGE_SHIFT
+    if frame < alloc.base_frame {
+        return false
+    }
+    let index = frame - alloc.base_frame
+    index < alloc.frame_count && bit_is_set(alloc.usable, index) && bit_is_set(alloc.allocated, index)
+}
+
+pub fn BitmapFrameAllocator.is_free(alloc: BitmapFrameAllocator, address: u64) -> bool {
+    if (address % PAGE_SIZE) != 0 {
+        return false
+    }
+    let frame = address >> PAGE_SHIFT
+    if frame < alloc.base_frame {
+        return false
+    }
+    let index = frame - alloc.base_frame
+    index < alloc.frame_count && bit_is_set(alloc.usable, index) && !bit_is_set(alloc.allocated, index)
+}

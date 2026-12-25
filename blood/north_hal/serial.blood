@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// COM1 (16550 UART) port constants, line-status helpers, and zero-heap
+// decimal/hexadecimal formatters into caller-provided fixed byte buffers.
+
+namespace north_hal.serial
+
+pub const COM1_BASE: u16 = 0x3F8
+pub const COM2_BASE: u16 = 0x2F8
+
+// 16550 UART register offsets from base port.
+pub const UART_REG_DATA: u16       = 0
+pub const UART_REG_DIV_LOW: u16    = 0
+pub const UART_REG_IER: u16        = 1
+pub const UART_REG_DIV_HIGH: u16   = 1
+pub const UART_REG_IIR_FCR: u16    = 2
+pub const UART_REG_LCR: u16        = 3
+pub const UART_REG_MCR: u16        = 4
+pub const UART_REG_LSR: u16        = 5
+pub const UART_REG_MSR: u16        = 6
+pub const UART_REG_SCRATCH: u16    = 7
+
+// Initialization values (115200 8N1, FIFO enabled, DTR/RTS asserted).
+pub const UART_DIVISOR_115200_LO: u8 = 0x01
+pub const UART_DIVISOR_115200_HI: u8 = 0x00
+pub const UART_LCR_8N1: u8           = 0x03
+pub const UART_LCR_DLAB: u8          = 0x80
+pub const UART_FCR_ENABLE_14B: u8    = 0xC7
+pub const UART_MCR_DTR_RTS: u8       = 0x03
+
+// Line Status Register (LSR) bit flags.
+pub const UART_LSR_DATA_READY: u8        = 1 << 0
+pub const UART_LSR_OVERRUN_ERR: u8       = 1 << 1
+pub const UART_LSR_PARITY_ERR: u8        = 1 << 2
+pub const UART_LSR_FRAMING_ERR: u8       = 1 << 3
+pub const UART_LSR_BREAK_INT: u8         = 1 << 4
+pub const UART_LSR_TX_HOLDING_EMPTY: u8  = 1 << 5
+pub const UART_LSR_TX_EMPTY: u8          = 1 << 6
+pub const UART_LSR_FIFO_ERR: u8          = 1 << 7
+
+pub const UART_LSR_ERROR_MASK: u8 =
+    UART_LSR_OVERRUN_ERR | UART_LSR_PARITY_ERR | UART_LSR_FRAMING_ERR | UART_LSR_BREAK_INT | UART_LSR_FIFO_ERR
+
+pub fn com_port(base: u16, offset: u16) -> u16 {
+    base + offset
+}
+
+pub fn lsr_data_ready(lsr: u8) -> bool {
+    (lsr & UART_LSR_DATA_READY) != 0
+}
+
+pub fn lsr_can_transmit(lsr: u8) -> bool {
+    (lsr & UART_LSR_TX_HOLDING_EMPTY) != 0
+}
+
+pub fn lsr_tx_idle(lsr: u8) -> bool {
+    (lsr & UART_LSR_TX_EMPTY) != 0
+}
+
+pub fn lsr_has_error(lsr: u8) -> bool {
+    (lsr & UART_LSR_ERROR_MASK) != 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum FormatError {
+    BufferTooSmall
+}
+
+priv fn hex_digit_lower(nibble: u8) -> u8 {
+    if nibble < 10 {
+        '0' + nibble
+    } else {
+        'a' + (nibble - 10)
+    }
+}
+
+priv fn hex_digit_upper(nibble: u8) -> u8 {
+    if nibble < 10 {
+        '0' + nibble
+    } else {
+        'A' + (nibble - 10)
+    }
+}
+
+/// Format an unsigned 64-bit integer as base-10 ASCII into `out[0..len]`.
+/// Returns the number of bytes written.
+pub fn format_u64_dec(value: u64, mut out: [u8]) -> Result<u64, FormatError> {
+    let tmp: [u8; 20] = [0; 20]
+    let len: u64 = 0
+    if value == 0 {
+        if out.len() < 1 {
+            return .Err(.BufferTooSmall)
+        }
+        out[0] = '0'
+        return .Ok(1)
+    }
+    let n = value
+    while n > 0 {
+        let digit = (n % 10).to_u8()
+        tmp[len] = '0' + digit
+        len += 1
+        n = n / 10
+    }
+    if out.len() < len {
+        return .Err(.BufferTooSmall)
+    }
+    for i in 0..len {
+        out[i] = tmp[len - 1 - i]
+    }
+    .Ok(len)
+}
+
+/// Format a signed 64-bit integer as base-10 ASCII into `out[0..len]`.
+pub fn format_i64_dec(value: i64, mut out: [u8]) -> Result<u64, FormatError> {
+    if value >= 0 {
+        return format_u64_dec(value.to_u64(), mut out)
+    }
+    if out.len() < 2 {
+        return .Err(.BufferTooSmall)
+    }
+    out[0] = '-'
+    // Handle i64::MIN safely without signed negation overflow.
+    let mag: u64 = if value == (-9_223_372_036_854_775_807 - 1) {
+        9_223_372_036_854_775_808
+    } else {
+        (0 - value).to_u64()
+    }
+    let tmp: [u8; 20] = [0; 20]
+    let digits = format_u64_dec(mag, mut tmp)?
+    if out.len() < 1 + digits {
+        return .Err(.BufferTooSmall)
+    }
+    for i in 0..digits {
+        out[1 + i] = tmp[i]
+    }
+    .Ok(1 + digits)
+}
+
+/// Format an unsigned 64-bit integer as minimal hexadecimal ASCII (no prefix).
+pub fn format_u64_hex(value: u64, uppercase: bool, mut out: [u8]) -> Result<u64, FormatError> {
+    if value == 0 {
+        if out.len() < 1 {
+            return .Err(.BufferTooSmall)
+        }
+        out[0] = '0'
+        return .Ok(1)
+    }
+    let tmp: [u8; 16] = [0; 16]
+    let len: u64 = 0
+    let n = value
+    while n > 0 {
+        let nib = (n & 0x0F).to_u8()
+        tmp[len] = if uppercase { hex_digit_upper(nib) } else { hex_digit_lower(nib) }
+        len += 1
+        n = n >> 4
+    }
+    if out.len() < len {
+        return .Err(.BufferTooSmall)
+    }
+    for i in 0..len {
+        out[i] = tmp[len - 1 - i]
+    }
+    .Ok(len)
+}
+
+/// Format an unsigned 64-bit integer as fixed-width zero-padded hexadecimal (16 digits).
+pub fn format_u64_hex_padded(value: u64, width: u64, uppercase: bool, mut out: [u8]) -> Result<u64, FormatError> {
+    if width == 0 || width > 16 || out.len() < width {
+        return .Err(.BufferTooSmall)
+    }
+    for i in 0..width {
+        let shift = (width - 1 - i) * 4
+        let nib = ((value >> shift) & 0x0F).to_u8()
+        out[i] = if uppercase { hex_digit_upper(nib) } else { hex_digit_lower(nib) }
+    }
+    .Ok(width)
+}
+
+/// Format an unsigned 64-bit integer with a `"0x"` prefix and minimal hex digits.
+pub fn format_u64_hex_prefixed(value: u64, uppercase: bool, mut out: [u8]) -> Result<u64, FormatError> {
+    if out.len() < 3 {
+        return .Err(.BufferTooSmall)
+    }
+    out[0] = '0'
+    out[1] = 'x'
+    let tmp: [u8; 16] = [0; 16]
+    let len = format_u64_hex(value, uppercase, mut tmp)?
+    if out.len() < 2 + len {
+        return .Err(.BufferTooSmall)
+    }
+    for i in 0..len {
+        out[2 + i] = tmp[i]
+    }
+    .Ok(2 + len)
+}

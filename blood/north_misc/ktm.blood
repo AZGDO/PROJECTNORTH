@@ -1,0 +1,1648 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Kernel Transaction Manager (KTM) domain for PROJECTNORTH in Blood.
+// Covers TransactionManager, Transaction, ResourceManager, and Enlistment
+// lifecycle, state transitions, validation order, and query layouts.
+// Zero-heap, freestanding-friendly, fixed-capacity pure Copy tables.
+
+namespace north_misc.ktm
+
+// Handle type tags (distinct within KtmTable)
+pub const KTM_TAG_NONE: u32 = 0
+pub const KTM_TAG_TM: u32 = 1
+pub const KTM_TAG_TX: u32 = 2
+pub const KTM_TAG_RM: u32 = 3
+pub const KTM_TAG_ENLISTMENT: u32 = 4
+
+// Transaction state (matches public WDK TRANSACTION_STATE)
+pub const TX_STATE_NORMAL: u32 = 1
+pub const TX_STATE_INDOUBT: u32 = 2
+pub const TX_STATE_COMMITTED_NOTIFY: u32 = 3
+
+// Transaction outcome (matches public WDK TRANSACTION_OUTCOME)
+pub const TX_OUTCOME_UNDECIDED: u32 = 1
+pub const TX_OUTCOME_COMMITTED: u32 = 2
+pub const TX_OUTCOME_ABORTED: u32 = 3
+
+// Transaction information classes (public WDK TRANSACTION_INFORMATION_CLASS)
+pub const TX_INFO_BASIC: u32 = 0
+pub const TX_INFO_PROPERTIES: u32 = 1
+pub const TX_INFO_ENLISTMENT: u32 = 2
+pub const TX_INFO_FULL: u32 = 3
+
+// TransactionManager information classes (public WDK TRANSACTIONMANAGER_INFORMATION_CLASS)
+pub const TM_INFO_BASIC: u32 = 0
+pub const TM_INFO_LOG_INFORMATION: u32 = 1
+pub const TM_INFO_LOG_PATH_INFORMATION: u32 = 2
+pub const TM_INFO_RECOVERY_INFORMATION: u32 = 4
+pub const TM_INFO_OLDEST_TRANSACTION_INFORMATION: u32 = 5
+
+// Create options
+pub const TRANSACTION_MANAGER_VOLATILE: u32 = 0x0000_0001
+pub const TRANSACTION_MANAGER_COMMIT_DEFAULT: u32 = 0x0000_0000
+pub const TRANSACTION_MANAGER_COMMIT_SYSTEM_VOLUME: u32 = 0x0000_0002
+pub const TRANSACTION_MANAGER_COMMIT_SYSTEM_HIVES: u32 = 0x0000_0004
+pub const TRANSACTION_MANAGER_COMMIT_LOWEST: u32 = 0x0000_0008
+pub const TRANSACTION_MANAGER_VALID_OPTIONS: u32 = 0x0000_000F
+
+pub const TRANSACTION_DO_NOT_PROMOTE: u32 = 0x0000_0001
+pub const TRANSACTION_VALID_OPTIONS: u32 = 0x0000_0001
+
+pub const RESOURCE_MANAGER_VOLATILE: u32 = 0x0000_0001
+pub const RESOURCE_MANAGER_COMMUNICATION: u32 = 0x0000_0002
+pub const RESOURCE_MANAGER_VALID_OPTIONS: u32 = 0x0000_0003
+
+// Enlistment states
+pub const ENLIST_STATE_ACTIVE: u32 = 1
+pub const ENLIST_STATE_PRE_PREPARING: u32 = 5
+pub const ENLIST_STATE_PRE_PREPARED: u32 = 6
+pub const ENLIST_STATE_PREPARED: u32 = 2
+pub const ENLIST_STATE_COMMITTED: u32 = 3
+pub const ENLIST_STATE_ABORTED: u32 = 4
+pub const ENLIST_STATE_READ_ONLY: u32 = 7
+
+// Enlistment / ResourceManager information classes
+pub const ENLIST_INFO_BASIC: u32 = 0
+pub const ENLIST_INFO_RECOVERY: u32 = 1
+pub const ENLIST_INFO_CRM: u32 = 2
+
+pub const RM_INFO_BASIC: u32 = 0
+pub const RM_INFO_COMPLETION: u32 = 1
+
+pub const TX_INFO_BIND: u32 = 4
+
+// Transaction object enumeration types
+pub const TX_OBJ_TM: u32 = 0
+pub const TX_OBJ_TX: u32 = 1
+pub const TX_OBJ_RM: u32 = 2
+pub const TX_OBJ_ENLISTMENT: u32 = 3
+
+// KTM status codes
+pub const STATUS_TRANSACTION_INVALID_MARSHALL_BUFFER: u32 = 0xC019_0028
+pub const STATUS_TRANSACTIONS_NOT_FROZEN: u32 = 0xC019_0022
+pub const STATUS_TRANSACTION_FREEZE_IN_PROGRESS: u32 = 0xC019_0023
+
+// Table capacities
+pub const MAX_TMS: u64 = 8
+pub const MAX_TXS: u64 = 16
+pub const MAX_RMS: u64 = 8
+pub const MAX_ENLISTMENTS: u64 = 16
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct TmBasicInfo {
+    pub tm_identity_lo: u64
+    pub tm_identity_hi: u64
+    pub virtual_clock: i64
+    pub recovered: u32
+    pub active_tx_count: u32
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct TxBasicInfo {
+    pub tx_id_lo: u64
+    pub tx_id_hi: u64
+    pub state: u32
+    pub outcome: u32
+}
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct TxPropertiesInfo {
+    pub isolation_level: u32
+    pub isolation_flags: u32
+    pub timeout_ticks: i64
+    pub outcome: u32
+    pub state: u32
+    pub enlistment_count: u32
+    pub reserved: u32
+}
+
+@derive(Copy, Eq)
+pub struct KtmHandleResult {
+    pub status: u32
+    pub handle: u64
+}
+
+@derive(Copy, Eq)
+pub struct KtmQueryResult {
+    pub status: u32
+    pub return_length: u32
+}
+
+@derive(Copy, Eq)
+pub struct TransactionManagerSlot {
+    pub used: bool
+    pub handle: u64
+    pub access: u32
+    pub tm_id_lo: u64
+    pub tm_id_hi: u64
+    pub log_id_lo: u64
+    pub log_id_hi: u64
+    pub create_options: u32
+    pub volatile_tm: bool
+    pub recovered: bool
+    pub virtual_clock: i64
+    pub commit_count: u32
+    pub rollback_count: u32
+}
+
+@derive(Copy, Eq)
+pub struct TransactionSlot {
+    pub used: bool
+    pub handle: u64
+    pub tm_handle: u64
+    pub access: u32
+    pub tx_id_lo: u64
+    pub tx_id_hi: u64
+    pub state: u32
+    pub outcome: u32
+    pub timeout_ticks: i64
+    pub isolation_level: u32
+    pub isolation_flags: u32
+    pub create_options: u32
+    pub enlistment_count: u32
+}
+
+@derive(Copy, Eq)
+pub struct ResourceManagerSlot {
+    pub used: bool
+    pub handle: u64
+    pub tm_handle: u64
+    pub access: u32
+    pub rm_id_lo: u64
+    pub rm_id_hi: u64
+    pub create_options: u32
+    pub recovered: bool
+    pub desc_hash: u64
+    pub notify_mask: u32
+    pub notify_seq: u32
+    pub pending_notify_tx: u64
+    pub pending_notify_mask: u32
+    pub prop_completed: u32
+    pub prop_failed_status: u32
+}
+
+@derive(Copy, Eq)
+pub struct EnlistmentSlot {
+    pub used: bool
+    pub handle: u64
+    pub rm_handle: u64
+    pub tx_handle: u64
+    pub access: u32
+    pub notification_mask: u32
+    pub state: u32
+    pub en_id_lo: u64
+    pub en_id_hi: u64
+    pub context: u64
+    pub read_only: bool
+    pub recovered: bool
+    pub single_phase_rejected: bool
+}
+
+@derive(Copy)
+pub struct KtmTable {
+    pub tms: [TransactionManagerSlot; 8]
+    pub txs: [TransactionSlot; 16]
+    pub rms: [ResourceManagerSlot; 8]
+    pub enlistments: [EnlistmentSlot; 16]
+    pub next_handle: u64
+    pub next_guid_seq: u64
+    pub transactions_frozen: bool
+    pub freeze_timeout: i64
+    pub thaw_timeout: i64
+}
+
+priv fn empty_tm() -> TransactionManagerSlot {
+    TransactionManagerSlot {
+        used: false,
+        handle: 0,
+        access: 0,
+        tm_id_lo: 0,
+        tm_id_hi: 0,
+        log_id_lo: 0,
+        log_id_hi: 0,
+        create_options: 0,
+        volatile_tm: false,
+        recovered: false,
+        virtual_clock: 0,
+        commit_count: 0,
+        rollback_count: 0
+    }
+}
+
+priv fn empty_tx() -> TransactionSlot {
+    TransactionSlot {
+        used: false,
+        handle: 0,
+        tm_handle: 0,
+        access: 0,
+        tx_id_lo: 0,
+        tx_id_hi: 0,
+        state: 0,
+        outcome: 0,
+        timeout_ticks: 0,
+        isolation_level: 0,
+        isolation_flags: 0,
+        create_options: 0,
+        enlistment_count: 0
+    }
+}
+
+priv fn empty_rm() -> ResourceManagerSlot {
+    ResourceManagerSlot {
+        used: false,
+        handle: 0,
+        tm_handle: 0,
+        access: 0,
+        rm_id_lo: 0,
+        rm_id_hi: 0,
+        create_options: 0,
+        recovered: false,
+        desc_hash: 0,
+        notify_mask: 0,
+        notify_seq: 0,
+        pending_notify_tx: 0,
+        pending_notify_mask: 0,
+        prop_completed: 0,
+        prop_failed_status: 0
+    }
+}
+
+priv fn empty_enlistment() -> EnlistmentSlot {
+    EnlistmentSlot {
+        used: false,
+        handle: 0,
+        rm_handle: 0,
+        tx_handle: 0,
+        access: 0,
+        notification_mask: 0,
+        state: 0,
+        en_id_lo: 0,
+        en_id_hi: 0,
+        context: 0,
+        read_only: false,
+        recovered: false,
+        single_phase_rejected: false
+    }
+}
+
+pub fn KtmTable.new() -> KtmTable {
+    KtmTable {
+        tms: [empty_tm(); 8],
+        txs: [empty_tx(); 16],
+        rms: [empty_rm(); 8],
+        enlistments: [empty_enlistment(); 16],
+        next_handle: 0x0000_0100,
+        next_guid_seq: 1,
+        transactions_frozen: false,
+        freeze_timeout: 0,
+        thaw_timeout: 0
+    }
+}
+
+priv fn write_u32_le(mut out: [u8], off: u64, val: u32) {
+    out[off] = (val & 0xFF).to_u8()
+    out[off + 1] = ((val >> 8) & 0xFF).to_u8()
+    out[off + 2] = ((val >> 16) & 0xFF).to_u8()
+    out[off + 3] = ((val >> 24) & 0xFF).to_u8()
+}
+
+priv fn write_u64_le(mut out: [u8], off: u64, val: u64) {
+    out[off] = (val & 0xFF).to_u8()
+    out[off + 1] = ((val >> 8) & 0xFF).to_u8()
+    out[off + 2] = ((val >> 16) & 0xFF).to_u8()
+    out[off + 3] = ((val >> 24) & 0xFF).to_u8()
+    out[off + 4] = ((val >> 32) & 0xFF).to_u8()
+    out[off + 5] = ((val >> 40) & 0xFF).to_u8()
+    out[off + 6] = ((val >> 48) & 0xFF).to_u8()
+    out[off + 7] = ((val >> 56) & 0xFF).to_u8()
+}
+
+@overflow(wrap)
+priv fn alloc_handle(mut t: KtmTable) -> u64 {
+    let h: u64 = t.next_handle
+    t.next_handle = t.next_handle + 4
+    h
+}
+
+@overflow(wrap)
+priv fn alloc_guid_lo(mut t: KtmTable, tag: u64) -> u64 {
+    let seq: u64 = t.next_guid_seq
+    t.next_guid_seq = t.next_guid_seq + 1
+    (tag << 48) | seq
+}
+
+priv fn find_tm_index(t: KtmTable, handle: u64) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= MAX_TMS {
+            return .None
+        }
+        if t.tms[i].used && t.tms[i].handle == handle {
+            return .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+priv fn find_tx_index(t: KtmTable, handle: u64) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= MAX_TXS {
+            return .None
+        }
+        if t.txs[i].used && t.txs[i].handle == handle {
+            return .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+priv fn find_rm_index(t: KtmTable, handle: u64) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= MAX_RMS {
+            return .None
+        }
+        if t.rms[i].used && t.rms[i].handle == handle {
+            return .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+priv fn find_enlist_index(t: KtmTable, handle: u64) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= MAX_ENLISTMENTS {
+            return .None
+        }
+        if t.enlistments[i].used && t.enlistments[i].handle == handle {
+            return .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn handle_tag(t: KtmTable, handle: u64) -> u32 {
+    if find_tm_index(t, handle) is .Some(_) {
+        return KTM_TAG_TM
+    }
+    if find_tx_index(t, handle) is .Some(_) {
+        return KTM_TAG_TX
+    }
+    if find_rm_index(t, handle) is .Some(_) {
+        return KTM_TAG_RM
+    }
+    if find_enlist_index(t, handle) is .Some(_) {
+        return KTM_TAG_ENLISTMENT
+    }
+    KTM_TAG_NONE
+}
+
+priv fn count_active_txs_for_tm(t: KtmTable, tm_handle: u64) -> u32 {
+    loop (i: u64 = 0, acc: u32 = 0) {
+        if i >= MAX_TXS {
+            return acc
+        }
+        let next_acc: u32 = if t.txs[i].used
+            && t.txs[i].tm_handle == tm_handle
+            && t.txs[i].outcome == TX_OUTCOME_UNDECIDED
+        {
+            acc + 1
+        } else {
+            acc
+        }
+        continue(i + 1, next_acc)
+    }
+}
+
+/// NtCreateTransactionManager
+pub fn create_transaction_manager(
+    mut t: KtmTable,
+    out_handle_present: bool,
+    desired_access: u32,
+    log_present: bool,
+    create_options: u32
+) -> KtmHandleResult {
+    if !out_handle_present {
+        return KtmHandleResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, handle: 0 }
+    }
+    if (create_options & (TRANSACTION_MANAGER_VALID_OPTIONS ^ 0xFFFF_FFFF)) != 0 {
+        return KtmHandleResult { status: north_misc.status.STATUS_INVALID_PARAMETER, handle: 0 }
+    }
+    let is_volatile: bool = (create_options & TRANSACTION_MANAGER_VOLATILE) != 0
+    if is_volatile && log_present {
+        return KtmHandleResult { status: north_misc.status.STATUS_INVALID_PARAMETER, handle: 0 }
+    }
+    if !is_volatile && !log_present {
+        return KtmHandleResult { status: north_misc.status.STATUS_INVALID_PARAMETER, handle: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_TMS {
+            return KtmHandleResult { status: north_misc.status.STATUS_INSUFFICIENT_RESOURCES, handle: 0 }
+        }
+        if !t.tms[i].used {
+            let h: u64 = alloc_handle(mut t)
+            let id_lo: u64 = alloc_guid_lo(mut t, 0x10)
+            let log_lo: u64 = if is_volatile { 0 } else { alloc_guid_lo(mut t, 0x11) }
+            t.tms[i] = TransactionManagerSlot {
+                used: true,
+                handle: h,
+                access: desired_access,
+                tm_id_lo: id_lo,
+                tm_id_hi: 0x4E4F_5254_4854_4D31,
+                log_id_lo: log_lo,
+                log_id_hi: if is_volatile { 0 } else { 0x4E4F_5254_484C_4731 },
+                create_options: create_options,
+                volatile_tm: is_volatile,
+                recovered: is_volatile,
+                virtual_clock: 1,
+                commit_count: 0,
+                rollback_count: 0
+            }
+            return KtmHandleResult { status: north_misc.status.STATUS_SUCCESS, handle: h }
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtOpenTransactionManager
+pub fn open_transaction_manager(
+    mut t: KtmTable,
+    out_handle_present: bool,
+    desired_access: u32,
+    tm_id_lo: u64,
+    tm_id_hi: u64,
+    id_present: bool
+) -> KtmHandleResult {
+    if !out_handle_present {
+        return KtmHandleResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, handle: 0 }
+    }
+    if !id_present {
+        return KtmHandleResult { status: north_misc.status.STATUS_INVALID_PARAMETER, handle: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_TMS {
+            return KtmHandleResult { status: north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND, handle: 0 }
+        }
+        if t.tms[i].used && t.tms[i].tm_id_lo == tm_id_lo && t.tms[i].tm_id_hi == tm_id_hi {
+            t.tms[i].access = t.tms[i].access | desired_access
+            return KtmHandleResult { status: north_misc.status.STATUS_SUCCESS, handle: t.tms[i].handle }
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtRecoverTransactionManager
+pub fn recover_transaction_manager(mut t: KtmTable, tm_handle: u64) -> u32 {
+    if find_tm_index(t, tm_handle) is .Some(idx) {
+        t.tms[idx].recovered = true
+        return north_misc.status.STATUS_SUCCESS
+    }
+    if handle_tag(t, tm_handle) != KTM_TAG_NONE {
+        return north_misc.status.STATUS_OBJECT_TYPE_MISMATCH
+    }
+    north_misc.status.STATUS_INVALID_HANDLE
+}
+
+/// NtQueryInformationTransactionManager
+pub fn query_transaction_manager(
+    t: KtmTable,
+    tm_handle: u64,
+    info_class: u32,
+    out_present: bool,
+    out_len: u64,
+    mut out_buf: [u8]
+) -> KtmQueryResult {
+    if out_len > 0 && !out_present {
+        return KtmQueryResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, return_length: 0 }
+    }
+    let idx: u64 = match find_tm_index(t, tm_handle) {
+        .Some(v) => v,
+        .None => {
+            if handle_tag(t, tm_handle) != KTM_TAG_NONE {
+                return KtmQueryResult { status: north_misc.status.STATUS_OBJECT_TYPE_MISMATCH, return_length: 0 }
+            }
+            return KtmQueryResult { status: north_misc.status.STATUS_INVALID_HANDLE, return_length: 0 }
+        }
+    }
+    if info_class == TM_INFO_BASIC {
+        if out_len < 32 {
+            return KtmQueryResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 32 }
+        }
+        if out_buf.len() < 32 {
+            return KtmQueryResult { status: north_misc.status.STATUS_BUFFER_TOO_SMALL, return_length: 32 }
+        }
+        write_u64_le(mut out_buf, 0, t.tms[idx].tm_id_lo)
+        write_u64_le(mut out_buf, 8, t.tms[idx].tm_id_hi)
+        write_u64_le(mut out_buf, 16, t.tms[idx].virtual_clock.to_u64())
+        let rec: u32 = if t.tms[idx].recovered { 1 } else { 0 }
+        write_u32_le(mut out_buf, 24, rec)
+        write_u32_le(mut out_buf, 28, count_active_txs_for_tm(t, tm_handle))
+        return KtmQueryResult { status: north_misc.status.STATUS_SUCCESS, return_length: 32 }
+    }
+    if info_class == TM_INFO_LOG_INFORMATION {
+        if out_len < 16 {
+            return KtmQueryResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 16 }
+        }
+        if out_buf.len() < 16 {
+            return KtmQueryResult { status: north_misc.status.STATUS_BUFFER_TOO_SMALL, return_length: 16 }
+        }
+        write_u64_le(mut out_buf, 0, t.tms[idx].log_id_lo)
+        write_u64_le(mut out_buf, 8, t.tms[idx].log_id_hi)
+        return KtmQueryResult { status: north_misc.status.STATUS_SUCCESS, return_length: 16 }
+    }
+    if info_class == TM_INFO_RECOVERY_INFORMATION {
+        if out_len < 8 {
+            return KtmQueryResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 8 }
+        }
+        if out_buf.len() < 8 {
+            return KtmQueryResult { status: north_misc.status.STATUS_BUFFER_TOO_SMALL, return_length: 8 }
+        }
+        write_u64_le(mut out_buf, 0, t.tms[idx].commit_count.to_u64())
+        return KtmQueryResult { status: north_misc.status.STATUS_SUCCESS, return_length: 8 }
+    }
+    KtmQueryResult { status: north_misc.status.STATUS_INVALID_INFO_CLASS, return_length: 0 }
+}
+
+/// NtCreateTransaction
+pub fn create_transaction(
+    mut t: KtmTable,
+    out_handle_present: bool,
+    desired_access: u32,
+    tm_handle: u64,
+    uow_present: bool,
+    create_options: u32,
+    isolation_level: u32,
+    isolation_flags: u32,
+    timeout_ticks: i64
+) -> KtmHandleResult {
+    if !out_handle_present {
+        return KtmHandleResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, handle: 0 }
+    }
+    if uow_present {
+        // Explicit UOW must be supplied with valid options; match probed validation
+        if (create_options & (TRANSACTION_VALID_OPTIONS ^ 0xFFFF_FFFF)) != 0 {
+            return KtmHandleResult { status: north_misc.status.STATUS_INVALID_PARAMETER, handle: 0 }
+        }
+    }
+    if (create_options & (TRANSACTION_VALID_OPTIONS ^ 0xFFFF_FFFF)) != 0 {
+        return KtmHandleResult { status: north_misc.status.STATUS_INVALID_PARAMETER, handle: 0 }
+    }
+    if tm_handle == 0 {
+        return KtmHandleResult { status: north_misc.status.STATUS_INVALID_PARAMETER, handle: 0 }
+    }
+    let tm_idx: u64 = match find_tm_index(t, tm_handle) {
+        .Some(v) => v,
+        .None => {
+            if handle_tag(t, tm_handle) != KTM_TAG_NONE {
+                return KtmHandleResult { status: north_misc.status.STATUS_OBJECT_TYPE_MISMATCH, handle: 0 }
+            }
+            return KtmHandleResult { status: north_misc.status.STATUS_INVALID_HANDLE, handle: 0 }
+        }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_TXS {
+            return KtmHandleResult { status: north_misc.status.STATUS_INSUFFICIENT_RESOURCES, handle: 0 }
+        }
+        if !t.txs[i].used {
+            let h: u64 = alloc_handle(mut t)
+            let tx_lo: u64 = alloc_guid_lo(mut t, 0x20)
+            t.tms[tm_idx].virtual_clock = t.tms[tm_idx].virtual_clock + 1
+            t.txs[i] = TransactionSlot {
+                used: true,
+                handle: h,
+                tm_handle: tm_handle,
+                access: desired_access,
+                tx_id_lo: tx_lo,
+                tx_id_hi: 0x4E4F_5254_4854_5831,
+                state: TX_STATE_NORMAL,
+                outcome: TX_OUTCOME_UNDECIDED,
+                timeout_ticks: timeout_ticks,
+                isolation_level: isolation_level,
+                isolation_flags: isolation_flags,
+                create_options: create_options,
+                enlistment_count: 0
+            }
+            return KtmHandleResult { status: north_misc.status.STATUS_SUCCESS, handle: h }
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtOpenTransaction
+pub fn open_transaction(
+    mut t: KtmTable,
+    out_handle_present: bool,
+    desired_access: u32,
+    tx_id_lo: u64,
+    tx_id_hi: u64
+) -> KtmHandleResult {
+    if !out_handle_present {
+        return KtmHandleResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, handle: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_TXS {
+            return KtmHandleResult { status: north_misc.status.STATUS_TRANSACTION_NOT_FOUND, handle: 0 }
+        }
+        if t.txs[i].used && t.txs[i].tx_id_lo == tx_id_lo && t.txs[i].tx_id_hi == tx_id_hi {
+            t.txs[i].access = t.txs[i].access | desired_access
+            return KtmHandleResult { status: north_misc.status.STATUS_SUCCESS, handle: t.txs[i].handle }
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtCommitTransaction
+pub fn commit_transaction(mut t: KtmTable, tx_handle: u64) -> u32 {
+    let idx: u64 = match find_tx_index(t, tx_handle) {
+        .Some(v) => v,
+        .None => {
+            if handle_tag(t, tx_handle) != KTM_TAG_NONE {
+                return north_misc.status.STATUS_OBJECT_TYPE_MISMATCH
+            }
+            return north_misc.status.STATUS_OBJECT_TYPE_MISMATCH
+        }
+    }
+    if t.txs[idx].outcome == TX_OUTCOME_COMMITTED {
+        return north_misc.status.STATUS_TRANSACTION_ALREADY_COMMITTED
+    }
+    if t.txs[idx].outcome == TX_OUTCOME_ABORTED {
+        return north_misc.status.STATUS_TRANSACTION_ALREADY_ABORTED
+    }
+    t.txs[idx].outcome = TX_OUTCOME_COMMITTED
+    t.txs[idx].state = TX_STATE_COMMITTED_NOTIFY
+    if find_tm_index(t, t.txs[idx].tm_handle) is .Some(tm_idx) {
+        t.tms[tm_idx].commit_count = t.tms[tm_idx].commit_count + 1
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ENLISTMENTS {
+            return north_misc.status.STATUS_SUCCESS
+        }
+        if t.enlistments[i].used && t.enlistments[i].tx_handle == tx_handle {
+            t.enlistments[i].state = ENLIST_STATE_COMMITTED
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtRollbackTransaction
+pub fn rollback_transaction(mut t: KtmTable, tx_handle: u64) -> u32 {
+    let idx: u64 = match find_tx_index(t, tx_handle) {
+        .Some(v) => v,
+        .None => {
+            return north_misc.status.STATUS_OBJECT_TYPE_MISMATCH
+        }
+    }
+    if t.txs[idx].outcome == TX_OUTCOME_COMMITTED {
+        return north_misc.status.STATUS_TRANSACTION_ALREADY_COMMITTED
+    }
+    if t.txs[idx].outcome == TX_OUTCOME_ABORTED {
+        return north_misc.status.STATUS_TRANSACTION_ALREADY_ABORTED
+    }
+    t.txs[idx].outcome = TX_OUTCOME_ABORTED
+    t.txs[idx].state = TX_STATE_COMMITTED_NOTIFY
+    if find_tm_index(t, t.txs[idx].tm_handle) is .Some(tm_idx) {
+        t.tms[tm_idx].rollback_count = t.tms[tm_idx].rollback_count + 1
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ENLISTMENTS {
+            return north_misc.status.STATUS_SUCCESS
+        }
+        if t.enlistments[i].used && t.enlistments[i].tx_handle == tx_handle {
+            t.enlistments[i].state = ENLIST_STATE_ABORTED
+        }
+        continue(i + 1)
+    }
+}
+
+/// Query transaction outcome directly
+pub fn query_transaction_outcome(t: KtmTable, tx_handle: u64) -> (u32, u32) {
+    if find_tx_index(t, tx_handle) is .Some(idx) {
+        return (north_misc.status.STATUS_SUCCESS, t.txs[idx].outcome)
+    }
+    (north_misc.status.STATUS_OBJECT_TYPE_MISMATCH, 0)
+}
+
+/// NtQueryInformationTransaction
+pub fn query_transaction(
+    t: KtmTable,
+    tx_handle: u64,
+    info_class: u32,
+    out_present: bool,
+    out_len: u64,
+    mut out_buf: [u8]
+) -> KtmQueryResult {
+    if out_len > 0 && !out_present {
+        return KtmQueryResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, return_length: 0 }
+    }
+    let idx: u64 = match find_tx_index(t, tx_handle) {
+        .Some(v) => v,
+        .None => {
+            if handle_tag(t, tx_handle) != KTM_TAG_NONE {
+                return KtmQueryResult { status: north_misc.status.STATUS_OBJECT_TYPE_MISMATCH, return_length: 0 }
+            }
+            return KtmQueryResult { status: north_misc.status.STATUS_INVALID_HANDLE, return_length: 0 }
+        }
+    }
+    if info_class == TX_INFO_BASIC {
+        if out_len < 24 {
+            return KtmQueryResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 24 }
+        }
+        if out_buf.len() < 24 {
+            return KtmQueryResult { status: north_misc.status.STATUS_BUFFER_TOO_SMALL, return_length: 24 }
+        }
+        write_u64_le(mut out_buf, 0, t.txs[idx].tx_id_lo)
+        write_u64_le(mut out_buf, 8, t.txs[idx].tx_id_hi)
+        write_u32_le(mut out_buf, 16, t.txs[idx].state)
+        write_u32_le(mut out_buf, 20, t.txs[idx].outcome)
+        return KtmQueryResult { status: north_misc.status.STATUS_SUCCESS, return_length: 24 }
+    }
+    if info_class == TX_INFO_PROPERTIES {
+        if out_len < 32 {
+            return KtmQueryResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 32 }
+        }
+        if out_buf.len() < 32 {
+            return KtmQueryResult { status: north_misc.status.STATUS_BUFFER_TOO_SMALL, return_length: 32 }
+        }
+        write_u32_le(mut out_buf, 0, t.txs[idx].isolation_level)
+        write_u32_le(mut out_buf, 4, t.txs[idx].isolation_flags)
+        write_u64_le(mut out_buf, 8, t.txs[idx].timeout_ticks.to_u64())
+        write_u32_le(mut out_buf, 16, t.txs[idx].outcome)
+        write_u32_le(mut out_buf, 20, t.txs[idx].state)
+        write_u32_le(mut out_buf, 24, t.txs[idx].enlistment_count)
+        write_u32_le(mut out_buf, 28, 0)
+        return KtmQueryResult { status: north_misc.status.STATUS_SUCCESS, return_length: 32 }
+    }
+    KtmQueryResult { status: north_misc.status.STATUS_INVALID_INFO_CLASS, return_length: 0 }
+}
+
+/// NtCreateResourceManager
+pub fn create_resource_manager(
+    mut t: KtmTable,
+    out_handle_present: bool,
+    desired_access: u32,
+    tm_handle: u64,
+    create_options: u32
+) -> KtmHandleResult {
+    if !out_handle_present {
+        return KtmHandleResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, handle: 0 }
+    }
+    if (create_options & (RESOURCE_MANAGER_VALID_OPTIONS ^ 0xFFFF_FFFF)) != 0 {
+        return KtmHandleResult { status: north_misc.status.STATUS_INVALID_PARAMETER, handle: 0 }
+    }
+    if find_tm_index(t, tm_handle) is .None {
+        if handle_tag(t, tm_handle) != KTM_TAG_NONE {
+            return KtmHandleResult { status: north_misc.status.STATUS_OBJECT_TYPE_MISMATCH, handle: 0 }
+        }
+        return KtmHandleResult { status: north_misc.status.STATUS_INVALID_HANDLE, handle: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_RMS {
+            return KtmHandleResult { status: north_misc.status.STATUS_INSUFFICIENT_RESOURCES, handle: 0 }
+        }
+        if !t.rms[i].used {
+            let h: u64 = alloc_handle(mut t)
+            let rm_lo: u64 = alloc_guid_lo(mut t, 0x30)
+            t.rms[i] = ResourceManagerSlot {
+                used: true,
+                handle: h,
+                tm_handle: tm_handle,
+                access: desired_access,
+                rm_id_lo: rm_lo,
+                rm_id_hi: 0x4E4F_5254_4852_4D31,
+                create_options: create_options,
+                recovered: (create_options & RESOURCE_MANAGER_VOLATILE) != 0,
+                desc_hash: 0,
+                notify_mask: 0x0F,
+                notify_seq: 0,
+                pending_notify_tx: 0,
+                pending_notify_mask: 0,
+                prop_completed: 0,
+                prop_failed_status: 0
+            }
+            return KtmHandleResult { status: north_misc.status.STATUS_SUCCESS, handle: h }
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtCreateEnlistment
+pub fn create_enlistment(
+    mut t: KtmTable,
+    out_handle_present: bool,
+    desired_access: u32,
+    rm_handle: u64,
+    tx_handle: u64,
+    notification_mask: u32
+) -> KtmHandleResult {
+    if !out_handle_present {
+        return KtmHandleResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, handle: 0 }
+    }
+    if find_rm_index(t, rm_handle) is .None {
+        if handle_tag(t, rm_handle) != KTM_TAG_NONE {
+            return KtmHandleResult { status: north_misc.status.STATUS_OBJECT_TYPE_MISMATCH, handle: 0 }
+        }
+        return KtmHandleResult { status: north_misc.status.STATUS_INVALID_HANDLE, handle: 0 }
+    }
+    let tx_idx: u64 = match find_tx_index(t, tx_handle) {
+        .Some(v) => v,
+        .None => {
+            if handle_tag(t, tx_handle) != KTM_TAG_NONE {
+                return KtmHandleResult { status: north_misc.status.STATUS_OBJECT_TYPE_MISMATCH, handle: 0 }
+            }
+            return KtmHandleResult { status: north_misc.status.STATUS_INVALID_HANDLE, handle: 0 }
+        }
+    }
+    if t.txs[tx_idx].outcome != TX_OUTCOME_UNDECIDED {
+        return KtmHandleResult { status: north_misc.status.STATUS_TRANSACTION_NOT_ACTIVE, handle: 0 }
+    }
+    if notification_mask == 0 {
+        return KtmHandleResult { status: north_misc.status.STATUS_INVALID_PARAMETER, handle: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ENLISTMENTS {
+            return KtmHandleResult { status: north_misc.status.STATUS_INSUFFICIENT_RESOURCES, handle: 0 }
+        }
+        if !t.enlistments[i].used {
+            let h: u64 = alloc_handle(mut t)
+            let en_lo: u64 = alloc_guid_lo(mut t, 0x40)
+            t.enlistments[i] = EnlistmentSlot {
+                used: true,
+                handle: h,
+                rm_handle: rm_handle,
+                tx_handle: tx_handle,
+                access: desired_access,
+                notification_mask: notification_mask,
+                state: ENLIST_STATE_ACTIVE,
+                en_id_lo: en_lo,
+                en_id_hi: 0x4E4F_5254_4845_4E31,
+                context: 0,
+                read_only: false,
+                recovered: false,
+                single_phase_rejected: false
+            }
+            t.txs[tx_idx].enlistment_count = t.txs[tx_idx].enlistment_count + 1
+            return KtmHandleResult { status: north_misc.status.STATUS_SUCCESS, handle: h }
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtPrepareComplete / prepare transition on enlistment
+pub fn prepare_enlistment(mut t: KtmTable, enlist_handle: u64) -> u32 {
+    let idx: u64 = match find_enlist_index(t, enlist_handle) {
+        .Some(v) => v,
+        .None => return north_misc.status.STATUS_ENLISTMENT_NOT_FOUND
+    }
+    if t.enlistments[idx].state != ENLIST_STATE_ACTIVE {
+        return north_misc.status.STATUS_TRANSACTION_REQUEST_NOT_VALID
+    }
+    t.enlistments[idx].state = ENLIST_STATE_PREPARED
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtCommitComplete on enlistment
+pub fn commit_enlistment(mut t: KtmTable, enlist_handle: u64) -> u32 {
+    let idx: u64 = match find_enlist_index(t, enlist_handle) {
+        .Some(v) => v,
+        .None => return north_misc.status.STATUS_ENLISTMENT_NOT_FOUND
+    }
+    if t.enlistments[idx].state != ENLIST_STATE_PREPARED {
+        return north_misc.status.STATUS_TRANSACTION_REQUEST_NOT_VALID
+    }
+    t.enlistments[idx].state = ENLIST_STATE_COMMITTED
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtRollbackComplete on enlistment
+pub fn rollback_enlistment(mut t: KtmTable, enlist_handle: u64) -> u32 {
+    let idx: u64 = match find_enlist_index(t, enlist_handle) {
+        .Some(v) => v,
+        .None => return north_misc.status.STATUS_ENLISTMENT_NOT_FOUND
+    }
+    if t.enlistments[idx].state == ENLIST_STATE_COMMITTED {
+        return north_misc.status.STATUS_TRANSACTION_ALREADY_COMMITTED
+    }
+    t.enlistments[idx].state = ENLIST_STATE_ABORTED
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// Close any KTM handle
+pub fn close_ktm_handle(mut t: KtmTable, handle: u64) -> u32 {
+    if find_tm_index(t, handle) is .Some(i) {
+        t.tms[i] = empty_tm()
+        return north_misc.status.STATUS_SUCCESS
+    }
+    if find_tx_index(t, handle) is .Some(i) {
+        t.txs[i] = empty_tx()
+        return north_misc.status.STATUS_SUCCESS
+    }
+    if find_rm_index(t, handle) is .Some(i) {
+        t.rms[i] = empty_rm()
+        return north_misc.status.STATUS_SUCCESS
+    }
+    if find_enlist_index(t, handle) is .Some(i) {
+        t.enlistments[i] = empty_enlistment()
+        return north_misc.status.STATUS_SUCCESS
+    }
+    north_misc.status.STATUS_INVALID_HANDLE
+}
+
+priv fn validate_enlist_handle(t: KtmTable, en_handle: u64) -> Result<u64, u32> {
+    if find_enlist_index(t, en_handle) is .Some(idx) {
+        return .Ok(idx)
+    }
+    if handle_tag(t, en_handle) != KTM_TAG_NONE {
+        return .Err(north_misc.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    .Err(north_misc.status.STATUS_INVALID_HANDLE)
+}
+
+priv fn validate_rm_handle(t: KtmTable, rm_handle: u64) -> Result<u64, u32> {
+    if find_rm_index(t, rm_handle) is .Some(idx) {
+        return .Ok(idx)
+    }
+    if handle_tag(t, rm_handle) != KTM_TAG_NONE {
+        return .Err(north_misc.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    .Err(north_misc.status.STATUS_INVALID_HANDLE)
+}
+
+priv fn validate_tm_handle(t: KtmTable, tm_handle: u64) -> Result<u64, u32> {
+    if find_tm_index(t, tm_handle) is .Some(idx) {
+        return .Ok(idx)
+    }
+    if handle_tag(t, tm_handle) != KTM_TAG_NONE {
+        return .Err(north_misc.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    .Err(north_misc.status.STATUS_INVALID_HANDLE)
+}
+
+priv fn validate_tx_handle(t: KtmTable, tx_handle: u64) -> Result<u64, u32> {
+    if find_tx_index(t, tx_handle) is .Some(idx) {
+        return .Ok(idx)
+    }
+    if handle_tag(t, tx_handle) != KTM_TAG_NONE {
+        return .Err(north_misc.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    .Err(north_misc.status.STATUS_INVALID_HANDLE)
+}
+
+priv fn bump_tx_tm_clock(mut t: KtmTable, tx_handle: u64, clock: i64) {
+    if find_tx_index(t, tx_handle) is .Some(tx_idx) {
+        if find_tm_index(t, t.txs[tx_idx].tm_handle) is .Some(tm_idx) {
+            if clock > t.tms[tm_idx].virtual_clock {
+                t.tms[tm_idx].virtual_clock = clock
+            } else {
+                t.tms[tm_idx].virtual_clock = t.tms[tm_idx].virtual_clock + 1
+            }
+        }
+    }
+}
+
+priv fn queue_rm_notify(mut t: KtmTable, rm_handle: u64, tx_handle: u64, mask: u32) {
+    if find_rm_index(t, rm_handle) is .Some(rm_idx) {
+        t.rms[rm_idx].pending_notify_tx = tx_handle
+        t.rms[rm_idx].pending_notify_mask = mask
+        t.rms[rm_idx].notify_seq = t.rms[rm_idx].notify_seq + 1
+    }
+}
+
+/// NtCommitComplete
+pub fn commit_complete(mut t: KtmTable, en_handle: u64, tm_virtual_clock: i64) -> u32 {
+    let idx: u64 = match validate_enlist_handle(t, en_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    if t.enlistments[idx].state == ENLIST_STATE_COMMITTED {
+        return north_misc.status.STATUS_TRANSACTION_ALREADY_COMMITTED
+    }
+    if t.enlistments[idx].state != ENLIST_STATE_PREPARED && t.enlistments[idx].state != ENLIST_STATE_PRE_PREPARED {
+        return north_misc.status.STATUS_TRANSACTION_REQUEST_NOT_VALID
+    }
+    t.enlistments[idx].state = ENLIST_STATE_COMMITTED
+    let tx_h: u64 = t.enlistments[idx].tx_handle
+    let rm_h: u64 = t.enlistments[idx].rm_handle
+    bump_tx_tm_clock(mut t, tx_h, tm_virtual_clock)
+    queue_rm_notify(mut t, rm_h, tx_h, 0x04)
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtEnumerateTransactionObject
+pub fn enumerate_transaction_object(
+    t: KtmTable,
+    root_handle: u64,
+    query_type: u32,
+    restart_flag: bool,
+    out_present: bool,
+    out_len: u64,
+    mut out_buf: [u8]
+) -> KtmQueryResult {
+    let _ = (root_handle, restart_flag)
+    if query_type > TX_OBJ_ENLISTMENT {
+        return KtmQueryResult { status: north_misc.status.STATUS_INVALID_PARAMETER, return_length: 0 }
+    }
+    if out_len > 0 && !out_present {
+        return KtmQueryResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, return_length: 0 }
+    }
+    if out_len < 16 {
+        return KtmQueryResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 16 }
+    }
+    if out_buf.len() < 16 {
+        return KtmQueryResult { status: north_misc.status.STATUS_BUFFER_TOO_SMALL, return_length: 16 }
+    }
+    if query_type == TX_OBJ_TM {
+        loop (i: u64 = 0) {
+            if i >= MAX_TMS {
+                return KtmQueryResult { status: north_misc.status.STATUS_NO_MORE_ENTRIES, return_length: 0 }
+            }
+            if t.tms[i].used {
+                write_u64_le(mut out_buf, 0, t.tms[i].tm_id_lo)
+                write_u64_le(mut out_buf, 8, t.tms[i].tm_id_hi)
+                return KtmQueryResult { status: north_misc.status.STATUS_SUCCESS, return_length: 16 }
+            }
+            continue(i + 1)
+        }
+    }
+    if query_type == TX_OBJ_TX {
+        loop (i: u64 = 0) {
+            if i >= MAX_TXS {
+                return KtmQueryResult { status: north_misc.status.STATUS_NO_MORE_ENTRIES, return_length: 0 }
+            }
+            if t.txs[i].used {
+                write_u64_le(mut out_buf, 0, t.txs[i].tx_id_lo)
+                write_u64_le(mut out_buf, 8, t.txs[i].tx_id_hi)
+                return KtmQueryResult { status: north_misc.status.STATUS_SUCCESS, return_length: 16 }
+            }
+            continue(i + 1)
+        }
+    }
+    if query_type == TX_OBJ_RM {
+        loop (i: u64 = 0) {
+            if i >= MAX_RMS {
+                return KtmQueryResult { status: north_misc.status.STATUS_NO_MORE_ENTRIES, return_length: 0 }
+            }
+            if t.rms[i].used {
+                write_u64_le(mut out_buf, 0, t.rms[i].rm_id_lo)
+                write_u64_le(mut out_buf, 8, t.rms[i].rm_id_hi)
+                return KtmQueryResult { status: north_misc.status.STATUS_SUCCESS, return_length: 16 }
+            }
+            continue(i + 1)
+        }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ENLISTMENTS {
+            return KtmQueryResult { status: north_misc.status.STATUS_NO_MORE_ENTRIES, return_length: 0 }
+        }
+        if t.enlistments[i].used {
+            write_u64_le(mut out_buf, 0, t.enlistments[i].en_id_lo)
+            write_u64_le(mut out_buf, 8, t.enlistments[i].en_id_hi)
+            return KtmQueryResult { status: north_misc.status.STATUS_SUCCESS, return_length: 16 }
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtFreezeTransactions
+pub fn freeze_transactions(mut t: KtmTable, freeze_timeout: i64, thaw_timeout: i64) -> u32 {
+    if freeze_timeout < 0 || thaw_timeout < 0 {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    if t.transactions_frozen {
+        return STATUS_TRANSACTION_FREEZE_IN_PROGRESS
+    }
+    t.transactions_frozen = true
+    t.freeze_timeout = freeze_timeout
+    t.thaw_timeout = thaw_timeout
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtThawTransactions
+pub fn thaw_transactions(mut t: KtmTable) -> u32 {
+    if !t.transactions_frozen {
+        return STATUS_TRANSACTIONS_NOT_FROZEN
+    }
+    t.transactions_frozen = false
+    t.freeze_timeout = 0
+    t.thaw_timeout = 0
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtGetNotificationResourceManager
+pub fn get_notification_resource_manager(
+    mut t: KtmTable,
+    rm_handle: u64,
+    out_present: bool,
+    out_len: u64,
+    mut out_buf: [u8]
+) -> KtmQueryResult {
+    let idx: u64 = match validate_rm_handle(t, rm_handle) {
+        .Ok(v) => v,
+        .Err(st) => return KtmQueryResult { status: st, return_length: 0 }
+    }
+    if out_len > 0 && !out_present {
+        return KtmQueryResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, return_length: 0 }
+    }
+    if out_len < 24 {
+        return KtmQueryResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 24 }
+    }
+    if out_buf.len() < 24 {
+        return KtmQueryResult { status: north_misc.status.STATUS_BUFFER_TOO_SMALL, return_length: 24 }
+    }
+    if t.rms[idx].pending_notify_mask == 0 {
+        return KtmQueryResult { status: north_misc.status.STATUS_TIMEOUT, return_length: 0 }
+    }
+    write_u64_le(mut out_buf, 0, t.rms[idx].pending_notify_tx)
+    write_u32_le(mut out_buf, 8, t.rms[idx].pending_notify_mask)
+    write_u32_le(mut out_buf, 12, t.rms[idx].notify_seq)
+    write_u64_le(mut out_buf, 16, 0)
+    t.rms[idx].pending_notify_tx = 0
+    t.rms[idx].pending_notify_mask = 0
+    KtmQueryResult { status: north_misc.status.STATUS_SUCCESS, return_length: 24 }
+}
+
+/// NtOpenEnlistment
+pub fn open_enlistment(
+    mut t: KtmTable,
+    out_present: bool,
+    desired_access: u32,
+    rm_handle: u64,
+    en_id_lo: u64,
+    en_id_hi: u64
+) -> KtmHandleResult {
+    if !out_present {
+        return KtmHandleResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, handle: 0 }
+    }
+    if validate_rm_handle(t, rm_handle) is .Err(st) {
+        return KtmHandleResult { status: st, handle: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ENLISTMENTS {
+            return KtmHandleResult { status: north_misc.status.STATUS_ENLISTMENT_NOT_FOUND, handle: 0 }
+        }
+        if t.enlistments[i].used
+            && t.enlistments[i].rm_handle == rm_handle
+            && t.enlistments[i].en_id_lo == en_id_lo
+            && t.enlistments[i].en_id_hi == en_id_hi
+        {
+            t.enlistments[i].access = t.enlistments[i].access | desired_access
+            return KtmHandleResult { status: north_misc.status.STATUS_SUCCESS, handle: t.enlistments[i].handle }
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtOpenResourceManager
+pub fn open_resource_manager(
+    mut t: KtmTable,
+    out_present: bool,
+    desired_access: u32,
+    tm_handle: u64,
+    rm_id_lo: u64,
+    rm_id_hi: u64
+) -> KtmHandleResult {
+    if !out_present {
+        return KtmHandleResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, handle: 0 }
+    }
+    if validate_tm_handle(t, tm_handle) is .Err(st) {
+        return KtmHandleResult { status: st, handle: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_RMS {
+            return KtmHandleResult { status: north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND, handle: 0 }
+        }
+        if t.rms[i].used
+            && t.rms[i].tm_handle == tm_handle
+            && t.rms[i].rm_id_lo == rm_id_lo
+            && t.rms[i].rm_id_hi == rm_id_hi
+        {
+            t.rms[i].access = t.rms[i].access | desired_access
+            return KtmHandleResult { status: north_misc.status.STATUS_SUCCESS, handle: t.rms[i].handle }
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtPrePrepareEnlistment
+pub fn pre_prepare_enlistment(mut t: KtmTable, en_handle: u64, tm_virtual_clock: i64) -> u32 {
+    let idx: u64 = match validate_enlist_handle(t, en_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    if t.enlistments[idx].state != ENLIST_STATE_ACTIVE {
+        return north_misc.status.STATUS_TRANSACTION_REQUEST_NOT_VALID
+    }
+    t.enlistments[idx].state = ENLIST_STATE_PRE_PREPARING
+    let tx_h: u64 = t.enlistments[idx].tx_handle
+    let rm_h: u64 = t.enlistments[idx].rm_handle
+    bump_tx_tm_clock(mut t, tx_h, tm_virtual_clock)
+    queue_rm_notify(mut t, rm_h, tx_h, 0x01)
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtPrePrepareComplete
+pub fn pre_prepare_complete(mut t: KtmTable, en_handle: u64, tm_virtual_clock: i64) -> u32 {
+    let idx: u64 = match validate_enlist_handle(t, en_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    if t.enlistments[idx].state != ENLIST_STATE_PRE_PREPARING && t.enlistments[idx].state != ENLIST_STATE_ACTIVE {
+        return north_misc.status.STATUS_TRANSACTION_REQUEST_NOT_VALID
+    }
+    t.enlistments[idx].state = ENLIST_STATE_PRE_PREPARED
+    let tx_h: u64 = t.enlistments[idx].tx_handle
+    let rm_h: u64 = t.enlistments[idx].rm_handle
+    bump_tx_tm_clock(mut t, tx_h, tm_virtual_clock)
+    queue_rm_notify(mut t, rm_h, tx_h, 0x02)
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtPrepareComplete
+pub fn prepare_complete(mut t: KtmTable, en_handle: u64, tm_virtual_clock: i64) -> u32 {
+    let idx: u64 = match validate_enlist_handle(t, en_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    if t.enlistments[idx].state != ENLIST_STATE_ACTIVE && t.enlistments[idx].state != ENLIST_STATE_PRE_PREPARED {
+        return north_misc.status.STATUS_TRANSACTION_REQUEST_NOT_VALID
+    }
+    t.enlistments[idx].state = ENLIST_STATE_PREPARED
+    let tx_h: u64 = t.enlistments[idx].tx_handle
+    let rm_h: u64 = t.enlistments[idx].rm_handle
+    bump_tx_tm_clock(mut t, tx_h, tm_virtual_clock)
+    queue_rm_notify(mut t, rm_h, tx_h, 0x02)
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtPropagationComplete
+pub fn propagation_complete(mut t: KtmTable, rm_handle: u64, request_cookie: u32, buf_len: u32, buf_present: bool) -> u32 {
+    let idx: u64 = match validate_rm_handle(t, rm_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    if request_cookie == 0 {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    if buf_len > 0 && !buf_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    t.rms[idx].prop_completed = t.rms[idx].prop_completed + 1
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtPropagationFailed
+pub fn propagation_failed(mut t: KtmTable, rm_handle: u64, request_cookie: u32, prop_status: u32) -> u32 {
+    let idx: u64 = match validate_rm_handle(t, rm_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    if request_cookie == 0 {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    t.rms[idx].prop_failed_status = prop_status
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtQueryInformationEnlistment
+pub fn query_information_enlistment(
+    t: KtmTable,
+    en_handle: u64,
+    info_class: u32,
+    out_present: bool,
+    out_len: u64,
+    mut out_buf: [u8]
+) -> KtmQueryResult {
+    let idx: u64 = match validate_enlist_handle(t, en_handle) {
+        .Ok(v) => v,
+        .Err(st) => return KtmQueryResult { status: st, return_length: 0 }
+    }
+    if out_len > 0 && !out_present {
+        return KtmQueryResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, return_length: 0 }
+    }
+    if info_class == ENLIST_INFO_BASIC {
+        if out_len < 32 {
+            return KtmQueryResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 32 }
+        }
+        if out_buf.len() < 32 {
+            return KtmQueryResult { status: north_misc.status.STATUS_BUFFER_TOO_SMALL, return_length: 32 }
+        }
+        write_u64_le(mut out_buf, 0, t.enlistments[idx].en_id_lo)
+        write_u64_le(mut out_buf, 8, t.enlistments[idx].en_id_hi)
+        write_u64_le(mut out_buf, 16, t.enlistments[idx].rm_handle)
+        write_u64_le(mut out_buf, 24, t.enlistments[idx].tx_handle)
+        return KtmQueryResult { status: north_misc.status.STATUS_SUCCESS, return_length: 32 }
+    }
+    if info_class == ENLIST_INFO_RECOVERY {
+        if out_len < 8 {
+            return KtmQueryResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 8 }
+        }
+        if out_buf.len() < 8 {
+            return KtmQueryResult { status: north_misc.status.STATUS_BUFFER_TOO_SMALL, return_length: 8 }
+        }
+        write_u32_le(mut out_buf, 0, t.enlistments[idx].state)
+        let flags: u32 = (if t.enlistments[idx].read_only { 1 } else { 0 })
+            | (if t.enlistments[idx].recovered { 2 } else { 0 })
+        write_u32_le(mut out_buf, 4, flags)
+        return KtmQueryResult { status: north_misc.status.STATUS_SUCCESS, return_length: 8 }
+    }
+    if info_class == ENLIST_INFO_CRM {
+        if out_len < 16 {
+            return KtmQueryResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 16 }
+        }
+        if out_buf.len() < 16 {
+            return KtmQueryResult { status: north_misc.status.STATUS_BUFFER_TOO_SMALL, return_length: 16 }
+        }
+        write_u64_le(mut out_buf, 0, t.enlistments[idx].context)
+        write_u32_le(mut out_buf, 8, t.enlistments[idx].notification_mask)
+        write_u32_le(mut out_buf, 12, 0)
+        return KtmQueryResult { status: north_misc.status.STATUS_SUCCESS, return_length: 16 }
+    }
+    KtmQueryResult { status: north_misc.status.STATUS_INVALID_INFO_CLASS, return_length: 0 }
+}
+
+/// NtQueryInformationResourceManager
+pub fn query_information_resource_manager(
+    t: KtmTable,
+    rm_handle: u64,
+    info_class: u32,
+    out_present: bool,
+    out_len: u64,
+    mut out_buf: [u8]
+) -> KtmQueryResult {
+    let idx: u64 = match validate_rm_handle(t, rm_handle) {
+        .Ok(v) => v,
+        .Err(st) => return KtmQueryResult { status: st, return_length: 0 }
+    }
+    if out_len > 0 && !out_present {
+        return KtmQueryResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, return_length: 0 }
+    }
+    if info_class == RM_INFO_BASIC {
+        if out_len < 24 {
+            return KtmQueryResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 24 }
+        }
+        if out_buf.len() < 24 {
+            return KtmQueryResult { status: north_misc.status.STATUS_BUFFER_TOO_SMALL, return_length: 24 }
+        }
+        write_u64_le(mut out_buf, 0, t.rms[idx].rm_id_lo)
+        write_u64_le(mut out_buf, 8, t.rms[idx].rm_id_hi)
+        write_u32_le(mut out_buf, 16, if t.rms[idx].recovered { 1 } else { 0 })
+        write_u32_le(mut out_buf, 20, t.rms[idx].prop_completed)
+        return KtmQueryResult { status: north_misc.status.STATUS_SUCCESS, return_length: 24 }
+    }
+    if info_class == RM_INFO_COMPLETION {
+        if out_len < 8 {
+            return KtmQueryResult { status: north_misc.status.STATUS_INFO_LENGTH_MISMATCH, return_length: 8 }
+        }
+        if out_buf.len() < 8 {
+            return KtmQueryResult { status: north_misc.status.STATUS_BUFFER_TOO_SMALL, return_length: 8 }
+        }
+        write_u32_le(mut out_buf, 0, t.rms[idx].notify_seq)
+        write_u32_le(mut out_buf, 4, t.rms[idx].notify_mask)
+        return KtmQueryResult { status: north_misc.status.STATUS_SUCCESS, return_length: 8 }
+    }
+    KtmQueryResult { status: north_misc.status.STATUS_INVALID_INFO_CLASS, return_length: 0 }
+}
+
+/// NtReadOnlyEnlistment
+pub fn read_only_enlistment(mut t: KtmTable, en_handle: u64, tm_virtual_clock: i64) -> u32 {
+    let idx: u64 = match validate_enlist_handle(t, en_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    if t.enlistments[idx].state == ENLIST_STATE_COMMITTED || t.enlistments[idx].state == ENLIST_STATE_ABORTED {
+        return north_misc.status.STATUS_TRANSACTION_REQUEST_NOT_VALID
+    }
+    t.enlistments[idx].read_only = true
+    t.enlistments[idx].state = ENLIST_STATE_READ_ONLY
+    let tx_h: u64 = t.enlistments[idx].tx_handle
+    bump_tx_tm_clock(mut t, tx_h, tm_virtual_clock)
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtRecoverEnlistment
+pub fn recover_enlistment(mut t: KtmTable, en_handle: u64, enlistment_key: u64) -> u32 {
+    let idx: u64 = match validate_enlist_handle(t, en_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    t.enlistments[idx].recovered = true
+    t.enlistments[idx].context = enlistment_key
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtRecoverResourceManager
+pub fn recover_resource_manager(mut t: KtmTable, rm_handle: u64) -> u32 {
+    let idx: u64 = match validate_rm_handle(t, rm_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    t.rms[idx].recovered = true
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtRenameTransactionManager
+pub fn rename_transaction_manager(
+    mut t: KtmTable,
+    log_name_present: bool,
+    new_log_id_lo: u64,
+    new_log_id_hi: u64,
+    id_present: bool
+) -> u32 {
+    if !log_name_present || !id_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_TMS {
+            return north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND
+        }
+        if t.tms[i].used && !t.tms[i].volatile_tm {
+            t.tms[i].log_id_lo = new_log_id_lo
+            t.tms[i].log_id_hi = new_log_id_hi
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtRollbackComplete
+pub fn rollback_complete(mut t: KtmTable, en_handle: u64, tm_virtual_clock: i64) -> u32 {
+    let idx: u64 = match validate_enlist_handle(t, en_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    if t.enlistments[idx].state == ENLIST_STATE_COMMITTED {
+        return north_misc.status.STATUS_TRANSACTION_ALREADY_COMMITTED
+    }
+    t.enlistments[idx].state = ENLIST_STATE_ABORTED
+    let tx_h: u64 = t.enlistments[idx].tx_handle
+    let rm_h: u64 = t.enlistments[idx].rm_handle
+    bump_tx_tm_clock(mut t, tx_h, tm_virtual_clock)
+    queue_rm_notify(mut t, rm_h, tx_h, 0x08)
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtRollforwardTransactionManager
+pub fn rollforward_transaction_manager(mut t: KtmTable, tm_handle: u64, target_virtual_clock: i64) -> u32 {
+    let idx: u64 = match validate_tm_handle(t, tm_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    if target_virtual_clock < t.tms[idx].virtual_clock {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    t.tms[idx].virtual_clock = target_virtual_clock
+    t.tms[idx].recovered = true
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtSetInformationEnlistment
+pub fn set_information_enlistment(
+    mut t: KtmTable,
+    en_handle: u64,
+    info_class: u32,
+    in_present: bool,
+    in_len: u64,
+    val: u64
+) -> u32 {
+    let idx: u64 = match validate_enlist_handle(t, en_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    if !in_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    if info_class == ENLIST_INFO_RECOVERY {
+        if in_len < 8 {
+            return north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+        }
+        t.enlistments[idx].context = val
+        return north_misc.status.STATUS_SUCCESS
+    }
+    if info_class == ENLIST_INFO_CRM {
+        if in_len < 4 {
+            return north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+        }
+        t.enlistments[idx].notification_mask = val.to_u32()
+        return north_misc.status.STATUS_SUCCESS
+    }
+    north_misc.status.STATUS_INVALID_INFO_CLASS
+}
+
+/// NtSetInformationResourceManager
+pub fn set_information_resource_manager(
+    mut t: KtmTable,
+    rm_handle: u64,
+    info_class: u32,
+    in_present: bool,
+    in_len: u64,
+    val: u64
+) -> u32 {
+    let idx: u64 = match validate_rm_handle(t, rm_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    if !in_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    if info_class == RM_INFO_BASIC {
+        if in_len < 8 {
+            return north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+        }
+        t.rms[idx].desc_hash = val
+        return north_misc.status.STATUS_SUCCESS
+    }
+    if info_class == RM_INFO_COMPLETION {
+        if in_len < 4 {
+            return north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+        }
+        t.rms[idx].notify_mask = val.to_u32()
+        return north_misc.status.STATUS_SUCCESS
+    }
+    north_misc.status.STATUS_INVALID_INFO_CLASS
+}
+
+/// NtSetInformationTransaction
+pub fn set_information_transaction(
+    mut t: KtmTable,
+    tx_handle: u64,
+    info_class: u32,
+    in_present: bool,
+    in_len: u64,
+    val: u64
+) -> u32 {
+    let idx: u64 = match validate_tx_handle(t, tx_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    if !in_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    if info_class == TX_INFO_PROPERTIES {
+        if in_len < 8 {
+            return north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+        }
+        if t.txs[idx].outcome != TX_OUTCOME_UNDECIDED {
+            return north_misc.status.STATUS_TRANSACTION_NOT_ACTIVE
+        }
+        t.txs[idx].timeout_ticks = val.to_i64()
+        return north_misc.status.STATUS_SUCCESS
+    }
+    if info_class == TX_INFO_BIND {
+        if in_len < 4 {
+            return north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+        }
+        t.txs[idx].isolation_flags = val.to_u32()
+        return north_misc.status.STATUS_SUCCESS
+    }
+    north_misc.status.STATUS_INVALID_INFO_CLASS
+}
+
+/// NtSetInformationTransactionManager
+pub fn set_information_transaction_manager(
+    mut t: KtmTable,
+    tm_handle: u64,
+    info_class: u32,
+    in_present: bool,
+    in_len: u64,
+    val: u64
+) -> u32 {
+    let idx: u64 = match validate_tm_handle(t, tm_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    if !in_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    if info_class == TM_INFO_LOG_INFORMATION {
+        if in_len < 8 {
+            return north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+        }
+        t.tms[idx].log_id_lo = val
+        return north_misc.status.STATUS_SUCCESS
+    }
+    if info_class == TM_INFO_RECOVERY_INFORMATION {
+        if in_len < 8 {
+            return north_misc.status.STATUS_INFO_LENGTH_MISMATCH
+        }
+        t.tms[idx].virtual_clock = val.to_i64()
+        return north_misc.status.STATUS_SUCCESS
+    }
+    north_misc.status.STATUS_INVALID_INFO_CLASS
+}
+
+/// NtSinglePhaseReject
+pub fn single_phase_reject(mut t: KtmTable, en_handle: u64, tm_virtual_clock: i64) -> u32 {
+    let idx: u64 = match validate_enlist_handle(t, en_handle) {
+        .Ok(v) => v,
+        .Err(st) => return st
+    }
+    if t.enlistments[idx].state == ENLIST_STATE_COMMITTED {
+        return north_misc.status.STATUS_TRANSACTION_ALREADY_COMMITTED
+    }
+    t.enlistments[idx].single_phase_rejected = true
+    t.enlistments[idx].state = ENLIST_STATE_ABORTED
+    let tx_h: u64 = t.enlistments[idx].tx_handle
+    let rm_h: u64 = t.enlistments[idx].rm_handle
+    bump_tx_tm_clock(mut t, tx_h, tm_virtual_clock)
+    queue_rm_notify(mut t, rm_h, tx_h, 0x08)
+    north_misc.status.STATUS_SUCCESS
+}

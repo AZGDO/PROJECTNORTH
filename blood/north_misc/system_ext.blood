@@ -1,0 +1,1948 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Extended NT Executive syscall domains for PROJECTNORTH in Blood:
+// - Power management (NtPowerInformation, NtInitiatePowerAction)
+// - System environment & boot entries (SysEnv, BootEntries, BootOrder, LKG, SerializeBoot)
+// - Locale, MUI, and UI language (DefaultLocale, DefaultUILanguage, InstallUILanguage, MUI)
+// - Licensing (NtQueryLicenseValue)
+// - Trace & Interval profiling (Create/Start/Stop Profile, SetIntervalProfile, TraceControl)
+// - Memory partitions & enclaves (Create/Open/Manage Partition, Create/Load/Init/Call/Terminate Enclave)
+// - ReserveObject, WorkerFactory, Session, WNF notification event
+// - Misc Executive (UUIDs, DisplayString, FlushWriteBuffer, FlushInstructionCache,
+//   CurrentProcessorNumber, Set/QuerySystemTime, RaiseHardError, DebugFilterState,
+//   ServiceAuditAlarm, Freeze/ThawRegistry, CompactKeys)
+//
+// Zero-heap, freestanding-friendly, fixed-capacity pure Copy state.
+
+namespace north_misc.system_ext
+
+// Privilege bitmasks for SystemExtState.privileges
+pub const PRIV_SHUTDOWN: u32 = 0x0000_0001
+pub const PRIV_SYSTEM_ENVIRONMENT: u32 = 0x0000_0002
+pub const PRIV_SYSTEM_TIME: u32 = 0x0000_0004
+pub const PRIV_SYSTEM_PROFILE: u32 = 0x0000_0008
+pub const PRIV_TCB: u32 = 0x0000_0010
+pub const PRIV_LOAD_DRIVER: u32 = 0x0000_0020
+pub const PRIV_MANAGE_VOLUME: u32 = 0x0000_0040
+pub const PRIV_AUDIT: u32 = 0x0000_0080
+pub const PRIV_LOCK_MEMORY: u32 = 0x0000_0100
+
+// Fixed proof defaults (en-US, matching north-core system_calls.rs)
+pub const DEFAULT_LOCALE_ID: u32 = 0x0409
+pub const DEFAULT_UI_LANGUAGE_ID: u16 = 0x0409
+pub const BASE_FILETIME: u64 = 134_116_992_000_000_000
+
+// Power information classes
+pub const POWER_INFO_SYSTEM_BATTERY_STATE: u32 = 5
+pub const POWER_INFO_PROCESSOR_INFO: u32 = 11
+pub const POWER_INFO_SYSTEM_POWER_INFO: u32 = 12
+pub const POWER_INFO_SYSTEM_EXECUTION_STATE: u32 = 16
+pub const POWER_INFO_SESSION_POWER_STATE: u32 = 4
+
+// Power action constants
+pub const POWER_ACTION_NONE: u32 = 0
+pub const POWER_ACTION_SLEEP: u32 = 2
+pub const POWER_ACTION_HIBERNATE: u32 = 3
+pub const POWER_ACTION_SHUTDOWN: u32 = 4
+pub const POWER_ACTION_SHUTDOWN_RESET: u32 = 5
+pub const POWER_ACTION_SHUTDOWN_OFF: u32 = 6
+
+// Reserve object types (matches nt_allocate_reserve_object)
+pub const RESERVE_TYPE_USER_APC: u64 = 0
+pub const RESERVE_TYPE_IO_COMPLETION: u64 = 1
+
+// Enclave states
+pub const ENCLAVE_STATE_CREATED: u32 = 1
+pub const ENCLAVE_STATE_LOADED: u32 = 2
+pub const ENCLAVE_STATE_INITIALIZED: u32 = 3
+pub const ENCLAVE_STATE_TERMINATED: u32 = 4
+
+// Table capacities
+pub const MAX_SYSENV_VARS: u64 = 8
+pub const MAX_BOOT_ENTRIES: u64 = 8
+pub const MAX_DRIVER_ENTRIES: u64 = 4
+pub const MAX_WNF_STATES: u64 = 8
+pub const MAX_PARTITIONS: u64 = 4
+pub const MAX_ENCLAVES: u64 = 4
+pub const MAX_PROFILES: u64 = 4
+pub const MAX_TRACE_SESSIONS: u64 = 4
+pub const MAX_RESERVE_OBJS: u64 = 8
+pub const MAX_WORKER_FACTORIES: u64 = 8
+pub const MAX_SESSIONS: u64 = 4
+
+// Execution state valid mask (ES_SYSTEM_REQUIRED|ES_DISPLAY_REQUIRED|ES_USER_PRESENT|ES_AWAYMODE_REQUIRED|ES_CONTINUOUS)
+pub const ES_VALID_FLAGS: u32 = 0x8000_0047
+
+@derive(Copy, Eq)
+pub struct WnfStateSlot {
+    pub used: bool
+    pub state_name: u64
+    pub data_val: u64
+    pub data_len: u32
+    pub change_stamp: u32
+    pub lifetime: u32
+    pub scope: u32
+    pub persist: bool
+    pub subscribed: bool
+    pub sub_id: u64
+}
+
+@derive(Copy, Eq)
+pub struct SysEnvVar {
+    pub used: bool
+    pub name_hash: u64
+    pub value_len: u32
+    pub value_tag: u32
+    pub value_data: u64
+}
+
+@derive(Copy, Eq)
+pub struct BootEntry {
+    pub used: bool
+    pub id: u32
+    pub order_index: u32
+    pub flags: u32
+    pub friendly_hash: u64
+}
+
+@derive(Copy, Eq)
+pub struct PartitionSlot {
+    pub used: bool
+    pub handle: u64
+    pub parent_handle: u64
+    pub desired_access: u32
+    pub flags: u32
+    pub memory_pages: u64
+}
+
+@derive(Copy, Eq)
+pub struct EnclaveSlot {
+    pub used: bool
+    pub handle: u64
+    pub base_addr: u64
+    pub size_bytes: u64
+    pub enclave_type: u32
+    pub state: u32
+    pub loaded_pages: u64
+}
+
+@derive(Copy, Eq)
+pub struct ProfileSlot {
+    pub used: bool
+    pub handle: u64
+    pub source: u32
+    pub interval: u32
+    pub running: bool
+    pub sample_count: u64
+}
+
+@derive(Copy, Eq)
+pub struct TraceSessionSlot {
+    pub used: bool
+    pub session_id: u32
+    pub logger_id: u32
+    pub active: bool
+    pub event_count: u64
+}
+
+@derive(Copy, Eq)
+pub struct ReserveObjectSlot {
+    pub used: bool
+    pub handle: u64
+    pub reserve_type: u64
+    pub desired_access: u32
+}
+
+@derive(Copy, Eq)
+pub struct WorkerFactorySlot {
+    pub used: bool
+    pub handle: u64
+    pub completion_port: u64
+    pub process_handle: u64
+    pub desired_access: u32
+    pub min_threads: u32
+    pub max_threads: u32
+    pub shutdown: bool
+}
+
+@derive(Copy, Eq)
+pub struct SessionSlot {
+    pub used: bool
+    pub handle: u64
+    pub session_id: u32
+    pub attached: bool
+}
+
+@derive(Copy, Eq)
+pub struct UuidAllocResult {
+    pub status: u32
+    pub time_low: u64
+    pub range: u32
+    pub sequence: u32
+    pub seed_lo: u64
+}
+
+@derive(Copy, Eq)
+pub struct ExtHandleResult {
+    pub status: u32
+    pub handle: u64
+}
+
+@derive(Copy, Eq)
+pub struct ValueQueryResult {
+    pub status: u32
+    pub value: u64
+    pub length: u32
+}
+
+@derive(Copy)
+pub struct SystemExtState {
+    pub privileges: u32
+    pub system_locale: u32
+    pub user_locale: u32
+    pub default_ui_lang: u16
+    pub install_ui_lang: u16
+    pub ui_lang_committed: bool
+    pub lkg_enabled: bool
+    pub boot_serialized: bool
+    pub last_power_action: u32
+    pub debug_filter_state: u32
+    pub uuid_seq: u32
+    pub uuid_time: u64
+    pub system_time: u64
+    pub profile_interval_100ns: u32
+    pub registry_frozen: bool
+    pub registry_freeze_interval: u64
+    pub write_buffer_flushes: u64
+    pub icache_flushes: u64
+    pub hard_error_count: u64
+    pub audit_alarm_count: u64
+    pub wnf_event_handle: u64
+    pub enclaves_supported: bool
+    pub next_handle: u64
+    pub sysenv_vars: [SysEnvVar; 8]
+    pub boot_entries: [BootEntry; 8]
+    pub driver_entries: [BootEntry; 4]
+    pub wnf_states: [WnfStateSlot; 8]
+    pub boot_options_flags: u32
+    pub boot_timeout_secs: u32
+    pub system_power_state: u32
+    pub thread_exec_state: u32
+    pub system_resume_automatic: bool
+    pub shutdown_requested: bool
+    pub shutdown_action: u32
+    pub apphelp_cache_entries: u32
+    pub hot_patch_count: u32
+    pub protocol_addr_count: u32
+    pub product_keys_locked: bool
+    pub next_wnf_id: u64
+    pub next_sub_id: u64
+    pub partitions: [PartitionSlot; 4]
+    pub enclaves: [EnclaveSlot; 4]
+    pub profiles: [ProfileSlot; 4]
+    pub traces: [TraceSessionSlot; 4]
+    pub reserves: [ReserveObjectSlot; 8]
+    pub worker_factories: [WorkerFactorySlot; 8]
+    pub sessions: [SessionSlot; 4]
+}
+
+priv fn empty_sysenv() -> SysEnvVar {
+    SysEnvVar { used: false, name_hash: 0, value_len: 0, value_tag: 0, value_data: 0 }
+}
+
+priv fn empty_boot_entry() -> BootEntry {
+    BootEntry { used: false, id: 0, order_index: 0, flags: 0, friendly_hash: 0 }
+}
+
+priv fn empty_wnf() -> WnfStateSlot {
+    WnfStateSlot {
+        used: false,
+        state_name: 0,
+        data_val: 0,
+        data_len: 0,
+        change_stamp: 0,
+        lifetime: 0,
+        scope: 0,
+        persist: false,
+        subscribed: false,
+        sub_id: 0
+    }
+}
+
+priv fn empty_partition() -> PartitionSlot {
+    PartitionSlot { used: false, handle: 0, parent_handle: 0, desired_access: 0, flags: 0, memory_pages: 0 }
+}
+
+priv fn empty_enclave() -> EnclaveSlot {
+    EnclaveSlot { used: false, handle: 0, base_addr: 0, size_bytes: 0, enclave_type: 0, state: 0, loaded_pages: 0 }
+}
+
+priv fn empty_profile() -> ProfileSlot {
+    ProfileSlot { used: false, handle: 0, source: 0, interval: 0, running: false, sample_count: 0 }
+}
+
+priv fn empty_trace() -> TraceSessionSlot {
+    TraceSessionSlot { used: false, session_id: 0, logger_id: 0, active: false, event_count: 0 }
+}
+
+priv fn empty_reserve() -> ReserveObjectSlot {
+    ReserveObjectSlot { used: false, handle: 0, reserve_type: 0, desired_access: 0 }
+}
+
+priv fn empty_wf() -> WorkerFactorySlot {
+    WorkerFactorySlot {
+        used: false,
+        handle: 0,
+        completion_port: 0,
+        process_handle: 0,
+        desired_access: 0,
+        min_threads: 0,
+        max_threads: 0,
+        shutdown: false
+    }
+}
+
+priv fn empty_session() -> SessionSlot {
+    SessionSlot { used: false, handle: 0, session_id: 0, attached: false }
+}
+
+pub fn SystemExtState.new() -> SystemExtState {
+    SystemExtState {
+        privileges: 0,
+        system_locale: DEFAULT_LOCALE_ID,
+        user_locale: DEFAULT_LOCALE_ID,
+        default_ui_lang: DEFAULT_UI_LANGUAGE_ID,
+        install_ui_lang: DEFAULT_UI_LANGUAGE_ID,
+        ui_lang_committed: false,
+        lkg_enabled: false,
+        boot_serialized: false,
+        last_power_action: POWER_ACTION_NONE,
+        debug_filter_state: 1,
+        uuid_seq: 1,
+        uuid_time: BASE_FILETIME,
+        system_time: BASE_FILETIME,
+        profile_interval_100ns: 10_000,
+        registry_frozen: false,
+        registry_freeze_interval: 0,
+        write_buffer_flushes: 0,
+        icache_flushes: 0,
+        hard_error_count: 0,
+        audit_alarm_count: 0,
+        wnf_event_handle: 0,
+        enclaves_supported: false,
+        next_handle: 0x0000_0400,
+        sysenv_vars: [empty_sysenv(); 8],
+        boot_entries: [empty_boot_entry(); 8],
+        driver_entries: [empty_boot_entry(); 4],
+        wnf_states: [empty_wnf(); 8],
+        boot_options_flags: 0,
+        boot_timeout_secs: 30,
+        system_power_state: 1,
+        thread_exec_state: 0,
+        system_resume_automatic: false,
+        shutdown_requested: false,
+        shutdown_action: 0,
+        apphelp_cache_entries: 0,
+        hot_patch_count: 0,
+        protocol_addr_count: 0,
+        product_keys_locked: false,
+        next_wnf_id: 0x0D83_063E_A3BC_0875,
+        next_sub_id: 0x1000,
+        partitions: [empty_partition(); 4],
+        enclaves: [empty_enclave(); 4],
+        profiles: [empty_profile(); 4],
+        traces: [empty_trace(); 4],
+        reserves: [empty_reserve(); 8],
+        worker_factories: [empty_wf(); 8],
+        sessions: [empty_session(); 4]
+    }
+}
+
+@overflow(wrap)
+priv fn next_ext_handle(mut st: SystemExtState) -> u64 {
+    let h: u64 = st.next_handle
+    st.next_handle = st.next_handle + 4
+    h
+}
+
+priv fn has_priv(st: SystemExtState, mask: u32) -> bool {
+    (st.privileges & mask) == mask
+}
+
+// =========================================================================
+// Power management
+// =========================================================================
+
+/// NtPowerInformation(InformationLevel, InputBuffer, InputLen, OutputBuffer, OutputLen)
+pub fn power_information(info_class: u32, out_len: u64, mut out_buf: [u8]) -> (u32, u64) {
+    if out_len == 0 {
+        return (north_misc.status.STATUS_INVALID_PARAMETER, 0)
+    }
+    if info_class == POWER_INFO_SESSION_POWER_STATE
+        || info_class == POWER_INFO_SYSTEM_BATTERY_STATE
+        || info_class == POWER_INFO_SYSTEM_EXECUTION_STATE
+        || info_class == POWER_INFO_PROCESSOR_INFO
+        || info_class == POWER_INFO_SYSTEM_POWER_INFO
+    {
+        let cap: u64 = if out_len < 128 { out_len } else { 128 }
+        let n: u64 = if cap < out_buf.len() { cap } else { out_buf.len() }
+        loop (i: u64 = 0) {
+            if i >= n {
+                return (north_misc.status.STATUS_SUCCESS, n)
+            }
+            out_buf[i] = 0
+            continue(i + 1)
+        }
+    }
+    (north_misc.status.STATUS_BUFFER_TOO_SMALL, 0)
+}
+
+/// NtInitiatePowerAction(SystemAction, LightestSystemState, Flags, Asynchronous)
+pub fn initiate_power_action(
+    mut st: SystemExtState,
+    system_action: u32,
+    lightest_state: u32,
+    flags: u32,
+    async_flag: bool
+) -> u32 {
+    let _ = (flags, async_flag)
+    if !has_priv(st, PRIV_SHUTDOWN) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    if system_action > POWER_ACTION_SHUTDOWN_OFF || lightest_state > 7 {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    st.last_power_action = system_action
+    north_misc.status.STATUS_SUCCESS
+}
+
+// =========================================================================
+// System environment values & boot entries
+// =========================================================================
+
+/// NtQuerySystemEnvironmentValue
+pub fn query_system_environment_value(
+    st: SystemExtState,
+    name_present: bool,
+    buf_present: bool,
+    name_hash: u64
+) -> ValueQueryResult {
+    if !name_present || !buf_present {
+        return ValueQueryResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, value: 0, length: 0 }
+    }
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return ValueQueryResult { status: north_misc.status.STATUS_PRIVILEGE_NOT_HELD, value: 0, length: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_SYSENV_VARS {
+            return ValueQueryResult { status: north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND, value: 0, length: 0 }
+        }
+        if st.sysenv_vars[i].used && st.sysenv_vars[i].name_hash == name_hash {
+            return ValueQueryResult {
+                status: north_misc.status.STATUS_SUCCESS,
+                value: st.sysenv_vars[i].value_data,
+                length: st.sysenv_vars[i].value_len
+            }
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtSetSystemEnvironmentValue
+pub fn set_system_environment_value(
+    mut st: SystemExtState,
+    name_present: bool,
+    val_present: bool,
+    name_hash: u64,
+    value_data: u64,
+    value_len: u32,
+    value_tag: u32
+) -> u32 {
+    if !name_present || !val_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_SYSENV_VARS {
+            break
+        }
+        if st.sysenv_vars[i].used && st.sysenv_vars[i].name_hash == name_hash {
+            st.sysenv_vars[i].value_data = value_data
+            st.sysenv_vars[i].value_len = value_len
+            st.sysenv_vars[i].value_tag = value_tag
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_SYSENV_VARS {
+            return north_misc.status.STATUS_INSUFFICIENT_RESOURCES
+        }
+        if !st.sysenv_vars[i].used {
+            st.sysenv_vars[i] = SysEnvVar {
+                used: true,
+                name_hash: name_hash,
+                value_len: value_len,
+                value_tag: value_tag,
+                value_data: value_data
+            }
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtEnumerateSystemEnvironmentValuesEx
+pub fn enumerate_system_environment_values_ex(st: SystemExtState, length_present: bool) -> (u32, u32) {
+    if !length_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0)
+    }
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return (north_misc.status.STATUS_PRIVILEGE_NOT_HELD, 0)
+    }
+    loop (i: u64 = 0, count: u32 = 0) {
+        if i >= MAX_SYSENV_VARS {
+            return (north_misc.status.STATUS_SUCCESS, count)
+        }
+        let next_count: u32 = if st.sysenv_vars[i].used { count + 1 } else { count }
+        continue(i + 1, next_count)
+    }
+}
+
+/// NtQueryBootEntryOrder
+pub fn query_boot_entry_order(st: SystemExtState, length_present: bool) -> (u32, u32) {
+    if !length_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0)
+    }
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return (north_misc.status.STATUS_PRIVILEGE_NOT_HELD, 0)
+    }
+    loop (i: u64 = 0, count: u32 = 0) {
+        if i >= MAX_BOOT_ENTRIES {
+            return (north_misc.status.STATUS_SUCCESS, count)
+        }
+        let next_count: u32 = if st.boot_entries[i].used { count + 1 } else { count }
+        continue(i + 1, next_count)
+    }
+}
+
+/// NtEnumerateBootEntries
+pub fn enumerate_boot_entries(st: SystemExtState, length_present: bool) -> (u32, u32) {
+    query_boot_entry_order(st, length_present)
+}
+
+/// NtQueryBootOptions
+pub fn query_boot_options(st: SystemExtState, length_present: bool) -> u32 {
+    if !length_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// Add a boot entry (privileged internal helper)
+pub fn add_boot_entry(mut st: SystemExtState, id: u32, order_index: u32, flags: u32, friendly_hash: u64) -> u32 {
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_BOOT_ENTRIES {
+            return north_misc.status.STATUS_INSUFFICIENT_RESOURCES
+        }
+        if !st.boot_entries[i].used {
+            st.boot_entries[i] = BootEntry {
+                used: true,
+                id: id,
+                order_index: order_index,
+                flags: flags,
+                friendly_hash: friendly_hash
+            }
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtSerializeBoot
+pub fn serialize_boot(mut st: SystemExtState) -> u32 {
+    if !has_priv(st, PRIV_TCB) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    st.boot_serialized = true
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtEnableLastKnownGood
+pub fn enable_last_known_good(mut st: SystemExtState) -> u32 {
+    if !has_priv(st, PRIV_TCB) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    st.lkg_enabled = true
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtDisableLastKnownGood
+pub fn disable_last_known_good(mut st: SystemExtState) -> u32 {
+    if !has_priv(st, PRIV_TCB) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    st.lkg_enabled = false
+    north_misc.status.STATUS_SUCCESS
+}
+
+// =========================================================================
+// Locale, MUI, UI language
+// =========================================================================
+
+/// NtQueryDefaultLocale(UserProfile, DefaultLocaleId)
+pub fn query_default_locale(st: SystemExtState, user_profile: bool, out_present: bool) -> (u32, u32) {
+    if !out_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0)
+    }
+    let lcid: u32 = if user_profile { st.user_locale } else { st.system_locale }
+    (north_misc.status.STATUS_SUCCESS, lcid)
+}
+
+/// NtSetDefaultLocale(UserProfile, DefaultLocaleId)
+pub fn set_default_locale(mut st: SystemExtState, user_profile: bool, lcid: u32) -> u32 {
+    if lcid == 0 {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    if user_profile {
+        st.user_locale = lcid
+    } else {
+        st.system_locale = lcid
+    }
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtQueryDefaultUILanguage
+pub fn query_default_ui_language(st: SystemExtState, out_present: bool) -> (u32, u16) {
+    if !out_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0)
+    }
+    (north_misc.status.STATUS_SUCCESS, st.default_ui_lang)
+}
+
+/// NtQueryInstallUILanguage
+pub fn query_install_ui_language(st: SystemExtState, out_present: bool) -> (u32, u16) {
+    if !out_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0)
+    }
+    (north_misc.status.STATUS_SUCCESS, st.install_ui_lang)
+}
+
+/// NtIsUILanguageComitted (raw boolean return: 0=FALSE, 1=TRUE)
+pub fn is_ui_language_committed(st: SystemExtState) -> u64 {
+    if st.ui_lang_committed { 1 } else { 0 }
+}
+
+/// Commit UI language selection
+pub fn commit_ui_language(mut st: SystemExtState, lang_id: u16) -> u32 {
+    if lang_id == 0 {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    st.default_ui_lang = lang_id
+    st.ui_lang_committed = true
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtGetMUIRegistryInfo
+pub fn get_mui_registry_info(st: SystemExtState, flags: u32, buf_len_present: bool, buf_present: bool) -> (u32, u32) {
+    let _ = st
+    if !buf_len_present || !buf_present {
+        return (north_misc.status.STATUS_INVALID_PARAMETER, 0)
+    }
+    if flags == 0 {
+        return (north_misc.status.STATUS_INVALID_PARAMETER, 0)
+    }
+    (north_misc.status.STATUS_SUCCESS, 16)
+}
+
+// =========================================================================
+// Licensing
+// =========================================================================
+
+/// NtQueryLicenseValue
+pub fn query_license_value(name_present: bool, out_present: bool) -> (u32, u32, u32) {
+    let _ = out_present
+    if !name_present {
+        return (north_misc.status.STATUS_INVALID_PARAMETER, 0, 0)
+    }
+    (north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND, 0, 0)
+}
+
+// =========================================================================
+// Interval profiling & ETW trace control
+// =========================================================================
+
+/// NtCreateProfile
+pub fn create_profile(
+    mut st: SystemExtState,
+    out_handle_present: bool,
+    source: u32,
+    range_size: u64
+) -> ExtHandleResult {
+    if !out_handle_present {
+        return ExtHandleResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, handle: 0 }
+    }
+    if range_size == 0 {
+        return ExtHandleResult { status: north_misc.status.STATUS_INVALID_PARAMETER, handle: 0 }
+    }
+    if !has_priv(st, PRIV_SYSTEM_PROFILE) {
+        return ExtHandleResult { status: north_misc.status.STATUS_PRIVILEGE_NOT_HELD, handle: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_PROFILES {
+            return ExtHandleResult { status: north_misc.status.STATUS_INSUFFICIENT_RESOURCES, handle: 0 }
+        }
+        if !st.profiles[i].used {
+            let h: u64 = next_ext_handle(mut st)
+            st.profiles[i] = ProfileSlot {
+                used: true,
+                handle: h,
+                source: source,
+                interval: st.profile_interval_100ns,
+                running: false,
+                sample_count: 0
+            }
+            return ExtHandleResult { status: north_misc.status.STATUS_SUCCESS, handle: h }
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtStartProfile
+pub fn start_profile(mut st: SystemExtState, handle: u64) -> u32 {
+    loop (i: u64 = 0) {
+        if i >= MAX_PROFILES {
+            return north_misc.status.STATUS_INVALID_HANDLE
+        }
+        if st.profiles[i].used && st.profiles[i].handle == handle {
+            st.profiles[i].running = true
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtStopProfile
+pub fn stop_profile(mut st: SystemExtState, handle: u64) -> u32 {
+    loop (i: u64 = 0) {
+        if i >= MAX_PROFILES {
+            return north_misc.status.STATUS_INVALID_HANDLE
+        }
+        if st.profiles[i].used && st.profiles[i].handle == handle {
+            st.profiles[i].running = false
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtSetIntervalProfile
+pub fn set_interval_profile(mut st: SystemExtState, interval_100ns: u32, source: u32) -> u32 {
+    let _ = source
+    if !has_priv(st, PRIV_SYSTEM_PROFILE) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    if interval_100ns == 0 {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    st.profile_interval_100ns = interval_100ns
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtTraceControl (function_code: 1=Start, 2=Stop, 3=Query, 4=Update)
+pub fn trace_control(mut st: SystemExtState, function_code: u32, session_id: u32, in_len: u32, out_len: u32) -> (u32, u32) {
+    if function_code == 0 || (in_len == 0 && out_len == 0) {
+        return (north_misc.status.STATUS_INVALID_PARAMETER, 0)
+    }
+    if function_code == 1 {
+        loop (i: u64 = 0) {
+            if i >= MAX_TRACE_SESSIONS {
+                return (north_misc.status.STATUS_INSUFFICIENT_RESOURCES, 0)
+            }
+            if !st.traces[i].used {
+                let sid: u32 = if session_id == 0 { (i + 1).to_u32() } else { session_id }
+                st.traces[i] = TraceSessionSlot {
+                    used: true,
+                    session_id: sid,
+                    logger_id: sid,
+                    active: true,
+                    event_count: 0
+                }
+                return (north_misc.status.STATUS_SUCCESS, sid)
+            }
+            continue(i + 1)
+        }
+    }
+    if function_code == 2 {
+        loop (i: u64 = 0) {
+            if i >= MAX_TRACE_SESSIONS {
+                return (north_misc.status.STATUS_NOT_FOUND, 0)
+            }
+            if st.traces[i].used && st.traces[i].session_id == session_id {
+                st.traces[i].active = false
+                return (north_misc.status.STATUS_SUCCESS, session_id)
+            }
+            continue(i + 1)
+        }
+    }
+    if function_code == 3 {
+        loop (i: u64 = 0) {
+            if i >= MAX_TRACE_SESSIONS {
+                return (north_misc.status.STATUS_NOT_FOUND, 0)
+            }
+            if st.traces[i].used && st.traces[i].session_id == session_id {
+                return (north_misc.status.STATUS_SUCCESS, st.traces[i].logger_id)
+            }
+            continue(i + 1)
+        }
+    }
+    (north_misc.status.STATUS_INVALID_PARAMETER, 0)
+}
+
+// =========================================================================
+// Memory partitions & enclaves
+// =========================================================================
+
+/// NtCreatePartition
+pub fn create_partition(
+    mut st: SystemExtState,
+    out_handle_present: bool,
+    parent_handle: u64,
+    desired_access: u32,
+    flags: u32
+) -> ExtHandleResult {
+    if !out_handle_present {
+        return ExtHandleResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, handle: 0 }
+    }
+    if !has_priv(st, PRIV_LOCK_MEMORY) && !has_priv(st, PRIV_TCB) {
+        return ExtHandleResult { status: north_misc.status.STATUS_PRIVILEGE_NOT_HELD, handle: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_PARTITIONS {
+            return ExtHandleResult { status: north_misc.status.STATUS_INSUFFICIENT_RESOURCES, handle: 0 }
+        }
+        if !st.partitions[i].used {
+            let h: u64 = next_ext_handle(mut st)
+            st.partitions[i] = PartitionSlot {
+                used: true,
+                handle: h,
+                parent_handle: parent_handle,
+                desired_access: desired_access,
+                flags: flags,
+                memory_pages: 0
+            }
+            return ExtHandleResult { status: north_misc.status.STATUS_SUCCESS, handle: h }
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtOpenPartition
+pub fn open_partition(
+    st: SystemExtState,
+    out_handle_present: bool,
+    partition_handle: u64,
+    desired_access: u32
+) -> ExtHandleResult {
+    let _ = desired_access
+    if !out_handle_present {
+        return ExtHandleResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, handle: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_PARTITIONS {
+            return ExtHandleResult { status: north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND, handle: 0 }
+        }
+        if st.partitions[i].used && st.partitions[i].handle == partition_handle {
+            return ExtHandleResult { status: north_misc.status.STATUS_SUCCESS, handle: st.partitions[i].handle }
+        }
+        continue(i + 1)
+    }
+}
+
+/// Query memory partition page count
+pub fn query_partition(st: SystemExtState, partition_handle: u64, out_len: u64) -> (u32, u64) {
+    if out_len < 8 {
+        return (north_misc.status.STATUS_INFO_LENGTH_MISMATCH, 0)
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_PARTITIONS {
+            return (north_misc.status.STATUS_INVALID_HANDLE, 0)
+        }
+        if st.partitions[i].used && st.partitions[i].handle == partition_handle {
+            return (north_misc.status.STATUS_SUCCESS, st.partitions[i].memory_pages)
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtManagePartition
+pub fn manage_partition(
+    mut st: SystemExtState,
+    partition_handle: u64,
+    info_class: u32,
+    info_len: u64,
+    pages_delta: u64
+) -> (u32, u64) {
+    if info_len < 8 {
+        return (north_misc.status.STATUS_INFO_LENGTH_MISMATCH, 0)
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_PARTITIONS {
+            return (north_misc.status.STATUS_INVALID_HANDLE, 0)
+        }
+        if st.partitions[i].used && st.partitions[i].handle == partition_handle {
+            if info_class == 0 {
+                return (north_misc.status.STATUS_SUCCESS, st.partitions[i].memory_pages)
+            }
+            if info_class == 1 {
+                st.partitions[i].memory_pages = st.partitions[i].memory_pages + pages_delta
+                return (north_misc.status.STATUS_SUCCESS, st.partitions[i].memory_pages)
+            }
+            return (north_misc.status.STATUS_INVALID_INFO_CLASS, 0)
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtCreateEnclave
+pub fn create_enclave(
+    mut st: SystemExtState,
+    out_handle_present: bool,
+    base_addr: u64,
+    size_bytes: u64,
+    enclave_type: u32
+) -> ExtHandleResult {
+    if !out_handle_present {
+        return ExtHandleResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, handle: 0 }
+    }
+    if !st.enclaves_supported {
+        return ExtHandleResult { status: north_misc.status.STATUS_NOT_SUPPORTED, handle: 0 }
+    }
+    if size_bytes == 0 || (size_bytes & 0xFFF) != 0 {
+        return ExtHandleResult { status: north_misc.status.STATUS_INVALID_PARAMETER, handle: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ENCLAVES {
+            return ExtHandleResult { status: north_misc.status.STATUS_INSUFFICIENT_RESOURCES, handle: 0 }
+        }
+        if !st.enclaves[i].used {
+            let h: u64 = next_ext_handle(mut st)
+            st.enclaves[i] = EnclaveSlot {
+                used: true,
+                handle: h,
+                base_addr: base_addr,
+                size_bytes: size_bytes,
+                enclave_type: enclave_type,
+                state: ENCLAVE_STATE_CREATED,
+                loaded_pages: 0
+            }
+            return ExtHandleResult { status: north_misc.status.STATUS_SUCCESS, handle: h }
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtLoadEnclaveData
+pub fn load_enclave_data(mut st: SystemExtState, enclave_handle: u64, num_pages: u64) -> u32 {
+    loop (i: u64 = 0) {
+        if i >= MAX_ENCLAVES {
+            return north_misc.status.STATUS_INVALID_HANDLE
+        }
+        if st.enclaves[i].used && st.enclaves[i].handle == enclave_handle {
+            if st.enclaves[i].state != ENCLAVE_STATE_CREATED && st.enclaves[i].state != ENCLAVE_STATE_LOADED {
+                return north_misc.status.STATUS_INVALID_PARAMETER
+            }
+            st.enclaves[i].loaded_pages = st.enclaves[i].loaded_pages + num_pages
+            st.enclaves[i].state = ENCLAVE_STATE_LOADED
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtInitializeEnclave
+pub fn initialize_enclave(mut st: SystemExtState, enclave_handle: u64) -> u32 {
+    loop (i: u64 = 0) {
+        if i >= MAX_ENCLAVES {
+            return north_misc.status.STATUS_INVALID_HANDLE
+        }
+        if st.enclaves[i].used && st.enclaves[i].handle == enclave_handle {
+            if st.enclaves[i].state != ENCLAVE_STATE_LOADED {
+                return north_misc.status.STATUS_INVALID_PARAMETER
+            }
+            st.enclaves[i].state = ENCLAVE_STATE_INITIALIZED
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtCallEnclave
+pub fn call_enclave(st: SystemExtState, enclave_handle: u64, routine_addr: u64, param: u64) -> (u32, u64) {
+    let _ = param
+    if routine_addr == 0 {
+        return (north_misc.status.STATUS_INVALID_PARAMETER, 0)
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ENCLAVES {
+            return (north_misc.status.STATUS_INVALID_HANDLE, 0)
+        }
+        if st.enclaves[i].used && st.enclaves[i].handle == enclave_handle {
+            if st.enclaves[i].state != ENCLAVE_STATE_INITIALIZED {
+                return (north_misc.status.STATUS_INVALID_PARAMETER, 0)
+            }
+            return (north_misc.status.STATUS_SUCCESS, 0)
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtTerminateEnclave
+pub fn terminate_enclave(mut st: SystemExtState, enclave_handle: u64) -> u32 {
+    loop (i: u64 = 0) {
+        if i >= MAX_ENCLAVES {
+            return north_misc.status.STATUS_INVALID_HANDLE
+        }
+        if st.enclaves[i].used && st.enclaves[i].handle == enclave_handle {
+            st.enclaves[i].state = ENCLAVE_STATE_TERMINATED
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+// =========================================================================
+// ReserveObject, WorkerFactory, Session, WNF
+// =========================================================================
+
+/// NtAllocateReserveObject
+pub fn allocate_reserve_object(
+    mut st: SystemExtState,
+    out_handle_present: bool,
+    reserve_type: u64,
+    desired_access: u32
+) -> ExtHandleResult {
+    if !out_handle_present {
+        return ExtHandleResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, handle: 0 }
+    }
+    if reserve_type > RESERVE_TYPE_IO_COMPLETION {
+        return ExtHandleResult { status: north_misc.status.STATUS_INVALID_PARAMETER, handle: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_RESERVE_OBJS {
+            return ExtHandleResult { status: north_misc.status.STATUS_INSUFFICIENT_RESOURCES, handle: 0 }
+        }
+        if !st.reserves[i].used {
+            let h: u64 = next_ext_handle(mut st)
+            st.reserves[i] = ReserveObjectSlot {
+                used: true,
+                handle: h,
+                reserve_type: reserve_type,
+                desired_access: desired_access
+            }
+            return ExtHandleResult { status: north_misc.status.STATUS_SUCCESS, handle: h }
+        }
+        continue(i + 1)
+    }
+}
+
+/// Query reserve object type
+pub fn query_reserve_object(st: SystemExtState, handle: u64) -> (u32, u64) {
+    loop (i: u64 = 0) {
+        if i >= MAX_RESERVE_OBJS {
+            return (north_misc.status.STATUS_INVALID_HANDLE, 0)
+        }
+        if st.reserves[i].used && st.reserves[i].handle == handle {
+            return (north_misc.status.STATUS_SUCCESS, st.reserves[i].reserve_type)
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtCreateWorkerFactory
+pub fn create_worker_factory(
+    mut st: SystemExtState,
+    out_handle_present: bool,
+    completion_port_valid: bool,
+    completion_port_handle: u64,
+    process_valid: bool,
+    process_handle: u64,
+    desired_access: u32
+) -> ExtHandleResult {
+    if !out_handle_present {
+        return ExtHandleResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, handle: 0 }
+    }
+    if !completion_port_valid {
+        return ExtHandleResult { status: north_misc.status.STATUS_OBJECT_TYPE_MISMATCH, handle: 0 }
+    }
+    if !process_valid && process_handle != north_misc.status.STATUS_INVALID_HANDLE_SENTINEL {
+        return ExtHandleResult { status: north_misc.status.STATUS_INVALID_HANDLE, handle: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_WORKER_FACTORIES {
+            return ExtHandleResult { status: north_misc.status.STATUS_INSUFFICIENT_RESOURCES, handle: 0 }
+        }
+        if !st.worker_factories[i].used {
+            let h: u64 = next_ext_handle(mut st)
+            st.worker_factories[i] = WorkerFactorySlot {
+                used: true,
+                handle: h,
+                completion_port: completion_port_handle,
+                process_handle: process_handle,
+                desired_access: desired_access,
+                min_threads: 0,
+                max_threads: 8,
+                shutdown: false
+            }
+            return ExtHandleResult { status: north_misc.status.STATUS_SUCCESS, handle: h }
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtShutdownWorkerFactory
+pub fn shutdown_worker_factory(mut st: SystemExtState, handle: u64, is_worker_factory_obj: bool) -> u32 {
+    if !is_worker_factory_obj {
+        return north_misc.status.STATUS_OBJECT_TYPE_MISMATCH
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_WORKER_FACTORIES {
+            return north_misc.status.STATUS_INVALID_HANDLE
+        }
+        if st.worker_factories[i].used && st.worker_factories[i].handle == handle {
+            st.worker_factories[i].shutdown = true
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtReleaseWorkerFactoryWorker
+pub fn release_worker_factory_worker(st: SystemExtState, handle: u64) -> u32 {
+    loop (i: u64 = 0) {
+        if i >= MAX_WORKER_FACTORIES {
+            return north_misc.status.STATUS_INVALID_HANDLE
+        }
+        if st.worker_factories[i].used && st.worker_factories[i].handle == handle {
+            if st.worker_factories[i].shutdown {
+                return north_misc.status.STATUS_UNSUCCESSFUL
+            }
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtOpenSession
+pub fn open_session(mut st: SystemExtState, out_handle_present: bool, session_id: u32, desired_access: u32) -> ExtHandleResult {
+    let _ = desired_access
+    if !out_handle_present {
+        return ExtHandleResult { status: north_misc.status.STATUS_ACCESS_VIOLATION, handle: 0 }
+    }
+    if !has_priv(st, PRIV_TCB) {
+        return ExtHandleResult { status: north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND, handle: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_SESSIONS {
+            return ExtHandleResult { status: north_misc.status.STATUS_INSUFFICIENT_RESOURCES, handle: 0 }
+        }
+        if !st.sessions[i].used {
+            let h: u64 = next_ext_handle(mut st)
+            st.sessions[i] = SessionSlot {
+                used: true,
+                handle: h,
+                session_id: session_id,
+                attached: true
+            }
+            return ExtHandleResult { status: north_misc.status.STATUS_SUCCESS, handle: h }
+        }
+        continue(i + 1)
+    }
+}
+
+/// Detach / close a session handle
+pub fn detach_session(mut st: SystemExtState, handle: u64) -> u32 {
+    loop (i: u64 = 0) {
+        if i >= MAX_SESSIONS {
+            return north_misc.status.STATUS_INVALID_HANDLE
+        }
+        if st.sessions[i].used && st.sessions[i].handle == handle {
+            st.sessions[i].attached = false
+            st.sessions[i].used = false
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtSetWnfProcessNotificationEvent
+pub fn set_wnf_process_notification_event(mut st: SystemExtState, event_handle: u64, handle_valid: bool, is_event: bool) -> u32 {
+    if !handle_valid {
+        return north_misc.status.STATUS_INVALID_HANDLE
+    }
+    if !is_event {
+        return north_misc.status.STATUS_OBJECT_TYPE_MISMATCH
+    }
+    st.wnf_event_handle = event_handle
+    north_misc.status.STATUS_SUCCESS
+}
+
+// =========================================================================
+// Miscellaneous Executive services
+// =========================================================================
+
+/// NtAllocateUuids(Time, Range, Sequence, Seed)
+@overflow(wrap)
+pub fn allocate_uuids(
+    mut st: SystemExtState,
+    time_present: bool,
+    range_present: bool,
+    seq_present: bool
+) -> UuidAllocResult {
+    if !time_present || !range_present || !seq_present {
+        return UuidAllocResult {
+            status: north_misc.status.STATUS_ACCESS_VIOLATION,
+            time_low: 0,
+            range: 0,
+            sequence: 0,
+            seed_lo: 0
+        }
+    }
+    let range: u32 = 10_000
+    let t: u64 = st.uuid_time
+    let seq: u32 = st.uuid_seq
+    st.uuid_time = st.uuid_time + range.to_u64()
+    st.uuid_seq = (st.uuid_seq + 1) & 0x3FFF
+    UuidAllocResult {
+        status: north_misc.status.STATUS_SUCCESS,
+        time_low: t,
+        range: range,
+        sequence: seq,
+        seed_lo: 0x0011_2233_4455_6677
+    }
+}
+
+/// NtDisplayString
+pub fn display_string(st: SystemExtState, string_present: bool) -> u32 {
+    if !string_present {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    if !has_priv(st, PRIV_TCB) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtFlushWriteBuffer
+pub fn flush_write_buffer(mut st: SystemExtState) -> u32 {
+    st.write_buffer_flushes = st.write_buffer_flushes + 1
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtFlushInstructionCache
+pub fn flush_instruction_cache(mut st: SystemExtState) -> u32 {
+    st.icache_flushes = st.icache_flushes + 1
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtGetCurrentProcessorNumber (single-processor baseline returns 0)
+pub fn get_current_processor_number() -> u32 {
+    0
+}
+
+/// NtSetSystemTime
+pub fn set_system_time(mut st: SystemExtState, new_time_present: bool, new_time: u64) -> u32 {
+    if !new_time_present {
+        return north_misc.status.STATUS_SUCCESS
+    }
+    if !has_priv(st, PRIV_SYSTEM_TIME) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    st.system_time = new_time
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtQuerySystemTime
+pub fn query_system_time(st: SystemExtState, out_present: bool) -> (u32, u64) {
+    if !out_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0)
+    }
+    (north_misc.status.STATUS_SUCCESS, st.system_time)
+}
+
+/// NtRaiseHardError
+pub fn raise_hard_error(mut st: SystemExtState, response_out_present: bool) -> (u32, u32) {
+    if !response_out_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0)
+    }
+    st.hard_error_count = st.hard_error_count + 1
+    // ResponseOption = 0 (ResponseReturnToCaller)
+    (north_misc.status.STATUS_SUCCESS, 0)
+}
+
+/// NtQueryDebugFilterState (raw return, not NTSTATUS: 1 enabled, 0 disabled)
+pub fn query_debug_filter_state(st: SystemExtState) -> u64 {
+    st.debug_filter_state.to_u64()
+}
+
+/// NtSetDebugFilterState (raw return: 0 on success)
+pub fn set_debug_filter_state(mut st: SystemExtState, state: u32) -> u64 {
+    st.debug_filter_state = if state != 0 { 1 } else { 0 }
+    0
+}
+
+/// NtPrivilegedServiceAuditAlarm
+pub fn privileged_service_audit_alarm(mut st: SystemExtState) -> u32 {
+    if !has_priv(st, PRIV_AUDIT) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    st.audit_alarm_count = st.audit_alarm_count + 1
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtFreezeRegistry
+pub fn freeze_registry(mut st: SystemExtState, interval_seconds: u64) -> u32 {
+    if interval_seconds > 0x0FFF_FFFF {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    st.registry_frozen = true
+    st.registry_freeze_interval = interval_seconds
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtThawRegistry
+pub fn thaw_registry(mut st: SystemExtState) -> u32 {
+    st.registry_frozen = false
+    st.registry_freeze_interval = 0
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtCompactKeys
+pub fn compact_keys(count: u32, array_present: bool) -> u32 {
+    if count != 0 && !array_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    north_misc.status.STATUS_SUCCESS
+}
+
+// =========================================================================
+// Additional Power & ETW syscalls
+// =========================================================================
+
+/// NtGetDevicePowerState(Device, State) -> (status, PowerDeviceD0=1)
+pub fn get_device_power_state(device_handle_valid: bool, out_present: bool) -> (u32, u32) {
+    if !out_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0)
+    }
+    if !device_handle_valid {
+        return (north_misc.status.STATUS_INVALID_HANDLE, 0)
+    }
+    (north_misc.status.STATUS_SUCCESS, 1)
+}
+
+/// NtIsSystemResumeAutomatic -> raw BOOLEAN (0=FALSE, 1=TRUE)
+pub fn is_system_resume_automatic(st: SystemExtState) -> u64 {
+    if st.system_resume_automatic { 1 } else { 0 }
+}
+
+/// NtSetSystemPowerState(SystemAction, LightestSystemState, Flags)
+pub fn set_system_power_state(mut st: SystemExtState, action: u32, lightest_state: u32, flags: u32) -> u32 {
+    let _ = flags
+    if !has_priv(st, PRIV_SHUTDOWN) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    if action > POWER_ACTION_SHUTDOWN_OFF || lightest_state > 7 {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    st.last_power_action = action
+    st.system_power_state = lightest_state
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtSetThreadExecutionState(NewFlags, PreviousFlags)
+pub fn set_thread_execution_state(mut st: SystemExtState, new_flags: u32, prev_out_present: bool) -> (u32, u32) {
+    if !prev_out_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0)
+    }
+    if (new_flags & (ES_VALID_FLAGS ^ 0xFFFF_FFFF)) != 0 {
+        return (north_misc.status.STATUS_INVALID_PARAMETER, 0)
+    }
+    let prev: u32 = st.thread_exec_state
+    if (new_flags & 0x8000_0000) != 0 {
+        st.thread_exec_state = new_flags & 0x7FFF_FFFF
+    }
+    (north_misc.status.STATUS_SUCCESS, prev)
+}
+
+/// NtShutdownSystem(Action: 0=NoReboot, 1=Reboot, 2=PowerOff)
+pub fn shutdown_system(mut st: SystemExtState, action: u32) -> u32 {
+    if !has_priv(st, PRIV_SHUTDOWN) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    if action > 2 {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    st.shutdown_requested = true
+    st.shutdown_action = action
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtTraceEvent(TraceHandle, Flags, FieldSize, Fields)
+pub fn trace_event(mut st: SystemExtState, trace_handle: u64, flags: u32, field_size: u32, fields_present: bool) -> u32 {
+    let _ = flags
+    if trace_handle == 0 {
+        return north_misc.status.STATUS_INVALID_HANDLE
+    }
+    if field_size > 0 && !fields_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    let sid: u32 = (trace_handle & 0xFFFF_FFFF).to_u32()
+    loop (i: u64 = 0) {
+        if i >= MAX_TRACE_SESSIONS {
+            return north_misc.status.STATUS_NOT_FOUND
+        }
+        if st.traces[i].used && st.traces[i].active && st.traces[i].session_id == sid {
+            st.traces[i].event_count = st.traces[i].event_count + 1
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+// =========================================================================
+// Boot & Driver Entry management
+// =========================================================================
+
+/// NtDeleteBootEntry(Id)
+pub fn delete_boot_entry(mut st: SystemExtState, id: u32) -> u32 {
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_BOOT_ENTRIES {
+            return north_misc.status.STATUS_NOT_FOUND
+        }
+        if st.boot_entries[i].used && st.boot_entries[i].id == id {
+            st.boot_entries[i] = empty_boot_entry()
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtModifyBootEntry(BootEntry)
+pub fn modify_boot_entry(mut st: SystemExtState, id: u32, new_flags: u32, new_friendly_hash: u64) -> u32 {
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_BOOT_ENTRIES {
+            return north_misc.status.STATUS_NOT_FOUND
+        }
+        if st.boot_entries[i].used && st.boot_entries[i].id == id {
+            st.boot_entries[i].flags = new_flags
+            st.boot_entries[i].friendly_hash = new_friendly_hash
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtSetBootEntryOrder(Ids, Count)
+pub fn set_boot_entry_order(mut st: SystemExtState, order_present: bool, id: u32, new_order: u32) -> u32 {
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    if !order_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_BOOT_ENTRIES {
+            return north_misc.status.STATUS_NOT_FOUND
+        }
+        if st.boot_entries[i].used && st.boot_entries[i].id == id {
+            st.boot_entries[i].order_index = new_order
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtSetBootOptions(BootOptions, FieldsToChange)
+pub fn set_boot_options(mut st: SystemExtState, opts_present: bool, new_flags: u32, timeout_secs: u32) -> u32 {
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    if !opts_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    st.boot_options_flags = new_flags
+    st.boot_timeout_secs = timeout_secs
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtFilterBootOption(FilterOperation, ObjectType, ElementType, Data, DataSize)
+pub fn filter_boot_option(mut st: SystemExtState, op: u32, obj_type: u32, opt_flags: u32) -> u32 {
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    if op > 2 || obj_type > 2 {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    if op == 1 {
+        st.boot_options_flags = st.boot_options_flags | opt_flags
+    } else if op == 2 {
+        st.boot_options_flags = st.boot_options_flags & (opt_flags ^ 0xFFFF_FFFF)
+    }
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtAddDriverEntry(DriverEntry, Id)
+pub fn add_driver_entry(mut st: SystemExtState, entry_present: bool, id: u32, order_index: u32, flags: u32, friendly_hash: u64) -> u32 {
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    if !entry_present {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_DRIVER_ENTRIES {
+            return north_misc.status.STATUS_INSUFFICIENT_RESOURCES
+        }
+        if !st.driver_entries[i].used {
+            st.driver_entries[i] = BootEntry {
+                used: true,
+                id: id,
+                order_index: order_index,
+                flags: flags,
+                friendly_hash: friendly_hash
+            }
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtDeleteDriverEntry(Id)
+pub fn delete_driver_entry(mut st: SystemExtState, id: u32) -> u32 {
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_DRIVER_ENTRIES {
+            return north_misc.status.STATUS_NOT_FOUND
+        }
+        if st.driver_entries[i].used && st.driver_entries[i].id == id {
+            st.driver_entries[i] = empty_boot_entry()
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtModifyDriverEntry(DriverEntry)
+pub fn modify_driver_entry(mut st: SystemExtState, id: u32, new_flags: u32, new_friendly_hash: u64) -> u32 {
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_DRIVER_ENTRIES {
+            return north_misc.status.STATUS_NOT_FOUND
+        }
+        if st.driver_entries[i].used && st.driver_entries[i].id == id {
+            st.driver_entries[i].flags = new_flags
+            st.driver_entries[i].friendly_hash = new_friendly_hash
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtEnumerateDriverEntries(Buffer, BufferLength)
+pub fn enumerate_driver_entries(st: SystemExtState, length_present: bool) -> (u32, u32) {
+    if !length_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0)
+    }
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return (north_misc.status.STATUS_PRIVILEGE_NOT_HELD, 0)
+    }
+    loop (i: u64 = 0, count: u32 = 0) {
+        if i >= MAX_DRIVER_ENTRIES {
+            return (north_misc.status.STATUS_SUCCESS, count)
+        }
+        let next_c: u32 = if st.driver_entries[i].used { count + 1 } else { count }
+        continue(i + 1, next_c)
+    }
+}
+
+/// NtQueryDriverEntryOrder(Ids, Count)
+pub fn query_driver_entry_order(st: SystemExtState, length_present: bool) -> (u32, u32) {
+    enumerate_driver_entries(st, length_present)
+}
+
+/// NtSetDriverEntryOrder(Ids, Count)
+pub fn set_driver_entry_order(mut st: SystemExtState, order_present: bool, id: u32, new_order: u32) -> u32 {
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    if !order_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_DRIVER_ENTRIES {
+            return north_misc.status.STATUS_NOT_FOUND
+        }
+        if st.driver_entries[i].used && st.driver_entries[i].id == id {
+            st.driver_entries[i].order_index = new_order
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+// =========================================================================
+// WNF (Windows Notification Facility) state store
+// =========================================================================
+
+priv fn find_wnf_index(st: SystemExtState, state_name: u64) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= MAX_WNF_STATES {
+            return .None
+        }
+        if st.wnf_states[i].used && st.wnf_states[i].state_name == state_name {
+            return .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+@overflow(wrap)
+priv fn next_wnf_name(mut st: SystemExtState) -> u64 {
+    let n: u64 = st.next_wnf_id
+    st.next_wnf_id = st.next_wnf_id + 1
+    n
+}
+
+@overflow(wrap)
+priv fn next_wnf_sub(mut st: SystemExtState) -> u64 {
+    let s: u64 = st.next_sub_id
+    st.next_sub_id = st.next_sub_id + 1
+    s
+}
+
+/// NtCreateWnfStateName
+pub fn create_wnf_state_name(
+    mut st: SystemExtState,
+    out_present: bool,
+    name_lifetime: u32,
+    data_scope: u32,
+    persist_data: bool
+) -> (u32, u64) {
+    if !out_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0)
+    }
+    if name_lifetime > 3 || data_scope > 5 {
+        return (north_misc.status.STATUS_INVALID_PARAMETER, 0)
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_WNF_STATES {
+            return (north_misc.status.STATUS_INSUFFICIENT_RESOURCES, 0)
+        }
+        if !st.wnf_states[i].used {
+            let name: u64 = next_wnf_name(mut st)
+            st.wnf_states[i] = WnfStateSlot {
+                used: true,
+                state_name: name,
+                data_val: 0,
+                data_len: 0,
+                change_stamp: 0,
+                lifetime: name_lifetime,
+                scope: data_scope,
+                persist: persist_data,
+                subscribed: false,
+                sub_id: 0
+            }
+            return (north_misc.status.STATUS_SUCCESS, name)
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtDeleteWnfStateName
+pub fn delete_wnf_state_name(mut st: SystemExtState, state_name: u64) -> u32 {
+    if find_wnf_index(st, state_name) is .Some(i) {
+        st.wnf_states[i] = empty_wnf()
+        return north_misc.status.STATUS_SUCCESS
+    }
+    north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+/// NtUpdateWnfStateData
+pub fn update_wnf_state_data(
+    mut st: SystemExtState,
+    state_name: u64,
+    data_present: bool,
+    data_len: u32,
+    data_val: u64,
+    check_stamp: bool,
+    match_stamp: u32
+) -> (u32, u32) {
+    if data_len > 0 && !data_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0)
+    }
+    let idx: u64 = match find_wnf_index(st, state_name) {
+        .Some(v) => v,
+        .None => return (north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND, 0)
+    }
+    if check_stamp && st.wnf_states[idx].change_stamp != match_stamp {
+        return (north_misc.status.STATUS_UNSUCCESSFUL, st.wnf_states[idx].change_stamp)
+    }
+    st.wnf_states[idx].data_val = data_val
+    st.wnf_states[idx].data_len = data_len
+    st.wnf_states[idx].change_stamp = st.wnf_states[idx].change_stamp + 1
+    (north_misc.status.STATUS_SUCCESS, st.wnf_states[idx].change_stamp)
+}
+
+/// NtQueryWnfStateData -> (status, change_stamp, data_val, data_len)
+pub fn query_wnf_state_data(
+    st: SystemExtState,
+    state_name: u64,
+    out_present: bool,
+    out_len: u32,
+    mut out_buf: [u8]
+) -> (u32, u32, u64, u32) {
+    if out_len > 0 && !out_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0, 0, 0)
+    }
+    let idx: u64 = match find_wnf_index(st, state_name) {
+        .Some(v) => v,
+        .None => return (north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND, 0, 0, 0)
+    }
+    let dlen: u32 = st.wnf_states[idx].data_len
+    let stamp: u32 = st.wnf_states[idx].change_stamp
+    let val: u64 = st.wnf_states[idx].data_val
+    if dlen > out_len {
+        return (north_misc.status.STATUS_BUFFER_TOO_SMALL, stamp, 0, dlen)
+    }
+    if dlen >= 8 && out_buf.len() >= 8 {
+        out_buf[0] = (val & 0xFF).to_u8()
+        out_buf[1] = ((val >> 8) & 0xFF).to_u8()
+        out_buf[2] = ((val >> 16) & 0xFF).to_u8()
+        out_buf[3] = ((val >> 24) & 0xFF).to_u8()
+        out_buf[4] = ((val >> 32) & 0xFF).to_u8()
+        out_buf[5] = ((val >> 40) & 0xFF).to_u8()
+        out_buf[6] = ((val >> 48) & 0xFF).to_u8()
+        out_buf[7] = ((val >> 56) & 0xFF).to_u8()
+    }
+    (north_misc.status.STATUS_SUCCESS, stamp, val, dlen)
+}
+
+/// NtDeleteWnfStateData
+pub fn delete_wnf_state_data(mut st: SystemExtState, state_name: u64) -> u32 {
+    if find_wnf_index(st, state_name) is .Some(i) {
+        st.wnf_states[i].data_val = 0
+        st.wnf_states[i].data_len = 0
+        st.wnf_states[i].change_stamp = st.wnf_states[i].change_stamp + 1
+        return north_misc.status.STATUS_SUCCESS
+    }
+    north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+/// NtQueryWnfStateNameInformation (info_class: 1=NameExist, 2=SubscribersPresent, 3=IsQuiescent)
+pub fn query_wnf_state_name_information(st: SystemExtState, state_name: u64, info_class: u32, out_present: bool) -> (u32, u32) {
+    if !out_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0)
+    }
+    if info_class < 1 || info_class > 3 {
+        return (north_misc.status.STATUS_INVALID_INFO_CLASS, 0)
+    }
+    if info_class == 1 {
+        let exists: u32 = if find_wnf_index(st, state_name) is .Some(_) { 1 } else { 0 }
+        return (north_misc.status.STATUS_SUCCESS, exists)
+    }
+    let idx: u64 = match find_wnf_index(st, state_name) {
+        .Some(v) => v,
+        .None => return (north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND, 0)
+    }
+    if info_class == 2 {
+        return (north_misc.status.STATUS_SUCCESS, if st.wnf_states[idx].subscribed { 1 } else { 0 })
+    }
+    (north_misc.status.STATUS_SUCCESS, 1)
+}
+
+/// NtSubscribeWnfStateChange
+pub fn subscribe_wnf_state_change(mut st: SystemExtState, state_name: u64, cb_present: bool, out_sub_present: bool) -> (u32, u64) {
+    if !cb_present || !out_sub_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0)
+    }
+    let idx: u64 = match find_wnf_index(st, state_name) {
+        .Some(v) => v,
+        .None => return (north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND, 0)
+    }
+    let sid: u64 = next_wnf_sub(mut st)
+    st.wnf_states[idx].subscribed = true
+    st.wnf_states[idx].sub_id = sid
+    (north_misc.status.STATUS_SUCCESS, sid)
+}
+
+/// NtUnsubscribeWnfStateChange
+pub fn unsubscribe_wnf_state_change(mut st: SystemExtState, sub_id: u64) -> u32 {
+    loop (i: u64 = 0) {
+        if i >= MAX_WNF_STATES {
+            return north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND
+        }
+        if st.wnf_states[i].used && st.wnf_states[i].subscribed && st.wnf_states[i].sub_id == sub_id {
+            st.wnf_states[i].subscribed = false
+            st.wnf_states[i].sub_id = 0
+            return north_misc.status.STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+/// NtGetCompleteWnfStateSubscription -> (status, change_stamp, data_val)
+pub fn get_complete_wnf_state_subscription(st: SystemExtState, state_name: u64, out_present: bool) -> (u32, u32, u64) {
+    if !out_present {
+        return (north_misc.status.STATUS_ACCESS_VIOLATION, 0, 0)
+    }
+    if find_wnf_index(st, state_name) is .Some(i) {
+        return (north_misc.status.STATUS_SUCCESS, st.wnf_states[i].change_stamp, st.wnf_states[i].data_val)
+    }
+    (north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND, 0, 0)
+}
+
+// =========================================================================
+// Remaining Misc Executive syscalls
+// =========================================================================
+
+/// NtApphelpCacheControl
+pub fn apphelp_cache_control(mut st: SystemExtState, cmd: u32, data_present: bool, data_len: u32) -> u32 {
+    if cmd > 12 {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    if data_len > 0 && !data_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    if cmd == 0 || cmd == 1 {
+        return north_misc.status.STATUS_SUCCESS
+    }
+    if !has_priv(st, PRIV_TCB) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    st.apphelp_cache_entries = st.apphelp_cache_entries + 1
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtDirectGraphicsCall (headless kernel returns NOT_SUPPORTED after pointer validation)
+pub fn direct_graphics_call(op_code: u32, in_present: bool, in_len: u32) -> u32 {
+    let _ = op_code
+    if in_len > 0 && !in_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    north_misc.status.STATUS_NOT_SUPPORTED
+}
+
+/// NtDrawText
+pub fn draw_text(st: SystemExtState, text_present: bool) -> u32 {
+    if !text_present {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    if !has_priv(st, PRIV_TCB) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    north_misc.status.STATUS_NOT_SUPPORTED
+}
+
+/// NtLockProductActivationKeys
+pub fn lock_product_activation_keys(mut st: SystemExtState, version_present: bool) -> u32 {
+    let _ = version_present
+    if !has_priv(st, PRIV_TCB) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    if st.product_keys_locked {
+        return north_misc.status.STATUS_ACCESS_DENIED
+    }
+    st.product_keys_locked = true
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtManageHotPatch
+pub fn manage_hot_patch(mut st: SystemExtState, op_code: u32, in_present: bool, in_len: u32) -> u32 {
+    if !has_priv(st, PRIV_LOAD_DRIVER) && !has_priv(st, PRIV_TCB) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    if op_code > 5 {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    if in_len > 0 && !in_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    st.hot_patch_count = st.hot_patch_count + 1
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtMapCMFModule
+pub fn map_cmf_module(st: SystemExtState, module_id: u32, out_present: bool, cache_size: u64) -> u32 {
+    let _ = (st, cache_size)
+    if !out_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    if module_id == 0 {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+/// NtRegisterProtocolAddressInformation
+pub fn register_protocol_address_information(mut st: SystemExtState, handle_valid: bool, info_present: bool, info_len: u32) -> u32 {
+    if !handle_valid {
+        return north_misc.status.STATUS_INVALID_HANDLE
+    }
+    if info_len > 0 && !info_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    st.protocol_addr_count = st.protocol_addr_count + 1
+    north_misc.status.STATUS_SUCCESS
+}
+
+/// NtReplacePartitionUnit
+pub fn replace_partition_unit(st: SystemExtState, target_present: bool, spare_present: bool, flags: u32) -> u32 {
+    let _ = flags
+    if !has_priv(st, PRIV_TCB) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    if !target_present || !spare_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    north_misc.status.STATUS_NOT_SUPPORTED
+}
+
+/// NtTranslateFilePath
+pub fn translate_file_path(st: SystemExtState, in_present: bool, out_present: bool, out_len: u32) -> u32 {
+    if !in_present {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    if out_len > 0 && !out_present {
+        return north_misc.status.STATUS_ACCESS_VIOLATION
+    }
+    if !has_priv(st, PRIV_SYSTEM_ENVIRONMENT) {
+        return north_misc.status.STATUS_PRIVILEGE_NOT_HELD
+    }
+    north_misc.status.STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+/// NtVdmControl (x64 long mode does not support NTVDM)
+pub fn vdm_control(service_code: u32, data_present: bool) -> u32 {
+    let _ = service_code
+    if !data_present {
+        return north_misc.status.STATUS_INVALID_PARAMETER
+    }
+    north_misc.status.STATUS_NOT_SUPPORTED
+}

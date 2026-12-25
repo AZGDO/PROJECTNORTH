@@ -1,0 +1,18 @@
+LIBRARY ntoskrnl.exe
+EXPORTS
+    RtlInitUnicodeString
+    IoCreateDevice
+    IoDeleteDevice
+    IofCompleteRequest
+    KeInitializeSpinLock
+    KeAcquireSpinLockRaiseToDpc
+    KeReleaseSpinLock
+    KeInitializeEvent
+    KeSetEvent
+    ExAcquireFastMutex
+    ExReleaseFastMutex
+    ExAllocatePool2
+    ExFreePoolWithTag
+    RtlCreateSecurityDescriptor
+    MmLockPagableDataSection
+    MmUnlockPagableImageSection

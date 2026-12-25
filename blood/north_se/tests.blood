@@ -1,0 +1,695 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Comprehensive test suite for blood/north_se (SID, ACL, SD, AccessCheck, PrivilegeCheck, Token).
+namespace north_se
+
+priv fn user_sid(rid: u32) -> Sid {
+    Sid.from_3(5, 21, 1000, rid)
+}
+
+priv fn file_mapping() -> GenericMapping {
+    GenericMapping {
+        generic_read: READ_CONTROL | SYNCHRONIZE | 0x0089,
+        generic_write: READ_CONTROL | SYNCHRONIZE | 0x0116,
+        generic_execute: READ_CONTROL | SYNCHRONIZE | 0x00A0,
+        generic_all: STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | 0x01FF,
+    }
+}
+
+priv fn read_u32_test(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1].to_u32() << 8)
+        | (buf[off + 2].to_u32() << 16)
+        | (buf[off + 3].to_u32() << 24)
+}
+
+priv fn read_u16_test(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1].to_u16() << 8)
+}
+
+test "abi struct sizes match windows x64 expectations" {
+    assert std.mem.size_of<Luid>() == 8
+    assert std.mem.size_of<GenericMapping>() == 16
+    assert std.mem.size_of<Sid>() == 68
+    assert std.mem.size_of<SecurityDescriptorHeader>() == 20
+    assert std.mem.size_of<PrivilegeAndAttributes>() == 12
+}
+
+test "sid validate serialize deserialize roundtrip and bounds" {
+    let sid: Sid = Sid.from_2(5, 5, 101)
+    let buf: [u8; 64] = [0; 64]
+    let len: u64 = match Sid.serialize(sid, mut buf[0..64]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert len == 16
+    assert buf[0] == 1 && buf[1] == 2 && buf[7] == 5
+    assert buf[8] == 5 && buf[12] == 101
+
+    let decoded_ok: bool = false
+    if Sid.deserialize(buf[0..len]) is .Ok((s, consumed)) {
+        assert consumed == 16
+        assert Sid.equal(sid, s)
+        decoded_ok = true
+    }
+    assert decoded_ok
+    assert sid_matches_wire(sid, buf[0..len]) is .Ok(true)
+
+    // Truncated header & body rejected
+    assert Sid.deserialize(buf[0..7]) is .Err(STATUS_INVALID_SID)
+    assert Sid.deserialize(buf[0..15]) is .Err(STATUS_INVALID_SID)
+
+    // Bad revision rejected
+    buf[0] = 2
+    assert Sid.deserialize(buf[0..16]) is .Err(STATUS_INVALID_SID)
+
+    // Sub-authority count > 15 rejected
+    buf[0] = 1
+    buf[1] = 16
+    assert Sid.deserialize(buf[0..16]) is .Err(STATUS_INVALID_SID)
+    let bad_subs: [u32; 15] = [0; 15]
+    assert Sid.new([0, 0, 0, 0, 0, 5], bad_subs, 16) is .Err(STATUS_INVALID_SID)
+
+    // Trailing unused sub-authority bytes ignored by semantic equality
+    let a: Sid = Sid.from_1(1, 0)
+    let b: Sid = Sid.from_1(1, 0)
+    b.sub_authorities[3] = 0xDEADBEEF
+    assert Sid.equal(a, b)
+}
+
+test "acl build walk validate and reject malformed bytes" {
+    let u1: Sid = user_sid(100)
+    let u2: Sid = user_sid(200)
+    let acl: Acl = Acl.empty()
+    assert Acl.add_ace(mut acl, Ace.allow(0x0003, u1)) == STATUS_SUCCESS
+    assert Acl.add_ace(mut acl, Ace.deny(0x0002, u2)) == STATUS_SUCCESS
+    assert acl.ace_count == 2
+    assert Acl.validate(acl) == STATUS_SUCCESS
+
+    let wire: [u8; 128] = [0; 128]
+    let len: u64 = match Acl.serialize(acl, mut wire[0..128]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert len == 8 + (8 + 20) + (8 + 20)
+
+    let (count, parsed_sz): (u16, u64) = match acl_validate_wire(wire[0..len]) {
+        .Ok(p) => p
+        .Err(_) => (0, 0)
+    }
+    assert count == 2 && parsed_sz == len
+
+    let a0_ok: bool = false
+    if Acl.get_ace(acl, 0) is .Ok(a0) {
+        assert a0.ace_type == ACCESS_ALLOWED_ACE_TYPE
+        assert a0.access_mask == 0x0003
+        assert Sid.equal(a0.sid, u1)
+        a0_ok = true
+    }
+    assert a0_ok
+
+    let a1_ok: bool = false
+    if Acl.get_ace(acl, 1) is .Ok(a1) {
+        assert a1.ace_type == ACCESS_DENIED_ACE_TYPE
+        assert a1.access_mask == 0x0002
+        assert Sid.equal(a1.sid, u2)
+        a1_ok = true
+    }
+    assert a1_ok
+
+    // Reject truncation, bad revision, ace_size < 8, and ace_size overflow
+    assert acl_validate_wire(wire[0..len - 1]) is .Err(STATUS_INVALID_ACL)
+    wire[0] = 99
+    assert acl_validate_wire(wire[0..len]) is .Err(STATUS_INVALID_ACL)
+    wire[0] = ACL_REVISION
+    wire[10] = 4
+    wire[11] = 0
+    assert acl_validate_wire(wire[0..len]) is .Err(STATUS_INVALID_ACL)
+    wire[10] = 0xFF
+    wire[11] = 0xFF
+    assert acl_validate_wire(wire[0..len]) is .Err(STATUS_INVALID_ACL)
+}
+
+test "security descriptor self-relative marshal unmarshal roundtrip and bounds" {
+    let owner: Sid = user_sid(1000)
+    let group: Sid = sid_administrators()
+    let dacl: Acl = Acl.empty()
+    assert Acl.add_ace(mut dacl, Ace.allow(0x0003, owner)) == STATUS_SUCCESS
+    let sd: SecurityDescriptor = SecurityDescriptor.with_dacl(owner, group, dacl)
+
+    let wire: [u8; 256] = [0; 256]
+    let len: u64 = match SecurityDescriptor.marshal(sd, mut wire[0..256]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert len == 20 + 20 + 16 + (8 + 28)
+    assert wire[0] == SECURITY_DESCRIPTOR_REVISION
+    assert (read_u16_test(wire[0..len], 2) & (SE_SELF_RELATIVE | SE_DACL_PRESENT)) == (SE_SELF_RELATIVE | SE_DACL_PRESENT)
+    assert read_u32_test(wire[0..len], 4) == 20
+    assert read_u32_test(wire[0..len], 8) == 40
+    assert read_u32_test(wire[0..len], 12) == 0
+    assert read_u32_test(wire[0..len], 16) == 56
+
+    let round_ok: bool = false
+    if SecurityDescriptor.unmarshal(wire[0..len]) is .Ok(parsed) {
+        assert parsed.has_owner && Sid.equal(parsed.owner, owner)
+        assert parsed.has_group && Sid.equal(parsed.group, group)
+        assert parsed.dacl_present && !parsed.dacl_is_null
+        assert !parsed.sacl_present
+        assert parsed.dacl.ace_count == 1
+        round_ok = true
+    }
+    assert round_ok
+
+    // Query subset (owner + dacl only)
+    let qout: [u8; 128] = [0; 128]
+    let qlen: u64 = match sd_query_wire(wire[0..len], OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, mut qout[0..128]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert qlen == 20 + 20 + 36
+    let q_ok: bool = false
+    if SecurityDescriptor.unmarshal(qout[0..qlen]) is .Ok(qs) {
+        assert qs.has_owner && !qs.has_group && qs.dacl_present && !qs.dacl_is_null
+        q_ok = true
+    }
+    assert q_ok
+    assert sd_query_wire(wire[0..len], 0x100, mut qout[0..128]) is .Err(STATUS_INVALID_PARAMETER)
+    assert sd_query_wire(wire[0..len], OWNER_SECURITY_INFORMATION, mut qout[0..10]) is .Err(STATUS_BUFFER_TOO_SMALL)
+
+    // Non-self-relative, truncated, bad revision, offset inside header, and OOB offset rejected
+    let bad: [u8; 32] = [0; 32]
+    bad[0] = SECURITY_DESCRIPTOR_REVISION
+    bad[2] = SE_DACL_PRESENT.to_u8()
+    assert sd_validate_wire(bad[0..20]) is .Err(STATUS_INVALID_SECURITY_DESCR)
+    assert sd_validate_wire(bad[0..19]) is .Err(STATUS_INVALID_SECURITY_DESCR)
+    bad[0] = 2
+    bad[3] = 0x80
+    assert sd_validate_wire(bad[0..20]) is .Err(STATUS_UNKNOWN_REVISION)
+    bad[0] = SECURITY_DESCRIPTOR_REVISION
+    // Offset pointing inside 20-byte header
+    bad[16] = 10
+    assert sd_validate_wire(bad[0..20]) is .Err(STATUS_INVALID_SECURITY_DESCR)
+    // Offset beyond buffer
+    bad[16] = 100
+    assert sd_validate_wire(bad[0..20]) is .Err(STATUS_INVALID_SECURITY_DESCR)
+
+    // NULL DACL vs Absent DACL distinction
+    let null_sd: SecurityDescriptor = SecurityDescriptor.with_null_dacl(owner, group)
+    let nlen: u64 = match SecurityDescriptor.marshal(null_sd, mut wire[0..256]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert sd_dacl_presence_wire(wire[0..nlen]) is .Ok((.Null, 0))
+    let empty_sd: SecurityDescriptor = SecurityDescriptor.empty()
+    let elen: u64 = match SecurityDescriptor.marshal(empty_sd, mut wire[0..256]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert sd_dacl_presence_wire(wire[0..elen]) is .Ok((.NotPresent, 0))
+}
+
+test "se_access_check full matrix ordering generic owner null empty" {
+    let owner: Sid = user_sid(1000)
+    let grp: Sid = sid_users()
+    let other: Sid = user_sid(3000)
+    let gm: GenericMapping = file_mapping()
+
+    let tok: AccessToken = AccessToken.new_primary(Luid.from_u32(10), Luid.from_u32(11), owner, grp)
+    assert AccessToken.add_group(mut tok, grp, SE_GROUP_ENABLED) == STATUS_SUCCESS
+
+    // 1. Ordered allow/deny: allow READ first, deny READ later -> READ granted
+    let d1: Acl = Acl.empty()
+    assert Acl.add_ace(mut d1, Ace.allow(0x0001, owner)) == STATUS_SUCCESS
+    assert Acl.add_ace(mut d1, Ace.deny(0x0001, owner)) == STATUS_SUCCESS
+    let sd1: SecurityDescriptor = SecurityDescriptor.with_dacl(owner, grp, d1)
+    let r1: AccessCheckResult = se_access_check(sd1, tok, 0x0001, gm)
+    assert r1.access_status == STATUS_SUCCESS && r1.granted_access == 0x0001
+
+    // 2. Deny before allow -> denied
+    let d2: Acl = Acl.empty()
+    assert Acl.add_ace(mut d2, Ace.deny(0x0001, owner)) == STATUS_SUCCESS
+    assert Acl.add_ace(mut d2, Ace.allow(0x0003, owner)) == STATUS_SUCCESS
+    let sd2: SecurityDescriptor = SecurityDescriptor.with_dacl(other, grp, d2)
+    let r2: AccessCheckResult = se_access_check(sd2, tok, 0x0001, gm)
+    assert r2.access_status == STATUS_ACCESS_DENIED && r2.granted_access == 0
+    // Bit 0x0002 is still allowed
+    let r2b: AccessCheckResult = se_access_check(sd2, tok, 0x0002, gm)
+    assert r2b.access_status == STATUS_SUCCESS && r2b.granted_access == 0x0002
+
+    // 3. GENERIC_READ expansion
+    let d3: Acl = Acl.empty()
+    assert Acl.add_ace(mut d3, Ace.allow(gm.generic_read, grp)) == STATUS_SUCCESS
+    let sd3: SecurityDescriptor = SecurityDescriptor.with_dacl(other, grp, d3)
+    let r3: AccessCheckResult = se_access_check(sd3, tok, GENERIC_READ, gm)
+    assert r3.access_status == STATUS_SUCCESS && r3.granted_access == gm.generic_read
+
+    // 4. MAXIMUM_ALLOWED resolves to union minus earlier denies
+    let d4: Acl = Acl.empty()
+    assert Acl.add_ace(mut d4, Ace.deny(0x0002, grp)) == STATUS_SUCCESS
+    assert Acl.add_ace(mut d4, Ace.allow(0x0007, grp)) == STATUS_SUCCESS
+    let sd4: SecurityDescriptor = SecurityDescriptor.with_dacl(other, grp, d4)
+    let r4: AccessCheckResult = se_access_check(sd4, tok, MAXIMUM_ALLOWED, gm)
+    assert r4.access_status == STATUS_SUCCESS && r4.granted_access == 0x0005
+
+    // 5. Empty DACL denies non-owner, but owner still gets implicit READ_CONTROL | WRITE_DAC
+    let empty_dacl: Acl = Acl.empty()
+    let sd_empty_other: SecurityDescriptor = SecurityDescriptor.with_dacl(other, grp, empty_dacl)
+    assert se_access_check(sd_empty_other, tok, 0x0001, gm).access_status == STATUS_ACCESS_DENIED
+    assert se_access_check(sd_empty_other, tok, READ_CONTROL, gm).access_status == STATUS_ACCESS_DENIED
+    let sd_empty_owner: SecurityDescriptor = SecurityDescriptor.with_dacl(owner, grp, empty_dacl)
+    assert se_access_check(sd_empty_owner, tok, READ_CONTROL | WRITE_DAC, gm).access_status == STATUS_SUCCESS
+    assert se_access_check(sd_empty_owner, tok, DELETE, gm).access_status == STATUS_ACCESS_DENIED
+
+    // 6. NULL DACL grants full access
+    let sd_null: SecurityDescriptor = SecurityDescriptor.with_null_dacl(other, grp)
+    let rn: AccessCheckResult = se_access_check(sd_null, tok, MAXIMUM_ALLOWED, gm)
+    assert rn.access_status == STATUS_SUCCESS && rn.granted_access == (gm.generic_all | STANDARD_RIGHTS_ALL)
+
+    // 7. INHERIT_ONLY_ACE skipped on object itself
+    let d7: Acl = Acl.empty()
+    assert Acl.add_ace(mut d7, Ace.allow_with_flags(0x0001, INHERIT_ONLY_ACE, owner)) == STATUS_SUCCESS
+    let sd7: SecurityDescriptor = SecurityDescriptor.with_dacl(other, grp, d7)
+    assert se_access_check(sd7, tok, 0x0001, gm).access_status == STATUS_ACCESS_DENIED
+
+    // 8. ACCESS_SYSTEM_SECURITY requires SE_SECURITY_PRIVILEGE
+    assert se_access_check(sd_null, tok, ACCESS_SYSTEM_SECURITY, gm).access_status == STATUS_PRIVILEGE_NOT_HELD
+    let _ = AccessToken.assign_privilege(mut tok, Luid.from_u32(SE_SECURITY_PRIVILEGE), SE_PRIVILEGE_ENABLED)
+    let rs: AccessCheckResult = se_access_check(sd_null, tok, ACCESS_SYSTEM_SECURITY, gm)
+    assert rs.access_status == STATUS_SUCCESS && rs.privilege_used
+
+    // 9. SE_GROUP_USE_FOR_DENY_ONLY participates in deny but NOT allow
+    let deny_tok: AccessToken = AccessToken.new_primary(Luid.from_u32(20), Luid.from_u32(21), other, grp)
+    let _ = AccessToken.add_group(mut deny_tok, grp, SE_GROUP_USE_FOR_DENY_ONLY)
+    assert se_access_check(sd3, deny_tok, GENERIC_READ, gm).access_status == STATUS_ACCESS_DENIED
+    assert se_access_check(sd2, deny_tok, 0x0001, gm).access_status == STATUS_ACCESS_DENIED
+
+    // 10. Restricted SID dual-pass requires BOTH primary and restricted passes to grant
+    let rest_tok: AccessToken = AccessToken.new_primary(Luid.from_u32(30), Luid.from_u32(31), owner, grp)
+    assert AccessToken.add_restricted_sid(mut rest_tok, grp, SE_GROUP_ENABLED) == STATUS_SUCCESS
+    assert se_access_check(sd1, rest_tok, 0x0001, gm).access_status == STATUS_ACCESS_DENIED
+    let d10: Acl = Acl.empty()
+    assert Acl.add_ace(mut d10, Ace.allow(0x0003, owner)) == STATUS_SUCCESS
+    assert Acl.add_ace(mut d10, Ace.allow(0x0001, grp)) == STATUS_SUCCESS
+    let sd10: SecurityDescriptor = SecurityDescriptor.with_dacl(other, grp, d10)
+    assert se_access_check(sd10, rest_tok, 0x0001, gm).access_status == STATUS_SUCCESS
+    assert se_access_check(sd10, rest_tok, 0x0002, gm).access_status == STATUS_ACCESS_DENIED
+
+    // 11. Narrow north-core evaluate_dacl_access_wire keeps absent DACL denied and Everyone matching
+    let ev_dacl: Acl = Acl.empty()
+    assert Acl.add_ace(mut ev_dacl, Ace.allow(0x0001, sid_everyone())) == STATUS_SUCCESS
+    let ev_sd: SecurityDescriptor = SecurityDescriptor.with_dacl(owner, grp, ev_dacl)
+    let ev_wire: [u8; 256] = [0; 256]
+    let ev_len: u64 = match SecurityDescriptor.marshal(ev_sd, mut ev_wire[0..256]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    let no_subj: [Sid; 0] = []
+    assert evaluate_dacl_access_wire(ev_wire[0..ev_len], no_subj, 0x0001) is .Ok(1)
+    assert evaluate_dacl_access_wire(ev_wire[0..ev_len], no_subj, 0x0002) is .Err(STATUS_ACCESS_DENIED)
+}
+
+test "privilege_check all-or-any semantics" {
+    let tok: AccessToken = AccessToken.new_primary(Luid.from_u32(1), Luid.from_u32(2), user_sid(1), sid_users())
+    let _ = AccessToken.assign_privilege(mut tok, Luid.from_u32(SE_DEBUG_PRIVILEGE), SE_PRIVILEGE_ENABLED)
+    let _ = AccessToken.assign_privilege(mut tok, Luid.from_u32(SE_BACKUP_PRIVILEGE), 0)
+
+    let ps_any: PrivilegeSet = PrivilegeSet.empty(0)
+    assert PrivilegeSet.add(mut ps_any, Luid.from_u32(SE_BACKUP_PRIVILEGE), 0) == STATUS_SUCCESS
+    assert PrivilegeSet.add(mut ps_any, Luid.from_u32(SE_DEBUG_PRIVILEGE), 0) == STATUS_SUCCESS
+    assert privilege_check(tok, ps_any) is .Ok(true)
+
+    let ps_all: PrivilegeSet = PrivilegeSet.empty(PRIVILEGE_SET_ALL_NECESSARY)
+    assert PrivilegeSet.add(mut ps_all, Luid.from_u32(SE_BACKUP_PRIVILEGE), 0) == STATUS_SUCCESS
+    assert PrivilegeSet.add(mut ps_all, Luid.from_u32(SE_DEBUG_PRIVILEGE), 0) == STATUS_SUCCESS
+    assert privilege_check(tok, ps_all) is .Ok(false)
+
+    // Enable SE_BACKUP_PRIVILEGE and mark used
+    assert privilege_check_and_mark(tok, mut ps_any) is .Ok(true)
+    assert (ps_any.privileges[1].attributes & SE_PRIVILEGE_USED_FOR_ACCESS) != 0
+    let _ = AccessToken.assign_privilege(mut tok, Luid.from_u32(SE_BACKUP_PRIVILEGE), SE_PRIVILEGE_ENABLED)
+    assert privilege_check(tok, ps_all) is .Ok(true)
+
+    // Empty set succeeds
+    let ps_empty: PrivilegeSet = PrivilegeSet.empty(PRIVILEGE_SET_ALL_NECESSARY)
+    assert privilege_check(tok, ps_empty) is .Ok(true)
+}
+
+test "token lifecycle create open duplicate elevation adjust query anonymous" {
+    let tbl: TokenTable = TokenTable.new()
+    let sys_slot: u32 = match TokenTable.insert_token(mut tbl, AccessToken.new_system()) {
+        .Ok(s) => s
+        .Err(_) => 99
+    }
+    assert sys_slot == 0
+    assert TokenTable.bind_process_token(mut tbl, 4, sys_slot) == STATUS_SUCCESS
+
+    // OpenProcessToken & Ex
+    let (pslot, pgranted): (u32, u32) = match TokenTable.open_process_token(tbl, 4, TOKEN_QUERY | TOKEN_DUPLICATE) {
+        .Ok(p) => p
+        .Err(_) => (99, 0)
+    }
+    assert pslot == sys_slot && pgranted == (TOKEN_QUERY | TOKEN_DUPLICATE)
+    assert TokenTable.open_process_token(tbl, 999, TOKEN_QUERY) is .Err(STATUS_INVALID_HANDLE)
+    assert TokenTable.open_process_token_ex(tbl, 4, TOKEN_QUERY, 2) is .Ok((0, TOKEN_QUERY, 2))
+
+    // OpenThreadToken without impersonation returns STATUS_NO_TOKEN
+    assert TokenTable.open_thread_token(tbl, 10, TOKEN_QUERY, false) is .Err(STATUS_NO_TOKEN)
+
+    // Duplicate primary -> impersonation (Identification)
+    let (imp_slot, imp_granted): (u32, u32) = match TokenTable.duplicate_token(
+        mut tbl,
+        sys_slot,
+        TOKEN_DUPLICATE,
+        TOKEN_QUERY | TOKEN_DUPLICATE,
+        TOKEN_TYPE_IMPERSONATION,
+        SECURITY_IDENTIFICATION,
+        false
+    ) {
+        .Ok(p) => p
+        .Err(_) => (99, 0)
+    }
+    assert imp_slot == 1 && imp_granted == (TOKEN_QUERY | TOKEN_DUPLICATE)
+
+    // Elevation check: Identification -> Impersonation MUST fail with STATUS_BAD_IMPERSONATION_LEVEL
+    assert TokenTable.duplicate_token(
+        mut tbl,
+        imp_slot,
+        TOKEN_DUPLICATE,
+        TOKEN_QUERY,
+        TOKEN_TYPE_IMPERSONATION,
+        SECURITY_IMPERSONATION,
+        false
+    ) is .Err(STATUS_BAD_IMPERSONATION_LEVEL)
+
+    // Promoting Identification -> Primary MUST fail
+    assert TokenTable.duplicate_token(
+        mut tbl,
+        imp_slot,
+        TOKEN_DUPLICATE,
+        TOKEN_QUERY,
+        TOKEN_TYPE_PRIMARY,
+        SECURITY_ANONYMOUS,
+        false
+    ) is .Err(STATUS_BAD_IMPERSONATION_LEVEL)
+
+    // Missing TOKEN_DUPLICATE right -> STATUS_ACCESS_DENIED
+    assert TokenTable.duplicate_token(
+        mut tbl,
+        imp_slot,
+        TOKEN_QUERY,
+        TOKEN_QUERY,
+        TOKEN_TYPE_IMPERSONATION,
+        SECURITY_ANONYMOUS,
+        false
+    ) is .Err(STATUS_ACCESS_DENIED)
+
+    // Bind impersonation token to thread and open it
+    assert TokenTable.bind_thread_token(mut tbl, 10, imp_slot) == STATUS_SUCCESS
+    assert TokenTable.open_thread_token_ex(tbl, 10, TOKEN_QUERY, true, 1) is .Ok((1, TOKEN_QUERY, 1))
+
+    // ImpersonateAnonymousToken binds anonymous token; opening returns STATUS_CANT_OPEN_ANONYMOUS
+    let anon_slot: u32 = match TokenTable.impersonate_anonymous_token(mut tbl, 20) {
+        .Ok(s) => s
+        .Err(_) => 99
+    }
+    assert anon_slot == 2
+    assert TokenTable.open_thread_token(tbl, 20, TOKEN_QUERY, false) is .Err(STATUS_CANT_OPEN_ANONYMOUS)
+    assert TokenTable.clear_thread_token(mut tbl, 20) == STATUS_SUCCESS
+    assert TokenTable.open_thread_token(tbl, 20, TOKEN_QUERY, false) is .Err(STATUS_NO_TOKEN)
+
+    // CreateToken with custom groups & privileges
+    let u: Sid = user_sid(500)
+    let gs: GroupSet = GroupSet.empty()
+    assert GroupSet.add(mut gs, sid_users(), SE_GROUP_ENABLED | SE_GROUP_ENABLED_BY_DEFAULT) == STATUS_SUCCESS
+    let ps: PrivilegeSet = PrivilegeSet.empty(0)
+    assert PrivilegeSet.add(mut ps, Luid.from_u32(SE_DEBUG_PRIVILEGE), 0) == STATUS_SUCCESS
+    let cslot: u32 = match TokenTable.create_token(
+        mut tbl,
+        u,
+        Luid.from_u32(0x4242),
+        TOKEN_TYPE_PRIMARY,
+        SECURITY_ANONYMOUS,
+        sid_users(),
+        gs,
+        ps,
+        u,
+        Acl.empty(),
+        true,
+        2
+    ) {
+        .Ok(s) => s
+        .Err(_) => 99
+    }
+    assert cslot == 3
+
+    // AdjustPrivileges: enable assigned + ask for unassigned -> STATUS_NOT_ALL_ASSIGNED + previous state
+    let req_p: PrivilegeSet = PrivilegeSet.empty(0)
+    assert PrivilegeSet.add(mut req_p, Luid.from_u32(SE_DEBUG_PRIVILEGE), SE_PRIVILEGE_ENABLED) == STATUS_SUCCESS
+    assert PrivilegeSet.add(mut req_p, Luid.from_u32(SE_SHUTDOWN_PRIVILEGE), SE_PRIVILEGE_ENABLED) == STATUS_SUCCESS
+    let adj_p: AdjustPrivilegesResult = AccessToken.adjust_privileges(mut tbl.tokens[cslot.to_u64()], false, req_p)
+    assert adj_p.status == STATUS_NOT_ALL_ASSIGNED
+    assert adj_p.previous_state.count == 1
+    assert adj_p.previous_state.privileges[0].luid.low_part == SE_DEBUG_PRIVILEGE
+    assert AccessToken.has_privilege_enabled(tbl.tokens[cslot.to_u64()], Luid.from_u32(SE_DEBUG_PRIVILEGE))
+
+    // AdjustGroups: disable non-mandatory group returns previous state
+    let req_g: GroupSet = GroupSet.empty()
+    assert GroupSet.add(mut req_g, sid_users(), 0) == STATUS_SUCCESS
+    let adj_g: AdjustGroupsResult = AccessToken.adjust_groups(mut tbl.tokens[cslot.to_u64()], false, req_g)
+    assert adj_g.status == STATUS_SUCCESS && adj_g.previous_state.count == 1
+    assert (tbl.tokens[cslot.to_u64()].groups[0].attributes & SE_GROUP_ENABLED) == 0
+
+    // Mandatory group cannot be disabled
+    let req_m: GroupSet = GroupSet.empty()
+    assert GroupSet.add(mut req_m, sid_administrators(), 0) == STATUS_SUCCESS
+    assert AccessToken.adjust_groups(mut tbl.tokens[sys_slot.to_u64()], false, req_m).status == STATUS_CANT_DISABLE_MANDATORY
+
+    // QueryInformationToken core classes matching token_info_classes.json
+    let out: [u8; 512] = [0; 512]
+    // TokenType (8)
+    assert TokenTable.query_information_token(tbl, sys_slot, TOKEN_QUERY, 8, 0x1000, mut out[0..4]) is .Ok(4)
+    assert read_u32_test(out[0..4], 0) == TOKEN_TYPE_PRIMARY
+    // TokenImpersonationLevel (9): primary -> INVALID_INFO_CLASS, impersonation -> level
+    assert TokenTable.query_information_token(tbl, sys_slot, TOKEN_QUERY, 9, 0x1000, mut out[0..4]) is .Err(STATUS_INVALID_INFO_CLASS)
+    assert TokenTable.query_information_token(tbl, imp_slot, TOKEN_QUERY, 9, 0x1000, mut out[0..4]) is .Ok(4)
+    assert read_u32_test(out[0..4], 0) == SECURITY_IDENTIFICATION
+    // TokenStatistics (10)
+    assert TokenTable.query_information_token(tbl, sys_slot, TOKEN_QUERY, 10, 0x1000, mut out[0..56]) is .Ok(56)
+    assert read_u32_test(out[0..56], 0) == SYSTEM_LUID.to_u32()
+    assert read_u32_test(out[0..56], 24) == TOKEN_TYPE_PRIMARY
+    // TokenSessionId (12)
+    assert TokenTable.query_information_token(tbl, cslot, TOKEN_QUERY, 12, 0x1000, mut out[0..4]) is .Ok(4)
+    assert read_u32_test(out[0..4], 0) == 2
+    // TokenElevation (20) exact length 4 -> 3 or 5 fails INFO_LENGTH_MISMATCH
+    assert TokenTable.query_information_token(tbl, sys_slot, TOKEN_QUERY, 20, 0x1000, mut out[0..3]) is .Err(STATUS_INFO_LENGTH_MISMATCH)
+    assert TokenTable.query_information_token(tbl, sys_slot, TOKEN_QUERY, 20, 0x1000, mut out[0..5]) is .Err(STATUS_INFO_LENGTH_MISMATCH)
+    assert TokenTable.query_information_token(tbl, sys_slot, TOKEN_QUERY, 20, 0x1000, mut out[0..4]) is .Ok(4)
+    assert read_u32_test(out[0..4], 0) == 1
+    // TokenUser (1)
+    assert TokenTable.query_information_token(tbl, cslot, TOKEN_QUERY, 1, 0x1000, mut out[0..43]) is .Err(STATUS_BUFFER_TOO_SMALL)
+    assert TokenTable.query_information_token(tbl, cslot, TOKEN_QUERY, 1, 0x1001, mut out[0..64]) is .Err(STATUS_DATATYPE_MISALIGNMENT)
+    assert TokenTable.query_information_token(tbl, cslot, 0, 1, 0x1000, mut out[0..64]) is .Err(STATUS_ACCESS_DENIED)
+    assert TokenTable.query_information_token(tbl, cslot, TOKEN_QUERY, 1, 0x1000, mut out[0..64]) is .Ok(36)
+    assert read_u32_test(out[0..64], 0) == 0x1010
+    // TokenPrivileges (3)
+    assert TokenTable.query_information_token(tbl, cslot, TOKEN_QUERY, 3, 0x1000, mut out[0..64]) is .Ok(16)
+    assert read_u32_test(out[0..64], 0) == 1
+    assert read_u32_test(out[0..64], 4) == SE_DEBUG_PRIVILEGE
+    assert (read_u32_test(out[0..64], 12) & SE_PRIVILEGE_ENABLED) != 0
+    // TokenIntegrityLevel (25)
+    assert TokenTable.query_information_token(tbl, sys_slot, TOKEN_QUERY, 25, 0x1000, mut out[0..28]) is .Ok(28)
+    assert read_u32_test(out[0..28], 24) == SECURITY_MANDATORY_SYSTEM_RID
+    // Contract-rejected classes 7, 16, 50
+    assert TokenTable.query_information_token(tbl, sys_slot, TOKEN_ALL_ACCESS, 7, 0x1000, mut out[0..64]) is .Err(STATUS_ACCESS_DENIED)
+    assert TokenTable.query_information_token(tbl, sys_slot, TOKEN_ALL_ACCESS, 16, 0x1000, mut out[0..64]) is .Err(STATUS_PRIVILEGE_NOT_HELD)
+    assert TokenTable.query_information_token(tbl, sys_slot, TOKEN_ALL_ACCESS, 50, 0x1000, mut out[0..64]) is .Err(STATUS_INVALID_INFO_CLASS)
+}
+
+test "sd_set_wire merges selected components and preserves untouched fields" {
+    let owner1: Sid = user_sid(100)
+    let owner2: Sid = user_sid(200)
+    let grp: Sid = sid_administrators()
+    let dacl: Acl = Acl.empty()
+    assert Acl.add_ace(mut dacl, Ace.allow(0x0003, owner1)) == STATUS_SUCCESS
+    let sd1: SecurityDescriptor = SecurityDescriptor.with_dacl(owner1, grp, dacl)
+    let wire1: [u8; 256] = [0; 256]
+    let len1: u64 = match SecurityDescriptor.marshal(sd1, mut wire1[0..256]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    let sd_empty: SecurityDescriptor = SecurityDescriptor.empty()
+    let upd_empty: [u8; 64] = [0; 64]
+    let elen: u64 = match SecurityDescriptor.marshal(sd_empty, mut upd_empty[0..64]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    let merged: [u8; 256] = [0; 256]
+    // Selecting DACL with update lacking present ACL yields NULL DACL while keeping owner/group
+    let mlen: u64 = match sd_set_wire(wire1[0..len1], upd_empty[0..elen], DACL_SECURITY_INFORMATION, mut merged[0..256]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert mlen == 20 + 20 + 16
+    assert sd_dacl_presence_wire(merged[0..mlen]) is .Ok((.Null, 0))
+    // Selecting OWNER when update lacks owner fails STATUS_INVALID_OWNER
+    assert sd_set_wire(wire1[0..len1], upd_empty[0..elen], OWNER_SECURITY_INFORMATION, mut merged[0..256]) is .Err(STATUS_INVALID_OWNER)
+    // Updating owner succeeds and preserves group + DACL
+    let sd2: SecurityDescriptor = SecurityDescriptor.with_null_dacl(owner2, grp)
+    let wire2: [u8; 128] = [0; 128]
+    let len2: u64 = match SecurityDescriptor.marshal(sd2, mut wire2[0..128]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    let mlen2: u64 = match sd_set_wire(wire1[0..len1], wire2[0..len2], OWNER_SECURITY_INFORMATION, mut merged[0..256]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    let ok_owner: bool = false
+    if SecurityDescriptor.unmarshal(merged[0..mlen2]) is .Ok(parsed) {
+        assert Sid.equal(parsed.owner, owner2)
+        assert Sid.equal(parsed.group, grp)
+        assert parsed.dacl_present && !parsed.dacl_is_null
+        ok_owner = true
+    }
+    assert ok_owner
+}
+
+test "extended se parity compare filter lowbox setinfo claims object sd signing audit policy" {
+    let tbl: TokenTable = TokenTable.new()
+    let sys_slot: u32 = match TokenTable.insert_token(mut tbl, AccessToken.new_system()) {
+        .Ok(s) => s
+        .Err(_) => 99
+    }
+    assert sys_slot == 0
+    let gm: GenericMapping = file_mapping()
+
+    // 1. CompareSigningLevels & cached signing levels
+    assert compare_signing_levels(SE_SIGNING_LEVEL_WINDOWS_TCB, SE_SIGNING_LEVEL_WINDOWS) is .Ok(true)
+    assert compare_signing_levels(SE_SIGNING_LEVEL_UNSIGNED, SE_SIGNING_LEVEL_MICROSOFT) is .Ok(false)
+    assert compare_signing_levels(99, 0) is .Err(STATUS_INVALID_PARAMETER)
+    assert TokenTable.set_cached_signing_level(mut tbl, sys_slot, 77, SE_SIGNING_LEVEL_WINDOWS, 1, 2, 0x10) == STATUS_SUCCESS
+    assert TokenTable.get_cached_signing_level(tbl, 77) is .Ok((SE_SIGNING_LEVEL_WINDOWS, 1, 2))
+    assert TokenTable.get_cached_signing_level(tbl, 88) is .Err(STATUS_NOT_FOUND)
+
+    // 2. CreateTokenChecked & CompareTokens
+    let u: Sid = user_sid(700)
+    let gs: GroupSet = GroupSet.empty()
+    let _ = GroupSet.add(mut gs, sid_users(), SE_GROUP_ENABLED | SE_GROUP_ENABLED_BY_DEFAULT)
+    let ps: PrivilegeSet = PrivilegeSet.empty(0)
+    let _ = PrivilegeSet.add(mut ps, Luid.from_u32(SE_DEBUG_PRIVILEGE), SE_PRIVILEGE_ENABLED)
+    let _ = PrivilegeSet.add(mut ps, Luid.from_u32(SE_CHANGE_NOTIFY_PRIVILEGE), SE_PRIVILEGE_ENABLED)
+    let a_slot: u32 = match TokenTable.create_token_checked(
+        mut tbl, sys_slot, u, Luid.from_u32(0x555), TOKEN_TYPE_PRIMARY, 0,
+        sid_users(), gs, ps, u, Acl.empty(), false, 1
+    ) {
+        .Ok(s) => s
+        .Err(_) => 99
+    }
+    let b_slot: u32 = match TokenTable.create_token_checked(
+        mut tbl, sys_slot, u, Luid.from_u32(0x555), TOKEN_TYPE_PRIMARY, 0,
+        sid_users(), gs, ps, u, Acl.empty(), false, 1
+    ) {
+        .Ok(s) => s
+        .Err(_) => 99
+    }
+    assert TokenTable.compare_tokens(tbl, a_slot, TOKEN_QUERY, b_slot, TOKEN_QUERY) is .Ok(true)
+    assert TokenTable.compare_tokens(tbl, a_slot, 0, b_slot, TOKEN_QUERY) is .Err(STATUS_ACCESS_DENIED)
+    assert TokenTable.compare_tokens(tbl, a_slot, TOKEN_QUERY, sys_slot, TOKEN_QUERY) is .Ok(false)
+
+    // Unprivileged token cannot call create_token_checked or set WINDOWS signing level
+    assert TokenTable.create_token_checked(
+        mut tbl, a_slot, u, Luid.from_u32(0x666), TOKEN_TYPE_PRIMARY, 0,
+        sid_users(), gs, ps, u, Acl.empty(), false, 1
+    ) is .Err(STATUS_PRIVILEGE_NOT_HELD)
+    assert TokenTable.set_cached_signing_level(mut tbl, a_slot, 78, SE_SIGNING_LEVEL_WINDOWS, 0, 1, 0) == STATUS_PRIVILEGE_NOT_HELD
+    assert TokenTable.set_cached_signing_level(mut tbl, a_slot, 77, SE_SIGNING_LEVEL_UNSIGNED, 0, 1, 0) == STATUS_ACCESS_DENIED
+
+    // 3. FilterToken (DISABLE_MAX_PRIVILEGE + disable sid + LUA_TOKEN + restricted SID)
+    let dis: GroupSet = GroupSet.empty()
+    let _ = GroupSet.add(mut dis, sid_users(), 0)
+    let rest: GroupSet = GroupSet.empty()
+    let _ = GroupSet.add(mut rest, sid_everyone(), 0)
+    let f_slot: u32 = match TokenTable.filter_token(
+        mut tbl, a_slot, TOKEN_DUPLICATE, DISABLE_MAX_PRIVILEGE | LUA_TOKEN, dis, PrivilegeSet.empty(0), rest
+    ) {
+        .Ok(s) => s
+        .Err(_) => 99
+    }
+    assert f_slot < 16
+    assert !AccessToken.has_privilege_assigned(tbl.tokens[f_slot.to_u64()], Luid.from_u32(SE_DEBUG_PRIVILEGE))
+    assert AccessToken.has_privilege_assigned(tbl.tokens[f_slot.to_u64()], Luid.from_u32(SE_CHANGE_NOTIFY_PRIVILEGE))
+    assert tbl.tokens[f_slot.to_u64()].restricted_count == 1
+    assert tbl.tokens[f_slot.to_u64()].elevation_type == TOKEN_ELEVATION_TYPE_LIMITED
+    assert (tbl.tokens[f_slot.to_u64()].groups[0].attributes & SE_GROUP_USE_FOR_DENY_ONLY) != 0
+
+    // 4. CreateLowBoxToken
+    let pkg: Sid = Sid.from_2(15, 2, 100)
+    let (lb_slot, lb_granted): (u32, u32) = match TokenTable.create_low_box_token(
+        mut tbl, a_slot, TOKEN_DUPLICATE | TOKEN_QUERY, TOKEN_QUERY, pkg, GroupSet.empty()
+    ) {
+        .Ok(p) => p
+        .Err(_) => (99, 0)
+    }
+    assert lb_slot < 16 && lb_granted == TOKEN_QUERY
+    assert tbl.tokens[lb_slot.to_u64()].is_app_container
+    assert Sid.equal(tbl.tokens[lb_slot.to_u64()].integrity_sid, sid_low_integrity())
+
+    // 5. SetInformationToken (class 0 -> INVALID_INFO_CLASS, class 5 -> updates primary group, class 25 elevation guard)
+    let empty_bytes: [u8; 0] = []
+    assert TokenTable.set_information_token(mut tbl, a_slot, TOKEN_ALL_ACCESS, 0, 0, empty_bytes) == STATUS_INVALID_INFO_CLASS
+    let pg_buf: [u8; 32] = [0; 32]
+    let pg_len: u64 = match Sid.serialize(sid_everyone(), mut pg_buf[0..32]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert TokenTable.set_information_token(mut tbl, a_slot, TOKEN_ADJUST_DEFAULT, 5, 0, pg_buf[0..pg_len]) == STATUS_SUCCESS
+    assert Sid.equal(tbl.tokens[a_slot.to_u64()].primary_group, sid_everyone())
+    let hi_buf: [u8; 32] = [0; 32]
+    let hi_len: u64 = match Sid.serialize(sid_high_integrity(), mut hi_buf[0..32]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert TokenTable.set_information_token(mut tbl, a_slot, TOKEN_ADJUST_DEFAULT, 25, 0, hi_buf[0..hi_len]) == STATUS_PRIVILEGE_NOT_HELD
+
+    // 6. Claims / Security Attributes roundtrip
+    let claim_name: [u8; 4] = ['r', 'o', 'l', 'e']
+    assert TokenTable.adjust_token_claims_and_device_groups(
+        mut tbl, a_slot, TOKEN_ADJUST_GROUPS, false, claim_name, 42, CLAIM_SECURITY_ATTRIBUTE_TYPE_UINT64, 1
+    ) is .Ok(1)
+    let qattr: [u8; 64] = [0; 64]
+    let qn: u64 = match TokenTable.query_security_attributes_token(tbl, a_slot, TOKEN_QUERY, empty_bytes, mut qattr[0..64]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert qn == 12 + 16 + 4
+    assert read_u32_test(qattr[0..64], 8) == 1
+
+    // 7. Object SD query & set with access checks
+    let obj_sd: SecurityDescriptor = SecurityDescriptor.with_null_dacl(u, sid_users())
+    let obj_wire: [u8; 128] = [0; 128]
+    let obj_len: u64 = match SecurityDescriptor.marshal(obj_sd, mut obj_wire[0..128]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert TokenTable.set_security_object(mut tbl, 1234, READ_CONTROL, sys_slot, OWNER_SECURITY_INFORMATION, obj_wire[0..obj_len]) == STATUS_ACCESS_DENIED
+    assert TokenTable.set_security_object(mut tbl, 1234, WRITE_OWNER, sys_slot, OWNER_SECURITY_INFORMATION, obj_wire[0..obj_len]) == STATUS_SUCCESS
+    let out_sd: [u8; 128] = [0; 128]
+    assert TokenTable.query_security_object(tbl, 1234, 0, sys_slot, 0, mut out_sd[0..128]) is .Ok(0)
+    assert TokenTable.query_security_object(tbl, 1234, READ_CONTROL, sys_slot, SACL_SECURITY_INFORMATION, mut out_sd[0..128]) is .Err(STATUS_ACCESS_DENIED)
+    let qsd_len: u64 = match TokenTable.query_security_object(tbl, 1234, READ_CONTROL, sys_slot, OWNER_SECURITY_INFORMATION, mut out_sd[0..128]) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert qsd_len == 40
+
+    // 8. AccessCheckByType + AuditLog + QuerySecurityPolicy
+    let results: [AccessCheckResult; 4] = [AccessCheckResult.denied(STATUS_ACCESS_DENIED); 4]
+    assert se_access_check_by_type_wire(obj_wire[0..obj_len], tbl.tokens[a_slot.to_u64()], 1, gm, 3, mut results[0..4]) is .Ok(3)
+    assert results[2].access_status == STATUS_SUCCESS && results[2].granted_access == 1
+    let seq: u32 = TokenTable.record_audit_event(mut tbl, AUDIT_KIND_OPEN, 0x3E7, 1234, 1, STATUS_SUCCESS, SE_AUDIT_PRIVILEGE, true)
+    assert seq == 1
+    let pol: [u8; 16] = [0; 16]
+    assert TokenTable.query_security_policy(tbl, SE_POLICY_AUDIT, 0, mut pol[0..16]) is .Ok(16)
+    assert read_u32_test(pol[0..16], 8) == 1
+    assert TokenTable.query_security_policy(tbl, 99, 0, mut pol[0..16]) is .Err(STATUS_POLICY_OBJECT_NOT_FOUND)
+}

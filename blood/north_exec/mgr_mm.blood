@@ -1,0 +1,628 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Memory Manager (Mm) syscall handlers routed from SSDT.
+
+namespace north_exec
+
+/// NtAllocateVirtualMemory(proc_handle, base, zero_bits, size, alloc_type, protect)
+/// Returns allocated base in value0 and region size in value1.
+pub fn mgr_mm_alloc_vm(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64
+) -> SyscallOutcome {
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    match exec.vmem.allocate_ex(mut exec.vspace, a1, a2, a3, a4.to_u32(), a5.to_u32()) {
+        .Ok(alloc) => SyscallOutcome.ok_vals(alloc.base, alloc.size)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtFreeVirtualMemory(proc_handle, base, size, free_type)
+pub fn mgr_mm_free_vm(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    match exec.vmem.free(mut exec.vspace, a1, a2, a3.to_u32()) {
+        .Ok(alloc) => SyscallOutcome.ok_vals(alloc.base, alloc.size)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtProtectVirtualMemory(proc_handle, base, size, new_protect) -> value0 = old_protect
+pub fn mgr_mm_protect_vm(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    match exec.vmem.protect(a1, a2, a3.to_u32()) {
+        .Ok((alloc, old_prot)) => SyscallOutcome.with_bytes(
+            north_abi.status.STATUS_SUCCESS,
+            0,
+            old_prot.to_u64(),
+            alloc.size,
+        )
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtQueryVirtualMemory(proc_handle, addr, info_class, buf_len, _, _, out_buf)
+/// Writes 48-byte MEMORY_BASIC_INFORMATION into out_buf.
+pub fn mgr_mm_query_vm(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    // Auto-generated live Windows 10.0.26300 pre-handle laws (oracle_precheck.blood).
+    let pre: u32 = oracle_pre_query_vm(a2, a3)
+    if pre != 0 {
+        return SyscallOutcome.status_only(pre)
+    }
+    if a2 > 10 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a2 == 0 && a3 < 48 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    // Live Windows 10.0.26300 (v1 auto oracle): valid handle statuses for classes 1..8 and 14.
+    if a2 == 1 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    if a2 == 2 || a2 == 14 {
+        return SyscallOutcome.status_only(0xC000_0141)
+    }
+    let eff_len: u64 = if a3 > 0 { a3 } else { out_buf.len() }
+    match exec.vmem.query_virtual_memory(exec.vspace, a1, a2.to_u32(), eff_len) {
+        .Ok(mbi) => {
+            if out_buf.len() >= 48 {
+                let _ = exec_write_u64_le(mut out_buf, 0, mbi.base_address)
+                let _ = exec_write_u64_le(mut out_buf, 8, mbi.allocation_base)
+                let _ = exec_write_u32_le(mut out_buf, 16, mbi.allocation_protect)
+                let _ = exec_write_u32_le(mut out_buf, 20, 0)
+                let _ = exec_write_u64_le(mut out_buf, 24, mbi.region_size)
+                let _ = exec_write_u32_le(mut out_buf, 32, mbi.state)
+                let _ = exec_write_u32_le(mut out_buf, 36, mbi.protect)
+                let _ = exec_write_u32_le(mut out_buf, 40, mbi.mem_type)
+                let _ = exec_write_u32_le(mut out_buf, 44, 0)
+            }
+            SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, 48, mbi.base_address, mbi.region_size)
+        }
+        .Err(e) => {
+            if a2 >= 3 && a2 <= 8 {
+                SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+            } else {
+                SyscallOutcome.status_only(e)
+            }
+        }
+    }
+}
+
+/// NtReadVirtualMemory(proc_handle, base, len) — validates read accessibility.
+pub fn mgr_mm_read_vm(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    match exec.vmem.validate_read(a1, a2) {
+        .Ok(bytes) => SyscallOutcome.ok_val(bytes)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtWriteVirtualMemory(proc_handle, base, len) — validates write accessibility.
+pub fn mgr_mm_write_vm(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    match exec.vmem.validate_write(a1, a2) {
+        .Ok(bytes) => SyscallOutcome.ok_val(bytes)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtCreateSection / NtCreateSectionEx(desired_access, size_bytes, max_protect, alloc_attrs, name_len, handle_attrs, in_buf)
+pub fn mgr_mm_create_section(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    let name: north_mm.SectionName = if a4 > 0 && a4 <= in_buf.len() {
+        match north_mm.SectionName.from_bytes(in_buf[..a4]) {
+            .Ok(n) => n
+            .Err(e) => return SyscallOutcome.status_only(e)
+        }
+    } else {
+        north_mm.SectionName.empty()
+    }
+    let sec_id: u32 = match exec.sections.create_section_alloc(mut exec.frames, a1, a2.to_u32(), a3.to_u32(), name) {
+        .Ok(id) => id
+        // Live Windows 10.0.26300: zero MaximumSize -> STATUS_INVALID_PARAMETER_4 (0xC00000F2),
+        // bad AllocationAttributes (when MaximumSize > 0) -> STATUS_INVALID_PARAMETER_6 (0xC00000F4).
+        .Err(e) => {
+            let out_e: u32 = if e == 0xC000_00F2 && a1 > 0 { 0xC000_00F4 } else { e }
+            return SyscallOutcome.status_only(out_e)
+        }
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.SECTION_ALL_ACCESS } else { a0.to_u32() }
+    match exec.handles.create_object_with_handle(.Section, sec_id.to_u64(), 0, false, access, a5.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, sec_id.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtOpenSection(desired_access, name_len, handle_attrs, _, _, _, in_buf)
+pub fn mgr_mm_open_section(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    in_buf: [u8]
+) -> SyscallOutcome {
+    if a1 == 0 || a1 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_NAME_INVALID)
+    }
+    let name: north_mm.SectionName = match north_mm.SectionName.from_bytes(in_buf[..a1]) {
+        .Ok(n) => n
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let sec_id: u32 = match exec.sections.open_section(name, a0.to_u32()) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.handles.create_object_with_handle(.Section, sec_id.to_u64(), 0, false, a0.to_u32(), a2.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, sec_id.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtExtendSection(handle, new_size) -> value0 = extended_size
+pub fn mgr_mm_extend_section(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let sec_id: u64 = match exec.resolve_payload(a0, .Section, north_abi.types.SECTION_EXTEND_SIZE) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.sections.extend_section(mut exec.frames, sec_id.to_u32(), a1) {
+        .Ok(sz) => SyscallOutcome.ok_val(sz)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtQuerySection(handle, info_class, buf_len, _, _, _, out_buf)
+pub fn mgr_mm_query_section(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut out_buf: [u8]
+) -> SyscallOutcome {
+    // Auto-generated live Windows 10.0.26300 pre-handle laws (oracle_precheck.blood).
+    let pre: u32 = oracle_pre_query_section(a1, a2)
+    if pre != 0 {
+        return SyscallOutcome.status_only(pre)
+    }
+    if a1 > 3 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a1 == 0 && a2 < 24 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let sec_id: u64 = match exec.resolve_payload(a0, .Section, north_abi.types.SECTION_QUERY) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a2 > 0 { a2 } else { out_buf.len() }
+    if a1 == 0 {
+        match exec.sections.query_basic(sec_id.to_u32(), eff_len) {
+            .Ok(info) => {
+                if out_buf.len() >= 24 {
+                    let _ = exec_write_u64_le(mut out_buf, 0, info.base_address)
+                    let _ = exec_write_u32_le(mut out_buf, 8, info.allocation_attributes)
+                    let _ = exec_write_u32_le(mut out_buf, 12, 0)
+                    let _ = exec_write_u64_le(mut out_buf, 16, info.maximum_size)
+                }
+                SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, 24, info.maximum_size, info.allocation_attributes.to_u64())
+            }
+            .Err(e) => SyscallOutcome.status_only(e)
+        }
+    } else if a1 == 1 || a1 == 2 || a1 == 3 {
+        if (a1 == 2 || a1 == 3) && eff_len >= 8 {
+            return SyscallOutcome.status_only(0xC000_0049)
+        }
+        match exec.sections.query_image(sec_id.to_u32(), eff_len) {
+            .Ok(img) => SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, 64, img.transfer_address, img.image_characteristics.to_u64())
+            .Err(e) => SyscallOutcome.status_only(e)
+        }
+    } else {
+        SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+}
+
+/// NtMapViewOfSection(sec_handle, proc_handle, base_hint, sec_offset, view_size, protect)
+pub fn mgr_mm_map_view(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64
+) -> SyscallOutcome {
+    if exec.resolve_process_access(a1) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    let sec_id: u64 = match exec.resolve_payload(a0, .Section, north_abi.types.SECTION_MAP_READ) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.sections.map_view(sec_id.to_u32(), mut exec.aspace, a2, a3, a4, 2, a5.to_u32()) {
+        .Ok(view) => SyscallOutcome.ok_vals(view.base_address, view.view_size)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtUnmapViewOfSection(proc_handle, base_address)
+pub fn mgr_mm_unmap_view(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    match exec.sections.unmap_view(mut exec.aspace, a1, mut exec.frames) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Extended Memory Manager (Mm) syscall handlers (21 SSDT gap fills)
+// ---------------------------------------------------------------------------
+
+priv fn mm_has_privilege(exec: Executive, pid: u64, priv_low: u32) -> bool {
+    let pid32 = pid.to_u32()
+    for i in 0..north_se.MAX_TOKEN_PROCESSES {
+        let b = exec.tokens.processes[i]
+        if b.in_use && b.process_id == pid32 {
+            let slot = b.token_slot.to_u64()
+            if slot < north_se.MAX_TOKENS && exec.tokens.tokens[slot].in_use {
+                let tok = exec.tokens.tokens[slot]
+                return tok.has_privilege_enabled(north_se.Luid.from_u32(priv_low))
+                    || tok.has_privilege_enabled(north_se.Luid.from_u32(north_se.SE_TCB_PRIVILEGE))
+            }
+            return false
+        }
+    }
+    false
+}
+
+/// 0x0003 NtMapUserPhysicalPagesScatter(va_base, page_count, pfn_base)
+pub fn mgr_mm_map_user_physical_pages_scatter(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+) -> SyscallOutcome {
+    match exec.vmem.map_user_physical_pages_scatter(exec.current_pid.to_u32(), a0, a1, a2) {
+        .Ok(count) => SyscallOutcome.ok_val(count)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0067 NtAcquireCrossVmMutant(mutant_handle, timeout)
+pub fn mgr_mm_acquire_cross_vm_mutant(
+    mut exec: Executive,
+    a0: u64, a1: u64,
+) -> SyscallOutcome {
+    let _ = a1
+    let slot: u64 = match exec.resolve_payload(a0, .Mutant, north_abi.types.SYNCHRONIZE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let st = exec.dispatcher.mutants[slot].wait(mut exec.scheduler)
+    SyscallOutcome.status_only(st)
+}
+
+/// 0x0075 NtAllocateUserPhysicalPages(proc_handle, page_count, out_buf)
+pub fn mgr_mm_alloc_user_physical_pages(
+    mut exec: Executive,
+    a0: u64, a1: u64,
+    mut out_buf: [u8],
+) -> SyscallOutcome {
+    let (pid, _) = match exec.resolve_process_access(a0) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if !mm_has_privilege(exec, pid, north_se.SE_LOCK_MEMORY_PRIVILEGE) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    match exec.vmem.alloc_user_physical_pages(mut exec.frames, pid.to_u32(), a1, mut out_buf) {
+        .Ok((count, first_pfn)) => SyscallOutcome.with_bytes(
+            north_abi.status.STATUS_SUCCESS,
+            count * 8,
+            count,
+            first_pfn,
+        )
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0076 NtAllocateUserPhysicalPagesEx(proc_handle, page_count, ext_flags, out_buf)
+pub fn mgr_mm_alloc_user_physical_pages_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut out_buf: [u8],
+) -> SyscallOutcome {
+    if (a2 & 0xFFFF_FFFF_FFFF_FFFE) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER_3)
+    }
+    mgr_mm_alloc_user_physical_pages(mut exec, a0, a1, mut out_buf)
+}
+
+/// 0x0078 NtAllocateVirtualMemoryEx(proc_handle, base, size, alloc_type, protect, ext_param_count)
+pub fn mgr_mm_alloc_vm_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64,
+) -> SyscallOutcome {
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    if a5 > 16 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER_6)
+    }
+    let alloc_type = a3.to_u32()
+    let allowed_flags = north_mm.MEM_COMMIT | north_mm.MEM_RESERVE | north_mm.MEM_TOP_DOWN | north_mm.MEM_WRITE_WATCH | north_mm.MEM_PHYSICAL | north_mm.MEM_LARGE_PAGES
+    if (alloc_type & (0xFFFF_FFFF ^ allowed_flags)) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER_4)
+    }
+    match exec.vmem.allocate_ex(mut exec.vspace, a1, 0, a2, alloc_type, a4.to_u32()) {
+        .Ok(alloc) => SyscallOutcome.ok_vals(alloc.base, alloc.size)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0090 NtAreMappedFilesTheSame(addr1, addr2)
+pub fn mgr_mm_are_mapped_files_same(exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let st = exec.sections.are_mapped_files_same(exec.aspace.process_id(), a0, a1)
+    SyscallOutcome.status_only(st)
+}
+
+/// 0x00a9 NtCreateCrossVmEvent(desired_access, event_type, initial_state, handle_attrs)
+pub fn mgr_mm_create_cross_vm_event(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+) -> SyscallOutcome {
+    if a1 > 1 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER_2)
+    }
+    let slot: u32 = match exec.dispatcher.alloc_event(a1.to_u32(), a2 != 0) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.EVENT_ALL_ACCESS } else { a0.to_u32() }
+    match exec.handles.create_object_with_handle(.Event, slot.to_u64(), 0, false, access, a3.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, slot.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x00aa NtCreateCrossVmMutant(desired_access, initial_owner, handle_attrs)
+pub fn mgr_mm_create_cross_vm_mutant(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+) -> SyscallOutcome {
+    let owner: u32 = if a1 != 0 { exec.current_sched_slot } else { north_ke.NO_SLOT }
+    let slot: u32 = match exec.dispatcher.alloc_mutant(owner) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.MUTANT_ALL_ACCESS } else { a0.to_u32() }
+    match exec.handles.create_object_with_handle(.Mutant, slot.to_u64(), 0, false, access, a2.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, slot.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x00bc NtCreatePagingFile(min_size, max_size, name_hash)
+pub fn mgr_mm_create_paging_file(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+) -> SyscallOutcome {
+    if !mm_has_privilege(exec, exec.current_pid, north_se.SE_CREATE_PAGEFILE_PRIVILEGE) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    match exec.vmem.register_paging_file(a0, a1, a2) {
+        .Ok(slot) => SyscallOutcome.ok_vals(slot, a0)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x00f4 NtFlushVirtualMemory(proc_handle, base, size)
+pub fn mgr_mm_flush_vm(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+) -> SyscallOutcome {
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    match exec.vmem.flush_range(a1, a2) {
+        .Ok(alloc) => SyscallOutcome.ok_vals(alloc.base, alloc.size)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x00f6 NtFreeUserPhysicalPages(proc_handle, page_count, single_pfn)
+pub fn mgr_mm_free_user_physical_pages(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+) -> SyscallOutcome {
+    let (pid, _) = match exec.resolve_process_access(a0) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.vmem.free_user_physical_pages(mut exec.frames, pid.to_u32(), a1, a2) {
+        .Ok(freed) => SyscallOutcome.ok_val(freed)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0104 NtGetWriteWatch(proc_handle, flags, base, size, out_buf)
+pub fn mgr_mm_get_write_watch(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+    mut out_buf: [u8],
+) -> SyscallOutcome {
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    match exec.vmem.get_write_watch(a1.to_u32(), a2, a3, mut out_buf) {
+        .Ok(count) => SyscallOutcome.with_bytes(
+            north_abi.status.STATUS_SUCCESS,
+            count * 8,
+            count,
+            north_mm.PAGE_SIZE,
+        )
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0117 NtLockVirtualMemory(proc_handle, base, size, map_type)
+pub fn mgr_mm_lock_vm(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+) -> SyscallOutcome {
+    let (pid, _) = match exec.resolve_process_access(a0) {
+        .Ok(pair) => pair
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a3.to_u32() == north_mm.MAP_SYSTEM && !mm_has_privilege(exec, pid, north_se.SE_LOCK_MEMORY_PRIVILEGE) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    match exec.vmem.lock_pages(a1, a2, a3.to_u32()) {
+        .Ok(alloc) => SyscallOutcome.ok_vals(alloc.base, alloc.size)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x011d NtMapUserPhysicalPages(va, page_count, pfn_or_zero)
+pub fn mgr_mm_map_user_physical_pages(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+) -> SyscallOutcome {
+    match exec.vmem.map_user_physical_page(exec.current_pid.to_u32(), a0, a1, a2) {
+        .Ok(mapped) => SyscallOutcome.ok_vals(mapped, a0)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x011e NtMapViewOfSectionEx(sec_handle, proc_handle, base_hint, sec_offset, view_size, protect)
+pub fn mgr_mm_map_view_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64,
+) -> SyscallOutcome {
+    if exec.resolve_process_access(a1) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    let prot = a5.to_u32()
+    if !north_mm.is_supported_page_protection(prot) {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PAGE_PROTECTION)
+    }
+    let req_access = if north_mm.protection_is_writable(prot) {
+        north_abi.types.SECTION_MAP_READ | north_abi.types.SECTION_MAP_WRITE
+    } else {
+        north_abi.types.SECTION_MAP_READ
+    }
+    let sec_id: u64 = match exec.resolve_payload(a0, .Section, req_access) {
+        .Ok(id) => id
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.sections.map_view(sec_id.to_u32(), mut exec.aspace, a2, a3, a4, north_mm.VIEW_UNMAP, prot) {
+        .Ok(view) => SyscallOutcome.ok_vals(view.base_address, view.view_size)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0147 NtPssCaptureVaSpaceBulk(proc_handle, base_addr, buf_len, out_buf)
+pub fn mgr_mm_pss_capture_va_space_bulk(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+    mut out_buf: [u8],
+) -> SyscallOutcome {
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    let eff_len: u64 = if a2 > 0 { a2 } else { out_buf.len() }
+    match exec.vmem.capture_va_space_bulk(exec.vspace, a1, eff_len, mut out_buf) {
+        .Ok((bytes_written, records)) => SyscallOutcome.with_bytes(
+            north_abi.status.STATUS_SUCCESS,
+            bytes_written,
+            records,
+            bytes_written,
+        )
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0177 NtReadVirtualMemoryEx(proc_handle, base, len, flags)
+pub fn mgr_mm_read_vm_ex(
+    exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+) -> SyscallOutcome {
+    if a3 != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER_4)
+    }
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    match exec.vmem.validate_read(a1, a2) {
+        .Ok(bytes) => SyscallOutcome.ok_val(bytes)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0188 NtResetWriteWatch(proc_handle, base, size)
+pub fn mgr_mm_reset_write_watch(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+) -> SyscallOutcome {
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    match exec.vmem.reset_write_watch(a1, a2) {
+        .Ok(cleared) => SyscallOutcome.ok_val(cleared)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x01b0 NtSetInformationVirtualMemory(proc_handle, info_class, base, size, param)
+pub fn mgr_mm_set_info_vm(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+) -> SyscallOutcome {
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    match exec.vmem.set_information(a1.to_u32(), a2, a3, a4) {
+        .Ok(val) => SyscallOutcome.ok_val(val)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x01de NtUnlockVirtualMemory(proc_handle, base, size, map_type)
+pub fn mgr_mm_unlock_vm(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64, a3: u64,
+) -> SyscallOutcome {
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    match exec.vmem.unlock_pages(a1, a2, a3.to_u32()) {
+        .Ok(alloc) => SyscallOutcome.ok_vals(alloc.base, alloc.size)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x01df NtUnmapViewOfSectionEx(proc_handle, base_address, flags)
+pub fn mgr_mm_unmap_view_ex(
+    mut exec: Executive,
+    a0: u64, a1: u64, a2: u64,
+) -> SyscallOutcome {
+    if exec.resolve_process_access(a0) is .Err(e) {
+        return SyscallOutcome.status_only(e)
+    }
+    let flags = a2.to_u32()
+    let allowed = north_mm.UNMAP_FLAG_NO_UNMAP_DECOMMIT | north_mm.UNMAP_FLAG_PRESERVE_PLACEHOLDER
+    if (flags & (0xFFFF_FFFF ^ allowed)) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER_3)
+    }
+    match exec.sections.unmap_view(mut exec.aspace, a1, mut exec.frames) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}

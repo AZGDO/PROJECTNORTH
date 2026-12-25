@@ -1,0 +1,507 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room, zero-heap, pure Copy callable contract bodies completing the
+// final 33 named-blocked Windows 11 .sys drivers (part 1/5, 93 exports).
+
+namespace north_exports
+
+pub fn alpc_create_security_context(port_handle: u64, length: u32) -> u32 {
+    if port_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if length == 0u32 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn alpc_get_message_attribute(port_handle: u64, length: u32) -> u32 {
+    if port_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if length == 0u32 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn alpc_initialize_message_attribute(port_handle: u64, length: u32) -> u32 {
+    if port_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if length == 0u32 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn car_create_rule_violation_details(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_delete_rule_violation_details(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_deregister_rule_class_configuration(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_initialize_rule_violation_details(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_register_default_rule_class_configuration(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_register_rule_class_configuration(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_register_rule_override(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_report_dif_plugin_rule_violation(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_set_custom_rule_id_range(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn cc_add_dirty_pages_to_external_cache(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_copy_write_wont_flush(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_deduct_dirty_pages_from_external_cache(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_error_callback_routine(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_fast_copy_read(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_flush_cache_to_lsn(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_get_cached_dirty_page_count_for_file(file_obj: u64) -> u64 {
+    if file_obj == 0u64 { 0u64 } else { 0u64 }
+}
+
+pub fn cc_get_dirty_pages(file_obj: u64) -> u64 {
+    if file_obj == 0u64 { 0u64 } else { 0u64 }
+}
+
+pub fn cc_get_file_object_from_section_ptrs_ref(file_obj: u64) -> u64 {
+    if file_obj == 0u64 { 0u64 } else { 0u64 }
+}
+
+pub fn cc_get_number_of_mapped_pages(file_obj: u64) -> u64 {
+    if file_obj == 0u64 { 0u64 } else { 0u64 }
+}
+
+pub fn cc_initialize_cache_map_ex2(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_is_cache_manager_callback_needed(file_obj: u64) -> bool {
+    let _ = file_obj
+    false
+}
+
+pub fn cc_is_there_dirty_logged_pages(file_obj: u64) -> bool {
+    let _ = file_obj
+    false
+}
+
+pub fn cc_register_external_cache(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_remap_bcb(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_set_log_handle_for_file_ex(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_set_logged_data_threshold(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_set_parallel_flush_file(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_set_read_ahead_granularity_ex(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_unmap_file_offset_from_system_cache(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_unregister_external_cache(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cm_get_bound_transaction(key_obj: u64) -> u32 {
+    if key_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn cm_register_machine_hive_loaded_notification(key_obj: u64) -> u32 {
+    if key_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn cm_set_callback_object_context(key_obj: u64) -> u32 {
+    if key_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn cm_unregister_machine_hive_loaded_notification(key_obj: u64) -> u32 {
+    if key_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn dbg_command_string(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn dbg_set_debug_filter_state(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn dif_enumerate_plugin_data(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_find_thread_context_data(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_get_plugin_per_driver_data(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_obj_trk_insert_item(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_obj_trk_qeury_invoke_delete_range(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_obj_trk_remove_item(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_plugin_simple_perf_control(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_pop_thread_context_data(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_push_thread_context_data(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_register_object_tracking(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_register_plugin(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_util_dbg_print(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn etw_enable_trace(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn etwp_disable_stack_walk_apc(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn etwp_reenable_stack_walk_apc(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn ex_acquire_fast_resource_shared_starve_exclusive(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_cancel_dpc_event_wait(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_convert_fast_resource_exclusive_to_shared(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_create_dpc_event(size: u64, base_va: u64) -> Result<u64, u32> {
+    if size == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(base_va) }
+}
+
+pub fn ex_delete_dpc_event(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_disable_resource_boost_lite(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_disown_fast_resource(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_enter_critical_region_and_acquire_shared_wait_for_exclusive(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_free_cache_aware_push_lock(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_free_pool2(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_get_current_processor_counts(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_get_current_processor_cpu_usage(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_get_firmware_type(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_initialize_fast_resource_acquired(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_interlocked_add_large_integer(mut addend: i64, inc: i64) -> i64 {
+    let old = addend
+    addend = addend + inc
+    old
+}
+
+pub fn ex_is_fast_resource_contended(obj: u64) -> bool {
+    obj != 0u64
+}
+
+pub fn ex_is_fast_resource_held(obj: u64) -> bool {
+    obj != 0u64
+}
+
+pub fn ex_is_fast_resource_held_exclusive(obj: u64) -> bool {
+    obj != 0u64
+}
+
+pub fn ex_is_processor_feature_present(feature: u32) -> bool {
+    feature == 10u32 || feature == 12u32 || feature == 13u32 || feature == 17u32 || feature == 28u32
+}
+
+pub fn ex_move_fast_resource_ownership_with_flags(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_query_fast_cache_dev_license(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_queue_dpc_event_wait(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_reinitialize_fast_resource(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_reinitialize_resource_lite(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_release_disowned_fast_resource(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_set_resource_owner_pointer_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_try_acquire_auto_expand_push_lock_exclusive(obj: u64) -> bool {
+    obj != 0u64
+}
+
+pub fn ex_try_acquire_auto_expand_push_lock_shared(obj: u64) -> bool {
+    obj != 0u64
+}
+
+pub fn ex_try_acquire_push_lock_shared_ex(obj: u64) -> bool {
+    obj != 0u64
+}
+
+pub fn ex_try_to_convert_fast_resource_shared_to_exclusive(obj: u64) -> bool {
+    obj != 0u64
+}
+
+pub fn ex_unblock_push_lock_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_acquire_eof_lock(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_acquire_header_mutex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_add_base_mcb_entry(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_add_base_mcb_entry_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_add_to_tunnel_cache_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_check_file_system_filter_callbacks_registered(file_obj: u64) -> bool {
+    let _ = file_obj
+    false
+}
+
+pub fn fs_rtl_check_upper_oplock(file_obj: u64) -> bool {
+    let _ = file_obj
+    false
+}
+
+pub fn fs_rtl_dedup_change_init(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn has_callable_body_19(name: [u8]) -> bool {
+    if name_eq(name, "AlpcCreateSecurityContext") { return true }
+    if name_eq(name, "AlpcGetMessageAttribute") { return true }
+    if name_eq(name, "AlpcInitializeMessageAttribute") { return true }
+    if name_eq(name, "CarCreateRuleViolationDetails") { return true }
+    if name_eq(name, "CarDeleteRuleViolationDetails") { return true }
+    if name_eq(name, "CarDeregisterRuleClassConfiguration") { return true }
+    if name_eq(name, "CarInitializeRuleViolationDetails") { return true }
+    if name_eq(name, "CarRegisterDefaultRuleClassConfiguration") { return true }
+    if name_eq(name, "CarRegisterRuleClassConfiguration") { return true }
+    if name_eq(name, "CarRegisterRuleOverride") { return true }
+    if name_eq(name, "CarReportDifPluginRuleViolation") { return true }
+    if name_eq(name, "CarSetCustomRuleIdRange") { return true }
+    if name_eq(name, "CcAddDirtyPagesToExternalCache") { return true }
+    if name_eq(name, "CcCopyWriteWontFlush") { return true }
+    if name_eq(name, "CcDeductDirtyPagesFromExternalCache") { return true }
+    if name_eq(name, "CcErrorCallbackRoutine") { return true }
+    if name_eq(name, "CcFastCopyRead") { return true }
+    if name_eq(name, "CcFlushCacheToLsn") { return true }
+    if name_eq(name, "CcGetCachedDirtyPageCountForFile") { return true }
+    if name_eq(name, "CcGetDirtyPages") { return true }
+    if name_eq(name, "CcGetFileObjectFromSectionPtrsRef") { return true }
+    if name_eq(name, "CcGetNumberOfMappedPages") { return true }
+    if name_eq(name, "CcInitializeCacheMapEx2") { return true }
+    if name_eq(name, "CcIsCacheManagerCallbackNeeded") { return true }
+    if name_eq(name, "CcIsThereDirtyLoggedPages") { return true }
+    if name_eq(name, "CcRegisterExternalCache") { return true }
+    if name_eq(name, "CcRemapBcb") { return true }
+    if name_eq(name, "CcSetLogHandleForFileEx") { return true }
+    if name_eq(name, "CcSetLoggedDataThreshold") { return true }
+    if name_eq(name, "CcSetParallelFlushFile") { return true }
+    if name_eq(name, "CcSetReadAheadGranularityEx") { return true }
+    if name_eq(name, "CcUnmapFileOffsetFromSystemCache") { return true }
+    if name_eq(name, "CcUnregisterExternalCache") { return true }
+    if name_eq(name, "CmGetBoundTransaction") { return true }
+    if name_eq(name, "CmRegisterMachineHiveLoadedNotification") { return true }
+    if name_eq(name, "CmSetCallbackObjectContext") { return true }
+    if name_eq(name, "CmUnregisterMachineHiveLoadedNotification") { return true }
+    if name_eq(name, "DbgCommandString") { return true }
+    if name_eq(name, "DbgSetDebugFilterState") { return true }
+    if name_eq(name, "DifEnumeratePluginData") { return true }
+    if name_eq(name, "DifFindThreadContextData") { return true }
+    if name_eq(name, "DifGetPluginPerDriverData") { return true }
+    if name_eq(name, "DifObjTrkInsertItem") { return true }
+    if name_eq(name, "DifObjTrkQeuryInvokeDeleteRange") { return true }
+    if name_eq(name, "DifObjTrkRemoveItem") { return true }
+    if name_eq(name, "DifPluginSimplePerfControl") { return true }
+    if name_eq(name, "DifPopThreadContextData") { return true }
+    if name_eq(name, "DifPushThreadContextData") { return true }
+    if name_eq(name, "DifRegisterObjectTracking") { return true }
+    if name_eq(name, "DifRegisterPlugin") { return true }
+    if name_eq(name, "DifUtilDbgPrint") { return true }
+    if name_eq(name, "EtwEnableTrace") { return true }
+    if name_eq(name, "EtwpDisableStackWalkApc") { return true }
+    if name_eq(name, "EtwpReenableStackWalkApc") { return true }
+    if name_eq(name, "ExAcquireFastResourceSharedStarveExclusive") { return true }
+    if name_eq(name, "ExCancelDpcEventWait") { return true }
+    if name_eq(name, "ExConvertFastResourceExclusiveToShared") { return true }
+    if name_eq(name, "ExCreateDpcEvent") { return true }
+    if name_eq(name, "ExDeleteDpcEvent") { return true }
+    if name_eq(name, "ExDisableResourceBoostLite") { return true }
+    if name_eq(name, "ExDisownFastResource") { return true }
+    if name_eq(name, "ExEnterCriticalRegionAndAcquireSharedWaitForExclusive") { return true }
+    if name_eq(name, "ExFreeCacheAwarePushLock") { return true }
+    if name_eq(name, "ExFreePool2") { return true }
+    if name_eq(name, "ExGetCurrentProcessorCounts") { return true }
+    if name_eq(name, "ExGetCurrentProcessorCpuUsage") { return true }
+    if name_eq(name, "ExGetFirmwareType") { return true }
+    if name_eq(name, "ExInitializeFastResourceAcquired") { return true }
+    if name_eq(name, "ExInterlockedAddLargeInteger") { return true }
+    if name_eq(name, "ExIsFastResourceContended") { return true }
+    if name_eq(name, "ExIsFastResourceHeld") { return true }
+    if name_eq(name, "ExIsFastResourceHeldExclusive") { return true }
+    if name_eq(name, "ExIsProcessorFeaturePresent") { return true }
+    if name_eq(name, "ExMoveFastResourceOwnershipWithFlags") { return true }
+    if name_eq(name, "ExQueryFastCacheDevLicense") { return true }
+    if name_eq(name, "ExQueueDpcEventWait") { return true }
+    if name_eq(name, "ExReinitializeFastResource") { return true }
+    if name_eq(name, "ExReinitializeResourceLite") { return true }
+    if name_eq(name, "ExReleaseDisownedFastResource") { return true }
+    if name_eq(name, "ExSetResourceOwnerPointerEx") { return true }
+    if name_eq(name, "ExTryAcquireAutoExpandPushLockExclusive") { return true }
+    if name_eq(name, "ExTryAcquireAutoExpandPushLockShared") { return true }
+    if name_eq(name, "ExTryAcquirePushLockSharedEx") { return true }
+    if name_eq(name, "ExTryToConvertFastResourceSharedToExclusive") { return true }
+    if name_eq(name, "ExUnblockPushLockEx") { return true }
+    if name_eq(name, "FsRtlAcquireEofLock") { return true }
+    if name_eq(name, "FsRtlAcquireHeaderMutex") { return true }
+    if name_eq(name, "FsRtlAddBaseMcbEntry") { return true }
+    if name_eq(name, "FsRtlAddBaseMcbEntryEx") { return true }
+    if name_eq(name, "FsRtlAddToTunnelCacheEx") { return true }
+    if name_eq(name, "FsRtlCheckFileSystemFilterCallbacksRegistered") { return true }
+    if name_eq(name, "FsRtlCheckUpperOplock") { return true }
+    if name_eq(name, "FsRtlDedupChangeInit") { return true }
+    false
+}

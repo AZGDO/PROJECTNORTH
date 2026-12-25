@@ -1,0 +1,910 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Host test suite for blood/north_ps.
+
+namespace north_ps
+
+priv fn make_pe64_fixture(mut buf: [u8]) {
+    zero_bytes(mut buf, 0, buf.len())
+    // DOS header
+    write_u16_le(mut buf, 0, DOS_MAGIC)
+    write_u32_le(mut buf, 0x3C, 0x80)
+    // PE signature + COFF header (1 section, opt_size = 0xF0)
+    write_u32_le(mut buf, 0x80, PE_SIGNATURE)
+    write_u16_le(mut buf, 0x84, IMAGE_FILE_MACHINE_AMD64)
+    write_u16_le(mut buf, 0x86, 1)
+    write_u16_le(mut buf, 0x94, 0xF0)
+    // PE32+ Optional header
+    let opt: u64 = 0x98
+    write_u16_le(mut buf, opt, PE32PLUS_MAGIC)
+    write_u32_le(mut buf, opt + 16, 0x1000)           // entry_point_rva
+    write_u64_le(mut buf, opt + 24, 0x1_4000_0000)    // image_base
+    write_u32_le(mut buf, opt + 32, 0x1000)           // section_alignment
+    write_u32_le(mut buf, opt + 36, 0x200)            // file_alignment
+    write_u32_le(mut buf, opt + 56, 0x3000)           // size_of_image
+    write_u32_le(mut buf, opt + 108, 16)              // num_rva_and_sizes
+    // Import directory (dir 1) at 0x2000, size 40
+    write_u32_le(mut buf, opt + 112 + DIR_IMPORT * 8, 0x2000)
+    write_u32_le(mut buf, opt + 112 + DIR_IMPORT * 8 + 4, 40)
+    // Base reloc directory (dir 5) at 0x2200, size 16
+    write_u32_le(mut buf, opt + 112 + DIR_BASERELOC * 8, 0x2200)
+    write_u32_le(mut buf, opt + 112 + DIR_BASERELOC * 8 + 4, 16)
+    // Section 0 (.text) at 0x188
+    let sec: u64 = 0x188
+    buf[sec] = '.'
+    buf[sec + 1] = 't'
+    buf[sec + 2] = 'e'
+    buf[sec + 3] = 'x'
+    buf[sec + 4] = 't'
+    write_u32_le(mut buf, sec + 8, 0x100)             // virtual_size
+    write_u32_le(mut buf, sec + 12, 0x1000)           // virtual_address
+    write_u32_le(mut buf, sec + 16, 0x200)            // raw_size
+    write_u32_le(mut buf, sec + 20, 0x200)            // raw_pointer
+}
+
+test "process lifecycle open suspend resume terminate close" {
+    let tbl: ProcessTable = ProcessTable.new()
+    let .Ok(pid1) = ProcessTable.create(mut tbl, 0, 1, 0x1000, 0x7FF0_0000, 10, 100) else {
+        assert false
+        return
+    }
+    let .Ok(pid2) = ProcessTable.create(mut tbl, pid1, 1, 0x2000, 0x7FF1_0000, 10, 200) else {
+        assert false
+        return
+    }
+    assert pid1 == 4
+    assert pid2 == 8
+    assert tbl.active_count == 2
+
+    // Open access check
+    assert ProcessTable.open(mut tbl, pid1, PROCESS_TERMINATE, PROCESS_QUERY_INFORMATION) is .Err(STATUS_ACCESS_DENIED)
+    assert ProcessTable.open(mut tbl, 999, PROCESS_QUERY_INFORMATION, PROCESS_ALL_ACCESS) is .Err(STATUS_INVALID_CID)
+    assert ProcessTable.open(mut tbl, pid1, PROCESS_QUERY_INFORMATION, PROCESS_ALL_ACCESS) is .Ok(_)
+
+    // get_next enumeration
+    assert ProcessTable.get_next_process(tbl, 0) is .Ok(4)
+    assert ProcessTable.get_next_process(tbl, 4) is .Ok(8)
+    assert ProcessTable.get_next_process(tbl, 8) is .Err(STATUS_NO_MORE_ENTRIES)
+    assert ProcessTable.get_next_process(tbl, 999) is .Err(STATUS_INVALID_CID)
+
+    // Suspend / resume
+    assert ProcessTable.suspend(mut tbl, pid1, PROCESS_QUERY_INFORMATION) is .Err(STATUS_ACCESS_DENIED)
+    assert ProcessTable.suspend(mut tbl, pid1, PROCESS_SUSPEND_RESUME) is .Ok(0)
+    assert ProcessTable.suspend(mut tbl, pid1, PROCESS_SUSPEND_RESUME) is .Ok(1)
+    assert ProcessTable.resume(mut tbl, pid1, PROCESS_SUSPEND_RESUME) is .Ok(2)
+    assert ProcessTable.resume(mut tbl, pid1, PROCESS_SUSPEND_RESUME) is .Ok(1)
+
+    // Terminate + reject duplicate terminate
+    assert ProcessTable.terminate(mut tbl, pid1, PROCESS_QUERY_INFORMATION, 0, 300) == STATUS_ACCESS_DENIED
+    assert ProcessTable.terminate(mut tbl, pid1, PROCESS_TERMINATE, 0x42, 300) == STATUS_SUCCESS
+    assert ProcessTable.terminate(mut tbl, pid1, PROCESS_TERMINATE, 0x42, 301) == STATUS_PROCESS_IS_TERMINATING
+    assert ProcessTable.suspend(mut tbl, pid1, PROCESS_SUSPEND_RESUME) is .Err(STATUS_PROCESS_IS_TERMINATING)
+
+    // Close refs: first drops from 2->1, second frees slot
+    assert ProcessTable.close_ref(mut tbl, pid1) is .Ok(false)
+    assert ProcessTable.close_ref(mut tbl, pid1) is .Ok(true)
+    assert tbl.active_count == 1
+}
+
+test "process query and set information contracts" {
+    let tbl: ProcessTable = ProcessTable.new()
+    let .Ok(pid) = ProcessTable.create(mut tbl, 0, 3, 0x3000, 0x7FF0_1000, 7, 500) else {
+        assert false
+        return
+    }
+    let .Ok(img) = PsFixedName.from_bytes([110, 116, 46, 101, 120, 101]) else {
+        assert false
+        return
+    }
+    assert ProcessTable.set_image_name(mut tbl, pid, img) == STATUS_SUCCESS
+    assert ProcessTable.set_command_line(mut tbl, pid, img) == STATUS_SUCCESS
+    assert ProcessTable.set_image_info(mut tbl, pid, 0x140000000, 0x140001000, 0x5000) == STATUS_SUCCESS
+
+    let out: [u8; 128] = [0; 128]
+    // AlignmentThenAccessThenLength on class 0
+    let r_align: ProcessQueryResult = ProcessTable.query_information(tbl, pid, 0, 0, 0x1002, mut out, 48)
+    assert r_align.status == STATUS_DATATYPE_MISALIGNMENT
+    let r_acc: ProcessQueryResult = ProcessTable.query_information(tbl, pid, 0x10, 0, 0x1000, mut out, 48)
+    assert r_acc.status == STATUS_ACCESS_DENIED
+    let r_len: ProcessQueryResult = ProcessTable.query_information(tbl, pid, PROCESS_QUERY_LIMITED_INFORMATION, 0, 0x1000, mut out, 40)
+    assert r_len.status == STATUS_INFO_LENGTH_MISMATCH
+    assert r_len.return_length == 48
+
+    // ProcessBasicInformation 48B success
+    let r_ok: ProcessQueryResult = ProcessTable.query_information(tbl, pid, PROCESS_QUERY_LIMITED_INFORMATION, PROC_INFO_BASIC, 0x1000, mut out, 48)
+    assert r_ok.status == STATUS_SUCCESS
+    assert r_ok.return_length == 48
+    assert read_u32_le(out, 0) == STATUS_PENDING
+    assert read_u64_le(out, 8) == 0x7FF0_1000
+    assert read_u64_le(out, 32) == pid
+
+    // ProcessTimes (32B), SessionInfo (12, 4B), DebugPort (7, requires 0x400)
+    assert ProcessTable.query_information(tbl, pid, PROCESS_QUERY_INFORMATION, PROC_INFO_TIMES, 0x1000, mut out, 32).status == STATUS_SUCCESS
+    assert read_u64_le(out, 0) == 500
+    assert ProcessTable.query_information(tbl, pid, PROCESS_QUERY_LIMITED_INFORMATION, PROC_INFO_SESSION_INFO, 0x1000, mut out, 4).status == STATUS_SUCCESS
+    assert read_u32_le(out, 0) == 3
+    assert ProcessTable.query_information(tbl, pid, PROCESS_QUERY_LIMITED_INFORMATION, PROC_INFO_DEBUG_PORT, 0x1000, mut out, 8).status == STATUS_ACCESS_DENIED
+    assert ProcessTable.query_information(tbl, pid, PROCESS_QUERY_INFORMATION, PROC_INFO_DEBUG_PORT, 0x1000, mut out, 8).status == STATUS_SUCCESS
+    assert read_u64_le(out, 0) == 0
+
+    // Class 18 AccessThenLength (align 1, len 2)
+    assert ProcessTable.query_information(tbl, pid, 0, PROC_INFO_DEFAULT_HARD_ERROR_MODE, 0x1001, mut out, 2).status == STATUS_ACCESS_DENIED
+    assert ProcessTable.query_information(tbl, pid, PROCESS_QUERY_INFORMATION, PROC_INFO_DEFAULT_HARD_ERROR_MODE, 0x1001, mut out, 2).status == STATUS_SUCCESS
+
+    // ImageFileName (27), ImageInformation (37), CommandLine (60)
+    let r_name: ProcessQueryResult = ProcessTable.query_information(tbl, pid, PROCESS_QUERY_INFORMATION, PROC_INFO_IMAGE_FILE_NAME, 0x1000, mut out, 64)
+    assert r_name.status == STATUS_SUCCESS
+    assert read_u16_le(out, 0) == 12
+    assert ProcessTable.query_information(tbl, pid, PROCESS_QUERY_INFORMATION, PROC_INFO_IMAGE_INFO, 0x1000, mut out, 64).status == STATUS_SUCCESS
+    assert read_u64_le(out, 0) == 0x140001000
+    assert ProcessTable.query_information(tbl, pid, PROCESS_QUERY_INFORMATION, PROC_INFO_COMMAND_LINE, 0x1000, mut out, 64).status == STATUS_SUCCESS
+
+    // SetInformationProcess: IoPriority, ExecuteFlags, PriorityBoost
+    let in4: [u8; 4] = [0; 4]
+    write_u32_le(mut in4, 0, 3)
+    assert ProcessTable.set_information(mut tbl, pid, PROCESS_QUERY_INFORMATION, PROC_INFO_IO_PRIORITY, in4, 4) == STATUS_ACCESS_DENIED
+    assert ProcessTable.set_information(mut tbl, pid, PROCESS_SET_INFORMATION, PROC_INFO_IO_PRIORITY, in4, 4) == STATUS_SUCCESS
+    assert ProcessTable.query_information(tbl, pid, PROCESS_QUERY_INFORMATION, PROC_INFO_IO_PRIORITY, 0x1000, mut out, 4).status == STATUS_SUCCESS
+    assert read_u32_le(out, 0) == 3
+    write_u32_le(mut in4, 0, 99)
+    assert ProcessTable.set_information(mut tbl, pid, PROCESS_SET_INFORMATION, PROC_INFO_IO_PRIORITY, in4, 4) == STATUS_INVALID_PARAMETER
+    assert ProcessTable.set_information(mut tbl, pid, PROCESS_SET_INFORMATION, 999, in4, 4) == STATUS_INVALID_INFO_CLASS
+    assert ProcessTable.query_information(tbl, pid, PROCESS_QUERY_INFORMATION, 5, 0x1000, mut out, 4).status == STATUS_INVALID_INFO_CLASS
+}
+
+test "thread lifecycle alert query and set contracts" {
+    let tbl: ThreadTable = ThreadTable.new()
+    let .Ok(tid1) = ThreadTable.create(mut tbl, 4, 0x7FF2_0000, 0x1400_1000, 8, true, 1000) else {
+        assert false
+        return
+    }
+    let .Ok(tid2) = ThreadTable.create(mut tbl, 4, 0x7FF2_2000, 0x1400_2000, 10, false, 1100) else {
+        assert false
+        return
+    }
+    assert ThreadTable.get_next_thread(tbl, 4, 0) is .Ok(8)
+    assert ThreadTable.get_next_thread(tbl, 4, 8) is .Ok(12)
+    assert ThreadTable.get_next_thread(tbl, 4, 12) is .Err(STATUS_NO_MORE_ENTRIES)
+
+    // Resume initially suspended thread
+    assert ThreadTable.resume(mut tbl, tid1, THREAD_SUSPEND_RESUME) is .Ok(1)
+    assert ThreadTable.suspend(mut tbl, tid1, THREAD_SUSPEND_RESUME) is .Ok(0)
+    assert ThreadTable.resume(mut tbl, tid1, THREAD_SUSPEND_RESUME) is .Ok(1)
+
+    // Alert / test_alert
+    assert ThreadTable.test_alert(mut tbl, tid1) == STATUS_SUCCESS
+    assert ThreadTable.alert(mut tbl, tid1, THREAD_SUSPEND_RESUME) == STATUS_SUCCESS
+    assert ThreadTable.test_alert(mut tbl, tid1) == STATUS_ALERTED
+    assert ThreadTable.test_alert(mut tbl, tid1) == STATUS_SUCCESS
+
+    // Cycle accounting & name
+    ThreadTable.add_cycles(mut tbl, tid1, 500)
+    ThreadTable.add_cycles(mut tbl, tid1, 700)
+    let .Ok(tname) = PsFixedName.from_bytes([119, 111, 114, 107]) else {
+        assert false
+        return
+    }
+    assert ThreadTable.set_name(mut tbl, tid1, tname) == STATUS_SUCCESS
+
+    let out: [u8; 64] = [0; 64]
+    // ThreadBasicInformation (0, len=48)
+    assert ThreadTable.query_information(tbl, tid1, THREAD_QUERY_LIMITED_INFORMATION, THREAD_INFO_BASIC, 0x1000, mut out, 48).status == STATUS_SUCCESS
+    assert read_u64_le(out, 8) == 0x7FF2_0000
+    assert read_u64_le(out, 16) == 4
+    assert read_u64_le(out, 24) == tid1
+
+    // Win32StartAddress (9, requires 0x40)
+    assert ThreadTable.query_information(tbl, tid1, THREAD_QUERY_LIMITED_INFORMATION, THREAD_INFO_WIN32_START_ADDRESS, 0x1000, mut out, 8).status == STATUS_ACCESS_DENIED
+    assert ThreadTable.query_information(tbl, tid1, THREAD_QUERY_INFORMATION, THREAD_INFO_WIN32_START_ADDRESS, 0x1000, mut out, 8).status == STATUS_SUCCESS
+    assert read_u64_le(out, 0) == 0x1400_1000
+
+    // ThreadCycleTime (23)
+    assert ThreadTable.query_information(tbl, tid1, THREAD_QUERY_INFORMATION, THREAD_INFO_CYCLE_TIME, 0x1000, mut out, 16).status == STATUS_SUCCESS
+    assert read_u64_le(out, 0) == 1200
+    assert read_u64_le(out, 8) == 2
+
+    // ThreadNameInformation (38, align=8)
+    assert ThreadTable.query_information(tbl, tid1, THREAD_QUERY_INFORMATION, THREAD_INFO_NAME_INFORMATION, 0x1004, mut out, 32).status == STATUS_DATATYPE_MISALIGNMENT
+    assert ThreadTable.query_information(tbl, tid1, THREAD_QUERY_INFORMATION, THREAD_INFO_NAME_INFORMATION, 0x1000, mut out, 32).status == STATUS_SUCCESS
+    assert read_u16_le(out, 0) == 8
+
+    // ThreadHideFromDebugger (17, set requires len=0)
+    let in4: [u8; 4] = [0; 4]
+    assert ThreadTable.set_information(mut tbl, tid1, THREAD_SET_INFORMATION, THREAD_INFO_HIDE_FROM_DEBUGGER, in4, 4) == STATUS_INFO_LENGTH_MISMATCH
+    assert ThreadTable.set_information(mut tbl, tid1, THREAD_SET_INFORMATION, THREAD_INFO_HIDE_FROM_DEBUGGER, in4, 0) == STATUS_SUCCESS
+    assert ThreadTable.query_information(tbl, tid1, THREAD_QUERY_INFORMATION, THREAD_INFO_HIDE_FROM_DEBUGGER, 0x1000, mut out, 1).status == STATUS_SUCCESS
+    assert out[0] == 1
+
+    // ThreadPagePriority (24, AccessThenLength)
+    assert ThreadTable.query_information(tbl, tid1, 0, THREAD_INFO_PAGE_PRIORITY, 0x1001, mut out, 2).status == STATUS_ACCESS_DENIED
+    write_u32_le(mut in4, 0, 6)
+    assert ThreadTable.set_information(mut tbl, tid1, THREAD_SET_INFORMATION, THREAD_INFO_PAGE_PRIORITY, in4, 4) == STATUS_INVALID_PARAMETER
+    write_u32_le(mut in4, 0, 2)
+    assert ThreadTable.set_information(mut tbl, tid1, THREAD_SET_INFORMATION, THREAD_INFO_PAGE_PRIORITY, in4, 4) == STATUS_SUCCESS
+
+    // Terminate + IsTerminated (20)
+    assert ThreadTable.terminate(mut tbl, tid2, THREAD_TERMINATE, 0x99, 2000) == STATUS_SUCCESS
+    assert ThreadTable.query_information(tbl, tid2, THREAD_QUERY_INFORMATION, THREAD_INFO_IS_TERMINATED, 0x1000, mut out, 4).status == STATUS_SUCCESS
+    assert read_u32_le(out, 0) == 1
+    assert ThreadTable.close_ref(mut tbl, tid2) is .Ok(true)
+}
+
+test "job and debug object workflows" {
+    let jobs: JobTable = JobTable.new()
+    let .Ok(jname) = PsFixedName.from_bytes([106, 111, 98, 49]) else {
+        assert false
+        return
+    }
+    let .Ok(jid) = JobTable.create(mut jobs, jname) else {
+        assert false
+        return
+    }
+    let .Ok(opened_jid) = JobTable.open(mut jobs, jname, JOB_OBJECT_QUERY, JOB_OBJECT_ALL_ACCESS) else {
+        assert false
+        return
+    }
+    assert opened_jid == jid
+    assert JobTable.open(mut jobs, PsFixedName.empty(), JOB_OBJECT_QUERY, JOB_OBJECT_ALL_ACCESS) is .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+
+    // Set limit=1, assign pid 4 ok, pid 8 denied by limit
+    let lim: [u8; 8] = [0; 8]
+    write_u32_le(mut lim, 0, 1)
+    write_u32_le(mut lim, 4, 8)
+    assert JobTable.set_information(mut jobs, jid, JOB_OBJECT_SET_ATTRIBUTES, JOB_INFO_BASIC_LIMIT, lim, 8) == STATUS_SUCCESS
+    assert JobTable.assign_process(mut jobs, jid, 4, JOB_OBJECT_ASSIGN_PROCESS) == STATUS_SUCCESS
+    assert JobTable.assign_process(mut jobs, jid, 8, JOB_OBJECT_ASSIGN_PROCESS) == STATUS_INSUFFICIENT_RESOURCES
+    assert JobTable.is_process_in_job(jobs, jid, 4) == STATUS_PROCESS_IN_JOB
+    assert JobTable.is_process_in_job(jobs, jid, 8) == STATUS_PROCESS_NOT_IN_JOB
+    assert JobTable.is_process_in_job(jobs, 0, 4) == STATUS_PROCESS_IN_JOB
+
+    let out: [u8; 64] = [0; 64]
+    assert JobTable.query_information(jobs, jid, JOB_OBJECT_QUERY, JOB_INFO_BASIC_PROCESS_ID_LIST, mut out, 16) is .Ok(16)
+    assert read_u32_le(out, 0) == 1
+    assert read_u64_le(out, 8) == 4
+    assert JobTable.terminate(mut jobs, jid, JOB_OBJECT_TERMINATE, 0x77) is .Ok(1)
+    assert JobTable.is_process_in_job(jobs, jid, 4) == STATUS_PROCESS_NOT_IN_JOB
+
+    // Job set
+    let levels: [u32; 2] = [1, 2]
+    assert JobTable.create_job_set(mut jobs, 2, levels) is .Ok(2)
+
+    // Debug object workflow
+    let dbg_tbl: DebugTable = DebugTable.new()
+    let .Ok(did) = DebugTable.create(mut dbg_tbl, 1) else {
+        assert false
+        return
+    }
+    assert DebugTable.attach(mut dbg_tbl, did, 4, DEBUG_PROCESS_ASSIGN) == STATUS_SUCCESS
+    assert DebugTable.attach(mut dbg_tbl, did, 4, DEBUG_PROCESS_ASSIGN) == STATUS_PORT_ALREADY_SET
+    assert DebugTable.queue_state_change(mut dbg_tbl, did, 2, 4, 8, 0xDEAD) == STATUS_SUCCESS
+    let .Ok(ev) = DebugTable.wait_state_change(mut dbg_tbl, did, DEBUG_READ_EVENT) else {
+        assert false
+        return
+    }
+    assert ev.valid && ev.code == 2 && ev.pid == 4 && ev.param0 == 0xDEAD
+    assert DebugTable.wait_state_change(mut dbg_tbl, did, DEBUG_READ_EVENT) is .Err(STATUS_TIMEOUT)
+    assert DebugTable.continue_event(mut dbg_tbl, did, 4, 0x1234, DEBUG_READ_EVENT) == STATUS_INVALID_PARAMETER
+    assert DebugTable.continue_event(mut dbg_tbl, did, 4, DBG_CONTINUE, DEBUG_READ_EVENT) == STATUS_SUCCESS
+    assert DebugTable.remove(mut dbg_tbl, did, 4, DEBUG_PROCESS_ASSIGN) == STATUS_SUCCESS
+    assert DebugTable.remove(mut dbg_tbl, did, 4, DEBUG_PROCESS_ASSIGN) == STATUS_PORT_DISCONNECTED
+}
+
+test "pe64 layout relocation import validation and malformed inputs" {
+    let raw: [u8; 1024] = [0; 1024]
+    make_pe64_fixture(mut raw)
+    let .Ok(layout) = plan_image_layout(raw) else {
+        assert false
+        return
+    }
+    assert ImageLayout.entry_point_va(layout) == 0x1_4000_1000
+    assert layout.section_count == 1
+
+    // Reject bad DOS magic, bad machine, entry outside image
+    let bad: [u8; 1024] = raw
+    write_u16_le(mut bad, 0, 0x1234)
+    assert plan_image_layout(bad) is .Err(.BadDosMagic)
+
+    bad = raw
+    write_u16_le(mut bad, 0x84, 0x014C)
+    assert plan_image_layout(bad) is .Err(.UnsupportedMachine)
+
+    bad = raw
+    write_u32_le(mut bad, 0x98 + 16, 0x1800)
+    assert plan_image_layout(bad) is .Err(.EntryOutsideImage)
+
+    // Mapped image buffer for relocation + import validation
+    let mapped: [u8; 0x3000] = [0; 0x3000]
+    // Place original 64-bit pointer at RVA 0x1010 and 32-bit at 0x1020
+    write_u64_le(mut mapped, 0x1010, 0x1_4000_1080)
+    write_u32_le(mut mapped, 0x1020, 0x4000_1080)
+    // Relocation block at 0x2200 (size 16): page 0x1000, DIR64@0x10, HIGHLOW@0x20, ABS@0, ABS@0
+    write_u32_le(mut mapped, 0x2200, 0x1000)
+    write_u32_le(mut mapped, 0x2204, 16)
+    write_u16_le(mut mapped, 0x2208, (IMAGE_REL_BASED_DIR64.to_u16() << 12) | 0x10)
+    write_u16_le(mut mapped, 0x220A, (IMAGE_REL_BASED_HIGHLOW.to_u16() << 12) | 0x20)
+    write_u16_le(mut mapped, 0x220C, 0)
+    write_u16_le(mut mapped, 0x220E, 0)
+
+    let .Ok(rs) = apply_relocations(layout, mut mapped, 0x1_5000_0000) else {
+        assert false
+        return
+    }
+    assert rs.applied_dir64 == 1
+    assert rs.applied_highlow == 1
+    assert rs.skipped_abs == 2
+    assert read_u64_le(mapped, 0x1010) == 0x1_5000_1080
+    assert read_u32_le(mapped, 0x1020) == 0x5000_1080
+
+    // Reject unsupported relocation type without mutating
+    write_u16_le(mut mapped, 0x220C, (9u16 << 12) | 0x30)
+    assert apply_relocations(layout, mut mapped, 0x1_6000_0000) is .Err(.UnsupportedRelocationType)
+    assert read_u64_le(mapped, 0x1010) == 0x1_5000_1080
+
+    // Import descriptor at 0x2000 -> name at 0x2080, thunk at 0x2100 -> hint/name at 0x2180
+    write_u32_le(mut mapped, 0x2000, 0x2100)
+    write_u32_le(mut mapped, 0x200C, 0x2080)
+    write_u32_le(mut mapped, 0x2010, 0x2100)
+    write_u64_le(mut mapped, 0x2100, 0x2180)
+    let .Ok(isum) = validate_imports(layout, mapped) else {
+        assert false
+        return
+    }
+    assert isum.descriptor_count == 1
+    assert isum.total_thunks == 1
+
+    // Reject out-of-bounds import hint/name RVA
+    write_u64_le(mut mapped, 0x2100, 0x9999)
+    assert validate_imports(layout, mapped) is .Err(.RvaNotMapped)
+}
+
+test "struct sizes stay compact for freestanding stacks" {
+    assert std.mem.size_of<ProcessObject>() <= 512
+    assert std.mem.size_of<ProcessTable>() <= 4608
+    assert std.mem.size_of<ThreadObject>() <= 256
+    assert std.mem.size_of<ThreadTable>() <= 8192
+    assert std.mem.size_of<JobObject>() <= 256
+    assert std.mem.size_of<JobTable>() <= 2048
+    assert std.mem.size_of<DebugObject>() <= 512
+    assert std.mem.size_of<DebugTable>() <= 4096
+    assert std.mem.size_of<ImageLayout>() <= 512
+}
+
+test "apc queue alert_resume alert_by_id multiple context impersonation and state changes" {
+    let ptbl: ProcessTable = ProcessTable.new()
+    let .Ok(pid) = ProcessTable.create(mut ptbl, 0, 1, 0x1000, 0x7FF0_0000, 10, 100) else {
+        assert false
+        return
+    }
+    let ttbl: ThreadTable = ThreadTable.new()
+    let .Ok(t1) = ThreadTable.create(mut ttbl, pid, 0x7FF1_0000, 0x1000, 8, true, 100) else {
+        assert false
+        return
+    }
+    let .Ok(t2) = ThreadTable.create(mut ttbl, pid, 0x7FF2_0000, 0x2000, 8, false, 110) else {
+        assert false
+        return
+    }
+
+    // APC queueing + flags + dequeue
+    assert ThreadTable.queue_apc(mut ttbl, t1, THREAD_QUERY_INFORMATION, 0x4000, 1, 2, 3, 0) == STATUS_ACCESS_DENIED
+    assert ThreadTable.queue_apc(mut ttbl, t1, THREAD_SET_CONTEXT, 0, 1, 2, 3, 0) == STATUS_INVALID_PARAMETER
+    assert ThreadTable.queue_apc(mut ttbl, t1, THREAD_SET_CONTEXT, 0x4000, 1, 2, 3, 2) == STATUS_INVALID_PARAMETER
+    assert ThreadTable.queue_apc(mut ttbl, t1, THREAD_SET_CONTEXT, 0x4000, 1, 2, 3, 1) == STATUS_SUCCESS
+    assert ThreadTable.queued_apc_count(ttbl, t1) == 1
+    let .Some(apc) = ThreadTable.dequeue_apc(mut ttbl, t1) else {
+        assert false
+        return
+    }
+    assert apc.routine == 0x4000 && apc.arg0 == 1 && apc.flags == 1
+    assert ThreadTable.queued_apc_count(ttbl, t1) == 0
+
+    // alert_resume + alert_by_id + atomic alert_multiple_by_id
+    let .Ok((prev_sc, alerted)) = ThreadTable.alert_resume(mut ttbl, t1, THREAD_SUSPEND_RESUME) else {
+        assert false
+        return
+    }
+    assert prev_sc == 1 && alerted == 1
+    assert ThreadTable.test_alert(mut ttbl, t1) == STATUS_ALERTED
+    assert ThreadTable.alert_by_id(mut ttbl, 0) == STATUS_INVALID_CID
+    assert ThreadTable.alert_by_id(mut ttbl, t2) == STATUS_SUCCESS
+    assert ThreadTable.test_alert(mut ttbl, t2) == STATUS_ALERTED
+    let bad_tids: [u64; 2] = [t1, 999]
+    assert ThreadTable.alert_multiple_by_id(mut ttbl, bad_tids, 2) is .Err(STATUS_INVALID_CID)
+    // Atomicity: t1 must NOT have been alerted when t2=999 failed
+    assert ThreadTable.test_alert(mut ttbl, t1) == STATUS_SUCCESS
+    let good_tids: [u64; 2] = [t1, t2]
+    assert ThreadTable.alert_multiple_by_id(mut ttbl, good_tids, 2) is .Ok(2)
+    assert ThreadTable.test_alert(mut ttbl, t1) == STATUS_ALERTED
+    assert ThreadTable.test_alert(mut ttbl, t2) == STATUS_ALERTED
+
+    // get/set context + non-canonical rejection
+    let ctx_in: [u8; 128] = [0; 128]
+    write_u64_le(mut ctx_in, 8, 0x0000_0001_4000_1234)
+    write_u64_le(mut ctx_in, 16, 0x0000_7FF0_0000_FFF0)
+    write_u64_le(mut ctx_in, 32, 0xCAFE_BABE)
+    assert ThreadTable.set_context(mut ttbl, t1, THREAD_GET_CONTEXT, 0x10000B, ctx_in) == STATUS_ACCESS_DENIED
+    assert ThreadTable.set_context(mut ttbl, t1, THREAD_SET_CONTEXT, 0x10000B, ctx_in) == STATUS_SUCCESS
+    let ctx_out: [u8; 128] = [0; 128]
+    assert ThreadTable.get_context(ttbl, t1, THREAD_GET_CONTEXT, 0x10000B, mut ctx_out) == STATUS_SUCCESS
+    assert read_u64_le(ctx_out, 8) == 0x0000_0001_4000_1234
+    assert read_u64_le(ctx_out, 32) == 0xCAFE_BABE
+    write_u64_le(mut ctx_in, 8, 0x0000_8000_0000_0000)
+    assert ThreadTable.set_context(mut ttbl, t1, THREAD_SET_CONTEXT, 0x10000B, ctx_in) == STATUS_ACCESS_VIOLATION
+
+    // impersonate_thread + revert_impersonation
+    assert ThreadTable.impersonate_thread(mut ttbl, t1, THREAD_DIRECT_IMPERSONATION, t2, THREAD_IMPERSONATE, 9, 42) is .Err(STATUS_BAD_IMPERSONATION_LEVEL)
+    assert ThreadTable.impersonate_thread(mut ttbl, t1, THREAD_DIRECT_IMPERSONATION, t2, THREAD_IMPERSONATE, 2, 42) is .Ok(42)
+    assert ThreadTable.revert_impersonation(mut ttbl, t1) == STATUS_SUCCESS
+
+    // process activity reference + process/thread state changes
+    let .Ok((tok1, rc1)) = ProcessTable.acquire_activity_reference(mut ptbl, pid, PROCESS_QUERY_LIMITED_INFORMATION, 0, 0) else {
+        assert false
+        return
+    }
+    assert tok1 != 0 && rc1 == 1
+    assert ProcessTable.acquire_activity_reference(mut ptbl, pid, PROCESS_QUERY_LIMITED_INFORMATION, 5, 0) is .Err(STATUS_INVALID_PARAMETER)
+
+    assert ProcessTable.create_state_change(mut ptbl, pid, PROCESS_SUSPEND_RESUME, 1, 9) is .Err(STATUS_INVALID_PARAMETER)
+    let .Ok(psc) = ProcessTable.create_state_change(mut ptbl, pid, PROCESS_SUSPEND_RESUME, 1, 0) else {
+        assert false
+        return
+    }
+    assert ProcessTable.change_state(mut ptbl, pid, pid, 0, 0) == STATUS_OBJECT_TYPE_MISMATCH
+    assert ProcessTable.change_state(mut ptbl, psc, pid, 0, 0) == STATUS_SUCCESS
+    assert ProcessTable.change_state(mut ptbl, psc, pid, 1, 0) == STATUS_SUCCESS
+
+    let .Ok(tsc) = ThreadTable.create_state_change(mut ttbl, t1, THREAD_SUSPEND_RESUME, 1, 0) else {
+        assert false
+        return
+    }
+    assert ThreadTable.change_state(mut ttbl, t1, t1, 0, 0) == STATUS_OBJECT_TYPE_MISMATCH
+    assert ThreadTable.change_state(mut ttbl, tsc, t1, 0, 0) == STATUS_SUCCESS
+    assert ThreadTable.change_state(mut ttbl, tsc, t1, 1, 0) == STATUS_SUCCESS
+
+    // debug set_information (KillOnExit)
+    let dbg_tbl: DebugTable = DebugTable.new()
+    let .Ok(did) = DebugTable.create(mut dbg_tbl, 0) else {
+        assert false
+        return
+    }
+    let val4: [u8; 4] = [0; 4]
+    write_u32_le(mut val4, 0, 1)
+    assert DebugTable.set_information(mut dbg_tbl, did, DEBUG_READ_EVENT, 1, val4, 4) == STATUS_ACCESS_DENIED
+    assert DebugTable.set_information(mut dbg_tbl, did, DEBUG_SET_INFORMATION, 99, val4, 4) == STATUS_INVALID_INFO_CLASS
+    assert DebugTable.set_information(mut dbg_tbl, did, DEBUG_SET_INFORMATION, 1, val4, 2) == STATUS_INFO_LENGTH_MISMATCH
+    assert DebugTable.set_information(mut dbg_tbl, did, DEBUG_SET_INFORMATION, 1, val4, 4) == STATUS_SUCCESS
+    write_u32_le(mut val4, 0, 2)
+    assert DebugTable.set_information(mut dbg_tbl, did, DEBUG_SET_INFORMATION, 1, val4, 4) == STATUS_INVALID_PARAMETER
+}
+
+test "kuser_shared_data teb64 peb64 and process parameters exact x64 offsets" {
+    // KSystemTime struct size & triple-write consistency check
+    assert std.mem.size_of<KSystemTime>() == 12
+    assert std.mem.size_of<UnicodeStringAbi>() == 16
+
+    // KUSER_SHARED_DATA (4096 bytes)
+    let kusd: [u8; 4096] = [0; 4096]
+    let short_buf: [u8; 64] = [0; 64]
+    assert init_kuser_shared_data(mut short_buf, 26100, 10_000_000, 1234, 0x01DB_0000_1234_5678) == STATUS_BUFFER_TOO_SMALL
+    assert init_kuser_shared_data(mut kusd, 26100, 10_000_000, 1234, 0x01DB_0000_1234_5678) == STATUS_SUCCESS
+
+    // Verify exact KUSER_SHARED_DATA field offsets
+    assert read_u32_le(kusd, KUSD_OFF_NT_BUILD_NUMBER) == 26100
+    assert read_u32_le(kusd, 0x260) == 26100
+    assert read_u32_le(kusd, 0x264) == NT_PRODUCT_WIN_NT
+    assert kusd[0x268] == 1
+    assert read_u32_le(kusd, 0x26C) == 10
+    assert read_u32_le(kusd, 0x270) == 0
+    assert kusd[0x274 + 12] == 1 // PF_NX_ENABLED
+    assert read_u64_le(kusd, 0x300) == 10_000_000 // QpcFrequency
+    assert read_u32_le(kusd, 0x330) == 0x4E4F_5254 // Cookie
+    assert read_u32_le(kusd, 0x3C0) == 1 // ActiveProcessorCount
+    // NtSystemRoot starts with "C:\" in UTF-16LE at 0x030
+    assert read_u16_le(kusd, 0x030) == 67
+    assert read_u16_le(kusd, 0x032) == 58
+    assert read_u16_le(kusd, 0x034) == 92
+
+    // Verify KSystemTime triple-write consistency & torn-read detection
+    assert read_ksystem_time_consistent(kusd, 0x008) is .Ok(12_340_000)
+    assert read_ksystem_time_consistent(kusd, 0x014) is .Ok(0x01DB_0000_1234_5678)
+    assert read_ksystem_time_consistent(kusd, 0x320) is .Ok(1234)
+    // Simulate torn write: High1Time != High2Time
+    write_u32_le(mut kusd, 0x014 + 4, 0x01DB_0001)
+    assert read_ksystem_time_consistent(kusd, 0x014) is .Err(STATUS_DATATYPE_MISALIGNMENT)
+
+    // TEB64 exact offsets (must hold 0x1254 bytes)
+    let teb: [u8; 0x1260] = [0; 0x1260]
+    assert init_teb64(mut short_buf, 1, 2, 3, 4, 8, 5) == STATUS_BUFFER_TOO_SMALL
+    assert init_teb64(mut teb, 0x7FF2_0000, 0x0010_0000, 0x000F_0000, 4, 8, 0x7FF0_0000) == STATUS_SUCCESS
+    assert read_u64_le(teb, 0x0000) == 0xFFFF_FFFF_FFFF_FFFF
+    assert read_u64_le(teb, 0x0008) == 0x0010_0000
+    assert read_u64_le(teb, 0x0010) == 0x000F_0000
+    assert read_u64_le(teb, 0x0030) == 0x7FF2_0000
+    assert read_u64_le(teb, 0x0040) == 4
+    assert read_u64_le(teb, 0x0048) == 8
+    assert read_u64_le(teb, 0x0060) == 0x7FF0_0000
+    assert read_u32_le(teb, 0x0068) == 0
+    assert read_u32_le(teb, 0x1250) == STATUS_SUCCESS
+
+    // PEB64 exact offsets
+    let peb: [u8; 0x300] = [0; 0x300]
+    assert init_peb64(mut peb, 0x1_4000_0000, 0x7FF0_2000, 0x7FF0_3000, 4, 26100, 1, true) == STATUS_SUCCESS
+    assert peb[0x0002] == 1
+    assert read_u64_le(peb, 0x0010) == 0x1_4000_0000
+    assert read_u64_le(peb, 0x0018) == 0x7FF0_2000
+    assert read_u64_le(peb, 0x0020) == 0x7FF0_3000
+    assert read_u32_le(peb, 0x00B8) == 4
+    assert read_u32_le(peb, 0x0118) == 10
+    assert read_u32_le(peb, 0x011C) == 0
+    assert read_u16_le(peb, 0x0120) == 26100
+    assert read_u32_le(peb, 0x0128) == 2
+    assert read_u32_le(peb, 0x02C0) == 1
+
+    // RTL_USER_PROCESS_PARAMETERS exact offsets
+    let params: [u8; 0x90] = [0; 0x90]
+    let dir_s: UnicodeStringAbi = UnicodeStringAbi { length: 6, maximum_length: 8, pad0: 0, buffer: 0x2000 }
+    let img_s: UnicodeStringAbi = UnicodeStringAbi { length: 20, maximum_length: 22, pad0: 0, buffer: 0x2100 }
+    let cmd_s: UnicodeStringAbi = UnicodeStringAbi { length: 24, maximum_length: 26, pad0: 0, buffer: 0x2200 }
+    assert init_process_parameters64(mut params, dir_s, 0x44, img_s, cmd_s, 0x3000) == STATUS_SUCCESS
+    assert read_u16_le(params, 0x0038) == 6
+    assert read_u64_le(params, 0x0040) == 0x2000
+    assert read_u64_le(params, 0x0048) == 0x44
+    assert read_u16_le(params, 0x0060) == 20
+    assert read_u64_le(params, 0x0068) == 0x2100
+    assert read_u16_le(params, 0x0070) == 24
+    assert read_u64_le(params, 0x0078) == 0x2200
+    assert read_u64_le(params, 0x0080) == 0x3000
+}
+
+test "pe_user pdata binary search unwind info tls callbacks plan and export lookup" {
+    // Exact @repr(C, nopad) ABI sizes
+    assert std.mem.size_of<RuntimeFunction>() == 12
+    assert std.mem.size_of<UnwindInfoHeader>() == 4
+    assert std.mem.size_of<TlsDirectory64>() == 40
+
+    // Sorted .pdata with 3 RUNTIME_FUNCTION entries
+    let pdata: [u8; 36] = [0; 36]
+    // Entry 0: [0x1000, 0x1100) unwind=0x5000
+    write_u32_le(mut pdata, 0, 0x1000)
+    write_u32_le(mut pdata, 4, 0x1100)
+    write_u32_le(mut pdata, 8, 0x5000)
+    // Entry 1: [0x1200, 0x1400) unwind=0x5010
+    write_u32_le(mut pdata, 12, 0x1200)
+    write_u32_le(mut pdata, 16, 0x1400)
+    write_u32_le(mut pdata, 20, 0x5010)
+    // Entry 2: [0x2000, 0x2080) unwind=0x5020
+    write_u32_le(mut pdata, 24, 0x2000)
+    write_u32_le(mut pdata, 28, 0x2080)
+    write_u32_le(mut pdata, 32, 0x5020)
+
+    assert lookup_runtime_function(pdata, 0x0FFF) is .None
+    assert lookup_runtime_function(pdata, 0x1100) is .None
+    assert lookup_runtime_function(pdata, 0x1150) is .None
+    assert lookup_runtime_function(pdata, 0x2080) is .None
+    let .Some(rf0) = lookup_runtime_function(pdata, 0x1000) else { assert false; return }
+    assert rf0.begin_rva == 0x1000 && rf0.end_rva == 0x1100 && rf0.unwind_data_rva == 0x5000
+    let .Some(rf1) = lookup_runtime_function(pdata, 0x13FF) else { assert false; return }
+    assert rf1.unwind_data_rva == 0x5010
+    let .Some(rf2) = lookup_runtime_function(pdata, 0x207F) else { assert false; return }
+    assert rf2.unwind_data_rva == 0x5020
+
+    // UNWIND_INFO header parse (version=1, flags=1 EHANDLER, prolog=8, codes=2, frame_reg=5 rbp, off=32)
+    let ui: [u8; 4] = [0x09, 0x08, 0x02, 0x25]
+    let .Ok(uh) = parse_unwind_info_header(ui, 0) else { assert false; return }
+    assert UnwindInfoHeader.version(uh) == 1
+    assert UnwindInfoHeader.flags(uh) == 1
+    assert uh.size_of_prolog == 8 && uh.count_of_codes == 2
+    assert UnwindInfoHeader.frame_register(uh) == 5
+    assert UnwindInfoHeader.frame_offset(uh) == 32
+    let bad_ui: [u8; 4] = [0x03, 0, 0, 0]
+    assert parse_unwind_info_header(bad_ui, 0) is .Err(STATUS_INVALID_IMAGE_FORMAT)
+
+    // TLS directory (40 B) + callback table walk
+    let tls_buf: [u8; 64] = [0; 64]
+    write_u64_le(mut tls_buf, 0, 0x1_4000_6000)  // start_raw
+    write_u64_le(mut tls_buf, 8, 0x1_4000_6080)  // end_raw
+    write_u64_le(mut tls_buf, 16, 0x1_4000_6100) // index_va
+    write_u64_le(mut tls_buf, 24, 0x1_4000_6200) // callbacks_va
+    write_u32_le(mut tls_buf, 32, 0x20)          // zero_fill
+    write_u32_le(mut tls_buf, 36, 0x0030_0000)   // characteristics
+    write_u64_le(mut tls_buf, 40, 0x1_4000_1111) // cb 0
+    write_u64_le(mut tls_buf, 48, 0x1_4000_2222) // cb 1
+    write_u64_le(mut tls_buf, 56, 0)             // terminator
+    let .Ok(td) = parse_tls_directory64(tls_buf, 0) else { assert false; return }
+    assert td.start_raw == 0x1_4000_6000 && td.end_raw == 0x1_4000_6080 && td.zero_fill == 0x20
+    let cbs: [u64; 4] = [0; 4]
+    let .Ok(cb_cnt) = walk_tls_callbacks(tls_buf, 40, mut cbs) else { assert false; return }
+    assert cb_cnt == 2 && cbs[0] == 0x1_4000_1111 && cbs[1] == 0x1_4000_2222
+
+    // Synthetic PE32+ WINDOWS_CUI image with NX+ASLR+HIGH_ENTROPY_VA, .pdata, .tls, and export table
+    let img: [u8; 0x600] = [0; 0x600]
+    make_pe64_fixture(mut img)
+    let opt: u64 = 0x98
+    write_u16_le(mut img, opt + 68, IMAGE_SUBSYSTEM_WINDOWS_CUI)
+    write_u16_le(mut img, opt + 70, IMAGE_DLLCHAR_NX_COMPAT | IMAGE_DLLCHAR_DYNAMIC_BASE | IMAGE_DLLCHAR_HIGH_ENTROPY_VA)
+    write_u64_le(mut img, opt + 72, 0x0010_0000) // stack_reserve
+    write_u64_le(mut img, opt + 80, 0x0000_4000) // stack_commit
+    write_u64_le(mut img, opt + 88, 0x0020_0000) // heap_reserve
+    write_u64_le(mut img, opt + 96, 0x0000_2000) // heap_commit
+    // Export dir at RVA 0x1000 (file off 0x200), size 0x100
+    write_u32_le(mut img, opt + 112 + DIR_EXPORT * 8, 0x1000)
+    write_u32_le(mut img, opt + 112 + DIR_EXPORT * 8 + 4, 0x100)
+    // Exception dir (.pdata) & TLS dir
+    write_u32_le(mut img, opt + 112 + DIR_EXCEPTION * 8, 0x1400)
+    write_u32_le(mut img, opt + 112 + DIR_EXCEPTION * 8 + 4, 36)
+    write_u32_le(mut img, opt + 112 + DIR_TLS * 8, 0x1500)
+    write_u32_le(mut img, opt + 112 + DIR_TLS * 8 + 4, 40)
+    // Section 0 (.text) raw_size=0x200 at 0x200, virtual_size=0x200, RWX flags (RX)
+    write_u32_le(mut img, 0x188 + 8, 0x200)
+    write_u32_le(mut img, 0x188 + 36, IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE)
+
+    // Export directory at file offset 0x200 (RVA 0x1000)
+    write_u32_le(mut img, 0x200 + 20, 1)      // num_funcs
+    write_u32_le(mut img, 0x200 + 24, 1)      // num_names
+    write_u32_le(mut img, 0x200 + 28, 0x1040) // funcs RVA (off 0x240)
+    write_u32_le(mut img, 0x200 + 32, 0x1050) // names RVA (off 0x250)
+    write_u32_le(mut img, 0x200 + 36, 0x1060) // ords RVA  (off 0x260)
+    write_u32_le(mut img, 0x240, 0x10A0)      // exported fn RVA
+    write_u32_le(mut img, 0x250, 0x1070)      // name RVA (off 0x270)
+    write_u16_le(mut img, 0x260, 0)           // ordinal 0
+    // "Foo\0" at file off 0x270
+    img[0x270] = 'F'
+    img[0x271] = 'o'
+    img[0x272] = 'o'
+    img[0x273] = 0
+
+    let .Ok(plan) = plan_user_pe64(img, 0x7FF6_0000_0000) else { assert false; return }
+    assert plan.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CUI
+    assert plan.nx_compat && plan.dynamic_base && plan.high_entropy_va
+    assert plan.stack_reserve == 0x10_0000 && plan.stack_commit == 0x4000
+    assert plan.exception_rva == 0x1400 && plan.exception_size == 36
+    assert plan.tls_rva == 0x1500 && plan.tls_size == 40
+    assert plan.sections[0].readable && plan.sections[0].executable && !plan.sections[0].writable
+
+    // Export lookup hit & miss
+    let foo: [u8; 3] = ['F', 'o', 'o']
+    let bar: [u8; 3] = ['B', 'a', 'r']
+    assert find_user_export_rva(img, foo) is .Some(0x10A0)
+    assert find_user_export_rva(img, bar) is .None
+
+    // Reject non-GUI/CUI subsystem (e.g. NATIVE=1)
+    write_u16_le(mut img, opt + 68, 1)
+    assert plan_user_pe64(img, 0) is .Err(STATUS_INVALID_IMAGE_FORMAT)
+}
+
+test "kernel_abi context64 exception_record64 and kpcr header exact sizes and offsets" {
+    assert std.mem.size_of<Context64>() == 1232
+    assert std.mem.size_of<ExceptionRecord64>() == 152
+
+    // 16-byte CONTEXT alignment validation
+    assert validate_context64_alignment(0x1000) == STATUS_SUCCESS
+    assert validate_context64_alignment(0x1008) == STATUS_DATATYPE_MISALIGNMENT
+
+    // init_context64 exact WDK x64 offsets
+    let ctx_buf: [u8; 1232] = [0; 1232]
+    let tiny: [u8; 64] = [0; 64]
+    assert init_context64(mut tiny, CONTEXT_FULL, 1, 2, 0x202, 0x33, 0x2B) == STATUS_BUFFER_TOO_SMALL
+    assert init_context64(mut ctx_buf, CONTEXT_FULL, 0x1_4000_1234, 0x7FF0_FFF0, 0x202, 0x33, 0x2B) == STATUS_SUCCESS
+    assert read_u32_le(ctx_buf, 0x030) == CONTEXT_FULL
+    assert read_u32_le(ctx_buf, 0x034) == 0x1F80
+    assert read_u16_le(ctx_buf, 0x038) == 0x33
+    assert read_u16_le(ctx_buf, 0x042) == 0x2B
+    assert read_u32_le(ctx_buf, 0x044) == 0x202
+    assert read_u64_le(ctx_buf, 0x078) == 0
+    assert read_u64_le(ctx_buf, 0x098) == 0x7FF0_FFF0
+    assert read_u64_le(ctx_buf, 0x0F8) == 0x1_4000_1234
+
+    // init_exception_record64 exact 152 B layout
+    let exc_buf: [u8; 152] = [0; 152]
+    let params: [u64; 2] = [1, 0xDEAD_BEEF]
+    let .Ok(rec) = init_exception_record64(0xC000_0005, 0, 0x1_4000_5000, params, mut exc_buf) else {
+        assert false
+        return
+    }
+    assert rec.number_parameters == 2
+    assert read_u32_le(exc_buf, 0x00) == 0xC000_0005
+    assert read_u64_le(exc_buf, 0x10) == 0x1_4000_5000
+    assert read_u32_le(exc_buf, 0x18) == 2
+    assert read_u64_le(exc_buf, 0x20) == 1
+    assert read_u64_le(exc_buf, 0x28) == 0xDEAD_BEEF
+    let too_many: [u64; 16] = [0; 16]
+    assert init_exception_record64(0xC000_0005, 0, 0, too_many, mut exc_buf) is .Err(STATUS_INVALID_PARAMETER)
+
+    // init_kpcr_header64 exact offsets (GdtBase=0x00, TssBase=0x08, Self=0x18, CurrentPrcb=0x20, IdtBase=0x38, Irql=0x50, Prcb.CurrentThread=0x188)
+    let kpcr: [u8; 0x190] = [0; 0x190]
+    assert init_kpcr_header64(mut kpcr, 0xFFFF_F800_0000_1000, 0x2000, 0x3000, 0x4000, 0x5000, 2) == STATUS_SUCCESS
+    assert read_u64_le(kpcr, 0x00) == 0x2000
+    assert read_u64_le(kpcr, 0x08) == 0x3000
+    assert read_u64_le(kpcr, 0x18) == 0xFFFF_F800_0000_1000
+    assert read_u64_le(kpcr, 0x20) == 0xFFFF_F800_0000_1180
+    assert read_u64_le(kpcr, 0x38) == 0x4000
+    assert kpcr[0x50] == 2
+    assert read_u64_le(kpcr, 0x188) == 0x5000
+}
+
+test "unwind rtl_virtual_unwind all opcodes partial prolog machframe and 3-frame walk" {
+    let stack_base: u64 = 0x0000_0000_0010_0000
+    let stack: [u8; 0x1000] = [0; 0x1000]
+
+    // -----------------------------------------------------------------------
+    // 1. Single-frame unwind: PUSH_NONVOL(RBX), ALLOC_SMALL(0x28), ALLOC_LARGE(OpInfo=0, 0x100),
+    //    SAVE_NONVOL(RSI at +0x10), SET_FPREG(RBP, off=0x10)
+    // -----------------------------------------------------------------------
+    // Memory layout (relative to stack_base = 0x100000):
+    //   Caller return RIP at 0x100200 = 0x1_4000_2010
+    //   Saved RBX         at 0x1001F8 = 0xBBBB_BBBB_BBBB_BBBB
+    //   Frame RSP after allocs = 0x1001F8 - 0x28 - 0x100 = 0x1000D0
+    //   Establisher frame = 0x1000D0 -> RBP = 0x1000E0 (frame_off = 0x10)
+    //   Saved RSI at establisher + 0x10 = 0x1000E0 = 0x5555_5555_5555_5555
+    write_u64_le(mut stack, 0x200, 0x1_4000_2010)
+    write_u64_le(mut stack, 0x1F8, 0xBBBB_BBBB_BBBB_BBBB)
+    write_u64_le(mut stack, 0x0E0, 0x5555_5555_5555_5555)
+
+    // UNWIND_INFO stored at offset 0 (count = 7 codes):
+    //   idx 0: code_off=0x12, op=SET_FPREG (3)
+    //   idx 1..2: code_off=0x10, op=SAVE_NONVOL (4), info=RSI(6), disp/8=2 (0x10)
+    //   idx 3..4: code_off=0x0A, op=ALLOC_LARGE (1), info=0, size/8=0x20 (0x100)
+    //   idx 5: code_off=0x04, op=ALLOC_SMALL (2), info=4 -> (4*8+8)=0x28
+    //   idx 6: code_off=0x01, op=PUSH_NONVOL (0), info=RBX(3)
+    let uw1: [u8; 32] = [0; 32]
+    uw1[0] = 0x01          // version=1, flags=0
+    uw1[1] = 0x12          // size_of_prolog
+    uw1[2] = 7             // count_of_codes
+    uw1[3] = 0x15          // frame_off=1*16=0x10, frame_reg=5 (RBP)
+    uw1[4] = 0x12; uw1[5] = 0x03                       // SET_FPREG
+    uw1[6] = 0x10; uw1[7] = 0x64                       // SAVE_NONVOL RSI
+    write_u16_le(mut uw1, 8, 2)                        // disp = 2 * 8 = 0x10
+    uw1[10] = 0x0A; uw1[11] = 0x01                     // ALLOC_LARGE info=0
+    write_u16_le(mut uw1, 12, 0x20)                    // size = 0x20 * 8 = 0x100
+    uw1[14] = 0x04; uw1[15] = 0x42                     // ALLOC_SMALL info=4 -> 0x28
+    uw1[16] = 0x01; uw1[17] = 0x30                     // PUSH_NONVOL RBX
+
+    let ctx1: Context64 = Context64.zero()
+    ctx1.rip = 0x1_4000_1050
+    ctx1.rsp = stack_base + 0x050 // pretend sub-RSP moved further, SET_FPREG restores 0x1000D0
+    ctx1.rbp = stack_base + 0x0E0
+    let .Ok(caller_rip) = rtl_virtual_unwind(mut ctx1, stack, stack_base, uw1, 0, 0x50) else {
+        assert false; return
+    }
+    assert caller_rip == 0x1_4000_2010
+    assert ctx1.rsp == stack_base + 0x208
+    assert ctx1.rbx == 0xBBBB_BBBB_BBBB_BBBB
+    assert ctx1.rsi == 0x5555_5555_5555_5555
+
+    // -----------------------------------------------------------------------
+    // 2. Partial prolog skip: fault at code_offset=0x02 (only PUSH_NONVOL RBX executed)
+    // -----------------------------------------------------------------------
+    let ctx_p: Context64 = Context64.zero()
+    ctx_p.rip = 0x1_4000_1002
+    ctx_p.rsp = stack_base + 0x1F8
+    let .Ok(ret_p) = rtl_virtual_unwind(mut ctx_p, stack, stack_base, uw1, 0, 0x02) else {
+        assert false; return
+    }
+    assert ret_p == 0x1_4000_2010
+    assert ctx_p.rsp == stack_base + 0x208
+    assert ctx_p.rbx == 0xBBBB_BBBB_BBBB_BBBB
+
+    // -----------------------------------------------------------------------
+    // 3. UWOP_ALLOC_LARGE (OpInfo=1, 32-bit unscaled) + UWOP_PUSH_MACHFRAME (OpInfo=1 with errcode)
+    // -----------------------------------------------------------------------
+    let uw_m: [u8; 16] = [0; 16]
+    uw_m[0] = 0x01; uw_m[1] = 0x08; uw_m[2] = 4; uw_m[3] = 0
+    uw_m[4] = 0x08; uw_m[5] = 0x11 // ALLOC_LARGE OpInfo=1 (3 slots)
+    write_u16_le(mut uw_m, 6, 0x0080)
+    write_u16_le(mut uw_m, 8, 0x0000)
+    uw_m[10] = 0x02; uw_m[11] = 0x1A // PUSH_MACHFRAME OpInfo=1 (error code present)
+    // Stack at 0x100300 + 0x80 = 0x100380: [err, rip, cs, eflags, rsp, ss]
+    write_u64_le(mut stack, 0x380, 0x0000_0003) // errcode
+    write_u64_le(mut stack, 0x388, 0x1_4000_9999) // trap RIP
+    write_u64_le(mut stack, 0x390, 0x33) // CS
+    write_u64_le(mut stack, 0x398, 0x246) // EFLAGS
+    write_u64_le(mut stack, 0x3A0, stack_base + 0x800) // saved RSP
+    write_u64_le(mut stack, 0x3A8, 0x2B) // SS
+    let ctx_m: Context64 = Context64.zero()
+    ctx_m.rip = 0x1_4000_8000
+    ctx_m.rsp = stack_base + 0x300
+    let .Ok(trap_rip) = rtl_virtual_unwind(mut ctx_m, stack, stack_base, uw_m, 0, 0x20) else {
+        assert false; return
+    }
+    assert trap_rip == 0x1_4000_9999
+    assert ctx_m.seg_cs == 0x33 && ctx_m.seg_ss == 0x2B && ctx_m.e_flags == 0x246
+    assert ctx_m.rsp == stack_base + 0x800
+
+    // -----------------------------------------------------------------------
+    // 4. 3-frame walk_call_stack (Frame0 -> Frame1 -> Frame2 -> null)
+    // -----------------------------------------------------------------------
+    let base: u64 = 0x1_4000_0000
+    let img: [u8; 0x200] = [0; 0x200]
+    // Simple unwind info at 0x00: ALLOC_SMALL(0x20) (info=3 -> 3*8+8=0x20)
+    img[0] = 0x01; img[1] = 0x04; img[2] = 1; img[3] = 0
+    img[4] = 0x04; img[5] = 0x32
+    // Simple unwind info at 0x10: PUSH_NONVOL(RDI=7)
+    img[0x10] = 0x01; img[0x11] = 0x01; img[0x12] = 1; img[0x13] = 0
+    img[0x14] = 0x01; img[0x15] = 0x70
+    // Simple unwind info at 0x20: 0 codes (just ret)
+    img[0x20] = 0x01; img[0x21] = 0x00; img[0x22] = 0; img[0x23] = 0
+
+    let pdata3: [u8; 36] = [0; 36]
+    // Fn0: [0x1000, 0x1100) -> unwind 0x00
+    write_u32_le(mut pdata3, 0, 0x1000); write_u32_le(mut pdata3, 4, 0x1100); write_u32_le(mut pdata3, 8, 0x00)
+    // Fn1: [0x2000, 0x2100) -> unwind 0x10
+    write_u32_le(mut pdata3, 12, 0x2000); write_u32_le(mut pdata3, 16, 0x2100); write_u32_le(mut pdata3, 20, 0x10)
+    // Fn2: [0x3000, 0x3100) -> unwind 0x20
+    write_u32_le(mut pdata3, 24, 0x3000); write_u32_le(mut pdata3, 28, 0x3100); write_u32_le(mut pdata3, 32, 0x20)
+
+    // Stack layout starting at 0x100500:
+    //   Fn0 RSP = 0x100500, alloc 0x20 -> ret1 at 0x100520 = base + 0x2040
+    //   Fn1 RSP = 0x100528, push RDI (0x100528) -> ret2 at 0x100530 = base + 0x3020
+    //   Fn2 RSP = 0x100538, ret3 at 0x100538 = 0 (end of stack)
+    write_u64_le(mut stack, 0x520, base + 0x2040)
+    write_u64_le(mut stack, 0x528, 0x7777_7777_7777_7777)
+    write_u64_le(mut stack, 0x530, base + 0x3020)
+    write_u64_le(mut stack, 0x538, 0)
+
+    let wctx: Context64 = Context64.zero()
+    wctx.rip = base + 0x1030
+    wctx.rsp = stack_base + 0x500
+    let rips: [u64; 8] = [0; 8]
+    let .Ok(depth) = walk_call_stack(mut wctx, stack, stack_base, pdata3, img, base, mut rips) else {
+        assert false; return
+    }
+    assert depth == 3
+    assert rips[0] == base + 0x1030
+    assert rips[1] == base + 0x2040
+    assert rips[2] == base + 0x3020
+    assert wctx.rdi == 0x7777_7777_7777_7777
+}
+
+test "system_thread previous_mode probes access gating and lifecycle" {
+    // PreviousMode enum checks
+    assert PreviousMode.is_kernel(.KernelMode)
+    assert !PreviousMode.is_kernel(.UserMode)
+    assert PreviousMode.to_u8(.KernelMode) == 0
+    assert PreviousMode.to_u8(.UserMode) == 1
+
+    // Access gating with/without OBJ_FORCE_ACCESS_CHECK
+    assert should_skip_access_check(.KernelMode, 0)
+    assert !should_skip_access_check(.KernelMode, OBJ_FORCE_ACCESS_CHECK)
+    assert !should_skip_access_check(.UserMode, 0)
+    assert gate_access_for_mode(.KernelMode, 0, PROCESS_ALL_ACCESS, 0) is .Ok(PROCESS_ALL_ACCESS)
+    assert gate_access_for_mode(.KernelMode, OBJ_FORCE_ACCESS_CHECK, PROCESS_ALL_ACCESS, PROCESS_QUERY_INFORMATION) is .Err(STATUS_ACCESS_DENIED)
+    assert gate_access_for_mode(.UserMode, 0, PROCESS_QUERY_INFORMATION, PROCESS_ALL_ACCESS) is .Ok(PROCESS_QUERY_INFORMATION)
+    assert gate_access_for_mode(.UserMode, 0, PROCESS_TERMINATE, PROCESS_QUERY_INFORMATION) is .Err(STATUS_ACCESS_DENIED)
+
+    // ProbeForRead / ProbeForWrite
+    assert probe_for_read(0, 0, 8, .UserMode) == STATUS_SUCCESS
+    assert probe_for_read(0xFFFF_F800_0000_1000, 16, 8, .KernelMode) == STATUS_SUCCESS
+    assert probe_for_read(0xFFFF_F800_0000_1000, 16, 8, .UserMode) == STATUS_ACCESS_VIOLATION
+    assert probe_for_read(0x0000_0000_0010_0004, 16, 8, .UserMode) == STATUS_DATATYPE_MISALIGNMENT
+    assert probe_for_read(0, 16, 8, .UserMode) == STATUS_ACCESS_VIOLATION
+    assert probe_for_read(0x0000_7FFF_FFFE_FFF8, 16, 8, .UserMode) == STATUS_ACCESS_VIOLATION
+    assert probe_for_read(0x0000_0000_0010_0000, 64, 8, .UserMode) == STATUS_SUCCESS
+    // Write probe rejects read-only KUSER_SHARED_DATA page in UserMode, allows in KernelMode
+    assert probe_for_write(KUSER_SHARED_DATA_USER_VA + 0x100, 8, 8, .UserMode) == STATUS_ACCESS_VIOLATION
+    assert probe_for_write(KUSER_SHARED_DATA_USER_VA + 0x100, 8, 8, .KernelMode) == STATUS_SUCCESS
+    assert probe_for_write(0x0000_0000_0020_0000, 64, 8, .UserMode) == STATUS_SUCCESS
+
+    // PsCreateSystemThread / IoGetCurrentProcess / PsTerminateSystemThread
+    let ptbl: ProcessTable = ProcessTable.new()
+    let .Ok(sys_pid) = ProcessTable.create(mut ptbl, 0, 0, 1, 0, 1, 100) else {
+        assert false; return
+    }
+    assert sys_pid == SYSTEM_PROCESS_ID
+    assert io_get_current_process(ptbl, sys_pid) is .Some(0)
+    assert ps_get_current_process_id(sys_pid) == 4
+    let ttbl: ThreadTable = ThreadTable.new()
+    assert ps_create_system_thread(mut ptbl, mut ttbl, 0, 0, 0x1_4000_1000, 200) is .Err(STATUS_ACCESS_DENIED)
+    assert ps_create_system_thread(mut ptbl, mut ttbl, THREAD_ALL_ACCESS, 0, 0, 200) is .Err(STATUS_INVALID_PARAMETER)
+    assert ps_create_system_thread(mut ptbl, mut ttbl, THREAD_ALL_ACCESS, 999, 0x1_4000_1000, 200) is .Err(STATUS_INVALID_CID)
+    let .Ok(stid) = ps_create_system_thread(mut ptbl, mut ttbl, THREAD_ALL_ACCESS, 0, 0x1_4000_1000, 200) else {
+        assert false; return
+    }
+    assert ps_get_current_thread_id(stid) == stid
+    let .Some(ssl) = ThreadTable.find_slot_by_tid(ttbl, stid) else {
+        assert false; return
+    }
+    assert ttbl.slots[ssl].owner_pid == SYSTEM_PROCESS_ID && ttbl.slots[ssl].teb_address == 0
+    assert ps_terminate_system_thread(mut ttbl, .UserMode, stid, 0, 300) == STATUS_ACCESS_DENIED
+    assert ps_terminate_system_thread(mut ttbl, .KernelMode, stid, 0x12, 300) == STATUS_SUCCESS
+    assert ttbl.slots[ssl].state is .Terminated
+    assert ttbl.slots[ssl].exit_status == 0x12
+}

@@ -1,0 +1,491 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Per-process AddressSpace tracking CR3 root frame, sparse page mappings,
+// process isolation, W^X & canonical-range checks, and teardown frame
+// reclamation.
+//
+// Clean-room Blood port of `crates/north-mm/src/address_space.rs`.
+// Zero heap, pure Copy, modest inline capacity.
+
+namespace north_mm
+
+pub const AS_MAX_MAPPINGS: u64 = 64
+
+@derive(Copy, Eq, Show)
+pub enum AddressSpaceError {
+    Misaligned
+    RangeOverflow
+    NonCanonical
+    WxViolation
+    NotAllocated
+    MappingTableFull
+    AlreadyMapped
+    Unmapped
+    AccessDenied
+    InvalidRootFrame
+    AlreadyTornDown
+    OutOfSpace
+    TableFull
+    AllocationNotFound
+}
+
+fn map_vspace_error(err: VirtualSpaceError) -> AddressSpaceError {
+    match err {
+        .InvalidRange => .RangeOverflow,
+        .RangeOverflow => .RangeOverflow,
+        .InvalidAlignment => .Misaligned,
+        .OutOfSpace => .OutOfSpace,
+        .TableFull => .TableFull,
+        .AllocationNotFound => .AllocationNotFound,
+    }
+}
+
+@derive(Copy, Eq, Show, Default)
+pub struct PageMapping {
+    pub virtual_page: u64
+    pub physical_frame: u64
+    pub permissions: PagePermissions
+    pub used: bool
+}
+
+fn empty_mapping() -> PageMapping {
+    PageMapping {
+        virtual_page: 0,
+        physical_frame: 0,
+        permissions: PagePermissions {
+            user_accessible: false,
+            writable: false,
+            executable: false,
+        },
+        used: false,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct AddressSpace {
+    process_id: u32
+    cr3_root_frame: u64
+    enforce_wx: bool
+    torn_down: bool
+    virtual_space: VirtualSpaceAllocator
+    mappings: [PageMapping; 64]
+}
+
+pub fn AddressSpace.new(
+    process_id: u32,
+    cr3_root_frame: u64,
+    base_page: u64,
+    page_count: u64,
+    enforce_wx: bool,
+) -> Result<AddressSpace, AddressSpaceError> {
+    if cr3_root_frame == 0 {
+        return .Err(.InvalidRootFrame)
+    }
+    let base_addr = base_page * PAGE_SIZE
+    let byte_len = page_count * PAGE_SIZE
+    if page_count == 0 || base_addr / PAGE_SIZE != base_page || byte_len / PAGE_SIZE != page_count {
+        return .Err(.RangeOverflow)
+    }
+    if !is_canonical_range(base_addr, byte_len) {
+        return .Err(.NonCanonical)
+    }
+    let vs = match VirtualSpaceAllocator.new(base_page, page_count) {
+        .Ok(v) => v,
+        .Err(e) => return .Err(map_vspace_error(e)),
+    }
+    .Ok(AddressSpace {
+        process_id,
+        cr3_root_frame,
+        enforce_wx,
+        torn_down: false,
+        virtual_space: vs,
+        mappings: [empty_mapping(); 64],
+    })
+}
+
+pub fn AddressSpace.process_id(aspace: AddressSpace) -> u32 {
+    aspace.process_id
+}
+
+pub fn AddressSpace.cr3_root_frame(aspace: AddressSpace) -> u64 {
+    aspace.cr3_root_frame
+}
+
+pub fn AddressSpace.is_torn_down(aspace: AddressSpace) -> bool {
+    aspace.torn_down
+}
+
+pub fn AddressSpace.enforce_wx(aspace: AddressSpace) -> bool {
+    aspace.enforce_wx
+}
+
+pub fn AddressSpace.reserve_pages(
+    mut aspace: AddressSpace,
+    page_count: u64,
+    align_pages: u64,
+) -> Result<u64, AddressSpaceError> {
+    if aspace.torn_down {
+        return .Err(.AlreadyTornDown)
+    }
+    let base_page = match aspace.virtual_space.allocate(page_count, align_pages) {
+        .Ok(p) => p,
+        .Err(e) => return .Err(map_vspace_error(e)),
+    }
+    let addr = base_page * PAGE_SIZE
+    if addr / PAGE_SIZE != base_page {
+        return .Err(.RangeOverflow)
+    }
+    .Ok(addr)
+}
+
+pub fn AddressSpace.reserve_at_pages(
+    mut aspace: AddressSpace,
+    virtual_address: u64,
+    page_count: u64,
+) -> Result<u64, AddressSpaceError> {
+    if aspace.torn_down {
+        return .Err(.AlreadyTornDown)
+    }
+    if (virtual_address % PAGE_SIZE) != 0 {
+        return .Err(.Misaligned)
+    }
+    if page_count == 0 {
+        return .Err(.RangeOverflow)
+    }
+    let byte_len = page_count * PAGE_SIZE
+    if byte_len / PAGE_SIZE != page_count || !is_canonical_range(virtual_address, byte_len) {
+        return .Err(.NonCanonical)
+    }
+    match aspace.virtual_space.allocate_at(virtual_address >> PAGE_SHIFT, page_count) {
+        .Ok(()) => .Ok(virtual_address),
+        .Err(e) => .Err(map_vspace_error(e)),
+    }
+}
+
+pub fn AddressSpace.mapping_for_page(
+    aspace: AddressSpace,
+    virtual_page: u64,
+) -> Option<PageMapping> {
+    loop (i: u64 = 0) {
+        if i >= AS_MAX_MAPPINGS {
+            break .None
+        }
+        let m = aspace.mappings[i]
+        if m.used && m.virtual_page == virtual_page {
+            break .Some(m)
+        }
+        continue(i + 1)
+    }
+}
+
+fn free_mapping_slots(aspace: AddressSpace) -> u64 {
+    let count: u64 = 0
+    for i in 0..AS_MAX_MAPPINGS {
+        if !aspace.mappings[i].used {
+            count += 1
+        }
+    }
+    count
+}
+
+fn find_empty_mapping_slot(aspace: AddressSpace) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= AS_MAX_MAPPINGS {
+            break .None
+        }
+        if !aspace.mappings[i].used {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn AddressSpace.map_reserved_page(
+    mut aspace: AddressSpace,
+    virtual_address: u64,
+    physical_frame: u64,
+    perms: PagePermissions,
+) -> Result<(), AddressSpaceError> {
+    if aspace.torn_down {
+        return .Err(.AlreadyTornDown)
+    }
+    if (virtual_address % PAGE_SIZE) != 0 {
+        return .Err(.Misaligned)
+    }
+    if !is_canonical_address(virtual_address) {
+        return .Err(.NonCanonical)
+    }
+    if aspace.enforce_wx && perms.is_wx_violation() {
+        return .Err(.WxViolation)
+    }
+    let vpage = virtual_address >> PAGE_SHIFT
+    if !aspace.virtual_space.is_allocated(vpage, 1) {
+        return .Err(.NotAllocated)
+    }
+    if physical_frame == 0 {
+        return .Err(.AlreadyMapped)
+    }
+    if aspace.mapping_for_page(vpage) is .Some(_) {
+        return .Err(.AlreadyMapped)
+    }
+    let .Some(slot) = find_empty_mapping_slot(aspace) else {
+        return .Err(.MappingTableFull)
+    }
+    aspace.mappings[slot] = PageMapping {
+        virtual_page: vpage,
+        physical_frame,
+        permissions: perms,
+        used: true,
+    }
+    .Ok(())
+}
+
+/// Transactionally map a contiguous slice of physical frame numbers into an
+/// already-reserved virtual range. Validates every page before mutating.
+pub fn AddressSpace.map_reserved_pages(
+    mut aspace: AddressSpace,
+    virtual_address: u64,
+    frames: [u64],
+    perms: PagePermissions,
+) -> Result<(), AddressSpaceError> {
+    if aspace.torn_down {
+        return .Err(.AlreadyTornDown)
+    }
+    if (virtual_address % PAGE_SIZE) != 0 {
+        return .Err(.Misaligned)
+    }
+    let page_count = frames.len()
+    if page_count == 0 {
+        return .Err(.NotAllocated)
+    }
+    let byte_len = page_count * PAGE_SIZE
+    if !is_canonical_range(virtual_address, byte_len) {
+        return .Err(.NonCanonical)
+    }
+    if aspace.enforce_wx && perms.is_wx_violation() {
+        return .Err(.WxViolation)
+    }
+    let base_page = virtual_address >> PAGE_SHIFT
+    if !aspace.virtual_space.is_allocated(base_page, page_count) {
+        return .Err(.NotAllocated)
+    }
+    for i in 0..page_count {
+        if frames[i] == 0 {
+            return .Err(.AlreadyMapped)
+        }
+        if aspace.mapping_for_page(base_page + i) is .Some(_) {
+            return .Err(.AlreadyMapped)
+        }
+    }
+    if page_count > free_mapping_slots(aspace) {
+        return .Err(.MappingTableFull)
+    }
+    for i in 0..page_count {
+        let .Some(slot) = find_empty_mapping_slot(aspace) else {
+            return .Err(.MappingTableFull)
+        }
+        aspace.mappings[slot] = PageMapping {
+            virtual_page: base_page + i,
+            physical_frame: frames[i],
+            permissions: perms,
+            used: true,
+        }
+    }
+    .Ok(())
+}
+
+pub fn AddressSpace.protect_page(
+    mut aspace: AddressSpace,
+    virtual_address: u64,
+    new_perms: PagePermissions,
+) -> Result<PagePermissions, AddressSpaceError> {
+    if aspace.torn_down {
+        return .Err(.AlreadyTornDown)
+    }
+    if (virtual_address % PAGE_SIZE) != 0 {
+        return .Err(.Misaligned)
+    }
+    if !is_canonical_address(virtual_address) {
+        return .Err(.NonCanonical)
+    }
+    if aspace.enforce_wx && new_perms.is_wx_violation() {
+        return .Err(.WxViolation)
+    }
+    let vpage = virtual_address >> PAGE_SHIFT
+    let found: Option<u64> = loop (i: u64 = 0) {
+        if i >= AS_MAX_MAPPINGS {
+            break .None
+        }
+        let m = aspace.mappings[i]
+        if m.used && m.virtual_page == vpage {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let .Some(idx) = found else {
+        return .Err(.Unmapped)
+    }
+    let old = aspace.mappings[idx].permissions
+    aspace.mappings[idx].permissions = new_perms
+    .Ok(old)
+}
+
+pub fn AddressSpace.translate(aspace: AddressSpace, virtual_address: u64) -> Option<u64> {
+    if aspace.torn_down || !is_canonical_address(virtual_address) {
+        return .None
+    }
+    let vpage = virtual_address >> PAGE_SHIFT
+    let offset = virtual_address & PAGE_MASK
+    let m_opt = aspace.mapping_for_page(vpage)
+    if m_opt is .Some(m) {
+        .Some((m.physical_frame << PAGE_SHIFT) + offset)
+    } else {
+        .None
+    }
+}
+
+pub fn AddressSpace.unmap_page(
+    mut aspace: AddressSpace,
+    virtual_address: u64,
+) -> Result<u64, AddressSpaceError> {
+    if aspace.torn_down {
+        return .Err(.AlreadyTornDown)
+    }
+    if (virtual_address % PAGE_SIZE) != 0 {
+        return .Err(.Misaligned)
+    }
+    let vpage = virtual_address >> PAGE_SHIFT
+    let found: Option<u64> = loop (i: u64 = 0) {
+        if i >= AS_MAX_MAPPINGS {
+            break .None
+        }
+        let m = aspace.mappings[i]
+        if m.used && m.virtual_page == vpage {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let .Some(idx) = found else {
+        return .Err(.Unmapped)
+    }
+    let frame = aspace.mappings[idx].physical_frame
+    aspace.mappings[idx] = empty_mapping()
+    .Ok(frame)
+}
+
+/// Release an exact virtual reservation and clear all sparse mappings within it.
+/// Does NOT free physical frames (caller may own shared section frames).
+pub fn AddressSpace.unmap_and_free(
+    mut aspace: AddressSpace,
+    virtual_address: u64,
+    page_count: u64,
+) -> Result<u64, AddressSpaceError> {
+    if aspace.torn_down {
+        return .Err(.AlreadyTornDown)
+    }
+    if (virtual_address % PAGE_SIZE) != 0 || page_count == 0 {
+        return .Err(.Misaligned)
+    }
+    let base_page = virtual_address >> PAGE_SHIFT
+    let end_page = base_page + page_count
+    if end_page <= base_page {
+        return .Err(.RangeOverflow)
+    }
+    match aspace.virtual_space.free(base_page, page_count) {
+        .Ok(()) => {},
+        .Err(e) => return .Err(map_vspace_error(e)),
+    }
+    let removed: u64 = 0
+    for i in 0..AS_MAX_MAPPINGS {
+        let m = aspace.mappings[i]
+        if m.used && m.virtual_page >= base_page && m.virtual_page < end_page {
+            aspace.mappings[i] = empty_mapping()
+            removed += 1
+        }
+    }
+    .Ok(removed)
+}
+
+/// Tear down the process address space, reclaiming all mapped physical frames
+/// and the CR3 root frame into `frames`. Returns total frames reclaimed.
+pub fn AddressSpace.teardown(
+    mut aspace: AddressSpace,
+    mut frames: BitmapFrameAllocator,
+) -> Result<u64, AddressSpaceError> {
+    if aspace.torn_down {
+        return .Err(.AlreadyTornDown)
+    }
+    let reclaimed: u64 = 0
+    for i in 0..AS_MAX_MAPPINGS {
+        let m = aspace.mappings[i]
+        if m.used {
+            let paddr = m.physical_frame << PAGE_SHIFT
+            if frames.is_allocated(paddr) {
+                let _ = frames.free_one(paddr)
+                reclaimed += 1
+            }
+            aspace.mappings[i] = empty_mapping()
+        }
+    }
+    if aspace.cr3_root_frame != 0 {
+        let cr3_addr = aspace.cr3_root_frame << PAGE_SHIFT
+        if frames.is_allocated(cr3_addr) {
+            let _ = frames.free_one(cr3_addr)
+            reclaimed += 1
+        }
+        aspace.cr3_root_frame = 0
+    }
+    aspace.torn_down = true
+    .Ok(reclaimed)
+}
+
+pub fn AddressSpace.mapped_page_count(aspace: AddressSpace) -> u64 {
+    let count: u64 = 0
+    for i in 0..AS_MAX_MAPPINGS {
+        if aspace.mappings[i].used {
+            count += 1
+        }
+    }
+    count
+}
+
+pub fn AddressSpace.free_pages(aspace: AddressSpace) -> u64 {
+    aspace.virtual_space.free_pages()
+}
+
+pub fn AddressSpace.is_allocated(
+    aspace: AddressSpace,
+    base_page: u64,
+    page_count: u64,
+) -> bool {
+    aspace.virtual_space.is_allocated(base_page, page_count)
+}
+
+/// Verify strict physical isolation between two process address spaces:
+/// distinct CR3 root frames and zero shared private backing frames.
+pub fn address_spaces_isolated(a: AddressSpace, b: AddressSpace) -> bool {
+    if a.cr3_root_frame == b.cr3_root_frame && a.cr3_root_frame != 0 {
+        return false
+    }
+    loop (i: u64 = 0) {
+        if i >= AS_MAX_MAPPINGS {
+            break true
+        }
+        let ma = a.mappings[i]
+        if ma.used {
+            let collision = loop (j: u64 = 0) {
+                if j >= AS_MAX_MAPPINGS {
+                    break false
+                }
+                let mb = b.mappings[j]
+                if mb.used && mb.physical_frame == ma.physical_frame {
+                    break true
+                }
+                continue(j + 1)
+            }
+            if collision {
+                break false
+            }
+        }
+        continue(i + 1)
+    }
+}

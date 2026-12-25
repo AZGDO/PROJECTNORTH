@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// x86-64 SYSCALL/SYSRET MSR constants, value builders, and validators.
+
+namespace north_hal.syscall
+
+pub const IA32_EFER: u32 = 0xC000_0080
+pub const IA32_STAR: u32 = 0xC000_0081
+pub const IA32_LSTAR: u32 = 0xC000_0082
+pub const IA32_CSTAR: u32 = 0xC000_0083
+pub const IA32_SFMASK: u32 = 0xC000_0084
+
+// IA32_EFER bit definitions.
+pub const EFER_SCE: u64 = 1 << 0
+pub const EFER_LME: u64 = 1 << 8
+pub const EFER_LMA: u64 = 1 << 10
+pub const EFER_NXE: u64 = 1 << 11
+
+// RFLAGS bits commonly masked on SYSCALL entry via IA32_SFMASK.
+pub const SFMASK_TF: u64 = 1 << 8
+pub const SFMASK_IF: u64 = 1 << 9
+pub const SFMASK_DF: u64 = 1 << 10
+pub const SFMASK_AC: u64 = 1 << 18
+
+/// Default NT-safe SYSCALL RFLAGS mask: clear TF, IF, DF, and AC on entry.
+pub const DEFAULT_SFMASK: u64 = SFMASK_TF | SFMASK_IF | SFMASK_DF | SFMASK_AC
+
+/// Minimal proof SYSCALL RFLAGS mask (matches north-hal-x64 `syscall_proof_sfmask`).
+pub const PROOF_SFMASK: u64 = SFMASK_IF
+
+/// Build IA32_EFER with SCE and NXE enabled while preserving existing LME/LMA bits.
+pub fn efer_enable_syscall_nx(current_efer: u64) -> u64 {
+    current_efer | EFER_SCE | EFER_NXE
+}
+
+/// Build the full expected long-mode IA32_EFER value (SCE | LME | LMA | NXE).
+pub fn efer_long_mode_value() -> u64 {
+    EFER_SCE | EFER_LME | EFER_LMA | EFER_NXE
+}
+
+/// Build IA32_STAR with the SYSCALL CS selector in bits 47:32 and SYSRET base in bits 63:48.
+pub fn star_value(syscall_kernel_code: u16, sysret_base: u16) -> u64 {
+    (sysret_base.to_u64() << 48) | (syscall_kernel_code.to_u64() << 32)
+}
+
+/// Extract SYSCALL kernel CS selector from IA32_STAR.
+pub fn star_syscall_cs(star: u64) -> u16 {
+    ((star >> 32) & 0xFFFF).to_u16()
+}
+
+/// Extract SYSRET base selector from IA32_STAR.
+pub fn star_sysret_base(star: u64) -> u16 {
+    ((star >> 48) & 0xFFFF).to_u16()
+}
+
+/// Return the default kernel IA32_SFMASK clearing IF, TF, DF, and AC.
+pub fn sfmask_value(clear_if: bool, clear_tf: bool, clear_df: bool, clear_ac: bool) -> u64 {
+    let mask: u64 = 0
+    if clear_tf { mask |= SFMASK_TF }
+    if clear_if { mask |= SFMASK_IF }
+    if clear_df { mask |= SFMASK_DF }
+    if clear_ac { mask |= SFMASK_AC }
+    mask
+}
+
+/// Validate a canonical 64-bit kernel entry address for IA32_LSTAR.
+/// Must be non-zero, canonical, and in the upper half (or non-zero canonical for proof).
+pub fn is_valid_lstar(handler: u64) -> bool {
+    if handler == 0 {
+        return false
+    }
+    let sign_bit = handler & (1 << 47)
+    let canonical = if sign_bit == 0 {
+        handler & 0x0000_FFFF_FFFF_FFFF
+    } else {
+        handler | 0xFFFF_0000_0000_0000
+    }
+    canonical == handler
+}
+
+/// Validate IA32_STAR selector alignment and SYSRET GDT invariants:
+/// - low 32 bits must be 0
+/// - kernel CS must have RPL=0 and derive kernel SS = CS + 8
+/// - user SS = sysret_base + 8, user CS = sysret_base + 16 (matching GDT layout)
+pub fn validate_star(star: u64, expected_user_data: u16, expected_user_code: u16) -> bool {
+    if (star & 0xFFFF_FFFF) != 0 {
+        return false
+    }
+    let kcs = star_syscall_cs(star)
+    let sysret_base = star_sysret_base(star)
+    if kcs == 0 || (kcs & 3) != 0 {
+        return false
+    }
+    if (sysret_base & 3) != 0 {
+        return false
+    }
+    (sysret_base + 8 == expected_user_data) && (sysret_base + 16 == expected_user_code)
+}
+
+/// Validate IA32_EFER has long-mode active, SCE, and NXE set.
+pub fn validate_efer_syscall(efer: u64) -> bool {
+    let required = EFER_SCE | EFER_LME | EFER_LMA | EFER_NXE
+    (efer & required) == required
+}
+
+/// Validate IA32_SFMASK clears at least IF, TF, DF, and only sets defined RFLAGS bits.
+pub fn validate_sfmask(mask: u64) -> bool {
+    let required = SFMASK_IF | SFMASK_TF | SFMASK_DF
+    if (mask & required) != required {
+        return false
+    }
+    // High 32 bits of IA32_SFMASK are reserved zero in x86-64.
+    (mask >> 32) == 0
+}

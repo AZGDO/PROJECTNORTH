@@ -1,0 +1,1260 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap, freestanding read-only NTFS volume, MFT record, USA fixup,
+// attribute, $FILE_NAME, data-runlist, and resident/non-resident $DATA parser.
+
+namespace north_io
+
+pub const NTFS_SECTOR_SIZE: u64 = 512
+pub const MBR_TYPE_NTFS: u8 = 0x07
+pub const NTFS_BOOT_SIGNATURE: u16 = 0xAA55
+pub const NTFS_MFT_MAGIC: u32 = 0x454C_4946 // "FILE" LE
+pub const NTFS_INDX_MAGIC: u32 = 0x5844_4E49 // "INDX" LE
+
+pub const NTFS_INDEX_FLAG_LARGE: u8 = 0x01
+pub const NTFS_INDEX_ENTRY_NODE: u16 = 0x0001
+pub const NTFS_INDEX_ENTRY_END: u16 = 0x0002
+pub const NTFS_COLLATION_FILE_NAME: u32 = 1
+
+pub const NTFS_ROOT_DIR_RECORD: u64 = 5
+pub const NTFS_MFT_REF_MASK: u64 = 0x0000_FFFF_FFFF_FFFF
+pub const NTFS_MAX_PATH_DEPTH: u64 = 32
+pub const NTFS_MAX_BTREE_DEPTH: u64 = 16
+
+pub const NTFS_MFT_FLAG_IN_USE: u16 = 0x0001
+pub const NTFS_MFT_FLAG_DIRECTORY: u16 = 0x0002
+
+pub const NTFS_ATTR_STANDARD_INFORMATION: u32 = 0x10
+pub const NTFS_ATTR_ATTRIBUTE_LIST: u32 = 0x20
+pub const NTFS_ATTR_FILE_NAME: u32 = 0x30
+pub const NTFS_ATTR_DATA: u32 = 0x80
+pub const NTFS_ATTR_INDEX_ROOT: u32 = 0x90
+pub const NTFS_ATTR_INDEX_ALLOCATION: u32 = 0xA0
+pub const NTFS_ATTR_BITMAP: u32 = 0xB0
+pub const NTFS_ATTR_END: u32 = 0xFFFF_FFFF
+
+pub const NTFS_NAMESPACE_POSIX: u8 = 0
+pub const NTFS_NAMESPACE_WIN32: u8 = 1
+pub const NTFS_NAMESPACE_DOS: u8 = 2
+pub const NTFS_NAMESPACE_WIN32_AND_DOS: u8 = 3
+
+pub const NTFS_MAX_NAME_CHARS: u64 = 64
+pub const NTFS_STATUS_DISK_CORRUPT: u32 = 0xC000_0032
+
+@derive(Copy, Eq)
+pub struct NtfsVolume {
+    pub partition_lba: u64
+    pub total_sectors: u64
+    pub bytes_per_sector: u32
+    pub sectors_per_cluster: u32
+    pub bytes_per_cluster: u32
+    pub bytes_per_file_record: u32
+    pub bytes_per_index_block: u32
+    pub pad0: u32 = 0
+    pub mft_lcn: u64
+    pub mft_mirr_lcn: u64
+    pub volume_serial: u64
+}
+
+@derive(Copy, Eq)
+pub struct NtfsMftRecordHeader {
+    pub usa_offset: u16
+    pub usa_count: u16
+    pub sequence_number: u16
+    pub hard_link_count: u16
+    pub first_attr_offset: u16
+    pub flags: u16
+    pub bytes_used: u32
+    pub bytes_allocated: u32
+    pub pad0: u32 = 0
+    pub logfile_seq: u64
+    pub base_record_ref: u64
+    pub next_attr_id: u16
+    pub pad1: u16 = 0
+    pub record_number: u32
+}
+
+@derive(Copy, Eq)
+pub struct NtfsAttrView {
+    pub offset: u64
+    pub length: u64
+    pub attr_type: u32
+    pub non_resident: bool
+    pub name_len: u8
+    pub name_offset: u16
+    pub flags: u16
+    pub attr_id: u16
+    pub pad0: u32 = 0
+    pub value_offset: u64
+    pub value_length: u64
+    pub allocated_size: u64
+    pub starting_vcn: u64
+    pub ending_vcn: u64
+}
+
+@derive(Copy, Eq)
+pub struct NtfsFileNameInfo {
+    pub parent_ref: u64
+    pub created_100ns: u64
+    pub modified_100ns: u64
+    pub mft_changed_100ns: u64
+    pub accessed_100ns: u64
+    pub allocated_size: u64
+    pub data_size: u64
+    pub file_attributes: u32
+    pub reparse_value: u32
+    pub name_len: u8
+    pub name_space: u8
+    pub pad0: [u8; 6]
+    pub name_utf16: [u16; 64]
+}
+
+@derive(Copy, Eq)
+pub struct NtfsDataRun {
+    pub vcn_start: u64
+    pub cluster_count: u64
+    pub lcn: u64
+    pub is_sparse: bool
+    pub pad0: [u8; 7]
+}
+
+pub fn NtfsDataRun.empty() -> NtfsDataRun {
+    NtfsDataRun {
+        vcn_start: 0,
+        cluster_count: 0,
+        lcn: 0,
+        is_sparse: false,
+        pad0: [0; 7],
+    }
+}
+
+priv fn ntfs_is_pow2_u32(v: u32) -> bool {
+    v > 0 && (v & (v - 1)) == 0
+}
+
+priv fn has_ntfs_oem(vbr: [u8]) -> bool {
+    if vbr.len() < 11 {
+        return false
+    }
+    vbr[3] == 'N'
+        && vbr[4] == 'T'
+        && vbr[5] == 'F'
+        && vbr[6] == 'S'
+        && vbr[7] == ' '
+        && vbr[8] == ' '
+        && vbr[9] == ' '
+        && vbr[10] == ' '
+}
+
+priv fn decode_cluster_size_field(raw: u8, bpc: u32) -> Result<u32, u32> {
+    if raw == 0 {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    if raw < 128 {
+        // Positive count of clusters.
+        let count: u64 = raw.to_u64()
+        let bytes: u64 = count * bpc.to_u64()
+        if bytes == 0 || bytes > 16_777_216 {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        return .Ok(bytes.to_u32())
+    }
+    // Negative signed byte: 2^(-raw_signed) bytes.
+    let shift: u32 = (256 - raw.to_u32())
+    if shift < 9 || shift > 24 {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    .Ok(1 << shift)
+}
+
+priv fn parse_ntfs_vbr(disk: [u8], part_lba: u64, part_sectors: u64) -> Result<NtfsVolume, u32> {
+    let disk_sectors: u64 = disk.len() / NTFS_SECTOR_SIZE
+    if part_sectors == 0 || part_lba >= disk_sectors {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    if part_sectors > disk_sectors - part_lba {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let vbr_off: u64 = part_lba * NTFS_SECTOR_SIZE
+    if disk.len() - vbr_off < NTFS_SECTOR_SIZE {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let vbr: [u8] = disk[vbr_off..(vbr_off + NTFS_SECTOR_SIZE)]
+    if !has_ntfs_oem(vbr) {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    if read_u16_le(vbr, MBR_BOOT_SIGNATURE_OFFSET) != NTFS_BOOT_SIGNATURE {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let bps: u32 = read_u16_le(vbr, 11).to_u32()
+    if !ntfs_is_pow2_u32(bps) || bps < 512 || bps > 4096 {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let spc_raw: u8 = vbr[13]
+    let spc: u32 = if spc_raw == 0 {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    } else if spc_raw <= 128 {
+        if !ntfs_is_pow2_u32(spc_raw.to_u32()) {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        spc_raw.to_u32()
+    } else {
+        // Negative shift encoding: sectors_per_cluster = 2^(-raw_signed)
+        let shift: u32 = 256 - spc_raw.to_u32()
+        if shift > 24 {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let bpc_try: u64 = 1u64 << shift.to_u64()
+        if bpc_try > 16_777_216 || bpc_try < bps.to_u64() {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        (bpc_try / bps.to_u64()).to_u32()
+    }
+    let bpc_64: u64 = bps.to_u64() * spc.to_u64()
+    if bpc_64 == 0 || bpc_64 > 16_777_216 {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let bpc: u32 = bpc_64.to_u32()
+
+    let total_sectors: u64 = read_u64_le(vbr, 0x28)
+    let mft_lcn: u64 = read_u64_le(vbr, 0x30)
+    let mft_mirr_lcn: u64 = read_u64_le(vbr, 0x38)
+    let bytes_per_file_record: u32 = decode_cluster_size_field(vbr[0x40], bpc)?
+    let bytes_per_index_block: u32 = decode_cluster_size_field(vbr[0x44], bpc)?
+    let volume_serial: u64 = read_u64_le(vbr, 0x48)
+
+    let max_sectors_in_part: u64 = part_sectors
+    if total_sectors == 0 || total_sectors > max_sectors_in_part {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let total_clusters: u64 = total_sectors / spc.to_u64()
+    if total_clusters == 0 || mft_lcn >= total_clusters || mft_mirr_lcn >= total_clusters {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    if bytes_per_file_record < 512 || bytes_per_file_record > 65_536 {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+
+    .Ok(NtfsVolume {
+        partition_lba: part_lba,
+        total_sectors: total_sectors,
+        bytes_per_sector: bps,
+        sectors_per_cluster: spc,
+        bytes_per_cluster: bpc,
+        bytes_per_file_record: bytes_per_file_record,
+        bytes_per_index_block: bytes_per_index_block,
+        pad0: 0,
+        mft_lcn: mft_lcn,
+        mft_mirr_lcn: mft_mirr_lcn,
+        volume_serial: volume_serial,
+    })
+}
+
+/// Mounts a read-only NTFS volume from either a VBR at LBA 0 or an MBR partition (`0x07`).
+pub fn ntfs_mount(disk: [u8]) -> Result<NtfsVolume, u32> {
+    if disk.len() < NTFS_SECTOR_SIZE {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    if read_u16_le(disk, MBR_BOOT_SIGNATURE_OFFSET) != NTFS_BOOT_SIGNATURE {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let disk_sectors: u64 = disk.len() / NTFS_SECTOR_SIZE
+    if has_ntfs_oem(disk[0..NTFS_SECTOR_SIZE]) {
+        return parse_ntfs_vbr(disk, 0, disk_sectors)
+    }
+    for i in 0..4 {
+        let p_off: u64 = MBR_PARTITION_TABLE_OFFSET + i * 16
+        if disk[p_off + 4] == MBR_TYPE_NTFS {
+            let start_lba: u64 = read_u32_le(disk, p_off + 8).to_u64()
+            let sector_count: u64 = read_u32_le(disk, p_off + 12).to_u64()
+            if start_lba > 0 && sector_count > 0 {
+                return parse_ntfs_vbr(disk, start_lba, sector_count)
+            }
+        }
+    }
+    .Err(NTFS_STATUS_DISK_CORRUPT)
+}
+
+/// Validates and applies the NTFS Update Sequence Array (USA) multi-sector fixup in place.
+/// Validates ALL sector trailers before mutating any byte.
+pub fn ntfs_apply_usa_fixup(mut record: [u8], sector_size: u64) -> Result<(), u32> {
+    if sector_size < 512 || (sector_size & (sector_size - 1)) != 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let rlen: u64 = record.len()
+    if rlen < 48 {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let usa_off: u64 = read_u16_le(record, 4).to_u64()
+    let usa_count: u64 = read_u16_le(record, 6).to_u64()
+    if usa_count < 2 || usa_off < 40 {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    if usa_off > rlen || usa_count * 2 > rlen - usa_off {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let sectors: u64 = usa_count - 1
+    if sectors > rlen / sector_size {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let seq: u16 = read_u16_le(record, usa_off)
+    // Pass 1: verify every sector ends with the update sequence number.
+    for i in 0..sectors {
+        let tail_off: u64 = (i + 1) * sector_size - 2
+        if read_u16_le(record, tail_off) != seq {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+    }
+    // Pass 2: restore saved original trailer bytes.
+    for i in 0..sectors {
+        let tail_off: u64 = (i + 1) * sector_size - 2
+        let orig: u16 = read_u16_le(record, usa_off + 2 + i * 2)
+        write_u16_le(mut record, tail_off, orig)
+    }
+    .Ok(())
+}
+
+/// Parses an MFT record header (`"FILE"` magic).
+pub fn ntfs_parse_mft_header(record: [u8]) -> Result<NtfsMftRecordHeader, u32> {
+    let rlen: u64 = record.len()
+    if rlen < 48 {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    if read_u32_le(record, 0) != NTFS_MFT_MAGIC {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let usa_off: u16 = read_u16_le(record, 4)
+    let usa_count: u16 = read_u16_le(record, 6)
+    let lsn: u64 = read_u64_le(record, 8)
+    let seq: u16 = read_u16_le(record, 16)
+    let links: u16 = read_u16_le(record, 18)
+    let first_attr: u16 = read_u16_le(record, 20)
+    let flags: u16 = read_u16_le(record, 22)
+    let bytes_used: u32 = read_u32_le(record, 24)
+    let bytes_alloc: u32 = read_u32_le(record, 28)
+    let base_ref: u64 = read_u64_le(record, 32)
+    let next_attr_id: u16 = read_u16_le(record, 40)
+    let rec_num: u32 = if usa_off >= 48 { read_u32_le(record, 44) } else { 0 }
+
+    if first_attr.to_u64() < 42 || first_attr.to_u64() >= rlen {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    if bytes_used.to_u64() < first_attr.to_u64()
+        || bytes_used > bytes_alloc
+        || bytes_alloc.to_u64() > rlen
+    {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+
+    .Ok(NtfsMftRecordHeader {
+        usa_offset: usa_off,
+        usa_count: usa_count,
+        sequence_number: seq,
+        hard_link_count: links,
+        first_attr_offset: first_attr,
+        flags: flags,
+        bytes_used: bytes_used,
+        bytes_allocated: bytes_alloc,
+        pad0: 0,
+        logfile_seq: lsn,
+        base_record_ref: base_ref,
+        next_attr_id: next_attr_id,
+        pad1: 0,
+        record_number: rec_num,
+    })
+}
+
+/// Walks attributes starting at `start_off` until `attr_type` is found or `0xFFFFFFFF` end marker.
+pub fn ntfs_find_attribute(
+    record: [u8],
+    attr_type: u32,
+    start_off: u64,
+) -> Result<Option<NtfsAttrView>, u32> {
+    let rlen: u64 = record.len()
+    loop (off: u64 = start_off) {
+        if off > rlen || rlen - off < 4 {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let cur_type: u32 = read_u32_le(record, off)
+        if cur_type == NTFS_ATTR_END {
+            return .Ok(.None)
+        }
+        if rlen - off < 16 {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let attr_len: u64 = read_u32_le(record, off + 4).to_u64()
+        if attr_len < 16 || attr_len > rlen - off {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let non_res: bool = record[off + 8] != 0
+        let name_len: u8 = record[off + 9]
+        let name_off: u16 = read_u16_le(record, off + 10)
+        let flags: u16 = read_u16_le(record, off + 12)
+        let attr_id: u16 = read_u16_le(record, off + 14)
+
+        if cur_type == attr_type {
+            if !non_res {
+                if attr_len < 24 {
+                    return .Err(NTFS_STATUS_DISK_CORRUPT)
+                }
+                let val_len: u64 = read_u32_le(record, off + 16).to_u64()
+                let val_rel: u64 = read_u16_le(record, off + 20).to_u64()
+                if val_rel > attr_len || val_len > attr_len - val_rel {
+                    return .Err(NTFS_STATUS_DISK_CORRUPT)
+                }
+                return .Ok(.Some(NtfsAttrView {
+                    offset: off,
+                    length: attr_len,
+                    attr_type: cur_type,
+                    non_resident: false,
+                    name_len: name_len,
+                    name_offset: name_off,
+                    flags: flags,
+                    attr_id: attr_id,
+                    pad0: 0,
+                    value_offset: off + val_rel,
+                    value_length: val_len,
+                    allocated_size: val_len,
+                    starting_vcn: 0,
+                    ending_vcn: 0,
+                }))
+            }
+            if attr_len < 64 {
+                return .Err(NTFS_STATUS_DISK_CORRUPT)
+            }
+            let start_vcn: u64 = read_u64_le(record, off + 16)
+            let end_vcn: u64 = read_u64_le(record, off + 24)
+            let runs_rel: u64 = read_u16_le(record, off + 32).to_u64()
+            let alloc_sz: u64 = read_u64_le(record, off + 40)
+            let data_sz: u64 = read_u64_le(record, off + 48)
+            if runs_rel >= attr_len {
+                return .Err(NTFS_STATUS_DISK_CORRUPT)
+            }
+            return .Ok(.Some(NtfsAttrView {
+                offset: off,
+                length: attr_len,
+                attr_type: cur_type,
+                non_resident: true,
+                name_len: name_len,
+                name_offset: name_off,
+                flags: flags,
+                attr_id: attr_id,
+                pad0: 0,
+                value_offset: off + runs_rel,
+                value_length: data_sz,
+                allocated_size: alloc_sz,
+                starting_vcn: start_vcn,
+                ending_vcn: end_vcn,
+            }))
+        }
+        continue(off + attr_len)
+    }
+}
+
+/// Parses a resident `$FILE_NAME` (`0x30`) attribute payload.
+pub fn ntfs_parse_file_name(attr_payload: [u8]) -> Result<NtfsFileNameInfo, u32> {
+    if attr_payload.len() < 66 {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let name_len_u8: u8 = attr_payload[64]
+    let name_len: u64 = name_len_u8.to_u64()
+    if name_len > NTFS_MAX_NAME_CHARS {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    if 66 + name_len * 2 > attr_payload.len() {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let units: [u16; 64] = [0; 64]
+    for i in 0..name_len {
+        units[i] = read_u16_le(attr_payload, 66 + i * 2)
+    }
+    .Ok(NtfsFileNameInfo {
+        parent_ref: read_u64_le(attr_payload, 0),
+        created_100ns: read_u64_le(attr_payload, 8),
+        modified_100ns: read_u64_le(attr_payload, 16),
+        mft_changed_100ns: read_u64_le(attr_payload, 24),
+        accessed_100ns: read_u64_le(attr_payload, 32),
+        allocated_size: read_u64_le(attr_payload, 40),
+        data_size: read_u64_le(attr_payload, 48),
+        file_attributes: read_u32_le(attr_payload, 56),
+        reparse_value: read_u32_le(attr_payload, 60),
+        name_len: name_len_u8,
+        name_space: attr_payload[65],
+        pad0: [0; 6],
+        name_utf16: units,
+    })
+}
+
+/// Decodes NTFS non-resident data runs with signed delta-LCN and sparse-run support.
+pub fn ntfs_decode_data_runs(runs: [u8], mut out: [NtfsDataRun]) -> Result<u64, u32> {
+    let rlen: u64 = runs.len()
+    let max_out: u64 = out.len()
+    let cur_lcn: i64 = 0
+    let cur_vcn: u64 = 0
+    let count: u64 = 0
+
+    loop (pos: u64 = 0) {
+        if pos >= rlen {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let header: u8 = runs[pos]
+        if header == 0 {
+            return .Ok(count)
+        }
+        let len_bytes: u64 = (header & 0x0F).to_u64()
+        let off_bytes: u64 = (header >> 4).to_u64()
+        if len_bytes == 0 || len_bytes > 8 || off_bytes > 8 {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        if rlen - pos < 1 + len_bytes + off_bytes {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let run_len: u64 = 0
+        for i in 0..len_bytes {
+            run_len |= runs[pos + 1 + i].to_u64() << (i * 8)
+        }
+        if run_len == 0 {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        if count >= max_out {
+            return .Err(STATUS_BUFFER_TOO_SMALL)
+        }
+
+        let sparse: bool = off_bytes == 0
+        let run_lcn: u64 = 0
+        if !sparse {
+            let off_start: u64 = pos + 1 + len_bytes
+            let raw_delta: u64 = 0
+            for i in 0..off_bytes {
+                raw_delta |= runs[off_start + i].to_u64() << (i * 8)
+            }
+            // Sign-extend if MSB of the `off_bytes` value is set.
+            if off_bytes < 8 && (runs[off_start + off_bytes - 1] & 0x80) != 0 {
+                let sign_mask: u64 = 0xFFFF_FFFF_FFFF_FFFF << (off_bytes * 8)
+                raw_delta |= sign_mask
+            }
+            let delta: i64 = raw_delta.to_i64()
+            // Strict signed overflow / negative LCN check.
+            if delta >= 0 {
+                let mag: u64 = delta.to_u64()
+                let max_lcn: u64 = 0x7FFF_FFFF_FFFF_FFFF
+                if cur_lcn.to_u64() > max_lcn - mag {
+                    return .Err(NTFS_STATUS_DISK_CORRUPT)
+                }
+                cur_lcn = (cur_lcn.to_u64() + mag).to_i64()
+            } else {
+                // Convert negative delta safely using wrapping two's complement negate.
+                let neg_mag: u64 = (raw_delta ^ 0xFFFF_FFFF_FFFF_FFFF) + 1
+                if neg_mag > cur_lcn.to_u64() {
+                    return .Err(NTFS_STATUS_DISK_CORRUPT)
+                }
+                cur_lcn = (cur_lcn.to_u64() - neg_mag).to_i64()
+            }
+            run_lcn = cur_lcn.to_u64()
+        }
+
+        let max_u64: u64 = 0xFFFF_FFFF_FFFF_FFFF
+        if cur_vcn > max_u64 - run_len {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        out[count] = NtfsDataRun {
+            vcn_start: cur_vcn,
+            cluster_count: run_len,
+            lcn: run_lcn,
+            is_sparse: sparse,
+            pad0: [0; 7],
+        }
+        count += 1
+        cur_vcn += run_len
+        continue(pos + 1 + len_bytes + off_bytes)
+    }
+}
+
+/// Reads bytes from a resident NTFS attribute inside `record`.
+pub fn ntfs_read_resident_data(
+    record: [u8],
+    attr: NtfsAttrView,
+    offset: u64,
+    mut out: [u8],
+) -> Result<u64, u32> {
+    if attr.non_resident {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if attr.value_offset > record.len() || attr.value_length > record.len() - attr.value_offset {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    if offset >= attr.value_length || out.len() == 0 {
+        return .Ok(0)
+    }
+    let avail: u64 = attr.value_length - offset
+    let n: u64 = if out.len() < avail { out.len() } else { avail }
+    for i in 0..n {
+        out[i] = record[attr.value_offset + offset + i]
+    }
+    .Ok(n)
+}
+
+/// Reads bytes from a non-resident NTFS `$DATA` stream via decoded `runs`.
+/// Sparse runs emit zero bytes; allocated runs read directly from `disk`.
+pub fn ntfs_read_nonresident_data(
+    disk: [u8],
+    vol: NtfsVolume,
+    runs: [NtfsDataRun],
+    data_size: u64,
+    offset: u64,
+    mut out: [u8],
+) -> Result<u64, u32> {
+    if offset >= data_size || out.len() == 0 {
+        return .Ok(0)
+    }
+    let remaining_file: u64 = data_size - offset
+    let target: u64 = if out.len() < remaining_file { out.len() } else { remaining_file }
+    let bpc: u64 = vol.bytes_per_cluster.to_u64()
+    let part_byte_base: u64 = vol.partition_lba * vol.bytes_per_sector.to_u64()
+
+    let skip: u64 = offset
+    let copied: u64 = 0
+    let run_count: u64 = runs.len()
+    for r in 0..run_count {
+        let run: NtfsDataRun = runs[r]
+        let run_bytes: u64 = run.cluster_count * bpc
+        if skip >= run_bytes {
+            skip -= run_bytes
+            continue
+        }
+        let in_run_off: u64 = skip
+        skip = 0
+        let avail: u64 = run_bytes - in_run_off
+        let need: u64 = target - copied
+        let n: u64 = if need < avail { need } else { avail }
+        if run.is_sparse {
+            for i in 0..n {
+                out[copied + i] = 0
+            }
+        } else {
+            let disk_off: u64 = part_byte_base + run.lcn * bpc + in_run_off
+            if disk_off > disk.len() || disk.len() - disk_off < n {
+                return .Err(NTFS_STATUS_DISK_CORRUPT)
+            }
+            for i in 0..n {
+                out[copied + i] = disk[disk_off + i]
+            }
+        }
+        copied += n
+        if copied >= target {
+            return .Ok(copied)
+        }
+    }
+    .Ok(copied)
+}
+
+// ---------------------------------------------------------------------------
+// NTFS Directory Index ($INDEX_ROOT 0x90 / $INDEX_ALLOCATION 0xA0 INDX)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct NtfsIndexRoot {
+    pub attr_type: u32
+    pub collation_rule: u32
+    pub index_block_size: u32
+    pub clusters_per_index_block: u8
+    pub flags: u8
+    pub pad0: u16 = 0
+    pub entries_offset: u64
+    pub entries_end: u64
+    pub is_large: bool
+    pub pad1: [u8; 7]
+}
+
+@derive(Copy, Eq)
+pub struct NtfsIndxHeader {
+    pub usa_offset: u16
+    pub usa_count: u16
+    pub pad0: u32 = 0
+    pub logfile_seq: u64
+    pub vcn: u64
+    pub entries_offset: u64
+    pub entries_end: u64
+    pub flags: u8
+    pub pad1: [u8; 7]
+}
+
+@derive(Copy, Eq)
+pub struct NtfsIndexLookup {
+    pub found: bool
+    pub has_subnode: bool
+    pub pad0: [u8; 6]
+    pub mft_ref: u64
+    pub subnode_vcn: u64
+    pub file_name: NtfsFileNameInfo
+}
+
+priv fn ntfs_empty_file_name() -> NtfsFileNameInfo {
+    NtfsFileNameInfo {
+        parent_ref: 0,
+        created_100ns: 0,
+        modified_100ns: 0,
+        mft_changed_100ns: 0,
+        accessed_100ns: 0,
+        allocated_size: 0,
+        data_size: 0,
+        file_attributes: 0,
+        reparse_value: 0,
+        name_len: 0,
+        name_space: 0,
+        pad0: [0; 6],
+        name_utf16: [0; 64],
+    }
+}
+
+priv fn ntfs_upcase_u16(c: u16) -> u16 {
+    if c >= 'a' && c <= 'z' {
+        c - 32
+    } else {
+        c
+    }
+}
+
+/// Case-insensitive UTF-16LE ordering: `<0` if left < right, `0` if equal, `>0` if left > right.
+priv fn ntfs_cmp_utf16_ci(left: [u16], right: [u16]) -> i32 {
+    let l: u64 = left.len()
+    let r: u64 = right.len()
+    let n: u64 = if l < r { l } else { r }
+    for i in 0..n {
+        let a: u16 = ntfs_upcase_u16(left[i])
+        let b: u16 = ntfs_upcase_u16(right[i])
+        if a < b {
+            return -1
+        }
+        if a > b {
+            return 1
+        }
+    }
+    if l < r {
+        -1
+    } else if l > r {
+        1
+    } else {
+        0
+    }
+}
+
+/// Parses a resident `$INDEX_ROOT` (`0x90`) attribute payload.
+pub fn ntfs_parse_index_root(payload: [u8]) -> Result<NtfsIndexRoot, u32> {
+    if payload.len() < 32 {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let attr_type: u32 = read_u32_le(payload, 0)
+    let collation: u32 = read_u32_le(payload, 4)
+    let block_size: u32 = read_u32_le(payload, 8)
+    let cpb: u8 = payload[12]
+
+    // INDEX_HEADER starts at offset 16.
+    let hdr_base: u64 = 16
+    let ent_rel: u64 = read_u32_le(payload, hdr_base + 0).to_u64()
+    let total_len: u64 = read_u32_le(payload, hdr_base + 4).to_u64()
+    let flags: u8 = payload[hdr_base + 12]
+    if ent_rel < 16 || total_len < ent_rel || total_len > payload.len() - hdr_base {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    .Ok(NtfsIndexRoot {
+        attr_type: attr_type,
+        collation_rule: collation,
+        index_block_size: block_size,
+        clusters_per_index_block: cpb,
+        flags: flags,
+        pad0: 0,
+        entries_offset: hdr_base + ent_rel,
+        entries_end: hdr_base + total_len,
+        is_large: (flags & NTFS_INDEX_FLAG_LARGE) != 0,
+        pad1: [0; 7],
+    })
+}
+
+/// Validates `"INDX"` magic, applies atomic two-pass USA fixup, and parses the index header.
+pub fn ntfs_parse_indx_record(mut block: [u8], sector_size: u64) -> Result<NtfsIndxHeader, u32> {
+    if block.len() < 40 {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    if read_u32_le(block, 0) != NTFS_INDX_MAGIC {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    ntfs_apply_usa_fixup(mut block, sector_size)?
+
+    let usa_off: u16 = read_u16_le(block, 4)
+    let usa_count: u16 = read_u16_le(block, 6)
+    let lsn: u64 = read_u64_le(block, 8)
+    let vcn: u64 = read_u64_le(block, 16)
+
+    // INDEX_HEADER starts at offset 24.
+    let hdr_base: u64 = 24
+    let ent_rel: u64 = read_u32_le(block, hdr_base + 0).to_u64()
+    let total_len: u64 = read_u32_le(block, hdr_base + 4).to_u64()
+    let flags: u8 = block[hdr_base + 12]
+    if ent_rel < 16 || total_len < ent_rel || total_len > block.len() - hdr_base {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    .Ok(NtfsIndxHeader {
+        usa_offset: usa_off,
+        usa_count: usa_count,
+        pad0: 0,
+        logfile_seq: lsn,
+        vcn: vcn,
+        entries_offset: hdr_base + ent_rel,
+        entries_end: hdr_base + total_len,
+        flags: flags,
+        pad1: [0; 7],
+    })
+}
+
+/// Searches sorted NTFS index entries (from `$INDEX_ROOT` or an `INDX` block)
+/// for `target_utf16` case-insensitively. Handles `END` (`0x02`) and `SUBNODE` (`0x01`):
+/// on miss, if a B-tree subnode VCN should be traversed, returns `found = false,
+/// has_subnode = true, subnode_vcn = <child VCN>`.
+pub fn ntfs_find_in_index(
+    entries_buf: [u8],
+    entries_offset: u64,
+    entries_end: u64,
+    target_utf16: [u16],
+) -> Result<NtfsIndexLookup, u32> {
+    if entries_offset > entries_end || entries_end > entries_buf.len() {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    loop (off: u64 = entries_offset) {
+        if off > entries_end || entries_end - off < 16 {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let mft_ref: u64 = read_u64_le(entries_buf, off)
+        let entry_len: u64 = read_u16_le(entries_buf, off + 8).to_u64()
+        let key_len: u64 = read_u16_le(entries_buf, off + 10).to_u64()
+        let flags: u16 = read_u16_le(entries_buf, off + 12)
+        if entry_len < 16 || entry_len > entries_end - off {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let has_node: bool = (flags & NTFS_INDEX_ENTRY_NODE) != 0
+        let is_end: bool = (flags & NTFS_INDEX_ENTRY_END) != 0
+
+        if has_node && entry_len < 24 {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let sub_vcn: u64 = if has_node {
+            read_u64_le(entries_buf, off + entry_len - 8)
+        } else {
+            0
+        }
+
+        if is_end {
+            return .Ok(NtfsIndexLookup {
+                found: false,
+                has_subnode: has_node,
+                pad0: [0; 6],
+                mft_ref: 0,
+                subnode_vcn: sub_vcn,
+                file_name: ntfs_empty_file_name(),
+            })
+        }
+
+        let min_for_key: u64 = 16 + key_len + (if has_node { 8 } else { 0 })
+        if min_for_key > entry_len {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let fn_info: NtfsFileNameInfo = ntfs_parse_file_name(entries_buf[(off + 16)..(off + 16 + key_len)])?
+        let nlen: u64 = fn_info.name_len.to_u64()
+        let cmp: i32 = ntfs_cmp_utf16_ci(target_utf16, fn_info.name_utf16[0..nlen])
+        if cmp == 0 {
+            return .Ok(NtfsIndexLookup {
+                found: true,
+                has_subnode: has_node,
+                pad0: [0; 6],
+                mft_ref: mft_ref,
+                subnode_vcn: sub_vcn,
+                file_name: fn_info,
+            })
+        }
+        if cmp < 0 {
+            // Sorted B-tree: if this entry has a left subnode, caller descends there.
+            return .Ok(NtfsIndexLookup {
+                found: false,
+                has_subnode: has_node,
+                pad0: [0; 6],
+                mft_ref: 0,
+                subnode_vcn: sub_vcn,
+                file_name: ntfs_empty_file_name(),
+            })
+        }
+        continue(off + entry_len)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end NTFS MFT record reader & nested path lookup
+// ---------------------------------------------------------------------------
+
+/// Reads MFT record `mft_index` via `mft_runs` (or contiguous `vol.mft_lcn` fallback
+/// when `mft_runs` is empty), applies atomic USA fixup, and parses its header.
+pub fn ntfs_read_mft_record(
+    disk: [u8],
+    vol: NtfsVolume,
+    mft_runs: [NtfsDataRun],
+    mft_index: u64,
+    mut out_record: [u8],
+) -> Result<NtfsMftRecordHeader, u32> {
+    let rec_sz: u64 = vol.bytes_per_file_record.to_u64()
+    if rec_sz < 48 || out_record.len() < rec_sz {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let max_u64: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    if mft_index > max_u64 / rec_sz {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let byte_off: u64 = mft_index * rec_sz
+    if mft_runs.len() > 0 {
+        if byte_off > max_u64 - rec_sz {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let n: u64 = ntfs_read_nonresident_data(
+            disk,
+            vol,
+            mft_runs,
+            byte_off + rec_sz,
+            byte_off,
+            mut out_record[0..rec_sz],
+        )?
+        if n != rec_sz {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+    } else {
+        let bps: u64 = vol.bytes_per_sector.to_u64()
+        let bpc: u64 = vol.bytes_per_cluster.to_u64()
+        let part_base: u64 = vol.partition_lba * bps
+        let mft_base: u64 = part_base + vol.mft_lcn * bpc
+        if mft_base > disk.len() || byte_off > disk.len() - mft_base || rec_sz > disk.len() - mft_base - byte_off {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let src_off: u64 = mft_base + byte_off
+        for i in 0..rec_sz {
+            out_record[i] = disk[src_off + i]
+        }
+    }
+    ntfs_apply_usa_fixup(mut out_record[0..rec_sz], vol.bytes_per_sector.to_u64())?
+    ntfs_parse_mft_header(out_record[0..rec_sz])
+}
+
+priv fn ntfs_vcn_seen(seen: [u64; 16], count: u64, vcn: u64) -> bool {
+    let lim: u64 = if count < 16 { count } else { 16 }
+    for i in 0..lim {
+        if seen[i] == vcn {
+            return true
+        }
+    }
+    false
+}
+
+priv fn ntfs_lookup_dir_entry(
+    disk: [u8],
+    vol: NtfsVolume,
+    dir_rec: [u8],
+    hdr: NtfsMftRecordHeader,
+    target_utf16: [u16],
+) -> Result<u64, u32> {
+    let .Some(ir_attr) = ntfs_find_attribute(dir_rec, NTFS_ATTR_INDEX_ROOT, hdr.first_attr_offset.to_u64())? else {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    if ir_attr.non_resident {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let ir_end: u64 = ir_attr.value_offset + ir_attr.value_length
+    let ir_payload: [u8] = dir_rec[ir_attr.value_offset..ir_end]
+    let ir: NtfsIndexRoot = ntfs_parse_index_root(ir_payload)?
+    let rhit: NtfsIndexLookup = ntfs_find_in_index(ir_payload, ir.entries_offset, ir.entries_end, target_utf16)?
+    if rhit.found {
+        return .Ok(rhit.mft_ref & NTFS_MFT_REF_MASK)
+    }
+    if !rhit.has_subnode {
+        return .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+    }
+
+    // Descend into $INDEX_ALLOCATION INDX B-tree blocks.
+    let .Some(ia_attr) = ntfs_find_attribute(dir_rec, NTFS_ATTR_INDEX_ALLOCATION, hdr.first_attr_offset.to_u64())? else {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    if !ia_attr.non_resident {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let runs_end: u64 = ia_attr.offset + ia_attr.length
+    let ia_runs: [NtfsDataRun; 16] = [NtfsDataRun.empty(); 16]
+    let ia_run_count: u64 = ntfs_decode_data_runs(dir_rec[ia_attr.value_offset..runs_end], mut ia_runs[0..16])?
+
+    let idx_sz: u64 = vol.bytes_per_index_block.to_u64()
+    if idx_sz < 40 || idx_sz > 4_096 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let bpc: u64 = vol.bytes_per_cluster.to_u64()
+    let seen: [u64; 16] = [0; 16]
+    let seen_count: u64 = 0
+
+    loop (vcn: u64 = rhit.subnode_vcn, depth: u64 = 0) {
+        if depth >= NTFS_MAX_BTREE_DEPTH || ntfs_vcn_seen(seen, seen_count, vcn) {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        seen[seen_count % 16] = vcn
+        seen_count += 1
+
+        let block_off: u64 = vcn * bpc
+        let indx_buf: [u8; 4_096] = [0; 4_096]
+        let n: u64 = ntfs_read_nonresident_data(
+            disk,
+            vol,
+            ia_runs[0..ia_run_count],
+            ia_attr.value_length,
+            block_off,
+            mut indx_buf[0..idx_sz],
+        )?
+        if n != idx_sz {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let ih: NtfsIndxHeader = ntfs_parse_indx_record(mut indx_buf[0..idx_sz], vol.bytes_per_sector.to_u64())?
+        let ihit: NtfsIndexLookup = ntfs_find_in_index(indx_buf[0..idx_sz], ih.entries_offset, ih.entries_end, target_utf16)?
+        if ihit.found {
+            return .Ok(ihit.mft_ref & NTFS_MFT_REF_MASK)
+        }
+        if !ihit.has_subnode {
+            return .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+        }
+        continue(ihit.subnode_vcn, depth + 1)
+    }
+}
+
+priv fn ntfs_is_sep_u16(c: u16) -> bool {
+    c == '\\' || c == '/'
+}
+
+/// Resolves a UTF-16LE path from root MFT record 5 across `$INDEX_ROOT` and
+/// `$INDEX_ALLOCATION` `INDX` B-tree nodes, then reads the target file's `$DATA`
+/// stream (resident or non-resident) into `out`.
+pub fn ntfs_read_path(
+    disk: [u8],
+    vol: NtfsVolume,
+    mft_runs: [NtfsDataRun],
+    path_utf16: [u16],
+    mut out: [u8],
+) -> Result<u64, u32> {
+    let plen: u64 = path_utf16.len()
+    if plen == 0 {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    let rec_sz: u64 = vol.bytes_per_file_record.to_u64()
+    if rec_sz > 1_024 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+
+    let pos: u64 = 0
+    let cur_mft: u64 = NTFS_ROOT_DIR_RECORD
+    let depth: u64 = 0
+    let seen_comp: bool = false
+
+    loop {
+        while pos < plen && ntfs_is_sep_u16(path_utf16[pos]) {
+            pos += 1
+        }
+        if pos >= plen {
+            if !seen_comp {
+                return .Err(STATUS_OBJECT_NAME_INVALID)
+            }
+            break
+        }
+        if depth >= NTFS_MAX_PATH_DEPTH {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let start: u64 = pos
+        while pos < plen && !ntfs_is_sep_u16(path_utf16[pos]) {
+            pos += 1
+        }
+        let tail: u64 = pos
+        while tail < plen && ntfs_is_sep_u16(path_utf16[tail]) {
+            tail += 1
+        }
+        let is_last: bool = tail >= plen
+        seen_comp = true
+        depth += 1
+
+        let dir_rec: [u8; 1_024] = [0; 1_024]
+        let hdr: NtfsMftRecordHeader = ntfs_read_mft_record(disk, vol, mft_runs, cur_mft, mut dir_rec[0..rec_sz])?
+        if (hdr.flags & NTFS_MFT_FLAG_IN_USE) == 0 {
+            return .Err(STATUS_OBJECT_PATH_NOT_FOUND)
+        }
+        if (hdr.flags & NTFS_MFT_FLAG_DIRECTORY) == 0 {
+            return .Err(STATUS_NOT_A_DIRECTORY)
+        }
+        match ntfs_lookup_dir_entry(disk, vol, dir_rec[0..rec_sz], hdr, path_utf16[start..pos]) {
+            .Ok(next_mft) => {
+                cur_mft = next_mft
+            }
+            .Err(e) => {
+                if e == STATUS_OBJECT_NAME_NOT_FOUND && !is_last {
+                    return .Err(STATUS_OBJECT_PATH_NOT_FOUND)
+                }
+                return .Err(e)
+            }
+        }
+    }
+
+    let file_rec: [u8; 1_024] = [0; 1_024]
+    let fhdr: NtfsMftRecordHeader = ntfs_read_mft_record(disk, vol, mft_runs, cur_mft, mut file_rec[0..rec_sz])?
+    if (fhdr.flags & NTFS_MFT_FLAG_IN_USE) == 0 {
+        return .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+    }
+    if (fhdr.flags & NTFS_MFT_FLAG_DIRECTORY) != 0 {
+        return .Err(STATUS_FILE_IS_A_DIRECTORY)
+    }
+    let .Some(data_attr) = ntfs_find_attribute(file_rec[0..rec_sz], NTFS_ATTR_DATA, fhdr.first_attr_offset.to_u64())? else {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    if !data_attr.non_resident {
+        return ntfs_read_resident_data(file_rec[0..rec_sz], data_attr, 0, mut out)
+    }
+    let runs_end: u64 = data_attr.offset + data_attr.length
+    let data_runs: [NtfsDataRun; 16] = [NtfsDataRun.empty(); 16]
+    let run_count: u64 = ntfs_decode_data_runs(file_rec[data_attr.value_offset..runs_end], mut data_runs[0..16])?
+    ntfs_read_nonresident_data(disk, vol, data_runs[0..run_count], data_attr.value_length, 0, mut out)
+}
+
+// ---------------------------------------------------------------------------
+// NTFS $ATTRIBUTE_LIST (0x20) parser (resident & non-resident)
+// ---------------------------------------------------------------------------
+
+pub const NTFS_ATTR_LIST_MAX_NAME_CHARS: u64 = 16
+pub const NTFS_ATTR_LIST_MAX_BYTES: u64 = 4_096
+
+@derive(Copy, Eq)
+pub struct NtfsAttrListEntry {
+    pub attr_type: u32
+    pub attr_id: u16
+    pub name_len: u8
+    pub pad0: u8 = 0
+    pub starting_vcn: u64
+    pub mft_ref: u64
+    pub name_utf16: [u16; 16]
+}
+
+pub fn NtfsAttrListEntry.empty() -> NtfsAttrListEntry {
+    NtfsAttrListEntry {
+        attr_type: 0,
+        attr_id: 0,
+        name_len: 0,
+        pad0: 0,
+        starting_vcn: 0,
+        mft_ref: 0,
+        name_utf16: [0; 16],
+    }
+}
+
+priv fn parse_attr_list_bytes(bytes: [u8], mut out: [NtfsAttrListEntry]) -> Result<u64, u32> {
+    let blen: u64 = bytes.len()
+    let max_out: u64 = out.len()
+    let count: u64 = 0
+
+    loop (off: u64 = 0) {
+        if off >= blen {
+            return .Ok(count)
+        }
+        if blen - off < 26 {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let attr_type: u32 = read_u32_le(bytes, off)
+        let entry_len: u64 = read_u16_le(bytes, off + 4).to_u64()
+        let name_len_u8: u8 = bytes[off + 6]
+        let name_len: u64 = name_len_u8.to_u64()
+        let name_off: u64 = bytes[off + 7].to_u64()
+        let starting_vcn: u64 = read_u64_le(bytes, off + 8)
+        let mft_ref: u64 = read_u64_le(bytes, off + 16)
+        let attr_id: u16 = read_u16_le(bytes, off + 24)
+
+        if entry_len < 26 || entry_len > blen - off {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        let name_bytes: u64 = name_len * 2
+        if name_len > 0 && (name_off < 26 || name_off > entry_len || name_bytes > entry_len - name_off) {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        if name_len > NTFS_ATTR_LIST_MAX_NAME_CHARS {
+            return .Err(STATUS_BUFFER_TOO_SMALL)
+        }
+        if count >= max_out {
+            return .Err(STATUS_BUFFER_TOO_SMALL)
+        }
+        let units: [u16; 16] = [0; 16]
+        for i in 0..name_len {
+            units[i] = read_u16_le(bytes, off + name_off + i * 2)
+        }
+        out[count] = NtfsAttrListEntry {
+            attr_type: attr_type,
+            attr_id: attr_id,
+            name_len: name_len_u8,
+            pad0: 0,
+            starting_vcn: starting_vcn,
+            mft_ref: mft_ref,
+            name_utf16: units,
+        }
+        count += 1
+        continue(off + entry_len)
+    }
+}
+
+/// Parses either a resident or non-resident NTFS `$ATTRIBUTE_LIST` (`0x20`) attribute.
+pub fn ntfs_parse_attribute_list(
+    disk: [u8],
+    vol: NtfsVolume,
+    record: [u8],
+    attr: NtfsAttrView,
+    mut out: [NtfsAttrListEntry],
+) -> Result<u64, u32> {
+    if attr.attr_type != NTFS_ATTR_ATTRIBUTE_LIST {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if !attr.non_resident {
+        if attr.value_offset > record.len() || attr.value_length > record.len() - attr.value_offset {
+            return .Err(NTFS_STATUS_DISK_CORRUPT)
+        }
+        return parse_attr_list_bytes(record[attr.value_offset..(attr.value_offset + attr.value_length)], mut out)
+    }
+    if attr.value_length > NTFS_ATTR_LIST_MAX_BYTES {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    if attr.offset > record.len() || attr.length > record.len() - attr.offset {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let runs_end: u64 = attr.offset + attr.length
+    if attr.value_offset > runs_end {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let runs: [NtfsDataRun; 16] = [NtfsDataRun.empty(); 16]
+    let run_count: u64 = ntfs_decode_data_runs(record[attr.value_offset..runs_end], mut runs[0..16])?
+    let buf: [u8; 4_096] = [0; 4_096]
+    let n: u64 = ntfs_read_nonresident_data(
+        disk,
+        vol,
+        runs[0..run_count],
+        attr.value_length,
+        0,
+        mut buf[0..attr.value_length],
+    )?
+    if n != attr.value_length {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    parse_attr_list_bytes(buf[0..n], mut out)
+}
+
+/// Looks up the first `$ATTRIBUTE_LIST` entry matching `attr_type` and `starting_vcn`.
+pub fn ntfs_find_in_attribute_list(
+    entries: [NtfsAttrListEntry],
+    attr_type: u32,
+    starting_vcn: u64,
+) -> Option<NtfsAttrListEntry> {
+    let n: u64 = entries.len()
+    for i in 0..n {
+        if entries[i].attr_type == attr_type && entries[i].starting_vcn == starting_vcn {
+            return .Some(entries[i])
+        }
+    }
+    .None
+}

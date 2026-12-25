@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap ACPI MCFG (PCI Express ECAM base address table) parser and
+// config-space physical/virtual address calculator.
+
+namespace north_drv
+
+pub const MCFG_HEADER_LEN: u64 = 44u64
+pub const MCFG_ENTRY_LEN: u64 = 16u64
+
+/// ACPI MCFG allocation entry (exact 16-byte ABI layout).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct McfgEntry {
+    pub base_address: u64
+    pub segment_group: u16
+    pub start_bus: u8
+    pub end_bus: u8
+    pub reserved: u32
+}
+
+pub fn McfgEntry.empty() -> McfgEntry {
+    McfgEntry {
+        base_address: 0u64,
+        segment_group: 0u16,
+        start_bus: 0u8,
+        end_bus: 0u8,
+        reserved: 0u32,
+    }
+}
+
+priv fn mcfg_rd_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn mcfg_rd_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn mcfg_rd_u64_le(buf: [u8], off: u64) -> u64 {
+    mcfg_rd_u32_le(buf, off).to_u64() | (mcfg_rd_u32_le(buf, off + 4u64).to_u64() << 32u64)
+}
+
+/// Validate and parse an ACPI `MCFG` table, writing up to `out.len()` entries.
+/// Returns the number of entries written (or error on bad signature/length/checksum/range).
+@overflow(wrap)
+pub fn parse_mcfg(bytes: [u8], mut out: [McfgEntry]) -> Result<u64, u32> {
+    if bytes.len() < MCFG_HEADER_LEN {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    if bytes[0] != 'M' || bytes[1] != 'C' || bytes[2] != 'F' || bytes[3] != 'G' {
+        return .Err(DRV_STATUS_BAD_STATE)
+    }
+    let length: u32 = mcfg_rd_u32_le(bytes, 4u64)
+    let len64: u64 = length.to_u64()
+    if len64 < MCFG_HEADER_LEN || len64 > bytes.len() {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let payload_len: u64 = len64 - MCFG_HEADER_LEN
+    if (payload_len % MCFG_ENTRY_LEN) != 0u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let sum: u8 = 0u8
+    for i in 0u64..len64 {
+        sum = sum + bytes[i]
+    }
+    if sum != 0u8 {
+        return .Err(DRV_STATUS_IO_ERROR)
+    }
+    let total: u64 = payload_len / MCFG_ENTRY_LEN
+    let written: u64 = 0u64
+    for i in 0u64..total {
+        let off: u64 = MCFG_HEADER_LEN + i * MCFG_ENTRY_LEN
+        let base: u64 = mcfg_rd_u64_le(bytes, off)
+        let seg: u16 = mcfg_rd_u16_le(bytes, off + 8u64)
+        let start_bus: u8 = bytes[off + 10u64]
+        let end_bus: u8 = bytes[off + 11u64]
+        if start_bus > end_bus {
+            return .Err(DRV_STATUS_INVALID_PARAM)
+        }
+        if written < out.len() {
+            out[written] = McfgEntry {
+                base_address: base,
+                segment_group: seg,
+                start_bus: start_bus,
+                end_bus: end_bus,
+                reserved: mcfg_rd_u32_le(bytes, off + 12u64),
+            }
+            written += 1u64
+        }
+    }
+    .Ok(written)
+}
+
+/// Compute PCIe ECAM config-space physical address for `(seg, bus, dev, fn_num, reg)`.
+pub fn mcfg_config_addr(
+    entries: [McfgEntry],
+    count: u64,
+    seg: u16,
+    bus: u8,
+    dev: u8,
+    fn_num: u8,
+    reg: u16,
+) -> Result<u64, u32> {
+    if dev >= 32u8 || fn_num >= 8u8 || reg >= 4096u16 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let limit: u64 = if count <= entries.len() { count } else { entries.len() }
+    for i in 0u64..limit {
+        let e: McfgEntry = entries[i]
+        if e.segment_group == seg && bus >= e.start_bus && bus <= e.end_bus {
+            let rel_bus: u64 = (bus - e.start_bus).to_u64()
+            let off: u64 = (rel_bus << 20u64)
+                | (dev.to_u64() << 15u64)
+                | (fn_num.to_u64() << 12u64)
+                | reg.to_u64()
+            return .Ok(e.base_address + off)
+        }
+    }
+    .Err(DRV_STATUS_NOT_FOUND)
+}

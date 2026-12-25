@@ -1,0 +1,554 @@
+namespace north_ke
+
+// Unified dispatcher object tables + WaitAny / WaitAll multi-object wait
+// engine + NtSignalAndWaitForSingleObject. Zero heap, pure Copy.
+
+@derive(Copy, Eq)
+pub struct DispatcherBank {
+    pub events: [Event; 16]
+    pub event_used: [bool; 16]
+    pub semaphores: [Semaphore; 16]
+    pub semaphore_used: [bool; 16]
+    pub mutants: [Mutant; 16]
+    pub mutant_used: [bool; 16]
+    pub timers: [Timer; 16]
+    pub timer_used: [bool; 16]
+}
+
+priv fn empty_event() -> Event {
+    Event { event_type: EVENT_TYPE_NOTIFICATION, signaled: false, waiters: [NO_SLOT; 8] }
+}
+
+priv fn empty_semaphore() -> Semaphore {
+    Semaphore { count: 0u32, limit: 1u32, waiters: [NO_SLOT; 8] }
+}
+
+priv fn empty_timer() -> Timer {
+    Timer {
+        timer_type: TIMER_TYPE_NOTIFICATION,
+        due_tick: NO_DEADLINE,
+        period_ticks: 0u64,
+        tolerable_delay_ticks: 0u64,
+        signaled: false,
+        is_timer2: false,
+        waiters: [NO_SLOT; 8],
+    }
+}
+
+pub fn DispatcherBank.new() -> DispatcherBank {
+    DispatcherBank {
+        events: [empty_event(); 16],
+        event_used: [false; 16],
+        semaphores: [empty_semaphore(); 16],
+        semaphore_used: [false; 16],
+        mutants: [Mutant.new(); 16],
+        mutant_used: [false; 16],
+        timers: [empty_timer(); 16],
+        timer_used: [false; 16],
+    }
+}
+
+pub fn DispatcherBank.alloc_event(mut b: DispatcherBank, event_type: u32, initial_state: bool) -> Result<u32, u32> {
+    match Event.new(event_type, initial_state) {
+        .Err(e) => .Err(e),
+        .Ok(ev) => {
+            for i in 0u64..MAX_EVENTS {
+                if !b.event_used[i] {
+                    b.events[i] = ev
+                    b.event_used[i] = true
+                    return .Ok(i.to_u32())
+                }
+            }
+            .Err(STATUS_INSUFFICIENT_RESOURCES)
+        }
+    }
+}
+
+pub fn DispatcherBank.alloc_semaphore(mut b: DispatcherBank, initial_count: u32, maximum_count: u32) -> Result<u32, u32> {
+    match Semaphore.new(initial_count, maximum_count) {
+        .Err(e) => .Err(e),
+        .Ok(s) => {
+            for i in 0u64..MAX_SEMAPHORES {
+                if !b.semaphore_used[i] {
+                    b.semaphores[i] = s
+                    b.semaphore_used[i] = true
+                    return .Ok(i.to_u32())
+                }
+            }
+            .Err(STATUS_INSUFFICIENT_RESOURCES)
+        }
+    }
+}
+
+pub fn DispatcherBank.alloc_mutant(mut b: DispatcherBank, initial_owner: u32) -> Result<u32, u32> {
+    let m = if initial_owner == NO_SLOT {
+        Mutant.new()
+    } else {
+        Mutant.with_initial_owner(initial_owner)
+    }
+    for i in 0u64..MAX_MUTANTS {
+        if !b.mutant_used[i] {
+            b.mutants[i] = m
+            b.mutant_used[i] = true
+            return .Ok(i.to_u32())
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+pub fn DispatcherBank.alloc_timer(mut b: DispatcherBank, timer_type: u32, is_timer2: bool) -> Result<u32, u32> {
+    let res = if is_timer2 { Timer.new_timer2(timer_type) } else { Timer.new(timer_type) }
+    match res {
+        .Err(e) => .Err(e),
+        .Ok(t) => {
+            for i in 0u64..MAX_TIMERS {
+                if !b.timer_used[i] {
+                    b.timers[i] = t
+                    b.timer_used[i] = true
+                    return .Ok(i.to_u32())
+                }
+            }
+            .Err(STATUS_INSUFFICIENT_RESOURCES)
+        }
+    }
+}
+
+pub fn DispatcherBank.expire_all_timers(mut b: DispatcherBank, now: u64, mut sched: Scheduler) -> u32 {
+    let fired: u32 = 0u32
+    for i in 0u64..MAX_TIMERS {
+        if b.timer_used[i] {
+            if b.timers[i].expire_due(now, mut sched) {
+                fired += 1u32
+            }
+        }
+    }
+    fired
+}
+
+@derive(Copy, Eq)
+pub struct WaitObjectRef {
+    pub kind: u8
+    pub index: u32
+}
+
+pub fn WaitObjectRef.none() -> WaitObjectRef {
+    WaitObjectRef { kind: DISP_NONE, index: NO_SLOT }
+}
+
+pub fn WaitObjectRef.event(idx: u32) -> WaitObjectRef {
+    WaitObjectRef { kind: DISP_EVENT, index: idx }
+}
+
+pub fn WaitObjectRef.semaphore(idx: u32) -> WaitObjectRef {
+    WaitObjectRef { kind: DISP_SEMAPHORE, index: idx }
+}
+
+pub fn WaitObjectRef.mutant(idx: u32) -> WaitObjectRef {
+    WaitObjectRef { kind: DISP_MUTANT, index: idx }
+}
+
+pub fn WaitObjectRef.timer(idx: u32) -> WaitObjectRef {
+    WaitObjectRef { kind: DISP_TIMER, index: idx }
+}
+
+priv fn is_ref_valid(b: DispatcherBank, r: WaitObjectRef) -> bool {
+    match r.kind {
+        DISP_EVENT => r.index.to_u64() < MAX_EVENTS && b.event_used[r.index],
+        DISP_SEMAPHORE => r.index.to_u64() < MAX_SEMAPHORES && b.semaphore_used[r.index],
+        DISP_MUTANT => r.index.to_u64() < MAX_MUTANTS && b.mutant_used[r.index],
+        DISP_TIMER => r.index.to_u64() < MAX_TIMERS && b.timer_used[r.index],
+        _ => false,
+    }
+}
+
+priv fn is_ref_signaled(b: DispatcherBank, r: WaitObjectRef, thread: u32) -> bool {
+    match r.kind {
+        DISP_EVENT => b.events[r.index].signaled,
+        DISP_SEMAPHORE => b.semaphores[r.index].count > 0u32,
+        DISP_MUTANT => {
+            let m = b.mutants[r.index]
+            m.owner == NO_SLOT || m.owner == thread
+        }
+        DISP_TIMER => b.timers[r.index].signaled,
+        _ => false,
+    }
+}
+
+// Acquire a single signaled object. Returns (ok, was_abandoned).
+priv fn acquire_ref(mut b: DispatcherBank, r: WaitObjectRef, thread: u32) -> (bool, bool) {
+    match r.kind {
+        DISP_EVENT => {
+            if !b.events[r.index].signaled { return (false, false) }
+            if b.events[r.index].event_type == EVENT_TYPE_SYNCHRONIZATION {
+                b.events[r.index].signaled = false
+            }
+            (true, false)
+        }
+        DISP_SEMAPHORE => {
+            if b.semaphores[r.index].count == 0u32 { return (false, false) }
+            b.semaphores[r.index].count -= 1u32
+            (true, false)
+        }
+        DISP_MUTANT => {
+            let m = b.mutants[r.index]
+            if m.owner == NO_SLOT {
+                b.mutants[r.index].owner = thread
+                b.mutants[r.index].recursion = 1u32
+                let ab = m.abandoned
+                b.mutants[r.index].abandoned = false
+                (true, ab)
+            } else if m.owner == thread {
+                if m.recursion == 0xFFFF_FFFFu32 { return (false, false) }
+                b.mutants[r.index].recursion += 1u32
+                (true, false)
+            } else {
+                (false, false)
+            }
+        }
+        DISP_TIMER => {
+            if !b.timers[r.index].signaled { return (false, false) }
+            if b.timers[r.index].timer_type == TIMER_TYPE_SYNCHRONIZATION {
+                b.timers[r.index].signaled = false
+            }
+            (true, false)
+        }
+        _ => (false, false),
+    }
+}
+
+priv fn queue_on_ref(mut b: DispatcherBank, r: WaitObjectRef, thread: u32) -> u32 {
+    match r.kind {
+        DISP_EVENT => b.events[r.index].queue_waiter(thread),
+        DISP_SEMAPHORE => b.semaphores[r.index].queue_waiter(thread),
+        DISP_MUTANT => b.mutants[r.index].queue_waiter(thread),
+        DISP_TIMER => b.timers[r.index].queue_waiter(thread),
+        _ => STATUS_INVALID_HANDLE,
+    }
+}
+
+priv fn remove_from_ref(mut b: DispatcherBank, r: WaitObjectRef, thread: u32) -> bool {
+    match r.kind {
+        DISP_EVENT => b.events[r.index].remove_waiter(thread),
+        DISP_SEMAPHORE => b.semaphores[r.index].remove_waiter(thread),
+        DISP_MUTANT => b.mutants[r.index].remove_waiter(thread),
+        DISP_TIMER => b.timers[r.index].remove_waiter(thread),
+        _ => false,
+    }
+}
+
+priv fn has_duplicate_refs(refs: [WaitObjectRef], count: u64) -> bool {
+    for i in 0u64..count {
+        for j in (i + 1u64)..count {
+            if refs[i].kind == refs[j].kind && refs[i].index == refs[j].index {
+                return true
+            }
+        }
+    }
+    false
+}
+
+@derive(Copy, Eq)
+pub struct MultiWaitRegistration {
+    pub active: bool
+    pub thread: u32
+    pub wait_type: u32
+    pub count: u32
+    pub objects: [WaitObjectRef; 8]
+    pub deadline_tick: u64
+    pub alertable: bool
+}
+
+pub fn MultiWaitRegistration.empty() -> MultiWaitRegistration {
+    MultiWaitRegistration {
+        active: false,
+        thread: NO_SLOT,
+        wait_type: WAIT_ANY,
+        count: 0u32,
+        objects: [WaitObjectRef.none(); 8],
+        deadline_tick: NO_DEADLINE,
+        alertable: false,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct MultiWaitTable {
+    pub entries: [MultiWaitRegistration; 16]
+}
+
+pub fn MultiWaitTable.new() -> MultiWaitTable {
+    MultiWaitTable { entries: [MultiWaitRegistration.empty(); 16] }
+}
+
+pub fn MultiWaitTable.active_count(mt: MultiWaitTable) -> u32 {
+    let c: u32 = 0u32
+    for i in 0u64..MAX_MULTIWAITS {
+        if mt.entries[i].active { c += 1u32 }
+    }
+    c
+}
+
+pub fn MultiWaitTable.has_thread(mt: MultiWaitTable, thread: u32) -> bool {
+    for i in 0u64..MAX_MULTIWAITS {
+        if mt.entries[i].active && mt.entries[i].thread == thread {
+            return true
+        }
+    }
+    false
+}
+
+/// Wait for one (`WAIT_ANY`) or all (`WAIT_ALL`) dispatcher objects.
+/// Validation order: count, wait_type, duplicate handles, object validity,
+/// alertable short-circuit, immediate satisfaction, zero-timeout, then block.
+pub fn wait_for_multiple_objects(
+    mut b: DispatcherBank,
+    mut sched: Scheduler,
+    mut mt: MultiWaitTable,
+    refs: [WaitObjectRef],
+    wait_type: u32,
+    alertable: bool,
+    now: u64,
+    timeout_ticks: u64,
+) -> u32 {
+    let count = refs.len()
+    if count == 0u64 || count > MAX_MULTIWAIT_OBJECTS {
+        return STATUS_INVALID_PARAMETER_1
+    }
+    if wait_type != WAIT_ALL && wait_type != WAIT_ANY {
+        return STATUS_INVALID_PARAMETER_3
+    }
+    if has_duplicate_refs(refs, count) {
+        return STATUS_INVALID_PARAMETER
+    }
+    for i in 0u64..count {
+        if !is_ref_valid(b, refs[i]) {
+            return STATUS_INVALID_HANDLE
+        }
+    }
+    let cur = sched.current
+    if cur == NO_SLOT {
+        return STATUS_UNSUCCESSFUL
+    }
+    if mt.has_thread(cur) {
+        return STATUS_INVALID_PARAMETER
+    }
+    if alertable && sched.threads[cur].alerted {
+        sched.threads[cur].alerted = false
+        return STATUS_ALERTED
+    }
+
+    // Immediate satisfaction check
+    if wait_type == WAIT_ANY {
+        for i in 0u64..count {
+            if is_ref_signaled(b, refs[i], cur) {
+                let (ok, ab) = acquire_ref(mut b, refs[i], cur)
+                if ok {
+                    return if ab {
+                        status_abandoned_index(i.to_u32())
+                    } else {
+                        status_wait_index(i.to_u32())
+                    }
+                }
+            }
+        }
+    } else {
+        let all_ready = true
+        for i in 0u64..count {
+            if !is_ref_signaled(b, refs[i], cur) {
+                all_ready = false
+                break
+            }
+        }
+        if all_ready {
+            let any_abandoned = false
+            for i in 0u64..count {
+                let (_, ab) = acquire_ref(mut b, refs[i], cur)
+                if ab { any_abandoned = true }
+            }
+            return if any_abandoned {
+                STATUS_ABANDONED_WAIT_0
+            } else {
+                STATUS_WAIT_0
+            }
+        }
+    }
+
+    if timeout_ticks == 0u64 {
+        return STATUS_TIMEOUT
+    }
+
+    // Find free multiwait slot before mutating object waiter queues
+    let free_idx: u64 = MAX_MULTIWAITS
+    for i in 0u64..MAX_MULTIWAITS {
+        if !mt.entries[i].active {
+            free_idx = i
+            break
+        }
+    }
+    if free_idx == MAX_MULTIWAITS {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+
+    // Queue waiter on every object; roll back cleanly on failure
+    let queued: u64 = 0u64
+    let reg_objs = [WaitObjectRef.none(); 8]
+    for i in 0u64..count {
+        let qr = queue_on_ref(mut b, refs[i], cur)
+        if qr != STATUS_SUCCESS {
+            for j in 0u64..queued {
+                let _ = remove_from_ref(mut b, refs[j], cur)
+            }
+            return qr
+        }
+        reg_objs[i] = refs[i]
+        queued += 1u64
+    }
+
+    let deadline = if timeout_ticks == NO_DEADLINE {
+        NO_DEADLINE
+    } else if timeout_ticks > (NO_DEADLINE - 1u64 - now) {
+        NO_DEADLINE - 1u64
+    } else {
+        now + timeout_ticks
+    }
+
+    mt.entries[free_idx] = MultiWaitRegistration {
+        active: true,
+        thread: cur,
+        wait_type: wait_type,
+        count: count.to_u32(),
+        objects: reg_objs,
+        deadline_tick: deadline,
+        alertable: alertable,
+    }
+
+    match sched.block_current_with_deadline(deadline, alertable) {
+        .Ok(_) => STATUS_PENDING,
+        .Err(e) => {
+            mt.entries[free_idx] = MultiWaitRegistration.empty()
+            for j in 0u64..count {
+                let _ = remove_from_ref(mut b, refs[j], cur)
+            }
+            e
+        }
+    }
+}
+
+/// Complete registered multi-object waits whose thread has already been woken.
+/// Removes stale queue entries across all remaining objects in the registration.
+pub fn complete_multiwait_wakeups(mut b: DispatcherBank, sched: Scheduler, mut mt: MultiWaitTable) -> u32 {
+    let completed: u32 = 0u32
+    for i in 0u64..MAX_MULTIWAITS {
+        let reg = mt.entries[i]
+        if !reg.active { continue }
+        let st = sched.thread_state(reg.thread)
+        if st is .Ok(.Waiting) { continue }
+        for j in 0u64..reg.count.to_u64() {
+            let _ = remove_from_ref(mut b, reg.objects[j], reg.thread)
+        }
+        mt.entries[i] = MultiWaitRegistration.empty()
+        completed += 1u32
+    }
+    completed
+}
+
+/// Expire any active multi-object wait registrations whose deadline <= `now`.
+pub fn expire_multiwait_timeouts(mut b: DispatcherBank, mut sched: Scheduler, mut mt: MultiWaitTable, now: u64) -> u32 {
+    let expired: u32 = 0u32
+    for i in 0u64..MAX_MULTIWAITS {
+        let reg = mt.entries[i]
+        if !reg.active || reg.deadline_tick == NO_DEADLINE || reg.deadline_tick > now {
+            continue
+        }
+        let st = sched.thread_state(reg.thread)
+        if !(st is .Ok(.Waiting)) {
+            continue
+        }
+        for j in 0u64..reg.count.to_u64() {
+            let _ = remove_from_ref(mut b, reg.objects[j], reg.thread)
+        }
+        mt.entries[i] = MultiWaitRegistration.empty()
+        let _ = sched.wake_with_status(reg.thread, STATUS_TIMEOUT)
+        expired += 1u32
+    }
+    expired
+}
+
+/// Cancel a specific thread's registered multi-object wait.
+pub fn cancel_multiwait(mut b: DispatcherBank, mut mt: MultiWaitTable, thread: u32) -> bool {
+    for i in 0u64..MAX_MULTIWAITS {
+        let reg = mt.entries[i]
+        if reg.active && reg.thread == thread {
+            for j in 0u64..reg.count.to_u64() {
+                let _ = remove_from_ref(mut b, reg.objects[j], thread)
+            }
+            mt.entries[i] = MultiWaitRegistration.empty()
+            return true
+        }
+    }
+    false
+}
+
+/// NtSignalAndWaitForSingleObject: atomically validate both objects, signal
+/// `to_signal`, and wait on `to_wait`. Rejects invalid/non-signallable kinds
+/// before mutating state.
+pub fn signal_and_wait_for_single_object(
+    mut b: DispatcherBank,
+    mut sched: Scheduler,
+    to_signal: WaitObjectRef,
+    to_wait: WaitObjectRef,
+    alertable: bool,
+    now: u64,
+    timeout_ticks: u64,
+) -> u32 {
+    if !is_ref_valid(b, to_signal) {
+        return STATUS_INVALID_HANDLE
+    }
+    if !is_ref_valid(b, to_wait) {
+        return STATUS_INVALID_HANDLE
+    }
+    let cur = sched.current
+    if cur == NO_SLOT {
+        return STATUS_UNSUCCESSFUL
+    }
+    // Validate signal eligibility before mutating anything
+    match to_signal.kind {
+        DISP_EVENT => {}
+        DISP_SEMAPHORE => {
+            if b.semaphores[to_signal.index].count >= b.semaphores[to_signal.index].limit {
+                return STATUS_SEMAPHORE_LIMIT_EXCEEDED
+            }
+        }
+        DISP_MUTANT => {
+            if b.mutants[to_signal.index].owner != cur || b.mutants[to_signal.index].recursion == 0u32 {
+                return STATUS_MUTANT_NOT_OWNED
+            }
+        }
+        _ => return STATUS_OBJECT_TYPE_MISMATCH,
+    }
+    // Check alert before signaling so nothing is mutated on immediate alert
+    if alertable && sched.threads[cur].alerted {
+        sched.threads[cur].alerted = false
+        return STATUS_ALERTED
+    }
+    // Perform signal
+    match to_signal.kind {
+        DISP_EVENT => {
+            let _ = b.events[to_signal.index].set(mut sched)
+        }
+        DISP_SEMAPHORE => {
+            let _ = b.semaphores[to_signal.index].release(mut sched, 1u32)
+        }
+        DISP_MUTANT => {
+            let _ = b.mutants[to_signal.index].release_previous(cur, mut sched)
+        }
+        _ => {}
+    }
+    // Perform wait on target object
+    match to_wait.kind {
+        DISP_EVENT => b.events[to_wait.index].wait_timeout(mut sched, now, timeout_ticks, alertable),
+        DISP_SEMAPHORE => b.semaphores[to_wait.index].wait(mut sched),
+        DISP_MUTANT => b.mutants[to_wait.index].wait(mut sched),
+        DISP_TIMER => b.timers[to_wait.index].wait(mut sched),
+        _ => STATUS_INVALID_HANDLE,
+    }
+}

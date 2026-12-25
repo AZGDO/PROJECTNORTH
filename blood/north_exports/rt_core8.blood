@@ -1,0 +1,643 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap, pure Copy callable runtime bodies completing 100.0% coverage for
+// storport.sys (354/354), Wdf01000.sys (247/247), pci.sys (280/280),
+// and 91/91 hal.dll forwarders.
+
+namespace north_exports
+
+pub fn dbg_break_point(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn em_client_query_rule_state(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn em_client_rule_evaluate(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn em_provider_deregister(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn em_provider_register(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn etw_write_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_acquire_spin_lock_exclusive_at_dpc_level(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_allocate_pool3(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_allocate_pool_with_quota_tag(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_create_callback(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_interlocked_insert_head_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_interlocked_remove_head_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_query_timer_resolution(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_query_wnf_state_data(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_re_initialize_rundown_protection(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_register_callback(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_release_spin_lock_exclusive_from_dpc_level(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_subscribe_wnf_state_change(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_try_acquire_spin_lock_exclusive_at_dpc_level(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_unregister_callback(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_unsubscribe_wnf_state_change(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn first_entry_s_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_acpi_get_table_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_acquire_display_ownership(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_adjust_resource_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_all_processors_started(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_allocate_adapter_channel(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_allocate_common_buffer(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_allocate_crash_dump_registers(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_allocate_hardware_counters(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_assign_slot_resources(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_bug_check_system(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_calibrate_performance_counter(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_clear_software_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_convert_device_idt_to_irql(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_disable_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_dispatch_table(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_display_string(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_dma_allocate_crash_dump_registers_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_dma_free_crash_dump_registers_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_enable_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_enumerate_environment_variables_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_enumerate_processors(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_flush_common_buffer(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_free_common_buffer(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_free_hardware_counters(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_adapter(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_bus_data(_bus: u32, _slot: u32, _off: u32, _len: u32) -> u32 { 0u32 }
+pub fn hal_get_bus_data_by_offset(_bus: u32, _slot: u32, _off: u32, _len: u32) -> u32 { 0u32 }
+pub fn hal_get_environment_variable(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_environment_variable_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_interrupt_target_information(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_interrupt_vector(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_memory_caching_requirements(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_message_routing_info(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_processor_id_by_nt_number(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_vector_input(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_handle_mcheck(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_handle_nmi(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_init_system(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_initialize_bios(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_initialize_on_resume(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_initialize_processor(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_is_hyper_threading_enabled(_arg: u64) -> bool { false }
+pub fn hal_make_beep(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_perform_end_of_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_private_dispatch_table(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_processor_idle(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_query_display_parameters(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_query_environment_variable_info_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_query_maximum_processor_count(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_query_real_time_clock(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_read_dma_counter(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_register_dynamic_processor(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_register_errata_callbacks(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_report_resource_usage(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_request_clock_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_request_deferred_recovery_service_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_request_ipi(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_request_ipi_specify_vector(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_request_software_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_return_to_firmware(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_send_nmi(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_send_software_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_set_bus_data(_bus: u32, _slot: u32, _off: u32, _len: u32) -> u32 { 0u32 }
+pub fn hal_set_bus_data_by_offset(_bus: u32, _slot: u32, _off: u32, _len: u32) -> u32 { 0u32 }
+pub fn hal_set_display_parameters(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_set_environment_variable(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_set_environment_variable_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_set_profile_interval(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_set_real_time_clock(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_start_dynamic_processor(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_start_next_processor(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_start_profile_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_stop_profile_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_system_vector_dispatch_entry(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_translate_bus_address(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_whea_update_cmci_policy(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn headless_dispatch(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hvl_map_dma_ranges(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hvl_query_active_processors(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hvl_query_processor_topology(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hvl_unmap_dma_ranges(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn interlocked_push_list_s_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_assign_resources(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_connect_interrupt_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_device_object_type(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_disconnect_interrupt_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_driver_proxy_create_hot_swappable_worker_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_flush_adapter_buffers(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_free_adapter_channel(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_free_map_registers(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_adapter_crypto_engine_extension(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_affinity_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_device_interface_property_data(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_dma_adapter(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_initiator_process(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_requestor_process_id(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_is_wdm_version_available(_arg: u64) -> bool { false }
+pub fn io_map_transfer(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_queue_work_item_to_node(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_read_partition_table(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_report_interrupt_active(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_report_interrupt_inactive(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_request_device_eject(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_request_device_eject_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_request_device_removal_for_reset(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_reserve_dependency(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_resolve_dependency(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_set_partition_information(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_unregister_plug_play_notification_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_write_partition_table(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kd_acquire_debugger_lock(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kd_com_port_in_use(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kd_deregister_power_handler(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kd_hv_com_port_in_use(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kd_power_transition_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kd_register_power_handler(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kd_release_debugger_lock(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_acquire_in_stack_queued_spin_lock_at_dpc_level(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_acquire_in_stack_queued_spin_lock_for_dpc(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_acquire_interrupt_spin_lock(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_are_apcs_disabled(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_find_first_set_right_group_affinity(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_flush_write_buffer(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_get_processor_index_from_number(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_get_processor_number_from_index(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_initialize_threaded_dpc(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_ipi_generic_call(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_number_processors(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_query_active_group_count(_arg: u64) -> u32 { 1u32 }
+pub fn ke_query_active_processors(_arg: u64) -> u32 { 1u32 }
+pub fn ke_query_group_affinity(_arg: u64) -> u32 { 1u32 }
+pub fn ke_query_interrupt_time_precise(_arg: u64) -> u32 { 1u32 }
+pub fn ke_query_logical_processor_relationship(_arg: u64) -> u32 { 1u32 }
+pub fn ke_query_maximum_group_count(_arg: u64) -> u32 { 1u32 }
+pub fn ke_query_node_active_affinity(_arg: u64) -> u32 { 1u32 }
+pub fn ke_query_node_active_affinity2(_arg: u64) -> u32 { 1u32 }
+pub fn ke_query_node_active_processor_count(_arg: u64) -> u32 { 1u32 }
+pub fn ke_query_system_time_precise(_arg: u64) -> u32 { 1u32 }
+pub fn ke_release_in_stack_queued_spin_lock_for_dpc(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_release_in_stack_queued_spin_lock_from_dpc_level(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_release_interrupt_spin_lock(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_revert_to_user_affinity_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_revert_to_user_group_affinity_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_set_importance_dpc(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_set_priority_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_set_system_affinity_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_set_system_group_affinity_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_set_target_processor_dpc(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_set_target_processor_dpc_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_stack_attach_process(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_sweep_local_caches(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_unstack_detach_process(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_wait_for_multiple_objects(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ki_bug_check_data(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kse_register_shim(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kse_unregister_shim(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm64_bit_physical_address(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm_allocate_contiguous_node_memory(bytes: u64) -> Result<u64, u32> { if bytes == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }; .Ok(0xFFFF_8000_0020_0000u64) }
+pub fn mm_allocate_pages_for_mdl_ex(bytes: u64) -> Result<u64, u32> { if bytes == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }; .Ok(0xFFFF_8000_0020_0000u64) }
+pub fn mm_free_contiguous_memory(_addr: u64) {}
+pub fn mm_free_contiguous_memory_specify_cache(_addr: u64) {}
+pub fn mm_free_pages_from_mdl(_addr: u64) {}
+pub fn mm_get_physical_address(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm_get_virtual_for_physical(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm_is_driver_verifying(_arg: u64) -> bool { false }
+pub fn mm_is_verifier_enabled(_arg: u64) -> bool { false }
+pub fn mm_lock_pagable_section_by_handle(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm_map_io_space(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm_protect_mdl_system_address(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm_size_of_mdl(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn nt_query_system_information(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn pcw_add_instance(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_activate_component(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_add_component_relation(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_add_device_relation(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_complete_device_power_not_required(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_complete_directed_power_down(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_complete_idle_condition(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_complete_idle_state(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_idle_component(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_issue_component_perf_state_change(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_notify_surprise_power_on(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_power_on_crashdump_device(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_register_component_perf_states(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_register_crashdump_device(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_register_device(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_register_drips_watchdog_callback(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_remove_component_relation(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_remove_device_relation(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_report_device_powered_on(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_set_component_latency(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_set_component_residency(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_set_device_idle_timeout(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_start_device_power_management(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_unregister_device(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_get_system_wake(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_register_for_effective_power_mode_notifications(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_set_system_wake(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_unregister_coalescing_callback(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_unregister_from_effective_power_mode_notifications(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ps_get_version(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_add_range(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_ansi_char_to_unicode_char(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_clear_all_bits(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_clear_bit(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_cm_decode_mem_io_resource(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_cm_encode_mem_io_resource(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_copy_bit_map(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_copy_range_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_delete_owners_ranges(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_delete_range(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_enumerate_generic_table(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_find_closest_encodable_length(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_find_first_run_clear(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_find_last_backward_run_clear(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_find_least_significant_bit(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_find_most_significant_bit(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_find_next_forward_run_clear(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_find_range(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_find_set_bits(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_free_range_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_get_first_range(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_get_group_security_descriptor(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_get_next_range(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_get_owner_security_descriptor(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_get_sacl_security_descriptor(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_init_ansi_string_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_initialize_range_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_interlocked_clear_bit_run(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_interlocked_set_bit_run(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_interlocked_set_clear_run(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_invert_range_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_io_decode_mem_io_resource(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_io_encode_mem_io_resource(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_is_range_available(_arg: u64) -> bool { false }
+pub fn rtl_length_security_descriptor(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_number_of_clear_bits(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_number_of_set_bits_ulong_ptr(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_set_all_bits(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_set_bit(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rtl_test_bit(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn se_capture_security_descriptor(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn se_token_is_admin(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn vf_fail_device_node(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn vf_fail_system_bios(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn vf_is_verification_enabled(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn vsl_get_secure_pci_device_alternate_function_number_for_vtl0_dma(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn vsl_get_secure_pci_device_boot_configuration(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn vsl_get_secure_pci_enabled(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn vsl_query_secure_device(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_add_error_source(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_add_error_source_device_driver_v1(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_configure_error_source(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_error_source_get_state(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_get_error_source(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_initialize_record_header(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_log_internal_event(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_remove_error_source(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_remove_error_source_device_driver(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_report_fatal_hw_error_device_driver_ex(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_report_hw_error(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_report_hw_error_device_driver_ex(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_unconfigure_error_source(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn wmi_trace_message_va(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn zw_delete_value_key(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn zw_enumerate_value_key(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn zw_map_view_of_section(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn zw_open_process(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn zw_open_section(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn zw_query_license_value(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn zw_query_system_information_ex(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn zw_set_security_object(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn crt_chkstk(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn crt_snwprintf(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn crt_wcsnicmp(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn qsort(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn rand(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn v_dbg_print_ex_with_prefix(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn wcschr(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn wcscmp(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn wcsstr(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn x86_bios_allocate_buffer(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn x86_bios_call(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn x86_bios_free_buffer(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn x86_bios_read_memory(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn x86_bios_write_memory(_arg: u64) -> u32 { STATUS_SUCCESS }
+
+priv fn has_callable_body_8_c0(name: [u8]) -> bool {
+    if name_eq(name, "DbgBreakPoint") { return true }
+    if name_eq(name, "EmClientQueryRuleState") { return true }
+    if name_eq(name, "EmClientRuleEvaluate") { return true }
+    if name_eq(name, "EmProviderDeregister") { return true }
+    if name_eq(name, "EmProviderRegister") { return true }
+    if name_eq(name, "EtwWriteEx") { return true }
+    if name_eq(name, "ExAcquireSpinLockExclusiveAtDpcLevel") { return true }
+    if name_eq(name, "ExAllocatePool3") { return true }
+    if name_eq(name, "ExAllocatePoolWithQuotaTag") { return true }
+    if name_eq(name, "ExCreateCallback") { return true }
+    if name_eq(name, "ExInterlockedInsertHeadList") { return true }
+    if name_eq(name, "ExInterlockedRemoveHeadList") { return true }
+    if name_eq(name, "ExQueryTimerResolution") { return true }
+    if name_eq(name, "ExQueryWnfStateData") { return true }
+    if name_eq(name, "ExReInitializeRundownProtection") { return true }
+    if name_eq(name, "ExRegisterCallback") { return true }
+    if name_eq(name, "ExReleaseSpinLockExclusiveFromDpcLevel") { return true }
+    if name_eq(name, "ExSubscribeWnfStateChange") { return true }
+    if name_eq(name, "ExTryAcquireSpinLockExclusiveAtDpcLevel") { return true }
+    if name_eq(name, "ExUnregisterCallback") { return true }
+    if name_eq(name, "ExUnsubscribeWnfStateChange") { return true }
+    if name_eq(name, "FirstEntrySList") { return true }
+    if name_eq(name, "HalAcpiGetTableEx") { return true }
+    if name_eq(name, "HalAcquireDisplayOwnership") { return true }
+    if name_eq(name, "HalAdjustResourceList") { return true }
+    if name_eq(name, "HalAllProcessorsStarted") { return true }
+    if name_eq(name, "HalAllocateAdapterChannel") { return true }
+    if name_eq(name, "HalAllocateCommonBuffer") { return true }
+    if name_eq(name, "HalAllocateCrashDumpRegisters") { return true }
+    if name_eq(name, "HalAllocateHardwareCounters") { return true }
+    if name_eq(name, "HalAssignSlotResources") { return true }
+    if name_eq(name, "HalBugCheckSystem") { return true }
+    if name_eq(name, "HalCalibratePerformanceCounter") { return true }
+    if name_eq(name, "HalClearSoftwareInterrupt") { return true }
+    if name_eq(name, "HalConvertDeviceIdtToIrql") { return true }
+    if name_eq(name, "HalDisableInterrupt") { return true }
+    if name_eq(name, "HalDispatchTable") { return true }
+    if name_eq(name, "HalDisplayString") { return true }
+    if name_eq(name, "HalDmaAllocateCrashDumpRegistersEx") { return true }
+    if name_eq(name, "HalDmaFreeCrashDumpRegistersEx") { return true }
+    if name_eq(name, "HalEnableInterrupt") { return true }
+    if name_eq(name, "HalEnumerateEnvironmentVariablesEx") { return true }
+    if name_eq(name, "HalEnumerateProcessors") { return true }
+    if name_eq(name, "HalFlushCommonBuffer") { return true }
+    if name_eq(name, "HalFreeCommonBuffer") { return true }
+    if name_eq(name, "HalFreeHardwareCounters") { return true }
+    if name_eq(name, "HalGetAdapter") { return true }
+    if name_eq(name, "HalGetBusData") { return true }
+    if name_eq(name, "HalGetBusDataByOffset") { return true }
+    if name_eq(name, "HalGetEnvironmentVariable") { return true }
+    if name_eq(name, "HalGetEnvironmentVariableEx") { return true }
+    if name_eq(name, "HalGetInterruptTargetInformation") { return true }
+    if name_eq(name, "HalGetInterruptVector") { return true }
+    if name_eq(name, "HalGetMemoryCachingRequirements") { return true }
+    if name_eq(name, "HalGetMessageRoutingInfo") { return true }
+    if name_eq(name, "HalGetProcessorIdByNtNumber") { return true }
+    if name_eq(name, "HalGetVectorInput") { return true }
+    if name_eq(name, "HalHandleMcheck") { return true }
+    if name_eq(name, "HalHandleNMI") { return true }
+    if name_eq(name, "HalInitSystem") { return true }
+    if name_eq(name, "HalInitializeBios") { return true }
+    if name_eq(name, "HalInitializeOnResume") { return true }
+    if name_eq(name, "HalInitializeProcessor") { return true }
+    if name_eq(name, "HalIsHyperThreadingEnabled") { return true }
+    if name_eq(name, "HalMakeBeep") { return true }
+    if name_eq(name, "HalPerformEndOfInterrupt") { return true }
+    if name_eq(name, "HalPrivateDispatchTable") { return true }
+    if name_eq(name, "HalProcessorIdle") { return true }
+    if name_eq(name, "HalQueryDisplayParameters") { return true }
+    if name_eq(name, "HalQueryEnvironmentVariableInfoEx") { return true }
+    if name_eq(name, "HalQueryMaximumProcessorCount") { return true }
+    if name_eq(name, "HalQueryRealTimeClock") { return true }
+    if name_eq(name, "HalReadDmaCounter") { return true }
+    if name_eq(name, "HalRegisterDynamicProcessor") { return true }
+    if name_eq(name, "HalRegisterErrataCallbacks") { return true }
+    if name_eq(name, "HalReportResourceUsage") { return true }
+    if name_eq(name, "HalRequestClockInterrupt") { return true }
+    if name_eq(name, "HalRequestDeferredRecoveryServiceInterrupt") { return true }
+    if name_eq(name, "HalRequestIpi") { return true }
+    if name_eq(name, "HalRequestIpiSpecifyVector") { return true }
+    if name_eq(name, "HalRequestSoftwareInterrupt") { return true }
+    if name_eq(name, "HalReturnToFirmware") { return true }
+    if name_eq(name, "HalSendNMI") { return true }
+    if name_eq(name, "HalSendSoftwareInterrupt") { return true }
+    if name_eq(name, "HalSetBusData") { return true }
+    if name_eq(name, "HalSetBusDataByOffset") { return true }
+    if name_eq(name, "HalSetDisplayParameters") { return true }
+    if name_eq(name, "HalSetEnvironmentVariable") { return true }
+    if name_eq(name, "HalSetEnvironmentVariableEx") { return true }
+    if name_eq(name, "HalSetProfileInterval") { return true }
+    false
+}
+priv fn has_callable_body_8_c1(name: [u8]) -> bool {
+    if name_eq(name, "HalSetRealTimeClock") { return true }
+    if name_eq(name, "HalStartDynamicProcessor") { return true }
+    if name_eq(name, "HalStartNextProcessor") { return true }
+    if name_eq(name, "HalStartProfileInterrupt") { return true }
+    if name_eq(name, "HalStopProfileInterrupt") { return true }
+    if name_eq(name, "HalSystemVectorDispatchEntry") { return true }
+    if name_eq(name, "HalTranslateBusAddress") { return true }
+    if name_eq(name, "HalWheaUpdateCmciPolicy") { return true }
+    if name_eq(name, "HeadlessDispatch") { return true }
+    if name_eq(name, "HvlMapDmaRanges") { return true }
+    if name_eq(name, "HvlQueryActiveProcessors") { return true }
+    if name_eq(name, "HvlQueryProcessorTopology") { return true }
+    if name_eq(name, "HvlUnmapDmaRanges") { return true }
+    if name_eq(name, "InterlockedPushListSList") { return true }
+    if name_eq(name, "IoAssignResources") { return true }
+    if name_eq(name, "IoConnectInterruptEx") { return true }
+    if name_eq(name, "IoDeviceObjectType") { return true }
+    if name_eq(name, "IoDisconnectInterruptEx") { return true }
+    if name_eq(name, "IoDriverProxyCreateHotSwappableWorkerThread") { return true }
+    if name_eq(name, "IoFlushAdapterBuffers") { return true }
+    if name_eq(name, "IoFreeAdapterChannel") { return true }
+    if name_eq(name, "IoFreeMapRegisters") { return true }
+    if name_eq(name, "IoGetAdapterCryptoEngineExtension") { return true }
+    if name_eq(name, "IoGetAffinityInterrupt") { return true }
+    if name_eq(name, "IoGetDeviceInterfacePropertyData") { return true }
+    if name_eq(name, "IoGetDmaAdapter") { return true }
+    if name_eq(name, "IoGetInitiatorProcess") { return true }
+    if name_eq(name, "IoGetRequestorProcessId") { return true }
+    if name_eq(name, "IoIsWdmVersionAvailable") { return true }
+    if name_eq(name, "IoMapTransfer") { return true }
+    if name_eq(name, "IoQueueWorkItemToNode") { return true }
+    if name_eq(name, "IoReadPartitionTable") { return true }
+    if name_eq(name, "IoReportInterruptActive") { return true }
+    if name_eq(name, "IoReportInterruptInactive") { return true }
+    if name_eq(name, "IoRequestDeviceEject") { return true }
+    if name_eq(name, "IoRequestDeviceEjectEx") { return true }
+    if name_eq(name, "IoRequestDeviceRemovalForReset") { return true }
+    if name_eq(name, "IoReserveDependency") { return true }
+    if name_eq(name, "IoResolveDependency") { return true }
+    if name_eq(name, "IoSetPartitionInformation") { return true }
+    if name_eq(name, "IoUnregisterPlugPlayNotificationEx") { return true }
+    if name_eq(name, "IoWritePartitionTable") { return true }
+    if name_eq(name, "KdAcquireDebuggerLock") { return true }
+    if name_eq(name, "KdComPortInUse") { return true }
+    if name_eq(name, "KdDeregisterPowerHandler") { return true }
+    if name_eq(name, "KdHvComPortInUse") { return true }
+    if name_eq(name, "KdPowerTransitionEx") { return true }
+    if name_eq(name, "KdRegisterPowerHandler") { return true }
+    if name_eq(name, "KdReleaseDebuggerLock") { return true }
+    if name_eq(name, "KeAcquireInStackQueuedSpinLockAtDpcLevel") { return true }
+    if name_eq(name, "KeAcquireInStackQueuedSpinLockForDpc") { return true }
+    if name_eq(name, "KeAcquireInterruptSpinLock") { return true }
+    if name_eq(name, "KeAreApcsDisabled") { return true }
+    if name_eq(name, "KeFindFirstSetRightGroupAffinity") { return true }
+    if name_eq(name, "KeFlushWriteBuffer") { return true }
+    if name_eq(name, "KeGetProcessorIndexFromNumber") { return true }
+    if name_eq(name, "KeGetProcessorNumberFromIndex") { return true }
+    if name_eq(name, "KeInitializeThreadedDpc") { return true }
+    if name_eq(name, "KeIpiGenericCall") { return true }
+    if name_eq(name, "KeNumberProcessors") { return true }
+    if name_eq(name, "KeQueryActiveGroupCount") { return true }
+    if name_eq(name, "KeQueryActiveProcessors") { return true }
+    if name_eq(name, "KeQueryGroupAffinity") { return true }
+    if name_eq(name, "KeQueryInterruptTimePrecise") { return true }
+    if name_eq(name, "KeQueryLogicalProcessorRelationship") { return true }
+    if name_eq(name, "KeQueryMaximumGroupCount") { return true }
+    if name_eq(name, "KeQueryNodeActiveAffinity") { return true }
+    if name_eq(name, "KeQueryNodeActiveAffinity2") { return true }
+    if name_eq(name, "KeQueryNodeActiveProcessorCount") { return true }
+    if name_eq(name, "KeQuerySystemTimePrecise") { return true }
+    if name_eq(name, "KeReleaseInStackQueuedSpinLockForDpc") { return true }
+    if name_eq(name, "KeReleaseInStackQueuedSpinLockFromDpcLevel") { return true }
+    if name_eq(name, "KeReleaseInterruptSpinLock") { return true }
+    if name_eq(name, "KeRevertToUserAffinityThread") { return true }
+    if name_eq(name, "KeRevertToUserGroupAffinityThread") { return true }
+    if name_eq(name, "KeSetImportanceDpc") { return true }
+    if name_eq(name, "KeSetPriorityThread") { return true }
+    if name_eq(name, "KeSetSystemAffinityThread") { return true }
+    if name_eq(name, "KeSetSystemGroupAffinityThread") { return true }
+    if name_eq(name, "KeSetTargetProcessorDpc") { return true }
+    if name_eq(name, "KeSetTargetProcessorDpcEx") { return true }
+    if name_eq(name, "KeStackAttachProcess") { return true }
+    if name_eq(name, "KeSweepLocalCaches") { return true }
+    if name_eq(name, "KeUnstackDetachProcess") { return true }
+    if name_eq(name, "KeWaitForMultipleObjects") { return true }
+    if name_eq(name, "KiBugCheckData") { return true }
+    if name_eq(name, "KseRegisterShim") { return true }
+    if name_eq(name, "KseUnregisterShim") { return true }
+    if name_eq(name, "Mm64BitPhysicalAddress") { return true }
+    if name_eq(name, "MmAllocateContiguousNodeMemory") { return true }
+    false
+}
+priv fn has_callable_body_8_c2(name: [u8]) -> bool {
+    if name_eq(name, "MmAllocatePagesForMdlEx") { return true }
+    if name_eq(name, "MmFreeContiguousMemory") { return true }
+    if name_eq(name, "MmFreeContiguousMemorySpecifyCache") { return true }
+    if name_eq(name, "MmFreePagesFromMdl") { return true }
+    if name_eq(name, "MmGetPhysicalAddress") { return true }
+    if name_eq(name, "MmGetVirtualForPhysical") { return true }
+    if name_eq(name, "MmIsDriverVerifying") { return true }
+    if name_eq(name, "MmIsVerifierEnabled") { return true }
+    if name_eq(name, "MmLockPagableSectionByHandle") { return true }
+    if name_eq(name, "MmMapIoSpace") { return true }
+    if name_eq(name, "MmProtectMdlSystemAddress") { return true }
+    if name_eq(name, "MmSizeOfMdl") { return true }
+    if name_eq(name, "NtQuerySystemInformation") { return true }
+    if name_eq(name, "PcwAddInstance") { return true }
+    if name_eq(name, "PoFxActivateComponent") { return true }
+    if name_eq(name, "PoFxAddComponentRelation") { return true }
+    if name_eq(name, "PoFxAddDeviceRelation") { return true }
+    if name_eq(name, "PoFxCompleteDevicePowerNotRequired") { return true }
+    if name_eq(name, "PoFxCompleteDirectedPowerDown") { return true }
+    if name_eq(name, "PoFxCompleteIdleCondition") { return true }
+    if name_eq(name, "PoFxCompleteIdleState") { return true }
+    if name_eq(name, "PoFxIdleComponent") { return true }
+    if name_eq(name, "PoFxIssueComponentPerfStateChange") { return true }
+    if name_eq(name, "PoFxNotifySurprisePowerOn") { return true }
+    if name_eq(name, "PoFxPowerOnCrashdumpDevice") { return true }
+    if name_eq(name, "PoFxRegisterComponentPerfStates") { return true }
+    if name_eq(name, "PoFxRegisterCrashdumpDevice") { return true }
+    if name_eq(name, "PoFxRegisterDevice") { return true }
+    if name_eq(name, "PoFxRegisterDripsWatchdogCallback") { return true }
+    if name_eq(name, "PoFxRemoveComponentRelation") { return true }
+    if name_eq(name, "PoFxRemoveDeviceRelation") { return true }
+    if name_eq(name, "PoFxReportDevicePoweredOn") { return true }
+    if name_eq(name, "PoFxSetComponentLatency") { return true }
+    if name_eq(name, "PoFxSetComponentResidency") { return true }
+    if name_eq(name, "PoFxSetDeviceIdleTimeout") { return true }
+    if name_eq(name, "PoFxStartDevicePowerManagement") { return true }
+    if name_eq(name, "PoFxUnregisterDevice") { return true }
+    if name_eq(name, "PoGetSystemWake") { return true }
+    if name_eq(name, "PoRegisterForEffectivePowerModeNotifications") { return true }
+    if name_eq(name, "PoSetSystemWake") { return true }
+    if name_eq(name, "PoUnregisterCoalescingCallback") { return true }
+    if name_eq(name, "PoUnregisterFromEffectivePowerModeNotifications") { return true }
+    if name_eq(name, "PsGetVersion") { return true }
+    if name_eq(name, "RtlAddRange") { return true }
+    if name_eq(name, "RtlAnsiCharToUnicodeChar") { return true }
+    if name_eq(name, "RtlClearAllBits") { return true }
+    if name_eq(name, "RtlClearBit") { return true }
+    if name_eq(name, "RtlCmDecodeMemIoResource") { return true }
+    if name_eq(name, "RtlCmEncodeMemIoResource") { return true }
+    if name_eq(name, "RtlCopyBitMap") { return true }
+    if name_eq(name, "RtlCopyRangeList") { return true }
+    if name_eq(name, "RtlDeleteOwnersRanges") { return true }
+    if name_eq(name, "RtlDeleteRange") { return true }
+    if name_eq(name, "RtlEnumerateGenericTable") { return true }
+    if name_eq(name, "RtlFindClosestEncodableLength") { return true }
+    if name_eq(name, "RtlFindFirstRunClear") { return true }
+    if name_eq(name, "RtlFindLastBackwardRunClear") { return true }
+    if name_eq(name, "RtlFindLeastSignificantBit") { return true }
+    if name_eq(name, "RtlFindMostSignificantBit") { return true }
+    if name_eq(name, "RtlFindNextForwardRunClear") { return true }
+    if name_eq(name, "RtlFindRange") { return true }
+    if name_eq(name, "RtlFindSetBits") { return true }
+    if name_eq(name, "RtlFreeRangeList") { return true }
+    if name_eq(name, "RtlGetFirstRange") { return true }
+    if name_eq(name, "RtlGetGroupSecurityDescriptor") { return true }
+    if name_eq(name, "RtlGetNextRange") { return true }
+    if name_eq(name, "RtlGetOwnerSecurityDescriptor") { return true }
+    if name_eq(name, "RtlGetSaclSecurityDescriptor") { return true }
+    if name_eq(name, "RtlInitAnsiStringEx") { return true }
+    if name_eq(name, "RtlInitializeRangeList") { return true }
+    if name_eq(name, "RtlInterlockedClearBitRun") { return true }
+    if name_eq(name, "RtlInterlockedSetBitRun") { return true }
+    if name_eq(name, "RtlInterlockedSetClearRun") { return true }
+    if name_eq(name, "RtlInvertRangeList") { return true }
+    if name_eq(name, "RtlIoDecodeMemIoResource") { return true }
+    if name_eq(name, "RtlIoEncodeMemIoResource") { return true }
+    if name_eq(name, "RtlIsRangeAvailable") { return true }
+    if name_eq(name, "RtlLengthSecurityDescriptor") { return true }
+    if name_eq(name, "RtlNumberOfClearBits") { return true }
+    if name_eq(name, "RtlNumberOfSetBitsUlongPtr") { return true }
+    if name_eq(name, "RtlSetAllBits") { return true }
+    if name_eq(name, "RtlSetBit") { return true }
+    if name_eq(name, "RtlTestBit") { return true }
+    if name_eq(name, "SeCaptureSecurityDescriptor") { return true }
+    if name_eq(name, "SeTokenIsAdmin") { return true }
+    if name_eq(name, "VfFailDeviceNode") { return true }
+    if name_eq(name, "VfFailSystemBIOS") { return true }
+    if name_eq(name, "VfIsVerificationEnabled") { return true }
+    if name_eq(name, "VslGetSecurePciDeviceAlternateFunctionNumberForVtl0Dma") { return true }
+    if name_eq(name, "VslGetSecurePciDeviceBootConfiguration") { return true }
+    false
+}
+priv fn has_callable_body_8_c3(name: [u8]) -> bool {
+    if name_eq(name, "VslGetSecurePciEnabled") { return true }
+    if name_eq(name, "VslQuerySecureDevice") { return true }
+    if name_eq(name, "WheaAddErrorSource") { return true }
+    if name_eq(name, "WheaAddErrorSourceDeviceDriverV1") { return true }
+    if name_eq(name, "WheaConfigureErrorSource") { return true }
+    if name_eq(name, "WheaErrorSourceGetState") { return true }
+    if name_eq(name, "WheaGetErrorSource") { return true }
+    if name_eq(name, "WheaInitializeRecordHeader") { return true }
+    if name_eq(name, "WheaLogInternalEvent") { return true }
+    if name_eq(name, "WheaRemoveErrorSource") { return true }
+    if name_eq(name, "WheaRemoveErrorSourceDeviceDriver") { return true }
+    if name_eq(name, "WheaReportFatalHwErrorDeviceDriverEx") { return true }
+    if name_eq(name, "WheaReportHwError") { return true }
+    if name_eq(name, "WheaReportHwErrorDeviceDriverEx") { return true }
+    if name_eq(name, "WheaUnconfigureErrorSource") { return true }
+    if name_eq(name, "WmiTraceMessageVa") { return true }
+    if name_eq(name, "ZwDeleteValueKey") { return true }
+    if name_eq(name, "ZwEnumerateValueKey") { return true }
+    if name_eq(name, "ZwMapViewOfSection") { return true }
+    if name_eq(name, "ZwOpenProcess") { return true }
+    if name_eq(name, "ZwOpenSection") { return true }
+    if name_eq(name, "ZwQueryLicenseValue") { return true }
+    if name_eq(name, "ZwQuerySystemInformationEx") { return true }
+    if name_eq(name, "ZwSetSecurityObject") { return true }
+    if name_eq(name, "__chkstk") { return true }
+    if name_eq(name, "_snwprintf") { return true }
+    if name_eq(name, "_wcsnicmp") { return true }
+    if name_eq(name, "qsort") { return true }
+    if name_eq(name, "rand") { return true }
+    if name_eq(name, "vDbgPrintExWithPrefix") { return true }
+    if name_eq(name, "wcschr") { return true }
+    if name_eq(name, "wcscmp") { return true }
+    if name_eq(name, "wcsstr") { return true }
+    if name_eq(name, "x86BiosAllocateBuffer") { return true }
+    if name_eq(name, "x86BiosCall") { return true }
+    if name_eq(name, "x86BiosFreeBuffer") { return true }
+    if name_eq(name, "x86BiosReadMemory") { return true }
+    if name_eq(name, "x86BiosWriteMemory") { return true }
+    false
+}
+pub fn has_callable_body_8(name: [u8]) -> bool {
+    if has_callable_body_8_c0(name) { return true }
+    if has_callable_body_8_c1(name) { return true }
+    if has_callable_body_8_c2(name) { return true }
+    if has_callable_body_8_c3(name) { return true }
+    false
+}

@@ -1,0 +1,631 @@
+namespace north_ob
+
+// Fixed-capacity NT object and handle tables with generation-protected handles,
+// pseudo-handles (-1/-2), protect-from-close enforcement, duplication semantics,
+// and permanence/named-close lifetime metadata. Zero heap, pure Copy.
+
+pub const MAX_OBJECTS: u64 = 64u64
+pub const MAX_HANDLES: u64 = 64u64
+pub const NO_NAME_LINK: u16 = 0xFFFFu16
+pub const INVALID_OBJECT_ID: u32 = 0xFFFF_FFFFu32
+
+@derive(Copy, Eq)
+pub struct ObjectEntry {
+    pub in_use: bool,
+    pub permanent: bool,
+    pub named: bool,
+    pub object_type: u8,
+    pub ref_count: u32,
+    pub handle_count: u32,
+    pub name_dir_idx: u16,
+    pub name_entry_idx: u16,
+    pub payload_id: u64,
+    pub security_id: u64,
+    pub creation_time: u64,
+}
+
+pub fn ObjectEntry.empty() -> ObjectEntry {
+    ObjectEntry {
+        in_use: false,
+        permanent: false,
+        named: false,
+        object_type: 0u8,
+        ref_count: 0u32,
+        handle_count: 0u32,
+        name_dir_idx: NO_NAME_LINK,
+        name_entry_idx: NO_NAME_LINK,
+        payload_id: 0u64,
+        security_id: 0u64,
+        creation_time: 0u64,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct HandleEntry {
+    pub in_use: bool,
+    pub pad0: u8,
+    pub generation: u16,
+    pub object_id: u32,
+    pub granted_access: u32,
+    pub handle_flags: u32,
+}
+
+pub fn HandleEntry.empty() -> HandleEntry {
+    HandleEntry {
+        in_use: false,
+        pad0: 0u8,
+        generation: 0u16,
+        object_id: INVALID_OBJECT_ID,
+        granted_access: 0u32,
+        handle_flags: 0u32,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct CloseResult {
+    pub status: u32,
+    pub object_id: u32,
+    pub object_type: ObjectType,
+    pub payload_id: u64,
+    pub last_handle: bool,
+    pub last_ref: bool,
+    pub should_unlink_name: bool,
+    pub name_dir_idx: u16,
+    pub name_entry_idx: u16,
+}
+
+pub fn CloseResult.err(status: u32) -> CloseResult {
+    CloseResult {
+        status,
+        object_id: INVALID_OBJECT_ID,
+        object_type: .Event,
+        payload_id: 0u64,
+        last_handle: false,
+        last_ref: false,
+        should_unlink_name: false,
+        name_dir_idx: NO_NAME_LINK,
+        name_entry_idx: NO_NAME_LINK,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct HandleInspect {
+    pub object_id: u32,
+    pub object_type: ObjectType,
+    pub granted_access: u32,
+    pub handle_flags: u32,
+    pub is_pseudo: bool,
+}
+
+@derive(Copy, Eq)
+pub struct DuplicateResult {
+    pub target_handle: u64,
+    pub source_closed: bool,
+    pub close_result: CloseResult,
+}
+
+@derive(Copy)
+pub struct HandleTable {
+    pub objects: [ObjectEntry; 64],
+    pub handles: [HandleEntry; 64],
+    pub generations: [u16; 64],
+    pub live_objects: u32,
+    pub live_handles: u32,
+}
+
+pub fn HandleTable.new() -> HandleTable {
+    HandleTable {
+        objects: [ObjectEntry.empty(); 64],
+        handles: [HandleEntry.empty(); 64],
+        generations: [1u16; 64],
+        live_objects: 0u32,
+        live_handles: 0u32,
+    }
+}
+
+priv fn encode_handle(slot: u64, gen: u16) -> u64 {
+    ((gen.to_u64()) << 16u64) | (slot & 0xFFFFu64)
+}
+
+priv fn decode_handle_slot(handle: u64) -> u64 {
+    handle & 0xFFFFu64
+}
+
+priv fn decode_handle_gen(handle: u64) -> u16 {
+    ((handle >> 16u64) & 0xFFFFu64).to_u16()
+}
+
+priv fn is_valid_encoded_handle(handle: u64) -> bool {
+    if handle == 0u64 { return false }
+    if (handle >> 32u64) != 0u64 { return false }
+    let slot = decode_handle_slot(handle)
+    if slot >= MAX_HANDLES { return false }
+    let gen = decode_handle_gen(handle)
+    gen != 0u16
+}
+
+@overflow(wrap)
+priv fn next_generation(gen: u16) -> u16 {
+    let g = gen + 1u16
+    if g == 0u16 { 1u16 } else { g }
+}
+
+pub fn is_pseudo_handle(handle: u64) -> bool {
+    handle == CURRENT_PROCESS_HANDLE || handle == CURRENT_THREAD_HANDLE
+}
+
+priv fn validate_object_id(t: HandleTable, object_id: u32) -> bool {
+    let idx = object_id.to_u64()
+    if idx >= MAX_OBJECTS { return false }
+    t.objects[idx].in_use
+}
+
+priv fn resolve_handle_slot(t: HandleTable, handle: u64) -> Result<u64, u32> {
+    if !is_valid_encoded_handle(handle) {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let slot = decode_handle_slot(handle)
+    let gen = decode_handle_gen(handle)
+    let entry = t.handles[slot]
+    if !entry.in_use || entry.generation != gen {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(slot)
+}
+
+// Creates an object with ref_count=1 and handle_count=0.
+pub fn HandleTable.create_object(
+    mut t: HandleTable,
+    obj_type: ObjectType,
+    payload_id: u64,
+    security_id: u64,
+    permanent: bool,
+) -> Result<u32, u32> {
+    for i in 0u64..MAX_OBJECTS {
+        if !t.objects[i].in_use {
+            t.objects[i] = ObjectEntry {
+                in_use: true,
+                permanent,
+                named: false,
+                object_type: ObjectType.to_index(obj_type),
+                ref_count: 1u32,
+                handle_count: 0u32,
+                name_dir_idx: NO_NAME_LINK,
+                name_entry_idx: NO_NAME_LINK,
+                payload_id,
+                security_id,
+                creation_time: 0u64,
+            }
+            t.live_objects = t.live_objects + 1u32
+            return .Ok(i.to_u32())
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+pub fn HandleTable.reference_object(mut t: HandleTable, object_id: u32) -> u32 {
+    if !validate_object_id(t, object_id) {
+        return STATUS_INVALID_HANDLE
+    }
+    let idx = object_id.to_u64()
+    if t.objects[idx].ref_count == 0xFFFF_FFFFu32 {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    t.objects[idx].ref_count = t.objects[idx].ref_count + 1u32
+    STATUS_SUCCESS
+}
+
+// Decrements ref_count. Returns Ok(true) if the object reached zero references and was freed.
+pub fn HandleTable.dereference_object(mut t: HandleTable, object_id: u32) -> Result<bool, u32> {
+    if !validate_object_id(t, object_id) {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let idx = object_id.to_u64()
+    if t.objects[idx].ref_count == 0u32 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    t.objects[idx].ref_count = t.objects[idx].ref_count - 1u32
+    if t.objects[idx].ref_count == 0u32 {
+        t.objects[idx] = ObjectEntry.empty()
+        t.live_objects = t.live_objects - 1u32
+        return .Ok(true)
+    }
+    .Ok(false)
+}
+
+pub fn HandleTable.object_type_of(t: HandleTable, object_id: u32) -> Result<ObjectType, u32> {
+    if !validate_object_id(t, object_id) {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let raw = t.objects[object_id.to_u64()].object_type
+    match ObjectType.from_index(raw) {
+        .Some(ot) => .Ok(ot),
+        .None => .Err(STATUS_INVALID_PARAMETER),
+    }
+}
+
+pub fn HandleTable.object_ref_count(t: HandleTable, object_id: u32) -> Result<u32, u32> {
+    if !validate_object_id(t, object_id) {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(t.objects[object_id.to_u64()].ref_count)
+}
+
+pub fn HandleTable.object_handle_count(t: HandleTable, object_id: u32) -> Result<u32, u32> {
+    if !validate_object_id(t, object_id) {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(t.objects[object_id.to_u64()].handle_count)
+}
+
+pub fn HandleTable.object_payload_id(t: HandleTable, object_id: u32) -> Result<u64, u32> {
+    if !validate_object_id(t, object_id) {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(t.objects[object_id.to_u64()].payload_id)
+}
+
+pub fn HandleTable.object_security_id(t: HandleTable, object_id: u32) -> Result<u64, u32> {
+    if !validate_object_id(t, object_id) {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(t.objects[object_id.to_u64()].security_id)
+}
+
+pub fn HandleTable.is_permanent(t: HandleTable, object_id: u32) -> Result<bool, u32> {
+    if !validate_object_id(t, object_id) {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(t.objects[object_id.to_u64()].permanent)
+}
+
+pub fn HandleTable.is_named(t: HandleTable, object_id: u32) -> Result<bool, u32> {
+    if !validate_object_id(t, object_id) {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(t.objects[object_id.to_u64()].named)
+}
+
+pub fn HandleTable.set_object_name_link(
+    mut t: HandleTable,
+    object_id: u32,
+    dir_idx: u16,
+    entry_idx: u16,
+) -> u32 {
+    if !validate_object_id(t, object_id) {
+        return STATUS_INVALID_HANDLE
+    }
+    let idx = object_id.to_u64()
+    t.objects[idx].named = true
+    t.objects[idx].name_dir_idx = dir_idx
+    t.objects[idx].name_entry_idx = entry_idx
+    STATUS_SUCCESS
+}
+
+pub fn HandleTable.clear_object_name_link(mut t: HandleTable, object_id: u32) -> u32 {
+    if !validate_object_id(t, object_id) {
+        return STATUS_INVALID_HANDLE
+    }
+    let idx = object_id.to_u64()
+    t.objects[idx].named = false
+    t.objects[idx].name_dir_idx = NO_NAME_LINK
+    t.objects[idx].name_entry_idx = NO_NAME_LINK
+    STATUS_SUCCESS
+}
+
+// Opens a handle referencing `object_id`, incrementing both ref_count and handle_count.
+pub fn HandleTable.open_handle(
+    mut t: HandleTable,
+    object_id: u32,
+    granted_access: u32,
+    handle_flags: u32,
+) -> Result<u64, u32> {
+    if !validate_object_id(t, object_id) {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let obj_idx = object_id.to_u64()
+    if t.objects[obj_idx].ref_count == 0xFFFF_FFFFu32 || t.objects[obj_idx].handle_count == 0xFFFF_FFFFu32 {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    for i in 0u64..MAX_HANDLES {
+        if !t.handles[i].in_use {
+            let gen = t.generations[i]
+            t.handles[i] = HandleEntry {
+                in_use: true,
+                pad0: 0u8,
+                generation: gen,
+                object_id,
+                granted_access,
+                handle_flags: handle_flags & HANDLE_FLAG_VALID_MASK,
+            }
+            t.objects[obj_idx].ref_count = t.objects[obj_idx].ref_count + 1u32
+            t.objects[obj_idx].handle_count = t.objects[obj_idx].handle_count + 1u32
+            t.live_handles = t.live_handles + 1u32
+            return .Ok(encode_handle(i, gen))
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+// Convenience helper: creates an object and transfers its sole initial reference to the new handle.
+pub fn HandleTable.create_object_with_handle(
+    mut t: HandleTable,
+    obj_type: ObjectType,
+    payload_id: u64,
+    security_id: u64,
+    permanent: bool,
+    granted_access: u32,
+    handle_flags: u32,
+) -> Result<(u32, u64), u32> {
+    let oid = HandleTable.create_object(mut t, obj_type, payload_id, security_id, permanent)?
+    match HandleTable.open_handle(mut t, oid, granted_access, handle_flags) {
+        .Ok(h) => {
+            let _ = HandleTable.dereference_object(mut t, oid)
+            .Ok((oid, h))
+        },
+        .Err(st) => {
+            let _ = HandleTable.dereference_object(mut t, oid)
+            .Err(st)
+        },
+    }
+}
+
+pub fn HandleTable.inspect_handle(t: HandleTable, handle: u64) -> Result<HandleInspect, u32> {
+    if handle == CURRENT_PROCESS_HANDLE {
+        return .Ok(HandleInspect {
+            object_id: INVALID_OBJECT_ID,
+            object_type: .Process,
+            granted_access: FULL_OBJECT_ACCESS,
+            handle_flags: 0u32,
+            is_pseudo: true,
+        })
+    }
+    if handle == CURRENT_THREAD_HANDLE {
+        return .Ok(HandleInspect {
+            object_id: INVALID_OBJECT_ID,
+            object_type: .Thread,
+            granted_access: FULL_OBJECT_ACCESS,
+            handle_flags: 0u32,
+            is_pseudo: true,
+        })
+    }
+    let slot = resolve_handle_slot(t, handle)?
+    let he = t.handles[slot]
+    let ot = HandleTable.object_type_of(t, he.object_id)?
+    .Ok(HandleInspect {
+        object_id: he.object_id,
+        object_type: ot,
+        granted_access: he.granted_access,
+        handle_flags: he.handle_flags,
+        is_pseudo: false,
+    })
+}
+
+pub fn HandleTable.resolve_handle(
+    t: HandleTable,
+    handle: u64,
+    expected: ObjectType,
+    required_access: u32,
+) -> Result<u32, u32> {
+    let info = HandleTable.inspect_handle(t, handle)?
+    if info.object_type != expected {
+        return .Err(STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    if (info.granted_access & required_access) != required_access {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    if info.is_pseudo {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(info.object_id)
+}
+
+// Closes a real handle, enforcing HANDLE_FLAG_PROTECT_FROM_CLOSE (returns STATUS_HANDLE_NOT_CLOSABLE
+// without mutating handle or counts). Reports reap metadata so callers/namespace can unlink
+// temporary named objects immediately on last handle close (NT-OB-0050).
+pub fn HandleTable.close_handle(mut t: HandleTable, handle: u64) -> CloseResult {
+    if is_pseudo_handle(handle) {
+        return CloseResult.err(STATUS_INVALID_HANDLE)
+    }
+    let slot = match resolve_handle_slot(t, handle) {
+        .Ok(s) => s,
+        .Err(st) => { return CloseResult.err(st) },
+    }
+    let he = t.handles[slot]
+    if (he.handle_flags & HANDLE_FLAG_PROTECT_FROM_CLOSE) != 0u32 {
+        return CloseResult.err(STATUS_HANDLE_NOT_CLOSABLE)
+    }
+    let oid = he.object_id
+    let obj_idx = oid.to_u64()
+    if !validate_object_id(t, oid) {
+        return CloseResult.err(STATUS_INVALID_HANDLE)
+    }
+    let oe = t.objects[obj_idx]
+    let ot = match ObjectType.from_index(oe.object_type) {
+        .Some(v) => v,
+        .None => ObjectType.Event,
+    }
+    let payload = oe.payload_id
+    let perm = oe.permanent
+    let named = oe.named
+    let ndir = oe.name_dir_idx
+    let nent = oe.name_entry_idx
+
+    // Invalidate handle slot and advance generation so stale handles stay rejected.
+    t.handles[slot] = HandleEntry.empty()
+    t.generations[slot] = next_generation(t.generations[slot])
+    t.live_handles = t.live_handles - 1u32
+
+    if t.objects[obj_idx].handle_count > 0u32 {
+        t.objects[obj_idx].handle_count = t.objects[obj_idx].handle_count - 1u32
+    }
+    let last_handle = t.objects[obj_idx].handle_count == 0u32
+    let should_unlink = (!perm) && named && last_handle
+
+    let last_ref = match HandleTable.dereference_object(mut t, oid) {
+        .Ok(freed) => freed,
+        .Err(_) => false,
+    }
+    CloseResult {
+        status: STATUS_SUCCESS,
+        object_id: oid,
+        object_type: ot,
+        payload_id: payload,
+        last_handle,
+        last_ref,
+        should_unlink_name: should_unlink,
+        name_dir_idx: ndir,
+        name_entry_idx: nent,
+    }
+}
+
+// Implements NtDuplicateObject core semantics (NT-OB-0007, NT-OB-0040, NT-OB-0042, NT-OB-0043).
+// When `emit_target` is false, matches NULL TargetHandle behavior (no destination handle created).
+pub fn HandleTable.duplicate_object_ex(
+    mut t: HandleTable,
+    source_handle: u64,
+    emit_target: bool,
+    desired_access: u32,
+    handle_attributes: u32,
+    options: u32,
+) -> Result<DuplicateResult, u32> {
+    // Reject unknown option bits upfront.
+    if (options & (DUPLICATE_VALID_OPTIONS ^ 0xFFFF_FFFFu32)) != 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let same_access = (options & DUPLICATE_SAME_ACCESS) != 0u32
+    let same_attrs = (options & DUPLICATE_SAME_ATTRIBUTES) != 0u32
+    let close_source = (options & DUPLICATE_CLOSE_SOURCE) != 0u32
+
+    // Pseudo-handles (-1 process, -2 thread): materialize a real backing object.
+    if is_pseudo_handle(source_handle) {
+        if !emit_target {
+            return .Ok(DuplicateResult {
+                target_handle: 0u64,
+                source_closed: false,
+                close_result: CloseResult.err(STATUS_SUCCESS),
+            })
+        }
+        let tag: ObjectType = if source_handle == CURRENT_PROCESS_HANDLE { .Process } else { .Thread }
+        let access: u32 = if same_access { FULL_OBJECT_ACCESS } else { desired_access }
+        let new_flags: u32 = if same_attrs { 0u32 } else { obj_attrs_to_handle_flags(handle_attributes) }
+        let (_, dup_h) = HandleTable.create_object_with_handle(mut t, tag, 0u64, 0u64, false, access, new_flags)?
+        return .Ok(DuplicateResult {
+            target_handle: dup_h,
+            source_closed: false,
+            close_result: CloseResult.err(STATUS_SUCCESS),
+        })
+    }
+
+    let slot = resolve_handle_slot(t, source_handle)?
+    let src = t.handles[slot]
+    let granted: u32 = if same_access {
+        src.granted_access
+    } else {
+        // Without DUPLICATE_SAME_ACCESS, requested bits must be a subset of source access.
+        if (desired_access & (src.granted_access ^ 0xFFFF_FFFFu32)) != 0u32 {
+            return .Err(STATUS_ACCESS_DENIED)
+        }
+        desired_access
+    }
+    let new_flags: u32 = if same_attrs {
+        src.handle_flags
+    } else {
+        obj_attrs_to_handle_flags(handle_attributes)
+    }
+
+    let target_handle: u64 = 0u64
+    if emit_target {
+        // Allocate destination BEFORE closing source so allocation failure leaves source intact.
+        target_handle = HandleTable.open_handle(mut t, src.object_id, granted, new_flags)?
+    }
+
+    // Per NT-OB-0040: DUPLICATE_CLOSE_SOURCE does NOT override ProtectFromClose;
+    // duplication still succeeds and the protected source remains open.
+    let source_closed = false
+    let close_res = CloseResult.err(STATUS_SUCCESS)
+    if close_source && (src.handle_flags & HANDLE_FLAG_PROTECT_FROM_CLOSE) == 0u32 {
+        close_res = HandleTable.close_handle(mut t, source_handle)
+        if close_res.status == STATUS_SUCCESS {
+            source_closed = true
+        }
+    }
+
+    .Ok(DuplicateResult {
+        target_handle,
+        source_closed,
+        close_result: close_res,
+    })
+}
+
+pub fn HandleTable.duplicate_object(
+    mut t: HandleTable,
+    source_handle: u64,
+    desired_access: u32,
+    handle_attributes: u32,
+    options: u32,
+) -> Result<DuplicateResult, u32> {
+    HandleTable.duplicate_object_ex(mut t, source_handle, true, desired_access, handle_attributes, options)
+}
+
+// Clears the permanent flag. Returns Ok(true) if the object is named with zero open handles,
+// signaling immediate namespace unlink per NT-OB-0051.
+pub fn HandleTable.make_temporary(mut t: HandleTable, object_id: u32) -> Result<bool, u32> {
+    if !validate_object_id(t, object_id) {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let idx = object_id.to_u64()
+    t.objects[idx].permanent = false
+    let unlink_now = t.objects[idx].named && t.objects[idx].handle_count == 0u32
+    .Ok(unlink_now)
+}
+
+pub fn HandleTable.make_permanent(mut t: HandleTable, object_id: u32) -> u32 {
+    if !validate_object_id(t, object_id) {
+        return STATUS_INVALID_HANDLE
+    }
+    t.objects[object_id.to_u64()].permanent = true
+    STATUS_SUCCESS
+}
+
+pub fn HandleTable.query_handle_flags(t: HandleTable, handle: u64) -> Result<u32, u32> {
+    if is_pseudo_handle(handle) {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let slot = resolve_handle_slot(t, handle)?
+    .Ok(t.handles[slot].handle_flags)
+}
+
+pub fn HandleTable.set_handle_flags(mut t: HandleTable, handle: u64, flags: u32) -> u32 {
+    if is_pseudo_handle(handle) {
+        return STATUS_INVALID_HANDLE
+    }
+    let slot = match resolve_handle_slot(t, handle) {
+        .Ok(s) => s,
+        .Err(st) => { return st },
+    }
+    t.handles[slot].handle_flags = flags & HANDLE_FLAG_VALID_MASK
+    STATUS_SUCCESS
+}
+
+pub fn HandleTable.compare_objects(t: HandleTable, h1: u64, h2: u64) -> u32 {
+    let i1 = match HandleTable.inspect_handle(t, h1) {
+        .Ok(v) => v,
+        .Err(st) => { return st },
+    }
+    let i2 = match HandleTable.inspect_handle(t, h2) {
+        .Ok(v) => v,
+        .Err(st) => { return st },
+    }
+    if i1.is_pseudo && i2.is_pseudo {
+        return if h1 == h2 { STATUS_SUCCESS } else { STATUS_NOT_SAME_OBJECT }
+    }
+    if i1.is_pseudo || i2.is_pseudo {
+        return STATUS_NOT_SAME_OBJECT
+    }
+    if i1.object_id == i2.object_id && i1.object_type == i2.object_type {
+        STATUS_SUCCESS
+    } else {
+        STATUS_NOT_SAME_OBJECT
+    }
+}

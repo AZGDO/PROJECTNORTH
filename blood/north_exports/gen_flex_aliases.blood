@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Auto-generated clean-room exact ICF RVA-alias & tiny-thunk catalog
+// from analysis/evidence/local/ntoskrnl_export_facts.json (evidence_class: target-binary-fact).
+// Zero pseudocode; zero machine code copied.
+
+namespace north_exports
+
+pub const FLEX_ALIAS_COUNT: u32 = 43u32
+pub const FLEX_TINY_THUNK_COUNT: u32 = 30u32
+
+priv fn fa_eq_ascii(a: [u8], b: view str) -> bool {
+    let bb: [u8] = b
+    if a.len() != bb.len() { return false }
+    for i in 0u64..bb.len() {
+        if a[i] != bb[i] { return false }
+    }
+    true
+}
+
+/// Returns the exact implemented target export name when `name` is an ICF RVA alias.
+pub fn flex_alias_target(name: [u8]) -> Option<view str> {
+    if fa_eq_ascii(name, "CsanRead16NoCheck") { return .Some("ExQueryDepthSList") }
+    if fa_eq_ascii(name, "ExCleanupRundownProtectionCacheAware") { return .Some("HalAcquireDisplayOwnership") }
+    if fa_eq_ascii(name, "ExFreeFfaInterface") { return .Some("FsRtlInitializeOplock") }
+    if fa_eq_ascii(name, "ExInitializeRundownProtectionCacheAwareEx") { return .Some("HalAcquireDisplayOwnership") }
+    if fa_eq_ascii(name, "ExRaiseException") { return .Some("RtlRaiseException") }
+    if fa_eq_ascii(name, "FsRtlNumberOfRunsInBaseMcb") { return .Some("KeReadStateEvent") }
+    if fa_eq_ascii(name, "IoCallDriver") { return .Some("PoCallDriver") }
+    if fa_eq_ascii(name, "IoForwardAndCatchIrp") { return .Some("IoForwardIrpSynchronously") }
+    if fa_eq_ascii(name, "IoGetDriverProxyEndpointWrapper") { return .Some("HalAdjustResourceList") }
+    if fa_eq_ascii(name, "IoRegisterDriverProxyEndpoints") { return .Some("IoDriverProxyCreateHotSwappableWorkerThread") }
+    if fa_eq_ascii(name, "KeNotifyProcessorFreezeSupported") { return .Some("HalAcquireDisplayOwnership") }
+    if fa_eq_ascii(name, "KeReadStateMutant") { return .Some("KeReadStateEvent") }
+    if fa_eq_ascii(name, "KeReadStateMutex") { return .Some("KeReadStateEvent") }
+    if fa_eq_ascii(name, "KeReadStateQueue") { return .Some("KeReadStateEvent") }
+    if fa_eq_ascii(name, "KeRestoreFloatingPointState") { return .Some("HalAdjustResourceList") }
+    if fa_eq_ascii(name, "KeSaveFloatingPointState") { return .Some("HalAdjustResourceList") }
+    if fa_eq_ascii(name, "KeSetDmaIoCoherency") { return .Some("HalAcquireDisplayOwnership") }
+    if fa_eq_ascii(name, "KeWaitForMutexObject") { return .Some("KeWaitForSingleObject") }
+    if fa_eq_ascii(name, "MmLockPagableImageSection") { return .Some("MmLockPagableDataSection") }
+    if fa_eq_ascii(name, "MmMapVideoDisplay") { return .Some("MmMapIoSpace") }
+    if fa_eq_ascii(name, "MmSetBankedSection") { return .Some("IoDriverProxyCreateHotSwappableWorkerThread") }
+    if fa_eq_ascii(name, "MmUnmapVideoDisplay") { return .Some("MmUnmapIoSpace") }
+    if fa_eq_ascii(name, "ObDereferenceObject") { return .Some("PsDereferenceSiloContext") }
+    if fa_eq_ascii(name, "PoCancelDeviceNotify") { return .Some("IoDriverProxyCreateHotSwappableWorkerThread") }
+    if fa_eq_ascii(name, "PoRegisterDeviceNotify") { return .Some("IoDriverProxyCreateHotSwappableWorkerThread") }
+    if fa_eq_ascii(name, "PsGetCurrentThreadPreviousMode") { return .Some("ExGetPreviousMode") }
+    if fa_eq_ascii(name, "PsGetCurrentThreadProcessId") { return .Some("PsGetCurrentProcessId") }
+    if fa_eq_ascii(name, "PsIsSystemThread") { return .Some("IoIsSystemThread") }
+    if fa_eq_ascii(name, "PsReferenceSiloContext") { return .Some("ObfReferenceObject") }
+    if fa_eq_ascii(name, "RtlAnsiStringToUnicodeSize") { return .Some("RtlxAnsiStringToUnicodeSize") }
+    if fa_eq_ascii(name, "RtlEndStrongEnumerationHashTable") { return .Some("HalAcquireDisplayOwnership") }
+    if fa_eq_ascii(name, "RtlFreeUTF8String") { return .Some("RtlFreeAnsiString") }
+    if fa_eq_ascii(name, "RtlIsNonEmptyDirectoryReparsePointAllowed") { return .Some("FsRtlIsNonEmptyDirectoryReparsePointAllowed") }
+    if fa_eq_ascii(name, "RtlOemStringToUnicodeSize") { return .Some("RtlxAnsiStringToUnicodeSize") }
+    if fa_eq_ascii(name, "RtlRaiseStatus") { return .Some("ExRaiseStatus") }
+    if fa_eq_ascii(name, "RtlUnicodeStringToOemSize") { return .Some("RtlUnicodeStringToAnsiSize") }
+    if fa_eq_ascii(name, "RtlVolumeDeviceToDosName") { return .Some("IoVolumeDeviceToDosName") }
+    if fa_eq_ascii(name, "RtlxUnicodeStringToOemSize") { return .Some("RtlUnicodeStringToAnsiSize") }
+    if fa_eq_ascii(name, "__asan_set_shadow_00") { return .Some("RtlZeroMemory") }
+    if fa_eq_ascii(name, "__misaligned_access") { return .Some("HalAcquireDisplayOwnership") }
+    if fa_eq_ascii(name, "_ltoa_s") { return .Some("_itoa_s") }
+    if fa_eq_ascii(name, "_ltow_s") { return .Some("_itow_s") }
+    if fa_eq_ascii(name, "memmove") { return .Some("RtlCopyMemory") }
+    .None
+}
+
+/// Returns true when `name` has an exact ICF alias or tiny constant/NTSTATUS thunk body.
+pub fn has_flex_alias_body(name: [u8]) -> bool {
+    if flex_alias_target(name) is .Some(_) { return true }
+    if flex_tiny_thunk_value(name) is .Some(_) { return true }
+    false
+}
+
+/// Evaluates an exact 1-instruction constant/NTSTATUS return thunk by live export name.
+pub fn flex_tiny_thunk_value(name: [u8]) -> Option<u32> {
+    if fa_eq_ascii(name, "CcTestControl") { return .Some(0xC0000002u32) } // ret_ntstatus(0xc0000002)
+    if fa_eq_ascii(name, "ExGetFfaInterface") { return .Some(0x00000000u32) } // ret_const_0
+    if fa_eq_ascii(name, "ExSizeOfAutoExpandPushLock") { return .Some(0x00000010u32) } // ret_const_u32(0x10)
+    if fa_eq_ascii(name, "ExStopSharingAddressSpaceWithDevice") { return .Some(0xC00000BBu32) } // ret_ntstatus(0xc00000bb)
+    if fa_eq_ascii(name, "ExStopSharingSystemAddressSpaceWithDevice") { return .Some(0xC00000BBu32) } // ret_ntstatus(0xc00000bb)
+    if fa_eq_ascii(name, "FsRtlSyncVolumes") { return .Some(0x00000000u32) } // ret_const_0
+    if fa_eq_ascii(name, "IoGetDriverProxyEndpointWrapper") { return .Some(0x00000000u32) } // ret_const_0
+    if fa_eq_ascii(name, "IoRegisterDriverProxyEndpoints") { return .Some(0xC00000BBu32) } // ret_ntstatus(0xc00000bb)
+    if fa_eq_ascii(name, "IoSizeofGenericIrpExtension") { return .Some(0x00000004u32) } // ret_const_u32(0x4)
+    if fa_eq_ascii(name, "IofGetDriverProxyWrapperFromEndpoint") { return .Some(0xC0000002u32) } // ret_ntstatus(0xc0000002)
+    if fa_eq_ascii(name, "KeQueryHeteroCpuPolicyThread") { return .Some(0x00000005u32) } // ret_const_u32(0x5)
+    if fa_eq_ascii(name, "KeRestoreFloatingPointState") { return .Some(0x00000000u32) } // ret_const_0
+    if fa_eq_ascii(name, "KeSaveFloatingPointState") { return .Some(0x00000000u32) } // ret_const_0
+    if fa_eq_ascii(name, "KeSetHeteroCpuPolicyThread") { return .Some(0x00000008u32) } // ret_const_u32(0x8)
+    if fa_eq_ascii(name, "LpcReplyWaitReplyPort") { return .Some(0xC00000BBu32) } // ret_ntstatus(0xc00000bb)
+    if fa_eq_ascii(name, "LpcRequestWaitReplyPort") { return .Some(0xC00000BBu32) } // ret_ntstatus(0xc00000bb)
+    if fa_eq_ascii(name, "LpcRequestWaitReplyPortEx") { return .Some(0xC00000BBu32) } // ret_ntstatus(0xc00000bb)
+    if fa_eq_ascii(name, "MmAddVerifierSpecialThunks") { return .Some(0xC00000BBu32) } // ret_ntstatus(0xc00000bb)
+    if fa_eq_ascii(name, "MmAddVerifierThunks") { return .Some(0xC00000BBu32) } // ret_ntstatus(0xc00000bb)
+    if fa_eq_ascii(name, "MmConfigureGraphicsPtes") { return .Some(0xC00000BBu32) } // ret_ntstatus(0xc00000bb)
+    if fa_eq_ascii(name, "MmMapUserAddressesToPage") { return .Some(0xC00000BBu32) } // ret_ntstatus(0xc00000bb)
+    if fa_eq_ascii(name, "MmSetBankedSection") { return .Some(0xC00000BBu32) } // ret_ntstatus(0xc00000bb)
+    if fa_eq_ascii(name, "NtVdmControl") { return .Some(0xC0000002u32) } // ret_ntstatus(0xc0000002)
+    if fa_eq_ascii(name, "ObGetFilterVersion") { return .Some(0x00000100u32) } // ret_const_u32(0x100)
+    if fa_eq_ascii(name, "PoCancelDeviceNotify") { return .Some(0xC00000BBu32) } // ret_ntstatus(0xc00000bb)
+    if fa_eq_ascii(name, "PoRegisterDeviceNotify") { return .Some(0xC00000BBu32) } // ret_ntstatus(0xc00000bb)
+    if fa_eq_ascii(name, "SeAdjustObjectSecurity") { return .Some(0xC0000002u32) } // ret_ntstatus(0xc0000002)
+    if fa_eq_ascii(name, "SeUnRegisterAndFreeAccessCheckDebugContext") { return .Some(0xC0000002u32) } // ret_ntstatus(0xc0000002)
+    if fa_eq_ascii(name, "SkIsSecureKernel") { return .Some(0xC0000002u32) } // ret_ntstatus(0xc0000002)
+    if fa_eq_ascii(name, "XIPDispatch") { return .Some(0xC000000Eu32) } // ret_ntstatus(0xc000000e)
+    .None
+}
+
+/// Individual clean-room callable handlers for all 30 exact tiny thunks.
+/// CcTestControl: ret_ntstatus(0xc0000002)
+pub fn flex_tiny_cc_test_control() -> u32 { 0xC0000002u32 }
+/// ExGetFfaInterface: ret_const_0
+pub fn flex_tiny_ex_get_ffa_interface() -> u32 { 0x00000000u32 }
+/// ExSizeOfAutoExpandPushLock: ret_const_u32(0x10)
+pub fn flex_tiny_ex_size_of_auto_expand_push_lock() -> u32 { 0x00000010u32 }
+/// ExStopSharingAddressSpaceWithDevice: ret_ntstatus(0xc00000bb)
+pub fn flex_tiny_ex_stop_sharing_address_space_with_device() -> u32 { 0xC00000BBu32 }
+/// ExStopSharingSystemAddressSpaceWithDevice: ret_ntstatus(0xc00000bb)
+pub fn flex_tiny_ex_stop_sharing_system_address_space_with_device() -> u32 { 0xC00000BBu32 }
+/// FsRtlSyncVolumes: ret_const_0
+pub fn flex_tiny_fs_rtl_sync_volumes() -> u32 { 0x00000000u32 }
+/// IoGetDriverProxyEndpointWrapper: ret_const_0
+pub fn flex_tiny_io_get_driver_proxy_endpoint_wrapper() -> u32 { 0x00000000u32 }
+/// IoRegisterDriverProxyEndpoints: ret_ntstatus(0xc00000bb)
+pub fn flex_tiny_io_register_driver_proxy_endpoints() -> u32 { 0xC00000BBu32 }
+/// IoSizeofGenericIrpExtension: ret_const_u32(0x4)
+pub fn flex_tiny_io_sizeof_generic_irp_extension() -> u32 { 0x00000004u32 }
+/// IofGetDriverProxyWrapperFromEndpoint: ret_ntstatus(0xc0000002)
+pub fn flex_tiny_iof_get_driver_proxy_wrapper_from_endpoint() -> u32 { 0xC0000002u32 }
+/// KeQueryHeteroCpuPolicyThread: ret_const_u32(0x5)
+pub fn flex_tiny_ke_query_hetero_cpu_policy_thread() -> u32 { 0x00000005u32 }
+/// KeRestoreFloatingPointState: ret_const_0
+pub fn flex_tiny_ke_restore_floating_point_state() -> u32 { 0x00000000u32 }
+/// KeSaveFloatingPointState: ret_const_0
+pub fn flex_tiny_ke_save_floating_point_state() -> u32 { 0x00000000u32 }
+/// KeSetHeteroCpuPolicyThread: ret_const_u32(0x8)
+pub fn flex_tiny_ke_set_hetero_cpu_policy_thread() -> u32 { 0x00000008u32 }
+/// LpcReplyWaitReplyPort: ret_ntstatus(0xc00000bb)
+pub fn flex_tiny_lpc_reply_wait_reply_port() -> u32 { 0xC00000BBu32 }
+/// LpcRequestWaitReplyPort: ret_ntstatus(0xc00000bb)
+pub fn flex_tiny_lpc_request_wait_reply_port() -> u32 { 0xC00000BBu32 }
+/// LpcRequestWaitReplyPortEx: ret_ntstatus(0xc00000bb)
+pub fn flex_tiny_lpc_request_wait_reply_port_ex() -> u32 { 0xC00000BBu32 }
+/// MmAddVerifierSpecialThunks: ret_ntstatus(0xc00000bb)
+pub fn flex_tiny_mm_add_verifier_special_thunks() -> u32 { 0xC00000BBu32 }
+/// MmAddVerifierThunks: ret_ntstatus(0xc00000bb)
+pub fn flex_tiny_mm_add_verifier_thunks() -> u32 { 0xC00000BBu32 }
+/// MmConfigureGraphicsPtes: ret_ntstatus(0xc00000bb)
+pub fn flex_tiny_mm_configure_graphics_ptes() -> u32 { 0xC00000BBu32 }
+/// MmMapUserAddressesToPage: ret_ntstatus(0xc00000bb)
+pub fn flex_tiny_mm_map_user_addresses_to_page() -> u32 { 0xC00000BBu32 }
+/// MmSetBankedSection: ret_ntstatus(0xc00000bb)
+pub fn flex_tiny_mm_set_banked_section() -> u32 { 0xC00000BBu32 }
+/// NtVdmControl: ret_ntstatus(0xc0000002)
+pub fn flex_tiny_nt_vdm_control() -> u32 { 0xC0000002u32 }
+/// ObGetFilterVersion: ret_const_u32(0x100)
+pub fn flex_tiny_ob_get_filter_version() -> u32 { 0x00000100u32 }
+/// PoCancelDeviceNotify: ret_ntstatus(0xc00000bb)
+pub fn flex_tiny_po_cancel_device_notify() -> u32 { 0xC00000BBu32 }
+/// PoRegisterDeviceNotify: ret_ntstatus(0xc00000bb)
+pub fn flex_tiny_po_register_device_notify() -> u32 { 0xC00000BBu32 }
+/// SeAdjustObjectSecurity: ret_ntstatus(0xc0000002)
+pub fn flex_tiny_se_adjust_object_security() -> u32 { 0xC0000002u32 }
+/// SeUnRegisterAndFreeAccessCheckDebugContext: ret_ntstatus(0xc0000002)
+pub fn flex_tiny_se_un_register_and_free_access_check_debug_context() -> u32 { 0xC0000002u32 }
+/// SkIsSecureKernel: ret_ntstatus(0xc0000002)
+pub fn flex_tiny_sk_is_secure_kernel() -> u32 { 0xC0000002u32 }
+/// XIPDispatch: ret_ntstatus(0xc000000e)
+pub fn flex_tiny_xip_dispatch() -> u32 { 0xC000000Eu32 }

@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Windows NTSTATUS constants and classification helpers for north_misc.
+// Zero-heap, freestanding-friendly pure Copy definitions.
+
+namespace north_misc.status
+
+pub const STATUS_SUCCESS: u32 = 0x0000_0000
+pub const STATUS_TIMEOUT: u32 = 0x0000_0102
+pub const STATUS_PENDING: u32 = 0x0000_0103
+pub const STATUS_NOT_ALL_ASSIGNED: u32 = 0x0000_0106
+
+pub const STATUS_DATATYPE_MISALIGNMENT: u32 = 0x8000_0002
+pub const STATUS_NO_MORE_ENTRIES: u32 = 0x8000_001A
+
+pub const STATUS_UNSUCCESSFUL: u32 = 0xC000_0001
+pub const STATUS_NOT_IMPLEMENTED: u32 = 0xC000_0002
+pub const STATUS_INVALID_INFO_CLASS: u32 = 0xC000_0003
+pub const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC000_0004
+pub const STATUS_ACCESS_VIOLATION: u32 = 0xC000_0005
+pub const STATUS_INVALID_HANDLE: u32 = 0xC000_0008
+pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000D
+pub const STATUS_NO_MEMORY: u32 = 0xC000_0017
+pub const STATUS_ACCESS_DENIED: u32 = 0xC000_0022
+pub const STATUS_BUFFER_TOO_SMALL: u32 = 0xC000_0023
+pub const STATUS_OBJECT_TYPE_MISMATCH: u32 = 0xC000_0024
+pub const STATUS_OBJECT_NAME_INVALID: u32 = 0xC000_0033
+pub const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xC000_0034
+pub const STATUS_OBJECT_NAME_COLLISION: u32 = 0xC000_0035
+pub const STATUS_PRIVILEGE_NOT_HELD: u32 = 0xC000_0061
+pub const STATUS_INSUFFICIENT_RESOURCES: u32 = 0xC000_009A
+pub const STATUS_NOT_SUPPORTED: u32 = 0xC000_00BB
+pub const STATUS_INVALID_PARAMETER_1: u32 = 0xC000_00EF
+pub const STATUS_INVALID_PARAMETER_2: u32 = 0xC000_00F0
+pub const STATUS_INVALID_PARAMETER_3: u32 = 0xC000_00F1
+pub const STATUS_INVALID_PARAMETER_4: u32 = 0xC000_00F2
+pub const STATUS_INVALID_PARAMETER_5: u32 = 0xC000_00F3
+pub const STATUS_NOT_FOUND: u32 = 0xC000_0225
+pub const STATUS_OBJECTID_NOT_FOUND: u32 = 0xC000_02F0
+
+// KTM transaction status codes (public WDK ntstatus.h)
+pub const STATUS_INVALID_TRANSACTION: u32 = 0xC019_0002
+pub const STATUS_TRANSACTION_NOT_ACTIVE: u32 = 0xC019_0003
+pub const STATUS_TRANSACTION_ALREADY_ABORTED: u32 = 0xC019_0005
+pub const STATUS_TRANSACTION_ALREADY_COMMITTED: u32 = 0xC019_0006
+pub const STATUS_TRANSACTION_NOT_FOUND: u32 = 0xC019_0008
+pub const STATUS_TRANSACTION_NO_SUPERIOR: u32 = 0xC019_0010
+pub const STATUS_ENLISTMENT_NOT_FOUND: u32 = 0xC019_001B
+pub const STATUS_RM_NOT_ACTIVE: u32 = 0xC019_001F
+pub const STATUS_TRANSACTION_REQUEST_NOT_VALID: u32 = 0xC019_0011
+
+pub const STATUS_INVALID_HANDLE_SENTINEL: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+pub fn status_severity(code: u32) -> u32 {
+    code >> 30
+}
+
+pub fn status_is_success(code: u32) -> bool {
+    (code & 0x8000_0000) == 0
+}
+
+pub fn status_is_informational(code: u32) -> bool {
+    (code >> 30) == 1
+}
+
+pub fn status_is_warning(code: u32) -> bool {
+    (code >> 30) == 2
+}
+
+pub fn status_is_error(code: u32) -> bool {
+    (code >> 30) == 3
+}

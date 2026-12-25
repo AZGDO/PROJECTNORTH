@@ -1,0 +1,498 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// NT Security Reference Monitor access evaluation (`SeAccessCheck`, `PrivilegeCheck`).
+namespace north_se
+
+pub const MAX_PRIVILEGE_SET: u64 = 16
+
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct PrivilegeAndAttributes {
+    pub luid: Luid
+    pub attributes: u32
+}
+
+pub fn PrivilegeAndAttributes.empty() -> PrivilegeAndAttributes {
+    PrivilegeAndAttributes { luid: Luid.zero(), attributes: 0 }
+}
+
+pub fn PrivilegeAndAttributes.new(luid_low: u32, attributes: u32) -> PrivilegeAndAttributes {
+    PrivilegeAndAttributes { luid: Luid.from_u32(luid_low), attributes: attributes }
+}
+
+@derive(Copy, Eq)
+pub struct PrivilegeSet {
+    pub count: u32
+    pub control: u32
+    pub privileges: [PrivilegeAndAttributes; 16]
+}
+
+pub fn PrivilegeSet.empty(control: u32) -> PrivilegeSet {
+    PrivilegeSet {
+        count: 0,
+        control: control,
+        privileges: [PrivilegeAndAttributes.empty(); 16],
+    }
+}
+
+pub fn PrivilegeSet.add(mut ps: PrivilegeSet, luid: Luid, attributes: u32) -> u32 {
+    let idx: u64 = ps.count.to_u64()
+    if idx >= MAX_PRIVILEGE_SET {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    ps.privileges[idx] = PrivilegeAndAttributes { luid: luid, attributes: attributes }
+    ps.count += 1
+    STATUS_SUCCESS
+}
+
+@derive(Copy, Eq)
+pub struct AccessCheckResult {
+    pub granted_access: u32
+    pub access_status: u32
+    pub privilege_used: bool
+}
+
+pub fn AccessCheckResult.granted(mask: u32, priv_used: bool) -> AccessCheckResult {
+    AccessCheckResult {
+        granted_access: mask,
+        access_status: STATUS_SUCCESS,
+        privilege_used: priv_used,
+    }
+}
+
+pub fn AccessCheckResult.denied(status: u32) -> AccessCheckResult {
+    AccessCheckResult {
+        granted_access: 0,
+        access_status: status,
+        privilege_used: false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PrivilegeCheck (exact NT all-or-any semantics)
+// ---------------------------------------------------------------------------
+/// Check whether `token` holds and has enabled the privileges in `required`.
+/// When `PRIVILEGE_SET_ALL_NECESSARY` is set, every privilege must be held and
+/// enabled; otherwise at least one privilege suffices. Marks matched entries
+/// with `SE_PRIVILEGE_USED_FOR_ACCESS`.
+pub fn privilege_check_and_mark(token: AccessToken, mut required: PrivilegeSet) -> Result<bool, u32> {
+    let n: u64 = required.count.to_u64()
+    if n > MAX_PRIVILEGE_SET {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if n == 0 {
+        return .Ok(true)
+    }
+    let all_required: bool = (required.control & PRIVILEGE_SET_ALL_NECESSARY) != 0
+    let matched_count: u64 = 0
+    for i in 0..n {
+        let p: PrivilegeAndAttributes = required.privileges[i]
+        if AccessToken.has_privilege_enabled(token, p.luid) {
+            required.privileges[i].attributes |= SE_PRIVILEGE_USED_FOR_ACCESS
+            matched_count += 1
+            if !all_required {
+                return .Ok(true)
+            }
+        } else if all_required {
+            return .Ok(false)
+        }
+    }
+    if all_required {
+        .Ok(matched_count == n)
+    } else {
+        .Ok(matched_count > 0)
+    }
+}
+
+pub fn privilege_check(token: AccessToken, required: PrivilegeSet) -> Result<bool, u32> {
+    let copy: PrivilegeSet = required
+    privilege_check_and_mark(token, mut copy)
+}
+
+// ---------------------------------------------------------------------------
+// Token subject SID matching (allow pass vs deny-only pass vs restricted pass)
+// ---------------------------------------------------------------------------
+priv fn token_matches_normal_sid(token: AccessToken, target: Sid, deny_pass: bool) -> bool {
+    if Sid.equal(token.user, target) {
+        return true
+    }
+    let gcount: u64 = token.group_count.to_u64()
+    for i in 0..gcount {
+        let g: TokenGroup = token.groups[i]
+        if deny_pass {
+            // In deny ACE evaluation, both enabled and USE_FOR_DENY_ONLY groups participate.
+            let active: bool = (g.attributes & (SE_GROUP_ENABLED | SE_GROUP_USE_FOR_DENY_ONLY)) != 0
+            if active && Sid.equal(g.sid, target) {
+                return true
+            }
+        } else {
+            // In allow ACE evaluation, group must be enabled and NOT deny-only.
+            let enabled: bool = (g.attributes & SE_GROUP_ENABLED) != 0
+            let deny_only: bool = (g.attributes & SE_GROUP_USE_FOR_DENY_ONLY) != 0
+            if enabled && !deny_only && Sid.equal(g.sid, target) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn token_matches_restricted_sid(token: AccessToken, target: Sid, deny_pass: bool) -> bool {
+    let rcount: u64 = token.restricted_count.to_u64()
+    for i in 0..rcount {
+        let g: TokenGroup = token.restricted_sids[i]
+        if deny_pass {
+            let active: bool = (g.attributes & (SE_GROUP_ENABLED | SE_GROUP_USE_FOR_DENY_ONLY)) != 0
+            if active && Sid.equal(g.sid, target) {
+                return true
+            }
+        } else {
+            let enabled: bool = (g.attributes & SE_GROUP_ENABLED) != 0
+            let deny_only: bool = (g.attributes & SE_GROUP_USE_FOR_DENY_ONLY) != 0
+            if enabled && !deny_only && Sid.equal(g.sid, target) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn match_ace_sid(token: AccessToken, target: Sid, deny_pass: bool, restricted_pass: bool) -> bool {
+    if restricted_pass {
+        token_matches_restricted_sid(token, target, deny_pass)
+    } else {
+        token_matches_normal_sid(token, target, deny_pass)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Core single-pass DACL evaluation (exact NT SeAccessCheck ordering)
+// ---------------------------------------------------------------------------
+priv fn eval_dacl_pass_max_allowed(
+    dacl_bytes: [u8],
+    token: AccessToken,
+    mapping: GenericMapping,
+    restricted_pass: bool
+) -> Result<u32, u32> {
+    let cursor: AclCursor = match acl_cursor_open(dacl_bytes) {
+        .Ok(c) => c
+        .Err(e) => return .Err(e)
+    }
+    let granted: u32 = 0
+    let denied: u32 = 0
+    while true {
+        let next: Option<Ace> = match acl_cursor_next(mut cursor, dacl_bytes) {
+            .Ok(opt) => opt
+            .Err(e) => return .Err(e)
+        }
+        if next is .None {
+            break
+        }
+        if next is .Some(ace) {
+            if (ace.flags & INHERIT_ONLY_ACE) != 0 {
+                continue
+            }
+            let ace_mask: u32 = map_generic_mask(ace.access_mask, mapping)
+            if ace.ace_type == ACCESS_DENIED_ACE_TYPE {
+                if match_ace_sid(token, ace.sid, true, restricted_pass) {
+                    // Bits not already granted are permanently denied.
+                    denied |= ace_mask & ~granted
+                }
+            } else if ace.ace_type == ACCESS_ALLOWED_ACE_TYPE {
+                if match_ace_sid(token, ace.sid, false, restricted_pass) {
+                    // Bits not already denied become granted.
+                    granted |= ace_mask & ~denied
+                }
+            }
+        }
+    }
+    .Ok(granted)
+}
+
+priv fn eval_dacl_pass_specific(
+    dacl_bytes: [u8],
+    token: AccessToken,
+    requested: u32,
+    mapping: GenericMapping,
+    restricted_pass: bool
+) -> Result<bool, u32> {
+    let remaining: u32 = requested
+    if remaining == 0 {
+        return .Ok(true)
+    }
+    let cursor: AclCursor = match acl_cursor_open(dacl_bytes) {
+        .Ok(c) => c
+        .Err(e) => return .Err(e)
+    }
+    while true {
+        let next: Option<Ace> = match acl_cursor_next(mut cursor, dacl_bytes) {
+            .Ok(opt) => opt
+            .Err(e) => return .Err(e)
+        }
+        if next is .None {
+            break
+        }
+        if next is .Some(ace) {
+            if (ace.flags & INHERIT_ONLY_ACE) != 0 {
+                continue
+            }
+            let ace_mask: u32 = map_generic_mask(ace.access_mask, mapping)
+            if ace.ace_type == ACCESS_DENIED_ACE_TYPE {
+                if match_ace_sid(token, ace.sid, true, restricted_pass) && (ace_mask & remaining) != 0 {
+                    return .Ok(false)
+                }
+            } else if ace.ace_type == ACCESS_ALLOWED_ACE_TYPE {
+                if match_ace_sid(token, ace.sid, false, restricted_pass) {
+                    remaining &= ~ace_mask
+                    if remaining == 0 {
+                        return .Ok(true)
+                    }
+                }
+            }
+        }
+    }
+    .Ok(remaining == 0)
+}
+
+// ---------------------------------------------------------------------------
+// Public NT SeAccessCheck (wire SD and parsed SD)
+// ---------------------------------------------------------------------------
+/// Full NT `SeAccessCheck` against a self-relative wire security descriptor.
+///
+/// Implements:
+/// - `MAXIMUM_ALLOWED` resolution
+/// - `GENERIC_MAPPING` expansion on both desired mask and ACE masks
+/// - Ordered allow/deny ACE evaluation skipping `INHERIT_ONLY_ACE`
+/// - Implicit owner `READ_CONTROL | WRITE_DAC` rights
+/// - `SE_SECURITY_PRIVILEGE` gate for `ACCESS_SYSTEM_SECURITY`
+/// - `SE_TAKE_OWNERSHIP_PRIVILEGE` grant for `WRITE_OWNER`
+/// - NULL DACL (and absent DACL) = full access vs empty DACL = deny all
+/// - Dual-pass evaluation when token carries restricted SIDs
+pub fn se_access_check_wire(
+    sd_bytes: [u8],
+    token: AccessToken,
+    desired_access: u32,
+    mapping: GenericMapping
+) -> AccessCheckResult {
+    let hdr: SecurityDescriptorHeader = match sd_validate_wire(sd_bytes) {
+        .Ok(h) => h
+        .Err(e) => return AccessCheckResult.denied(e)
+    }
+    if desired_access == 0 {
+        return AccessCheckResult.granted(0, false)
+    }
+
+    let priv_used: bool = false
+    let want_sacl: bool = (desired_access & ACCESS_SYSTEM_SECURITY) != 0
+    if want_sacl {
+        if !AccessToken.has_privilege_enabled(token, Luid.from_u32(SE_SECURITY_PRIVILEGE)) {
+            return AccessCheckResult.denied(STATUS_PRIVILEGE_NOT_HELD)
+        }
+        priv_used = true
+    }
+
+    let want_max: bool = (desired_access & MAXIMUM_ALLOWED) != 0
+    let mapped_desired: u32 = map_generic_mask(desired_access & ~(MAXIMUM_ALLOWED | ACCESS_SYSTEM_SECURITY), mapping)
+    let is_owner: bool = false
+    if hdr.offset_owner != 0 {
+        let off: u64 = hdr.offset_owner.to_u64()
+        if Sid.deserialize(sd_bytes[off..sd_bytes.len()]) is .Ok((owner_sid, _)) {
+            is_owner = AccessToken.can_act_as_owner(token, owner_sid)
+        }
+    }
+    let has_take_ownership: bool = AccessToken.has_privilege_enabled(token, Luid.from_u32(SE_TAKE_OWNERSHIP_PRIVILEGE))
+    let has_restricted: bool = token.restricted_count > 0
+
+    let dacl_is_null_or_absent: bool = (hdr.control & SE_DACL_PRESENT) == 0 || hdr.offset_dacl == 0
+    let full_rights: u32 = mapping.generic_all | STANDARD_RIGHTS_ALL
+
+    if want_max {
+        let granted: u32 = mapped_desired
+        if dacl_is_null_or_absent {
+            granted |= full_rights
+        } else {
+            let dacl_slice: [u8] = sd_bytes[hdr.offset_dacl.to_u64()..sd_bytes.len()]
+            let normal_granted: u32 = match eval_dacl_pass_max_allowed(dacl_slice, token, mapping, false) {
+                .Ok(m) => m
+                .Err(e) => return AccessCheckResult.denied(e)
+            }
+            if has_restricted {
+                let restricted_granted: u32 = match eval_dacl_pass_max_allowed(dacl_slice, token, mapping, true) {
+                    .Ok(m) => m
+                    .Err(e) => return AccessCheckResult.denied(e)
+                }
+                granted |= normal_granted & restricted_granted
+            } else {
+                granted |= normal_granted
+            }
+        }
+        if is_owner {
+            granted |= READ_CONTROL | WRITE_DAC
+        }
+        if has_take_ownership {
+            granted |= WRITE_OWNER
+            priv_used = true
+        }
+        if want_sacl {
+            granted |= ACCESS_SYSTEM_SECURITY
+        }
+        if granted == 0 {
+            return AccessCheckResult.denied(STATUS_ACCESS_DENIED)
+        }
+        return AccessCheckResult.granted(granted, priv_used)
+    }
+
+    // Specific requested rights path.
+    let remaining: u32 = mapped_desired
+    if is_owner {
+        remaining &= ~(READ_CONTROL | WRITE_DAC)
+    }
+    if (remaining & WRITE_OWNER) != 0 && has_take_ownership {
+        remaining &= ~WRITE_OWNER
+        priv_used = true
+    }
+    if remaining == 0 || dacl_is_null_or_absent {
+        let final_mask: u32 = mapped_desired
+        if want_sacl { final_mask |= ACCESS_SYSTEM_SECURITY }
+        return AccessCheckResult.granted(final_mask, priv_used)
+    }
+
+    let dacl_slice: [u8] = sd_bytes[hdr.offset_dacl.to_u64()..sd_bytes.len()]
+    let normal_ok: bool = match eval_dacl_pass_specific(dacl_slice, token, remaining, mapping, false) {
+        .Ok(b) => b
+        .Err(e) => return AccessCheckResult.denied(e)
+    }
+    if !normal_ok {
+        return AccessCheckResult.denied(STATUS_ACCESS_DENIED)
+    }
+    if has_restricted {
+        let restricted_ok: bool = match eval_dacl_pass_specific(dacl_slice, token, remaining, mapping, true) {
+            .Ok(b) => b
+            .Err(e) => return AccessCheckResult.denied(e)
+        }
+        if !restricted_ok {
+            return AccessCheckResult.denied(STATUS_ACCESS_DENIED)
+        }
+    }
+    let final_mask: u32 = mapped_desired
+    if want_sacl { final_mask |= ACCESS_SYSTEM_SECURITY }
+    AccessCheckResult.granted(final_mask, priv_used)
+}
+
+/// Convenience wrapper over a parsed `SecurityDescriptor`.
+pub fn se_access_check(
+    sd: SecurityDescriptor,
+    token: AccessToken,
+    desired_access: u32,
+    mapping: GenericMapping
+) -> AccessCheckResult {
+    let wire: [u8; 768] = [0; 768]
+    let len: u64 = match SecurityDescriptor.marshal(sd, mut wire[0..768]) {
+        .Ok(l) => l
+        .Err(e) => return AccessCheckResult.denied(e)
+    }
+    se_access_check_wire(wire[0..len], token, desired_access, mapping)
+}
+
+/// Narrow DACL evaluator matching `crates/north-core/src/security.rs::evaluate_dacl_access`.
+/// Absent DACL denies; NULL DACL grants; Everyone (S-1-1-0) matches any subject set.
+pub fn evaluate_dacl_access_wire(
+    sd_bytes: [u8],
+    subjects: [Sid],
+    desired_access: u32
+) -> Result<u32, u32> {
+    let hdr: SecurityDescriptorHeader = match sd_validate_wire(sd_bytes) {
+        .Ok(h) => h
+        .Err(_) => return .Err(STATUS_INVALID_SECURITY_DESCR)
+    }
+    if (hdr.control & SE_DACL_PRESENT) == 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    if hdr.offset_dacl == 0 {
+        return .Ok(desired_access)
+    }
+    if desired_access == 0 {
+        return .Ok(0)
+    }
+    let dacl_slice: [u8] = sd_bytes[hdr.offset_dacl.to_u64()..sd_bytes.len()]
+    let cursor: AclCursor = match acl_cursor_open(dacl_slice) {
+        .Ok(c) => c
+        .Err(_) => return .Err(STATUS_INVALID_SECURITY_DESCR)
+    }
+    let everyone: Sid = sid_everyone()
+    let remaining: u32 = desired_access
+    while true {
+        let next: Option<Ace> = match acl_cursor_next(mut cursor, dacl_slice) {
+            .Ok(opt) => opt
+            .Err(_) => return .Err(STATUS_INVALID_SECURITY_DESCR)
+        }
+        if next is .None {
+            break
+        }
+        if next is .Some(ace) {
+            if (ace.flags & INHERIT_ONLY_ACE) != 0 {
+                continue
+            }
+            let matched: bool = Sid.equal(ace.sid, everyone)
+            if !matched {
+                for i in 0..subjects.len() {
+                    if Sid.equal(ace.sid, subjects[i]) {
+                        matched = true
+                        break
+                    }
+                }
+            }
+            if !matched {
+                continue
+            }
+            if ace.ace_type == ACCESS_DENIED_ACE_TYPE && (ace.access_mask & remaining) != 0 {
+                return .Err(STATUS_ACCESS_DENIED)
+            } else if ace.ace_type == ACCESS_ALLOWED_ACE_TYPE {
+                remaining &= ~ace.access_mask
+                if remaining == 0 {
+                    return .Ok(desired_access)
+                }
+            }
+        }
+    }
+    .Err(STATUS_ACCESS_DENIED)
+}
+
+pub const MAX_OBJECT_TYPE_RESULTS: u64 = 16
+
+/// NT `NtAccessCheckByType` / `NtAccessCheckByTypeResultList` evaluation against a
+/// self-relative wire security descriptor and an object-type result list.
+/// Index 0 evaluates the root object; subsequent entries reflect per-type results
+/// (inheriting the root decision when no object-type-specific ACEs are present).
+pub fn se_access_check_by_type_wire(
+    sd_bytes: [u8],
+    token: AccessToken,
+    desired_access: u32,
+    mapping: GenericMapping,
+    type_list_len: u32,
+    mut results: [AccessCheckResult],
+) -> Result<u32, u32> {
+    let n: u64 = type_list_len.to_u64()
+    if n > MAX_OBJECT_TYPE_RESULTS || n > results.len() {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let root: AccessCheckResult = se_access_check_wire(sd_bytes, token, desired_access, mapping)
+    if root.access_status == STATUS_INVALID_SECURITY_DESCR
+        || root.access_status == STATUS_UNKNOWN_REVISION
+        || root.access_status == STATUS_INVALID_ACL
+    {
+        return .Err(root.access_status)
+    }
+    for i in 0..n {
+        results[i] = root
+    }
+    if n == 0 && results.len() > 0 {
+        results[0] = root
+    }
+    .Ok(if n == 0 { 1 } else { type_list_len })
+}
+
+/// Check whether `token` holds and has enabled `SE_AUDIT_PRIVILEGE` (21) as required
+/// by NT `*AuditAlarm` system services.
+pub fn token_has_audit_privilege(token: AccessToken) -> bool {
+    AccessToken.has_privilege_enabled(token, Luid.from_u32(SE_AUDIT_PRIVILEGE))
+}

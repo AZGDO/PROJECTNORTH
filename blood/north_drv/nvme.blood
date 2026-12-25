@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// NVMe 1.4 / 2.0 controller register offsets, doorbell math, @repr(C, nopad)
+// Submission/Completion Queue entries, Admin/NVM command builders, and CQE decoder.
+// Zero heap, pure Copy.
+
+namespace north_drv
+
+// NVMe controller register offsets (BAR0)
+pub const NVME_REG_CAP: u32 = 0x0000u32
+pub const NVME_REG_VS: u32 = 0x0008u32
+pub const NVME_REG_INTMS: u32 = 0x000Cu32
+pub const NVME_REG_INTMC: u32 = 0x0010u32
+pub const NVME_REG_CC: u32 = 0x0014u32
+pub const NVME_REG_CSTS: u32 = 0x001Cu32
+pub const NVME_REG_NSSR: u32 = 0x0020u32
+pub const NVME_REG_AQA: u32 = 0x0024u32
+pub const NVME_REG_ASQ: u32 = 0x0028u32
+pub const NVME_REG_ACQ: u32 = 0x0030u32
+pub const NVME_REG_SQ0TDBL: u32 = 0x1000u32
+pub const NVME_REG_CQ0HDBL: u32 = 0x1004u32
+
+// Controller Configuration (CC) bits
+pub const NVME_CC_EN: u32 = 1u32 << 0u32
+pub const NVME_CC_CSS_NVM: u32 = 0u32 << 4u32
+pub const NVME_CC_MPS_4K: u32 = 0u32 << 7u32
+pub const NVME_CC_AMS_RR: u32 = 0u32 << 11u32
+pub const NVME_CC_IOSQES_64: u32 = 6u32 << 16u32
+pub const NVME_CC_IOCQES_16: u32 = 4u32 << 20u32
+
+// Controller Status (CSTS) bits
+pub const NVME_CSTS_RDY: u32 = 1u32 << 0u32
+pub const NVME_CSTS_CFS: u32 = 1u32 << 1u32
+
+// Admin command opcodes
+pub const NVME_ADMIN_DELETE_IO_SQ: u8 = 0x00u8
+pub const NVME_ADMIN_CREATE_IO_SQ: u8 = 0x01u8
+pub const NVME_ADMIN_DELETE_IO_CQ: u8 = 0x04u8
+pub const NVME_ADMIN_CREATE_IO_CQ: u8 = 0x05u8
+pub const NVME_ADMIN_IDENTIFY: u8 = 0x06u8
+
+// Identify CNS values
+pub const NVME_CNS_NAMESPACE: u32 = 0x00u32
+pub const NVME_CNS_CONTROLLER: u32 = 0x01u32
+
+// NVM I/O command opcodes
+pub const NVME_NVM_FLUSH: u8 = 0x00u8
+pub const NVME_NVM_WRITE: u8 = 0x01u8
+pub const NVME_NVM_READ: u8 = 0x02u8
+
+/// Compute Submission Queue Tail Doorbell register offset for queue `qid`.
+pub fn nvme_sq_doorbell(qid: u16, dstrd: u8) -> u32 {
+    let stride: u32 = 4u32 << (dstrd & 0x0Fu8).to_u32()
+    NVME_REG_SQ0TDBL + (qid.to_u32() * 2u32) * stride
+}
+
+/// Compute Completion Queue Head Doorbell register offset for queue `qid`.
+pub fn nvme_cq_doorbell(qid: u16, dstrd: u8) -> u32 {
+    let stride: u32 = 4u32 << (dstrd & 0x0Fu8).to_u32()
+    NVME_REG_SQ0TDBL + (qid.to_u32() * 2u32 + 1u32) * stride
+}
+
+/// Build Admin Queue Attributes (AQA) register from 1-based queue entry counts (2..=4096).
+pub fn nvme_build_aqa(asq_entries: u16, acq_entries: u16) -> Result<u32, u32> {
+    if asq_entries < 2u16 || asq_entries > 4096u16 || acq_entries < 2u16 || acq_entries > 4096u16 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let asqs: u32 = (asq_entries - 1u16).to_u32()
+    let acqs: u32 = (acq_entries - 1u16).to_u32()
+    .Ok((acqs << 16u32) | asqs)
+}
+
+/// NVMe Submission Queue Entry (exact 64-byte ABI layout).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct NvmeSqe {
+    pub cdw0: u32
+    pub nsid: u32
+    pub cdw2: u32
+    pub cdw3: u32
+    pub mptr: u64
+    pub prp1: u64
+    pub prp2: u64
+    pub cdw10: u32
+    pub cdw11: u32
+    pub cdw12: u32
+    pub cdw13: u32
+    pub cdw14: u32
+    pub cdw15: u32
+}
+
+pub fn NvmeSqe.zero() -> NvmeSqe {
+    NvmeSqe {
+        cdw0: 0u32, nsid: 0u32, cdw2: 0u32, cdw3: 0u32,
+        mptr: 0u64, prp1: 0u64, prp2: 0u64,
+        cdw10: 0u32, cdw11: 0u32, cdw12: 0u32, cdw13: 0u32, cdw14: 0u32, cdw15: 0u32,
+    }
+}
+
+priv fn pack_cdw0(opcode: u8, cid: u16) -> u32 {
+    opcode.to_u32() | (cid.to_u32() << 16u32)
+}
+
+/// Build Admin Identify Controller command (`opcode=0x06`, `CNS=1`).
+pub fn nvme_cmd_identify_controller(cid: u16, prp1: u64) -> Result<NvmeSqe, u32> {
+    if prp1 == 0u64 || (prp1 & 0xFFFu64) != 0u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let e: NvmeSqe = NvmeSqe.zero()
+    e.cdw0 = pack_cdw0(NVME_ADMIN_IDENTIFY, cid)
+    e.prp1 = prp1
+    e.cdw10 = NVME_CNS_CONTROLLER
+    .Ok(e)
+}
+
+/// Build Admin Identify Namespace command (`opcode=0x06`, `CNS=0`).
+pub fn nvme_cmd_identify_namespace(cid: u16, nsid: u32, prp1: u64) -> Result<NvmeSqe, u32> {
+    if nsid == 0u32 || prp1 == 0u64 || (prp1 & 0xFFFu64) != 0u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let e: NvmeSqe = NvmeSqe.zero()
+    e.cdw0 = pack_cdw0(NVME_ADMIN_IDENTIFY, cid)
+    e.nsid = nsid
+    e.prp1 = prp1
+    e.cdw10 = NVME_CNS_NAMESPACE
+    .Ok(e)
+}
+
+/// Build Admin Create I/O Completion Queue command (`opcode=0x05`).
+pub fn nvme_cmd_create_io_cq(
+    cid: u16,
+    cqid: u16,
+    qsize: u16,
+    prp1: u64,
+    iv: u16,
+    irq_en: bool,
+    phys_contig: bool,
+) -> Result<NvmeSqe, u32> {
+    if cqid == 0u16 || qsize < 2u16 || prp1 == 0u64 || (prp1 & 0xFFFu64) != 0u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let e: NvmeSqe = NvmeSqe.zero()
+    e.cdw0 = pack_cdw0(NVME_ADMIN_CREATE_IO_CQ, cid)
+    e.prp1 = prp1
+    e.cdw10 = cqid.to_u32() | ((qsize - 1u16).to_u32() << 16u32)
+    e.cdw11 = (if phys_contig { 1u32 } else { 0u32 })
+        | (if irq_en { 2u32 } else { 0u32 })
+        | (iv.to_u32() << 16u32)
+    .Ok(e)
+}
+
+/// Build Admin Create I/O Submission Queue command (`opcode=0x01`).
+pub fn nvme_cmd_create_io_sq(
+    cid: u16,
+    sqid: u16,
+    qsize: u16,
+    cqid: u16,
+    prp1: u64,
+    phys_contig: bool,
+) -> Result<NvmeSqe, u32> {
+    if sqid == 0u16 || cqid == 0u16 || qsize < 2u16 || prp1 == 0u64 || (prp1 & 0xFFFu64) != 0u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let e: NvmeSqe = NvmeSqe.zero()
+    e.cdw0 = pack_cdw0(NVME_ADMIN_CREATE_IO_SQ, cid)
+    e.prp1 = prp1
+    e.cdw10 = sqid.to_u32() | ((qsize - 1u16).to_u32() << 16u32)
+    e.cdw11 = (if phys_contig { 1u32 } else { 0u32 }) | (cqid.to_u32() << 16u32)
+    .Ok(e)
+}
+
+priv fn build_nvm_rw(opcode: u8, cid: u16, nsid: u32, lba: u64, block_count: u16, prp1: u64, prp2: u64) -> Result<NvmeSqe, u32> {
+    if nsid == 0u32 || block_count == 0u16 || prp1 == 0u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let e: NvmeSqe = NvmeSqe.zero()
+    e.cdw0 = pack_cdw0(opcode, cid)
+    e.nsid = nsid
+    e.prp1 = prp1
+    e.prp2 = prp2
+    e.cdw10 = (lba & 0xFFFF_FFFFu64).to_u32()
+    e.cdw11 = (lba >> 32u64).to_u32()
+    e.cdw12 = (block_count - 1u16).to_u32()
+    .Ok(e)
+}
+
+pub fn nvme_cmd_read(cid: u16, nsid: u32, lba: u64, block_count: u16, prp1: u64, prp2: u64) -> Result<NvmeSqe, u32> {
+    build_nvm_rw(NVME_NVM_READ, cid, nsid, lba, block_count, prp1, prp2)
+}
+
+pub fn nvme_cmd_write(cid: u16, nsid: u32, lba: u64, block_count: u16, prp1: u64, prp2: u64) -> Result<NvmeSqe, u32> {
+    build_nvm_rw(NVME_NVM_WRITE, cid, nsid, lba, block_count, prp1, prp2)
+}
+
+pub fn nvme_cmd_flush(cid: u16, nsid: u32) -> Result<NvmeSqe, u32> {
+    if nsid == 0u32 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let e: NvmeSqe = NvmeSqe.zero()
+    e.cdw0 = pack_cdw0(NVME_NVM_FLUSH, cid)
+    e.nsid = nsid
+    .Ok(e)
+}
+
+/// NVMe Completion Queue Entry (exact 16-byte ABI layout).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct NvmeCqe {
+    pub result: u32
+    pub rsvd: u32
+    pub sq_head: u16
+    pub sq_id: u16
+    pub cid: u16
+    pub status: u16
+}
+
+pub fn NvmeCqe.phase(cqe: NvmeCqe) -> bool {
+    (cqe.status & 1u16) != 0u16
+}
+
+pub fn NvmeCqe.status_code(cqe: NvmeCqe) -> u8 {
+    ((cqe.status >> 1u16) & 0xFFu16).to_u8()
+}
+
+pub fn NvmeCqe.status_code_type(cqe: NvmeCqe) -> u8 {
+    ((cqe.status >> 9u16) & 0x07u16).to_u8()
+}
+
+pub fn NvmeCqe.is_success(cqe: NvmeCqe) -> bool {
+    ((cqe.status >> 1u16) & 0x7FFu16) == 0u16
+}
+
+pub fn NvmeCqe.is_complete(cqe: NvmeCqe, expected_phase: bool) -> bool {
+    cqe.phase() == expected_phase
+}

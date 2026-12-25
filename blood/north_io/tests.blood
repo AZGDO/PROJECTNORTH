@@ -1,0 +1,2103 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Comprehensive test suite for `north_io`.
+
+namespace north_io
+
+// ---------------------------------------------------------------------------
+// ABI & struct size checks (must remain modest for freestanding UEFI stacks)
+// ---------------------------------------------------------------------------
+
+test "struct sizes stay modest for freestanding UEFI stacks" {
+    assert std.mem.size_of<IoStatusBlock>() == 16
+    assert std.mem.size_of<IoStackLocation>() == 48
+    assert std.mem.size_of<Irp>() == 448
+    assert std.mem.size_of<DeviceNode>() == 20
+    assert std.mem.size_of<DeviceStack>() == 168
+    assert std.mem.size_of<DriverDispatchTable>() == 140
+    assert std.mem.size_of<PendingIoQueue>() == 7_296
+    assert std.mem.size_of<ByteRangeLock>() == 24
+    assert std.mem.size_of<FileEntry>() == 800
+    assert std.mem.size_of<FileStore>() == 13_232
+    assert std.mem.size_of<IoCompletionPacket>() == 32
+    assert std.mem.size_of<IoCompletionTable>() == 2_880
+    assert std.mem.size_of<KeyedEventTable>() == 1_664
+    assert std.mem.size_of<MailslotTable>() == 4_864
+    assert std.mem.size_of<NamedPipeTable>() == 4_704
+}
+
+test "NTSTATUS helpers and CTL_CODE encoding" {
+    assert nt_is_success(STATUS_SUCCESS)
+    assert nt_is_success(STATUS_PENDING)
+    assert nt_is_warning(STATUS_NO_MORE_FILES)
+    assert nt_is_error(STATUS_ACCESS_DENIED)
+    assert nt_severity(STATUS_INVALID_HANDLE) == 3
+    assert nt_code(STATUS_INVALID_HANDLE) == 0x0008
+    assert ctl_code(FILE_DEVICE_DISK, 0x0000, METHOD_BUFFERED, FILE_ANY_ACCESS) == IOCTL_DISK_GET_DRIVE_GEOMETRY
+    assert ctl_code_method(FSCTL_LOCK_VOLUME) == METHOD_BUFFERED
+    assert ctl_code_device_type(FSCTL_PIPE_PEEK) == FILE_DEVICE_NAMED_PIPE
+
+    let iosb: IoStatusBlock = IoStatusBlock.new(STATUS_END_OF_FILE, 0x1234_5678_9ABC_DEF0)
+    let buf: [u8; 16] = [0; 16]
+    assert iosb.write_le(mut buf[0..16]) is .Ok(16)
+    assert read_u32_le(buf[0..16], 0) == STATUS_END_OF_FILE
+    assert read_u64_le(buf[0..16], 8) == 0x1234_5678_9ABC_DEF0
+}
+
+// ---------------------------------------------------------------------------
+// IRP / DeviceStack / DriverDispatchTable / PendingIoQueue
+// ---------------------------------------------------------------------------
+
+test "IRP validation, stack manipulation, and cancel" {
+    assert Irp.new(IRP_MJ_MAXIMUM + 1, 0, 0, 0) is .Err(.InvalidMajorFunction)
+    assert Irp.new_with_stack(IRP_MJ_READ, 0, 0, 0, 0) is .Err(.StackFull)
+    assert Irp.new_with_stack(IRP_MJ_READ, 0, 0, 0, 9) is .Err(.StackFull)
+
+    let .Ok(irp) = Irp.new_with_stack(IRP_MJ_READ, 2, 0x1000, 64, 3) else {
+        assert false
+        return
+    }
+    assert irp.current_location() == 2
+    assert irp.status == STATUS_PENDING
+    assert !irp.completed
+    assert irp.copy_current_to_next() is .Ok(())
+    assert irp.set_completion_routine(42, true, true, false) is .Ok(())
+    let .Ok(next) = irp.next_stack_location() else {
+        assert false
+        return
+    }
+    assert next.major_function == IRP_MJ_READ
+    assert next.minor_function == 2
+    assert next.param0 == 0x1000
+    assert next.completion_routine_id == 42
+    assert (next.control & SL_INVOKE_ON_SUCCESS) != 0
+    assert irp.cancel()
+    assert irp.cancelled
+    assert irp.completed
+    assert irp.status == STATUS_CANCELLED
+    assert !irp.cancel()
+}
+
+test "DeviceStack top-down dispatch, pass-down, completion, and empty stack" {
+    let stack: DeviceStack = DeviceStack.new()
+    let .Ok(irp0) = Irp.new(IRP_MJ_READ, 0, 0x1000, 32) else {
+        assert false
+        return
+    }
+    assert stack.dispatch(mut irp0, { irp, hid, dev => .PassDown }) is .Err(.EmptyStack)
+
+    assert stack.attach_top(DeviceNode.new(1, 10)) is .Ok(0)
+    assert stack.attach_top(DeviceNode.new(2, 20)) is .Ok(1)
+    assert stack.device_count() == 2
+
+    let .Ok(irp1) = Irp.new(IRP_MJ_READ, 0, 0x1000, 32) else {
+        assert false
+        return
+    }
+    let st1: Result<u32, IoError> = stack.dispatch(mut irp1, { irp, hid, dev =>
+        if hid == 20 {
+            .PassDown
+        } else {
+            .Complete { status: STATUS_SUCCESS, information: irp.user_length }
+        }
+    })
+    assert st1 is .Ok(STATUS_SUCCESS)
+    assert irp1.completed
+    assert irp1.information == 32
+    assert irp1.current_location() == 0
+
+    // Upper completes -> prevents lower dispatch.
+    let .Ok(irp2) = Irp.new(IRP_MJ_WRITE, 0, 0x2000, 8) else {
+        assert false
+        return
+    }
+    let st2: Result<u32, IoError> = stack.dispatch(mut irp2, { irp, hid, dev =>
+        if hid == 20 {
+            .Complete { status: STATUS_ACCESS_DENIED, information: 0 }
+        } else {
+            .Complete { status: STATUS_SUCCESS, information: 99 }
+        }
+    })
+    assert st2 is .Ok(STATUS_ACCESS_DENIED)
+    assert irp2.current_location() == 1
+    assert irp2.information == 0
+
+    // Missing handler falls through to STATUS_NOT_IMPLEMENTED at bottom.
+    let bare: DeviceStack = DeviceStack.new()
+    assert bare.attach_top(DeviceNode.without_handler(7)) is .Ok(0)
+    let .Ok(irp3) = Irp.new(IRP_MJ_CLOSE, 0, 0, 0) else {
+        assert false
+        return
+    }
+    assert bare.dispatch(mut irp3, { irp, hid, dev => .Complete { status: STATUS_SUCCESS, information: 0 } }) is .Ok(STATUS_NOT_IMPLEMENTED)
+    assert irp3.completed
+}
+
+test "DeviceStack dispatch_with_completion runs completion routine" {
+    let stack: DeviceStack = DeviceStack.new()
+    assert stack.attach_top(DeviceNode.new(1, 1)) is .Ok(0)
+    assert stack.attach_top(DeviceNode.new(2, 2)) is .Ok(1)
+    let .Ok(irp) = Irp.new(IRP_MJ_READ, 0, 0, 16) else {
+        assert false
+        return
+    }
+    let st: Result<u32, IoError> = stack.dispatch_with_completion(
+        mut irp,
+        { i, hid, dev =>
+            if hid == 2 {
+                let _ = i.set_completion_routine(77, true, false, false)
+                .PassDown
+            } else {
+                .Complete { status: STATUS_SUCCESS, information: 16 }
+            }
+        },
+        { i, rid, dev =>
+            assert rid == 77
+            .Complete { status: STATUS_SUCCESS, information: 64 }
+        },
+    )
+    assert st is .Ok(STATUS_SUCCESS)
+    assert irp.completed
+    assert irp.information == 64
+}
+
+test "DriverDispatchTable and PendingIoQueue lifecycle" {
+    let table: DriverDispatchTable = DriverDispatchTable.new()
+    assert table.handler_id(IRP_MJ_READ) is .None
+    assert table.set_major_function(IRP_MJ_MAXIMUM + 1, 1) is .Err(.InvalidMajorFunction)
+    assert table.set_major_function(IRP_MJ_READ, 5) is .Ok(())
+    let .Ok(irp) = Irp.new(IRP_MJ_READ, 0, 0, 12) else {
+        assert false
+        return
+    }
+    let d1: IoDisposition = table.dispatch(mut irp, 1, { i, hid, dev =>
+        .Complete { status: STATUS_SUCCESS, information: hid.to_u64() + i.user_length }
+    })
+    assert d1 is .Complete { status: STATUS_SUCCESS, information: 17 }
+    assert table.clear_major_function(IRP_MJ_READ) is .Ok(())
+    assert table.handler_id(IRP_MJ_READ) is .None
+
+    let q: PendingIoQueue = PendingIoQueue.new()
+    irp.file_handle = 10
+    irp.thread_id = 3
+    let .Ok(slot) = q.queue(irp) else {
+        assert false
+        return
+    }
+    assert q.pending_count() == 1
+    let .Ok(done) = q.complete(slot, STATUS_SUCCESS, 12) else {
+        assert false
+        return
+    }
+    assert done.completed
+    assert done.information == 12
+    assert q.pending_count() == 0
+    assert q.complete(slot, STATUS_SUCCESS, 0) is .Err(.InvalidPendingIrp)
+}
+
+// ---------------------------------------------------------------------------
+// FileStore: create/open/disposition/delete-on-close/share conflicts
+// ---------------------------------------------------------------------------
+
+test "FileStore create dispositions and case-insensitive lookup" {
+    let store: FileStore = FileStore.default()
+    assert store.create_file_str("\\a.txt", FILE_OPEN, 10) is .Err(.NotFound)
+    let .Ok(c1) = store.create_file_str("\\a.txt", FILE_CREATE, 10) else {
+        assert false
+        return
+    }
+    assert c1.information == FILE_CREATED_INFO
+    assert store.create_file_str("\\A.TXT", FILE_CREATE, 11) is .Err(.Collision)
+    let .Ok(o1) = store.create_file_str("\\A.TXT", FILE_OPEN, 12) else {
+        assert false
+        return
+    }
+    assert o1.information == FILE_OPENED_INFO
+    assert o1.index == c1.index
+
+    let data: [u8; 4] = ['a', 'b', 'c', 'd']
+    assert store.write_file(c1.index, false, 0, data[0..4], 15) is .Ok(4)
+    let .Ok(ow) = store.create_file_str("\\a.txt", FILE_OVERWRITE, 20) else {
+        assert false
+        return
+    }
+    assert ow.information == FILE_OVERWRITTEN_INFO
+    assert store.content_length(c1.index) is .Some(0)
+
+    let .Ok(sup) = store.create_file_str("\\new.txt", FILE_SUPERSEDE, 25) else {
+        assert false
+        return
+    }
+    assert sup.information == FILE_SUPERSEDED_INFO
+    assert store.live_count() == 2
+}
+
+test "FileStore sharing violations and delete-on-close" {
+    let store: FileStore = FileStore.default()
+    let path: [u8; 5] = ['\\', 's', '.', 't', 'x']
+    // Open 1: read+write, share read only (no delete, no write share).
+    let .Ok(r1) = store.open_with_sharing(
+        path[0..5],
+        FILE_READ_DATA | FILE_WRITE_DATA,
+        FILE_SHARE_READ,
+        FILE_CREATE,
+        0,
+        FILE_ATTRIBUTE_NORMAL,
+        100,
+        1,
+    ) else {
+        assert false
+        return
+    }
+    // Open 2 requesting write must fail sharing violation.
+    assert store.open_with_sharing(
+        path[0..5],
+        FILE_WRITE_DATA,
+        FILE_SHARE_ALL,
+        FILE_OPEN,
+        0,
+        FILE_ATTRIBUTE_NORMAL,
+        101,
+        2,
+    ) is .Err(STATUS_SHARING_VIOLATION)
+    // Deleting while open lacks FILE_SHARE_DELETE fails.
+    assert store.delete_file(path[0..5]) is .Err(.SharingViolation)
+    assert store.close_open(r1.index, 100, false) == STATUS_SUCCESS
+
+    // Reopen with FILE_DELETE_ON_CLOSE and close -> entry is removed.
+    let .Ok(r2) = store.open_with_sharing(
+        path[0..5],
+        FILE_READ_DATA | ACCESS_DELETE,
+        FILE_SHARE_ALL,
+        FILE_OPEN,
+        FILE_DELETE_ON_CLOSE,
+        FILE_ATTRIBUTE_NORMAL,
+        102,
+        3,
+    ) else {
+        assert false
+        return
+    }
+    assert store.close_open(r2.index, 102, true) == STATUS_SUCCESS
+    assert store.find_index(path[0..5]) is .None
+}
+
+test "FileStore read, write, seek, EOF, query/set info classes" {
+    let store: FileStore = FileStore.default()
+    let .Ok(c) = store.create_file_str("\\data.bin", FILE_CREATE, 1000) else {
+        assert false
+        return
+    }
+    let idx: u64 = c.index
+    let w1: [u8; 6] = ['h', 'e', 'l', 'l', 'o', '!']
+    assert store.write_file(idx, false, 0, w1[0..6], 1010) is .Ok(6)
+    assert store.position(idx) is .Some(6)
+
+    // Seek via FilePositionInformation (class 14).
+    let pos_in: [u8; 8] = [0; 8]
+    write_u64_le(mut pos_in[0..8], 0, 2)
+    assert store.set_information_file(idx, FILE_POSITION_INFORMATION_CLASS, pos_in[0..8], 1020) == STATUS_SUCCESS
+    let out: [u8; 4] = [0; 4]
+    assert store.read_file_nt(idx, false, 0, mut out[0..4]) is .Ok(4)
+    assert out[0] == 'l' && out[1] == 'l' && out[2] == 'o' && out[3] == '!'
+    assert store.read_file_nt(idx, false, 0, mut out[0..4]) is .Err(STATUS_END_OF_FILE)
+
+    // Query Basic (4), Standard (5), Internal (6), Position (14), Name (9), NetworkOpen (34).
+    let b40: [u8; 40] = [0; 40]
+    assert store.query_information_file(idx, FILE_BASIC_INFORMATION_CLASS, mut b40[0..40]) is .Ok(40)
+    assert read_u64_le(b40[0..40], 0) == 1000
+    assert read_u64_le(b40[0..40], 24) == 1010
+
+    let b24: [u8; 24] = [0; 24]
+    assert store.query_information_file(idx, FILE_STANDARD_INFORMATION_CLASS, mut b24[0..24]) is .Ok(24)
+    assert read_u64_le(b24[0..24], 0) == 6
+    assert store.query_information_file(idx, FILE_STANDARD_INFORMATION_CLASS, mut b40[0..40]) is .Err(STATUS_INFO_LENGTH_MISMATCH)
+
+    let b8: [u8; 8] = [0; 8]
+    assert store.query_information_file(idx, FILE_INTERNAL_INFORMATION_CLASS, mut b8[0..8]) is .Ok(8)
+    assert read_u64_le(b8[0..8], 0) == 1
+    assert store.query_information_file(idx, FILE_POSITION_INFORMATION_CLASS, mut b8[0..8]) is .Ok(8)
+    assert read_u64_le(b8[0..8], 0) == 6
+
+    let name_buf: [u8; 64] = [0; 64]
+    let .Ok(nbytes) = store.query_information_file(idx, FILE_NAME_INFORMATION_CLASS, mut name_buf[0..64]) else {
+        assert false
+        return
+    }
+    assert nbytes == 4 + 9 * 2
+    assert read_u32_le(name_buf[0..64], 0) == 18
+
+    let b56: [u8; 56] = [0; 56]
+    assert store.query_information_file(idx, FILE_NETWORK_OPEN_INFORMATION_CLASS, mut b56[0..56]) is .Ok(56)
+    assert read_u64_le(b56[0..56], 32) == 6
+
+    // Path-based attribute queries.
+    let p: [u8; 9] = ['\\', 'd', 'a', 't', 'a', '.', 'b', 'i', 'n']
+    assert store.query_attributes_file(p[0..9], mut b40[0..40]) == STATUS_SUCCESS
+    assert store.query_full_attributes_file(p[0..9], mut b56[0..56]) == STATUS_SUCCESS
+    assert read_u64_le(b56[0..56], 40) == 6
+    assert store.query_attributes_file(['\\', 'x'], mut b40[0..40]) == STATUS_OBJECT_NAME_NOT_FOUND
+
+    // Set EndOfFile (20) truncate & extend + Basic (4) times + Disposition (13).
+    write_u64_le(mut b8[0..8], 0, 3)
+    assert store.set_information_file(idx, FILE_END_OF_FILE_INFORMATION_CLASS, b8[0..8], 1030) == STATUS_SUCCESS
+    assert store.content_length(idx) is .Some(3)
+    write_u64_le(mut b8[0..8], 0, 8)
+    assert store.set_information_file(idx, FILE_END_OF_FILE_INFORMATION_CLASS, b8[0..8], 1040) == STATUS_SUCCESS
+    assert store.content_length(idx) is .Some(8)
+
+    let disp_in: [u8; 1] = [1]
+    assert store.set_information_file(idx, FILE_DISPOSITION_INFORMATION_CLASS, disp_in[0..1], 1050) == STATUS_SUCCESS
+    assert store.query_information_file(idx, FILE_STANDARD_INFORMATION_CLASS, mut b24[0..24]) is .Ok(24)
+    assert b24[20] == 1
+    assert store.flush_buffers(idx) == STATUS_SUCCESS
+}
+
+test "FileStore byte-range locks, directory scan, volume, ioctl, fsctl, cancel" {
+    let store: FileStore = FileStore.default()
+    let .Ok(dir) = store.create_directory_str("\\dir", FILE_CREATE, 10) else {
+        assert false
+        return
+    }
+    let .Ok(f1) = store.create_file_str("\\dir\\one.txt", FILE_CREATE, 11) else {
+        assert false
+        return
+    }
+    let .Ok(f2) = store.create_file_str("\\dir\\two.log", FILE_CREATE, 12) else {
+        assert false
+        return
+    }
+    let _ = f2
+
+    // Byte-range lock conflict matrix.
+    assert store.lock_file(f1.index, 0, 16, false, 1) == STATUS_SUCCESS
+    assert store.lock_file(f1.index, 0, 16, false, 2) == STATUS_SUCCESS // shared/shared OK
+    assert store.lock_file(f1.index, 8, 8, true, 2) == STATUS_LOCK_NOT_GRANTED // conflicts with owner 1 shared
+    assert store.unlock_file(f1.index, 0, 16, 1) == STATUS_SUCCESS
+    assert store.lock_file(f1.index, 8, 8, true, 2) == STATUS_SUCCESS // now granted
+    assert store.lock_file(f1.index, 8, 4, true, 2) == STATUS_SUCCESS // same owner OK
+    assert store.lock_file(f1.index, 10, 4, false, 3) == STATUS_LOCK_NOT_GRANTED
+    assert store.unlock_file(f1.index, 0, 32, 2) == STATUS_SUCCESS
+    assert store.unlock_file(f1.index, 0, 32, 99) == STATUS_SUCCESS // unlocking unlocked range succeeds
+
+    // Wildcard matching + NtQueryDirectoryFile chaining.
+    let pat: [u8; 5] = ['*', '.', 'T', 'X', 'T']
+    let nm: [u8; 7] = ['o', 'n', 'e', '.', 't', 'x', 't']
+    let nm2: [u8; 7] = ['t', 'w', 'o', '.', 'l', 'o', 'g']
+    assert wildcard_matches(pat[0..5], nm[0..7])
+    assert !wildcard_matches(pat[0..5], nm2[0..7])
+
+    let dir_buf: [u8; 512] = [0; 512]
+    let .Ok(dlen) = store.query_directory_file(
+        dir.index,
+        FILE_DIRECTORY_INFORMATION_CLASS,
+        mut dir_buf[0..512],
+        false,
+        true,
+        false,
+        pat[0..0],
+    ) else {
+        assert false
+        return
+    }
+    assert dlen > 0
+    // First entry is '.' -> NextEntryOffset nonzero.
+    assert read_u32_le(dir_buf[0..512], 0) > 0
+    assert read_u32_le(dir_buf[0..512], 60) == 2
+    assert store.query_directory_file(
+        dir.index,
+        FILE_DIRECTORY_INFORMATION_CLASS,
+        mut dir_buf[0..512],
+        false,
+        false,
+        false,
+        pat[0..0],
+    ) is .Err(STATUS_NO_MORE_FILES)
+
+    // Filter scan for *.TXT yields only one.txt.
+    let .Ok(_) = store.query_directory_file(
+        dir.index,
+        FILE_DIRECTORY_INFORMATION_CLASS,
+        mut dir_buf[0..512],
+        true,
+        true,
+        true,
+        pat[0..5],
+    ) else {
+        assert false
+        return
+    }
+    assert read_u32_le(dir_buf[0..512], 60) == 14
+
+    // Volume info classes.
+    let vbuf: [u8; 32] = [0; 32]
+    assert store.query_volume_information(f1.index, FILE_FS_VOLUME_INFORMATION_CLASS, mut vbuf[0..32]) is .Ok(16)
+    assert store.query_volume_information(f1.index, FILE_FS_SIZE_INFORMATION_CLASS, mut vbuf[0..32]) is .Ok(24)
+    assert read_u64_le(vbuf[0..32], 0) == MAX_FILES * MAX_FILE_CONTENT_BYTES
+    assert store.query_volume_information(f1.index, FILE_FS_DEVICE_INFORMATION_CLASS, mut vbuf[0..32]) is .Ok(8)
+    assert store.query_volume_information(f1.index, FILE_FS_ATTRIBUTE_INFORMATION_CLASS, mut vbuf[0..32]) is .Ok(26)
+    assert store.query_volume_information(f1.index, 99, mut vbuf[0..32]) is .Err(STATUS_INVALID_INFO_CLASS)
+
+    // IOCTL / FSCTL rejection semantics on regular files.
+    let empty: [u8; 0] = []
+    let out8: [u8; 8] = [0; 8]
+    assert store.device_io_control(f1.index, IOCTL_DISK_GET_DRIVE_GEOMETRY, empty[0..0], mut out8[0..8]) is .Err(STATUS_INVALID_PARAMETER)
+    assert store.fs_control(f1.index, FSCTL_LOCK_VOLUME, empty[0..0], mut out8[0..8]) is .Err(STATUS_FILE_SYSTEM_CONTROL_REJECTED)
+
+    // CancelIoFile / CancelIoFileEx.
+    let pq: PendingIoQueue = PendingIoQueue.new()
+    assert store.cancel_io_file(mut pq, f1.index, 55) == STATUS_SUCCESS
+    assert store.cancel_io_file_ex(mut pq, f1.index, 55, false, 0) == STATUS_NOT_FOUND
+    let .Ok(pirp) = Irp.new(IRP_MJ_READ, 0, 0, 16) else {
+        assert false
+        return
+    }
+    pirp.file_handle = 55
+    let .Ok(pslot) = pq.queue(pirp) else {
+        assert false
+        return
+    }
+    assert store.cancel_io_file_ex(mut pq, f1.index, 55, true, pslot) == STATUS_SUCCESS
+    assert pq.pending_count() == 0
+}
+
+// ---------------------------------------------------------------------------
+// IPC I/O: IoCompletionTable, KeyedEventTable, MailslotTable, NamedPipeTable
+// ---------------------------------------------------------------------------
+
+test "IoCompletionTable FIFO, query, remove_ex, and remove_object" {
+    let tbl: IoCompletionTable = IoCompletionTable.new()
+    let .Ok(slot) = tbl.create(100, 4) else {
+        assert false
+        return
+    }
+    let .Ok(opened_slot) = tbl.open(100) else {
+        assert false
+        return
+    }
+    assert opened_slot == slot
+    assert tbl.remove(slot) is .Err(STATUS_TIMEOUT)
+
+    assert tbl.set(slot, IoCompletionPacket.new(1, 10, STATUS_SUCCESS, 100)) == STATUS_SUCCESS
+    assert tbl.set(slot, IoCompletionPacket.new(2, 20, STATUS_SUCCESS, 200)) == STATUS_SUCCESS
+    assert tbl.set(slot, IoCompletionPacket.new(3, 30, STATUS_END_OF_FILE, 0)) == STATUS_SUCCESS
+
+    let .Ok(q) = tbl.query(slot) else {
+        assert false
+        return
+    }
+    assert q.depth == 3
+    assert q.max_concurrency == 4
+
+    let .Ok(first) = tbl.remove(slot) else {
+        assert false
+        return
+    }
+    assert first.key == 1 && first.context == 10 && first.information == 100
+
+    let batch: [IoCompletionPacket; 4] = [IoCompletionPacket.empty(); 4]
+    assert tbl.remove_ex(slot, 4, mut batch[0..4]) is .Ok(2)
+    assert batch[0].key == 2
+    assert batch[1].key == 3 && batch[1].status == STATUS_END_OF_FILE
+
+    tbl.remove_object(100)
+    assert tbl.open(100) is .Err(STATUS_INVALID_HANDLE)
+}
+
+test "KeyedEventTable timeout and wait/release pairing" {
+    let tbl: KeyedEventTable = KeyedEventTable.new()
+    let .Ok(slot) = tbl.create(200) else {
+        assert false
+        return
+    }
+    let .Ok(opened_slot) = tbl.open(200) else {
+        assert false
+        return
+    }
+    assert opened_slot == slot
+
+    // Nonblocking wait / release time out immediately without lingering.
+    assert tbl.wait(slot, 0x1000, 0, 0, false) == STATUS_TIMEOUT
+    assert tbl.pending_waiters(slot, 0x1000) == 0
+    assert tbl.release(slot, 0x1000, 0, 0, false) == STATUS_TIMEOUT
+    assert tbl.pending_releases(slot, 0x1000) == 0
+
+    // Waiter queues, then release pairs immediately.
+    assert tbl.wait(slot, 0x2000, 100, 0, false) == STATUS_PENDING
+    assert tbl.pending_waiters(slot, 0x2000) == 1
+    assert tbl.release(slot, 0x2000, 0, 0, false) == STATUS_SUCCESS
+    assert tbl.pending_waiters(slot, 0x2000) == 0
+
+    // Release queues, then wait pairs immediately.
+    assert tbl.release(slot, 0x3000, 0, 0, true) == STATUS_PENDING
+    assert tbl.pending_releases(slot, 0x3000) == 1
+    assert tbl.wait(slot, 0x3000, 0, 0, false) == STATUS_SUCCESS
+    assert tbl.pending_releases(slot, 0x3000) == 0
+
+    // Expired deadline returns timeout.
+    assert tbl.wait(slot, 0x4000, 50, 50, false) == STATUS_TIMEOUT
+    tbl.remove_object(200)
+    assert tbl.open(200) is .Err(STATUS_INVALID_HANDLE)
+}
+
+test "MailslotTable create, collision, FIFO read/write, buffer-too-small" {
+    let ms: MailslotTable = MailslotTable.new()
+    let name: [u8; 5] = ['\\', 'm', 's', 'g', '1']
+    let .Ok(slot) = ms.create(name[0..5], 16, 0, true) else {
+        assert false
+        return
+    }
+    let upper: [u8; 5] = ['\\', 'M', 'S', 'G', '1']
+    assert ms.create(upper[0..5], 16, 0, true) is .Err(STATUS_OBJECT_NAME_COLLISION)
+    let .Ok(opened_slot) = ms.open(upper[0..5], true) else {
+        assert false
+        return
+    }
+    assert opened_slot == slot
+    let rbuf: [u8; 16] = [0; 16]
+    assert ms.read(slot, mut rbuf[0..16]) is .Err(STATUS_TIMEOUT)
+
+    let m1: [u8; 4] = ['p', 'i', 'n', 'g']
+    let m2: [u8; 2] = ['o', 'k']
+    assert ms.write(slot, m1[0..4]) is .Ok(4)
+    assert ms.write(slot, m2[0..2]) is .Ok(2)
+    assert ms.message_count(slot) == 2
+
+    // Too-small buffer preserves the queued message.
+    let tiny: [u8; 2] = [0; 2]
+    assert ms.read(slot, mut tiny[0..2]) is .Err(STATUS_BUFFER_TOO_SMALL)
+    assert ms.message_count(slot) == 2
+
+    assert ms.read(slot, mut rbuf[0..16]) is .Ok(4)
+    assert rbuf[0] == 'p' && rbuf[3] == 'g'
+    assert ms.read(slot, mut rbuf[0..16]) is .Ok(2)
+    assert rbuf[0] == 'o' && rbuf[1] == 'k'
+    assert ms.close(slot) == STATUS_SUCCESS
+}
+
+test "NamedPipeTable create, instance limit, connect, duplex I/O, disconnect" {
+    let pt: NamedPipeTable = NamedPipeTable.new()
+    let name: [u8; 6] = ['\\', 'p', 'i', 'p', 'e', '1']
+    assert pt.create(name[0..6], FILE_OPEN, 0, 0, 0, 1, true) is .Err(STATUS_INVALID_PARAMETER)
+    assert pt.create(name[0..6], FILE_CREATE, 0, 0, 0, 0, true) is .Err(STATUS_INVALID_PARAMETER)
+
+    let .Ok(srv) = pt.create(name[0..6], FILE_CREATE, FILE_PIPE_MESSAGE_TYPE, FILE_PIPE_MESSAGE_MODE, FILE_PIPE_COMPLETE_OPERATION, 1, true) else {
+        assert false
+        return
+    }
+    assert pt.state(srv) is .Some(PIPE_STATE_LISTENING)
+    assert pt.create(name[0..6], FILE_CREATE, 0, 0, 0, 1, true) is .Err(STATUS_PIPE_NOT_AVAILABLE)
+
+    let .Ok(cli) = pt.open_client(name[0..6], true) else {
+        assert false
+        return
+    }
+    assert cli == srv
+    assert pt.state(srv) is .Some(PIPE_STATE_CONNECTED)
+    assert pt.connect(srv) == STATUS_PIPE_CONNECTED
+
+    let req: [u8; 3] = ['h', 'e', 'y']
+    let rep: [u8; 2] = ['y', 'o']
+    let buf: [u8; 16] = [0; 16]
+    assert pt.write(srv, false, req[0..3]) is .Ok(3)
+    assert pt.read(srv, true, mut buf[0..16]) is .Ok(3)
+    assert buf[0] == 'h' && buf[1] == 'e' && buf[2] == 'y'
+    assert pt.read(srv, true, mut buf[0..16]) is .Err(STATUS_PIPE_EMPTY)
+
+    assert pt.write(srv, true, rep[0..2]) is .Ok(2)
+    assert pt.read(srv, false, mut buf[0..16]) is .Ok(2)
+    assert buf[0] == 'y' && buf[1] == 'o'
+
+    assert pt.disconnect(srv) == STATUS_SUCCESS
+    assert pt.state(srv) is .Some(PIPE_STATE_DISCONNECTED)
+    assert pt.disconnect(srv) == STATUS_PIPE_DISCONNECTED
+    assert pt.write(srv, false, req[0..3]) is .Err(STATUS_PIPE_DISCONNECTED)
+    assert pt.close(srv) == STATUS_SUCCESS
+}
+
+// ---------------------------------------------------------------------------
+// Extended I/O tests (scatter/gather, copy, flush_ex, EA, stat, label, WCP, IoRing)
+// ---------------------------------------------------------------------------
+
+test "FileStore scatter/gather, copy_file_chunk, flush_ex, EA, stat, and volume label" {
+    let store: FileStore = FileStore.default()
+    let .Ok(src) = store.create_file_str("\\src.bin", FILE_CREATE, 100) else {
+        assert false
+        return
+    }
+    let .Ok(dst) = store.create_file_str("\\dst.bin", FILE_CREATE, 101) else {
+        assert false
+        return
+    }
+
+    // Write gather: 2 segments (3 bytes "abc", 4 bytes "defg").
+    let gbuf: [u8; 15] = [0; 15]
+    write_u32_le(mut gbuf[0..15], 0, 3)
+    write_u32_le(mut gbuf[0..15], 4, 4)
+    gbuf[8] = 'a'
+    gbuf[9] = 'b'
+    gbuf[10] = 'c'
+    gbuf[11] = 'd'
+    gbuf[12] = 'e'
+    gbuf[13] = 'f'
+    gbuf[14] = 'g'
+    assert store.write_file_gather(src.index, true, 0, 0, gbuf[0..15]) is .Err(STATUS_INVALID_PARAMETER)
+    assert store.write_file_gather(src.index, true, 0, 2, gbuf[0..15]) is .Ok(7)
+
+    // Read scatter across 3 segments.
+    let sbuf: [u8; 16] = [0; 16]
+    assert store.read_file_scatter(src.index, true, 0, 0, 7, mut sbuf[0..16]) is .Err(STATUS_INVALID_PARAMETER)
+    assert store.read_file_scatter(src.index, true, 0, 3, 7, mut sbuf[0..16]) is .Ok(7)
+    assert sbuf[0] == 'a' && sbuf[6] == 'g'
+
+    // CopyFileChunk from src[2..6] to dst[0..4].
+    assert store.copy_file_chunk(src.index, dst.index, 2, 0, 0, 105) is .Err(STATUS_INVALID_PARAMETER)
+    assert store.copy_file_chunk(src.index, dst.index, 2, 0, 4, 105) is .Ok(4)
+    let cbuf: [u8; 4] = [0; 4]
+    assert store.read_file_nt(dst.index, true, 0, mut cbuf[0..4]) is .Ok(4)
+    assert cbuf[0] == 'c' && cbuf[3] == 'f'
+
+    // FlushBuffersFileEx flag validation.
+    assert store.flush_buffers_ex(src.index, FLUSH_FLAGS_FILE_DATA_ONLY) == STATUS_SUCCESS
+    assert store.flush_buffers_ex(src.index, 0x80) == STATUS_INVALID_PARAMETER
+
+    // Extended attributes (EA) set, query, update, delete.
+    let ea_out: [u8; 64] = [0; 64]
+    assert store.query_ea_file(src.index, false, mut ea_out[0..64]) is .Err(STATUS_NO_EAS_ON_FILE)
+    let ea_in: [u8; 16] = [0; 16]
+    ea_in[4] = 0
+    ea_in[5] = 3 // name "tag"
+    write_u16_le(mut ea_in[0..16], 6, 2) // val "ok"
+    ea_in[8] = 't'
+    ea_in[9] = 'a'
+    ea_in[10] = 'g'
+    ea_in[11] = 0
+    ea_in[12] = 'o'
+    ea_in[13] = 'k'
+    assert store.set_ea_file(src.index, ea_in[0..14]) == STATUS_SUCCESS
+    assert store.query_ea_file(src.index, true, mut ea_out[0..64]) is .Ok(16)
+    assert ea_out[12] == 'o' && ea_out[13] == 'k'
+    // Remove EA by setting value length to 0.
+    write_u16_le(mut ea_in[0..16], 6, 0)
+    assert store.set_ea_file(src.index, ea_in[0..12]) == STATUS_SUCCESS
+    assert store.query_ea_file(src.index, false, mut ea_out[0..64]) is .Err(STATUS_NO_EAS_ON_FILE)
+
+    // QueryInformationByName (FileStatInformation = 68).
+    let path: [u8; 8] = ['\\', 's', 'r', 'c', '.', 'b', 'i', 'n']
+    let stat_buf: [u8; 88] = [0; 88]
+    assert store.query_information_by_name(path[0..8], FILE_STAT_INFORMATION_CLASS, mut stat_buf[0..88]) is .Ok(72)
+    assert read_u64_le(stat_buf[0..88], 40) == 7
+    assert store.query_information_by_name(path[0..8], FILE_STAT_LX_INFORMATION_CLASS, mut stat_buf[0..88]) is .Ok(88)
+
+    // SetVolumeInformationFile (FileFsLabelInformation = 2, "VOL").
+    let lbl: [u8; 10] = [0; 10]
+    write_u32_le(mut lbl[0..10], 0, 6)
+    write_u16_le(mut lbl[0..10], 4, 'V')
+    write_u16_le(mut lbl[0..10], 6, 'O')
+    write_u16_le(mut lbl[0..10], 8, 'L')
+    assert store.set_volume_information(src.index, FILE_FS_LABEL_INFORMATION_CLASS, lbl[0..10]) == STATUS_SUCCESS
+    assert store.volume_label_len == 3
+    assert store.set_volume_information(src.index, 99, lbl[0..10]) == STATUS_INVALID_INFO_CLASS
+}
+
+test "IoCompletionTable WaitCompletionPacket and IoRing lifecycle" {
+    let tbl: IoCompletionTable = IoCompletionTable.new()
+    let .Ok(iocp_slot) = tbl.create(10, 2) else {
+        assert false
+        return
+    }
+    let .Ok(wcp_slot) = tbl.create_wait_packet(20) else {
+        assert false
+        return
+    }
+    // Unsignaled target queues pending, then cancel returns STATUS_SUCCESS.
+    assert tbl.associate_wait_packet(wcp_slot, iocp_slot, 99, 0xAA, 0xBB, STATUS_SUCCESS, false) is .Ok(false)
+    assert tbl.cancel_wait_packet(wcp_slot, false) == STATUS_SUCCESS
+    assert tbl.cancel_wait_packet(wcp_slot, false) == STATUS_PENDING
+
+    // Already-signaled target immediately posts completion packet to IOCP.
+    assert tbl.associate_wait_packet(wcp_slot, iocp_slot, 99, 0x11, 0x22, STATUS_SUCCESS, true) is .Ok(true)
+    let .Ok(pkt) = tbl.remove(iocp_slot) else {
+        assert false
+        return
+    }
+    assert pkt.key == 0x11 && pkt.context == 0x22
+
+    // IoRing capabilities, create, validation, register event, submit.
+    let caps: [u8; 20] = [0; 20]
+    assert query_io_ring_capabilities(10, mut caps[0..20]) is .Err(STATUS_BUFFER_TOO_SMALL)
+    assert query_io_ring_capabilities(20, mut caps[0..20]) is .Ok(20)
+    assert read_u32_le(caps[0..20], 0) == IORING_MAX_VERSION
+
+    assert tbl.create_io_ring(30, 0, 0, 4, 4) is .Err(STATUS_INVALID_PARAMETER)
+    assert tbl.create_io_ring(30, 1, 0, 3, 4) is .Err(STATUS_INVALID_PARAMETER)
+    let .Ok(ring_slot) = tbl.create_io_ring(30, 2, 0, 4, 8) else {
+        assert false
+        return
+    }
+    assert tbl.set_io_ring_event(ring_slot, 55) == STATUS_SUCCESS
+    assert tbl.submit_io_ring(ring_slot, 5, 0) is .Err(STATUS_INVALID_PARAMETER)
+    assert tbl.submit_io_ring(ring_slot, 3, 2) is .Ok((3, 55))
+
+    tbl.remove_object(30)
+    assert tbl.set_io_ring_event(ring_slot, 0) == STATUS_INVALID_HANDLE
+}
+
+// ---------------------------------------------------------------------------
+// MBR + FAT32 read-only filesystem driver tests
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+priv fn test_fat32_lfn_csum(raw: [u8]) -> u8 {
+    let sum: u8 = 0
+    for i in 0..11 {
+        let odd: u8 = if (sum & 1) != 0 { 0x80 } else { 0 }
+        sum = odd + (sum >> 1) + raw[i]
+    }
+    sum
+}
+
+priv fn test_fat32_set_entry(mut disk: [u8], off: u64, short_name: [u8; 11], attr: u8, cluster: u32, size: u32) {
+    for i in 0..11 {
+        disk[off + i] = short_name[i]
+    }
+    disk[off + 11] = attr
+    write_u16_le(mut disk, off + 20, ((cluster >> 16) & 0xFFFF).to_u16())
+    write_u16_le(mut disk, off + 26, (cluster & 0xFFFF).to_u16())
+    write_u32_le(mut disk, off + 28, size)
+}
+
+priv fn test_fat32_set_lfn(mut disk: [u8], off: u64, ord: u8, csum: u8, text: [u8]) {
+    disk[off] = ord
+    disk[off + 11] = FAT32_ATTR_LFN
+    disk[off + 12] = 0
+    disk[off + 13] = csum
+    write_u16_le(mut disk, off + 26, 0)
+    let offs: [u64; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30]
+    let tlen: u64 = text.len()
+    for k in 0..13 {
+        if k < tlen {
+            disk[off + offs[k]] = text[k]
+            disk[off + offs[k] + 1] = 0
+        } else if k == tlen {
+            disk[off + offs[k]] = 0
+            disk[off + offs[k] + 1] = 0
+        } else {
+            disk[off + offs[k]] = 0xFF
+            disk[off + offs[k] + 1] = 0xFF
+        }
+    }
+}
+
+priv fn build_synthetic_fat32_disk(mut disk: [u8]) {
+    // Layout: 32 sectors x 512 B = 16,384 B
+    //   LBA 0: MBR with ESP partition (type 0xEF, start=1, count=31)
+    //   LBA 1: FAT32 BPB (reserved=1, num_fats=1, fat_size_32=1, spc=1, root_cluster=2)
+    //   LBA 2: FAT #0 (entries 0..29)
+    //   LBA 3: Cluster 2 (root dir)
+    //   LBA 4: Cluster 3 (\EFI dir)
+    //   LBA 5: Cluster 4 (\EFI\BOOT dir)
+    //   LBA 6: Cluster 5 (\EFI\BOOT\TEST.TXT, 11 bytes)
+    //   LBA 7: Cluster 6 (chained file part 1, 512 bytes 'A')
+    //   LBA 8: Cluster 7 (chained file part 2, 100 bytes 'B')
+    //   LBA 9: Cluster 8 (cycle dir: cluster 8 -> cluster 8!)
+    zero_slice(mut disk, 0, disk.len())
+
+    // MBR partition 0: EFI System Partition (0xEF)
+    disk[MBR_PARTITION_TABLE_OFFSET + 4] = MBR_TYPE_EFI_SYSTEM
+    write_u32_le(mut disk, MBR_PARTITION_TABLE_OFFSET + 8, 1)
+    write_u32_le(mut disk, MBR_PARTITION_TABLE_OFFSET + 12, 31)
+    write_u16_le(mut disk, MBR_BOOT_SIGNATURE_OFFSET, MBR_BOOT_SIGNATURE)
+
+    // FAT32 BPB at LBA 1 (byte 512)
+    let b: u64 = 512
+    write_u16_le(mut disk, b + 11, 512) // bytes_per_sector
+    disk[b + 13] = 1                  // sectors_per_cluster
+    write_u16_le(mut disk, b + 14, 1) // reserved_sectors
+    disk[b + 16] = 1                  // num_fats
+    write_u16_le(mut disk, b + 17, 0) // root_entry_count = 0 (FAT32)
+    write_u16_le(mut disk, b + 19, 0) // total_sectors_16 = 0
+    write_u16_le(mut disk, b + 22, 0) // fat_size_16 = 0
+    write_u32_le(mut disk, b + 32, 31) // total_sectors_32
+    write_u32_le(mut disk, b + 36, 1)  // fat_size_32
+    write_u32_le(mut disk, b + 44, 2)  // root_cluster
+    disk[b + 82] = 'F'
+    disk[b + 83] = 'A'
+    disk[b + 84] = 'T'
+    disk[b + 85] = '3'
+    disk[b + 86] = '2'
+    write_u16_le(mut disk, b + MBR_BOOT_SIGNATURE_OFFSET, MBR_BOOT_SIGNATURE)
+
+    // FAT table at LBA 2 (byte 1024)
+    let fat: u64 = 1024
+    write_u32_le(mut disk, fat + 0 * 4, 0x0FFF_FFF8)
+    write_u32_le(mut disk, fat + 1 * 4, 0x0FFF_FFFF)
+    write_u32_le(mut disk, fat + 2 * 4, 0x0FFF_FFFF) // root dir
+    write_u32_le(mut disk, fat + 3 * 4, 0x0FFF_FFFF) // \EFI
+    write_u32_le(mut disk, fat + 4 * 4, 0x0FFF_FFFF) // \EFI\BOOT
+    write_u32_le(mut disk, fat + 5 * 4, 0x0FFF_FFFF) // TEST.TXT
+    write_u32_le(mut disk, fat + 6 * 4, 7)           // CHAINED.BIN -> cluster 7
+    write_u32_le(mut disk, fat + 7 * 4, 0x0FFF_FFFF) // CHAINED.BIN EOC
+    write_u32_le(mut disk, fat + 8 * 4, 8)           // SELF-CYCLE 8 -> 8!
+
+    // Root dir (cluster 2, LBA 3, byte 1536): volume label + deleted + EFI dir + LFN file
+    let root: u64 = 1536
+    let lbl: [u8; 11] = ['N', 'O', 'R', 'T', 'H', ' ', ' ', ' ', ' ', ' ', ' ']
+    test_fat32_set_entry(mut disk, root + 0, lbl, FAT32_ATTR_VOLUME_ID, 0, 0)
+    disk[root + 32] = 0xE5 // deleted slot
+    let efi_name: [u8; 11] = ['E', 'F', 'I', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ']
+    test_fat32_set_entry(mut disk, root + 64, efi_name, FAT32_ATTR_DIRECTORY, 3, 0)
+
+    // Chained file with LFN "LongChainData.bin" -> short "LONGCH~1BIN"
+    let chain_short: [u8; 11] = ['L', 'O', 'N', 'G', 'C', 'H', '~', '1', 'B', 'I', 'N']
+    let csum: u8 = test_fat32_lfn_csum(chain_short[0..11])
+    let lfn2: [u8; 4] = ['.', 'b', 'i', 'n']
+    let lfn1: [u8; 13] = ['L', 'o', 'n', 'g', 'C', 'h', 'a', 'i', 'n', 'D', 'a', 't', 'a']
+    test_fat32_set_lfn(mut disk, root + 96, 0x42, csum, lfn2[0..4])
+    test_fat32_set_lfn(mut disk, root + 128, 0x01, csum, lfn1[0..13])
+    test_fat32_set_entry(mut disk, root + 160, chain_short, FAT32_ATTR_ARCHIVE, 6, 612)
+
+    // Cycle dir entry in root
+    let cyc_name: [u8; 11] = ['L', 'O', 'O', 'P', 'D', 'I', 'R', ' ', ' ', ' ', ' ']
+    test_fat32_set_entry(mut disk, root + 192, cyc_name, FAT32_ATTR_DIRECTORY, 8, 0)
+
+    // \EFI (cluster 3, LBA 4, byte 2048)
+    let boot_name: [u8; 11] = ['B', 'O', 'O', 'T', ' ', ' ', ' ', ' ', ' ', ' ', ' ']
+    test_fat32_set_entry(mut disk, 2048, boot_name, FAT32_ATTR_DIRECTORY, 4, 0)
+
+    // \EFI\BOOT (cluster 4, LBA 5, byte 2560)
+    let txt_name: [u8; 11] = ['T', 'E', 'S', 'T', ' ', ' ', ' ', ' ', 'T', 'X', 'T']
+    test_fat32_set_entry(mut disk, 2560, txt_name, FAT32_ATTR_ARCHIVE, 5, 11)
+
+    // Cluster 5 (LBA 6, byte 3072): "hello fat32"
+    let msg: [u8; 11] = ['h', 'e', 'l', 'l', 'o', ' ', 'f', 'a', 't', '3', '2']
+    for i in 0..11 {
+        disk[3072 + i] = msg[i]
+    }
+    // Cluster 6 (LBA 7, byte 3584): 512 x 'A'
+    for i in 0..512 {
+        disk[3584 + i] = 'A'
+    }
+    // Cluster 7 (LBA 8, byte 4096): 100 x 'B'
+    for i in 0..100 {
+        disk[4096 + i] = 'B'
+    }
+    // Cluster 8 (LBA 9, byte 4608): full of dummy volume labels so scanner traverses to FAT next
+    for ei in 0..16 {
+        disk[4608 + ei * 32] = 'X'
+        disk[4608 + ei * 32 + 11] = FAT32_ATTR_VOLUME_ID
+    }
+}
+
+test "MBR + FAT32 mount, nested lookup, LFN, multi-cluster read, corrupt BPB, and cycle guard" {
+    let disk: [u8; 16_384] = [0; 16_384]
+    build_synthetic_fat32_disk(mut disk[0..16_384])
+
+    let .Ok(vol) = fat32_mount(disk[0..16_384]) else {
+        assert false
+        return
+    }
+    assert vol.partition_lba == 1
+    assert vol.root_cluster == 2
+    assert vol.fat_start_lba == 2
+    assert vol.data_start_lba == 3
+
+    // Nested path lookup with both backslashes and forward slashes, case-insensitive.
+    let p_win: [u8; 18] = ['\\', 'e', 'f', 'i', '\\', 'b', 'o', 'o', 't', '\\', 't', 'e', 's', 't', '.', 't', 'x', 't']
+    let .Ok(ent) = fat32_find_file(disk[0..16_384], vol, p_win[0..18]) else {
+        assert false
+        return
+    }
+    assert ent.file_size == 11
+    let rbuf: [u8; 16] = [0; 16]
+    assert fat32_read_file(disk[0..16_384], vol, ent, 0, mut rbuf[0..16]) is .Ok(11)
+    assert rbuf[0] == 'h' && rbuf[6] == 'f' && rbuf[10] == '2'
+    assert fat32_read_file(disk[0..16_384], vol, ent, 11, mut rbuf[0..16]) is .Ok(0)
+
+    // LFN lookup + multi-cluster chained read across clusters 6 -> 7 (612 bytes total).
+    let p_lfn: [u8; 18] = ['/', 'l', 'o', 'n', 'g', 'c', 'h', 'a', 'i', 'n', 'd', 'a', 't', 'a', '.', 'b', 'i', 'n']
+    let .Ok(lfn_ent) = fat32_find_file(disk[0..16_384], vol, p_lfn[0..18]) else {
+        assert false
+        return
+    }
+    assert lfn_ent.is_lfn
+    assert lfn_ent.file_size == 612
+    let big: [u8; 640] = [0; 640]
+    assert fat32_read_file(disk[0..16_384], vol, lfn_ent, 0, mut big[0..640]) is .Ok(612)
+    assert big[0] == 'A' && big[511] == 'A' && big[512] == 'B' && big[611] == 'B'
+    // Offset read starting inside cluster 7.
+    let tail: [u8; 16] = [0; 16]
+    assert fat32_read_file(disk[0..16_384], vol, lfn_ent, 608, mut tail[0..16]) is .Ok(4)
+    assert tail[0] == 'B' && tail[3] == 'B'
+
+    // List root skips deleted + volume label.
+    let listed: [Fat32DirEntry; 8] = [Fat32DirEntry.empty(); 8]
+    assert fat32_list_dir(disk[0..16_384], vol, vol.root_cluster, mut listed[0..8]) is .Ok(3)
+    assert listed[1].is_lfn
+
+    // Missing file returns STATUS_OBJECT_NAME_NOT_FOUND.
+    let p_miss: [u8; 8] = ['\\', 'n', 'o', 'p', '.', 't', 'x', 't']
+    assert fat32_find_file(disk[0..16_384], vol, p_miss[0..8]) is .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+    let p_miss_dir: [u8; 11] = ['\\', 'n', 'o', '\\', 'f', 'i', 'l', '.', 't', 'x', 't']
+    assert fat32_find_file(disk[0..16_384], vol, p_miss_dir[0..11]) is .Err(STATUS_OBJECT_PATH_NOT_FOUND)
+
+    // Cycle guard catches self-referencing directory cluster 8 -> 8.
+    let p_cyc: [u8; 10] = ['\\', 'L', 'O', 'O', 'P', 'D', 'I', 'R', '\\', 'a']
+    assert fat32_find_file(disk[0..16_384], vol, p_cyc[0..10]) is .Err(FAT32_STATUS_DISK_CORRUPT)
+
+    // Superfloppy mount (BPB directly at LBA 0).
+    let sf: [u8] = disk[512..16_384]
+    let sf_copy: [u8; 15_872] = [0; 15_872]
+    for i in 0..15_872 {
+        sf_copy[i] = sf[i]
+    }
+    let .Ok(sf_vol) = fat32_mount(sf_copy[0..15_872]) else {
+        assert false
+        return
+    }
+    assert sf_vol.partition_lba == 0
+    assert sf_vol.root_cluster == 2
+
+    // Corrupt BPB signature rejected.
+    disk[512 + MBR_BOOT_SIGNATURE_OFFSET] = 0
+    assert fat32_mount(disk[0..16_384]) is .Err(FAT32_STATUS_DISK_CORRUPT)
+}
+
+// ---------------------------------------------------------------------------
+// NTFS read-only parser foundation tests
+// ---------------------------------------------------------------------------
+
+priv fn build_synthetic_ntfs_vbr(mut dst: [u8], total_sectors: u64, mft_lcn: u64, mft_mirr_lcn: u64) {
+    zero_slice(mut dst, 0, 512)
+    dst[3] = 'N'
+    dst[4] = 'T'
+    dst[5] = 'F'
+    dst[6] = 'S'
+    dst[7] = ' '
+    dst[8] = ' '
+    dst[9] = ' '
+    dst[10] = ' '
+    write_u16_le(mut dst, 11, 512)         // bytes_per_sector = 512
+    dst[13] = 1                            // sectors_per_cluster = 1 (512 B clusters)
+    write_u64_le(mut dst, 0x28, total_sectors)
+    write_u64_le(mut dst, 0x30, mft_lcn)
+    write_u64_le(mut dst, 0x38, mft_mirr_lcn)
+    dst[0x40] = 0xF6                       // -10 -> 2^10 = 1024 B file records
+    dst[0x44] = 0xF4                       // -12 -> 2^12 = 4096 B index blocks
+    write_u64_le(mut dst, 0x48, 0x0123_4567_89AB_CDEF)
+    write_u16_le(mut dst, MBR_BOOT_SIGNATURE_OFFSET, NTFS_BOOT_SIGNATURE)
+}
+
+test "NTFS mount (VBR & MBR 0x07), USA fixup, MFT header, $FILE_NAME, resident & non-resident $DATA" {
+    // 16 sectors x 512 B = 8,192 B:
+    //   LBA 0: MBR with partition type 0x07 (start=1, count=15)
+    //   LBA 1: NTFS VBR (total_sectors=15, spc=1, mft_lcn=2, mft_mirr_lcn=4)
+    //   LBA 2..3: sample MFT record (1024 B)
+    //   LBA 5: cluster 4 = 'X' x 512 (non-resident run 1)
+    //   LBA 4: cluster 3 = 'Y' x 512 (non-resident run 2 via negative delta -2!)
+    let disk: [u8; 8_192] = [0; 8_192]
+    disk[MBR_PARTITION_TABLE_OFFSET + 4] = MBR_TYPE_NTFS
+    write_u32_le(mut disk, MBR_PARTITION_TABLE_OFFSET + 8, 1)
+    write_u32_le(mut disk, MBR_PARTITION_TABLE_OFFSET + 12, 15)
+    write_u16_le(mut disk, MBR_BOOT_SIGNATURE_OFFSET, NTFS_BOOT_SIGNATURE)
+    build_synthetic_ntfs_vbr(mut disk[512..1024], 15, 2, 4)
+
+    // Mount via MBR 0x07.
+    let .Ok(vol) = ntfs_mount(disk[0..8_192]) else {
+        assert false
+        return
+    }
+    assert vol.partition_lba == 1
+    assert vol.bytes_per_sector == 512
+    assert vol.bytes_per_cluster == 512
+    assert vol.bytes_per_file_record == 1024
+    assert vol.bytes_per_index_block == 4096
+    assert vol.mft_lcn == 2
+    assert vol.mft_mirr_lcn == 4
+    assert vol.volume_serial == 0x0123_4567_89AB_CDEF
+
+    // Mount directly from VBR at LBA 0.
+    let .Ok(vbr_vol) = ntfs_mount(disk[512..8_192]) else {
+        assert false
+        return
+    }
+    assert vbr_vol.partition_lba == 0
+    assert vbr_vol.bytes_per_file_record == 1024
+
+    // Reject corrupt VBR.
+    let bad_vbr: [u8; 512] = [0; 512]
+    write_u16_le(mut bad_vbr[0..512], MBR_BOOT_SIGNATURE_OFFSET, NTFS_BOOT_SIGNATURE)
+    assert ntfs_mount(bad_vbr[0..512]) is .Err(NTFS_STATUS_DISK_CORRUPT)
+
+    // Build a 1024-byte MFT record with USA fixup (2 sectors).
+    let rec: [u8; 1024] = [0; 1024]
+    write_u32_le(mut rec[0..1024], 0, NTFS_MFT_MAGIC)
+    write_u16_le(mut rec[0..1024], 4, 48)   // usa_offset = 48
+    write_u16_le(mut rec[0..1024], 6, 3)    // usa_count = 3 (seq + 2 sectors)
+    write_u16_le(mut rec[0..1024], 16, 7)   // sequence_number = 7
+    write_u16_le(mut rec[0..1024], 18, 1)   // hard_link_count = 1
+    write_u16_le(mut rec[0..1024], 20, 56)  // first_attr_offset = 56
+    write_u16_le(mut rec[0..1024], 22, NTFS_MFT_FLAG_IN_USE)
+    write_u32_le(mut rec[0..1024], 24, 256) // bytes_used
+    write_u32_le(mut rec[0..1024], 28, 1024)// bytes_allocated
+    write_u32_le(mut rec[0..1024], 44, 42)  // record_number
+
+    // USA: sequence 0x0009, original sector 0 trailer 0x1234, sector 1 trailer 0x5678.
+    write_u16_le(mut rec[0..1024], 48, 0x0009)
+    write_u16_le(mut rec[0..1024], 50, 0x1234)
+    write_u16_le(mut rec[0..1024], 52, 0x5678)
+    write_u16_le(mut rec[0..1024], 510, 0x0009)
+    write_u16_le(mut rec[0..1024], 1022, 0x0009)
+
+    // Corrupt trailer must fail atomically without modifying sector 0 trailer.
+    write_u16_le(mut rec[0..1024], 1022, 0xDEAD)
+    assert ntfs_apply_usa_fixup(mut rec[0..1024], 512) is .Err(NTFS_STATUS_DISK_CORRUPT)
+    assert read_u16_le(rec[0..1024], 510) == 0x0009
+
+    // Restore valid trailer and apply USA fixup.
+    write_u16_le(mut rec[0..1024], 1022, 0x0009)
+    assert ntfs_apply_usa_fixup(mut rec[0..1024], 512) is .Ok(())
+    assert read_u16_le(rec[0..1024], 510) == 0x1234
+    assert read_u16_le(rec[0..1024], 1022) == 0x5678
+
+    // Attr 1 @ 56: resident $FILE_NAME (0x30), name "nt.txt" (6 UTF-16 chars -> payload 78 B, total 104 B).
+    write_u32_le(mut rec[0..1024], 56, NTFS_ATTR_FILE_NAME)
+    write_u32_le(mut rec[0..1024], 60, 104)
+    rec[64] = 0 // resident
+    write_u32_le(mut rec[0..1024], 72, 78) // value_len
+    write_u16_le(mut rec[0..1024], 76, 24) // value_offset
+    write_u64_le(mut rec[0..1024], 80, 5)  // parent_ref = root (5)
+    write_u64_le(mut rec[0..1024], 80 + 48, 6) // data_size
+    rec[80 + 64] = 6
+    rec[80 + 65] = NTFS_NAMESPACE_WIN32
+    write_u16_le(mut rec[0..1024], 80 + 66, 'n')
+    write_u16_le(mut rec[0..1024], 80 + 68, 't')
+    write_u16_le(mut rec[0..1024], 80 + 70, '.')
+    write_u16_le(mut rec[0..1024], 80 + 72, 't')
+    write_u16_le(mut rec[0..1024], 80 + 74, 'x')
+    write_u16_le(mut rec[0..1024], 80 + 76, 't')
+
+    // Attr 2 @ 160: resident $DATA (0x80), 6 bytes "NTFSOK" (total 32 B).
+    write_u32_le(mut rec[0..1024], 160, NTFS_ATTR_DATA)
+    write_u32_le(mut rec[0..1024], 164, 32)
+    rec[168] = 0 // resident
+    write_u32_le(mut rec[0..1024], 176, 6)
+    write_u16_le(mut rec[0..1024], 180, 24)
+    rec[184] = 'N'
+    rec[185] = 'T'
+    rec[186] = 'F'
+    rec[187] = 'S'
+    rec[188] = 'O'
+    rec[189] = 'K'
+    write_u32_le(mut rec[0..1024], 192, NTFS_ATTR_END)
+
+    // Parse MFT header + find attributes + read resident $DATA.
+    let .Ok(hdr) = ntfs_parse_mft_header(rec[0..1024]) else {
+        assert false
+        return
+    }
+    assert hdr.flags == NTFS_MFT_FLAG_IN_USE
+    assert hdr.record_number == 42
+
+    let .Ok(.Some(fn_attr)) = ntfs_find_attribute(rec[0..1024], NTFS_ATTR_FILE_NAME, hdr.first_attr_offset.to_u64()) else {
+        assert false
+        return
+    }
+    let .Ok(fn_info) = ntfs_parse_file_name(rec[fn_attr.value_offset..(fn_attr.value_offset + fn_attr.value_length)]) else {
+        assert false
+        return
+    }
+    assert fn_info.parent_ref == 5
+    assert fn_info.name_len == 6
+    assert fn_info.name_space == NTFS_NAMESPACE_WIN32
+    assert fn_info.name_utf16[0] == 'n' && fn_info.name_utf16[5] == 't'
+
+    let .Ok(.Some(data_attr)) = ntfs_find_attribute(rec[0..1024], NTFS_ATTR_DATA, hdr.first_attr_offset.to_u64()) else {
+        assert false
+        return
+    }
+    let rdata: [u8; 8] = [0; 8]
+    assert ntfs_read_resident_data(rec[0..1024], data_attr, 0, mut rdata[0..8]) is .Ok(6)
+    assert rdata[0] == 'N' && rdata[5] == 'K'
+    assert ntfs_find_attribute(rec[0..1024], NTFS_ATTR_INDEX_ROOT, hdr.first_attr_offset.to_u64()) is .Ok(.None)
+
+    // Populate disk clusters for non-resident test:
+    //   cluster 4 (part LBA 4 = disk LBA 5 = byte 2560): 512 x 'X'
+    //   cluster 3 (part LBA 3 = disk LBA 4 = byte 2048): 512 x 'Y'
+    for i in 0..512 {
+        disk[2560 + i] = 'X'
+        disk[2048 + i] = 'Y'
+    }
+    // Runlist:
+    //   run 0: header 0x11 (len=1B, off=1B), len=1, lcn=+4
+    //   run 1: header 0x01 (len=1B, off=0B), len=1, sparse (zeros)
+    //   run 2: header 0x11 (len=1B, off=1B), len=1, delta=-1 (0xFF) -> lcn=3!
+    //   end:   0x00
+    let runlist: [u8; 8] = [0x11, 1, 4, 0x01, 1, 0x11, 1, 0xFF]
+    let runlist_full: [u8; 9] = [0; 9]
+    for i in 0..8 {
+        runlist_full[i] = runlist[i]
+    }
+    runlist_full[8] = 0
+    let decoded: [NtfsDataRun; 4] = [NtfsDataRun.empty(); 4]
+    assert ntfs_decode_data_runs(runlist_full[0..9], mut decoded[0..4]) is .Ok(3)
+    assert decoded[0].lcn == 4 && !decoded[0].is_sparse
+    assert decoded[1].is_sparse && decoded[1].vcn_start == 1
+    assert decoded[2].lcn == 3 && decoded[2].vcn_start == 2
+
+    // Read all 1,536 bytes across allocated + sparse + negative-delta runs!
+    let nr_out: [u8; 1_536] = [0; 1_536]
+    assert ntfs_read_nonresident_data(disk[0..8_192], vol, decoded[0..3], 1_536, 0, mut nr_out[0..1_536]) is .Ok(1_536)
+    assert nr_out[0] == 'X' && nr_out[511] == 'X'
+    assert nr_out[512] == 0 && nr_out[1_023] == 0
+    assert nr_out[1_024] == 'Y' && nr_out[1_535] == 'Y'
+
+    // Reject runlist causing negative LCN underflow.
+    let bad_runs: [u8; 4] = [0x11, 1, 0xFE, 0] // delta = -2 from LCN 0!
+    assert ntfs_decode_data_runs(bad_runs[0..4], mut decoded[0..4]) is .Err(NTFS_STATUS_DISK_CORRUPT)
+}
+
+// ---------------------------------------------------------------------------
+// NTFS Directory Index ($INDEX_ROOT 0x90 / INDX 0xA0) B-tree lookup tests
+// ---------------------------------------------------------------------------
+
+priv fn write_index_entry_fn(
+    mut buf: [u8],
+    off: u64,
+    mft_ref: u64,
+    name: [u8],
+    subnode: bool,
+    sub_vcn: u64,
+) -> u64 {
+    let nlen: u64 = name.len()
+    let key_len: u64 = 66 + nlen * 2
+    let raw_len: u64 = 16 + key_len + (if subnode { 8 } else { 0 })
+    let entry_len: u64 = (raw_len + 7) & 0xFFFF_FFFF_FFFF_FFF8
+    zero_slice(mut buf, off, entry_len)
+    write_u64_le(mut buf, off, mft_ref)
+    write_u16_le(mut buf, off + 8, entry_len.to_u16())
+    write_u16_le(mut buf, off + 10, key_len.to_u16())
+    write_u16_le(mut buf, off + 12, if subnode { NTFS_INDEX_ENTRY_NODE } else { 0 })
+    write_u64_le(mut buf, off + 16, 5) // parent_ref = root
+    write_u64_le(mut buf, off + 16 + 48, 128) // data_size
+    buf[off + 16 + 64] = nlen.to_u8()
+    buf[off + 16 + 65] = NTFS_NAMESPACE_WIN32
+    for i in 0..nlen {
+        write_u16_le(mut buf, off + 16 + 66 + i * 2, name[i].to_u16())
+    }
+    if subnode {
+        write_u64_le(mut buf, off + entry_len - 8, sub_vcn)
+    }
+    entry_len
+}
+
+priv fn write_index_end_entry(mut buf: [u8], off: u64, subnode: bool, sub_vcn: u64) -> u64 {
+    let entry_len: u64 = if subnode { 24 } else { 16 }
+    zero_slice(mut buf, off, entry_len)
+    write_u16_le(mut buf, off + 8, entry_len.to_u16())
+    write_u16_le(mut buf, off + 10, 0)
+    let flags: u16 = NTFS_INDEX_ENTRY_END | (if subnode { NTFS_INDEX_ENTRY_NODE } else { 0 })
+    write_u16_le(mut buf, off + 12, flags)
+    if subnode {
+        write_u64_le(mut buf, off + entry_len - 8, sub_vcn)
+    }
+    entry_len
+}
+
+test "NTFS $INDEX_ROOT and INDX record B-tree lookup, case-insensitivity, subnode, and corrupt USA" {
+    // 1. $INDEX_ROOT with "BETA.TXT" (mft=10, subnode vcn=3) -> END (subnode vcn=7)
+    let ir: [u8; 256] = [0; 256]
+    write_u32_le(mut ir[0..256], 0, NTFS_ATTR_FILE_NAME)
+    write_u32_le(mut ir[0..256], 4, NTFS_COLLATION_FILE_NAME)
+    write_u32_le(mut ir[0..256], 8, 1024)
+    ir[12] = 1
+    // INDEX_HEADER at offset 16: entries start at rel 16 (abs 32).
+    write_u32_le(mut ir[0..256], 16, 16)
+    let cur: u64 = 32
+    let beta: [u8; 8] = ['B', 'E', 'T', 'A', '.', 'T', 'X', 'T']
+    cur += write_index_entry_fn(mut ir[0..256], cur, 10, beta[0..8], true, 3)
+    cur += write_index_end_entry(mut ir[0..256], cur, true, 7)
+    write_u32_le(mut ir[0..256], 20, (cur - 16).to_u32())
+    write_u32_le(mut ir[0..256], 24, 240)
+    ir[28] = NTFS_INDEX_FLAG_LARGE
+
+    let .Ok(root) = ntfs_parse_index_root(ir[0..256]) else {
+        assert false
+        return
+    }
+    assert root.attr_type == NTFS_ATTR_FILE_NAME
+    assert root.collation_rule == NTFS_COLLATION_FILE_NAME
+    assert root.is_large
+
+    // Case-insensitive exact hit on "beta.txt".
+    let q_beta: [u16; 8] = ['b', 'e', 't', 'a', '.', 't', 'x', 't']
+    let .Ok(hit) = ntfs_find_in_index(ir[0..256], root.entries_offset, root.entries_end, q_beta[0..8]) else {
+        assert false
+        return
+    }
+    assert hit.found && hit.mft_ref == 10 && hit.file_name.name_len == 8
+
+    // Less-than miss "alpha.txt" -> subnode VCN 3!
+    let q_alpha: [u16; 9] = ['a', 'l', 'p', 'h', 'a', '.', 't', 'x', 't']
+    let .Ok(go_left) = ntfs_find_in_index(ir[0..256], root.entries_offset, root.entries_end, q_alpha[0..9]) else {
+        assert false
+        return
+    }
+    assert !go_left.found && go_left.has_subnode && go_left.subnode_vcn == 3
+
+    // Greater-than miss "gamma.txt" -> END subnode VCN 7!
+    let q_gamma: [u16; 9] = ['g', 'a', 'm', 'm', 'a', '.', 't', 'x', 't']
+    let .Ok(go_right) = ntfs_find_in_index(ir[0..256], root.entries_offset, root.entries_end, q_gamma[0..9]) else {
+        assert false
+        return
+    }
+    assert !go_right.found && go_right.has_subnode && go_right.subnode_vcn == 7
+
+    // 2. INDX block (1024 B, 2 sectors, USA at offset 40) with "ALPHA.TXT" (21) and "DELTA.LOG" (22).
+    let indx: [u8; 1024] = [0; 1024]
+    write_u32_le(mut indx[0..1024], 0, NTFS_INDX_MAGIC)
+    write_u16_le(mut indx[0..1024], 4, 40) // usa_offset = 40 (standard INDX)
+    write_u16_le(mut indx[0..1024], 6, 3)  // seq + 2 sectors
+    write_u64_le(mut indx[0..1024], 16, 3) // vcn = 3
+    // INDEX_HEADER at offset 24: entries start at rel 40 (abs 64).
+    write_u32_le(mut indx[0..1024], 24, 40)
+    let ic: u64 = 64
+    let alpha: [u8; 9] = ['A', 'L', 'P', 'H', 'A', '.', 'T', 'X', 'T']
+    let delta: [u8; 9] = ['D', 'E', 'L', 'T', 'A', '.', 'L', 'O', 'G']
+    ic += write_index_entry_fn(mut indx[0..1024], ic, 21, alpha[0..9], false, 0)
+    ic += write_index_entry_fn(mut indx[0..1024], ic, 22, delta[0..9], false, 0)
+    ic += write_index_end_entry(mut indx[0..1024], ic, false, 0)
+    write_u32_le(mut indx[0..1024], 28, (ic - 24).to_u32())
+    write_u32_le(mut indx[0..1024], 32, 1000)
+
+    // USA sequence 0x0055 + original trailers.
+    write_u16_le(mut indx[0..1024], 40, 0x0055)
+    write_u16_le(mut indx[0..1024], 42, 0xAAAA)
+    write_u16_le(mut indx[0..1024], 44, 0xBBBB)
+    write_u16_le(mut indx[0..1024], 510, 0x0055)
+    write_u16_le(mut indx[0..1024], 1022, 0xBAD0) // corrupt trailer first
+
+    // Corrupt USA rejected without modifying sector 0 trailer.
+    assert ntfs_parse_indx_record(mut indx[0..1024], 512) is .Err(NTFS_STATUS_DISK_CORRUPT)
+    assert read_u16_le(indx[0..1024], 510) == 0x0055
+
+    // Restore valid trailer and parse + search INDX block.
+    write_u16_le(mut indx[0..1024], 1022, 0x0055)
+    let .Ok(ih) = ntfs_parse_indx_record(mut indx[0..1024], 512) else {
+        assert false
+        return
+    }
+    assert ih.vcn == 3
+    assert read_u16_le(indx[0..1024], 510) == 0xAAAA
+    assert read_u16_le(indx[0..1024], 1022) == 0xBBBB
+
+    let q_delta: [u16; 9] = ['d', 'e', 'l', 't', 'a', '.', 'l', 'o', 'g']
+    let .Ok(ihit) = ntfs_find_in_index(indx[0..1024], ih.entries_offset, ih.entries_end, q_delta[0..9]) else {
+        assert false
+        return
+    }
+    assert ihit.found && ihit.mft_ref == 22 && !ihit.has_subnode
+
+    let q_miss: [u16; 5] = ['z', '.', 't', 'x', 't']
+    let .Ok(imiss) = ntfs_find_in_index(indx[0..1024], ih.entries_offset, ih.entries_end, q_miss[0..5]) else {
+        assert false
+        return
+    }
+    assert !imiss.found && !imiss.has_subnode
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end NTFS path read test: root (5) -> Windows -> System32 (INDX) -> hello.txt
+// ---------------------------------------------------------------------------
+
+priv fn stamp_mft_header_and_usa(mut rec: [u8], rec_num: u32, flags: u16, used: u32, seq: u16) {
+    write_u32_le(mut rec, 0, NTFS_MFT_MAGIC)
+    write_u16_le(mut rec, 4, 48)   // usa_offset
+    write_u16_le(mut rec, 6, 3)    // usa_count (seq + 2 sectors)
+    write_u16_le(mut rec, 16, 1)   // sequence_number
+    write_u16_le(mut rec, 18, 1)   // hard_link_count
+    write_u16_le(mut rec, 20, 56)  // first_attr_offset
+    write_u16_le(mut rec, 22, flags)
+    write_u32_le(mut rec, 24, used)
+    write_u32_le(mut rec, 28, 1024)
+    write_u32_le(mut rec, 44, rec_num)
+    write_u16_le(mut rec, 48, seq)
+    write_u16_le(mut rec, 50, read_u16_le(rec, 510))
+    write_u16_le(mut rec, 52, read_u16_le(rec, 1022))
+    write_u16_le(mut rec, 510, seq)
+    write_u16_le(mut rec, 1022, seq)
+}
+
+priv fn write_resident_attr(mut rec: [u8], off: u64, attr_type: u32, payload_len: u64) -> u64 {
+    let total_len: u64 = (24 + payload_len + 7) & 0xFFFF_FFFF_FFFF_FFF8
+    write_u32_le(mut rec, off, attr_type)
+    write_u32_le(mut rec, off + 4, total_len.to_u32())
+    rec[off + 8] = 0
+    write_u32_le(mut rec, off + 16, payload_len.to_u32())
+    write_u16_le(mut rec, off + 20, 24)
+    total_len
+}
+
+test "NTFS end-to-end ntfs_read_path: Windows\\System32\\hello.txt via INDX + missing path" {
+    // Disk layout: 32 sectors x 512 B = 16,384 B (VBR at LBA 0, spc=1, bpc=512, mft_lcn=2)
+    //   LBA 0: NTFS VBR (total_sectors=32, mft_lcn=2, mft_mirr_lcn=2, file_rec=1024, index_block=1024)
+    //   MFT records start at LBA 2 (byte 1024), 1024 B each:
+    //     record 5 (root dir):       byte 1024 + 5*1024 = 6144 ($INDEX_ROOT -> "Windows" = 6)
+    //     record 6 (Windows dir):    byte 1024 + 6*1024 = 7168 ($INDEX_ROOT -> "System32" = 7)
+    //     record 7 (System32 dir):   byte 1024 + 7*1024 = 8192 ($INDEX_ROOT subnode -> vcn 0, $INDEX_ALLOCATION -> LCN 20 = byte 10240)
+    //     record 8 (hello.txt file): byte 1024 + 8*1024 = 9216 (resident $DATA "HELLO NTFS!")
+    //   LCN 20..21 (byte 10240..11264): 1024 B INDX block for System32 containing "hello.txt" -> 8
+    let disk: [u8; 16_384] = [0; 16_384]
+    build_synthetic_ntfs_vbr(mut disk[0..512], 32, 2, 2)
+    disk[0x44] = 0xF6 // -10 -> 1024 B index blocks
+
+    let .Ok(vol) = ntfs_mount(disk[0..16_384]) else {
+        assert false
+        return
+    }
+    assert vol.bytes_per_index_block == 1024
+
+    // Record 5: root directory -> "Windows" (mft=6)
+    let r5: u64 = 1024 + 5 * 1024
+    let ir5: u64 = r5 + 56 + 24
+    write_u32_le(mut disk, ir5, NTFS_ATTR_FILE_NAME)
+    write_u32_le(mut disk, ir5 + 4, NTFS_COLLATION_FILE_NAME)
+    write_u32_le(mut disk, ir5 + 8, 1024)
+    disk[ir5 + 12] = 2
+    write_u32_le(mut disk, ir5 + 16, 16)
+    let w_name: [u8; 7] = ['W', 'i', 'n', 'd', 'o', 'w', 's']
+    let c5: u64 = 32
+    c5 += write_index_entry_fn(mut disk[ir5..(ir5 + 256)], c5, 6, w_name[0..7], false, 0)
+    c5 += write_index_end_entry(mut disk[ir5..(ir5 + 256)], c5, false, 0)
+    write_u32_le(mut disk, ir5 + 20, (c5 - 16).to_u32())
+    write_u32_le(mut disk, ir5 + 24, c5.to_u32())
+    let a5_len: u64 = write_resident_attr(mut disk, r5 + 56, NTFS_ATTR_INDEX_ROOT, c5)
+    write_u32_le(mut disk, r5 + 56 + a5_len, NTFS_ATTR_END)
+    stamp_mft_header_and_usa(mut disk[r5..(r5 + 1024)], 5, NTFS_MFT_FLAG_IN_USE | NTFS_MFT_FLAG_DIRECTORY, (56 + a5_len + 4).to_u32(), 0x11)
+
+    // Record 6: Windows directory -> "System32" (mft=7)
+    let r6: u64 = 1024 + 6 * 1024
+    let ir6: u64 = r6 + 56 + 24
+    write_u32_le(mut disk, ir6, NTFS_ATTR_FILE_NAME)
+    write_u32_le(mut disk, ir6 + 4, NTFS_COLLATION_FILE_NAME)
+    write_u32_le(mut disk, ir6 + 8, 1024)
+    disk[ir6 + 12] = 2
+    write_u32_le(mut disk, ir6 + 16, 16)
+    let s_name: [u8; 8] = ['S', 'y', 's', 't', 'e', 'm', '3', '2']
+    let c6: u64 = 32
+    c6 += write_index_entry_fn(mut disk[ir6..(ir6 + 256)], c6, 7, s_name[0..8], false, 0)
+    c6 += write_index_end_entry(mut disk[ir6..(ir6 + 256)], c6, false, 0)
+    write_u32_le(mut disk, ir6 + 20, (c6 - 16).to_u32())
+    write_u32_le(mut disk, ir6 + 24, c6.to_u32())
+    let a6_len: u64 = write_resident_attr(mut disk, r6 + 56, NTFS_ATTR_INDEX_ROOT, c6)
+    write_u32_le(mut disk, r6 + 56 + a6_len, NTFS_ATTR_END)
+    stamp_mft_header_and_usa(mut disk[r6..(r6 + 1024)], 6, NTFS_MFT_FLAG_IN_USE | NTFS_MFT_FLAG_DIRECTORY, (56 + a6_len + 4).to_u32(), 0x22)
+
+    // Record 7: System32 directory -> $INDEX_ROOT (LARGE, END subnode VCN 0) + $INDEX_ALLOCATION (run: len=2, lcn=20)
+    let r7: u64 = 1024 + 7 * 1024
+    let ir7: u64 = r7 + 56 + 24
+    write_u32_le(mut disk, ir7, NTFS_ATTR_FILE_NAME)
+    write_u32_le(mut disk, ir7 + 4, NTFS_COLLATION_FILE_NAME)
+    write_u32_le(mut disk, ir7 + 8, 1024)
+    disk[ir7 + 12] = 2
+    write_u32_le(mut disk, ir7 + 16, 16)
+    let c7: u64 = 32
+    c7 += write_index_end_entry(mut disk[ir7..(ir7 + 128)], c7, true, 0)
+    write_u32_le(mut disk, ir7 + 20, (c7 - 16).to_u32())
+    write_u32_le(mut disk, ir7 + 24, c7.to_u32())
+    disk[ir7 + 28] = NTFS_INDEX_FLAG_LARGE
+    let a7_ir: u64 = write_resident_attr(mut disk, r7 + 56, NTFS_ATTR_INDEX_ROOT, c7)
+    // Non-resident $INDEX_ALLOCATION attribute (72 B)
+    let ia_off: u64 = r7 + 56 + a7_ir
+    write_u32_le(mut disk, ia_off, NTFS_ATTR_INDEX_ALLOCATION)
+    write_u32_le(mut disk, ia_off + 4, 72)
+    disk[ia_off + 8] = 1 // non-resident
+    write_u64_le(mut disk, ia_off + 16, 0)    // starting_vcn
+    write_u64_le(mut disk, ia_off + 24, 1)    // ending_vcn
+    write_u16_le(mut disk, ia_off + 32, 64)   // runs offset
+    write_u64_le(mut disk, ia_off + 40, 1024) // allocated
+    write_u64_le(mut disk, ia_off + 48, 1024) // data_size
+    disk[ia_off + 64] = 0x11                  // len=1B, off=1B
+    disk[ia_off + 65] = 2                     // 2 clusters (1024 B)
+    disk[ia_off + 66] = 20                    // LCN 20 (byte 10240)
+    disk[ia_off + 67] = 0                     // end
+    write_u32_le(mut disk, ia_off + 72, NTFS_ATTR_END)
+    stamp_mft_header_and_usa(mut disk[r7..(r7 + 1024)], 7, NTFS_MFT_FLAG_IN_USE | NTFS_MFT_FLAG_DIRECTORY, (56 + a7_ir + 76).to_u32(), 0x33)
+
+    // INDX block for System32 at LCN 20 (byte 10240..11264) containing "hello.txt" -> mft 8
+    let idx_base: u64 = 20 * 512
+    write_u32_le(mut disk, idx_base, NTFS_INDX_MAGIC)
+    write_u16_le(mut disk, idx_base + 4, 40)
+    write_u16_le(mut disk, idx_base + 6, 3)
+    write_u64_le(mut disk, idx_base + 16, 0)
+    write_u32_le(mut disk, idx_base + 24, 40)
+    let h_name: [u8; 9] = ['h', 'e', 'l', 'l', 'o', '.', 't', 'x', 't']
+    let ic: u64 = 64
+    ic += write_index_entry_fn(mut disk[idx_base..(idx_base + 1024)], ic, 8, h_name[0..9], false, 0)
+    ic += write_index_end_entry(mut disk[idx_base..(idx_base + 1024)], ic, false, 0)
+    write_u32_le(mut disk, idx_base + 28, (ic - 24).to_u32())
+    write_u32_le(mut disk, idx_base + 32, 1000)
+    write_u16_le(mut disk, idx_base + 40, 0x0077)
+    let t0: u16 = read_u16_le(disk[idx_base..(idx_base + 1024)], 510)
+    let t1: u16 = read_u16_le(disk[idx_base..(idx_base + 1024)], 1022)
+    write_u16_le(mut disk, idx_base + 42, t0)
+    write_u16_le(mut disk, idx_base + 44, t1)
+    write_u16_le(mut disk, idx_base + 510, 0x0077)
+    write_u16_le(mut disk, idx_base + 1022, 0x0077)
+
+    // Record 8: hello.txt with resident $DATA "HELLO NTFS!" (11 B)
+    let r8: u64 = 1024 + 8 * 1024
+    let msg: [u8; 11] = ['H', 'E', 'L', 'L', 'O', ' ', 'N', 'T', 'F', 'S', '!']
+    for i in 0..11 {
+        disk[r8 + 56 + 24 + i] = msg[i]
+    }
+    let a8_len: u64 = write_resident_attr(mut disk, r8 + 56, NTFS_ATTR_DATA, 11)
+    write_u32_le(mut disk, r8 + 56 + a8_len, NTFS_ATTR_END)
+    stamp_mft_header_and_usa(mut disk[r8..(r8 + 1024)], 8, NTFS_MFT_FLAG_IN_USE, (56 + a8_len + 4).to_u32(), 0x44)
+
+    // End-to-end read: "windows\\system32\\HELLO.TXT" (case-insensitive!).
+    let no_runs: [NtfsDataRun; 0] = []
+    let p_ok: [u16; 26] = [
+        'w', 'i', 'n', 'd', 'o', 'w', 's', '\\',
+        's', 'y', 's', 't', 'e', 'm', '3', '2', '\\',
+        'H', 'E', 'L', 'L', 'O', '.', 'T', 'X', 'T',
+    ]
+    let out: [u8; 32] = [0; 32]
+    assert ntfs_read_path(disk[0..16_384], vol, no_runs[0..0], p_ok[0..26], mut out[0..32]) is .Ok(11)
+    assert out[0] == 'H' && out[6] == 'N' && out[10] == '!'
+
+    // Missing file and missing directory errors.
+    let p_miss_file: [u16; 22] = [
+        'W', 'i', 'n', 'd', 'o', 'w', 's', '\\',
+        'S', 'y', 's', 't', 'e', 'm', '3', '2', '\\',
+        'x', '.', 't', 'x', 't',
+    ]
+    assert ntfs_read_path(disk[0..16_384], vol, no_runs[0..0], p_miss_file[0..22], mut out[0..32]) is .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+    let p_miss_dir: [u16; 10] = ['N', 'o', 'p', 'e', '\\', 'a', '.', 't', 'x', 't']
+    assert ntfs_read_path(disk[0..16_384], vol, no_runs[0..0], p_miss_dir[0..10], mut out[0..32]) is .Err(STATUS_OBJECT_PATH_NOT_FOUND)
+}
+
+// ---------------------------------------------------------------------------
+// WDM IRP -> FileStore bridge tests
+// ---------------------------------------------------------------------------
+
+test "WDM IRP bridge: CREATE, WRITE, READ, QUERY_INFORMATION, DEVICE_CONTROL, CLOSE, and errors" {
+    let store: FileStore = FileStore.default()
+    let buf: [u8; 64] = [0; 64]
+
+    // IRP_MJ_CREATE "\\wdm.txt"
+    let path: [u8; 8] = ['\\', 'w', 'd', 'm', '.', 't', 'x', 't']
+    for i in 0..8 {
+        buf[i] = path[i]
+    }
+    let .Ok(c_irp) = wdm_build_file_irp(IRP_MJ_CREATE, 0, 8, FILE_CREATE.to_u64(), FILE_ATTRIBUTE_NORMAL.to_u64(), 0, 500) else {
+        assert false
+        return
+    }
+    let c_iosb: IoStatusBlock = wdm_dispatch_irp_to_filestore(mut store, mut c_irp, mut buf[0..64])
+    assert c_iosb.status == STATUS_SUCCESS
+    assert c_iosb.information == FILE_CREATED_INFO.to_u64()
+    assert c_irp.completed && c_irp.status == STATUS_SUCCESS
+    let fidx: u32 = c_irp.file_handle
+
+    // Re-dispatching an already-completed IRP is rejected cleanly.
+    let dup_iosb: IoStatusBlock = wdm_dispatch_irp_to_filestore(mut store, mut c_irp, mut buf[0..64])
+    assert dup_iosb.status == STATUS_INVALID_PARAMETER
+
+    // Cancelled IRP short-circuits with STATUS_CANCELLED.
+    let .Ok(x_irp) = wdm_build_file_irp(IRP_MJ_READ, fidx, 4, 1, 0, 0, 0) else {
+        assert false
+        return
+    }
+    assert x_irp.cancel()
+    x_irp.completed = false
+    let x_iosb: IoStatusBlock = wdm_dispatch_irp_to_filestore(mut store, mut x_irp, mut buf[0..64])
+    assert x_iosb.status == STATUS_CANCELLED && x_irp.completed
+
+    // IRP_MJ_WRITE "WDMIO!" (6 bytes at offset 0)
+    let msg: [u8; 6] = ['W', 'D', 'M', 'I', 'O', '!']
+    for i in 0..6 {
+        buf[i] = msg[i]
+    }
+    let .Ok(w_irp) = wdm_build_file_irp(IRP_MJ_WRITE, fidx, 6, 1, 0, 600, 0) else {
+        assert false
+        return
+    }
+    let w_iosb: IoStatusBlock = wdm_dispatch_irp_to_filestore(mut store, mut w_irp, mut buf[0..64])
+    assert w_iosb.status == STATUS_SUCCESS && w_iosb.information == 6
+    assert w_irp.completed && w_irp.information == 6
+
+    // IRP_MJ_READ (offset 2, length 4 -> "MIO!")
+    zero_slice(mut buf[0..64], 0, 16)
+    let .Ok(r_irp) = wdm_build_file_irp(IRP_MJ_READ, fidx, 4, 1, 2, 0, 0) else {
+        assert false
+        return
+    }
+    let r_iosb: IoStatusBlock = wdm_dispatch_irp_to_filestore(mut store, mut r_irp, mut buf[0..64])
+    assert r_iosb.status == STATUS_SUCCESS && r_iosb.information == 4
+    assert buf[0] == 'M' && buf[1] == 'I' && buf[2] == 'O' && buf[3] == '!'
+
+    // IRP_MJ_READ past EOF -> STATUS_END_OF_FILE
+    let .Ok(eof_irp) = wdm_build_file_irp(IRP_MJ_READ, fidx, 4, 1, 6, 0, 0) else {
+        assert false
+        return
+    }
+    let eof_iosb: IoStatusBlock = wdm_dispatch_irp_to_filestore(mut store, mut eof_irp, mut buf[0..64])
+    assert eof_iosb.status == STATUS_END_OF_FILE && eof_iosb.information == 0
+
+    // IRP_MJ_QUERY_INFORMATION (FileStandardInformation = 5, 24 bytes)
+    let .Ok(q_irp) = wdm_build_file_irp(IRP_MJ_QUERY_INFORMATION, fidx, 24, FILE_STANDARD_INFORMATION_CLASS.to_u64(), 0, 0, 0) else {
+        assert false
+        return
+    }
+    let q_iosb: IoStatusBlock = wdm_dispatch_irp_to_filestore(mut store, mut q_irp, mut buf[0..64])
+    assert q_iosb.status == STATUS_SUCCESS && q_iosb.information == 24
+    assert read_u64_le(buf[0..64], 0) == 6 // EndOfFile / AllocationSize
+
+    // IRP_MJ_DEVICE_CONTROL on regular file -> STATUS_INVALID_PARAMETER
+    let .Ok(io_irp) = wdm_build_file_irp(IRP_MJ_DEVICE_CONTROL, fidx, 0, IOCTL_DISK_GET_DRIVE_GEOMETRY.to_u64(), 0, 0, 0) else {
+        assert false
+        return
+    }
+    let io_iosb: IoStatusBlock = wdm_dispatch_irp_to_filestore(mut store, mut io_irp, mut buf[0..64])
+    assert io_iosb.status == STATUS_INVALID_PARAMETER
+
+    // Unhandled valid major (IRP_MJ_PNP) -> STATUS_NOT_IMPLEMENTED
+    let .Ok(u_irp) = wdm_build_file_irp(IRP_MJ_PNP, fidx, 0, 0, 0, 0, 0) else {
+        assert false
+        return
+    }
+    let u_iosb: IoStatusBlock = wdm_dispatch_irp_to_filestore(mut store, mut u_irp, mut buf[0..64])
+    assert u_iosb.status == STATUS_NOT_IMPLEMENTED
+
+    // IRP_MJ_CLOSE
+    let .Ok(cl_irp) = wdm_build_file_irp(IRP_MJ_CLOSE, fidx, 0, 0, 0, 0, 0) else {
+        assert false
+        return
+    }
+    let cl_iosb: IoStatusBlock = wdm_dispatch_irp_to_filestore(mut store, mut cl_irp, mut buf[0..64])
+    assert cl_iosb.status == STATUS_SUCCESS && cl_irp.completed
+
+    // Invalid file index on close -> STATUS_INVALID_HANDLE
+    let .Ok(bad_cl) = wdm_build_file_irp(IRP_MJ_CLOSE, 99, 0, 0, 0, 0, 0) else {
+        assert false
+        return
+    }
+    assert wdm_dispatch_irp_to_filestore(mut store, mut bad_cl, mut buf[0..64]).status == STATUS_INVALID_HANDLE
+}
+
+// ---------------------------------------------------------------------------
+// NTFS $ATTRIBUTE_LIST (0x20) resident & non-resident tests
+// ---------------------------------------------------------------------------
+
+priv fn write_attr_list_entry(
+    mut buf: [u8],
+    off: u64,
+    attr_type: u32,
+    name: [u8],
+    starting_vcn: u64,
+    mft_ref: u64,
+    attr_id: u16,
+) -> u64 {
+    let nlen: u64 = name.len()
+    let raw_len: u64 = 26 + nlen * 2
+    let entry_len: u64 = (raw_len + 7) & 0xFFFF_FFFF_FFFF_FFF8
+    zero_slice(mut buf, off, entry_len)
+    write_u32_le(mut buf, off, attr_type)
+    write_u16_le(mut buf, off + 4, entry_len.to_u16())
+    buf[off + 6] = nlen.to_u8()
+    buf[off + 7] = 26
+    write_u64_le(mut buf, off + 8, starting_vcn)
+    write_u64_le(mut buf, off + 16, mft_ref)
+    write_u16_le(mut buf, off + 24, attr_id)
+    for i in 0..nlen {
+        write_u16_le(mut buf, off + 26 + i * 2, name[i].to_u16())
+    }
+    entry_len
+}
+
+test "NTFS $ATTRIBUTE_LIST parser: resident, named, non-resident, lookup, and malformed rejection" {
+    let disk: [u8; 4_096] = [0; 4_096]
+    build_synthetic_ntfs_vbr(mut disk[0..512], 8, 2, 2)
+    let .Ok(vol) = ntfs_mount(disk[0..4_096]) else {
+        assert false
+        return
+    }
+
+    // 1. Resident $ATTRIBUTE_LIST inside an MFT record with 2 entries:
+    //    - unnamed $DATA starting_vcn=0 -> mft_ref=12
+    //    - named "$I30" $INDEX_ALLOCATION starting_vcn=4 -> mft_ref=15
+    let rec: [u8; 1024] = [0; 1024]
+    let payload_off: u64 = 56 + 24
+    let empty_name: [u8; 0] = []
+    let i30_name: [u8; 4] = ['$', 'I', '3', '0']
+    let c: u64 = 0
+    c += write_attr_list_entry(mut rec[payload_off..1024], c, NTFS_ATTR_DATA, empty_name[0..0], 0, 12, 3)
+    c += write_attr_list_entry(mut rec[payload_off..1024], c, NTFS_ATTR_INDEX_ALLOCATION, i30_name[0..4], 4, 15, 7)
+    let al_len: u64 = write_resident_attr(mut rec[0..1024], 56, NTFS_ATTR_ATTRIBUTE_LIST, c)
+    write_u32_le(mut rec[0..1024], 56 + al_len, NTFS_ATTR_END)
+
+    let .Ok(.Some(res_attr)) = ntfs_find_attribute(rec[0..1024], NTFS_ATTR_ATTRIBUTE_LIST, 56) else {
+        assert false
+        return
+    }
+    let out: [NtfsAttrListEntry; 4] = [NtfsAttrListEntry.empty(); 4]
+    assert ntfs_parse_attribute_list(disk[0..4_096], vol, rec[0..1024], res_attr, mut out[0..4]) is .Ok(2)
+    assert out[0].attr_type == NTFS_ATTR_DATA && out[0].mft_ref == 12 && out[0].attr_id == 3 && out[0].name_len == 0
+    assert out[1].attr_type == NTFS_ATTR_INDEX_ALLOCATION && out[1].mft_ref == 15 && out[1].starting_vcn == 4
+    assert out[1].name_len == 4 && out[1].name_utf16[0] == '$' && out[1].name_utf16[3] == '0'
+    let .Some(found) = ntfs_find_in_attribute_list(out[0..2], NTFS_ATTR_INDEX_ALLOCATION, 4) else {
+        assert false
+        return
+    }
+    assert found.mft_ref == 15
+    assert ntfs_find_in_attribute_list(out[0..2], NTFS_ATTR_DATA, 99) is .None
+
+    // 2. Non-resident $ATTRIBUTE_LIST stored at LCN 4 (byte 2048).
+    let list_bytes: u64 = 0
+    list_bytes += write_attr_list_entry(mut disk[2048..2560], list_bytes, NTFS_ATTR_STANDARD_INFORMATION, empty_name[0..0], 0, 20, 1)
+    list_bytes += write_attr_list_entry(mut disk[2048..2560], list_bytes, NTFS_ATTR_DATA, empty_name[0..0], 8, 21, 5)
+    let nr_rec: [u8; 1024] = [0; 1024]
+    write_u32_le(mut nr_rec[0..1024], 56, NTFS_ATTR_ATTRIBUTE_LIST)
+    write_u32_le(mut nr_rec[0..1024], 60, 72)
+    nr_rec[64] = 1 // non-resident
+    write_u64_le(mut nr_rec[0..1024], 72, 0)
+    write_u64_le(mut nr_rec[0..1024], 80, 0)
+    write_u16_le(mut nr_rec[0..1024], 88, 64)
+    write_u64_le(mut nr_rec[0..1024], 96, 512)
+    write_u64_le(mut nr_rec[0..1024], 104, list_bytes)
+    nr_rec[120] = 0x11
+    nr_rec[121] = 1 // 1 cluster
+    nr_rec[122] = 4 // LCN 4 (byte 2048)
+    nr_rec[123] = 0
+    write_u32_le(mut nr_rec[0..1024], 128, NTFS_ATTR_END)
+
+    let .Ok(.Some(nr_attr)) = ntfs_find_attribute(nr_rec[0..1024], NTFS_ATTR_ATTRIBUTE_LIST, 56) else {
+        assert false
+        return
+    }
+    assert ntfs_parse_attribute_list(disk[0..4_096], vol, nr_rec[0..1024], nr_attr, mut out[0..4]) is .Ok(2)
+    assert out[0].mft_ref == 20 && out[1].attr_type == NTFS_ATTR_DATA && out[1].starting_vcn == 8 && out[1].mft_ref == 21
+
+    // 3. Reject wrong attr_type and truncated entry length.
+    let bad_attr: NtfsAttrView = res_attr
+    bad_attr.attr_type = NTFS_ATTR_DATA
+    assert ntfs_parse_attribute_list(disk[0..4_096], vol, rec[0..1024], bad_attr, mut out[0..4]) is .Err(STATUS_INVALID_PARAMETER)
+    write_u16_le(mut rec[0..1024], payload_off + 4, 10) // < 26 minimum
+    assert ntfs_parse_attribute_list(disk[0..4_096], vol, rec[0..1024], res_attr, mut out[0..4]) is .Err(NTFS_STATUS_DISK_CORRUPT)
+}
+
+// ---------------------------------------------------------------------------
+// GPT (GUID Partition Table, "EFI PART") parser & CRC-32 tests
+// ---------------------------------------------------------------------------
+
+priv fn write_gpt_test_entry(
+    mut disk: [u8],
+    off: u64,
+    type_guid: [u8; 16],
+    first_lba: u64,
+    last_lba: u64,
+    name: [u8],
+) {
+    zero_slice(mut disk, off, 128)
+    for i in 0..16 {
+        disk[off + i] = type_guid[i]
+        disk[off + 16 + i] = (i + 1).to_u8()
+    }
+    write_u64_le(mut disk, off + 32, first_lba)
+    write_u64_le(mut disk, off + 40, last_lba)
+    let nlen: u64 = name.len()
+    for i in 0..nlen {
+        write_u16_le(mut disk, off + 56 + i * 2, name[i].to_u16())
+    }
+}
+
+test "GPT parser: protective MBR, CRC-32 header & array, ESP/BasicData/MSR/WinRE GUIDs, and corruption" {
+    // Known IEEE 802.3 CRC-32 check vector: CRC32("123456789") == 0xCBF4_3926.
+    let vec: [u8; 9] = ['1', '2', '3', '4', '5', '6', '7', '8', '9']
+    assert gpt_crc32_ieee(vec[0..9]) == 0xCBF4_3926
+
+    // Build 8-sector (4,096 B) synthetic GPT disk:
+    //   LBA 0: protective MBR (type 0xEE, start=1, sectors=7)
+    //   LBA 1: GPT header ("EFI PART", 92 B, part_lba=2, 4 entries x 128 B)
+    //   LBA 2: 4 partition entries (ESP, MSR, BasicData, WinRE)
+    let disk: [u8; 4_096] = [0; 4_096]
+    disk[MBR_PARTITION_TABLE_OFFSET + 4] = MBR_TYPE_GPT_PROTECTIVE
+    write_u32_le(mut disk, MBR_PARTITION_TABLE_OFFSET + 8, 1)
+    write_u32_le(mut disk, MBR_PARTITION_TABLE_OFFSET + 12, 7)
+    write_u16_le(mut disk, MBR_BOOT_SIGNATURE_OFFSET, MBR_BOOT_SIGNATURE)
+    assert gpt_has_protective_mbr(disk[0..4_096])
+
+    let esp_g: [u8; 16] = [
+        0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11,
+        0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
+    ]
+    let msr_g: [u8; 16] = [
+        0x16, 0xE3, 0xC9, 0xE3, 0x5C, 0x0B, 0xB8, 0x4D,
+        0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE,
+    ]
+    let basic_g: [u8; 16] = [
+        0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44,
+        0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7,
+    ]
+    let winre_g: [u8; 16] = [
+        0xA4, 0xBB, 0x94, 0xDE, 0xD1, 0x06, 0x40, 0x4D,
+        0xA1, 0x6A, 0xBF, 0xD5, 0x01, 0x79, 0xD6, 0xAC,
+    ]
+
+    let n_esp: [u8; 3] = ['E', 'F', 'I']
+    let n_msr: [u8; 3] = ['M', 'S', 'R']
+    let n_win: [u8; 7] = ['W', 'i', 'n', 'd', 'o', 'w', 's']
+    let n_re: [u8; 5] = ['W', 'i', 'n', 'R', 'E']
+    write_gpt_test_entry(mut disk[0..4_096], 1024 + 0 * 128, esp_g, 2048, 4095, n_esp[0..3])
+    write_gpt_test_entry(mut disk[0..4_096], 1024 + 1 * 128, msr_g, 4096, 5119, n_msr[0..3])
+    write_gpt_test_entry(mut disk[0..4_096], 1024 + 2 * 128, basic_g, 5120, 65535, n_win[0..7])
+    write_gpt_test_entry(mut disk[0..4_096], 1024 + 3 * 128, winre_g, 65536, 70000, n_re[0..5])
+
+    let arr_crc: u32 = gpt_crc32_ieee(disk[1024..1536])
+
+    let h: u64 = 512
+    write_u64_le(mut disk[0..4_096], h + 0, GPT_SIGNATURE)
+    write_u32_le(mut disk[0..4_096], h + 8, GPT_REVISION_1_0)
+    write_u32_le(mut disk[0..4_096], h + 12, 92)
+    write_u32_le(mut disk[0..4_096], h + 20, 0)
+    write_u64_le(mut disk[0..4_096], h + 24, 1) // current_lba
+    write_u64_le(mut disk[0..4_096], h + 32, 7) // backup_lba
+    write_u64_le(mut disk[0..4_096], h + 40, 3) // first_usable
+    write_u64_le(mut disk[0..4_096], h + 48, 6) // last_usable
+    write_u64_le(mut disk[0..4_096], h + 72, 2) // part_entry_lba
+    write_u32_le(mut disk[0..4_096], h + 80, 4) // num_entries
+    write_u32_le(mut disk[0..4_096], h + 84, 128) // entry_size
+    write_u32_le(mut disk[0..4_096], h + 88, arr_crc)
+    let hdr_crc: u32 = gpt_crc32_header(disk[512..1024], 92)
+    write_u32_le(mut disk[0..4_096], h + 16, hdr_crc)
+
+    let .Ok(hdr) = gpt_parse_header(disk[0..4_096]) else {
+        assert false
+        return
+    }
+    assert hdr.num_partition_entries == 4
+    assert hdr.size_of_partition_entry == 128
+    assert hdr.header_crc32 == hdr_crc
+    assert hdr.partition_entry_array_crc32 == arr_crc
+
+    let parts: [GptPartitionEntry; 4] = [GptPartitionEntry.empty(); 4]
+    assert gpt_list_partitions(disk[0..4_096], hdr, mut parts[0..4]) is .Ok(4)
+    assert parts[0].kind == .Esp && parts[0].first_lba == 2048 && parts[0].name_len == 3
+    assert parts[1].kind == .Msr && parts[1].first_lba == 4096
+    assert parts[2].kind == .BasicData && parts[2].name_len == 7 && parts[2].name_utf16[0] == 'W'
+    assert parts[3].kind == .WinRe && parts[3].last_lba == 70000
+
+    let .Ok(.Some(found_win)) = gpt_find_partition_by_kind(disk[0..4_096], hdr, .BasicData) else {
+        assert false
+        return
+    }
+    assert found_win.first_lba == 5120
+
+    // Flip one byte in partition entry array -> GPT_STATUS_CRC_ERROR.
+    disk[1024 + 32] ^= 1
+    assert gpt_parse_header(disk[0..4_096]) is .Err(GPT_STATUS_CRC_ERROR)
+    disk[1024 + 32] ^= 1
+
+    // Flip one byte in header -> GPT_STATUS_CRC_ERROR.
+    disk[512 + 24] ^= 1
+    assert gpt_parse_header(disk[0..4_096]) is .Err(GPT_STATUS_CRC_ERROR)
+    disk[512 + 24] ^= 1
+
+    // Missing protective MBR 0xEE -> GPT_STATUS_DISK_CORRUPT.
+    disk[MBR_PARTITION_TABLE_OFFSET + 4] = 0x0C
+    assert !gpt_has_protective_mbr(disk[0..4_096])
+    assert gpt_parse_header(disk[0..4_096]) is .Err(GPT_STATUS_DISK_CORRUPT)
+}
+
+// ---------------------------------------------------------------------------
+// Writable FAT32 tests
+// ---------------------------------------------------------------------------
+
+test "FAT32 write: 2-FAT mirror, reserved bits, multi-cluster create, readback, collision, rollback" {
+    // 16 sectors x 512 B = 8,192 B (superfloppy at LBA 0):
+    //   LBA 0: BPB (reserved=1, num_fats=2, fat_size_32=1, spc=1, root_cluster=2)
+    //   LBA 1: FAT #0 (byte 512)
+    //   LBA 2: FAT #1 (byte 1024)
+    //   LBA 3: Cluster 2 (root dir)
+    //   LBA 4..15: Clusters 3..14 (12 free data clusters = 6,144 B)
+    let disk: [u8; 8_192] = [0; 8_192]
+    write_u16_le(mut disk[0..8_192], 11, 512)
+    disk[13] = 1 // spc
+    write_u16_le(mut disk[0..8_192], 14, 1) // reserved
+    disk[16] = 2 // num_fats = 2!
+    write_u32_le(mut disk[0..8_192], 32, 16) // total_sectors_32
+    write_u32_le(mut disk[0..8_192], 36, 1)  // fat_size_32
+    write_u32_le(mut disk[0..8_192], 44, 2)  // root_cluster
+    disk[82] = 'F'
+    disk[83] = 'A'
+    disk[84] = 'T'
+    disk[85] = '3'
+    disk[86] = '2'
+    write_u16_le(mut disk[0..8_192], MBR_BOOT_SIGNATURE_OFFSET, MBR_BOOT_SIGNATURE)
+    // Seed FAT #0 & FAT #1 with media/EOC + preserved top 4 bits on cluster 3 (0xA000_0000).
+    write_u32_le(mut disk[0..8_192], 512 + 0, 0x0FFF_FFF8)
+    write_u32_le(mut disk[0..8_192], 512 + 4, 0x0FFF_FFFF)
+    write_u32_le(mut disk[0..8_192], 512 + 8, 0x0FFF_FFFF) // root dir cluster 2
+    write_u32_le(mut disk[0..8_192], 512 + 12, 0xA000_0000)
+    write_u32_le(mut disk[0..8_192], 1024 + 0, 0x0FFF_FFF8)
+    write_u32_le(mut disk[0..8_192], 1024 + 4, 0x0FFF_FFFF)
+    write_u32_le(mut disk[0..8_192], 1024 + 8, 0x0FFF_FFFF)
+    write_u32_le(mut disk[0..8_192], 1024 + 12, 0xA000_0000)
+
+    let .Ok(vol) = fat32_mount(disk[0..8_192]) else {
+        assert false
+        return
+    }
+    assert vol.num_fats == 2 && vol.cluster_count == 13
+
+    // Verify fat32_set_fat_entry mirrors both FAT copies and preserves top 4 bits!
+    assert fat32_set_fat_entry(mut disk[0..8_192], vol, 3, 0x0000_0004) is .Ok(())
+    assert read_u32_le(disk[0..8_192], 512 + 12) == 0xA000_0004
+    assert read_u32_le(disk[0..8_192], 1024 + 12) == 0xA000_0004
+    assert fat32_set_fat_entry(mut disk[0..8_192], vol, 3, 0) is .Ok(())
+    assert read_u32_le(disk[0..8_192], 512 + 12) == 0xA000_0000
+
+    // Write a 1,100-byte multi-cluster file (spans 3 clusters: 3 -> 4 -> 5).
+    let payload: [u8; 1_100] = [0; 1_100]
+    for i in 0..1_100 {
+        payload[i] = ((i * 7 + 13) & 0xFF).to_u8()
+    }
+    let fname: [u8; 8] = ['t', 'e', 's', 't', '.', 'b', 'i', 'n']
+    let .Ok(created) = fat32_write_file_new(mut disk[0..8_192], vol, vol.root_cluster, fname[0..8], payload[0..1_100]) else {
+        assert false
+        return
+    }
+    assert created.file_size == 1_100 && created.first_cluster == 3
+
+    // Both FAT copies must match identically for clusters 3, 4, 5.
+    assert (read_u32_le(disk[0..8_192], 512 + 12) & FAT32_ENTRY_MASK) == 4
+    assert (read_u32_le(disk[0..8_192], 1024 + 12) & FAT32_ENTRY_MASK) == 4
+    assert (read_u32_le(disk[0..8_192], 512 + 16) & FAT32_ENTRY_MASK) == 5
+    assert (read_u32_le(disk[0..8_192], 1024 + 16) & FAT32_ENTRY_MASK) == 5
+    assert (read_u32_le(disk[0..8_192], 512 + 20) & FAT32_ENTRY_MASK) == FAT32_EOC_VALUE
+    assert (read_u32_le(disk[0..8_192], 1024 + 20) & FAT32_ENTRY_MASK) == FAT32_EOC_VALUE
+
+    // Duplicate name rejected with STATUS_OBJECT_NAME_COLLISION.
+    assert fat32_write_file_new(mut disk[0..8_192], vol, vol.root_cluster, fname[0..8], payload[0..10]) is .Err(STATUS_OBJECT_NAME_COLLISION)
+
+    // Read back verbatim via fat32_find_file + fat32_read_file!
+    let lookup_path: [u8; 9] = ['\\', 'T', 'E', 'S', 'T', '.', 'B', 'I', 'N']
+    let .Ok(found) = fat32_find_file(disk[0..8_192], vol, lookup_path[0..9]) else {
+        assert false
+        return
+    }
+    assert found.file_size == 1_100 && found.first_cluster == 3
+    let readback: [u8; 1_100] = [0; 1_100]
+    assert fat32_read_file(disk[0..8_192], vol, found, 0, mut readback[0..1_100]) is .Ok(1_100)
+    for i in 0..1_100 {
+        assert readback[i] == payload[i]
+    }
+
+    // Disk-full rollback test: attempting to write 6,000 bytes (needs 12 clusters, only 9 free)
+    // must fail cleanly AND leave cluster 6 free (rolled back)!
+    let huge: [u8; 6_000] = [0x5A; 6_000]
+    let fname2: [u8; 8] = ['h', 'u', 'g', 'e', '.', 'b', 'i', 'n']
+    assert fat32_write_file_new(mut disk[0..8_192], vol, vol.root_cluster, fname2[0..8], huge[0..6_000]) is .Err(STATUS_INSUFFICIENT_RESOURCES)
+    assert (read_u32_le(disk[0..8_192], 512 + 24) & FAT32_ENTRY_MASK) == 0
+    assert (read_u32_le(disk[0..8_192], 1024 + 24) & FAT32_ENTRY_MASK) == 0
+}
+
+// ---------------------------------------------------------------------------
+// Read-only exFAT filesystem parser tests
+// ---------------------------------------------------------------------------
+
+priv fn write_exfat_vbr(mut dst: [u8], vol_len_sectors: u64, fat_off: u32, fat_len: u32, heap_off: u32, clust_cnt: u32, root_c: u32) {
+    zero_slice(mut dst, 0, 512)
+    dst[3] = 'E'
+    dst[4] = 'X'
+    dst[5] = 'F'
+    dst[6] = 'A'
+    dst[7] = 'T'
+    dst[8] = ' '
+    dst[9] = ' '
+    dst[10] = ' '
+    write_u64_le(mut dst, 72, vol_len_sectors)
+    write_u32_le(mut dst, 80, fat_off)
+    write_u32_le(mut dst, 84, fat_len)
+    write_u32_le(mut dst, 88, heap_off)
+    write_u32_le(mut dst, 92, clust_cnt)
+    write_u32_le(mut dst, 96, root_c)
+    write_u32_le(mut dst, 100, 0xCAFE_BABE)
+    write_u16_le(mut dst, 104, 0x0100) // rev 1.00
+    dst[108] = 9 // 2^9 = 512 B sectors
+    dst[109] = 0 // 2^0 = 1 sector/cluster (512 B clusters)
+    dst[110] = 1 // 1 FAT
+    write_u16_le(mut dst, 510, EXFAT_BOOT_SIGNATURE)
+}
+
+priv fn write_exfat_file_set(
+    mut disk: [u8],
+    off: u64,
+    name: [u8],
+    attrs: u16,
+    first_cluster: u32,
+    data_len: u64,
+    valid_len: u64,
+    no_fat_chain: bool,
+) -> u64 {
+    let nlen: u64 = name.len()
+    let fn_entries: u64 = (nlen + 14) / 15
+    let sec_cnt: u64 = 1 + fn_entries
+    zero_slice(mut disk, off, (1 + sec_cnt) * 32)
+    // 0x85 File entry
+    disk[off] = EXFAT_ENTRY_FILE
+    disk[off + 1] = sec_cnt.to_u8()
+    write_u16_le(mut disk, off + 4, attrs)
+    // 0xC0 StreamExtension entry
+    let se: u64 = off + 32
+    disk[se] = EXFAT_ENTRY_STREAM_EXT
+    disk[se + 1] = if no_fat_chain { EXFAT_FLAG_NO_FAT_CHAIN } else { 0 }
+    disk[se + 3] = nlen.to_u8()
+    write_u64_le(mut disk, se + 8, valid_len)
+    write_u32_le(mut disk, se + 20, first_cluster)
+    write_u64_le(mut disk, se + 24, data_len)
+    // 0xC1 FileName entries (15 UTF-16LE chars each)
+    let pos: u64 = 0
+    for fni in 0..fn_entries {
+        let fne: u64 = off + (2 + fni) * 32
+        disk[fne] = EXFAT_ENTRY_FILE_NAME
+        for k in 0..15 {
+            if pos < nlen {
+                write_u16_le(mut disk, fne + 2 + k * 2, name[pos].to_u16())
+                pos += 1
+            }
+        }
+    }
+    (1 + sec_cnt) * 32
+}
+
+test "exFAT mount (VBR & MBR 0x07), entry-set UTF-16LE decode, NoFatChain, FAT chain, valid_data_length" {
+    // 16 sectors x 512 B = 8,192 B:
+    //   LBA 0: MBR with type 0x07 (start=1, count=15)
+    //   LBA 1: exFAT VBR (fat_off=1, fat_len=1, heap_off=2, clusters=12, root=2)
+    //   LBA 2: FAT (byte 1024)
+    //   LBA 3: Cluster 2 (root dir, byte 1536)
+    //   LBA 4..5: Clusters 3..4 (contiguous NoFatChain file, 600B data, 550B valid -> 50B zero tail)
+    //   LBA 6,8: Clusters 5 -> 7 (FAT-chained non-contiguous file, 600B)
+    let disk: [u8; 8_192] = [0; 8_192]
+    disk[MBR_PARTITION_TABLE_OFFSET + 4] = 0x07
+    write_u32_le(mut disk, MBR_PARTITION_TABLE_OFFSET + 8, 1)
+    write_u32_le(mut disk, MBR_PARTITION_TABLE_OFFSET + 12, 15)
+    write_u16_le(mut disk, MBR_BOOT_SIGNATURE_OFFSET, EXFAT_BOOT_SIGNATURE)
+    write_exfat_vbr(mut disk[512..1024], 15, 1, 1, 2, 12, 2)
+
+    let .Ok(vol) = exfat_mount(disk[0..8_192]) else {
+        assert false
+        return
+    }
+    assert vol.partition_lba == 1 && vol.bytes_per_cluster == 512 && vol.root_dir_cluster == 2
+    assert vol.volume_serial == 0xCAFE_BABE
+
+    // Also reject non-zero MustBeZero byte in VBR.
+    let bad: [u8; 512] = [0; 512]
+    write_exfat_vbr(mut bad[0..512], 15, 1, 1, 2, 12, 2)
+    bad[20] = 1
+    assert exfat_mount(bad[0..512]) is .Err(EXFAT_STATUS_DISK_CORRUPT)
+
+    // Populate FAT at byte 1024: root=2 EOC, chained 5 -> 7 -> EOC.
+    write_u32_le(mut disk, 1024 + 2 * 4, 0xFFFF_FFFF)
+    write_u32_le(mut disk, 1024 + 5 * 4, 7)
+    write_u32_le(mut disk, 1024 + 7 * 4, 0xFFFF_FFFF)
+
+    // Root dir (cluster 2, byte 1536):
+    //   Entry 0: 20-char name "ContiguousStream.bin" (spans 2 x 0xC1 entries!), NoFatChain, c=3, len=600, valid=550
+    //   Entry 1: "Chained.dat", FAT-chained, c=5, len=600, valid=600
+    let name1: [u8; 20] = ['C', 'o', 'n', 't', 'i', 'g', 'u', 'o', 'u', 's', 'S', 't', 'r', 'e', 'a', 'm', '.', 'b', 'i', 'n']
+    let name2: [u8; 11] = ['C', 'h', 'a', 'i', 'n', 'e', 'd', '.', 'd', 'a', 't']
+    let doff: u64 = 1536
+    doff += write_exfat_file_set(mut disk[0..8_192], doff, name1[0..20], 0x20, 3, 600, 550, true)
+    doff += write_exfat_file_set(mut disk[0..8_192], doff, name2[0..11], 0x20, 5, 600, 600, false)
+    disk[doff] = EXFAT_ENTRY_EOD
+
+    // Fill data clusters:
+    //   c=3 (byte 2048): 512 x 'C', c=4 (byte 2560): 512 x 'D' (but valid_data_length=550 -> 550..600 zero!)
+    for i in 0..512 {
+        disk[2048 + i] = 'C'
+        disk[2560 + i] = 'D'
+        disk[3072 + i] = 'E' // c=5
+        disk[4096 + i] = 'F' // c=7
+    }
+
+    let entries: [ExfatDirEntry; 4] = [ExfatDirEntry.empty(); 4]
+    assert exfat_list_dir(disk[0..8_192], vol, vol.root_dir_cluster, false, mut entries[0..4]) is .Ok(2)
+    assert entries[0].no_fat_chain && entries[0].name_len == 20
+    assert entries[0].name_utf16[0] == 'C' && entries[0].name_utf16[19] == 'n'
+    assert !entries[1].no_fat_chain && entries[1].name_len == 11
+    assert entries[1].name_utf16[0] == 'C' && entries[1].name_utf16[10] == 't'
+
+    // Read contiguous NoFatChain file and verify valid_data_length zero-filled tail!
+    let out: [u8; 640] = [0xAA; 640]
+    assert exfat_read_file(disk[0..8_192], vol, entries[0], 0, mut out[0..640]) is .Ok(600)
+    assert out[0] == 'C' && out[511] == 'C' && out[512] == 'D' && out[549] == 'D'
+    assert out[550] == 0 && out[599] == 0
+
+    // Read non-contiguous FAT-chained file (5 -> 7)!
+    assert exfat_read_file(disk[0..8_192], vol, entries[1], 0, mut out[0..640]) is .Ok(600)
+    assert out[0] == 'E' && out[511] == 'E' && out[512] == 'F' && out[599] == 'F'
+    assert exfat_read_file(disk[0..8_192], vol, entries[1], 600, mut out[0..640]) is .Ok(0)
+}
+
+// ---------------------------------------------------------------------------
+// NTFS $BITMAP cluster allocator & resident $DATA write tests
+// ---------------------------------------------------------------------------
+
+test "NTFS $BITMAP alloc/free/double-free and resident $DATA in-place write" {
+    // 1. $BITMAP tests (16 clusters in 2 bytes).
+    let bm: [u8; 2] = [0b0000_0111, 0b0000_0000] // clusters 0,1,2 allocated
+    assert ntfs_bitmap_is_allocated(bm[0..2], 0) is .Ok(true)
+    assert ntfs_bitmap_is_allocated(bm[0..2], 2) is .Ok(true)
+    assert ntfs_bitmap_is_allocated(bm[0..2], 3) is .Ok(false)
+    assert ntfs_bitmap_is_allocated(bm[0..2], 16) is .Err(NTFS_STATUS_DISK_CORRUPT)
+
+    // Allocate with hint=1 skips 1,2 and picks 3.
+    assert ntfs_bitmap_alloc_cluster(mut bm[0..2], 16, 1) is .Ok(3)
+    assert ntfs_bitmap_is_allocated(bm[0..2], 3) is .Ok(true)
+    // Allocate with hint=15 picks 15, then hint=15 wraps and picks 4!
+    assert ntfs_bitmap_alloc_cluster(mut bm[0..2], 16, 15) is .Ok(15)
+    assert ntfs_bitmap_alloc_cluster(mut bm[0..2], 16, 15) is .Ok(4)
+
+    // Free cluster 3, then double-free must be rejected!
+    assert ntfs_bitmap_free_cluster(mut bm[0..2], 3) is .Ok(())
+    assert ntfs_bitmap_is_allocated(bm[0..2], 3) is .Ok(false)
+    assert ntfs_bitmap_free_cluster(mut bm[0..2], 3) is .Err(STATUS_INVALID_PARAMETER)
+    assert ntfs_bitmap_free_cluster(mut bm[0..2], 99) is .Err(STATUS_INVALID_PARAMETER)
+
+    // Exhaustion check on 4-cluster bitmap.
+    let tiny_bm: [u8; 1] = [0x0F]
+    assert ntfs_bitmap_alloc_cluster(mut tiny_bm[0..1], 4, 0) is .Err(STATUS_INSUFFICIENT_RESOURCES)
+
+    // 2. Resident $DATA in-place write (total attr_len = 40 -> 16B max payload at +24).
+    let rec: [u8; 128] = [0; 128]
+    write_u32_le(mut rec[0..128], 56, NTFS_ATTR_DATA)
+    write_u32_le(mut rec[0..128], 60, 40) // attr_len = 40 (24B header + 16B slot)
+    rec[64] = 0                           // resident
+    write_u32_le(mut rec[0..128], 72, 4)  // initial content_size = 4
+    write_u16_le(mut rec[0..128], 76, 24) // value_offset = 24
+    rec[80] = 't'
+    rec[81] = 'e'
+    rec[82] = 's'
+    rec[83] = 't'
+    write_u32_le(mut rec[0..128], 96, NTFS_ATTR_END)
+
+    // Extend content from 4 -> 10 bytes.
+    let add: [u8; 6] = ['-', 'n', 't', 'f', 's', '!']
+    assert ntfs_write_resident_data(mut rec[0..128], 56, 4, add[0..6]) is .Ok(6)
+    assert read_u32_le(rec[0..128], 72) == 10
+    let .Ok(.Some(da)) = ntfs_find_attribute(rec[0..128], NTFS_ATTR_DATA, 56) else {
+        assert false
+        return
+    }
+    let out: [u8; 16] = [0; 16]
+    assert ntfs_read_resident_data(rec[0..128], da, 0, mut out[0..16]) is .Ok(10)
+    assert out[0] == 't' && out[4] == '-' && out[9] == '!'
+
+    // Overflow past 16-byte resident attribute slot rejected cleanly without mutating content_size.
+    let too_big: [u8; 8] = ['1', '2', '3', '4', '5', '6', '7', '8']
+    assert ntfs_write_resident_data(mut rec[0..128], 56, 10, too_big[0..8]) is .Err(STATUS_BUFFER_TOO_SMALL)
+    assert read_u32_le(rec[0..128], 72) == 10
+}

@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Windows NT-style Page Frame Number (PFN) Database.
+// Tracks per-frame lifecycle state, share/reference counts, backing section ID,
+// and CoW/modified/pinned/parity flags.
+//
+// Zero-heap, pure Copy, freestanding-friendly leaf module.
+
+namespace north_mm
+
+pub const PFN_MAX_PAGES: u64 = 256
+
+// PFN entry flag bits.
+pub const PFN_FLAG_NONE: u32 = 0
+pub const PFN_FLAG_COW: u32 = 1 << 0
+pub const PFN_FLAG_MODIFIED: u32 = 1 << 1
+pub const PFN_FLAG_PINNED: u32 = 1 << 2
+pub const PFN_FLAG_PARITY_ERROR: u32 = 1 << 3
+pub const PFN_FLAG_PROTOTYPE: u32 = 1 << 4
+pub const PFN_FLAG_KERNEL_TABLE: u32 = 1 << 5
+
+@derive(Copy, Eq, Show)
+pub enum PfnState {
+    Zeroed
+    Free
+    ActiveAndValid
+    Standby
+    Modified
+    Transition
+    Bad
+}
+
+@derive(Copy, Eq, Show)
+pub enum PfnError {
+    OutOfBounds
+    OutOfMemory
+    InvalidState
+    RefCountUnderflow
+    ShareCountUnderflow
+    AlreadyActive
+    BadPage
+    PagePinned
+}
+
+@derive(Copy, Eq, Show)
+pub struct PfnEntry {
+    pub state: PfnState
+    pub share_count: u32
+    pub ref_count: u32
+    pub pte_frame: u64
+    pub backing_section_id: u32
+    pub flags: u32
+}
+
+fn empty_pfn_entry(state: PfnState) -> PfnEntry {
+    PfnEntry {
+        state,
+        share_count: 0,
+        ref_count: 0,
+        pte_frame: 0,
+        backing_section_id: 0,
+        flags: PFN_FLAG_NONE,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct PfnStateCounts {
+    pub zeroed: u32
+    pub free: u32
+    pub active: u32
+    pub standby: u32
+    pub modified: u32
+    pub transition: u32
+    pub bad: u32
+}
+
+@derive(Copy, Eq)
+pub struct PfnDatabase {
+    entries: [PfnEntry; 256]
+    base_pfn: u64
+    page_count: u64
+    zero_scrub_count: u64
+}
+
+pub fn PfnDatabase.new(base_pfn: u64, page_count: u64) -> Result<PfnDatabase, PfnError> {
+    if page_count == 0 || page_count > PFN_MAX_PAGES {
+        return .Err(.OutOfBounds)
+    }
+    if base_pfn + page_count < base_pfn {
+        return .Err(.OutOfBounds)
+    }
+    .Ok(PfnDatabase {
+        entries: [empty_pfn_entry(.Free); 256],
+        base_pfn,
+        page_count,
+        zero_scrub_count: 0,
+    })
+}
+
+pub fn PfnDatabase.new_zeroed(base_pfn: u64, page_count: u64) -> Result<PfnDatabase, PfnError> {
+    if page_count == 0 || page_count > PFN_MAX_PAGES {
+        return .Err(.OutOfBounds)
+    }
+    if base_pfn + page_count < base_pfn {
+        return .Err(.OutOfBounds)
+    }
+    .Ok(PfnDatabase {
+        entries: [empty_pfn_entry(.Zeroed); 256],
+        base_pfn,
+        page_count,
+        zero_scrub_count: 0,
+    })
+}
+
+fn pfn_to_index(db: PfnDatabase, pfn: u64) -> Option<u64> {
+    if pfn < db.base_pfn {
+        return .None
+    }
+    let idx = pfn - db.base_pfn
+    if idx < db.page_count {
+        .Some(idx)
+    } else {
+        .None
+    }
+}
+
+pub fn PfnDatabase.base_pfn(db: PfnDatabase) -> u64 {
+    db.base_pfn
+}
+
+pub fn PfnDatabase.page_count(db: PfnDatabase) -> u64 {
+    db.page_count
+}
+
+pub fn PfnDatabase.zero_scrub_count(db: PfnDatabase) -> u64 {
+    db.zero_scrub_count
+}
+
+pub fn PfnDatabase.entry(db: PfnDatabase, pfn: u64) -> Option<PfnEntry> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .None
+    }
+    .Some(db.entries[idx])
+}
+
+pub fn PfnDatabase.state_of(db: PfnDatabase, pfn: u64) -> Option<PfnState> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .None
+    }
+    .Some(db.entries[idx].state)
+}
+
+pub fn PfnDatabase.share_count(db: PfnDatabase, pfn: u64) -> Option<u32> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .None
+    }
+    .Some(db.entries[idx].share_count)
+}
+
+pub fn PfnDatabase.ref_count(db: PfnDatabase, pfn: u64) -> Option<u32> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .None
+    }
+    .Some(db.entries[idx].ref_count)
+}
+
+pub fn PfnDatabase.is_cow(db: PfnDatabase, pfn: u64) -> bool {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return false
+    }
+    (db.entries[idx].flags & PFN_FLAG_COW) != 0
+}
+
+pub fn PfnDatabase.set_flag(mut db: PfnDatabase, pfn: u64, flag: u32) -> Result<(), PfnError> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .Err(.OutOfBounds)
+    }
+    db.entries[idx].flags = db.entries[idx].flags | flag
+    .Ok(())
+}
+
+pub fn PfnDatabase.clear_flag(mut db: PfnDatabase, pfn: u64, flag: u32) -> Result<(), PfnError> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .Err(.OutOfBounds)
+    }
+    db.entries[idx].flags = db.entries[idx].flags & (0xFFFF_FFFF ^ flag)
+    .Ok(())
+}
+
+pub fn PfnDatabase.set_backing_section(
+    mut db: PfnDatabase,
+    pfn: u64,
+    section_id: u32,
+) -> Result<(), PfnError> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .Err(.OutOfBounds)
+    }
+    db.entries[idx].backing_section_id = section_id
+    .Ok(())
+}
+
+/// Register an externally allocated frame as ActiveAndValid (share=1, ref=1).
+pub fn PfnDatabase.register_active(
+    mut db: PfnDatabase,
+    pfn: u64,
+    pte_frame: u64,
+    backing_section_id: u32,
+) -> Result<(), PfnError> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .Err(.OutOfBounds)
+    }
+    let st = db.entries[idx].state
+    if st == .Bad {
+        return .Err(.BadPage)
+    }
+    if st == .ActiveAndValid {
+        return .Err(.AlreadyActive)
+    }
+    db.entries[idx] = PfnEntry {
+        state: .ActiveAndValid,
+        share_count: 1,
+        ref_count: 1,
+        pte_frame,
+        backing_section_id,
+        flags: PFN_FLAG_NONE,
+    }
+    .Ok(())
+}
+
+/// Allocate a zeroed page (prefers Zeroed list, falls back to scrubbing a Free page).
+/// Transitions the selected page to ActiveAndValid with share_count=1, ref_count=1.
+pub fn PfnDatabase.allocate_zeroed(mut db: PfnDatabase, pte_frame: u64) -> Result<u64, PfnError> {
+    let zero_opt: Option<u64> = loop (i: u64 = 0) {
+        if i >= db.page_count {
+            break .None
+        }
+        if db.entries[i].state == .Zeroed {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let chosen_idx: u64 = if zero_opt is .Some(zidx) {
+        zidx
+    } else {
+        let free_opt: Option<u64> = loop (i: u64 = 0) {
+            if i >= db.page_count {
+                break .None
+            }
+            if db.entries[i].state == .Free {
+                break .Some(i)
+            }
+            continue(i + 1)
+        }
+        let .Some(fidx) = free_opt else {
+            return .Err(.OutOfMemory)
+        }
+        db.zero_scrub_count += 1
+        fidx
+    }
+    db.entries[chosen_idx] = PfnEntry {
+        state: .ActiveAndValid,
+        share_count: 1,
+        ref_count: 1,
+        pte_frame,
+        backing_section_id: 0,
+        flags: PFN_FLAG_NONE,
+    }
+    .Ok(db.base_pfn + chosen_idx)
+}
+
+/// Increment share_count (and ref_count) for an active or transition page.
+pub fn PfnDatabase.increment_share(mut db: PfnDatabase, pfn: u64) -> Result<u32, PfnError> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .Err(.OutOfBounds)
+    }
+    let st = db.entries[idx].state
+    if st == .Bad {
+        return .Err(.BadPage)
+    }
+    if st != .ActiveAndValid && st != .Transition {
+        return .Err(.InvalidState)
+    }
+    db.entries[idx].state = .ActiveAndValid
+    db.entries[idx].share_count += 1
+    db.entries[idx].ref_count += 1
+    .Ok(db.entries[idx].share_count)
+}
+
+/// Decrement share_count (and ref_count). Rejects underflow.
+/// When share_count reaches 0:
+///   - if PFN_FLAG_MODIFIED -> Modified
+///   - else if backing_section_id != 0 -> Standby
+///   - else if ref_count == 0 -> Free
+///   - else -> Transition
+pub fn PfnDatabase.decrement_share(mut db: PfnDatabase, pfn: u64) -> Result<u32, PfnError> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .Err(.OutOfBounds)
+    }
+    if db.entries[idx].state == .Bad {
+        return .Err(.BadPage)
+    }
+    if db.entries[idx].share_count == 0 {
+        return .Err(.ShareCountUnderflow)
+    }
+    if db.entries[idx].ref_count == 0 {
+        return .Err(.RefCountUnderflow)
+    }
+    db.entries[idx].share_count -= 1
+    db.entries[idx].ref_count -= 1
+    let sc = db.entries[idx].share_count
+    if sc == 0 {
+        if (db.entries[idx].flags & PFN_FLAG_MODIFIED) != 0 {
+            db.entries[idx].state = .Modified
+        } else if db.entries[idx].backing_section_id != 0 {
+            db.entries[idx].state = .Standby
+        } else if db.entries[idx].ref_count == 0 {
+            db.entries[idx].state = .Free
+            db.entries[idx].pte_frame = 0
+            db.entries[idx].flags = PFN_FLAG_NONE
+        } else {
+            db.entries[idx].state = .Transition
+        }
+    }
+    .Ok(sc)
+}
+
+pub fn PfnDatabase.increment_ref(mut db: PfnDatabase, pfn: u64) -> Result<u32, PfnError> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .Err(.OutOfBounds)
+    }
+    if db.entries[idx].state == .Bad {
+        return .Err(.BadPage)
+    }
+    db.entries[idx].ref_count += 1
+    .Ok(db.entries[idx].ref_count)
+}
+
+pub fn PfnDatabase.decrement_ref(mut db: PfnDatabase, pfn: u64) -> Result<u32, PfnError> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .Err(.OutOfBounds)
+    }
+    if db.entries[idx].ref_count == 0 {
+        return .Err(.RefCountUnderflow)
+    }
+    db.entries[idx].ref_count -= 1
+    let rc = db.entries[idx].ref_count
+    if rc == 0 && db.entries[idx].share_count == 0 {
+        let st = db.entries[idx].state
+        if st == .Transition || st == .ActiveAndValid {
+            if (db.entries[idx].flags & PFN_FLAG_MODIFIED) != 0 {
+                db.entries[idx].state = .Modified
+            } else if db.entries[idx].backing_section_id != 0 {
+                db.entries[idx].state = .Standby
+            } else {
+                db.entries[idx].state = .Free
+                db.entries[idx].pte_frame = 0
+                db.entries[idx].flags = PFN_FLAG_NONE
+            }
+        }
+    }
+    .Ok(rc)
+}
+
+/// Move an unshared page to the Modified list (dirty page awaiting writeback).
+pub fn PfnDatabase.move_to_modified(mut db: PfnDatabase, pfn: u64) -> Result<(), PfnError> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .Err(.OutOfBounds)
+    }
+    let e = db.entries[idx]
+    if e.state == .Bad {
+        return .Err(.BadPage)
+    }
+    if (e.flags & PFN_FLAG_PINNED) != 0 {
+        return .Err(.PagePinned)
+    }
+    if e.share_count != 0 {
+        return .Err(.InvalidState)
+    }
+    if e.state == .Free || e.state == .Zeroed {
+        return .Err(.InvalidState)
+    }
+    db.entries[idx].state = .Modified
+    db.entries[idx].flags = db.entries[idx].flags | PFN_FLAG_MODIFIED
+    .Ok(())
+}
+
+/// Move an unshared clean (or flushed) page to the Standby cache list.
+pub fn PfnDatabase.move_to_standby(mut db: PfnDatabase, pfn: u64) -> Result<(), PfnError> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .Err(.OutOfBounds)
+    }
+    let e = db.entries[idx]
+    if e.state == .Bad {
+        return .Err(.BadPage)
+    }
+    if (e.flags & PFN_FLAG_PINNED) != 0 {
+        return .Err(.PagePinned)
+    }
+    if e.share_count != 0 {
+        return .Err(.InvalidState)
+    }
+    if e.state == .Free || e.state == .Zeroed {
+        return .Err(.InvalidState)
+    }
+    db.entries[idx].state = .Standby
+    db.entries[idx].flags = db.entries[idx].flags & (0xFFFF_FFFF ^ PFN_FLAG_MODIFIED)
+    .Ok(())
+}
+
+/// Soft page-fault reclaim from Standby or Modified back to ActiveAndValid.
+pub fn PfnDatabase.reclaim_standby(
+    mut db: PfnDatabase,
+    pfn: u64,
+    pte_frame: u64,
+) -> Result<(), PfnError> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .Err(.OutOfBounds)
+    }
+    let st = db.entries[idx].state
+    if st != .Standby && st != .Modified {
+        return .Err(.InvalidState)
+    }
+    db.entries[idx].state = .ActiveAndValid
+    db.entries[idx].share_count = 1
+    db.entries[idx].ref_count += 1
+    db.entries[idx].pte_frame = pte_frame
+    .Ok(())
+}
+
+/// Poison a frame as Bad (hardware parity/ECC error). Refuses pinned pages.
+pub fn PfnDatabase.mark_bad(mut db: PfnDatabase, pfn: u64) -> Result<(), PfnError> {
+    let .Some(idx) = pfn_to_index(db, pfn) else {
+        return .Err(.OutOfBounds)
+    }
+    if (db.entries[idx].flags & PFN_FLAG_PINNED) != 0 {
+        return .Err(.PagePinned)
+    }
+    db.entries[idx].state = .Bad
+    db.entries[idx].flags = db.entries[idx].flags | PFN_FLAG_PARITY_ERROR
+    .Ok(())
+}
+
+/// Zero-page thread: scrub up to `max_pages` Free frames into the Zeroed list.
+pub fn PfnDatabase.zero_free_list(mut db: PfnDatabase, max_pages: u64) -> u64 {
+    let scrubbed: u64 = 0
+    for i in 0..db.page_count {
+        if scrubbed >= max_pages {
+            break
+        }
+        if db.entries[i].state == .Free {
+            db.entries[i].state = .Zeroed
+            db.entries[i].flags = PFN_FLAG_NONE
+            db.zero_scrub_count += 1
+            scrubbed += 1
+        }
+    }
+    scrubbed
+}
+
+pub fn PfnDatabase.state_counts(db: PfnDatabase) -> PfnStateCounts {
+    let counts = PfnStateCounts {
+        zeroed: 0,
+        free: 0,
+        active: 0,
+        standby: 0,
+        modified: 0,
+        transition: 0,
+        bad: 0,
+    }
+    for i in 0..db.page_count {
+        match db.entries[i].state {
+            .Zeroed => { counts.zeroed += 1 },
+            .Free => { counts.free += 1 },
+            .ActiveAndValid => { counts.active += 1 },
+            .Standby => { counts.standby += 1 },
+            .Modified => { counts.modified += 1 },
+            .Transition => { counts.transition += 1 },
+            .Bad => { counts.bad += 1 },
+        }
+    }
+    counts
+}

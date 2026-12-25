@@ -1,0 +1,570 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap, pure Copy callable WDM driver runtime backing beep.sys / null.sys /
+// partmgr.sys style kernel drivers (SpinLock, IRQL, FastMutex, Event, DeviceQueue,
+// Cancel-Safe Queue, DeviceObject table, and IRP completion/StartIo).
+
+namespace north_exports
+
+pub const IRQL_PASSIVE_LEVEL: u8  = 0u8
+pub const IRQL_APC_LEVEL: u8      = 1u8
+pub const IRQL_DISPATCH_LEVEL: u8 = 2u8
+pub const IRQL_HIGH_LEVEL: u8     = 15u8
+
+pub const WDM_MAX_DEVICES: u64    = 8u64
+pub const WDM_MAX_QUEUE: u64      = 16u64
+pub const WDM_INVALID_IRP: u64    = 0u64
+
+pub const IO_TYPE_DEVICE: u16     = 3u16
+pub const DO_DEVICE_INITIALIZING: u32 = 0x0000_0080u32
+
+// --- IRQL & SpinLock ---
+
+@derive(Copy, Eq, Show)
+pub struct WdmIrqlState {
+    pub current_irql: u8
+}
+
+pub fn WdmIrqlState.new() -> WdmIrqlState {
+    WdmIrqlState { current_irql: IRQL_PASSIVE_LEVEL }
+}
+
+/// KfRaiseIrql: raises IRQL if `new_irql >= current_irql` and returns previous IRQL.
+pub fn kf_raise_irql(mut state: WdmIrqlState, new_irql: u8) -> Result<u8, u32> {
+    if new_irql > IRQL_HIGH_LEVEL || new_irql < state.current_irql {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let old = state.current_irql
+    state.current_irql = new_irql
+    .Ok(old)
+}
+
+/// KeLowerIrql / KfLowerIrql: lowers IRQL back to `old_irql <= current_irql`.
+pub fn ke_lower_irql(mut state: WdmIrqlState, old_irql: u8) -> u32 {
+    if old_irql > state.current_irql {
+        return STATUS_INVALID_PARAMETER
+    }
+    state.current_irql = old_irql
+    STATUS_SUCCESS
+}
+
+pub fn kf_lower_irql(mut state: WdmIrqlState, old_irql: u8) -> u32 {
+    ke_lower_irql(mut state, old_irql)
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmSpinLock {
+    pub locked: bool
+    pub owner_cpu: u8
+    pub saved_irql: u8
+    pub pad0: u8
+    pub acquire_count: u32
+}
+
+pub fn ke_initialize_spin_lock(mut lock: WdmSpinLock) {
+    lock.locked = false
+    lock.owner_cpu = 0u8
+    lock.saved_irql = IRQL_PASSIVE_LEVEL
+    lock.pad0 = 0u8
+    lock.acquire_count = 0u32
+}
+
+pub fn WdmSpinLock.new() -> WdmSpinLock {
+    WdmSpinLock {
+        locked: false
+        owner_cpu: 0u8
+        saved_irql: IRQL_PASSIVE_LEVEL
+        pad0: 0u8
+        acquire_count: 0u32
+    }
+}
+
+/// KeAcquireSpinLockRaiseToDpc: raises IRQL to DISPATCH_LEVEL, acquires lock, returns old IRQL.
+pub fn ke_acquire_spin_lock_raise_to_dpc(
+    mut lock: WdmSpinLock,
+    mut irql: WdmIrqlState,
+    cpu_id: u8,
+) -> Result<u8, u32> {
+    if lock.locked {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let old_irql = kf_raise_irql(mut irql, IRQL_DISPATCH_LEVEL)?
+    lock.locked = true
+    lock.owner_cpu = cpu_id
+    lock.saved_irql = old_irql
+    lock.acquire_count = lock.acquire_count + 1u32
+    .Ok(old_irql)
+}
+
+/// KeReleaseSpinLock: releases lock and lowers IRQL to `old_irql`.
+pub fn ke_release_spin_lock(
+    mut lock: WdmSpinLock,
+    mut irql: WdmIrqlState,
+    old_irql: u8,
+) -> u32 {
+    if !lock.locked {
+        return STATUS_INVALID_PARAMETER
+    }
+    lock.locked = false
+    lock.owner_cpu = 0u8
+    ke_lower_irql(mut irql, old_irql)
+}
+
+// --- FastMutex ---
+
+@derive(Copy, Eq, Show)
+pub struct WdmFastMutex {
+    pub count: i32
+    pub contention: u32
+    pub owner_thread: u64
+    pub old_irql: u8
+    pub pad0: u8
+    pub pad1: u16
+    pub pad2: u32
+}
+
+pub fn WdmFastMutex.new() -> WdmFastMutex {
+    WdmFastMutex {
+        count: 1
+        contention: 0u32
+        owner_thread: 0u64
+        old_irql: IRQL_PASSIVE_LEVEL
+        pad0: 0u8
+        pad1: 0u16
+        pad2: 0u32
+    }
+}
+
+pub fn ex_initialize_fast_mutex(mut fm: WdmFastMutex) {
+    fm = WdmFastMutex.new()
+}
+
+/// ExAcquireFastMutex: must be called at <= APC_LEVEL; raises IRQL to APC_LEVEL.
+pub fn ex_acquire_fast_mutex(
+    mut fm: WdmFastMutex,
+    mut irql: WdmIrqlState,
+    thread_id: u64,
+) -> u32 {
+    if irql.current_irql > IRQL_APC_LEVEL {
+        return STATUS_INVALID_PARAMETER
+    }
+    if fm.count <= 0 {
+        fm.contention = fm.contention + 1u32
+        return STATUS_ACCESS_DENIED
+    }
+    let old = match kf_raise_irql(mut irql, IRQL_APC_LEVEL) {
+        .Ok(v) => v
+        .Err(e) => { return e }
+    }
+    fm.count = 0
+    fm.owner_thread = thread_id
+    fm.old_irql = old
+    STATUS_SUCCESS
+}
+
+/// ExReleaseFastMutex: releases ownership and restores previous IRQL.
+pub fn ex_release_fast_mutex(
+    mut fm: WdmFastMutex,
+    mut irql: WdmIrqlState,
+    thread_id: u64,
+) -> u32 {
+    if fm.count != 0 || fm.owner_thread != thread_id {
+        return STATUS_INVALID_PARAMETER
+    }
+    let restore = fm.old_irql
+    fm.count = 1
+    fm.owner_thread = 0u64
+    fm.old_irql = IRQL_PASSIVE_LEVEL
+    ke_lower_irql(mut irql, restore)
+}
+
+// --- Event ---
+
+@repr(C, u32)
+@derive(Copy, Eq, Hash, Show)
+pub enum WdmEventType {
+    NotificationEvent
+    SynchronizationEvent
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmEvent {
+    pub event_type: WdmEventType
+    pub signal_state: i32
+}
+
+pub fn WdmEvent.new(event_type: WdmEventType, initial_state: bool) -> WdmEvent {
+    WdmEvent {
+        event_type
+        signal_state: if initial_state { 1 } else { 0 }
+    }
+}
+
+pub fn ke_initialize_event(mut ev: WdmEvent, event_type: WdmEventType, initial_state: bool) {
+    ev.event_type = event_type
+    ev.signal_state = if initial_state { 1 } else { 0 }
+}
+
+/// KeSetEvent: sets signaled state and returns previous signal state.
+pub fn ke_set_event(mut ev: WdmEvent) -> i32 {
+    let prev = ev.signal_state
+    ev.signal_state = 1
+    prev
+}
+
+/// KeResetEvent: clears signaled state and returns previous signal state.
+pub fn ke_reset_event(mut ev: WdmEvent) -> i32 {
+    let prev = ev.signal_state
+    ev.signal_state = 0
+    prev
+}
+
+pub fn ke_read_state_event(ev: WdmEvent) -> i32 {
+    ev.signal_state
+}
+
+/// Non-blocking single-wait poll honoring SynchronizationEvent auto-reset.
+pub fn ke_wait_event_poll(mut ev: WdmEvent) -> bool {
+    if ev.signal_state == 0 {
+        return false
+    }
+    if ev.event_type == .SynchronizationEvent {
+        ev.signal_state = 0
+    }
+    true
+}
+
+// --- DeviceQueue (KDEVICE_QUEUE) ---
+
+@derive(Copy, Eq, Show)
+pub struct WdmQueueEntry {
+    pub in_use: bool
+    pub sort_key: u32
+    pub irp_id: u64
+}
+
+pub fn WdmQueueEntry.empty() -> WdmQueueEntry {
+    WdmQueueEntry {
+        in_use: false
+        sort_key: 0u32
+        irp_id: WDM_INVALID_IRP
+    }
+}
+
+@derive(Copy)
+pub struct WdmDeviceQueue {
+    pub busy: bool
+    pub count: u32
+    pub entries: [WdmQueueEntry; 16]
+}
+
+pub fn WdmDeviceQueue.new() -> WdmDeviceQueue {
+    WdmDeviceQueue {
+        busy: false
+        count: 0u32
+        entries: [WdmQueueEntry.empty(); 16]
+    }
+}
+
+pub fn ke_initialize_device_queue(mut dq: WdmDeviceQueue) {
+    dq = WdmDeviceQueue.new()
+}
+
+/// KeInsertDeviceQueue: if not busy, marks busy and returns false (caller starts IRP now).
+/// If busy, queues the IRP FIFO and returns true.
+pub fn ke_insert_device_queue(mut dq: WdmDeviceQueue, irp_id: u64) -> Result<bool, u32> {
+    if irp_id == WDM_INVALID_IRP {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if !dq.busy {
+        dq.busy = true
+        return .Ok(false)
+    }
+    let c = dq.count.to_u64()
+    if c >= WDM_MAX_QUEUE {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    dq.entries[c] = WdmQueueEntry {
+        in_use: true
+        sort_key: 0u32
+        irp_id
+    }
+    dq.count = dq.count + 1u32
+    .Ok(true)
+}
+
+/// KeRemoveDeviceQueue: dequeues head IRP; if empty, marks not busy and returns 0.
+pub fn ke_remove_device_queue(mut dq: WdmDeviceQueue) -> u64 {
+    if dq.count == 0u32 {
+        dq.busy = false
+        return WDM_INVALID_IRP
+    }
+    let head = dq.entries[0u64].irp_id
+    let c = dq.count.to_u64()
+    for i in 1u64..c {
+        dq.entries[i - 1u64] = dq.entries[i]
+    }
+    dq.entries[c - 1u64] = WdmQueueEntry.empty()
+    dq.count = dq.count - 1u32
+    head
+}
+
+/// KeRemoveEntryDeviceQueue: removes a specific IRP if present. Returns true if removed.
+pub fn ke_remove_entry_device_queue(mut dq: WdmDeviceQueue, irp_id: u64) -> bool {
+    let c = dq.count.to_u64()
+    let found = WDM_MAX_QUEUE
+    for i in 0u64..c {
+        if dq.entries[i].in_use && dq.entries[i].irp_id == irp_id {
+            found = i
+            break
+        }
+    }
+    if found >= WDM_MAX_QUEUE {
+        return false
+    }
+    for i in (found + 1u64)..c {
+        dq.entries[i - 1u64] = dq.entries[i]
+    }
+    dq.entries[c - 1u64] = WdmQueueEntry.empty()
+    dq.count = dq.count - 1u32
+    true
+}
+
+// --- Cancel-Safe Queue (IO_CSQ) ---
+
+@derive(Copy)
+pub struct WdmCsq {
+    pub initialized: bool
+    pub count: u32
+    pub lock_ops: u32
+    pub canceled_count: u32
+    pub irps: [u64; 16]
+}
+
+pub fn WdmCsq.new() -> WdmCsq {
+    WdmCsq {
+        initialized: false
+        count: 0u32
+        lock_ops: 0u32
+        canceled_count: 0u32
+        irps: [0u64; 16]
+    }
+}
+
+pub fn io_csq_initialize(mut csq: WdmCsq) {
+    csq = WdmCsq.new()
+    csq.initialized = true
+}
+
+pub fn io_csq_insert_irp(mut csq: WdmCsq, irp_id: u64) -> u32 {
+    if !csq.initialized || irp_id == WDM_INVALID_IRP {
+        return STATUS_INVALID_PARAMETER
+    }
+    let c = csq.count.to_u64()
+    if c >= WDM_MAX_QUEUE {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    csq.lock_ops = csq.lock_ops + 1u32
+    csq.irps[c] = irp_id
+    csq.count = csq.count + 1u32
+    STATUS_SUCCESS
+}
+
+pub fn io_csq_remove_next_irp(mut csq: WdmCsq) -> u64 {
+    if !csq.initialized || csq.count == 0u32 {
+        return WDM_INVALID_IRP
+    }
+    csq.lock_ops = csq.lock_ops + 1u32
+    let head = csq.irps[0u64]
+    let c = csq.count.to_u64()
+    for i in 1u64..c {
+        csq.irps[i - 1u64] = csq.irps[i]
+    }
+    csq.irps[c - 1u64] = WDM_INVALID_IRP
+    csq.count = csq.count - 1u32
+    head
+}
+
+/// Remove a specific IRP (cancel path). Returns irp_id if found, 0 otherwise.
+pub fn io_csq_remove_irp(mut csq: WdmCsq, irp_id: u64) -> u64 {
+    if !csq.initialized || irp_id == WDM_INVALID_IRP {
+        return WDM_INVALID_IRP
+    }
+    csq.lock_ops = csq.lock_ops + 1u32
+    let c = csq.count.to_u64()
+    let found = WDM_MAX_QUEUE
+    for i in 0u64..c {
+        if csq.irps[i] == irp_id {
+            found = i
+            break
+        }
+    }
+    if found >= WDM_MAX_QUEUE {
+        return WDM_INVALID_IRP
+    }
+    for i in (found + 1u64)..c {
+        csq.irps[i - 1u64] = csq.irps[i]
+    }
+    csq.irps[c - 1u64] = WDM_INVALID_IRP
+    csq.count = csq.count - 1u32
+    csq.canceled_count = csq.canceled_count + 1u32
+    irp_id
+}
+
+// --- Driver Environment (DeviceObject table, Cancel spinlock, StartIo, IofCompleteRequest) ---
+
+@derive(Copy)
+pub struct WdmDeviceSlot {
+    pub in_use: bool
+    pub dev_index: u32
+    pub header: DeviceObjectHeader
+    pub queue: WdmDeviceQueue
+    pub completed_irps: u32
+    pub last_status: u32
+    pub last_information: u64
+}
+
+pub fn WdmDeviceSlot.empty() -> WdmDeviceSlot {
+    WdmDeviceSlot {
+        in_use: false
+        dev_index: 0u32
+        header: DeviceObjectHeader {
+            obj_type: 0u16
+            obj_size: 0u16
+            reference_count: 0
+            driver_object: 0u64
+            next_device: 0u64
+            attached_device: 0u64
+            current_irp: 0u64
+            timer: 0u64
+            flags: 0u32
+            characteristics: 0u32
+            vpb: 0u64
+            device_extension: 0u64
+            device_type: 0u32
+            stack_size: 0
+            pad0: 0u8
+            pad1: 0u16
+        }
+        queue: WdmDeviceQueue.new()
+        completed_irps: 0u32
+        last_status: STATUS_SUCCESS
+        last_information: 0u64
+    }
+}
+
+@derive(Copy)
+pub struct WdmDriverEnv {
+    pub irql: WdmIrqlState
+    pub cancel_lock: WdmSpinLock
+    pub device_count: u32
+    pub total_completed: u32
+    pub devices: [WdmDeviceSlot; 8]
+}
+
+pub fn WdmDriverEnv.new() -> WdmDriverEnv {
+    WdmDriverEnv {
+        irql: WdmIrqlState.new()
+        cancel_lock: WdmSpinLock.new()
+        device_count: 0u32
+        total_completed: 0u32
+        devices: [WdmDeviceSlot.empty(); 8]
+    }
+}
+
+pub fn io_acquire_cancel_spin_lock(mut env: WdmDriverEnv) -> Result<u8, u32> {
+    ke_acquire_spin_lock_raise_to_dpc(mut env.cancel_lock, mut env.irql, 0u8)
+}
+
+pub fn io_release_cancel_spin_lock(mut env: WdmDriverEnv, old_irql: u8) -> u32 {
+    ke_release_spin_lock(mut env.cancel_lock, mut env.irql, old_irql)
+}
+
+/// IoCreateDevice: allocates a WDM DeviceObject slot and returns its handle index.
+pub fn io_create_device(
+    mut env: WdmDriverEnv,
+    driver_object_addr: u64,
+    device_type: u32,
+    characteristics: u32,
+) -> Result<u32, u32> {
+    for i in 0u64..WDM_MAX_DEVICES {
+        if !env.devices[i].in_use {
+            let slot = WdmDeviceSlot.empty()
+            slot.in_use = true
+            slot.dev_index = i.to_u32()
+            slot.header.obj_type = IO_TYPE_DEVICE
+            slot.header.obj_size = DEVICE_OBJECT_SIZE.to_u16()
+            slot.header.reference_count = 1
+            slot.header.driver_object = driver_object_addr
+            slot.header.flags = DO_DEVICE_INITIALIZING
+            slot.header.characteristics = characteristics
+            slot.header.device_type = device_type
+            slot.header.stack_size = 1
+            ke_initialize_device_queue(mut slot.queue)
+            env.devices[i] = slot
+            env.device_count = env.device_count + 1u32
+            return .Ok(i.to_u32())
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+/// IoDeleteDevice: releases a previously created DeviceObject slot.
+pub fn io_delete_device(mut env: WdmDriverEnv, dev_index: u32) -> u32 {
+    let i = dev_index.to_u64()
+    if i >= WDM_MAX_DEVICES || !env.devices[i].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    env.devices[i] = WdmDeviceSlot.empty()
+    if env.device_count > 0u32 {
+        env.device_count = env.device_count - 1u32
+    }
+    STATUS_SUCCESS
+}
+
+/// IoStartPacket: sets current_irp if idle, else queues into the device's KDEVICE_QUEUE.
+/// Returns Ok(true) if dispatched immediately, Ok(false) if queued.
+pub fn io_start_packet(mut env: WdmDriverEnv, dev_index: u32, irp_id: u64) -> Result<bool, u32> {
+    let i = dev_index.to_u64()
+    if i >= WDM_MAX_DEVICES || !env.devices[i].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let queued = ke_insert_device_queue(mut env.devices[i].queue, irp_id)?
+    if !queued {
+        env.devices[i].header.current_irp = irp_id
+        return .Ok(true)
+    }
+    .Ok(false)
+}
+
+/// IoStartNextPacket: pops the next queued IRP into current_irp (or 0 if idle).
+pub fn io_start_next_packet(mut env: WdmDriverEnv, dev_index: u32) -> Result<u64, u32> {
+    let i = dev_index.to_u64()
+    if i >= WDM_MAX_DEVICES || !env.devices[i].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let next_irp = ke_remove_device_queue(mut env.devices[i].queue)
+    env.devices[i].header.current_irp = next_irp
+    .Ok(next_irp)
+}
+
+/// IofCompleteRequest: records completion status/information for an IRP on `dev_index`.
+pub fn iof_complete_request(
+    mut env: WdmDriverEnv,
+    dev_index: u32,
+    irp_id: u64,
+    status: u32,
+    information: u64,
+) -> u32 {
+    let i = dev_index.to_u64()
+    if i >= WDM_MAX_DEVICES || !env.devices[i].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    if env.devices[i].header.current_irp == irp_id {
+        env.devices[i].header.current_irp = WDM_INVALID_IRP
+    }
+    env.devices[i].last_status = status
+    env.devices[i].last_information = information
+    env.devices[i].completed_irps = env.devices[i].completed_irps + 1u32
+    env.total_completed = env.total_completed + 1u32
+    STATUS_SUCCESS
+}

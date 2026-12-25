@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// CPU-local kernel-entry state (reachable through GS base after swapgs)
+// and segment-base MSR constants.
+
+namespace north_hal.cpu_local
+
+pub const IA32_FS_BASE: u32 = 0xC000_0100
+pub const IA32_GS_BASE: u32 = 0xC000_0101
+pub const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102
+
+// Fixed offsets matching assembly syscall/interrupt entry stubs.
+pub const CPU_LOCAL_OFF_SELF: u64 = 0x00
+pub const CPU_LOCAL_OFF_KERNEL_RSP0: u64 = 0x08
+pub const CPU_LOCAL_OFF_USER_RSP_SCRATCH: u64 = 0x10
+pub const CPU_LOCAL_OFF_CURRENT_THREAD: u64 = 0x18
+pub const CPU_LOCAL_OFF_SYSCALL_COUNT: u64 = 0x20
+pub const CPU_LOCAL_OFF_CPU_ID: u64 = 0x28
+pub const CPU_LOCAL_OFF_NESTED_ENTRIES: u64 = 0x2C
+pub const CPU_LOCAL_OFF_CURRENT_IRQL: u64 = 0x30
+pub const CPU_LOCAL_OFF_FLAGS: u64 = 0x34
+pub const CPU_LOCAL_OFF_SCRATCH: u64 = 0x38
+pub const CPU_LOCAL_SIZE: u64 = 64
+
+/// Bounds of one kernel stack allocation.
+@repr(C, nopad)
+@derive(Copy, Eq, Show, Default)
+pub struct KernelStack {
+    pub base: u64
+    pub bytes: u64
+}
+
+pub fn KernelStack.new(base: u64, bytes: u64) -> KernelStack {
+    KernelStack { base, bytes }
+}
+
+pub fn KernelStack.top(stack: KernelStack) -> u64 {
+    stack.base + stack.bytes
+}
+
+pub fn KernelStack.contains_rsp(stack: KernelStack, rsp: u64) -> bool {
+    rsp >= stack.base && rsp < stack.top()
+}
+
+pub fn KernelStack.is_16byte_aligned(stack: KernelStack) -> bool {
+    (stack.top() % 16) == 0
+}
+
+/// Cache-line-aligned CPU-local state reachable via `gs:[offset]` in ring 0.
+///   gs:[0]  self_address
+///   gs:[8]  kernel_rsp0
+///   gs:[16] user_rsp_scratch
+///   gs:[24] current_thread
+///   gs:[32] syscall_count
+///   gs:[40] cpu_id
+///   gs:[44] nested_entries
+///   gs:[48] current_irql
+@repr(C, nopad)
+@align(64)
+@derive(Copy, Eq, Show, Default)
+pub struct CpuLocalState {
+    pub self_address: u64
+    pub kernel_rsp0: u64
+    pub user_rsp_scratch: u64
+    pub current_thread: u64
+    pub syscall_count: u64
+    pub cpu_id: u32
+    pub nested_entries: u32
+    pub current_irql: u8
+    pub reserved0: u8
+    pub reserved1: u16
+    pub flags: u32
+    pub scratch: u64
+}
+
+pub fn CpuLocalState.new(self_address: u64, kernel_rsp0: u64, cpu_id: u32) -> CpuLocalState {
+    CpuLocalState {
+        self_address,
+        kernel_rsp0,
+        user_rsp_scratch: 0,
+        current_thread: 0,
+        syscall_count: 0,
+        cpu_id,
+        nested_entries: 0,
+        current_irql: 0,
+        reserved0: 0,
+        reserved1: 0,
+        flags: 0,
+        scratch: 0,
+    }
+}
+
+pub fn CpuLocalState.record_syscall(mut state: CpuLocalState) {
+    state.syscall_count += 1
+}
+
+pub fn CpuLocalState.enter_nested(mut state: CpuLocalState) {
+    state.nested_entries += 1
+}
+
+pub fn CpuLocalState.leave_nested(mut state: CpuLocalState) {
+    if state.nested_entries > 0 {
+        state.nested_entries -= 1
+    }
+}
+
+pub fn CpuLocalState.set_irql(mut state: CpuLocalState, irql: u8) -> bool {
+    if irql > 15 {
+        return false
+    }
+    state.current_irql = irql
+    true
+}
+
+pub fn CpuLocalState.has_valid_self(state: CpuLocalState) -> bool {
+    state.self_address != 0
+}

@@ -1,0 +1,651 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// x64 PORT_MESSAGE header, NT-LPC-0023 envelope validation and rewriting,
+// SECURITY_QUALITY_OF_SERVICE, PORT_VIEW, and REMOTE_PORT_VIEW descriptors.
+//
+// Clean-room Blood port derived from `crates/north-core/src/port.rs` and
+// `analysis/specs/NT-LPC-{0006,0007,0008,0011,0013,0014,0017,0018,0020,0023}.toml`.
+
+namespace north_alpc
+
+// ---------------------------------------------------------------------------
+// Little-endian integer encoding / decoding helpers
+// ---------------------------------------------------------------------------
+
+pub fn read_u16_le(src: [u8], offset: u64) -> u16 {
+    let b0: u16 = src[offset].to_u16()
+    let b1: u16 = src[offset + 1].to_u16()
+    b0 | (b1 << 8)
+}
+
+pub fn write_u16_le(mut dst: [u8], offset: u64, value: u16) {
+    dst[offset] = (value & 0x00FF).to_u8()
+    dst[offset + 1] = ((value >> 8) & 0x00FF).to_u8()
+}
+
+pub fn read_u32_le(src: [u8], offset: u64) -> u32 {
+    let b0: u32 = src[offset].to_u32()
+    let b1: u32 = src[offset + 1].to_u32()
+    let b2: u32 = src[offset + 2].to_u32()
+    let b3: u32 = src[offset + 3].to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+pub fn write_u32_le(mut dst: [u8], offset: u64, value: u32) {
+    dst[offset] = (value & 0xFF).to_u8()
+    dst[offset + 1] = ((value >> 8) & 0xFF).to_u8()
+    dst[offset + 2] = ((value >> 16) & 0xFF).to_u8()
+    dst[offset + 3] = ((value >> 24) & 0xFF).to_u8()
+}
+
+pub fn read_u64_le(src: [u8], offset: u64) -> u64 {
+    let lo: u64 = read_u32_le(src, offset).to_u64()
+    let hi: u64 = read_u32_le(src, offset + 4).to_u64()
+    lo | (hi << 32)
+}
+
+pub fn write_u64_le(mut dst: [u8], offset: u64, value: u64) {
+    write_u32_le(mut dst, offset, (value & 0xFFFF_FFFF).to_u32())
+    write_u32_le(mut dst, offset + 4, ((value >> 32) & 0xFFFF_FFFF).to_u32())
+}
+
+// ---------------------------------------------------------------------------
+// ClientId (16 bytes, x64 CLIENT_ID)
+// ---------------------------------------------------------------------------
+
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct ClientId {
+    pub unique_process: u64
+    pub unique_thread: u64
+}
+
+pub fn ClientId.zero() -> ClientId {
+    ClientId {
+        unique_process: 0
+        unique_thread: 0
+    }
+}
+
+pub fn ClientId.new(process_id: u64, thread_id: u64) -> ClientId {
+    ClientId {
+        unique_process: process_id
+        unique_thread: thread_id
+    }
+}
+
+pub fn fixed_model_sender_identity(thread_index: u64) -> ClientId {
+    ClientId {
+        unique_process: FIXED_MODEL_PROCESS_ID
+        unique_thread: FIXED_MODEL_THREAD_ID_BASE + thread_index * 4
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PortMessageContext (correlation pair: 0x18 message_id + 0x20 context)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct PortMessageContext {
+    pub message_id: u32
+    pub reply_context: u64
+}
+
+pub fn PortMessageContext.zero() -> PortMessageContext {
+    PortMessageContext {
+        message_id: 0
+        reply_context: 0
+    }
+}
+
+/// NT-LPC-0006 / NT-LPC-0020 / NT-LPC-0023 reply correlation rule:
+/// - `message_id` at 0x18 must match exactly.
+/// - `reply_context` at 0x20 matches if zero (wildcard) or equal.
+/// - Client identity (0x08/0x10) and padding (0x1C) do not participate.
+pub fn PortMessageContext.matches_reply(c: PortMessageContext, reply: PortMessageContext) -> bool {
+    c.message_id == reply.message_id
+        && (reply.reply_context == 0 || reply.reply_context == c.reply_context)
+}
+
+// ---------------------------------------------------------------------------
+// PortMessageHeader (40 bytes / 0x28, x64 PORT_MESSAGE)
+// ---------------------------------------------------------------------------
+
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct PortMessageHeader {
+    pub data_length: u16         // offset 0x00
+    pub total_length: u16        // offset 0x02
+    pub msg_type: u16            // offset 0x04
+    pub data_info_offset: u16    // offset 0x06
+    pub client_id: ClientId      // offset 0x08 (16 B: PID 0x08, TID 0x10)
+    pub message_id: u32          // offset 0x18
+    pub pad: u32                 // offset 0x1C
+    pub client_view_size: u64    // offset 0x20 (union: ClientViewSize / CallbackId)
+}
+
+pub fn PortMessageHeader.zero() -> PortMessageHeader {
+    PortMessageHeader {
+        data_length: 0
+        total_length: 0
+        msg_type: 0
+        data_info_offset: 0
+        client_id: ClientId.zero()
+        message_id: 0
+        pad: 0
+        client_view_size: 0
+    }
+}
+
+pub fn PortMessageHeader.callback_id(h: PortMessageHeader) -> u64 {
+    h.client_view_size
+}
+
+pub fn PortMessageHeader.reply_context(h: PortMessageHeader) -> u64 {
+    h.client_view_size
+}
+
+pub fn PortMessageHeader.context(h: PortMessageHeader) -> PortMessageContext {
+    PortMessageContext {
+        message_id: h.message_id
+        reply_context: h.client_view_size
+    }
+}
+
+pub fn PortMessageHeader.encode_le(h: PortMessageHeader, mut dst: [u8]) -> Result<(), u32> {
+    if dst.len() < PORT_MESSAGE_HEADER_LENGTH {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    write_u16_le(mut dst, PORT_MESSAGE_DATA_LENGTH_OFFSET, h.data_length)
+    write_u16_le(mut dst, PORT_MESSAGE_TOTAL_LENGTH_OFFSET, h.total_length)
+    write_u16_le(mut dst, PORT_MESSAGE_TYPE_OFFSET, h.msg_type)
+    write_u16_le(mut dst, PORT_MESSAGE_DATA_INFO_OFFSET, h.data_info_offset)
+    write_u64_le(mut dst, PORT_MESSAGE_CLIENT_PID_OFFSET, h.client_id.unique_process)
+    write_u64_le(mut dst, PORT_MESSAGE_CLIENT_TID_OFFSET, h.client_id.unique_thread)
+    write_u32_le(mut dst, PORT_MESSAGE_ID_OFFSET, h.message_id)
+    write_u32_le(mut dst, PORT_MESSAGE_PAD_OFFSET, h.pad)
+    write_u64_le(mut dst, PORT_MESSAGE_REPLY_CONTEXT_OFFSET, h.client_view_size)
+    .Ok(())
+}
+
+pub fn PortMessageHeader.decode_le(src: [u8]) -> Result<PortMessageHeader, u32> {
+    if src.len() < PORT_MESSAGE_HEADER_LENGTH {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(PortMessageHeader {
+        data_length: read_u16_le(src, PORT_MESSAGE_DATA_LENGTH_OFFSET)
+        total_length: read_u16_le(src, PORT_MESSAGE_TOTAL_LENGTH_OFFSET)
+        msg_type: read_u16_le(src, PORT_MESSAGE_TYPE_OFFSET)
+        data_info_offset: read_u16_le(src, PORT_MESSAGE_DATA_INFO_OFFSET)
+        client_id: ClientId {
+            unique_process: read_u64_le(src, PORT_MESSAGE_CLIENT_PID_OFFSET)
+            unique_thread: read_u64_le(src, PORT_MESSAGE_CLIENT_TID_OFFSET)
+        }
+        message_id: read_u32_le(src, PORT_MESSAGE_ID_OFFSET)
+        pad: read_u32_le(src, PORT_MESSAGE_PAD_OFFSET)
+        client_view_size: read_u64_le(src, PORT_MESSAGE_REPLY_CONTEXT_OFFSET)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// SECURITY_QUALITY_OF_SERVICE (12 bytes, x64) — NT-LPC-0018
+// ---------------------------------------------------------------------------
+
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct SecurityQualityOfService {
+    pub length: u32
+    pub impersonation_level: u32
+    pub context_tracking_mode: u8
+    pub effective_only: u8
+    pub pad: u16
+}
+
+pub fn SecurityQualityOfService.new(
+    impersonation_level: u32
+    tracking_mode: u8
+    effective_only: u8
+) -> SecurityQualityOfService {
+    SecurityQualityOfService {
+        length: 12
+        impersonation_level: impersonation_level
+        context_tracking_mode: tracking_mode
+        effective_only: effective_only
+        pad: 0
+    }
+}
+
+/// Validates SECURITY_QUALITY_OF_SERVICE per NT-LPC-0018:
+/// - Arbitrary `length` values are accepted (observed valid on Windows).
+/// - `impersonation_level` must be 0..=3 else `STATUS_BAD_IMPERSONATION_LEVEL`.
+/// - `context_tracking_mode` must be 0 or 1 else `STATUS_INVALID_PARAMETER`.
+/// - `effective_only` accepts any byte value.
+pub fn SecurityQualityOfService.validate(qos: SecurityQualityOfService) -> Result<(), u32> {
+    if qos.impersonation_level > SECURITY_MAX_IMPERSONATION_LEVEL {
+        return .Err(STATUS_BAD_IMPERSONATION_LEVEL)
+    }
+    if qos.context_tracking_mode > 1 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// PORT_VIEW (48 bytes / 0x30, x64) & REMOTE_PORT_VIEW (24 bytes / 0x18, x64)
+// ---------------------------------------------------------------------------
+
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct PortView {
+    pub length: u32           // offset 0x00
+    pub pad: u32              // offset 0x04
+    pub section_handle: u64   // offset 0x08
+    pub section_offset: u32   // offset 0x10
+    pub pad2: u32             // offset 0x14
+    pub view_size: u64        // offset 0x18
+    pub view_base: u64        // offset 0x20
+    pub view_remote_base: u64 // offset 0x28
+}
+
+pub fn PortView.zero() -> PortView {
+    PortView {
+        length: 0
+        pad: 0
+        section_handle: 0
+        section_offset: 0
+        pad2: 0
+        view_size: 0
+        view_base: 0
+        view_remote_base: 0
+    }
+}
+
+pub fn PortView.new(section_handle: u64, section_offset: u32, view_size: u64) -> PortView {
+    PortView {
+        length: PORT_VIEW_LENGTH_X64
+        pad: 0
+        section_handle: section_handle
+        section_offset: section_offset
+        pad2: 0
+        view_size: view_size
+        view_base: 0
+        view_remote_base: 0
+    }
+}
+
+/// Validates a present x64 `PORT_VIEW` descriptor per NT-LPC-0018:
+/// - `length` must equal `0x30` (48) else `STATUS_INVALID_PARAMETER`.
+/// - `section_handle` must be nonzero else `STATUS_INVALID_HANDLE`.
+/// - `section_offset` must be allocation-granularity aligned (64 KB) else `STATUS_INVALID_VIEW_SIZE`.
+/// - `section_offset` must not exceed `section_extent` else `STATUS_INSUFFICIENT_RESOURCES`.
+/// - `view_size == 0` maps the remainder of the section.
+/// - `section_offset + resolved_size` must not exceed `section_extent` else `STATUS_INSUFFICIENT_RESOURCES`.
+pub fn PortView.validate(view: PortView, section_extent: u64) -> Result<u64, u32> {
+    if view.length != PORT_VIEW_LENGTH_X64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if view.section_handle == 0 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let off: u64 = view.section_offset.to_u64()
+    if (off & (VIEW_ALLOCATION_GRANULARITY - 1)) != 0 {
+        return .Err(STATUS_INVALID_VIEW_SIZE)
+    }
+    if off > section_extent {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let remainder: u64 = section_extent - off
+    let resolved: u64 = if view.view_size == 0 { remainder } else { view.view_size }
+    if resolved > remainder {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    .Ok(resolved)
+}
+
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct RemotePortView {
+    pub length: u32     // offset 0x00
+    pub pad: u32        // offset 0x04
+    pub view_size: u64  // offset 0x08
+    pub view_base: u64  // offset 0x10
+}
+
+pub fn RemotePortView.zero() -> RemotePortView {
+    RemotePortView {
+        length: 0
+        pad: 0
+        view_size: 0
+        view_base: 0
+    }
+}
+
+pub fn RemotePortView.new() -> RemotePortView {
+    RemotePortView {
+        length: REMOTE_PORT_VIEW_LENGTH_X64
+        pad: 0
+        view_size: 0
+        view_base: 0
+    }
+}
+
+/// Validates a present x64 `REMOTE_PORT_VIEW` descriptor per NT-LPC-0018.
+pub fn RemotePortView.validate(rv: RemotePortView) -> Result<(), u32> {
+    if rv.length != REMOTE_PORT_VIEW_LENGTH_X64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Envelope validation (NT-LPC-0023)
+// ---------------------------------------------------------------------------
+
+/// Validates the narrow x64 `PORT_MESSAGE` envelope from raw bytes:
+/// 1. At least 4 bytes supplied to read `data_length` and `total_length`.
+/// 2. `total_length >= 0x28` (header size).
+/// 3. `total_length <= max_message_length` (receiving port limit).
+/// 4. `total_length <= src.len()` (supplied buffer covers total length).
+/// 5. `data_length + 0x28 <= total_length` (no overflow, coherent lengths).
+/// Returns the validated `total_length`.
+pub fn validate_port_message_bytes(src: [u8], max_message_length: u64) -> Result<u64, u32> {
+    let supplied: u64 = src.len()
+    if supplied < 4 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let data_len: u64 = read_u16_le(src, 0).to_u64()
+    let total_len: u64 = read_u16_le(src, 2).to_u64()
+    if total_len < PORT_MESSAGE_HEADER_LENGTH {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if total_len > max_message_length {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if total_len > supplied {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if data_len > PORT_MAX_MESSAGE_LENGTH {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if data_len + PORT_MESSAGE_HEADER_LENGTH > total_len {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(total_len)
+}
+
+/// Validates a decoded `PortMessageHeader` against `max_message_length` and `supplied_len`.
+pub fn validate_port_message_header(
+    h: PortMessageHeader
+    max_message_length: u64
+    supplied_len: u64
+) -> Result<u64, u32> {
+    let data_len: u64 = h.data_length.to_u64()
+    let total_len: u64 = h.total_length.to_u64()
+    if total_len < PORT_MESSAGE_HEADER_LENGTH
+        || total_len > max_message_length
+        || total_len > supplied_len
+        || data_len > PORT_MAX_MESSAGE_LENGTH
+        || data_len + PORT_MESSAGE_HEADER_LENGTH > total_len
+    {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(total_len)
+}
+
+/// NT-LPC-0017: Match the invariant connection-request header bytes `4..0x28`
+/// while ignoring mutable length words (`0..4`) and payload (`0x28..`).
+pub fn connection_request_identity_matches(stored: [u8], stored_len: u64, candidate: [u8]) -> bool {
+    if stored_len < PORT_MESSAGE_HEADER_LENGTH || candidate.len() < PORT_MESSAGE_HEADER_LENGTH {
+        return false
+    }
+    loop (i: u64 = 4) {
+        if i >= PORT_MESSAGE_HEADER_LENGTH {
+            return true
+        }
+        if stored[i] != candidate[i] {
+            return false
+        }
+        continue(i + 1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PortMessage: fixed-capacity 648-byte message buffer (pure Copy, zero heap)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct PortMessage {
+    pub bytes: [u8; 648]
+    pub len: u16
+    pub pad: u16
+}
+
+pub fn PortMessage.empty() -> PortMessage {
+    PortMessage {
+        bytes: [0; 648]
+        len: 0
+        pad: 0
+    }
+}
+
+pub fn PortMessage.from_bytes(src: [u8]) -> Result<PortMessage, u32> {
+    let n: u64 = src.len()
+    if n > PORT_MAX_MESSAGE_LENGTH {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let msg: PortMessage = PortMessage.empty()
+    for i in 0..n {
+        msg.bytes[i] = src[i]
+    }
+    msg.len = n.to_u16()
+    .Ok(msg)
+}
+
+pub fn PortMessage.from_header_and_payload(
+    header: PortMessageHeader
+    payload: [u8]
+) -> Result<PortMessage, u32> {
+    let plen: u64 = payload.len()
+    if plen > MAX_LPC_DATA_SIZE {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let total: u64 = PORT_MESSAGE_HEADER_LENGTH + plen
+    if total > PORT_MAX_MESSAGE_LENGTH {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let msg: PortMessage = PortMessage.empty()
+    let h: PortMessageHeader = header
+    h.data_length = plen.to_u16()
+    h.total_length = total.to_u16()
+    let hdr_buf: [u8; 40] = [0; 40]
+    let enc_res: Result<(), u32> = h.encode_le(mut hdr_buf)
+    if enc_res is .Err(st) {
+        return .Err(st)
+    }
+    for i in 0..PORT_MESSAGE_HEADER_LENGTH {
+        msg.bytes[i] = hdr_buf[i]
+    }
+    for j in 0..plen {
+        msg.bytes[PORT_MESSAGE_HEADER_LENGTH + j] = payload[j]
+    }
+    msg.len = total.to_u16()
+    .Ok(msg)
+}
+
+pub fn PortMessage.total_len(msg: PortMessage) -> u64 {
+    msg.len.to_u64()
+}
+
+pub fn PortMessage.is_empty(msg: PortMessage) -> bool {
+    msg.len == 0
+}
+
+pub fn PortMessage.msg_type(msg: PortMessage) -> Option<u16> {
+    if msg.len.to_u64() < PORT_MESSAGE_HEADER_LENGTH {
+        return .None
+    }
+    .Some(read_u16_le(msg.bytes, PORT_MESSAGE_TYPE_OFFSET))
+}
+
+pub fn PortMessage.context(msg: PortMessage) -> Option<PortMessageContext> {
+    if msg.len.to_u64() < PORT_MESSAGE_HEADER_LENGTH {
+        return .None
+    }
+    .Some(PortMessageContext {
+        message_id: read_u32_le(msg.bytes, PORT_MESSAGE_ID_OFFSET)
+        reply_context: read_u64_le(msg.bytes, PORT_MESSAGE_REPLY_CONTEXT_OFFSET)
+    })
+}
+
+pub fn PortMessage.header(msg: PortMessage) -> Result<PortMessageHeader, u32> {
+    if msg.len.to_u64() < PORT_MESSAGE_HEADER_LENGTH {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    PortMessageHeader.decode_le(msg.bytes)
+}
+
+pub fn PortMessage.copy_out(msg: PortMessage, mut dst: [u8]) -> Result<u64, u32> {
+    let n: u64 = msg.len.to_u64()
+    if dst.len() < n {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    for i in 0..n {
+        dst[i] = msg.bytes[i]
+    }
+    .Ok(n)
+}
+
+// ---------------------------------------------------------------------------
+// Kernel-owned envelope builders (NT-LPC-0005, 0007, 0008, 0011, 0013, 0014)
+// ---------------------------------------------------------------------------
+
+fn write_sender_identity(mut msg: PortMessage, sender: ClientId) {
+    write_u64_le(mut msg.bytes, PORT_MESSAGE_CLIENT_PID_OFFSET, sender.unique_process)
+    write_u64_le(mut msg.bytes, PORT_MESSAGE_CLIENT_TID_OFFSET, sender.unique_thread)
+}
+
+fn write_context_fields(mut msg: PortMessage, ctx: PortMessageContext) {
+    write_u32_le(mut msg.bytes, PORT_MESSAGE_ID_OFFSET, ctx.message_id)
+    write_u32_le(mut msg.bytes, PORT_MESSAGE_PAD_OFFSET, 0)
+    write_u64_le(mut msg.bytes, PORT_MESSAGE_REPLY_CONTEXT_OFFSET, ctx.reply_context)
+}
+
+/// Builds a type-10 (`LPC_CONNECTION_REQUEST`) envelope (NT-LPC-0005, NT-LPC-0017).
+pub fn build_connection_request_envelope(
+    payload: [u8]
+    message_id: u32
+    sender: ClientId
+    client_view_size: u64
+    max_message_length: u64
+) -> Result<PortMessage, u32> {
+    let plen: u64 = payload.len()
+    if plen > MAX_LPC_DATA_SIZE {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let total: u64 = PORT_MESSAGE_HEADER_LENGTH + plen
+    if total > max_message_length || total > PORT_MAX_MESSAGE_LENGTH {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let msg: PortMessage = PortMessage.empty()
+    write_u16_le(mut msg.bytes, PORT_MESSAGE_DATA_LENGTH_OFFSET, plen.to_u16())
+    write_u16_le(mut msg.bytes, PORT_MESSAGE_TOTAL_LENGTH_OFFSET, total.to_u16())
+    write_u16_le(mut msg.bytes, PORT_MESSAGE_TYPE_OFFSET, LPC_CONNECTION_REQUEST)
+    write_u16_le(mut msg.bytes, PORT_MESSAGE_DATA_INFO_OFFSET, 0)
+    write_sender_identity(mut msg, sender)
+    write_u32_le(mut msg.bytes, PORT_MESSAGE_ID_OFFSET, message_id)
+    write_u32_le(mut msg.bytes, PORT_MESSAGE_PAD_OFFSET, 0)
+    write_u64_le(mut msg.bytes, PORT_MESSAGE_REPLY_CONTEXT_OFFSET, client_view_size)
+    for i in 0..plen {
+        msg.bytes[PORT_MESSAGE_HEADER_LENGTH + i] = payload[i]
+    }
+    msg.len = total.to_u16()
+    .Ok(msg)
+}
+
+/// NT-LPC-0007 / NT-LPC-0023: `NtRequestPort` accepts ONLY type 0
+/// (`LPC_NEW_MESSAGE`), rewrites delivered type to 3 (`LPC_DATAGRAM`), and
+/// overwrites sender identity and correlation fields from kernel state.
+pub fn build_datagram_envelope(
+    src: [u8]
+    max_message_length: u64
+    ctx: PortMessageContext
+    sender: ClientId
+) -> Result<PortMessage, u32> {
+    let total_res: Result<u64, u32> = validate_port_message_bytes(src, max_message_length)
+    let total: u64 = if total_res is .Ok(t) { t } else { return .Err(STATUS_INVALID_PARAMETER) }
+    if read_u16_le(src, PORT_MESSAGE_TYPE_OFFSET) != LPC_NEW_MESSAGE {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let msg: PortMessage = PortMessage.empty()
+    for i in 0..total {
+        msg.bytes[i] = src[i]
+    }
+    write_u16_le(mut msg.bytes, PORT_MESSAGE_TYPE_OFFSET, LPC_DATAGRAM)
+    write_sender_identity(mut msg, sender)
+    write_context_fields(mut msg, ctx)
+    msg.len = total.to_u16()
+    .Ok(msg)
+}
+
+/// NT-LPC-0008 / NT-LPC-0023: `NtRequestWaitReplyPort` rejects a nonzero input
+/// `message_id` at 0x18 with `STATUS_PORT_REPLY_MESSAGE_MISMATCH`, rewrites ANY
+/// input type to 1 (`LPC_REQUEST`), and populates sender identity + correlation.
+pub fn build_request_envelope(
+    src: [u8]
+    max_message_length: u64
+    ctx: PortMessageContext
+    sender: ClientId
+) -> Result<PortMessage, u32> {
+    let total_res: Result<u64, u32> = validate_port_message_bytes(src, max_message_length)
+    let total: u64 = if total_res is .Ok(t) { t } else { return .Err(STATUS_INVALID_PARAMETER) }
+    if read_u32_le(src, PORT_MESSAGE_ID_OFFSET) != 0 {
+        return .Err(STATUS_PORT_REPLY_MESSAGE_MISMATCH)
+    }
+    let msg: PortMessage = PortMessage.empty()
+    for i in 0..total {
+        msg.bytes[i] = src[i]
+    }
+    write_u16_le(mut msg.bytes, PORT_MESSAGE_TYPE_OFFSET, LPC_REQUEST)
+    write_sender_identity(mut msg, sender)
+    write_context_fields(mut msg, ctx)
+    msg.len = total.to_u16()
+    .Ok(msg)
+}
+
+/// NT-LPC-0011 / NT-LPC-0014 / NT-LPC-0023: Replies ignore caller-supplied
+/// message type (always delivered as type 2 `LPC_REPLY`) and rewrite sender
+/// identity to the replying thread while preserving correlation fields.
+pub fn build_reply_envelope(
+    src: [u8]
+    max_message_length: u64
+    sender: ClientId
+) -> Result<PortMessage, u32> {
+    let total_res: Result<u64, u32> = validate_port_message_bytes(src, max_message_length)
+    let total: u64 = if total_res is .Ok(t) { t } else { return .Err(STATUS_INVALID_PARAMETER) }
+    let msg: PortMessage = PortMessage.empty()
+    for i in 0..total {
+        msg.bytes[i] = src[i]
+    }
+    write_u16_le(mut msg.bytes, PORT_MESSAGE_TYPE_OFFSET, LPC_REPLY)
+    write_sender_identity(mut msg, sender)
+    msg.len = total.to_u16()
+    .Ok(msg)
+}
+
+/// NT-LPC-0011 / NT-LPC-0013: Type-5 endpoint-close notification (0x30 total,
+/// 8-byte data payload, zero client identity, generated nonzero 0x18/0x20).
+pub fn build_close_notification_envelope(ctx: PortMessageContext) -> PortMessage {
+    let msg: PortMessage = PortMessage.empty()
+    write_u16_le(mut msg.bytes, PORT_MESSAGE_DATA_LENGTH_OFFSET, PORT_CLOSE_NOTIFICATION_DATA_LENGTH.to_u16())
+    write_u16_le(mut msg.bytes, PORT_MESSAGE_TOTAL_LENGTH_OFFSET, PORT_CLOSE_NOTIFICATION_TOTAL_LENGTH.to_u16())
+    write_u16_le(mut msg.bytes, PORT_MESSAGE_TYPE_OFFSET, LPC_PORT_CLOSED)
+    write_u16_le(mut msg.bytes, PORT_MESSAGE_DATA_INFO_OFFSET, 0)
+    write_sender_identity(mut msg, ClientId.zero())
+    write_context_fields(mut msg, ctx)
+    write_u64_le(
+        mut msg.bytes
+        PORT_MESSAGE_HEADER_LENGTH
+        FIXED_MODEL_CLOSE_NOTIFICATION_PROCESS_PAYLOAD
+    )
+    msg.len = PORT_CLOSE_NOTIFICATION_TOTAL_LENGTH.to_u16()
+    msg
+}

@@ -1,0 +1,1018 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Extended ALPC state tables: port sections, resource reserves, security
+// contexts, request data buffers, completion-port associations, and thread
+// termination port registrations. Pure Copy, zero heap, compact (~1.2 KB).
+
+namespace north_alpc
+
+pub const MAX_ALPC_PORT_SECTIONS: u64 = 4
+pub const MAX_ALPC_RESERVES: u64 = 4
+pub const MAX_ALPC_SEC_CONTEXTS: u64 = 4
+pub const MAX_ALPC_REQUEST_DATA: u64 = 4
+pub const MAX_ALPC_REQUEST_DATA_BYTES: u64 = 128
+pub const MAX_ALPC_IOCP_ASSOCS: u64 = 4
+pub const MAX_TERMINATE_PORTS: u64 = 8
+
+@derive(Copy, Eq)
+pub struct AlpcPortSectionEntry {
+    pub active: bool
+    pub pad: [u8; 3]
+    pub port_id: u32
+    pub section_id: u64
+    pub backing_section_handle: u64
+    pub size: u64
+    pub flags: u32
+    pub pad2: u32
+}
+
+pub fn AlpcPortSectionEntry.empty() -> AlpcPortSectionEntry {
+    AlpcPortSectionEntry {
+        active: false
+        pad: [0; 3]
+        port_id: INVALID_PORT_ID
+        section_id: 0
+        backing_section_handle: 0
+        size: 0
+        flags: 0
+        pad2: 0
+    }
+}
+
+@derive(Copy, Eq)
+pub struct AlpcReserveEntry {
+    pub active: bool
+    pub pad: [u8; 3]
+    pub port_id: u32
+    pub reserve_id: u64
+    pub message_size: u64
+}
+
+pub fn AlpcReserveEntry.empty() -> AlpcReserveEntry {
+    AlpcReserveEntry {
+        active: false
+        pad: [0; 3]
+        port_id: INVALID_PORT_ID
+        reserve_id: 0
+        message_size: 0
+    }
+}
+
+@derive(Copy, Eq)
+pub struct AlpcSecurityContextEntry {
+    pub active: bool
+    pub revoked: bool
+    pub impersonation_level: u8
+    pub tracking_mode: u8
+    pub port_id: u32
+    pub context_id: u64
+    pub client_process_id: u64
+    pub client_thread_id: u64
+}
+
+pub fn AlpcSecurityContextEntry.empty() -> AlpcSecurityContextEntry {
+    AlpcSecurityContextEntry {
+        active: false
+        revoked: false
+        impersonation_level: 0
+        tracking_mode: 0
+        port_id: INVALID_PORT_ID
+        context_id: 0
+        client_process_id: 0
+        client_thread_id: 0
+    }
+}
+
+@derive(Copy, Eq)
+pub struct AlpcRequestDataEntry {
+    pub active: bool
+    pub pad: u8
+    pub data_len: u16
+    pub port_id: u32
+    pub message_id: u32
+    pub pad2: u32
+    pub data: [u8; 128]
+}
+
+pub fn AlpcRequestDataEntry.empty() -> AlpcRequestDataEntry {
+    AlpcRequestDataEntry {
+        active: false
+        pad: 0
+        data_len: 0
+        port_id: INVALID_PORT_ID
+        message_id: 0
+        pad2: 0
+        data: [0; 128]
+    }
+}
+
+@derive(Copy, Eq)
+pub struct AlpcIocpAssocEntry {
+    pub active: bool
+    pub pad: [u8; 3]
+    pub port_id: u32
+    pub iocp_handle: u64
+    pub completion_key: u64
+}
+
+pub fn AlpcIocpAssocEntry.empty() -> AlpcIocpAssocEntry {
+    AlpcIocpAssocEntry {
+        active: false
+        pad: [0; 3]
+        port_id: INVALID_PORT_ID
+        iocp_handle: 0
+        completion_key: 0
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ThreadTerminatePortEntry {
+    pub active: bool
+    pub pad: [u8; 3]
+    pub port_id: u32
+    pub thread_id: u64
+}
+
+pub fn ThreadTerminatePortEntry.empty() -> ThreadTerminatePortEntry {
+    ThreadTerminatePortEntry {
+        active: false
+        pad: [0; 3]
+        port_id: INVALID_PORT_ID
+        thread_id: 0
+    }
+}
+
+@derive(Copy, Eq)
+pub struct AlpcExtState {
+    pub port_sections: [AlpcPortSectionEntry; 4]
+    pub reserves: [AlpcReserveEntry; 4]
+    pub sec_contexts: [AlpcSecurityContextEntry; 4]
+    pub request_data: [AlpcRequestDataEntry; 4]
+    pub iocp_assocs: [AlpcIocpAssocEntry; 4]
+    pub terminate_ports: [ThreadTerminatePortEntry; 8]
+    pub next_section_id: u64
+    pub next_reserve_id: u64
+    pub next_sec_context_id: u64
+}
+
+pub fn AlpcExtState.new() -> AlpcExtState {
+    AlpcExtState {
+        port_sections: [AlpcPortSectionEntry.empty(); 4]
+        reserves: [AlpcReserveEntry.empty(); 4]
+        sec_contexts: [AlpcSecurityContextEntry.empty(); 4]
+        request_data: [AlpcRequestDataEntry.empty(); 4]
+        iocp_assocs: [AlpcIocpAssocEntry.empty(); 4]
+        terminate_ports: [ThreadTerminatePortEntry.empty(); 8]
+        next_section_id: 0x4001
+        next_reserve_id: 0x5001
+        next_sec_context_id: 0x6001
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Port sections (NtAlpcCreatePortSection / NtAlpcDeletePortSection)
+// ---------------------------------------------------------------------------
+
+pub fn alpc_create_port_section(
+    mut t: PortObjectTable
+    port_handle: u32
+    flags: u32
+    backing_section_handle: u64
+    section_size: u64
+) -> Result<(u64, u64), u32> {
+    if t.find_slot_by_id(port_handle) is .None {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if (flags & (ALPC_SECTION_VALID_FLAGS ^ 0xFFFF_FFFF)) != 0 {
+        return .Err(STATUS_INVALID_PARAMETER_2)
+    }
+    if section_size == 0 {
+        return .Err(STATUS_INVALID_VIEW_SIZE)
+    }
+    if backing_section_handle != 0 {
+        let sec_opt: Option<u64> = t.find_section(backing_section_handle)
+        let sidx: u64 = if sec_opt is .Some(i) { i } else { return .Err(STATUS_INVALID_HANDLE) }
+        if !t.sections[sidx].handle_open {
+            return .Err(STATUS_INVALID_HANDLE)
+        }
+        if section_size > t.sections[sidx].extent {
+            return .Err(STATUS_INVALID_VIEW_SIZE)
+        }
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ALPC_PORT_SECTIONS {
+            return .Err(STATUS_INSUFFICIENT_RESOURCES)
+        }
+        if !t.alpc.port_sections[i].active {
+            let sid: u64 = t.alpc.next_section_id
+            t.alpc.next_section_id = t.alpc.next_section_id.wrapping_add(1)
+            let backing: u64 = if backing_section_handle != 0 { backing_section_handle } else { sid }
+            t.alpc.port_sections[i] = AlpcPortSectionEntry {
+                active: true
+                pad: [0; 3]
+                port_id: port_handle
+                section_id: sid
+                backing_section_handle: backing
+                size: section_size
+                flags: flags
+                pad2: 0
+            }
+            return .Ok((sid, section_size))
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn alpc_delete_port_section(
+    mut t: PortObjectTable
+    port_handle: u32
+    flags: u32
+    section_id: u64
+) -> u32 {
+    if t.find_slot_by_id(port_handle) is .None {
+        return STATUS_INVALID_HANDLE
+    }
+    if flags != 0 {
+        return STATUS_INVALID_PARAMETER_2
+    }
+    if section_id == 0 {
+        return STATUS_INVALID_HANDLE
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ALPC_PORT_SECTIONS {
+            return STATUS_INVALID_HANDLE
+        }
+        if t.alpc.port_sections[i].active
+            && t.alpc.port_sections[i].port_id == port_handle
+            && t.alpc.port_sections[i].section_id == section_id
+        {
+            t.alpc.port_sections[i] = AlpcPortSectionEntry.empty()
+            return STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Section views (NtAlpcCreateSectionView / NtAlpcDeleteSectionView)
+// ---------------------------------------------------------------------------
+
+pub fn alpc_create_section_view(
+    mut t: PortObjectTable
+    port_handle: u32
+    flags: u32
+    section_id: u64
+    section_offset: u64
+    view_size: u64
+) -> Result<(u64, u64), u32> {
+    if t.find_slot_by_id(port_handle) is .None {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if (flags & (ALPC_VIEW_VALID_FLAGS ^ 0xFFFF_FFFF)) != 0 {
+        return .Err(STATUS_INVALID_PARAMETER_2)
+    }
+    if section_id == 0 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let found_idx: Option<u64> = loop (i: u64 = 0) {
+        if i >= MAX_ALPC_PORT_SECTIONS {
+            break .None
+        }
+        if t.alpc.port_sections[i].active
+            && t.alpc.port_sections[i].port_id == port_handle
+            && t.alpc.port_sections[i].section_id == section_id
+        {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let sidx: u64 = if found_idx is .Some(i) { i } else { return .Err(STATUS_INVALID_HANDLE) }
+    let extent: u64 = t.alpc.port_sections[sidx].size
+    if (section_offset & (VIEW_ALLOCATION_GRANULARITY - 1)) != 0 {
+        return .Err(STATUS_INVALID_VIEW_SIZE)
+    }
+    if section_offset > extent {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let rem: u64 = extent - section_offset
+    let resolved: u64 = if view_size == 0 { rem } else { view_size }
+    if resolved == 0 || resolved > rem {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let backing: u64 = t.alpc.port_sections[sidx].backing_section_handle
+    let vres: Result<u8, u32> = t.alloc_view(backing, port_handle, resolved, true)
+    let vi: u64 = match vres {
+        .Ok(idx) => idx.to_u64()
+        .Err(st) => return .Err(st)
+    }
+    .Ok((t.views[vi].local_base, resolved))
+}
+
+pub fn alpc_delete_section_view(
+    mut t: PortObjectTable
+    port_handle: u32
+    flags: u32
+    view_base: u64
+) -> u32 {
+    if t.find_slot_by_id(port_handle) is .None {
+        return STATUS_INVALID_HANDLE
+    }
+    if flags != 0 {
+        return STATUS_INVALID_PARAMETER_2
+    }
+    if view_base == 0 {
+        return STATUS_NOT_MAPPED_VIEW
+    }
+    let st: u32 = t.unmap_view(view_base)
+    if st != STATUS_SUCCESS {
+        return STATUS_NOT_MAPPED_VIEW
+    }
+    STATUS_SUCCESS
+}
+
+// ---------------------------------------------------------------------------
+// Resource reserves (NtAlpcCreateResourceReserve / DeleteResourceReserve)
+// ---------------------------------------------------------------------------
+
+pub fn alpc_create_resource_reserve(
+    mut t: PortObjectTable
+    port_handle: u32
+    flags: u32
+    message_size: u64
+) -> Result<u64, u32> {
+    if t.find_slot_by_id(port_handle) is .None {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if flags != 0 {
+        return .Err(STATUS_INVALID_PARAMETER_2)
+    }
+    if message_size == 0 || message_size > PORT_MAX_MESSAGE_LENGTH {
+        return .Err(STATUS_INVALID_PARAMETER_3)
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ALPC_RESERVES {
+            return .Err(STATUS_INSUFFICIENT_RESOURCES)
+        }
+        if !t.alpc.reserves[i].active {
+            let rid: u64 = t.alpc.next_reserve_id
+            t.alpc.next_reserve_id = t.alpc.next_reserve_id.wrapping_add(1)
+            t.alpc.reserves[i] = AlpcReserveEntry {
+                active: true
+                pad: [0; 3]
+                port_id: port_handle
+                reserve_id: rid
+                message_size: message_size
+            }
+            return .Ok(rid)
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn alpc_delete_resource_reserve(
+    mut t: PortObjectTable
+    port_handle: u32
+    flags: u32
+    reserve_id: u64
+) -> u32 {
+    if t.find_slot_by_id(port_handle) is .None {
+        return STATUS_INVALID_HANDLE
+    }
+    if flags != 0 {
+        return STATUS_INVALID_PARAMETER_2
+    }
+    if reserve_id == 0 {
+        return STATUS_INVALID_HANDLE
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ALPC_RESERVES {
+            return STATUS_INVALID_HANDLE
+        }
+        if t.alpc.reserves[i].active
+            && t.alpc.reserves[i].port_id == port_handle
+            && t.alpc.reserves[i].reserve_id == reserve_id
+        {
+            t.alpc.reserves[i] = AlpcReserveEntry.empty()
+            return STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Security contexts (Create / Delete / Revoke)
+// ---------------------------------------------------------------------------
+
+pub fn alpc_create_security_context(
+    mut t: PortObjectTable
+    port_handle: u32
+    flags: u32
+    qos: SecurityQualityOfService
+    client_pid: u64
+    client_tid: u64
+) -> Result<u64, u32> {
+    if t.find_slot_by_id(port_handle) is .None {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if flags != 0 {
+        return .Err(STATUS_INVALID_PARAMETER_2)
+    }
+    let qres: Result<(), u32> = qos.validate()
+    if qres is .Err(st) {
+        return .Err(st)
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ALPC_SEC_CONTEXTS {
+            return .Err(STATUS_INSUFFICIENT_RESOURCES)
+        }
+        if !t.alpc.sec_contexts[i].active {
+            let cid: u64 = t.alpc.next_sec_context_id
+            t.alpc.next_sec_context_id = t.alpc.next_sec_context_id.wrapping_add(1)
+            t.alpc.sec_contexts[i] = AlpcSecurityContextEntry {
+                active: true
+                revoked: false
+                impersonation_level: qos.impersonation_level.to_u8()
+                tracking_mode: qos.context_tracking_mode
+                port_id: port_handle
+                context_id: cid
+                client_process_id: client_pid
+                client_thread_id: client_tid
+            }
+            return .Ok(cid)
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn alpc_delete_security_context(
+    mut t: PortObjectTable
+    port_handle: u32
+    flags: u32
+    context_id: u64
+) -> u32 {
+    if t.find_slot_by_id(port_handle) is .None {
+        return STATUS_INVALID_HANDLE
+    }
+    if flags != 0 {
+        return STATUS_INVALID_PARAMETER_2
+    }
+    if context_id == 0 {
+        return STATUS_INVALID_HANDLE
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ALPC_SEC_CONTEXTS {
+            return STATUS_INVALID_HANDLE
+        }
+        if t.alpc.sec_contexts[i].active
+            && t.alpc.sec_contexts[i].port_id == port_handle
+            && t.alpc.sec_contexts[i].context_id == context_id
+        {
+            t.alpc.sec_contexts[i] = AlpcSecurityContextEntry.empty()
+            return STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn alpc_revoke_security_context(
+    mut t: PortObjectTable
+    port_handle: u32
+    flags: u32
+    context_id: u64
+) -> u32 {
+    if t.find_slot_by_id(port_handle) is .None {
+        return STATUS_INVALID_HANDLE
+    }
+    if flags != 0 {
+        return STATUS_INVALID_PARAMETER_2
+    }
+    if context_id == 0 {
+        return STATUS_INVALID_HANDLE
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ALPC_SEC_CONTEXTS {
+            return STATUS_INVALID_HANDLE
+        }
+        if t.alpc.sec_contexts[i].active
+            && t.alpc.sec_contexts[i].port_id == port_handle
+            && t.alpc.sec_contexts[i].context_id == context_id
+        {
+            t.alpc.sec_contexts[i].revoked = true
+            return STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cancel message (NtAlpcCancelMessage)
+// ---------------------------------------------------------------------------
+
+pub fn alpc_cancel_message(
+    mut t: PortObjectTable
+    port_handle: u32
+    flags: u32
+    message_id: u32
+) -> u32 {
+    let slot_opt: Option<u64> = t.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return STATUS_INVALID_HANDLE }
+    if (flags & (ALPC_CANCEL_VALID_FLAGS ^ 0xFFFF_FFFF)) != 0 {
+        return STATUS_INVALID_PARAMETER_2
+    }
+    if message_id == 0 {
+        return STATUS_INVALID_PARAMETER
+    }
+    let cancelled: bool = false
+    // Remove matching reply context on this port.
+    loop (i: u64 = 0) {
+        if i >= MAX_REPLY_CONTEXTS {
+            break
+        }
+        if t.entries[slot].reply_ctx_active[i]
+            && t.entries[slot].reply_ctx[i].message_id == message_id
+        {
+            t.entries[slot].reply_ctx_active[i] = false
+            t.entries[slot].reply_ctx[i] = PortMessageContext.zero()
+            cancelled = true
+        }
+        continue(i + 1)
+    }
+    // Remove matching queued message on partner (if any) or this port.
+    let partner_u16: u16 = t.entries[slot].partner_slot
+    if partner_u16 != INVALID_SLOT && partner_u16.to_u64() < MAX_PORTS {
+        let pslot: u64 = partner_u16.to_u64()
+        let pcount: u64 = t.entries[pslot].message_count.to_u64()
+        let phead: u64 = t.entries[pslot].message_head.to_u64()
+        loop (pos: u64 = 0) {
+            if pos >= pcount {
+                break
+            }
+            let idx: u64 = (phead + pos) % MAX_MESSAGES_PER_PORT
+            if t.entries[pslot].messages[idx].context() is .Some(ctx) {
+                if ctx.message_id == message_id {
+                    let _ = t.entries[pslot].remove_msg_at(pos)
+                    cancelled = true
+                    break
+                }
+            }
+            continue(pos + 1)
+        }
+    }
+    // Cancel matching RequestReply waiter if present.
+    loop (wi: u64 = 0) {
+        if wi >= MAX_WAITERS {
+            break
+        }
+        if t.waiters[wi].active
+            && t.waiters[wi].kind == .RequestReply
+            && t.waiters[wi].context.message_id == message_id
+        {
+            if t.waiters[wi].reply_slot != INVALID_RENDEZVOUS_SLOT {
+                t.rendezvous_replies[t.waiters[wi].reply_slot.to_u64()] = RendezvousReplySlot.empty()
+            }
+            t.waiters[wi] = PortWaiterEntry.empty()
+            cancelled = true
+            break
+        }
+        continue(wi + 1)
+    }
+    if cancelled {
+        return STATUS_SUCCESS
+    }
+    STATUS_NOT_FOUND
+}
+
+// ---------------------------------------------------------------------------
+// Request data buffers (NtReadRequestData / NtWriteRequestData)
+// ---------------------------------------------------------------------------
+
+pub fn alpc_write_request_data(
+    mut t: PortObjectTable
+    port_handle: u32
+    message_id: u32
+    data_index: u64
+    src: [u8]
+) -> Result<u64, u32> {
+    let slot_opt: Option<u64> = t.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return .Err(STATUS_INVALID_HANDLE) }
+    if message_id == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let known: bool = t.entries[slot].has_reply_message_id(message_id)
+    if !known {
+        let partner_u16: u16 = t.entries[slot].partner_slot
+        if partner_u16 != INVALID_SLOT && partner_u16.to_u64() < MAX_PORTS {
+            known = t.entries[partner_u16.to_u64()].has_reply_message_id(message_id)
+        }
+    }
+    if !known {
+        return .Err(STATUS_OBJECTID_NOT_FOUND)
+    }
+    let slen: u64 = src.len()
+    if data_index > MAX_ALPC_REQUEST_DATA_BYTES || slen > MAX_ALPC_REQUEST_DATA_BYTES - data_index {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let target_slot: Option<u64> = loop (i: u64 = 0) {
+        if i >= MAX_ALPC_REQUEST_DATA {
+            break .None
+        }
+        if t.alpc.request_data[i].active && t.alpc.request_data[i].message_id == message_id {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let ridx: u64 = match target_slot {
+        .Some(i) => i
+        .None => {
+            let free_slot: Option<u64> = loop (j: u64 = 0) {
+                if j >= MAX_ALPC_REQUEST_DATA {
+                    break .None
+                }
+                if !t.alpc.request_data[j].active {
+                    break .Some(j)
+                }
+                continue(j + 1)
+            }
+            let f: u64 = if free_slot is .Some(k) { k } else { return .Err(STATUS_INSUFFICIENT_RESOURCES) }
+            t.alpc.request_data[f] = AlpcRequestDataEntry.empty()
+            t.alpc.request_data[f].active = true
+            t.alpc.request_data[f].port_id = port_handle
+            t.alpc.request_data[f].message_id = message_id
+            f
+        }
+    }
+    for b in 0..slen {
+        t.alpc.request_data[ridx].data[data_index + b] = src[b]
+    }
+    let new_end: u64 = data_index + slen
+    if new_end > t.alpc.request_data[ridx].data_len.to_u64() {
+        t.alpc.request_data[ridx].data_len = new_end.to_u16()
+    }
+    .Ok(slen)
+}
+
+pub fn alpc_read_request_data(
+    t: PortObjectTable
+    port_handle: u32
+    message_id: u32
+    data_index: u64
+    req_len: u64
+    mut dst: [u8]
+) -> Result<u64, u32> {
+    if t.find_slot_by_id(port_handle) is .None {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if message_id == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if req_len > dst.len() {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let found: Option<u64> = loop (i: u64 = 0) {
+        if i >= MAX_ALPC_REQUEST_DATA {
+            break .None
+        }
+        if t.alpc.request_data[i].active && t.alpc.request_data[i].message_id == message_id {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let ridx: u64 = if found is .Some(i) { i } else { return .Err(STATUS_OBJECTID_NOT_FOUND) }
+    let avail_total: u64 = t.alpc.request_data[ridx].data_len.to_u64()
+    if data_index > avail_total {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let avail: u64 = avail_total - data_index
+    let copy_n: u64 = if req_len < avail { req_len } else { avail }
+    for b in 0..copy_n {
+        dst[b] = t.alpc.request_data[ridx].data[data_index + b]
+    }
+    .Ok(copy_n)
+}
+
+// ---------------------------------------------------------------------------
+// Sender identity lookup for OpenSenderProcess / OpenSenderThread
+// ---------------------------------------------------------------------------
+
+pub fn alpc_validate_request_sender(
+    t: PortObjectTable
+    server_handle: u32
+    msg_bytes: [u8]
+) -> Result<ClientId, u32> {
+    let slot_opt: Option<u64> = t.find_slot_by_id(server_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return .Err(STATUS_INVALID_HANDLE) }
+    if t.entries[slot].kind != .ServerCommunication {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    if msg_bytes.len() < PORT_MESSAGE_HEADER_LENGTH {
+        return .Err(STATUS_ACCESS_VIOLATION)
+    }
+    let msg_id: u32 = read_u32_le(msg_bytes, PORT_MESSAGE_ID_OFFSET)
+    if msg_id == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if !t.entries[slot].has_reply_message_id(msg_id) {
+        return .Err(STATUS_OBJECTID_NOT_FOUND)
+    }
+    let ctx_val: u64 = read_u64_le(msg_bytes, PORT_MESSAGE_REPLY_CONTEXT_OFFSET)
+    let query: PortMessageContext = PortMessageContext {
+        message_id: msg_id
+        reply_context: ctx_val
+    }
+    if !t.entries[slot].has_reply_ctx(query) {
+        return .Err(STATUS_PORT_REPLY_MESSAGE_MISMATCH)
+    }
+    let partner_u16: u16 = t.entries[slot].partner_slot
+    if partner_u16 == INVALID_SLOT || partner_u16.to_u64() >= MAX_PORTS {
+        return .Err(STATUS_PORT_DISCONNECTED)
+    }
+    let cslot: u64 = partner_u16.to_u64()
+    if !t.entries[cslot].active {
+        return .Err(STATUS_PORT_DISCONNECTED)
+    }
+    .Ok(ClientId.new(t.entries[cslot].client_process_id, t.entries[cslot].client_thread_id))
+}
+
+// ---------------------------------------------------------------------------
+// Completion-port associations & port info query / set
+// ---------------------------------------------------------------------------
+
+pub fn alpc_set_iocp_assoc(
+    mut t: PortObjectTable
+    port_handle: u32
+    iocp_handle: u64
+    completion_key: u64
+) -> u32 {
+    if t.find_slot_by_id(port_handle) is .None {
+        return STATUS_INVALID_HANDLE
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ALPC_IOCP_ASSOCS {
+            break
+        }
+        if t.alpc.iocp_assocs[i].active && t.alpc.iocp_assocs[i].port_id == port_handle {
+            if iocp_handle == 0 {
+                t.alpc.iocp_assocs[i] = AlpcIocpAssocEntry.empty()
+            } else {
+                t.alpc.iocp_assocs[i].iocp_handle = iocp_handle
+                t.alpc.iocp_assocs[i].completion_key = completion_key
+            }
+            return STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+    if iocp_handle == 0 {
+        return STATUS_SUCCESS
+    }
+    loop (j: u64 = 0) {
+        if j >= MAX_ALPC_IOCP_ASSOCS {
+            return STATUS_INSUFFICIENT_RESOURCES
+        }
+        if !t.alpc.iocp_assocs[j].active {
+            t.alpc.iocp_assocs[j] = AlpcIocpAssocEntry {
+                active: true
+                pad: [0; 3]
+                port_id: port_handle
+                iocp_handle: iocp_handle
+                completion_key: completion_key
+            }
+            return STATUS_SUCCESS
+        }
+        continue(j + 1)
+    }
+}
+
+pub fn alpc_get_iocp_assoc(t: PortObjectTable, port_handle: u32) -> (u64, u64) {
+    loop (i: u64 = 0) {
+        if i >= MAX_ALPC_IOCP_ASSOCS {
+            return (0, 0)
+        }
+        if t.alpc.iocp_assocs[i].active && t.alpc.iocp_assocs[i].port_id == port_handle {
+            return (t.alpc.iocp_assocs[i].iocp_handle, t.alpc.iocp_assocs[i].completion_key)
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn alpc_query_information(
+    t: PortObjectTable
+    port_handle: u32
+    info_class: u32
+    buf_len: u64
+    mut out_buf: [u8]
+) -> Result<u64, u32> {
+    let slot_opt: Option<u64> = t.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return .Err(STATUS_INVALID_HANDLE) }
+    if buf_len > out_buf.len() {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let e: PortEntry = t.entries[slot]
+    if info_class == ALPC_BASIC_INFORMATION {
+        if buf_len < 16 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        write_u32_le(mut out_buf, 0, if e.connected { 1 } else { 0 })
+        write_u32_le(mut out_buf, 4, e.impersonation_level.to_u32())
+        write_u64_le(mut out_buf, 8, e.max_message_length)
+        return .Ok(16)
+    }
+    if info_class == ALPC_ASSOCIATE_COMPLETION_PORT_INFO {
+        if buf_len < 16 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        let (ih, ck): (u64, u64) = alpc_get_iocp_assoc(t, port_handle)
+        write_u64_le(mut out_buf, 0, ih)
+        write_u64_le(mut out_buf, 8, ck)
+        return .Ok(16)
+    }
+    if info_class == ALPC_CONNECTED_SID_INFORMATION {
+        if buf_len < 8 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        let partner_pid: u64 = if e.partner_slot != INVALID_SLOT && e.partner_slot.to_u64() < MAX_PORTS {
+            t.entries[e.partner_slot.to_u64()].client_process_id
+        } else {
+            e.client_process_id
+        }
+        write_u64_le(mut out_buf, 0, partner_pid)
+        return .Ok(8)
+    }
+    if info_class == ALPC_SERVER_INFORMATION {
+        if buf_len < 8 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        write_u32_le(mut out_buf, 0, e.max_message_length.to_u32())
+        write_u32_le(mut out_buf, 4, e.pending_count.to_u32())
+        return .Ok(8)
+    }
+    if info_class == ALPC_IMPERSONATION_LEVEL_INFO {
+        if buf_len < 4 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        write_u32_le(mut out_buf, 0, e.impersonation_level.to_u32())
+        return .Ok(4)
+    }
+    .Err(STATUS_INVALID_INFO_CLASS)
+}
+
+pub fn alpc_query_information_message(
+    t: PortObjectTable
+    port_handle: u32
+    info_class: u32
+    message_id: u32
+    buf_len: u64
+    mut out_buf: [u8]
+) -> Result<u64, u32> {
+    let slot_opt: Option<u64> = t.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return .Err(STATUS_INVALID_HANDLE) }
+    if buf_len > out_buf.len() {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    if message_id == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if !t.entries[slot].has_reply_message_id(message_id) {
+        return .Err(STATUS_OBJECTID_NOT_FOUND)
+    }
+    let e: PortEntry = t.entries[slot]
+    if info_class == ALPC_MSG_SID_INFORMATION {
+        if buf_len < 8 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        let pid: u64 = if e.partner_slot != INVALID_SLOT && e.partner_slot.to_u64() < MAX_PORTS {
+            t.entries[e.partner_slot.to_u64()].client_process_id
+        } else {
+            e.client_process_id
+        }
+        write_u64_le(mut out_buf, 0, pid)
+        return .Ok(8)
+    }
+    if info_class == ALPC_MSG_TOKEN_MODIFIED_ID_INFO {
+        if buf_len < 8 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        let mod_id: u64 = message_id.to_u64() | (port_handle.to_u64() << 32)
+        write_u64_le(mut out_buf, 0, mod_id)
+        return .Ok(8)
+    }
+    if info_class == ALPC_MSG_DIRECT_STATUS_INFO {
+        if buf_len < 4 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        let st: u32 = if e.connected { STATUS_SUCCESS } else { STATUS_PORT_DISCONNECTED }
+        write_u32_le(mut out_buf, 0, st)
+        return .Ok(4)
+    }
+    if info_class == ALPC_MSG_HANDLE_INFORMATION {
+        if buf_len < 8 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        write_u32_le(mut out_buf, 0, port_handle)
+        write_u32_le(mut out_buf, 4, e.message_count.to_u32())
+        return .Ok(8)
+    }
+    .Err(STATUS_INVALID_INFO_CLASS)
+}
+
+pub fn alpc_set_max_message_length(
+    mut t: PortObjectTable
+    port_handle: u32
+    max_len: u64
+) -> u32 {
+    let slot_opt: Option<u64> = t.find_slot_by_id(port_handle)
+    let slot: u64 = if slot_opt is .Some(s) { s } else { return STATUS_INVALID_HANDLE }
+    if max_len == 0 || max_len > PORT_MAX_MESSAGE_LENGTH {
+        return STATUS_INVALID_PARAMETER
+    }
+    t.entries[slot].max_message_length = max_len
+    STATUS_SUCCESS
+}
+
+// ---------------------------------------------------------------------------
+// Thread terminate port registration (NtRegisterThreadTerminatePort)
+// ---------------------------------------------------------------------------
+
+pub fn register_thread_terminate_port(
+    mut t: PortObjectTable
+    thread_id: u64
+    port_handle: u32
+) -> u32 {
+    if t.find_slot_by_id(port_handle) is .None {
+        return STATUS_INVALID_HANDLE
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_TERMINATE_PORTS {
+            break
+        }
+        if t.alpc.terminate_ports[i].active && t.alpc.terminate_ports[i].thread_id == thread_id {
+            t.alpc.terminate_ports[i].port_id = port_handle
+            return STATUS_SUCCESS
+        }
+        continue(i + 1)
+    }
+    loop (j: u64 = 0) {
+        if j >= MAX_TERMINATE_PORTS {
+            return STATUS_INSUFFICIENT_RESOURCES
+        }
+        if !t.alpc.terminate_ports[j].active {
+            t.alpc.terminate_ports[j] = ThreadTerminatePortEntry {
+                active: true
+                pad: [0; 3]
+                port_id: port_handle
+                thread_id: thread_id
+            }
+            return STATUS_SUCCESS
+        }
+        continue(j + 1)
+    }
+}
+
+pub fn has_thread_terminate_port(t: PortObjectTable, thread_id: u64) -> bool {
+    loop (i: u64 = 0) {
+        if i >= MAX_TERMINATE_PORTS {
+            return false
+        }
+        if t.alpc.terminate_ports[i].active && t.alpc.terminate_ports[i].thread_id == thread_id {
+            return true
+        }
+        continue(i + 1)
+    }
+}
+
+/// Cleanup helper called when a port is finally closed (called from `close_port`).
+pub fn alpc_cleanup_port(mut t: PortObjectTable, port_handle: u32) {
+    loop (i: u64 = 0) {
+        if i >= MAX_ALPC_PORT_SECTIONS { break }
+        if t.alpc.port_sections[i].active && t.alpc.port_sections[i].port_id == port_handle {
+            t.alpc.port_sections[i] = AlpcPortSectionEntry.empty()
+        }
+        continue(i + 1)
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ALPC_RESERVES { break }
+        if t.alpc.reserves[i].active && t.alpc.reserves[i].port_id == port_handle {
+            t.alpc.reserves[i] = AlpcReserveEntry.empty()
+        }
+        continue(i + 1)
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ALPC_SEC_CONTEXTS { break }
+        if t.alpc.sec_contexts[i].active && t.alpc.sec_contexts[i].port_id == port_handle {
+            t.alpc.sec_contexts[i] = AlpcSecurityContextEntry.empty()
+        }
+        continue(i + 1)
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_ALPC_IOCP_ASSOCS { break }
+        if t.alpc.iocp_assocs[i].active && t.alpc.iocp_assocs[i].port_id == port_handle {
+            t.alpc.iocp_assocs[i] = AlpcIocpAssocEntry.empty()
+        }
+        continue(i + 1)
+    }
+    loop (i: u64 = 0) {
+        if i >= MAX_TERMINATE_PORTS { break }
+        if t.alpc.terminate_ports[i].active && t.alpc.terminate_ports[i].port_id == port_handle {
+            t.alpc.terminate_ports[i] = ThreadTerminatePortEntry.empty()
+        }
+        continue(i + 1)
+    }
+}

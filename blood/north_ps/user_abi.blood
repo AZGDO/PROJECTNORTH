@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Exact zero-heap Windows 11 24H2 x64 user-mode ABI structures and initializers:
+// - KUSER_SHARED_DATA (0x7FFE0000 user / 0xFFFFF78000000000 kernel, 4,096 B)
+// - TEB64 (Thread Environment Block, gs:[...])
+// - PEB64 (Process Environment Block)
+// - RTL_USER_PROCESS_PARAMETERS (minimal layout)
+//
+// Evidence class: official (WDK ntddk.h) + independent-reference (Geoff Chappell /
+// Vergilius / System Informer public layout catalogs). Any minor build uncertainty
+// past offset 0x3C0 is noted explicitly.
+
+namespace north_ps
+
+// ---------------------------------------------------------------------------
+// Fixed Windows x64 ABI addresses & page sizes
+// ---------------------------------------------------------------------------
+
+pub const KUSER_SHARED_DATA_USER_VA: u64 = 0x0000_0000_7FFE_0000
+pub const KUSER_SHARED_DATA_KERNEL_VA: u64 = 0xFFFF_F780_0000_0000
+pub const KUSER_SHARED_DATA_SIZE: u64 = 4096
+
+pub const NT_PRODUCT_WIN_NT: u32 = 1
+pub const NT_PRODUCT_LAN_MAN_NT: u32 = 2
+pub const NT_PRODUCT_SERVER: u32 = 3
+
+// ---------------------------------------------------------------------------
+// KUSER_SHARED_DATA exact x64 byte offsets (Windows 11 24H2 / build 26100)
+// ---------------------------------------------------------------------------
+
+pub const KUSD_OFF_TICK_COUNT_LOW_DEPRECATED: u64 = 0x000
+pub const KUSD_OFF_TICK_COUNT_MULTIPLIER: u64 = 0x004
+pub const KUSD_OFF_INTERRUPT_TIME: u64 = 0x008       // KSYSTEM_TIME (12B)
+pub const KUSD_OFF_SYSTEM_TIME: u64 = 0x014          // KSYSTEM_TIME (12B)
+pub const KUSD_OFF_TIME_ZONE_BIAS: u64 = 0x020       // KSYSTEM_TIME (12B)
+pub const KUSD_OFF_NT_SYSTEM_ROOT: u64 = 0x030       // WCHAR[260] (520B)
+pub const KUSD_OFF_NT_BUILD_NUMBER: u64 = 0x260      // u32 (26100)
+pub const KUSD_OFF_NT_PRODUCT_TYPE: u64 = 0x264      // u32 (1 = WinNt)
+pub const KUSD_OFF_PRODUCT_TYPE_IS_VALID: u64 = 0x268 // u8
+pub const KUSD_OFF_NT_MAJOR_VERSION: u64 = 0x26C     // u32 (10)
+pub const KUSD_OFF_NT_MINOR_VERSION: u64 = 0x270     // u32 (0)
+pub const KUSD_OFF_PROCESSOR_FEATURES: u64 = 0x274   // u8[64]
+pub const KUSD_OFF_QPC_FREQUENCY: u64 = 0x300        // i64 (verified: NOT 0x3C6)
+pub const KUSD_OFF_SYSTEM_CALL: u64 = 0x308          // u32
+pub const KUSD_OFF_TICK_COUNT: u64 = 0x320           // KSYSTEM_TIME (12B) / TickCountQuad
+pub const KUSD_OFF_COOKIE: u64 = 0x330               // u32 (pointer encoding cookie)
+pub const KUSD_OFF_BASELINE_SYSTEM_TIME_QPC: u64 = 0x348
+pub const KUSD_OFF_BASELINE_INTERRUPT_TIME_QPC: u64 = 0x350
+pub const KUSD_OFF_QPC_SYSTEM_TIME_INCREMENT: u64 = 0x358
+pub const KUSD_OFF_QPC_BIAS: u64 = 0x3B8
+pub const KUSD_OFF_ACTIVE_PROCESSOR_COUNT: u64 = 0x3C0
+
+// ---------------------------------------------------------------------------
+// TEB64 exact x64 byte offsets
+// ---------------------------------------------------------------------------
+
+pub const TEB_OFF_EXCEPTION_LIST: u64 = 0x0000
+pub const TEB_OFF_STACK_BASE: u64 = 0x0008
+pub const TEB_OFF_STACK_LIMIT: u64 = 0x0010
+pub const TEB_OFF_SELF: u64 = 0x0030
+pub const TEB_OFF_CLIENT_ID_PID: u64 = 0x0040
+pub const TEB_OFF_CLIENT_ID_TID: u64 = 0x0048
+pub const TEB_OFF_PEB: u64 = 0x0060
+pub const TEB_OFF_LAST_ERROR_VALUE: u64 = 0x0068
+pub const TEB_OFF_LAST_STATUS_VALUE: u64 = 0x1250
+pub const TEB_MIN_INIT_SIZE: u64 = 0x1254
+
+// ---------------------------------------------------------------------------
+// PEB64 exact x64 byte offsets
+// ---------------------------------------------------------------------------
+
+pub const PEB_OFF_BEING_DEBUGGED: u64 = 0x0002
+pub const PEB_OFF_IMAGE_BASE_ADDRESS: u64 = 0x0010
+pub const PEB_OFF_LDR: u64 = 0x0018
+pub const PEB_OFF_PROCESS_PARAMETERS: u64 = 0x0020
+pub const PEB_OFF_NUMBER_OF_PROCESSORS: u64 = 0x00B8
+pub const PEB_OFF_OS_MAJOR_VERSION: u64 = 0x0118
+pub const PEB_OFF_OS_MINOR_VERSION: u64 = 0x011C
+pub const PEB_OFF_OS_BUILD_NUMBER: u64 = 0x0120
+pub const PEB_OFF_OS_PLATFORM_ID: u64 = 0x0128
+pub const PEB_OFF_SESSION_ID: u64 = 0x02C0
+pub const PEB_MIN_INIT_SIZE: u64 = 0x02C4
+
+// ---------------------------------------------------------------------------
+// RTL_USER_PROCESS_PARAMETERS exact x64 byte offsets
+// ---------------------------------------------------------------------------
+
+pub const PARAMS_OFF_MAX_LENGTH: u64 = 0x0000
+pub const PARAMS_OFF_LENGTH: u64 = 0x0004
+pub const PARAMS_OFF_FLAGS: u64 = 0x0008
+pub const PARAMS_OFF_CUR_DIR_DOS_PATH: u64 = 0x0038  // UNICODE_STRING (16B)
+pub const PARAMS_OFF_CUR_DIR_HANDLE: u64 = 0x0048    // HANDLE (8B)
+pub const PARAMS_OFF_IMAGE_PATH_NAME: u64 = 0x0060   // UNICODE_STRING (16B)
+pub const PARAMS_OFF_COMMAND_LINE: u64 = 0x0070      // UNICODE_STRING (16B)
+pub const PARAMS_OFF_ENVIRONMENT: u64 = 0x0080       // PVOID (8B)
+pub const PARAMS_MIN_INIT_SIZE: u64 = 0x0088
+
+// ---------------------------------------------------------------------------
+// Compact @repr(C, nopad) ABI descriptor structs
+// ---------------------------------------------------------------------------
+
+/// NT `KSYSTEM_TIME` (12 bytes): triple-field torn-read protection structure.
+/// Writers update `high2_time`, then `low_part`, then `high1_time`.
+/// Readers loop until `high1_time == high2_time`.
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct KSystemTime {
+    pub low_part: u32
+    pub high1_time: i32
+    pub high2_time: i32
+}
+
+/// Write a 64-bit timestamp into `buf[off..off+12]` using the NT
+/// `KSYSTEM_TIME` triple-write ordering: High2Time -> LowPart -> High1Time.
+pub fn write_ksystem_time(mut buf: [u8], off: u64, value: u64) -> u32 {
+    if off > buf.len() || buf.len() - off < 12 {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    let low: u32 = (value & 0xFFFF_FFFF).to_u32()
+    let high: u32 = (value >> 32).to_u32()
+    // 1. High2Time (+8)
+    write_u32_le(mut buf, off + 8, high)
+    // 2. LowPart (+0)
+    write_u32_le(mut buf, off + 0, low)
+    // 3. High1Time (+4)
+    write_u32_le(mut buf, off + 4, high)
+    STATUS_SUCCESS
+}
+
+/// Read a `KSYSTEM_TIME` at `buf[off..off+12]`, verifying `high1 == high2`.
+pub fn read_ksystem_time_consistent(buf: [u8], off: u64) -> Result<u64, u32> {
+    if off > buf.len() || buf.len() - off < 12 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let high1: u32 = read_u32_le(buf, off + 4)
+    let low: u32 = read_u32_le(buf, off + 0)
+    let high2: u32 = read_u32_le(buf, off + 8)
+    if high1 != high2 {
+        return .Err(STATUS_DATATYPE_MISALIGNMENT)
+    }
+    .Ok(low.to_u64() | (high1.to_u64() << 32))
+}
+
+/// Minimal ABI config for `KUSER_SHARED_DATA`.
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct KUserSharedDataConfig {
+    pub build_number: u32
+    pub product_type: u32
+    pub major_version: u32
+    pub minor_version: u32
+    pub qpc_frequency: u64
+    pub tick_ms: u64
+    pub system_time_100ns: u64
+    pub interrupt_time_100ns: u64
+    pub active_processor_count: u32
+    pub cookie: u32
+}
+
+/// Write a valid 4,096-byte `KUSER_SHARED_DATA` page into `out`.
+/// Sets `C:\Windows` as `NtSystemRoot`, writes `KSystemTime` fields with
+/// triple-write consistency, and populates Windows 11 24H2 version/QPC fields.
+pub fn init_kuser_shared_data(
+    mut out: [u8],
+    build: u32,
+    qpc_hz: u64,
+    tick_ms: u64,
+    sys_time_100ns: u64
+) -> u32 {
+    if out.len() < KUSER_SHARED_DATA_SIZE {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    zero_bytes(mut out, 0, KUSER_SHARED_DATA_SIZE)
+
+    // TickCountMultiplier: standard NT fixed-point multiplier (~15.625 ms tick = 0x0FA00000)
+    write_u32_le(mut out, KUSD_OFF_TICK_COUNT_MULTIPLIER, 0x0FA0_0000)
+    let _ = write_ksystem_time(mut out, KUSD_OFF_INTERRUPT_TIME, tick_ms * 10_000)
+    let _ = write_ksystem_time(mut out, KUSD_OFF_SYSTEM_TIME, sys_time_100ns)
+    let _ = write_ksystem_time(mut out, KUSD_OFF_TIME_ZONE_BIAS, 0)
+
+    // NtSystemRoot at 0x030: "C:\Windows" in UTF-16LE
+    let sys_root: [u8; 10] = [67, 58, 92, 87, 105, 110, 100, 111, 119, 115]
+    for i in 0..10u64 {
+        write_u16_le(mut out, KUSD_OFF_NT_SYSTEM_ROOT + i * 2, sys_root[i].to_u16())
+    }
+
+    write_u32_le(mut out, KUSD_OFF_NT_BUILD_NUMBER, build)
+    write_u32_le(mut out, KUSD_OFF_NT_PRODUCT_TYPE, NT_PRODUCT_WIN_NT)
+    out[KUSD_OFF_PRODUCT_TYPE_IS_VALID] = 1
+    write_u32_le(mut out, KUSD_OFF_NT_MAJOR_VERSION, 10)
+    write_u32_le(mut out, KUSD_OFF_NT_MINOR_VERSION, 0)
+
+    // Baseline processor feature flags (indices match PF_* constants):
+    // PF_COMPARE_EXCHANGE_DOUBLE (2), PF_XMMI_INSTRUCTIONS_AVAILABLE (6),
+    // PF_XMMI64_INSTRUCTIONS_AVAILABLE (10), PF_NX_ENABLED (12), PF_PAE_ENABLED (9)
+    out[KUSD_OFF_PROCESSOR_FEATURES + 2] = 1
+    out[KUSD_OFF_PROCESSOR_FEATURES + 6] = 1
+    out[KUSD_OFF_PROCESSOR_FEATURES + 9] = 1
+    out[KUSD_OFF_PROCESSOR_FEATURES + 10] = 1
+    out[KUSD_OFF_PROCESSOR_FEATURES + 12] = 1
+
+    write_u64_le(mut out, KUSD_OFF_QPC_FREQUENCY, qpc_hz)
+    write_u32_le(mut out, KUSD_OFF_SYSTEM_CALL, 0)
+    let _ = write_ksystem_time(mut out, KUSD_OFF_TICK_COUNT, tick_ms)
+    write_u32_le(mut out, KUSD_OFF_COOKIE, 0x4E4F_5254)
+    write_u64_le(mut out, KUSD_OFF_BASELINE_SYSTEM_TIME_QPC, 0)
+    write_u64_le(mut out, KUSD_OFF_BASELINE_INTERRUPT_TIME_QPC, 0)
+    write_u64_le(mut out, KUSD_OFF_QPC_SYSTEM_TIME_INCREMENT, qpc_hz / 64)
+    write_u64_le(mut out, KUSD_OFF_QPC_BIAS, 0)
+    write_u32_le(mut out, KUSD_OFF_ACTIVE_PROCESSOR_COUNT, 1)
+
+    STATUS_SUCCESS
+}
+
+/// Initialize minimal x64 `TEB` fields into `out` (requires >= 0x1254 bytes).
+pub fn init_teb64(
+    mut out: [u8],
+    teb_self_va: u64,
+    stack_base: u64,
+    stack_limit: u64,
+    pid: u64,
+    tid: u64,
+    peb_va: u64
+) -> u32 {
+    if out.len() < TEB_MIN_INIT_SIZE {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    zero_bytes(mut out, 0, TEB_MIN_INIT_SIZE)
+    write_u64_le(mut out, TEB_OFF_EXCEPTION_LIST, 0xFFFF_FFFF_FFFF_FFFF)
+    write_u64_le(mut out, TEB_OFF_STACK_BASE, stack_base)
+    write_u64_le(mut out, TEB_OFF_STACK_LIMIT, stack_limit)
+    write_u64_le(mut out, TEB_OFF_SELF, teb_self_va)
+    write_u64_le(mut out, TEB_OFF_CLIENT_ID_PID, pid)
+    write_u64_le(mut out, TEB_OFF_CLIENT_ID_TID, tid)
+    write_u64_le(mut out, TEB_OFF_PEB, peb_va)
+    write_u32_le(mut out, TEB_OFF_LAST_ERROR_VALUE, 0)
+    write_u32_le(mut out, TEB_OFF_LAST_STATUS_VALUE, STATUS_SUCCESS)
+    STATUS_SUCCESS
+}
+
+/// Initialize minimal x64 `PEB` fields into `out` (requires >= 0x2C4 bytes).
+pub fn init_peb64(
+    mut out: [u8],
+    image_base: u64,
+    ldr_va: u64,
+    process_params_va: u64,
+    num_processors: u32,
+    build_number: u16,
+    session_id: u32,
+    being_debugged: bool
+) -> u32 {
+    if out.len() < PEB_MIN_INIT_SIZE {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    zero_bytes(mut out, 0, PEB_MIN_INIT_SIZE)
+    out[PEB_OFF_BEING_DEBUGGED] = if being_debugged { 1 } else { 0 }
+    write_u64_le(mut out, PEB_OFF_IMAGE_BASE_ADDRESS, image_base)
+    write_u64_le(mut out, PEB_OFF_LDR, ldr_va)
+    write_u64_le(mut out, PEB_OFF_PROCESS_PARAMETERS, process_params_va)
+    write_u32_le(mut out, PEB_OFF_NUMBER_OF_PROCESSORS, num_processors)
+    write_u32_le(mut out, PEB_OFF_OS_MAJOR_VERSION, 10)
+    write_u32_le(mut out, PEB_OFF_OS_MINOR_VERSION, 0)
+    write_u16_le(mut out, PEB_OFF_OS_BUILD_NUMBER, build_number)
+    write_u32_le(mut out, PEB_OFF_OS_PLATFORM_ID, 2) // VER_PLATFORM_WIN32_NT
+    write_u32_le(mut out, PEB_OFF_SESSION_ID, session_id)
+    STATUS_SUCCESS
+}
+
+/// Minimal `UNICODE_STRING` descriptor (16 bytes @repr(C, nopad)).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct UnicodeStringAbi {
+    pub length: u16
+    pub maximum_length: u16
+    pub pad0: u32
+    pub buffer: u64
+}
+
+/// Initialize minimal x64 `RTL_USER_PROCESS_PARAMETERS` (requires >= 0x88 bytes).
+pub fn init_process_parameters64(
+    mut out: [u8],
+    cur_dir: UnicodeStringAbi,
+    cur_dir_handle: u64,
+    image_path: UnicodeStringAbi,
+    command_line: UnicodeStringAbi,
+    environment_va: u64
+) -> u32 {
+    if out.len() < PARAMS_MIN_INIT_SIZE {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    zero_bytes(mut out, 0, PARAMS_MIN_INIT_SIZE)
+    write_u32_le(mut out, PARAMS_OFF_MAX_LENGTH, PARAMS_MIN_INIT_SIZE.to_u32())
+    write_u32_le(mut out, PARAMS_OFF_LENGTH, PARAMS_MIN_INIT_SIZE.to_u32())
+    write_u32_le(mut out, PARAMS_OFF_FLAGS, 1) // RTL_USER_PROC_PARAMS_NORMALIZED
+    // CurrentDirectory.DosPath (0x38) & Handle (0x48)
+    write_u16_le(mut out, PARAMS_OFF_CUR_DIR_DOS_PATH + 0, cur_dir.length)
+    write_u16_le(mut out, PARAMS_OFF_CUR_DIR_DOS_PATH + 2, cur_dir.maximum_length)
+    write_u64_le(mut out, PARAMS_OFF_CUR_DIR_DOS_PATH + 8, cur_dir.buffer)
+    write_u64_le(mut out, PARAMS_OFF_CUR_DIR_HANDLE, cur_dir_handle)
+    // ImagePathName (0x60)
+    write_u16_le(mut out, PARAMS_OFF_IMAGE_PATH_NAME + 0, image_path.length)
+    write_u16_le(mut out, PARAMS_OFF_IMAGE_PATH_NAME + 2, image_path.maximum_length)
+    write_u64_le(mut out, PARAMS_OFF_IMAGE_PATH_NAME + 8, image_path.buffer)
+    // CommandLine (0x70)
+    write_u16_le(mut out, PARAMS_OFF_COMMAND_LINE + 0, command_line.length)
+    write_u16_le(mut out, PARAMS_OFF_COMMAND_LINE + 2, command_line.maximum_length)
+    write_u64_le(mut out, PARAMS_OFF_COMMAND_LINE + 8, command_line.buffer)
+    // Environment (0x80)
+    write_u64_le(mut out, PARAMS_OFF_ENVIRONMENT, environment_va)
+    STATUS_SUCCESS
+}

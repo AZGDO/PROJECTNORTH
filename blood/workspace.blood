@@ -1,0 +1,19 @@
+Workspace {
+    members: [
+        "north_abi"
+        "north_hal"
+        "north_cm"
+        "north_mm"
+        "north_ke"
+        "north_ob"
+        "north_se"
+        "north_io"
+        "north_ps"
+        "north_alpc"
+        "north_misc"
+        "north_exports"
+        "north_drv"
+        "north_exec"
+        "north_boot"
+    ]
+}

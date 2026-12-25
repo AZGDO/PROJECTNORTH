@@ -1,0 +1,1065 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Kernel Dispatcher (Ke) and Executive Primitive (Ex) syscall handlers routed from SSDT.
+
+namespace north_exec
+
+/// NtCreateEvent(desired_access, event_type, initial_state, handle_attrs)
+pub fn mgr_ke_create_event(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let slot: u32 = match exec.dispatcher.alloc_event(a1.to_u32(), a2 != 0) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.EVENT_ALL_ACCESS } else { a0.to_u32() }
+    match exec.handles.create_object_with_handle(.Event, slot.to_u64(), 0, false, access, a3.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, slot.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtSetEvent(handle) -> value0 = previous state (0 or 1)
+pub fn mgr_ke_set_event(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let slot: u64 = match exec.resolve_payload(a0, .Event, north_abi.types.EVENT_MODIFY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let res: (bool, u32) = exec.dispatcher.events[slot].set_previous(mut exec.scheduler)
+    let _ = north_ke.complete_multiwait_wakeups(mut exec.dispatcher, exec.scheduler, mut exec.multiwait)
+    SyscallOutcome.ok_vals(if res.0 { 1 } else { 0 }, res.1.to_u64())
+}
+
+/// NtResetEvent(handle) -> value0 = previous state (0 or 1)
+pub fn mgr_ke_reset_event(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let slot: u64 = match exec.resolve_payload(a0, .Event, north_abi.types.EVENT_MODIFY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let prev: bool = exec.dispatcher.events[slot].reset()
+    SyscallOutcome.ok_val(if prev { 1 } else { 0 })
+}
+
+/// NtClearEvent(handle)
+pub fn mgr_ke_clear_event(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let slot: u64 = match exec.resolve_payload(a0, .Event, north_abi.types.EVENT_MODIFY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    exec.dispatcher.events[slot].clear()
+    SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+}
+
+/// NtPulseEvent(handle) -> value0 = previous state
+pub fn mgr_ke_pulse_event(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let slot: u64 = match exec.resolve_payload(a0, .Event, north_abi.types.EVENT_MODIFY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let res: (bool, u32) = exec.dispatcher.events[slot].pulse(mut exec.scheduler)
+    SyscallOutcome.ok_vals(if res.0 { 1 } else { 0 }, res.1.to_u64())
+}
+
+/// NtQueryEvent(handle, info_class, buf_len) -> value0 = signaled (0/1), value1 = waiter_count
+pub fn mgr_ke_query_event(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if a1 != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a2 > 0 && a2 != 8 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let slot: u64 = match exec.resolve_payload(a0, .Event, north_abi.types.EVENT_QUERY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let sig: u64 = if exec.dispatcher.events[slot].is_signaled() { 1 } else { 0 }
+    let wc: u64 = exec.dispatcher.events[slot].waiter_count().to_u64()
+    SyscallOutcome.ok_vals(sig, wc)
+}
+
+/// NtCreateSemaphore(desired_access, initial_count, max_count, handle_attrs)
+/// Live Windows 10.0.26300: negative InitialCount/MaximumCount (bit 31 set) or max==0 -> STATUS_INVALID_PARAMETER (0xC000000D).
+pub fn mgr_ke_create_semaphore(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let init_u: u32 = a1.to_u32()
+    let max_u: u32 = a2.to_u32()
+    if (init_u & 0x8000_0000) != 0 || (max_u & 0x8000_0000) != 0 || max_u == 0 || init_u > max_u {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let slot: u32 = match exec.dispatcher.alloc_semaphore(init_u, max_u) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.SEMAPHORE_ALL_ACCESS } else { a0.to_u32() }
+    match exec.handles.create_object_with_handle(.Semaphore, slot.to_u64(), 0, false, access, a3.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, slot.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtReleaseSemaphore(handle, release_count) -> value0 = previous_count
+pub fn mgr_ke_release_semaphore(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    // Live Windows 10.0.26300 (v2 auto oracle): ReleaseCount <= 0 checked BEFORE handle lookup.
+    let rel_u: u32 = a1.to_u32()
+    if rel_u == 0 || (rel_u & 0x8000_0000) != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let slot: u64 = match exec.resolve_payload(a0, .Semaphore, north_abi.types.SEMAPHORE_MODIFY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.dispatcher.semaphores[slot].release(mut exec.scheduler, rel_u) {
+        .Ok(prev) => SyscallOutcome.ok_val(prev.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtQuerySemaphore(handle, info_class, buf_len) -> value0 = waiter_count
+pub fn mgr_ke_query_semaphore(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if a1 != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a2 > 0 && a2 != 8 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let slot: u64 = match exec.resolve_payload(a0, .Semaphore, north_abi.types.SEMAPHORE_QUERY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.ok_val(exec.dispatcher.semaphores[slot].waiter_count().to_u64())
+}
+
+/// NtCreateMutant(desired_access, initial_owner, handle_attrs)
+pub fn mgr_ke_create_mutant(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let owner: u32 = if a1 != 0 { exec.current_sched_slot } else { north_ke.NO_SLOT }
+    let slot: u32 = match exec.dispatcher.alloc_mutant(owner) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.MUTANT_ALL_ACCESS } else { a0.to_u32() }
+    match exec.handles.create_object_with_handle(.Mutant, slot.to_u64(), 0, false, access, a2.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, slot.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtReleaseMutant(handle) -> value0 = previous signal count (as u64)
+pub fn mgr_ke_release_mutant(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let slot: u64 = match exec.resolve_payload(a0, .Mutant, north_abi.types.SYNCHRONIZE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    match exec.dispatcher.mutants[slot].release_previous(exec.current_sched_slot, mut exec.scheduler) {
+        .Ok(prev) => SyscallOutcome.ok_val(prev.to_u32().to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtQueryMutant(handle, info_class, buf_len) -> value0 = signal_count
+pub fn mgr_ke_query_mutant(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    // Live Windows 10.0.26300 (v1 auto oracle): class 1 (MutantOwnerInformation) requires 16 B before handle lookup.
+    if a1 == 1 {
+        if a2 != 16 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+        }
+        let _: u64 = match exec.resolve_payload(a0, .Mutant, north_abi.types.MUTANT_QUERY_STATE) {
+            .Ok(s) => s
+            .Err(e) => return SyscallOutcome.status_only(e)
+        }
+        return SyscallOutcome.ok_val(0)
+    }
+    if a1 != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a2 > 0 && a2 != 8 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let slot: u64 = match exec.resolve_payload(a0, .Mutant, north_abi.types.MUTANT_QUERY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    SyscallOutcome.ok_val(exec.dispatcher.mutants[slot].signal_count().to_u32().to_u64())
+}
+
+/// NtCreateTimer / NtCreateTimer2(desired_access, timer_type, is_timer2, handle_attrs)
+/// Live Windows 10.0.26300: invalid TimerType (> 1) returns STATUS_INVALID_PARAMETER_4 (0xC00000F2).
+pub fn mgr_ke_create_timer(mut exec: Executive, a0: u64, a1: u64, is_timer2: bool, a3: u64) -> SyscallOutcome {
+    if a1 > 1 {
+        return SyscallOutcome.status_only(0xC000_00F2)
+    }
+    let slot: u32 = match exec.dispatcher.alloc_timer(a1.to_u32(), is_timer2) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let access: u32 = if a0 == 0 { north_abi.types.TIMER_ALL_ACCESS } else { a0.to_u32() }
+    match exec.handles.create_object_with_handle(.Timer, slot.to_u64(), 0, false, access, a3.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, slot.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtSetTimer(handle, due_in_ticks, period_ticks) -> value0 = previous state
+pub fn mgr_ke_set_timer(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let slot: u64 = match exec.resolve_payload(a0, .Timer, north_abi.types.TIMER_MODIFY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let now: u64 = exec.clock.query_system_time()
+    let t: north_ke.Timer = exec.dispatcher.timers[slot]
+    let res: Result<bool, u32> = north_ke.Timer.set_relative(mut t, now, a1, a2)
+    exec.dispatcher.timers[slot] = t
+    match res {
+        .Ok(prev) => SyscallOutcome.ok_val(if prev { 1 } else { 0 })
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtSetTimer2(handle, due_in_ticks, period_ticks, tolerable_delay_ticks)
+pub fn mgr_ke_set_timer2(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let slot: u64 = match exec.resolve_payload(a0, .Timer, north_abi.types.TIMER_MODIFY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let now: u64 = exec.clock.query_system_time()
+    match exec.dispatcher.timers[slot].set_timer2(now, a1, a2, a3) {
+        .Ok(prev) => SyscallOutcome.ok_val(if prev { 1 } else { 0 })
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtCancelTimer / NtCancelTimer2(handle) -> value0 = was_armed (0/1)
+pub fn mgr_ke_cancel_timer(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let slot: u64 = match exec.resolve_payload(a0, .Timer, north_abi.types.TIMER_MODIFY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let was_armed: bool = exec.dispatcher.timers[slot].is_armed()
+    let _ = exec.dispatcher.timers[slot].cancel()
+    SyscallOutcome.ok_val(if was_armed { 1 } else { 0 })
+}
+
+/// NtQueryTimer(handle, info_class, buf_len) -> value0 = remaining_ticks, value1 = is_armed
+pub fn mgr_ke_query_timer(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if a1 != 0 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a2 > 0 && a2 != 16 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let slot: u64 = match exec.resolve_payload(a0, .Timer, north_abi.types.TIMER_QUERY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let now: u64 = exec.clock.query_system_time()
+    let rem: u64 = exec.dispatcher.timers[slot].remaining_ticks(now)
+    let armed: u64 = if exec.dispatcher.timers[slot].is_armed() { 1 } else { 0 }
+    SyscallOutcome.ok_vals(rem, armed)
+}
+
+/// Helper: convert an object handle into a north_ke.WaitObjectRef.
+priv fn exec_wait_ref(exec: Executive, handle: u64) -> Result<north_ke.WaitObjectRef, u32> {
+    let insp: north_ob.HandleInspect = exec.handles.inspect_handle(handle)?
+    let pid: u64 = exec.handles.object_payload_id(insp.object_id)?
+    match insp.object_type {
+        .Event => .Ok(north_ke.WaitObjectRef.event(pid.to_u32()))
+        .Semaphore => .Ok(north_ke.WaitObjectRef.semaphore(pid.to_u32()))
+        .Mutant => .Ok(north_ke.WaitObjectRef.mutant(pid.to_u32()))
+        .Timer => .Ok(north_ke.WaitObjectRef.timer(pid.to_u32()))
+        _ => .Err(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+}
+
+/// NtWaitForSingleObject(handle, alertable, timeout_ticks)
+pub fn mgr_ke_wait_single(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let insp: north_ob.HandleInspect = match exec.handles.inspect_handle(a0) {
+        .Ok(i) => i
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let pid: u64 = match exec.handles.object_payload_id(insp.object_id) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let now: u64 = exec.clock.query_system_time()
+    let st: u32 = match insp.object_type {
+        .Event => exec.dispatcher.events[pid].wait_timeout(mut exec.scheduler, now, a2, a1 != 0)
+        .Semaphore => exec.dispatcher.semaphores[pid].wait(mut exec.scheduler)
+        .Mutant => exec.dispatcher.mutants[pid].wait(mut exec.scheduler)
+        .Timer => exec.dispatcher.timers[pid].wait(mut exec.scheduler)
+        _ => north_abi.status.STATUS_OBJECT_TYPE_MISMATCH
+    }
+    SyscallOutcome.status_only(st)
+}
+
+/// NtWaitForMultipleObjects(count, wait_type, alertable, timeout_ticks, h0, h1)
+pub fn mgr_ke_wait_multiple(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> SyscallOutcome {
+    let count: u64 = a0
+    if count == 0 || count > 64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER_1)
+    }
+    if count > 2 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let refs: [north_ke.WaitObjectRef; 2] = [north_ke.WaitObjectRef.none(), north_ke.WaitObjectRef.none()]
+    match exec_wait_ref(exec, a4) {
+        .Ok(r) => refs[0] = r
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if count == 2 {
+        match exec_wait_ref(exec, a5) {
+            .Ok(r) => refs[1] = r
+            .Err(e) => return SyscallOutcome.status_only(e)
+        }
+    }
+    let now: u64 = exec.clock.query_system_time()
+    let st: u32 = north_ke.wait_for_multiple_objects(
+        mut exec.dispatcher,
+        mut exec.scheduler,
+        mut exec.multiwait,
+        refs[..count],
+        a1.to_u32(),
+        a2 != 0,
+        now,
+        a3,
+    )
+    SyscallOutcome.status_only(st)
+}
+
+/// NtSignalAndWaitForSingleObject(signal_handle, wait_handle, alertable, timeout_ticks)
+pub fn mgr_ke_signal_and_wait(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let sig_ref: north_ke.WaitObjectRef = match exec_wait_ref(exec, a0) {
+        .Ok(r) => r
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let wait_ref: north_ke.WaitObjectRef = match exec_wait_ref(exec, a1) {
+        .Ok(r) => r
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let now: u64 = exec.clock.query_system_time()
+    let st: u32 = north_ke.signal_and_wait_for_single_object(
+        mut exec.dispatcher,
+        mut exec.scheduler,
+        sig_ref,
+        wait_ref,
+        a2 != 0,
+        now,
+        a3,
+    )
+    SyscallOutcome.status_only(st)
+}
+
+/// NtYieldExecution()
+pub fn mgr_ke_yield(mut exec: Executive) -> SyscallOutcome {
+    match exec.scheduler.yield_current() {
+        .Ok(next_slot) => {
+            exec.current_sched_slot = next_slot
+            SyscallOutcome.ok_val(next_slot.to_u64())
+        }
+        .Err(st) => SyscallOutcome.status_only(st)
+    }
+}
+
+/// NtDelayExecution(alertable, delay_ticks)
+pub fn mgr_ke_delay(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let now: u64 = exec.clock.query_system_time()
+    let st: u32 = exec.scheduler.delay_current(now, a1, a0 != 0)
+    SyscallOutcome.status_only(st)
+}
+
+/// NtAlertThread(thread_handle)
+pub fn mgr_ke_alert_thread(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let (tid, granted) = match exec.resolve_thread_access(a0) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let st: u32 = exec.threads.alert(tid, granted)
+    if st == north_abi.status.STATUS_SUCCESS {
+        let _ = exec.scheduler.alert(exec.current_sched_slot)
+    }
+    SyscallOutcome.status_only(st)
+}
+
+/// NtTestAlert()
+pub fn mgr_ke_test_alert(mut exec: Executive) -> SyscallOutcome {
+    let st: u32 = exec.scheduler.test_alert(exec.current_sched_slot)
+    let _ = exec.threads.test_alert(exec.current_tid)
+    SyscallOutcome.status_only(st)
+}
+
+/// NtAllocateLocallyUniqueId() -> value0 = low, value1 = high
+pub fn mgr_ke_alloc_luid(mut exec: Executive) -> SyscallOutcome {
+    match exec.luids.allocate() {
+        .Ok(luid) => SyscallOutcome.ok_vals(luid.low_part.to_u64(), luid.high_part.to_u32().to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtAddAtom(name_len, _, _, _, _, _, in_buf) -> value0 = atom_id
+pub fn mgr_ke_add_atom(mut exec: Executive, a0: u64, in_buf: [u8]) -> SyscallOutcome {
+    let n: u64 = if a0 <= in_buf.len() { a0 } else { return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER) }
+    match exec.atoms.add(in_buf[..n]) {
+        .Ok(id) => SyscallOutcome.ok_val(id.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtFindAtom(name_len, _, _, _, _, _, in_buf) -> value0 = atom_id
+pub fn mgr_ke_find_atom(exec: Executive, a0: u64, in_buf: [u8]) -> SyscallOutcome {
+    let n: u64 = if a0 <= in_buf.len() { a0 } else { return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER) }
+    match exec.atoms.find(in_buf[..n]) {
+        .Ok(id) => SyscallOutcome.ok_val(id.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtDeleteAtom(atom_id)
+pub fn mgr_ke_delete_atom(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(exec.atoms.delete(a0.to_u16()))
+}
+
+/// NtQuerySystemTime() -> value0 = time_100ns
+pub fn mgr_ke_query_system_time(exec: Executive) -> SyscallOutcome {
+    SyscallOutcome.ok_val(exec.clock.query_system_time())
+}
+
+/// NtSetSystemTime(new_time_100ns) -> value0 = previous time
+pub fn mgr_ke_set_system_time(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let prev: u64 = exec.clock.set_system_time(a0)
+    SyscallOutcome.ok_val(prev)
+}
+
+/// NtQueryPerformanceCounter() -> value0 = counter, value1 = frequency
+pub fn mgr_ke_query_perf_counter(exec: Executive) -> SyscallOutcome {
+    let (cnt, freq) = exec.clock.query_performance_counter()
+    SyscallOutcome.ok_vals(cnt, freq)
+}
+
+/// NtQueryDebugFilterState(component_id, level) -> value0 = enabled (0/1)
+pub fn mgr_ke_query_debug_filter(exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    match exec.debug_filters.query(a0.to_u32(), a1.to_u32()) {
+        .Ok(en) => SyscallOutcome.ok_val(if en { 1 } else { 0 })
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtSetDebugFilterState(component_id, level, enabled)
+pub fn mgr_ke_set_debug_filter(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(exec.debug_filters.set(a0.to_u32(), a1.to_u32(), a2 != 0))
+}
+
+/// NtRaiseHardError(error_status, num_params, valid_response_options)
+pub fn mgr_ke_raise_hard_error(a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    match north_ke.validate_hard_error(a0.to_u32(), a1.to_u32(), a2.to_u32()) {
+        .Ok(resp) => SyscallOutcome.ok_val(resp.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// NtGetCurrentProcessorNumber() -> value0 = cpu_id
+pub fn mgr_ke_get_current_processor(exec: Executive) -> SyscallOutcome {
+    SyscallOutcome.ok_val(exec.cpu_id.to_u64())
+}
+
+// =========================================================================
+// Additional Ke (37) and Ex (17) syscalls — 54 total
+// =========================================================================
+
+/// Shared helper for NtOpen{Event,Mutant,Semaphore,Timer,KeyedEvent}.
+/// Honors NT-KE-0103, NT-KE-0105, NT-KE-0107:
+/// - missing object name returns STATUS_OBJECT_NAME_NOT_FOUND before access checks
+/// - type mismatch returns STATUS_OBJECT_TYPE_MISMATCH
+/// - zero desired access or disallowed access bits (e.g. Mutant 0x2) return STATUS_ACCESS_DENIED
+priv fn open_named_ke_object(
+    mut exec: Executive,
+    desired_access: u32,
+    root_dir: u64,
+    obj_attrs: u32,
+    expected_type: north_ob.ObjectType,
+    allowed_mask: u32,
+    name_bytes: [u8],
+) -> SyscallOutcome {
+    let path: north_ob.FixedPath = match ascii_bytes_to_ob_path(name_bytes) {
+        .Ok(p) => p
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let lr: north_ob.LookupResult = exec.ob_ns.lookup_named_object(exec.handles, root_dir, path, obj_attrs)
+    if lr.status != north_abi.status.STATUS_SUCCESS {
+        return SyscallOutcome.status_only(lr.status)
+    }
+    if lr.object_type != expected_type {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_TYPE_MISMATCH)
+    }
+    if desired_access == 0u32 || (desired_access & ~allowed_mask) != 0u32 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_DENIED)
+    }
+    match exec.handles.open_handle(lr.object_id, desired_access, 0u32) {
+        .Ok(h) => SyscallOutcome.ok_val(h)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x0005 SYS_NT_CALLBACK_RETURN(output, length, status)
+pub fn mgr_ke_callback_return(a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if a1 > 0u64 && a0 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let _ = a2
+    // No active kernel-to-user callout frame on a freestanding syscall return.
+    SyscallOutcome.status_only(north_abi.status.STATUS_UNSUCCESSFUL)
+}
+
+/// 0x001a SYS_NT_WAIT_FOR_MULTIPLE_OBJECTS32(count, wait_type, alertable, timeout_ticks, h0_32, h1_32)
+/// NT-KE-0068: shares blocking wait implementation with 64-bit variant; zero count -> STATUS_INVALID_PARAMETER_1.
+pub fn mgr_ke_wait_multiple32(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> SyscallOutcome {
+    let count: u64 = a0
+    if count == 0u64 || count > north_ke.MAXIMUM_WAIT_OBJECTS {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER_1)
+    }
+    if count > 2u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let h0: u64 = a4 & 0xFFFF_FFFFu64
+    let h1: u64 = a5 & 0xFFFF_FFFFu64
+    mgr_ke_wait_multiple(mut exec, count, a1, a2, a3, h0, h1)
+}
+
+/// 0x002d SYS_NT_SET_EVENT_BOOST_PRIORITY(event_handle) -> value0 = previous state, value1 = woken count
+pub fn mgr_ke_set_event_boost_priority(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    let slot: u64 = match exec.resolve_payload(a0, .Event, north_abi.types.EVENT_MODIFY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let res: (bool, u32) = exec.dispatcher.events[slot].set_boost(mut exec.scheduler, 2u8)
+    let _ = north_ke.complete_multiwait_wakeups(mut exec.dispatcher, exec.scheduler, mut exec.multiwait)
+    SyscallOutcome.ok_vals(if res.0 { 1u64 } else { 0u64 }, res.1.to_u64())
+}
+
+/// 0x0040 SYS_NT_OPEN_EVENT(desired_access, root_dir, obj_attrs, name_bytes)
+pub fn mgr_ke_open_event(mut exec: Executive, a0: u64, a1: u64, a2: u64, name_bytes: [u8]) -> SyscallOutcome {
+    open_named_ke_object(mut exec, a0.to_u32(), a1, a2.to_u32(), .Event, north_abi.types.EVENT_ALL_ACCESS, name_bytes)
+}
+
+/// 0x0043 SYS_NT_CONTINUE(context_record_ptr, test_alert) — NT-KE-0061
+pub fn mgr_ke_continue(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    if a0 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    if (a0 & 15u64) != 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_DATATYPE_MISALIGNMENT)
+    }
+    if a1 != 0u64 {
+        return SyscallOutcome.status_only(exec.scheduler.test_alert(exec.current_sched_slot))
+    }
+    SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+}
+
+/// 0x00a5 SYS_NT_CONTINUE_EX(context_record_ptr, continue_arg) — NT-KE-0061
+pub fn mgr_ke_continue_ex(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    if a0 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    if (a0 & 15u64) != 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_DATATYPE_MISALIGNMENT)
+    }
+    if a1 == 1u64 {
+        return SyscallOutcome.status_only(exec.scheduler.test_alert(exec.current_sched_slot))
+    }
+    SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+}
+
+/// 0x00a6 SYS_NT_CONVERT_BETWEEN_AUXILIARY_COUNTER_AND_PERFORMANCE_COUNTER(to_aux, in_val_ptr, out_val_ptr, conv_err_ptr)
+pub fn mgr_ke_convert_aux_perf_counter(exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    if a1 == 0u64 || a2 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let _ = a3
+    if exec.clock.aux_frequency_hz == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_NOT_SUPPORTED)
+    }
+    let converted: u64 = if a0 != 0u64 {
+        (a1 * exec.clock.aux_frequency_hz) / exec.clock.frequency_hz
+    } else {
+        (a1 * exec.clock.frequency_hz) / exec.clock.aux_frequency_hz
+    }
+    SyscallOutcome.ok_vals(converted, 0u64)
+}
+
+/// 0x00a8 SYS_NT_CREATE_CPU_PARTITION(out_handle_ptr, desired_access, flags)
+pub fn mgr_ke_create_cpu_partition(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let r: north_misc.system_ext.ExtHandleResult = north_misc.system_ext.create_partition(
+        mut exec.sys_ext, a0 != 0u64, 0u64, a1.to_u32(), a2.to_u32()
+    )
+    SyscallOutcome.with_bytes(r.status, 0u64, r.handle, 0u64)
+}
+
+/// 0x00b0 SYS_NT_CREATE_EVENT_PAIR (retired on modern Windows x64 — NT-KE-0081)
+pub fn mgr_ke_event_pair_retired() -> SyscallOutcome {
+    SyscallOutcome.status_only(north_abi.status.STATUS_NOT_IMPLEMENTED)
+}
+
+/// 0x00b1 SYS_NT_CREATE_IR_TIMER(out_handle_ptr, desired_access, handle_attrs)
+pub fn mgr_ke_create_ir_timer(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if a0 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let slot: u32 = match exec.dispatcher.alloc_timer(north_ke.TIMER_TYPE_SYNCHRONIZATION, false) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    let access: u32 = if a1 == 0u64 { north_abi.types.TIMER_ALL_ACCESS } else { a1.to_u32() }
+    match exec.handles.create_object_with_handle(.Timer, slot.to_u64(), 0u64, false, access, a2.to_u32()) {
+        .Ok((_, h)) => SyscallOutcome.ok_vals(h, slot.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x00c3 SYS_NT_CREATE_PROFILE_EX(out_handle_ptr, source, range_size, group_affinity_mask)
+pub fn mgr_ke_create_profile_ex(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    if a3 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let r: north_misc.system_ext.ExtHandleResult = north_misc.system_ext.create_profile(
+        mut exec.sys_ext, a0 != 0u64, a1.to_u32(), a2
+    )
+    SyscallOutcome.with_bytes(r.status, 0u64, r.handle, 0u64)
+}
+
+/// 0x00f3 SYS_NT_FLUSH_PROCESS_WRITE_BUFFERS()
+pub fn mgr_ke_flush_process_write_buffers(mut exec: Executive) -> SyscallOutcome {
+    std.sync.fence(.SeqCst)
+    SyscallOutcome.status_only(north_misc.system_ext.flush_write_buffer(mut exec.sys_ext))
+}
+
+/// 0x00fd SYS_NT_GET_CURRENT_PROCESSOR_NUMBER_EX(proc_number_ptr, mut out_buf)
+pub fn mgr_ke_get_current_processor_ex(exec: Executive, a0: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    if a0 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let cpu: u8 = exec.cpu_id.to_u8()
+    let written: u64 = 0u64
+    if out_buf.len() >= 4u64 {
+        out_buf[0] = 0u8
+        out_buf[1] = 0u8
+        out_buf[2] = cpu
+        out_buf[3] = 0u8
+        written = 4u64
+    }
+    SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, written, 0u64, exec.cpu_id.to_u64())
+}
+
+/// 0x0126 SYS_NT_OPEN_CPU_PARTITION(out_handle_ptr, partition_handle, desired_access)
+pub fn mgr_ke_open_cpu_partition(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let r: north_misc.system_ext.ExtHandleResult = north_misc.system_ext.open_partition(
+        exec.sys_ext, a0 != 0u64, a1, a2.to_u32()
+    )
+    SyscallOutcome.with_bytes(r.status, 0u64, r.handle, 0u64)
+}
+
+/// 0x012e SYS_NT_OPEN_KEYED_EVENT(desired_access, root_dir, obj_attrs, name_bytes) — NT-KE-0025
+pub fn mgr_ke_open_keyed_event(mut exec: Executive, a0: u64, a1: u64, a2: u64, name_bytes: [u8]) -> SyscallOutcome {
+    open_named_ke_object(mut exec, a0.to_u32(), a1, a2.to_u32(), .KeyedEvent, 0x001F_0003u32, name_bytes)
+}
+
+/// 0x012f SYS_NT_OPEN_MUTANT(desired_access, root_dir, obj_attrs, name_bytes) — NT-KE-0105
+/// Disallows low bit 0x2 (MUTANT_ALL_ACCESS = 0x001F_0001).
+pub fn mgr_ke_open_mutant(mut exec: Executive, a0: u64, a1: u64, a2: u64, name_bytes: [u8]) -> SyscallOutcome {
+    open_named_ke_object(mut exec, a0.to_u32(), a1, a2.to_u32(), .Mutant, north_abi.types.MUTANT_ALL_ACCESS, name_bytes)
+}
+
+/// 0x0136 SYS_NT_OPEN_SEMAPHORE(desired_access, root_dir, obj_attrs, name_bytes) — NT-KE-0107
+pub fn mgr_ke_open_semaphore(mut exec: Executive, a0: u64, a1: u64, a2: u64, name_bytes: [u8]) -> SyscallOutcome {
+    open_named_ke_object(mut exec, a0.to_u32(), a1, a2.to_u32(), .Semaphore, north_abi.types.SEMAPHORE_ALL_ACCESS, name_bytes)
+}
+
+/// 0x013a SYS_NT_OPEN_TIMER(desired_access, root_dir, obj_attrs, name_bytes) — NT-KE-0107
+pub fn mgr_ke_open_timer(mut exec: Executive, a0: u64, a1: u64, a2: u64, name_bytes: [u8]) -> SyscallOutcome {
+    open_named_ke_object(mut exec, a0.to_u32(), a1, a2.to_u32(), .Timer, north_abi.types.TIMER_ALL_ACCESS, name_bytes)
+}
+
+/// 0x0149 SYS_NT_QUERY_AUXILIARY_COUNTER_FREQUENCY(out_freq_ptr)
+pub fn mgr_ke_query_aux_counter_frequency(exec: Executive, a0: u64) -> SyscallOutcome {
+    if a0 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    if exec.clock.aux_frequency_hz == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_NOT_SUPPORTED)
+    }
+    SyscallOutcome.ok_val(exec.clock.aux_frequency_hz)
+}
+
+/// 0x0154 SYS_NT_QUERY_INFORMATION_CPU_PARTITION(handle, info_class, buf_ptr, buf_len, mut out_buf)
+pub fn mgr_ke_query_info_cpu_partition(exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    if a1 != 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a2 == 0u64 && a3 > 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let (st, pages) = north_misc.system_ext.query_partition(exec.sys_ext, a0, a3)
+    if st != north_abi.status.STATUS_SUCCESS {
+        return SyscallOutcome.status_only(st)
+    }
+    let written: u64 = if exec_write_u64_le(mut out_buf, 0u64, pages) { 8u64 } else { 0u64 }
+    SyscallOutcome.with_bytes(st, written, pages, 0u64)
+}
+
+/// 0x015d SYS_NT_QUERY_INTERVAL_PROFILE(profile_source, out_interval_ptr)
+pub fn mgr_ke_query_interval_profile(exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    if a1 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    if a0 > 32u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    SyscallOutcome.ok_val(exec.sys_ext.profile_interval_100ns.to_u64())
+}
+
+/// 0x016f SYS_NT_QUERY_TIMER_RESOLUTION(max_ptr, min_ptr, current_ptr, mut out_buf) — NT-KE-0056
+pub fn mgr_ke_query_timer_resolution(exec: Executive, a0: u64, a1: u64, a2: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    if a0 == 0u64 || a1 == 0u64 || a2 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let written: u64 = 0u64
+    if out_buf.len() >= 12u64 {
+        let _ = exec_write_u32_le(mut out_buf, 0u64, exec.clock.max_resolution_100ns)
+        let _ = exec_write_u32_le(mut out_buf, 4u64, exec.clock.min_resolution_100ns)
+        let _ = exec_write_u32_le(mut out_buf, 8u64, exec.clock.current_resolution_100ns)
+        written = 12u64
+    }
+    SyscallOutcome.with_bytes(
+        north_abi.status.STATUS_SUCCESS,
+        written,
+        exec.clock.current_resolution_100ns.to_u64(),
+        exec.clock.min_resolution_100ns.to_u64(),
+    )
+}
+
+/// 0x0174 SYS_NT_RAISE_EXCEPTION(exception_record_ptr, context_record_ptr, first_chance) — NT-KE-0061
+pub fn mgr_ke_raise_exception(a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if a0 == 0u64 || a1 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    if (a0 & 7u64) != 0u64 || (a1 & 15u64) != 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_DATATYPE_MISALIGNMENT)
+    }
+    let _ = a2
+    // No attached user debugger or SEH frame handler in this executive path.
+    SyscallOutcome.status_only(north_abi.status.STATUS_UNSUCCESSFUL)
+}
+
+/// 0x01a1 SYS_NT_SET_EVENT_EX(event_handle, info_class, info_len)
+pub fn mgr_ke_set_event_ex(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let slot: u64 = match exec.resolve_payload(a0, .Event, north_abi.types.EVENT_MODIFY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 > 1u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a2 != 0u64 && a2 != 4u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let res: (bool, u32) = if a1 == 1u64 {
+        exec.dispatcher.events[slot].set_boost(mut exec.scheduler, 2u8)
+    } else {
+        exec.dispatcher.events[slot].set_previous(mut exec.scheduler)
+    }
+    let _ = north_ke.complete_multiwait_wakeups(mut exec.dispatcher, exec.scheduler, mut exec.multiwait)
+    SyscallOutcome.ok_vals(if res.0 { 1u64 } else { 0u64 }, res.1.to_u64())
+}
+
+/// 0x01a4 SYS_NT_SET_IR_TIMER(timer_handle, due_in_ticks, _reserved)
+pub fn mgr_ke_set_ir_timer(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let _ = a2
+    mgr_ke_set_timer(mut exec, a0, a1, 0u64)
+}
+
+/// 0x01a5 SYS_NT_SET_INFORMATION_CPU_PARTITION(handle, info_class, pages_delta, info_len)
+pub fn mgr_ke_set_info_cpu_partition(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let (st, ret) = north_misc.system_ext.manage_partition(mut exec.sys_ext, a0, a1.to_u32(), a3, a2)
+    SyscallOutcome.with_bytes(st, 0u64, ret, 0u64)
+}
+
+/// 0x01b5 SYS_NT_SET_LDT_ENTRIES (unsupported on x86-64 long mode)
+pub fn mgr_ke_set_ldt_entries() -> SyscallOutcome {
+    SyscallOutcome.status_only(north_abi.status.STATUS_NOT_IMPLEMENTED)
+}
+
+/// 0x01c1 SYS_NT_SET_TIMER_EX(timer_handle, info_class, info_len, due_in_ticks, period_ticks, tolerable_delay) — NT-KE-0097
+pub fn mgr_ke_set_timer_ex(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> SyscallOutcome {
+    let slot: u64 = match exec.resolve_payload(a0, .Timer, north_abi.types.TIMER_MODIFY_STATE) {
+        .Ok(s) => s
+        .Err(e) => return SyscallOutcome.status_only(e)
+    }
+    if a1 != 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a2 < 16u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    let now: u64 = exec.clock.query_system_time()
+    let t: north_ke.Timer = exec.dispatcher.timers[slot]
+    t.tolerable_delay_ticks = a5
+    let res: Result<bool, u32> = north_ke.Timer.set_relative(mut t, now, a3, a4)
+    exec.dispatcher.timers[slot] = t
+    match res {
+        .Ok(prev) => SyscallOutcome.ok_val(if prev { 1u64 } else { 0u64 })
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x01c2 SYS_NT_SET_TIMER_RESOLUTION(desired_100ns, set_resolution, actual_out_ptr) — NT-KE-0056
+pub fn mgr_ke_set_timer_resolution(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if a2 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let actual: u32 = exec.clock.set_timer_resolution(a0.to_u32(), a1 != 0u64)
+    SyscallOutcome.ok_val(actual.to_u64())
+}
+
+/// 0x01e3 SYS_NT_WAIT_FOR_ALERT_BY_THREAD_ID(address, timeout_ticks)
+pub fn mgr_ke_wait_for_alert_by_tid(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    if a0 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let cur: u32 = exec.current_sched_slot
+    if exec.scheduler.test_alert(cur) == north_ke.STATUS_ALERTED {
+        return SyscallOutcome.status_only(north_ke.STATUS_ALERTED)
+    }
+    if a1 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_TIMEOUT)
+    }
+    let now: u64 = exec.clock.query_system_time()
+    let deadline: u64 = if a1 == north_ke.NO_DEADLINE || a1 > (north_ke.NO_DEADLINE - 1u64 - now) {
+        north_ke.NO_DEADLINE
+    } else {
+        now + a1
+    }
+    match exec.scheduler.block_current_with_deadline(deadline, true) {
+        .Ok(_) => SyscallOutcome.status_only(north_abi.status.STATUS_PENDING)
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+// =========================================================================
+// Ex (17) syscalls
+// =========================================================================
+
+/// 0x0001 SYS_NT_WORKER_FACTORY_WORKER_READY(wf_handle)
+pub fn mgr_ke_wf_worker_ready(exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.release_worker_factory_worker(exec.sys_ext, a0))
+}
+
+/// 0x0069 SYS_NT_ADD_ATOM_EX(name_len, flags, in_buf)
+pub fn mgr_ke_add_atom_ex(mut exec: Executive, a0: u64, a1: u64, in_buf: [u8]) -> SyscallOutcome {
+    if a0 > in_buf.len() {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    match exec.atoms.add_ex(in_buf[..a0], a1.to_u8()) {
+        .Ok(id) => SyscallOutcome.ok_val(id.to_u64())
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x00f0 SYS_NT_FLUSH_INSTALL_UI_LANGUAGE(lang_id, flags)
+pub fn mgr_ke_flush_install_ui_lang(mut exec: Executive, a0: u64, a1: u64) -> SyscallOutcome {
+    let _ = a1
+    SyscallOutcome.status_only(north_misc.system_ext.commit_ui_language(mut exec.sys_ext, a0.to_u16()))
+}
+
+/// 0x00ff SYS_NT_GET_MUI_REGISTRY_INFO(flags, buf_len_ptr, buf_ptr, mut out_buf)
+pub fn mgr_ke_get_mui_registry_info(exec: Executive, a0: u64, a1: u64, a2: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    let (st, sz) = north_misc.system_ext.get_mui_registry_info(exec.sys_ext, a0.to_u32(), a1 != 0u64, a2 != 0u64)
+    if st != north_abi.status.STATUS_SUCCESS {
+        return SyscallOutcome.status_only(st)
+    }
+    let written: u64 = 0u64
+    if out_buf.len() >= 16u64 {
+        let _ = exec_write_u32_le(mut out_buf, 0u64, 16u32)
+        let _ = exec_write_u32_le(mut out_buf, 4u64, 1u32)
+        let _ = exec_write_u32_le(mut out_buf, 8u64, exec.sys_ext.default_ui_lang.to_u32())
+        let _ = exec_write_u32_le(mut out_buf, 12u64, exec.sys_ext.install_ui_lang.to_u32())
+        written = 16u64
+    }
+    SyscallOutcome.with_bytes(st, written, sz.to_u64(), 0u64)
+}
+
+/// 0x0102 SYS_NT_GET_NLS_SECTION_PTR(section_type, section_data, context_data, out_section_ptr)
+pub fn mgr_ke_get_nls_section_ptr(a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    if a3 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    if a0 > 12u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_PARAMETER)
+    }
+    let _ = a1
+    let _ = a2
+    SyscallOutcome.status_only(north_abi.status.STATUS_OBJECT_NAME_NOT_FOUND)
+}
+
+/// 0x0108 SYS_NT_INITIALIZE_NLS_FILES(base_addr_ptr, default_lcid_ptr, default_casing_size_ptr)
+pub fn mgr_ke_init_nls_files(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if a0 == 0u64 || a1 == 0u64 || a2 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    SyscallOutcome.ok_vals(exec.sys_ext.system_locale.to_u64(), 0u64)
+}
+
+/// 0x0152 SYS_NT_QUERY_INFORMATION_ATOM(atom, info_class, buf_ptr, buf_len, mut out_buf) — NT-KE-0028
+pub fn mgr_ke_query_info_atom(exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    if a1 != 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a2 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let eff_len: u64 = if a3 > 0u64 { a3 } else { out_buf.len() }
+    let (st, n) = exec.atoms.query_basic_info(a0.to_u16(), eff_len, mut out_buf)
+    SyscallOutcome.with_bytes(st, if st == north_abi.status.STATUS_SUCCESS { n } else { 0u64 }, n, 0u64)
+}
+
+/// 0x015b SYS_NT_QUERY_INFORMATION_WORKER_FACTORY(handle, info_class, buf_ptr, buf_len, mut out_buf)
+pub fn mgr_ke_query_info_worker_factory(exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    if a1 != 0u64 && a1 != 7u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a2 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    if a3 < 16u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    for i in 0u64..north_misc.system_ext.MAX_WORKER_FACTORIES {
+        let wf = exec.sys_ext.worker_factories[i]
+        if wf.used && wf.handle == a0 {
+            let written: u64 = 0u64
+            if out_buf.len() >= 16u64 {
+                let _ = exec_write_u32_le(mut out_buf, 0u64, wf.min_threads)
+                let _ = exec_write_u32_le(mut out_buf, 4u64, wf.max_threads)
+                let _ = exec_write_u32_le(mut out_buf, 8u64, if wf.shutdown { 1u32 } else { 0u32 })
+                let _ = exec_write_u32_le(mut out_buf, 12u64, 0u32)
+                written = 16u64
+            }
+            return SyscallOutcome.with_bytes(north_abi.status.STATUS_SUCCESS, written, wf.min_threads.to_u64(), wf.max_threads.to_u64())
+        }
+    }
+    SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_HANDLE)
+}
+
+/// 0x016d SYS_NT_QUERY_SYSTEM_ENVIRONMENT_VALUE_EX(name_present, out_present, name_hash, _attrs) — NT-KE-0056
+pub fn mgr_ke_query_sysenv_ex(exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    let _ = a3
+    if (exec.sys_ext.privileges & north_misc.system_ext.PRIV_SYSTEM_ENVIRONMENT) == 0u32 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    let r: north_misc.system_ext.ValueQueryResult = north_misc.system_ext.query_system_environment_value(
+        exec.sys_ext, a0 != 0u64, a1 != 0u64, a2
+    )
+    SyscallOutcome.with_bytes(r.status, 0u64, r.value, r.length.to_u64())
+}
+
+/// 0x016e SYS_NT_QUERY_SYSTEM_INFORMATION_EX(class_id, in_ptr, in_len, out_ptr, out_len, mut out_buf) — NT-KE-0056
+pub fn mgr_ke_query_system_info_ex(exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, mut out_buf: [u8]) -> SyscallOutcome {
+    if a2 > 0u64 && a1 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let eff_len: u64 = if a4 > 0u64 { a4 } else { out_buf.len() }
+    let res: north_misc.system_info.SysInfoResult = north_misc.system_info.query_system_information(
+        a0.to_u32(), a3, eff_len, exec.sys_snap, mut out_buf
+    )
+    // Live Windows 10.0.26300: NtQuerySystemInformationEx returns STATUS_INVALID_PARAMETER (0xC000000D)
+    // for unknown info classes (whereas NtQuerySystemInformation returns STATUS_INVALID_INFO_CLASS).
+    let st: u32 = if res.status == north_abi.status.STATUS_INVALID_INFO_CLASS {
+        north_abi.status.STATUS_INVALID_PARAMETER
+    } else {
+        res.status
+    }
+    SyscallOutcome.with_bytes(st, res.return_length.to_u64(), res.return_length.to_u64(), 0u64)
+}
+
+/// 0x019c SYS_NT_SET_DEFAULT_HARD_ERROR_PORT(port_handle)
+pub fn mgr_ke_set_default_hard_error_port(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    if (exec.sys_ext.privileges & north_misc.system_ext.PRIV_TCB) == 0u32 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+    }
+    match exec.resolve_payload(a0, .Port, 0u32) {
+        .Ok(_) => {
+            exec.debug_filters.default_hard_error_port = a0
+            SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        }
+        .Err(e) => SyscallOutcome.status_only(e)
+    }
+}
+
+/// 0x019e SYS_NT_SET_DEFAULT_UI_LANGUAGE(lang_id)
+pub fn mgr_ke_set_default_ui_lang(mut exec: Executive, a0: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.commit_ui_language(mut exec.sys_ext, a0.to_u16()))
+}
+
+/// 0x01b1 SYS_NT_SET_INFORMATION_WORKER_FACTORY(handle, info_class, value, info_len)
+pub fn mgr_ke_set_info_worker_factory(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64) -> SyscallOutcome {
+    if a1 != 2u64 && a1 != 3u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+    }
+    if a3 < 4u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+    }
+    for i in 0u64..north_misc.system_ext.MAX_WORKER_FACTORIES {
+        if exec.sys_ext.worker_factories[i].used && exec.sys_ext.worker_factories[i].handle == a0 {
+            if a1 == 2u64 {
+                exec.sys_ext.worker_factories[i].min_threads = a2.to_u32()
+            } else {
+                exec.sys_ext.worker_factories[i].max_threads = a2.to_u32()
+            }
+            return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+        }
+    }
+    SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_HANDLE)
+}
+
+/// 0x01bb SYS_NT_SET_SYSTEM_ENVIRONMENT_VALUE_EX(name_present, val_present, name_hash, val_data, val_len, val_tag)
+pub fn mgr_ke_set_sysenv_ex(mut exec: Executive, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> SyscallOutcome {
+    SyscallOutcome.status_only(north_misc.system_ext.set_system_environment_value(
+        mut exec.sys_ext, a0 != 0u64, a1 != 0u64, a2, a3, a4.to_u32(), a5.to_u32()
+    ))
+}
+
+/// 0x01bc SYS_NT_SET_SYSTEM_INFORMATION(info_class, buf_ptr, info_len) — NT-EX-0018
+pub fn mgr_ke_set_system_info(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    let cls: u32 = a0.to_u32()
+    if cls == 75u32 || cls == 80u32 {
+        if (exec.sys_ext.privileges & north_misc.system_ext.PRIV_TCB) == 0u32 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_PRIVILEGE_NOT_HELD)
+        }
+        return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+    }
+    if cls == 21u32 {
+        if a2 < 36u64 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_INFO_LENGTH_MISMATCH)
+        }
+        if a1 == 0u64 {
+            return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+        }
+        return SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+    }
+    SyscallOutcome.status_only(north_abi.status.STATUS_INVALID_INFO_CLASS)
+}
+
+/// 0x01c3 SYS_NT_SET_UUID_SEED(seed_ptr, node_lo, node_hi)
+pub fn mgr_ke_set_uuid_seed(mut exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if a0 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    exec.uuids.set_seed(a1.to_u32(), a2.to_u16())
+    SyscallOutcome.status_only(north_abi.status.STATUS_SUCCESS)
+}
+
+/// 0x01e6 SYS_NT_WAIT_FOR_WORK_VIA_WORKER_FACTORY(handle, out_ptr, timeout_ticks)
+pub fn mgr_ke_wait_for_work_wf(exec: Executive, a0: u64, a1: u64, a2: u64) -> SyscallOutcome {
+    if a1 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_ACCESS_VIOLATION)
+    }
+    let st: u32 = north_misc.system_ext.release_worker_factory_worker(exec.sys_ext, a0)
+    if st != north_abi.status.STATUS_SUCCESS {
+        return SyscallOutcome.status_only(st)
+    }
+    if a2 == 0u64 {
+        return SyscallOutcome.status_only(north_abi.status.STATUS_TIMEOUT)
+    }
+    SyscallOutcome.status_only(north_abi.status.STATUS_PENDING)
+}

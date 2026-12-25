@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// xAPIC / I/O APIC / PIT register offset constants, timer/LVT encoders,
+// calibration math, and zero-heap IRQ dispatcher slot state.
+
+namespace north_hal.apic
+
+// Local APIC MMIO offsets.
+pub const LAPIC_BASE: u64                 = 0xFEE0_0000
+pub const LAPIC_ID: u64                   = 0x020
+pub const LAPIC_VERSION: u64              = 0x030
+pub const LAPIC_TPR: u64                  = 0x080
+pub const LAPIC_EOI: u64                  = 0x0B0
+pub const LAPIC_SPURIOUS_VECTOR: u64      = 0x0F0
+pub const LAPIC_ICR_LOW: u64              = 0x300
+pub const LAPIC_ICR_HIGH: u64             = 0x310
+pub const LAPIC_LVT_TIMER: u64            = 0x320
+pub const LAPIC_LVT_LINT0: u64            = 0x350
+pub const LAPIC_LVT_LINT1: u64            = 0x360
+pub const LAPIC_LVT_ERROR: u64            = 0x370
+pub const LAPIC_TIMER_INITIAL_COUNT: u64  = 0x380
+pub const LAPIC_TIMER_CURRENT_COUNT: u64  = 0x390
+pub const LAPIC_TIMER_DIVIDE: u64         = 0x3E0
+
+pub const LAPIC_SPURIOUS_ENABLE: u32      = 1 << 8
+pub const LAPIC_LVT_MASKED: u32           = 1 << 16
+pub const LAPIC_LVT_TIMER_PERIODIC: u32   = 1 << 17
+pub const LAPIC_LVT_TIMER_TSC_DEADLINE: u32 = 1 << 18
+
+// Architectural divide configuration register (DCR) encodings.
+pub const LAPIC_TIMER_DIVIDE_BY_1: u32    = 0xB
+pub const LAPIC_TIMER_DIVIDE_BY_2: u32    = 0x0
+pub const LAPIC_TIMER_DIVIDE_BY_4: u32    = 0x1
+pub const LAPIC_TIMER_DIVIDE_BY_8: u32    = 0x2
+pub const LAPIC_TIMER_DIVIDE_BY_16: u32   = 0x3
+pub const LAPIC_TIMER_DIVIDE_BY_32: u32   = 0x8
+pub const LAPIC_TIMER_DIVIDE_BY_64: u32   = 0x9
+pub const LAPIC_TIMER_DIVIDE_BY_128: u32  = 0xA
+
+// I/O APIC MMIO offsets and redirection entry flags.
+pub const IOAPIC_BASE: u64                  = 0xFEC0_0000
+pub const IOAPIC_REGISTER_SELECT: u64       = 0x00
+pub const IOAPIC_REGISTER_WINDOW: u64       = 0x10
+pub const IOAPIC_REDIRECTION_TABLE_BASE: u32 = 0x10
+
+pub const IOAPIC_TRIGGER_LEVEL: u32         = 1 << 15
+pub const IOAPIC_POLARITY_LOW: u32          = 1 << 13
+pub const IOAPIC_MASKED: u32                = 1 << 16
+
+// Legacy 8253/8254 PIT constants.
+pub const PIT_CHANNEL0_PORT: u16            = 0x40
+pub const PIT_COMMAND_PORT: u16             = 0x43
+pub const PIT_CHANNEL0_RATE_GENERATOR: u8   = 0x34
+pub const PIT_INPUT_FREQUENCY_HZ: u32       = 1_193_182
+
+// HPET MMIO register offsets and femtosecond-per-second constant.
+pub const HPET_GENERAL_CAPS_ID: u64         = 0x000
+pub const HPET_GENERAL_CONFIG: u64          = 0x010
+pub const HPET_MAIN_COUNTER: u64            = 0x0F0
+pub const FEMTOSECONDS_PER_SECOND: u64      = 1_000_000_000_000_000
+
+// Standard timer/spurious vector defaults.
+pub const DEFAULT_TIMER_VECTOR: u8          = 0x40
+pub const DEFAULT_SPURIOUS_VECTOR: u8       = 0xFF
+pub const IRQ_SLOT_COUNT: u64               = 32
+
+pub fn lapic_register(base: u64, offset: u64) -> u64 {
+    base + offset
+}
+
+pub fn spurious_vector_value(vector: u8) -> u32 {
+    LAPIC_SPURIOUS_ENABLE | vector.to_u32()
+}
+
+pub fn lvt_timer_periodic_vector(vector: u8) -> u32 {
+    LAPIC_LVT_TIMER_PERIODIC | vector.to_u32()
+}
+
+pub fn lvt_timer_oneshot_vector(vector: u8) -> u32 {
+    vector.to_u32()
+}
+
+pub fn lvt_timer_masked_vector(vector: u8) -> u32 {
+    LAPIC_LVT_MASKED | vector.to_u32()
+}
+
+/// Convert a LAPIC DCR divide configuration code to its numeric divisor.
+pub fn timer_divisor_from_dcr(dcr: u32) -> Option<u32> {
+    match dcr & 0x0F {
+        0x0 => .Some(2)
+        0x1 => .Some(4)
+        0x2 => .Some(8)
+        0x3 => .Some(16)
+        0x8 => .Some(32)
+        0x9 => .Some(64)
+        0xA => .Some(128)
+        0xB => .Some(1)
+        _ => .None
+    }
+}
+
+pub fn ioapic_redirection_low(vector: u8, level_triggered: bool, active_low: bool) -> u32 {
+    let value = vector.to_u32()
+    if level_triggered {
+        value |= IOAPIC_TRIGGER_LEVEL
+    }
+    if active_low {
+        value |= IOAPIC_POLARITY_LOW
+    }
+    value
+}
+
+pub fn ioapic_redirection_high(destination_apic_id: u8) -> u32 {
+    destination_apic_id.to_u32() << 24
+}
+
+pub fn ioapic_redirection_register(gsi: u32) -> u32 {
+    IOAPIC_REDIRECTION_TABLE_BASE + gsi * 2
+}
+
+/// Compute the 16-bit PIT divisor for `target_hz`. Zero target returns 0 (slowest rate).
+pub fn pit_divisor(target_hz: u32) -> u16 {
+    if target_hz == 0 {
+        return 0
+    }
+    let divisor = (PIT_INPUT_FREQUENCY_HZ + target_hz / 2) / target_hz
+    if divisor == 0 {
+        1
+    } else if divisor > 65535 {
+        0
+    } else {
+        divisor.to_u16()
+    }
+}
+
+/// Extract the HPET main counter tick period (femtoseconds/tick) from
+/// the high 32 bits of the General Capabilities and ID register.
+pub fn hpet_period_fs_from_caps(caps_id: u64) -> u64 {
+    (caps_id >> 32) & 0xFFFF_FFFF
+}
+
+/// Compute LAPIC effective timer frequency in Hz given:
+/// - `lapic_ticks`: ticks counted during the calibration window
+/// - `elapsed_ns`: calibration window duration in nanoseconds
+/// Returns `.None` if `elapsed_ns == 0` or multiplication overflows.
+pub fn lapic_hz_from_elapsed_ns(lapic_ticks: u64, elapsed_ns: u64) -> Option<u64> {
+    if elapsed_ns == 0 {
+        return .None
+    }
+    // Hz = lapic_ticks * 1_000_000_000 / elapsed_ns
+    if lapic_ticks > (0xFFFF_FFFF_FFFF_FFFF / 1_000_000_000) {
+        return .None
+    }
+    let num = lapic_ticks * 1_000_000_000
+    .Some(num / elapsed_ns)
+}
+
+/// Calibrate LAPIC timer Hz from an HPET delta and tick period (femtoseconds).
+/// Returns `.None` on zero delta/period or arithmetic overflow.
+pub fn calibrate_lapic_hz_from_hpet(
+    lapic_ticks: u64,
+    hpet_delta: u64,
+    hpet_period_fs: u64,
+) -> Option<u64> {
+    if hpet_delta == 0 || hpet_period_fs == 0 {
+        return .None
+    }
+    // elapsed_ns = hpet_delta * hpet_period_fs / 1_000_000
+    if hpet_delta > (0xFFFF_FFFF_FFFF_FFFF / hpet_period_fs) {
+        return .None
+    }
+    let elapsed_fs = hpet_delta * hpet_period_fs
+    let elapsed_ns = elapsed_fs / 1_000_000
+    lapic_hz_from_elapsed_ns(lapic_ticks, elapsed_ns)
+}
+
+/// Calibrate LAPIC timer Hz from a legacy PIT delta (ticks at 1,193,182 Hz).
+/// Returns `.None` on zero PIT delta or overflow.
+pub fn calibrate_lapic_hz_from_pit(lapic_ticks: u64, pit_ticks: u64) -> Option<u64> {
+    if pit_ticks == 0 {
+        return .None
+    }
+    if lapic_ticks > (0xFFFF_FFFF_FFFF_FFFF / PIT_INPUT_FREQUENCY_HZ.to_u64()) {
+        return .None
+    }
+    .Some((lapic_ticks * PIT_INPUT_FREQUENCY_HZ.to_u64()) / pit_ticks)
+}
+
+/// Convert a calibrated LAPIC timer Hz (already divided by DCR) into the
+/// initial count value for a desired periodic tick rate `target_hz`.
+pub fn lapic_initial_count_for_hz(lapic_hz: u64, target_hz: u64) -> Option<u32> {
+    if target_hz == 0 || lapic_hz == 0 {
+        return .None
+    }
+    let count = (lapic_hz + target_hz / 2) / target_hz
+    if count == 0 {
+        return .Some(1)
+    }
+    if count > 0xFFFF_FFFF {
+        return .None
+    }
+    .Some(count.to_u32())
+}
+
+/// Zero-heap IRQ dispatcher slot tracking state.
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct IrqDispatcherState {
+    pub vector_base: u8
+    pub spurious_vector: u8
+    pub timer_vector: u8
+    pub last_vector: u8
+    pub pending_eoi_count: u32
+    pub timer_ticks: u64
+    pub total_irqs: u64
+    pub total_eois: u64
+    pub spurious_count: u64
+    pub slot_hits: [u32; 32]
+}
+
+pub fn IrqDispatcherState.new(vector_base: u8, timer_vector: u8, spurious_vector: u8) -> IrqDispatcherState {
+    IrqDispatcherState {
+        vector_base,
+        spurious_vector,
+        timer_vector,
+        last_vector: 0,
+        pending_eoi_count: 0,
+        timer_ticks: 0,
+        total_irqs: 0,
+        total_eois: 0,
+        spurious_count: 0,
+        slot_hits: [0; 32],
+    }
+}
+
+/// Record receipt of an interrupt vector. Returns `true` if the caller must issue EOI.
+/// Spurious vectors never receive EOI per Intel SDM.
+pub fn IrqDispatcherState.record_interrupt(mut state: IrqDispatcherState, vector: u8) -> bool {
+    state.last_vector = vector
+    if vector == state.spurious_vector {
+        state.spurious_count += 1
+        return false
+    }
+    state.total_irqs += 1
+    state.pending_eoi_count += 1
+    if vector == state.timer_vector {
+        state.timer_ticks += 1
+    }
+    if vector >= state.vector_base {
+        let slot = (vector - state.vector_base).to_u64()
+        if slot < IRQ_SLOT_COUNT {
+            state.slot_hits[slot] += 1
+        }
+    }
+    true
+}
+
+/// Record completion of an LAPIC EOI write.
+pub fn IrqDispatcherState.record_eoi(mut state: IrqDispatcherState) {
+    if state.pending_eoi_count > 0 {
+        state.pending_eoi_count -= 1
+    }
+    state.total_eois += 1
+}
+
+pub fn IrqDispatcherState.slot_count(state: IrqDispatcherState, vector: u8) -> u32 {
+    if vector < state.vector_base {
+        return 0
+    }
+    let slot = (vector - state.vector_base).to_u64()
+    if slot >= IRQ_SLOT_COUNT {
+        return 0
+    }
+    state.slot_hits[slot]
+}

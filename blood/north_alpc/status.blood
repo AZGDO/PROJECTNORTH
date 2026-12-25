@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// NTSTATUS codes, LPC/ALPC message types, access masks, and protocol constants.
+// Clean-room Blood port derived from `crates/north-core/src/lib.rs`,
+// `crates/north-core/src/port.rs`, and `analysis/specs/NT-LPC-*.toml`.
+
+namespace north_alpc
+
+// ---------------------------------------------------------------------------
+// NTSTATUS codes used by LPC / ALPC
+// ---------------------------------------------------------------------------
+
+pub const STATUS_SUCCESS: u32 = 0x0000_0000
+pub const STATUS_WAIT_0: u32 = 0x0000_0000
+pub const STATUS_TIMEOUT: u32 = 0x0000_0102
+pub const STATUS_PENDING: u32 = 0x0000_0103
+pub const STATUS_DATATYPE_MISALIGNMENT: u32 = 0x8000_0002
+
+pub const STATUS_UNSUCCESSFUL: u32 = 0xC000_0001
+pub const STATUS_ACCESS_VIOLATION: u32 = 0xC000_0005
+pub const STATUS_INVALID_HANDLE: u32 = 0xC000_0008
+pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000D
+pub const STATUS_INVALID_VIEW_SIZE: u32 = 0xC000_001F
+pub const STATUS_ACCESS_DENIED: u32 = 0xC000_0022
+pub const STATUS_BUFFER_TOO_SMALL: u32 = 0xC000_0023
+pub const STATUS_OBJECT_TYPE_MISMATCH: u32 = 0xC000_0024
+pub const STATUS_OBJECT_NAME_INVALID: u32 = 0xC000_0033
+pub const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xC000_0034
+pub const STATUS_OBJECT_NAME_COLLISION: u32 = 0xC000_0035
+pub const STATUS_PORT_DISCONNECTED: u32 = 0xC000_0037
+pub const STATUS_PORT_CONNECTION_REFUSED: u32 = 0xC000_0041
+pub const STATUS_INVALID_INFO_CLASS: u32 = 0xC000_0003
+pub const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC000_0004
+pub const STATUS_NOT_MAPPED_VIEW: u32 = 0xC000_0019
+pub const STATUS_NO_TOKEN: u32 = 0xC000_007C
+pub const STATUS_INSUFFICIENT_RESOURCES: u32 = 0xC000_009A
+pub const STATUS_BAD_IMPERSONATION_LEVEL: u32 = 0xC000_00A5
+pub const STATUS_CANT_OPEN_ANONYMOUS: u32 = 0xC000_00A6
+pub const STATUS_INVALID_PARAMETER_2: u32 = 0xC000_00F0
+pub const STATUS_INVALID_PARAMETER_3: u32 = 0xC000_00F1
+pub const STATUS_NOT_FOUND: u32 = 0xC000_0225
+pub const STATUS_OBJECTID_NOT_FOUND: u32 = 0xC000_02F0
+pub const STATUS_PORT_CLOSED: u32 = 0xC000_0700
+pub const STATUS_PORT_MESSAGE_TOO_LONG: u32 = 0xC000_0701
+pub const STATUS_PORT_REPLY_MESSAGE_MISMATCH: u32 = 0xC000_0702
+
+/// Returns true for success or informational NTSTATUS values (sign bit clear).
+pub fn nt_success(status: u32) -> bool {
+    (status & 0x8000_0000) == 0
+}
+
+/// Returns true for error NTSTATUS values (top two bits == 0b11).
+pub fn nt_error(status: u32) -> bool {
+    (status >> 30) == 3
+}
+
+// ---------------------------------------------------------------------------
+// x64 LPC PORT_MESSAGE sizing and offsets (NT-LPC-0023, NT-LPC-0001)
+// ---------------------------------------------------------------------------
+
+pub const PORT_MESSAGE_HEADER_LENGTH: u64 = 0x28
+pub const PORT_MAX_MESSAGE_LENGTH: u64 = 0x288
+pub const MAX_LPC_DATA_SIZE: u64 = 0x260
+
+pub const PORT_CLOSE_NOTIFICATION_DATA_LENGTH: u64 = 8
+pub const PORT_CLOSE_NOTIFICATION_TOTAL_LENGTH: u64 = 0x30
+
+pub const PORT_MESSAGE_DATA_LENGTH_OFFSET: u64 = 0x00
+pub const PORT_MESSAGE_TOTAL_LENGTH_OFFSET: u64 = 0x02
+pub const PORT_MESSAGE_TYPE_OFFSET: u64 = 0x04
+pub const PORT_MESSAGE_DATA_INFO_OFFSET: u64 = 0x06
+pub const PORT_MESSAGE_CLIENT_PID_OFFSET: u64 = 0x08
+pub const PORT_MESSAGE_CLIENT_TID_OFFSET: u64 = 0x10
+pub const PORT_MESSAGE_ID_OFFSET: u64 = 0x18
+pub const PORT_MESSAGE_PAD_OFFSET: u64 = 0x1C
+pub const PORT_MESSAGE_REPLY_CONTEXT_OFFSET: u64 = 0x20
+
+// NT-LPC-0013: nonzero process-wide surrogate payload for type-5 close notice.
+pub const FIXED_MODEL_CLOSE_NOTIFICATION_PROCESS_PAYLOAD: u64 = 0x0000_0100_4E4F_5254
+
+// Synthetic sender identity base matching `crates/north-core/src/port.rs`.
+pub const FIXED_MODEL_PROCESS_ID: u64 = 0x1000
+pub const FIXED_MODEL_THREAD_ID_BASE: u64 = 0x2000
+
+// ---------------------------------------------------------------------------
+// PORT_* access masks and ALPC flags
+// ---------------------------------------------------------------------------
+
+pub const PORT_CONNECT: u32 = 0x0000_0001
+pub const PORT_ALL_ACCESS: u32 = 0x001F_0001
+pub const ALPC_SEND_VALID_FLAGS: u32 = 0x0000_000F
+pub const ALPC_CANCEL_VALID_FLAGS: u32 = 0x0000_0001
+pub const ALPC_CONNECT_VALID_FLAGS: u32 = 0x0003_00FF
+pub const ALPC_SECTION_VALID_FLAGS: u32 = 0x0004_0000
+pub const ALPC_VIEW_VALID_FLAGS: u32 = 0x0007_0000
+
+// ALPC port / message information classes
+pub const ALPC_BASIC_INFORMATION: u32 = 0
+pub const ALPC_ASSOCIATE_COMPLETION_PORT_INFO: u32 = 1
+pub const ALPC_CONNECTED_SID_INFORMATION: u32 = 2
+pub const ALPC_SERVER_INFORMATION: u32 = 4
+pub const ALPC_IMPERSONATION_LEVEL_INFO: u32 = 7
+
+pub const ALPC_MSG_SID_INFORMATION: u32 = 0
+pub const ALPC_MSG_TOKEN_MODIFIED_ID_INFO: u32 = 1
+pub const ALPC_MSG_DIRECT_STATUS_INFO: u32 = 2
+pub const ALPC_MSG_HANDLE_INFORMATION: u32 = 3
+
+pub const ALPC_SET_ASSOCIATE_COMPLETION_PORT: u32 = 1
+pub const ALPC_SET_SECURITY_SID: u32 = 2
+pub const ALPC_SET_SERVER_SESSION_INFO: u32 = 4
+
+pub const PORT_BASIC_INFORMATION: u32 = 0
+
+// ---------------------------------------------------------------------------
+// Classic LPC message types (NT-LPC-0023)
+// ---------------------------------------------------------------------------
+
+pub const LPC_NEW_MESSAGE: u16 = 0
+pub const LPC_REQUEST: u16 = 1
+pub const LPC_REPLY: u16 = 2
+pub const LPC_DATAGRAM: u16 = 3
+pub const LPC_LOST_REPLY: u16 = 4
+pub const LPC_PORT_CLOSED: u16 = 5
+pub const LPC_CLIENT_DIED: u16 = 6
+pub const LPC_EXCEPTION: u16 = 7
+pub const LPC_DEBUG_EVENT: u16 = 8
+pub const LPC_ERROR_EVENT: u16 = 9
+pub const LPC_CONNECTION_REQUEST: u16 = 10
+
+// ---------------------------------------------------------------------------
+// Shared view ABI sizes & alignment (NT-LPC-0018)
+// ---------------------------------------------------------------------------
+
+pub const PORT_VIEW_LENGTH_X64: u32 = 0x30
+pub const REMOTE_PORT_VIEW_LENGTH_X64: u32 = 0x18
+pub const VIEW_ALLOCATION_GRANULARITY: u64 = 0x10000
+
+// ---------------------------------------------------------------------------
+// SECURITY_IMPERSONATION_LEVEL values (NT-LPC-0018, NT-LPC-0019)
+// ---------------------------------------------------------------------------
+
+pub const SECURITY_ANONYMOUS: u32 = 0
+pub const SECURITY_IDENTIFICATION: u32 = 1
+pub const SECURITY_IMPERSONATION: u32 = 2
+pub const SECURITY_DELEGATION: u32 = 3
+pub const SECURITY_MAX_IMPERSONATION_LEVEL: u32 = 3

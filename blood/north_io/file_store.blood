@@ -1,0 +1,1381 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Fixed-capacity in-memory virtual filesystem backing NT I/O Manager syscalls.
+//
+// Clean-room Blood port derived from:
+// - `crates/north-core/src/file.rs`
+// - `crates/north-core/src/system_calls.rs` (NT-IO-0004..0026)
+// - `crates/north-kernel/src/exec/managers/io.rs`
+//
+// Pure `Copy`, zero-heap, modest size (~13 KB for 16 files x 512 B content).
+
+namespace north_io
+
+pub const MAX_FILES: u64 = 16
+pub const MAX_FILE_NAME_BYTES: u64 = 96
+pub const MAX_FILE_CONTENT_BYTES: u64 = 512
+pub const MAX_LOCKS_PER_FILE: u64 = 4
+pub const MAX_OPENS_PER_FILE: u64 = 4
+pub const MAX_EA_ENTRIES: u64 = 8
+pub const MAX_EA_NAME_BYTES: u64 = 16
+pub const MAX_EA_VALUE_BYTES: u64 = 24
+pub const MAX_VOLUME_LABEL_CHARS: u64 = 16
+
+@derive(Copy, Eq)
+pub struct EaEntry {
+    pub active: bool
+    pub flags: u8
+    pub name_len: u8
+    pub value_len: u8
+    pub file_index: u32
+    pub name: [u8; 16]
+    pub value: [u8; 24]
+}
+
+pub fn EaEntry.empty() -> EaEntry {
+    EaEntry {
+        active: false,
+        flags: 0,
+        name_len: 0,
+        value_len: 0,
+        file_index: 0,
+        name: [0; 16],
+        value: [0; 24],
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Results & auxiliary structs
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct CreateFileResult {
+    pub index: u64
+    pub information: u32
+    pub pad0: u32 = 0
+}
+
+@derive(Copy, Eq)
+pub struct ByteRangeLock {
+    pub active: bool
+    pub exclusive: bool
+    pub pad0: u16 = 0
+    pub owner: u32
+    pub offset: u64
+    pub length: u64
+}
+
+pub fn ByteRangeLock.empty() -> ByteRangeLock {
+    ByteRangeLock {
+        active: false,
+        exclusive: false,
+        pad0: 0,
+        owner: 0,
+        offset: 0,
+        length: 0,
+    }
+}
+
+pub fn ByteRangeLock.new(offset: u64, length: u64, exclusive: bool, owner: u32) -> ByteRangeLock {
+    ByteRangeLock {
+        active: true,
+        exclusive: exclusive,
+        pad0: 0,
+        owner: owner,
+        offset: offset,
+        length: length,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct FileOpenRecord {
+    pub active: bool
+    pub access_bits: u8
+    pub share_bits: u8
+    pub delete_on_close: bool
+    pub handle: u32
+}
+
+pub fn FileOpenRecord.empty() -> FileOpenRecord {
+    FileOpenRecord {
+        active: false,
+        access_bits: 0,
+        share_bits: 0,
+        delete_on_close: false,
+        handle: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct FileEntry {
+    pub active: bool
+    pub is_directory: bool
+    pub delete_pending: bool
+    pub name_len: u8
+    pub open_count: u8
+    pub share_delete_count: u8
+    pub scan_index: u8
+    pub pad0: u8 = 0
+    pub content_len: u16
+    pub pad1: u16 = 0
+    pub attributes: u32
+    pub file_id: u64
+    pub position: u64
+    pub created_100ns: u64
+    pub accessed_100ns: u64
+    pub written_100ns: u64
+    pub changed_100ns: u64
+    pub name: [u8; 96]
+    pub content: [u8; 512]
+    pub locks: [ByteRangeLock; 4]
+    pub opens: [FileOpenRecord; 4]
+}
+
+pub fn FileEntry.empty() -> FileEntry {
+    FileEntry {
+        active: false,
+        is_directory: false,
+        delete_pending: false,
+        name_len: 0,
+        open_count: 0,
+        share_delete_count: 0,
+        scan_index: 0,
+        pad0: 0,
+        content_len: 0,
+        pad1: 0,
+        attributes: FILE_ATTRIBUTE_NORMAL,
+        file_id: 0,
+        position: 0,
+        created_100ns: 0,
+        accessed_100ns: 0,
+        written_100ns: 0,
+        changed_100ns: 0,
+        name: [0; 96],
+        content: [0; 512],
+        locks: [ByteRangeLock.empty(); 4],
+        opens: [FileOpenRecord.empty(); 4],
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Iterative DOS-style wildcard matching (`*` and `?`, case-insensitive)
+// ---------------------------------------------------------------------------
+
+pub fn wildcard_matches(pattern: [u8], name: [u8]) -> bool {
+    let plen: u64 = pattern.len()
+    let nlen: u64 = name.len()
+    let has_star: bool = false
+    let star_pi: u64 = 0
+    let star_ni: u64 = 0
+
+    loop (pi: u64 = 0, ni: u64 = 0, hs: bool = has_star, spi: u64 = star_pi, sni: u64 = star_ni) {
+        if ni < nlen {
+            if pi < plen && pattern[pi] == '*' {
+                continue(pi + 1, ni, true, pi + 1, ni)
+            }
+            if pi < plen && (pattern[pi] == '?' || ascii_to_upper(pattern[pi]) == ascii_to_upper(name[ni])) {
+                continue(pi + 1, ni + 1, hs, spi, sni)
+            }
+            if hs {
+                let next_sni: u64 = sni + 1
+                continue(spi, next_sni, true, spi, next_sni)
+            }
+            return false
+        }
+        if pi < plen && pattern[pi] == '*' {
+            continue(pi + 1, ni, hs, spi, sni)
+        }
+        return pi == plen
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Saturating arithmetic helper (avoids checked overflow traps)
+// ---------------------------------------------------------------------------
+
+priv fn sat_add_u64(a: u64, b: u64) -> u64 {
+    let max_u64: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    if a > max_u64 - b {
+        max_u64
+    } else {
+        a + b
+    }
+}
+
+priv fn ranges_overlap(a_start: u64, a_len: u64, b_start: u64, b_len: u64) -> bool {
+    let a_end: u64 = sat_add_u64(a_start, a_len)
+    let b_end: u64 = sat_add_u64(b_start, b_len)
+    a_start < b_end && b_start < a_end
+}
+
+priv fn contains_backslash(slice: [u8]) -> bool {
+    let n: u64 = slice.len()
+    for i in 0..n {
+        if slice[i] == '\\' {
+            return true
+        }
+    }
+    false
+}
+
+priv fn entry_name_matches(entry: FileEntry, path: [u8], case_insensitive: bool) -> bool {
+    let nlen: u64 = entry.name_len.to_u64()
+    if nlen != path.len() {
+        return false
+    }
+    for i in 0..nlen {
+        if case_insensitive {
+            if ascii_to_upper(entry.name[i]) != ascii_to_upper(path[i]) {
+                return false
+            }
+        } else if entry.name[i] != path[i] {
+            return false
+        }
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// FileStore (fixed 16 entries)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct FileStore {
+    pub entries: [FileEntry; 16]
+    pub case_insensitive: bool
+    pub volume_label_len: u8
+    pub pad0: [u8; 6]
+    pub next_file_id: u64
+    pub volume_label: [u16; 16]
+    pub eas: [EaEntry; 8]
+}
+
+pub fn FileStore.new(case_insensitive: bool) -> FileStore {
+    FileStore {
+        entries: [FileEntry.empty(); 16],
+        case_insensitive: case_insensitive,
+        volume_label_len: 0,
+        pad0: [0; 6],
+        next_file_id: 1,
+        volume_label: [0; 16],
+        eas: [EaEntry.empty(); 8],
+    }
+}
+
+pub fn FileStore.default() -> FileStore {
+    FileStore.new(true)
+}
+
+pub fn FileStore.find_index(store: FileStore, path: [u8]) -> Option<u64> {
+    for i in 0..MAX_FILES {
+        if store.entries[i].active && entry_name_matches(store.entries[i], path, store.case_insensitive) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn copy_str_to_buf(s: str, mut dst: [u8; 96]) -> Result<u64, FileStoreError> {
+    let n: u64 = s.len()
+    if n == 0 || n > MAX_FILE_NAME_BYTES {
+        return .Err(.InvalidName)
+    }
+    for i in 0..n {
+        dst[i] = s.byte(i)
+    }
+    .Ok(n)
+}
+
+pub fn FileStore.find_index_str(store: FileStore, path: str) -> Option<u64> {
+    let buf: [u8; 96] = [0; 96]
+    let .Ok(n) = copy_str_to_buf(path, mut buf) else {
+        return .None
+    }
+    store.find_index(buf[0..n])
+}
+
+pub fn FileStore.live_count(store: FileStore) -> u64 {
+    let count: u64 = 0
+    for i in 0..MAX_FILES {
+        if store.entries[i].active {
+            count += 1
+        }
+    }
+    count
+}
+
+priv fn FileStore.allocate(
+    mut store: FileStore,
+    path: [u8],
+    attributes: u32,
+    is_directory: bool,
+    now_100ns: u64,
+) -> Result<u64, FileStoreError> {
+    let plen: u64 = path.len()
+    if plen == 0 || plen > MAX_FILE_NAME_BYTES {
+        return .Err(.InvalidName)
+    }
+    for i in 0..MAX_FILES {
+        if !store.entries[i].active {
+            let e: FileEntry = FileEntry.empty()
+            e.active = true
+            e.is_directory = is_directory
+            e.name_len = plen.to_u8()
+            for j in 0..plen {
+                e.name[j] = path[j]
+            }
+            e.attributes = if is_directory {
+                attributes | FILE_ATTRIBUTE_DIRECTORY
+            } else if attributes == 0 {
+                FILE_ATTRIBUTE_NORMAL
+            } else {
+                attributes
+            }
+            e.file_id = store.next_file_id
+            store.next_file_id += 1
+            e.created_100ns = now_100ns
+            e.accessed_100ns = now_100ns
+            e.written_100ns = now_100ns
+            e.changed_100ns = now_100ns
+            store.entries[i] = e
+            return .Ok(i)
+        }
+    }
+    .Err(.TableFull)
+}
+
+/// Creates or opens a file/directory according to NT creation disposition.
+pub fn FileStore.create_entry(
+    mut store: FileStore,
+    path: [u8],
+    disposition: u32,
+    attributes: u32,
+    is_directory: bool,
+    now_100ns: u64,
+) -> Result<CreateFileResult, FileStoreError> {
+    let plen: u64 = path.len()
+    if plen == 0 || plen > MAX_FILE_NAME_BYTES {
+        return .Err(.InvalidName)
+    }
+    let existing: Option<u64> = store.find_index(path)
+    match existing {
+        .Some(idx) => {
+            if store.entries[idx].delete_pending {
+                return .Err(.DeletePending)
+            }
+            if disposition == FILE_OPEN || disposition == FILE_OPEN_IF {
+                return .Ok(CreateFileResult { index: idx, information: FILE_OPENED_INFO, pad0: 0 })
+            }
+            if disposition == FILE_CREATE {
+                return .Err(.Collision)
+            }
+            if disposition == FILE_OVERWRITE || disposition == FILE_OVERWRITE_IF {
+                let old_len: u64 = store.entries[idx].content_len.to_u64()
+                for k in 0..old_len {
+                    store.entries[idx].content[k] = 0
+                }
+                store.entries[idx].content_len = 0
+                store.entries[idx].position = 0
+                store.entries[idx].changed_100ns = now_100ns
+                store.entries[idx].written_100ns = now_100ns
+                if attributes != 0 {
+                    store.entries[idx].attributes = attributes
+                }
+                return .Ok(CreateFileResult { index: idx, information: FILE_OVERWRITTEN_INFO, pad0: 0 })
+            }
+            if disposition == FILE_SUPERSEDE {
+                let old_len: u64 = store.entries[idx].content_len.to_u64()
+                for k in 0..old_len {
+                    store.entries[idx].content[k] = 0
+                }
+                store.entries[idx].content_len = 0
+                store.entries[idx].position = 0
+                store.entries[idx].changed_100ns = now_100ns
+                store.entries[idx].written_100ns = now_100ns
+                store.entries[idx].attributes = if attributes == 0 { FILE_ATTRIBUTE_NORMAL } else { attributes }
+                return .Ok(CreateFileResult { index: idx, information: FILE_SUPERSEDED_INFO, pad0: 0 })
+            }
+            .Err(.InvalidName)
+        }
+        .None => {
+            if disposition == FILE_OPEN || disposition == FILE_OVERWRITE {
+                return .Err(.NotFound)
+            }
+            if disposition == FILE_CREATE || disposition == FILE_OPEN_IF || disposition == FILE_OVERWRITE_IF {
+                let idx: u64 = store.allocate(path, attributes, is_directory, now_100ns)?
+                return .Ok(CreateFileResult { index: idx, information: FILE_CREATED_INFO, pad0: 0 })
+            }
+            if disposition == FILE_SUPERSEDE {
+                let idx: u64 = store.allocate(path, attributes, is_directory, now_100ns)?
+                return .Ok(CreateFileResult { index: idx, information: FILE_SUPERSEDED_INFO, pad0: 0 })
+            }
+            .Err(.InvalidName)
+        }
+    }
+}
+
+pub fn FileStore.create_file(
+    mut store: FileStore,
+    path: [u8],
+    disposition: u32,
+    now_100ns: u64,
+) -> Result<CreateFileResult, FileStoreError> {
+    store.create_entry(path, disposition, FILE_ATTRIBUTE_NORMAL, false, now_100ns)
+}
+
+pub fn FileStore.create_file_str(
+    mut store: FileStore,
+    path: str,
+    disposition: u32,
+    now_100ns: u64,
+) -> Result<CreateFileResult, FileStoreError> {
+    let buf: [u8; 96] = [0; 96]
+    let n: u64 = copy_str_to_buf(path, mut buf)?
+    store.create_entry(buf[0..n], disposition, FILE_ATTRIBUTE_NORMAL, false, now_100ns)
+}
+
+pub fn FileStore.create_directory(
+    mut store: FileStore,
+    path: [u8],
+    disposition: u32,
+    now_100ns: u64,
+) -> Result<CreateFileResult, FileStoreError> {
+    store.create_entry(path, disposition, FILE_ATTRIBUTE_DIRECTORY, true, now_100ns)
+}
+
+pub fn FileStore.create_directory_str(
+    mut store: FileStore,
+    path: str,
+    disposition: u32,
+    now_100ns: u64,
+) -> Result<CreateFileResult, FileStoreError> {
+    let buf: [u8; 96] = [0; 96]
+    let n: u64 = copy_str_to_buf(path, mut buf)?
+    store.create_entry(buf[0..n], disposition, FILE_ATTRIBUTE_DIRECTORY, true, now_100ns)
+}
+
+/// Checks bidirectional share-conflict matrix (R=1, W=2, D=4).
+pub fn FileStore.sharing_permits(store: FileStore, index: u64, access_bits: u8, share_bits: u8) -> bool {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return true
+    }
+    for i in 0..MAX_OPENS_PER_FILE {
+        let rec: FileOpenRecord = store.entries[index].opens[i]
+        if rec.active {
+            if (rec.access_bits & (share_bits ^ 0xFF)) != 0 {
+                return false
+            }
+            if (access_bits & (rec.share_bits ^ 0xFF)) != 0 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Records an open with explicit access/share bitmasks and optional delete-on-close.
+pub fn FileStore.record_open_full(
+    mut store: FileStore,
+    index: u64,
+    access_bits: u8,
+    share_bits: u8,
+    delete_on_close: bool,
+    handle: u32,
+) {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return
+    }
+    if store.entries[index].open_count < 255 {
+        store.entries[index].open_count += 1
+    }
+    if (share_bits & FILE_ACCESS_BIT_DELETE) != 0 && store.entries[index].share_delete_count < 255 {
+        store.entries[index].share_delete_count += 1
+    }
+    for i in 0..MAX_OPENS_PER_FILE {
+        if !store.entries[index].opens[i].active {
+            store.entries[index].opens[i] = FileOpenRecord {
+                active: true,
+                access_bits: access_bits,
+                share_bits: share_bits,
+                delete_on_close: delete_on_close,
+                handle: handle,
+            }
+            return
+        }
+    }
+}
+
+/// Full open/create path enforcing share conflicts and FILE_DELETE_ON_CLOSE.
+pub fn FileStore.open_with_sharing(
+    mut store: FileStore,
+    path: [u8],
+    desired_access: u32,
+    share_access: u32,
+    disposition: u32,
+    create_options: u32,
+    attributes: u32,
+    handle: u32,
+    now_100ns: u64,
+) -> Result<CreateFileResult, u32> {
+    if share_access > 0xFF {
+        return .Err(STATUS_SHARING_VIOLATION)
+    }
+    let is_dir: bool = (create_options & FILE_DIRECTORY_FILE) != 0
+    let delete_on_close: bool = (create_options & FILE_DELETE_ON_CLOSE) != 0
+    let access_bits: u8 = file_access_bits(desired_access)
+    let share_bits: u8 = (share_access & 7).to_u8()
+
+    // Check share conflict BEFORE creating/mutating an existing file.
+    let existing: Option<u64> = store.find_index(path)
+    if existing is .Some(idx) {
+        if store.entries[idx].delete_pending {
+            return .Err(STATUS_DELETE_PENDING)
+        }
+        if !store.sharing_permits(idx, access_bits, share_bits) {
+            return .Err(STATUS_SHARING_VIOLATION)
+        }
+        if (create_options & FILE_NON_DIRECTORY_FILE) != 0 && store.entries[idx].is_directory {
+            return .Err(STATUS_FILE_IS_A_DIRECTORY)
+        }
+        if is_dir && !store.entries[idx].is_directory {
+            return .Err(STATUS_NOT_A_DIRECTORY)
+        }
+    }
+
+    let res: CreateFileResult = match store.create_entry(path, disposition, attributes, is_dir, now_100ns) {
+        .Ok(r) => r
+        .Err(e) => return .Err(e.to_ntstatus())
+    }
+    store.record_open_full(res.index, access_bits, share_bits, delete_on_close, handle)
+    .Ok(res)
+}
+
+/// Closes one open handle on `index`. If that was the last open and either
+/// `delete_pending` or `delete_on_close` was set, removes the entry from the store.
+pub fn FileStore.close_open(mut store: FileStore, index: u64, handle: u32, share_delete: bool) -> u32 {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return STATUS_INVALID_HANDLE
+    }
+    let triggered_delete: bool = false
+    for i in 0..MAX_OPENS_PER_FILE {
+        if store.entries[index].opens[i].active && store.entries[index].opens[i].handle == handle {
+            if store.entries[index].opens[i].delete_on_close {
+                triggered_delete = true
+            }
+            store.entries[index].opens[i] = FileOpenRecord.empty()
+            break
+        }
+    }
+    if triggered_delete {
+        store.entries[index].delete_pending = true
+    }
+    if store.entries[index].open_count > 0 {
+        store.entries[index].open_count -= 1
+    }
+    if share_delete && store.entries[index].share_delete_count > 0 {
+        store.entries[index].share_delete_count -= 1
+    }
+    if store.entries[index].open_count == 0 && store.entries[index].delete_pending {
+        store.entries[index] = FileEntry.empty()
+    }
+    STATUS_SUCCESS
+}
+
+/// Deletes a file by path if no open lacks FILE_SHARE_DELETE.
+pub fn FileStore.delete_file(mut store: FileStore, path: [u8]) -> Result<(), FileStoreError> {
+    let .Some(idx) = store.find_index(path) else {
+        return .Err(.NotFound)
+    }
+    if store.entries[idx].open_count > store.entries[idx].share_delete_count {
+        return .Err(.SharingViolation)
+    }
+    store.entries[idx] = FileEntry.empty()
+    .Ok(())
+}
+
+pub fn FileStore.delete_file_str(mut store: FileStore, path: str) -> Result<(), FileStoreError> {
+    let buf: [u8; 96] = [0; 96]
+    let n: u64 = copy_str_to_buf(path, mut buf)?
+    store.delete_file(buf[0..n])
+}
+
+// ---------------------------------------------------------------------------
+// Read / Write / Position / Content length / Metadata
+// ---------------------------------------------------------------------------
+
+pub fn FileStore.write_file(
+    mut store: FileStore,
+    index: u64,
+    has_offset: bool,
+    explicit_offset: u64,
+    bytes: [u8],
+    now_100ns: u64,
+) -> Result<u64, FileStoreError> {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .Err(.InvalidFile)
+    }
+    if store.entries[index].is_directory {
+        return .Err(.IsDirectory)
+    }
+    let offset: u64 = if has_offset { explicit_offset } else { store.entries[index].position }
+    let blen: u64 = bytes.len()
+    if offset > MAX_FILE_CONTENT_BYTES || blen > MAX_FILE_CONTENT_BYTES - offset {
+        return .Err(.ContentTooLarge)
+    }
+    let end: u64 = offset + blen
+    for i in 0..blen {
+        store.entries[index].content[offset + i] = bytes[i]
+    }
+    if end > store.entries[index].content_len.to_u64() {
+        store.entries[index].content_len = end.to_u16()
+    }
+    store.entries[index].position = end
+    store.entries[index].written_100ns = now_100ns
+    store.entries[index].changed_100ns = now_100ns
+    .Ok(blen)
+}
+
+pub fn FileStore.read_file(
+    mut store: FileStore,
+    index: u64,
+    has_offset: bool,
+    explicit_offset: u64,
+    mut output: [u8],
+) -> Result<u64, FileStoreError> {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .Err(.InvalidFile)
+    }
+    if store.entries[index].is_directory {
+        return .Err(.IsDirectory)
+    }
+    let offset: u64 = if has_offset { explicit_offset } else { store.entries[index].position }
+    let clen: u64 = store.entries[index].content_len.to_u64()
+    let available: u64 = if offset < clen { clen - offset } else { 0 }
+    let out_len: u64 = output.len()
+    let count: u64 = if out_len < available { out_len } else { available }
+    for i in 0..count {
+        output[i] = store.entries[index].content[offset + i]
+    }
+    store.entries[index].position = offset + count
+    .Ok(count)
+}
+
+/// NT-level read: returns `Err(STATUS_END_OF_FILE)` when reading past EOF with non-empty buffer.
+pub fn FileStore.read_file_nt(
+    mut store: FileStore,
+    index: u64,
+    has_offset: bool,
+    explicit_offset: u64,
+    mut output: [u8],
+) -> Result<u64, u32> {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let clen: u64 = store.entries[index].content_len.to_u64()
+    if has_offset && output.len() > 0 && explicit_offset >= clen {
+        return .Err(STATUS_END_OF_FILE)
+    }
+    match store.read_file(index, has_offset, explicit_offset, mut output) {
+        .Ok(n) => {
+            if n == 0 && output.len() > 0 {
+                .Err(STATUS_END_OF_FILE)
+            } else {
+                .Ok(n)
+            }
+        }
+        .Err(e) => .Err(e.to_ntstatus())
+    }
+}
+
+pub fn FileStore.set_content_length(
+    mut store: FileStore,
+    index: u64,
+    length: u64,
+    now_100ns: u64,
+) -> Result<(), FileStoreError> {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .Err(.InvalidFile)
+    }
+    if length > MAX_FILE_CONTENT_BYTES {
+        return .Err(.ContentTooLarge)
+    }
+    let old_len: u64 = store.entries[index].content_len.to_u64()
+    if length < old_len {
+        for i in length..old_len {
+            store.entries[index].content[i] = 0
+        }
+    } else if length > old_len {
+        for i in old_len..length {
+            store.entries[index].content[i] = 0
+        }
+    }
+    store.entries[index].content_len = length.to_u16()
+    store.entries[index].changed_100ns = now_100ns
+    .Ok(())
+}
+
+pub fn FileStore.set_times(
+    mut store: FileStore,
+    index: u64,
+    has_created: bool,
+    created_100ns: u64,
+    has_changed: bool,
+    changed_100ns: u64,
+) -> Result<(), FileStoreError> {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .Err(.InvalidFile)
+    }
+    if has_created {
+        store.entries[index].created_100ns = created_100ns
+    }
+    if has_changed {
+        store.entries[index].changed_100ns = changed_100ns
+        store.entries[index].written_100ns = changed_100ns
+    }
+    .Ok(())
+}
+
+pub fn FileStore.times(store: FileStore, index: u64) -> Option<(u64, u64)> {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .None
+    }
+    .Some((store.entries[index].created_100ns, store.entries[index].changed_100ns))
+}
+
+pub fn FileStore.position(store: FileStore, index: u64) -> Option<u64> {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .None
+    }
+    .Some(store.entries[index].position)
+}
+
+pub fn FileStore.set_position(mut store: FileStore, index: u64, position: u64) -> Result<(), FileStoreError> {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .Err(.InvalidFile)
+    }
+    store.entries[index].position = position
+    .Ok(())
+}
+
+pub fn FileStore.content_length(store: FileStore, index: u64) -> Option<u64> {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .None
+    }
+    .Some(store.entries[index].content_len.to_u64())
+}
+
+pub fn FileStore.is_directory(store: FileStore, index: u64) -> bool {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return false
+    }
+    store.entries[index].is_directory
+}
+
+pub fn FileStore.file_id(store: FileStore, index: u64) -> Option<u64> {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .None
+    }
+    .Some(store.entries[index].file_id)
+}
+
+pub fn FileStore.flush_buffers(store: FileStore, index: u64) -> u32 {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return STATUS_INVALID_HANDLE
+    }
+    STATUS_SUCCESS
+}
+
+// ---------------------------------------------------------------------------
+// Byte-range locks (NT-IO-0018)
+// ---------------------------------------------------------------------------
+
+pub fn FileStore.lock_file(
+    mut store: FileStore,
+    index: u64,
+    offset: u64,
+    length: u64,
+    exclusive: bool,
+    owner: u32,
+) -> u32 {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return STATUS_INVALID_HANDLE
+    }
+    // Conflict check: different owner, overlapping range, either side exclusive.
+    for i in 0..MAX_LOCKS_PER_FILE {
+        let ex: ByteRangeLock = store.entries[index].locks[i]
+        if ex.active && ex.owner != owner {
+            if ranges_overlap(offset, length, ex.offset, ex.length) && (ex.exclusive || exclusive) {
+                return STATUS_LOCK_NOT_GRANTED
+            }
+        }
+    }
+    // Deduplicate identical existing lock.
+    for i in 0..MAX_LOCKS_PER_FILE {
+        let ex: ByteRangeLock = store.entries[index].locks[i]
+        if ex.active
+            && ex.owner == owner
+            && ex.offset == offset
+            && ex.length == length
+            && ex.exclusive == exclusive
+        {
+            return STATUS_SUCCESS
+        }
+    }
+    for i in 0..MAX_LOCKS_PER_FILE {
+        if !store.entries[index].locks[i].active {
+            store.entries[index].locks[i] = ByteRangeLock.new(offset, length, exclusive, owner)
+            return STATUS_SUCCESS
+        }
+    }
+    STATUS_INSUFFICIENT_RESOURCES
+}
+
+/// Releases overlapping locks owned by `owner`; unlocking an unlocked range still succeeds.
+pub fn FileStore.unlock_file(
+    mut store: FileStore,
+    index: u64,
+    offset: u64,
+    length: u64,
+    owner: u32,
+) -> u32 {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return STATUS_INVALID_HANDLE
+    }
+    for i in 0..MAX_LOCKS_PER_FILE {
+        let ex: ByteRangeLock = store.entries[index].locks[i]
+        if ex.active && ex.owner == owner && ranges_overlap(offset, length, ex.offset, ex.length) {
+            store.entries[index].locks[i] = ByteRangeLock.empty()
+        }
+    }
+    STATUS_SUCCESS
+}
+
+// ---------------------------------------------------------------------------
+// Query / Set Information File (NT-IO-0005, 0007..0009, 0011, 0013, 0014)
+// ---------------------------------------------------------------------------
+
+pub fn FileStore.query_information_file(
+    store: FileStore,
+    index: u64,
+    info_class: u32,
+    mut output: [u8],
+) -> Result<u64, u32> {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let e: FileEntry = store.entries[index]
+    if info_class == FILE_BASIC_INFORMATION_CLASS {
+        if output.len() < 40 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        zero_slice(mut output, 0, 40)
+        write_u64_le(mut output, 0, e.created_100ns)
+        write_u64_le(mut output, 8, e.accessed_100ns)
+        write_u64_le(mut output, 16, e.written_100ns)
+        write_u64_le(mut output, 24, e.changed_100ns)
+        write_u32_le(mut output, 32, e.attributes)
+        return .Ok(40)
+    }
+    if info_class == FILE_STANDARD_INFORMATION_CLASS {
+        if output.len() != 24 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        let clen: u64 = e.content_len.to_u64()
+        zero_slice(mut output, 0, 24)
+        write_u64_le(mut output, 0, clen)
+        write_u64_le(mut output, 8, clen)
+        write_u32_le(mut output, 16, 1)
+        output[20] = if e.delete_pending { 1 } else { 0 }
+        output[21] = if e.is_directory { 1 } else { 0 }
+        return .Ok(24)
+    }
+    if info_class == FILE_INTERNAL_INFORMATION_CLASS {
+        if output.len() < 8 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        write_u64_le(mut output, 0, e.file_id)
+        return .Ok(8)
+    }
+    if info_class == FILE_POSITION_INFORMATION_CLASS {
+        if output.len() != 8 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        write_u64_le(mut output, 0, e.position)
+        return .Ok(8)
+    }
+    if info_class == FILE_NAME_INFORMATION_CLASS {
+        let nlen: u64 = e.name_len.to_u64()
+        let byte_len: u64 = nlen * 2
+        let needed: u64 = 4 + byte_len
+        if output.len() < needed {
+            return .Err(STATUS_BUFFER_OVERFLOW)
+        }
+        write_u32_le(mut output, 0, byte_len.to_u32())
+        for i in 0..nlen {
+            write_u16_le(mut output, 4 + i * 2, e.name[i].to_u16())
+        }
+        return .Ok(needed)
+    }
+    if info_class == FILE_NETWORK_OPEN_INFORMATION_CLASS {
+        if output.len() < 56 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        let clen: u64 = e.content_len.to_u64()
+        zero_slice(mut output, 0, 56)
+        write_u64_le(mut output, 0, e.created_100ns)
+        write_u64_le(mut output, 8, e.accessed_100ns)
+        write_u64_le(mut output, 16, e.written_100ns)
+        write_u64_le(mut output, 24, e.changed_100ns)
+        write_u64_le(mut output, 32, clen)
+        write_u64_le(mut output, 40, clen)
+        write_u32_le(mut output, 48, e.attributes)
+        return .Ok(56)
+    }
+    .Err(STATUS_INVALID_INFO_CLASS)
+}
+
+pub fn FileStore.set_information_file(
+    mut store: FileStore,
+    index: u64,
+    info_class: u32,
+    input: [u8],
+    now_100ns: u64,
+) -> u32 {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return STATUS_INVALID_HANDLE
+    }
+    if info_class == FILE_BASIC_INFORMATION_CLASS {
+        if input.len() < 40 {
+            return STATUS_INFO_LENGTH_MISMATCH
+        }
+        let created: u64 = read_u64_le(input, 0)
+        let accessed: u64 = read_u64_le(input, 8)
+        let written: u64 = read_u64_le(input, 16)
+        let changed: u64 = read_u64_le(input, 24)
+        let attrs: u32 = read_u32_le(input, 32)
+        if created != 0 {
+            store.entries[index].created_100ns = created
+        }
+        if accessed != 0 {
+            store.entries[index].accessed_100ns = accessed
+        }
+        if written != 0 {
+            store.entries[index].written_100ns = written
+        }
+        if changed != 0 {
+            store.entries[index].changed_100ns = changed
+        }
+        if attrs != 0 {
+            store.entries[index].attributes = attrs
+        }
+        return STATUS_SUCCESS
+    }
+    if info_class == FILE_DISPOSITION_INFORMATION_CLASS {
+        if input.len() < 1 {
+            return STATUS_INFO_LENGTH_MISMATCH
+        }
+        let del: bool = input[0] != 0
+        if del && store.entries[index].open_count > store.entries[index].share_delete_count {
+            return STATUS_CANNOT_DELETE
+        }
+        store.entries[index].delete_pending = del
+        return STATUS_SUCCESS
+    }
+    if info_class == FILE_POSITION_INFORMATION_CLASS {
+        if input.len() != 8 {
+            return STATUS_INFO_LENGTH_MISMATCH
+        }
+        store.entries[index].position = read_u64_le(input, 0)
+        return STATUS_SUCCESS
+    }
+    if info_class == FILE_END_OF_FILE_INFORMATION_CLASS {
+        if input.len() < 8 {
+            return STATUS_INFO_LENGTH_MISMATCH
+        }
+        let new_len: u64 = read_u64_le(input, 0)
+        match store.set_content_length(index, new_len, now_100ns) {
+            .Ok(()) => return STATUS_SUCCESS
+            .Err(e) => return e.to_ntstatus()
+        }
+    }
+    STATUS_INVALID_INFO_CLASS
+}
+
+/// NtQueryAttributesFile: 40-byte FileBasicInformation by path.
+pub fn FileStore.query_attributes_file(store: FileStore, path: [u8], mut output: [u8]) -> u32 {
+    if output.len() < 40 {
+        return STATUS_INFO_LENGTH_MISMATCH
+    }
+    let .Some(idx) = store.find_index(path) else {
+        return STATUS_OBJECT_NAME_NOT_FOUND
+    }
+    let e: FileEntry = store.entries[idx]
+    zero_slice(mut output, 0, 40)
+    write_u64_le(mut output, 0, e.created_100ns)
+    write_u64_le(mut output, 8, e.accessed_100ns)
+    write_u64_le(mut output, 16, e.written_100ns)
+    write_u64_le(mut output, 24, e.changed_100ns)
+    write_u32_le(mut output, 32, e.attributes)
+    STATUS_SUCCESS
+}
+
+/// NtQueryFullAttributesFile: 56-byte FileNetworkOpenInformation by path.
+pub fn FileStore.query_full_attributes_file(store: FileStore, path: [u8], mut output: [u8]) -> u32 {
+    if output.len() < 56 {
+        return STATUS_INFO_LENGTH_MISMATCH
+    }
+    let .Some(idx) = store.find_index(path) else {
+        return STATUS_OBJECT_NAME_NOT_FOUND
+    }
+    let e: FileEntry = store.entries[idx]
+    let clen: u64 = e.content_len.to_u64()
+    zero_slice(mut output, 0, 56)
+    write_u64_le(mut output, 0, e.created_100ns)
+    write_u64_le(mut output, 8, e.accessed_100ns)
+    write_u64_le(mut output, 16, e.written_100ns)
+    write_u64_le(mut output, 24, e.changed_100ns)
+    write_u32_le(mut output, 32, e.attributes)
+    write_u64_le(mut output, 40, clen)
+    write_u64_le(mut output, 48, clen)
+    STATUS_SUCCESS
+}
+
+// ---------------------------------------------------------------------------
+// Directory scanning & NtQueryDirectoryFile (NT-IO-0015)
+// ---------------------------------------------------------------------------
+
+pub fn FileStore.reset_scan(mut store: FileStore, index: u64) {
+    if index < MAX_FILES && store.entries[index].active {
+        store.entries[index].scan_index = 0
+    }
+}
+
+priv fn FileStore.find_direct_child_name(
+    store: FileStore,
+    dir_index: u64,
+    ordinal: u64,
+    mut out_name: [u8],
+) -> Option<u64> {
+    let dir: FileEntry = store.entries[dir_index]
+    let prefix_len: u64 = dir.name_len.to_u64()
+    let is_root: bool = prefix_len == 1 && dir.name[0] == '\\'
+    let remaining: u64 = ordinal
+
+    for i in 0..MAX_FILES {
+        if i == dir_index || !store.entries[i].active {
+            continue
+        }
+        let f: FileEntry = store.entries[i]
+        let flen: u64 = f.name_len.to_u64()
+        let start: u64 = 0
+        let matches_dir: bool = false
+        if is_root {
+            if flen > 1 && f.name[0] == '\\' {
+                start = 1
+                matches_dir = true
+            }
+        } else if flen > prefix_len + 1 && f.name[prefix_len] == '\\' {
+            let eq: bool = true
+            for k in 0..prefix_len {
+                if store.case_insensitive {
+                    if ascii_to_upper(f.name[k]) != ascii_to_upper(dir.name[k]) {
+                        eq = false
+                        break
+                    }
+                } else if f.name[k] != dir.name[k] {
+                    eq = false
+                    break
+                }
+            }
+            if eq {
+                start = prefix_len + 1
+                matches_dir = true
+            }
+        }
+        if !matches_dir {
+            continue
+        }
+        let child_len: u64 = flen - start
+        if child_len == 0 || contains_backslash(f.name[start..flen]) {
+            continue
+        }
+        if remaining == 0 {
+            if child_len > out_name.len() {
+                return .None
+            }
+            for k in 0..child_len {
+                out_name[k] = f.name[start + k]
+            }
+            return .Some(child_len)
+        }
+        remaining -= 1
+    }
+    .None
+}
+
+/// Scans the next matching directory entry name (`.` and `..` synthesized at 0, 1).
+pub fn FileStore.scan_directory(
+    mut store: FileStore,
+    dir_index: u64,
+    mut output: [u8],
+    has_filter: bool,
+    filter: [u8],
+) -> Option<u64> {
+    if dir_index >= MAX_FILES || !store.entries[dir_index].active || !store.entries[dir_index].is_directory {
+        return .None
+    }
+    loop {
+        let scan: u64 = store.entries[dir_index].scan_index.to_u64()
+        let tmp: [u8; 96] = [0; 96]
+        let found_len: u64 = 0
+        let found: bool = false
+
+        if scan == 0 {
+            tmp[0] = '.'
+            found_len = 1
+            found = true
+        } else if scan == 1 {
+            tmp[0] = '.'
+            tmp[1] = '.'
+            found_len = 2
+            found = true
+        } else {
+            let ordinal: u64 = scan - 2
+            match store.find_direct_child_name(dir_index, ordinal, mut tmp[0..96]) {
+                .Some(len) => {
+                    found_len = len
+                    found = true
+                }
+                .None => {
+                    return .None
+                }
+            }
+        }
+
+        if !found || found_len > output.len() {
+            return .None
+        }
+        if scan < 255 {
+            store.entries[dir_index].scan_index = (scan + 1).to_u8()
+        }
+        let visible: bool = if has_filter {
+            wildcard_matches(filter, tmp[0..found_len])
+        } else {
+            true
+        }
+        if visible {
+            for k in 0..found_len {
+                output[k] = tmp[k]
+            }
+            return .Some(found_len)
+        }
+    }
+}
+
+/// NtQueryDirectoryFile (FileDirectoryInformation = 1, 8-byte aligned chaining).
+pub fn FileStore.query_directory_file(
+    mut store: FileStore,
+    dir_index: u64,
+    info_class: u32,
+    mut output: [u8],
+    single_entry: bool,
+    restart_scan: bool,
+    has_filter: bool,
+    filter: [u8],
+) -> Result<u64, u32> {
+    if info_class != FILE_DIRECTORY_INFORMATION_CLASS {
+        return .Err(STATUS_INVALID_INFO_CLASS)
+    }
+    if dir_index >= MAX_FILES || !store.entries[dir_index].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if !store.entries[dir_index].is_directory {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if restart_scan {
+        store.reset_scan(dir_index)
+    }
+    let out_len: u64 = output.len()
+    let written: u64 = 0
+    let entry_count: u64 = 0
+    let has_prev: bool = false
+    let prev_off: u64 = 0
+
+    loop {
+        let name_buf: [u8; 96] = [0; 96]
+        let .Some(nlen) = store.scan_directory(dir_index, mut name_buf[0..96], has_filter, filter) else {
+            break
+        }
+        let entry_size: u64 = 64 + nlen * 2
+        if out_len - written < entry_size {
+            break
+        }
+        zero_slice(mut output, written, 64)
+        let name_bytes: u32 = (nlen * 2).to_u32()
+        write_u32_le(mut output, written + 60, name_bytes)
+        for p in 0..nlen {
+            write_u16_le(mut output, written + 64 + p * 2, name_buf[p].to_u16())
+        }
+        if has_prev {
+            write_u32_le(mut output, prev_off, (written - prev_off).to_u32())
+        }
+        has_prev = true
+        prev_off = written
+        let aligned: u64 = (written + entry_size + 7) & (0xFFFF_FFFF_FFFF_FFF8)
+        written = if aligned <= out_len { aligned } else { written + entry_size }
+        entry_count += 1
+        if single_entry {
+            break
+        }
+    }
+    if entry_count == 0 {
+        return .Err(STATUS_NO_MORE_FILES)
+    }
+    .Ok(written)
+}
+
+// ---------------------------------------------------------------------------
+// IOCTL / FSCTL / Cancel / Volume Info (NT-IO-0016, 0017, 0019, 0020, 0024)
+// ---------------------------------------------------------------------------
+
+/// NtDeviceIoControlFile on regular files returns STATUS_INVALID_PARAMETER.
+pub fn FileStore.device_io_control(
+    store: FileStore,
+    index: u64,
+    io_control_code: u32,
+    input: [u8],
+    mut output: [u8],
+) -> Result<u64, u32> {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let _ = io_control_code
+    let _ = input.len()
+    let _ = output.len()
+    .Err(STATUS_INVALID_PARAMETER)
+}
+
+/// NtFsControlFile on regular files returns STATUS_FILE_SYSTEM_CONTROL_REJECTED.
+pub fn FileStore.fs_control(
+    store: FileStore,
+    index: u64,
+    fs_control_code: u32,
+    input: [u8],
+    mut output: [u8],
+) -> Result<u64, u32> {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let _ = fs_control_code
+    let _ = input.len()
+    let _ = output.len()
+    .Err(STATUS_FILE_SYSTEM_CONTROL_REJECTED)
+}
+
+/// NtCancelIoFile: cancels any pending IRPs on `file_handle`; returns STATUS_SUCCESS
+/// even when nothing is pending on a valid file handle.
+pub fn FileStore.cancel_io_file(
+    store: FileStore,
+    mut pending: PendingIoQueue,
+    index: u64,
+    file_handle: u32,
+) -> u32 {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return STATUS_INVALID_HANDLE
+    }
+    let _ = pending.cancel_for_handle(file_handle)
+    STATUS_SUCCESS
+}
+
+/// NtCancelIoFileEx: cancels a specific pending IRP slot or all pending IRPs on
+/// `file_handle`; returns STATUS_NOT_FOUND when nothing matched.
+pub fn FileStore.cancel_io_file_ex(
+    store: FileStore,
+    mut pending: PendingIoQueue,
+    index: u64,
+    file_handle: u32,
+    has_irp_slot: bool,
+    irp_slot: u64,
+) -> u32 {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return STATUS_INVALID_HANDLE
+    }
+    if has_irp_slot {
+        match pending.get(irp_slot) {
+            .Some(irp) => {
+                if irp.file_handle == file_handle {
+                    let _ = pending.cancel_slot(irp_slot)
+                    return STATUS_SUCCESS
+                }
+                return STATUS_NOT_FOUND
+            }
+            .None => return STATUS_NOT_FOUND
+        }
+    }
+    let count: u64 = pending.cancel_for_handle(file_handle)
+    if count > 0 {
+        STATUS_SUCCESS
+    } else {
+        STATUS_NOT_FOUND
+    }
+}
+
+/// NtQueryVolumeInformationFile over the fixed-capacity virtual volume.
+pub fn FileStore.query_volume_information(
+    store: FileStore,
+    index: u64,
+    info_class: u32,
+    mut output: [u8],
+) -> Result<u64, u32> {
+    if index >= MAX_FILES || !store.entries[index].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if info_class == FILE_FS_VOLUME_INFORMATION_CLASS {
+        if output.len() < 16 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        zero_slice(mut output, 0, 16)
+        return .Ok(16)
+    }
+    if info_class == FILE_FS_SIZE_INFORMATION_CLASS {
+        if output.len() < 24 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        let total_units: u64 = MAX_FILES * MAX_FILE_CONTENT_BYTES
+        let used: u64 = 0
+        for i in 0..MAX_FILES {
+            if store.entries[i].active {
+                used += store.entries[i].content_len.to_u64()
+            }
+        }
+        let avail: u64 = if used <= total_units { total_units - used } else { 0 }
+        write_u64_le(mut output, 0, total_units)
+        write_u64_le(mut output, 8, avail)
+        write_u32_le(mut output, 16, 1)
+        write_u32_le(mut output, 20, 1)
+        return .Ok(24)
+    }
+    if info_class == FILE_FS_DEVICE_INFORMATION_CLASS {
+        if output.len() < 8 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        write_u32_le(mut output, 0, FILE_DEVICE_DISK_FILE_SYSTEM_TYPE)
+        write_u32_le(mut output, 4, 0)
+        return .Ok(8)
+    }
+    if info_class == FILE_FS_ATTRIBUTE_INFORMATION_CLASS {
+        // "NORTHFS" UTF-16LE (14 bytes) + 12 byte header = 26 bytes.
+        if output.len() < 26 {
+            return .Err(STATUS_INFO_LENGTH_MISMATCH)
+        }
+        zero_slice(mut output, 0, 26)
+        write_u32_le(mut output, 0, 0x0000_0003)
+        write_u32_le(mut output, 4, MAX_FILE_NAME_BYTES.to_u32())
+        write_u32_le(mut output, 8, 14)
+        let label: [u8; 7] = ['N', 'O', 'R', 'T', 'H', 'F', 'S']
+        for i in 0..7 {
+            write_u16_le(mut output, 12 + i * 2, label[i].to_u16())
+        }
+        return .Ok(26)
+    }
+    .Err(STATUS_INVALID_INFO_CLASS)
+}

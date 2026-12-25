@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// PCI / PCIe configuration-space decoder, BAR sizing, capability walker,
+// and storage/network/USB controller classifier. Zero heap, pure Copy.
+
+namespace north_drv
+
+pub const PCI_CONFIG_ADDR_PORT: u16 = 0x0CF8u16
+pub const PCI_CONFIG_DATA_PORT: u16 = 0x0CFCu16
+pub const PCI_VENDOR_INVALID: u16 = 0xFFFFu16
+pub const PCI_STATUS_CAP_LIST: u16 = 0x0010u16
+
+// PCI Command register bits
+pub const PCI_CMD_IO_SPACE: u16 = 0x0001u16
+pub const PCI_CMD_MEM_SPACE: u16 = 0x0002u16
+pub const PCI_CMD_BUS_MASTER: u16 = 0x0004u16
+pub const PCI_CMD_INT_DISABLE: u16 = 0x0400u16
+
+// Well-known vendor / device IDs
+pub const PCI_VENDOR_INTEL: u16 = 0x8086u16
+pub const PCI_VENDOR_REDHAT: u16 = 0x1AF4u16
+pub const PCI_DEV_VIRTIO_NET_LEGACY: u16 = 0x1000u16
+pub const PCI_DEV_VIRTIO_BLK_LEGACY: u16 = 0x1001u16
+pub const PCI_DEV_VIRTIO_NET_MODERN: u16 = 0x1041u16
+pub const PCI_DEV_VIRTIO_BLK_MODERN: u16 = 0x1042u16
+pub const PCI_DEV_I440FX_HOST: u16 = 0x1237u16
+pub const PCI_DEV_PIIX3_ISA: u16 = 0x7000u16
+pub const PCI_DEV_Q35_MCH: u16 = 0x29C0u16
+pub const PCI_DEV_ICH9_LPC: u16 = 0x2918u16
+
+// Standard PCI capability IDs
+pub const PCI_CAP_ID_PM: u8 = 0x01u8
+pub const PCI_CAP_ID_MSI: u8 = 0x05u8
+pub const PCI_CAP_ID_PCIE: u8 = 0x10u8
+pub const PCI_CAP_ID_MSIX: u8 = 0x11u8
+
+// NTSTATUS-aligned error codes
+pub const DRV_STATUS_OK: u32 = 0x0000_0000u32
+pub const DRV_STATUS_INVALID_PARAM: u32 = 0xC000_000Du32
+pub const DRV_STATUS_NO_MEMORY: u32 = 0xC000_009Au32
+pub const DRV_STATUS_NOT_FOUND: u32 = 0xC000_0225u32
+pub const DRV_STATUS_BAD_STATE: u32 = 0xC000_0001u32
+pub const DRV_STATUS_NOT_SUPPORTED: u32 = 0xC000_00BBu32
+pub const DRV_STATUS_IO_ERROR: u32 = 0xC000_0185u32
+
+pub const MAX_PCI_DEVICES: u64 = 16u64
+
+@derive(Copy, Eq)
+pub struct PciAddress {
+    pub bus: u8
+    pub device: u8
+    pub function: u8
+}
+
+pub fn PciAddress.new(bus: u8, device: u8, function: u8) -> PciAddress {
+    PciAddress { bus: bus, device: device, function: function }
+}
+
+pub fn PciAddress.is_valid(a: PciAddress) -> bool {
+    a.device < 32u8 && a.function < 8u8
+}
+
+/// Encode legacy PCI Mechanism #1 CF8 address (offset must be 4-byte aligned).
+pub fn PciAddress.cf8_addr(a: PciAddress, offset: u8) -> Result<u32, u32> {
+    if !a.is_valid() || (offset & 3u8) != 0u8 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let v: u32 = 0x8000_0000u32
+        | (a.bus.to_u32() << 16u32)
+        | (a.device.to_u32() << 11u32)
+        | (a.function.to_u32() << 8u32)
+        | (offset.to_u32() & 0xFCu32)
+    .Ok(v)
+}
+
+/// Encode PCIe ECAM (MCFG) byte offset (4 KiB config space per function).
+pub fn PciAddress.ecam_offset(a: PciAddress, offset: u16) -> Result<u64, u32> {
+    if !a.is_valid() || offset >= 4096u16 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let off: u64 = (a.bus.to_u64() << 20u64)
+        | (a.device.to_u64() << 15u64)
+        | (a.function.to_u64() << 12u64)
+        | offset.to_u64()
+    .Ok(off)
+}
+
+@derive(Copy, Eq)
+pub enum PciDeviceKind {
+    Unknown
+    Ahci
+    Nvme
+    VirtioBlk
+    VirtioNet
+    Xhci
+    HostBridge
+    IsaBridge
+    Display
+    Other
+}
+
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct PciHeader {
+    pub vendor_id: u16
+    pub device_id: u16
+    pub command: u16
+    pub status: u16
+    pub revision_id: u8
+    pub prog_if: u8
+    pub subclass: u8
+    pub class_code: u8
+    pub cache_line_size: u8
+    pub latency_timer: u8
+    pub header_type: u8
+    pub bist: u8
+    pub bars: [u32; 6]
+    pub subsystem_vendor_id: u16
+    pub subsystem_id: u16
+    pub capabilities_ptr: u8
+    pub interrupt_line: u8
+    pub interrupt_pin: u8
+    pub pad0: u8
+}
+
+priv fn rd_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn rd_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}
+
+/// Parse a 64-byte PCI Type 0 configuration space header.
+pub fn PciHeader.from_config(cfg: [u8]) -> Result<PciHeader, u32> {
+    if cfg.len() < 64u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let vid: u16 = rd_u16_le(cfg, 0u64)
+    if vid == PCI_VENDOR_INVALID {
+        return .Err(DRV_STATUS_NOT_FOUND)
+    }
+    let bars: [u32; 6] = [
+        rd_u32_le(cfg, 0x10u64),
+        rd_u32_le(cfg, 0x14u64),
+        rd_u32_le(cfg, 0x18u64),
+        rd_u32_le(cfg, 0x1Cu64),
+        rd_u32_le(cfg, 0x20u64),
+        rd_u32_le(cfg, 0x24u64),
+    ]
+    .Ok(PciHeader {
+        vendor_id: vid,
+        device_id: rd_u16_le(cfg, 2u64),
+        command: rd_u16_le(cfg, 4u64),
+        status: rd_u16_le(cfg, 6u64),
+        revision_id: cfg[8],
+        prog_if: cfg[9],
+        subclass: cfg[10],
+        class_code: cfg[11],
+        cache_line_size: cfg[12],
+        latency_timer: cfg[13],
+        header_type: cfg[14],
+        bist: cfg[15],
+        bars: bars,
+        subsystem_vendor_id: rd_u16_le(cfg, 0x2Cu64),
+        subsystem_id: rd_u16_le(cfg, 0x2Eu64),
+        capabilities_ptr: cfg[0x34] & 0xFCu8,
+        interrupt_line: cfg[0x3C],
+        interrupt_pin: cfg[0x3D],
+        pad0: 0u8,
+    })
+}
+
+pub fn PciHeader.is_multifunction(h: PciHeader) -> bool {
+    (h.header_type & 0x80u8) != 0u8
+}
+
+pub fn PciHeader.has_capabilities(h: PciHeader) -> bool {
+    (h.status & PCI_STATUS_CAP_LIST) != 0u16 && h.capabilities_ptr >= 0x40u8
+}
+
+pub fn PciHeader.classify(h: PciHeader) -> PciDeviceKind {
+    // VirtIO PCI devices (legacy and modern)
+    if h.vendor_id == PCI_VENDOR_REDHAT {
+        if h.device_id == PCI_DEV_VIRTIO_BLK_LEGACY || h.device_id == PCI_DEV_VIRTIO_BLK_MODERN {
+            return .VirtioBlk
+        }
+        if h.device_id == PCI_DEV_VIRTIO_NET_LEGACY || h.device_id == PCI_DEV_VIRTIO_NET_MODERN {
+            return .VirtioNet
+        }
+    }
+    // QEMU i440fx / PIIX3 / Q35 / ICH9 chipset identification
+    if h.vendor_id == PCI_VENDOR_INTEL {
+        if h.device_id == PCI_DEV_Q35_MCH || h.device_id == PCI_DEV_I440FX_HOST {
+            return .HostBridge
+        }
+        if h.device_id == PCI_DEV_ICH9_LPC || h.device_id == PCI_DEV_PIIX3_ISA {
+            return .IsaBridge
+        }
+    }
+    // Standard PCI class/subclass/prog-if
+    if h.class_code == 0x01u8 && h.subclass == 0x06u8 && h.prog_if == 0x01u8 {
+        return .Ahci
+    }
+    if h.class_code == 0x01u8 && h.subclass == 0x08u8 && h.prog_if == 0x02u8 {
+        return .Nvme
+    }
+    if h.class_code == 0x0Cu8 && h.subclass == 0x03u8 && h.prog_if == 0x30u8 {
+        return .Xhci
+    }
+    if h.class_code == 0x06u8 && h.subclass == 0x00u8 {
+        return .HostBridge
+    }
+    if h.class_code == 0x06u8 && h.subclass == 0x01u8 {
+        return .IsaBridge
+    }
+    if h.class_code == 0x03u8 {
+        return .Display
+    }
+    .Other
+}
+
+@derive(Copy, Eq)
+pub struct PciBar {
+    pub index: u8
+    pub is_io: bool
+    pub is_64bit: bool
+    pub prefetchable: bool
+    pub base: u64
+    pub size: u64
+}
+
+/// Decode BAR `idx` (32-bit I/O, 32-bit MMIO, or 64-bit MMIO) and compute its byte size
+/// from the all-ones probe mask (`size_mask_lo`, `size_mask_hi`). Returns `(bar, next_idx)`.
+@overflow(wrap)
+pub fn decode_bar(bars: [u32; 6], idx: u64, size_mask_lo: u32, size_mask_hi: u32) -> Result<(PciBar, u64), u32> {
+    if idx >= 6u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let raw_lo: u32 = bars[idx]
+    if (raw_lo & 1u32) != 0u32 {
+        // I/O space BAR
+        let base: u64 = (raw_lo & ~0x3u32).to_u64()
+        let masked: u32 = size_mask_lo & ~0x3u32
+        let size: u64 = if masked == 0u32 { 0u64 } else { ((~masked) + 1u32).to_u64() }
+        return .Ok((PciBar {
+            index: idx.to_u8(),
+            is_io: true,
+            is_64bit: false,
+            prefetchable: false,
+            base: base,
+            size: size,
+        }, idx + 1u64))
+    }
+    let bar_type: u32 = (raw_lo >> 1u32) & 3u32
+    let prefetch: bool = (raw_lo & 0x8u32) != 0u32
+    if bar_type == 2u32 {
+        if idx + 1u64 >= 6u64 {
+            return .Err(DRV_STATUS_INVALID_PARAM)
+        }
+        let base: u64 = (raw_lo & ~0xFu32).to_u64() | (bars[idx + 1u64].to_u64() << 32u64)
+        let mask64: u64 = (size_mask_lo & ~0xFu32).to_u64() | (size_mask_hi.to_u64() << 32u64)
+        let size: u64 = if mask64 == 0u64 { 0u64 } else { (~mask64) + 1u64 }
+        return .Ok((PciBar {
+            index: idx.to_u8(),
+            is_io: false,
+            is_64bit: true,
+            prefetchable: prefetch,
+            base: base,
+            size: size,
+        }, idx + 2u64))
+    }
+    // 32-bit MMIO BAR
+    let base: u64 = (raw_lo & ~0xFu32).to_u64()
+    let masked: u32 = size_mask_lo & ~0xFu32
+    let size: u64 = if masked == 0u32 { 0u64 } else { ((~masked) + 1u32).to_u64() }
+    .Ok((PciBar {
+        index: idx.to_u8(),
+        is_io: false,
+        is_64bit: false,
+        prefetchable: prefetch,
+        base: base,
+        size: size,
+    }, idx + 1u64))
+}
+
+@derive(Copy, Eq)
+pub struct PciCapEntry {
+    pub cap_id: u8
+    pub offset: u8
+    pub next_offset: u8
+}
+
+pub fn PciCapEntry.empty() -> PciCapEntry {
+    PciCapEntry { cap_id: 0u8, offset: 0u8, next_offset: 0u8 }
+}
+
+/// Walk the PCI capabilities linked list in a 256-byte config space snapshot.
+/// Uses a 64-bit visited bitmap over 4-byte-aligned offsets (0x00..0xFC) to block cycles.
+pub fn walk_capabilities(cfg: [u8], mut out: [PciCapEntry]) -> Result<u64, u32> {
+    if cfg.len() < 64u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let status: u16 = rd_u16_le(cfg, 6u64)
+    if (status & PCI_STATUS_CAP_LIST) == 0u16 {
+        return .Ok(0u64)
+    }
+    let start: u8 = cfg[0x34] & 0xFCu8
+    let visited: u64 = 0u64
+    let count: u64 = 0u64
+    loop (off: u8 = start) {
+        if off == 0u8 {
+            break .Ok(count)
+        }
+        if off < 0x40u8 || off.to_u64() + 1u64 >= cfg.len() {
+            break .Err(DRV_STATUS_BAD_STATE)
+        }
+        let bit_idx: u64 = (off >> 2u8).to_u64()
+        let mask: u64 = 1u64 << bit_idx
+        if (visited & mask) != 0u64 {
+            // Cycle detected in capability list
+            break .Err(DRV_STATUS_BAD_STATE)
+        }
+        visited |= mask
+        let cap_id: u8 = cfg[off.to_u64()]
+        let next_off: u8 = cfg[off.to_u64() + 1u64] & 0xFCu8
+        if count < out.len() {
+            out[count] = PciCapEntry { cap_id: cap_id, offset: off, next_offset: next_off }
+            count += 1u64
+        }
+        continue(next_off)
+    }
+}
+
+@derive(Copy, Eq)
+pub struct PciDeviceRecord {
+    pub valid: bool
+    pub addr: PciAddress
+    pub vendor_id: u16
+    pub device_id: u16
+    pub kind: PciDeviceKind
+    pub class_code: u8
+    pub subclass: u8
+    pub prog_if: u8
+    pub interrupt_line: u8
+}
+
+pub fn PciDeviceRecord.empty() -> PciDeviceRecord {
+    PciDeviceRecord {
+        valid: false,
+        addr: PciAddress.new(0u8, 0u8, 0u8),
+        vendor_id: 0u16,
+        device_id: 0u16,
+        kind: .Unknown,
+        class_code: 0u8,
+        subclass: 0u8,
+        prog_if: 0u8,
+        interrupt_line: 0u8,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct PciBusInventory {
+    pub devices: [PciDeviceRecord; 16]
+    pub count: u32
+}
+
+pub fn PciBusInventory.new() -> PciBusInventory {
+    PciBusInventory {
+        devices: [PciDeviceRecord.empty(); 16],
+        count: 0u32,
+    }
+}
+
+pub fn PciBusInventory.record(mut inv: PciBusInventory, addr: PciAddress, hdr: PciHeader) -> Result<u32, u32> {
+    if !addr.is_valid() {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    if inv.count.to_u64() >= MAX_PCI_DEVICES {
+        return .Err(DRV_STATUS_NO_MEMORY)
+    }
+    let idx: u32 = inv.count
+    inv.devices[idx.to_u64()] = PciDeviceRecord {
+        valid: true,
+        addr: addr,
+        vendor_id: hdr.vendor_id,
+        device_id: hdr.device_id,
+        kind: hdr.classify(),
+        class_code: hdr.class_code,
+        subclass: hdr.subclass,
+        prog_if: hdr.prog_if,
+        interrupt_line: hdr.interrupt_line,
+    }
+    inv.count += 1u32
+    .Ok(idx)
+}
+
+pub fn PciBusInventory.find_by_kind(inv: PciBusInventory, kind: PciDeviceKind) -> Option<PciDeviceRecord> {
+    for i in 0u64..inv.count.to_u64() {
+        if inv.devices[i].valid && inv.devices[i].kind == kind {
+            return .Some(inv.devices[i])
+        }
+    }
+    .None
+}

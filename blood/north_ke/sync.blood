@@ -1,0 +1,189 @@
+namespace north_ke
+
+// Zero-heap, pure Copy synchronization models with explicit IRQL tracking.
+// On single-core freestanding UEFI these provide deterministic IRQL/ownership
+// discipline; SMP callers pair SpinLock with atomic CAS via std.sync.Atomic.
+
+@derive(Copy, Eq)
+pub struct IrqlLevel {
+    pub value: u8
+}
+
+pub fn IrqlLevel.new(level: u8) -> IrqlLevel {
+    IrqlLevel { value: level }
+}
+
+pub fn IrqlLevel.passive() -> IrqlLevel {
+    IrqlLevel { value: IRQL_PASSIVE }
+}
+
+pub fn IrqlLevel.dispatch() -> IrqlLevel {
+    IrqlLevel { value: IRQL_DISPATCH }
+}
+
+pub fn IrqlLevel.is_valid(level: IrqlLevel) -> bool {
+    level.value <= IRQL_HIGH
+}
+
+@derive(Copy, Eq)
+pub struct SpinLock {
+    pub locked: bool
+    pub owner_cpu: u32
+    pub saved_irql: u8
+    pub target_irql: u8
+    pub acquire_count: u64
+}
+
+pub fn SpinLock.new() -> SpinLock {
+    SpinLock {
+        locked: false,
+        owner_cpu: NO_SLOT,
+        saved_irql: IRQL_PASSIVE,
+        target_irql: IRQL_DISPATCH,
+        acquire_count: 0u64,
+    }
+}
+
+pub fn SpinLock.with_irql(target_irql: u8) -> SpinLock {
+    SpinLock {
+        locked: false,
+        owner_cpu: NO_SLOT,
+        saved_irql: IRQL_PASSIVE,
+        target_irql: target_irql,
+        acquire_count: 0u64,
+    }
+}
+
+/// Attempt to acquire the spinlock while raising IRQL to `target_irql`.
+/// Rejects lowering IRQL (`current_irql > target_irql`) or re-entrant acquisition.
+pub fn SpinLock.try_acquire(mut lk: SpinLock, cpu_id: u32, mut current_irql: u8) -> u32 {
+    if current_irql > lk.target_irql {
+        return STATUS_INVALID_PARAMETER
+    }
+    if lk.locked {
+        return STATUS_ACCESS_DENIED
+    }
+    lk.saved_irql = current_irql
+    current_irql = lk.target_irql
+    lk.locked = true
+    lk.owner_cpu = cpu_id
+    lk.acquire_count += 1u64
+    STATUS_SUCCESS
+}
+
+/// Release the spinlock and restore the caller's saved IRQL.
+pub fn SpinLock.release(mut lk: SpinLock, cpu_id: u32, mut current_irql: u8) -> u32 {
+    if !lk.locked || lk.owner_cpu != cpu_id {
+        return STATUS_MUTANT_NOT_OWNED
+    }
+    let restore = lk.saved_irql
+    lk.locked = false
+    lk.owner_cpu = NO_SLOT
+    lk.saved_irql = IRQL_PASSIVE
+    current_irql = restore
+    STATUS_SUCCESS
+}
+
+pub fn SpinLock.is_held(lk: SpinLock) -> bool {
+    lk.locked
+}
+
+pub fn SpinLock.is_held_by(lk: SpinLock, cpu_id: u32) -> bool {
+    lk.locked && lk.owner_cpu == cpu_id
+}
+
+// ExPushLock model: single exclusive writer or multiple shared readers.
+@derive(Copy, Eq)
+pub struct ExPushLock {
+    pub exclusive_owner: u32
+    pub shared_count: u32
+    pub waiters: [u32; 8]
+}
+
+pub fn ExPushLock.new() -> ExPushLock {
+    ExPushLock {
+        exclusive_owner: NO_SLOT,
+        shared_count: 0u32,
+        waiters: [NO_SLOT; 8],
+    }
+}
+
+pub fn ExPushLock.try_acquire_exclusive(mut pl: ExPushLock, thread_id: u32) -> u32 {
+    if pl.exclusive_owner != NO_SLOT || pl.shared_count != 0u32 {
+        return STATUS_ACCESS_DENIED
+    }
+    pl.exclusive_owner = thread_id
+    STATUS_SUCCESS
+}
+
+pub fn ExPushLock.release_exclusive(mut pl: ExPushLock, thread_id: u32) -> u32 {
+    if pl.exclusive_owner != thread_id {
+        return STATUS_MUTANT_NOT_OWNED
+    }
+    pl.exclusive_owner = NO_SLOT
+    STATUS_SUCCESS
+}
+
+pub fn ExPushLock.try_acquire_shared(mut pl: ExPushLock) -> u32 {
+    if pl.exclusive_owner != NO_SLOT {
+        return STATUS_ACCESS_DENIED
+    }
+    if pl.shared_count == 0xFFFF_FFFFu32 {
+        return STATUS_INTEGER_OVERFLOW
+    }
+    pl.shared_count += 1u32
+    STATUS_SUCCESS
+}
+
+pub fn ExPushLock.release_shared(mut pl: ExPushLock) -> u32 {
+    if pl.shared_count == 0u32 {
+        return STATUS_MUTANT_NOT_OWNED
+    }
+    pl.shared_count -= 1u32
+    STATUS_SUCCESS
+}
+
+pub fn ExPushLock.is_exclusive(pl: ExPushLock) -> bool {
+    pl.exclusive_owner != NO_SLOT
+}
+
+// FastMutex model: APC-disabling non-recursive exclusive mutex (IRQL <= APC_LEVEL).
+@derive(Copy, Eq)
+pub struct FastMutex {
+    pub owner: u32
+    pub old_irql: u8
+    pub contention: u32
+}
+
+pub fn FastMutex.new() -> FastMutex {
+    FastMutex {
+        owner: NO_SLOT,
+        old_irql: IRQL_PASSIVE,
+        contention: 0u32,
+    }
+}
+
+pub fn FastMutex.try_acquire(mut fm: FastMutex, thread_id: u32, mut current_irql: u8) -> u32 {
+    if current_irql > IRQL_APC {
+        return STATUS_INVALID_PARAMETER
+    }
+    if fm.owner != NO_SLOT {
+        fm.contention += 1u32
+        return STATUS_ACCESS_DENIED
+    }
+    fm.owner = thread_id
+    fm.old_irql = current_irql
+    current_irql = IRQL_APC
+    STATUS_SUCCESS
+}
+
+pub fn FastMutex.release(mut fm: FastMutex, thread_id: u32, mut current_irql: u8) -> u32 {
+    if fm.owner != thread_id {
+        return STATUS_MUTANT_NOT_OWNED
+    }
+    let restore = fm.old_irql
+    fm.owner = NO_SLOT
+    fm.old_irql = IRQL_PASSIVE
+    current_irql = restore
+    STATUS_SUCCESS
+}

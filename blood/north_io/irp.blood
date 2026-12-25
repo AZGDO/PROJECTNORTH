@@ -1,0 +1,652 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Fixed-capacity IRP, I/O stack location, device stack, driver dispatch table,
+// and pending IRP queue.
+//
+// Clean-room Blood port of `crates/north-io/src/lib.rs` (NT-IO-0001..0003).
+// Pure `Copy`, zero-heap, zero-closure-field design suitable for freestanding kernels:
+// drivers register `handler_id: u32` slots and dispatch accepts a direct callback
+// `(mut Irp, u32, u32) -> IoDisposition`.
+
+namespace north_io
+
+pub const MAX_DEVICE_STACK: u64 = 8
+pub const MAX_IRP_STACK_LOCATIONS: u64 = 8
+pub const MAX_PENDING_IRPS: u64 = 16
+pub const INVALID_HANDLER_ID: u32 = 0xFFFF_FFFF
+
+// ---------------------------------------------------------------------------
+// Dispatch disposition
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum IoDisposition {
+    Complete { status: u32, information: u64 }
+    PassDown
+    Pending
+    MoreProcessingRequired
+}
+
+// ---------------------------------------------------------------------------
+// IoStackLocation (56 bytes, pure Copy)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct IoStackLocation {
+    pub major_function: u8
+    pub minor_function: u8
+    pub flags: u8
+    pub control: u8
+    pub device_id: u32
+    pub file_id: u32
+    pub completion_routine_id: u32
+    pub param0: u64
+    pub param1: u64
+    pub param2: u64
+    pub param3: u64
+}
+
+pub fn IoStackLocation.empty() -> IoStackLocation {
+    IoStackLocation {
+        major_function: 0,
+        minor_function: 0,
+        flags: 0,
+        control: 0,
+        device_id: 0,
+        file_id: 0,
+        completion_routine_id: INVALID_HANDLER_ID,
+        param0: 0,
+        param1: 0,
+        param2: 0,
+        param3: 0,
+    }
+}
+
+pub fn IoStackLocation.new(
+    major_function: u8,
+    minor_function: u8,
+    param0: u64,
+    param1: u64,
+) -> IoStackLocation {
+    IoStackLocation {
+        major_function: major_function,
+        minor_function: minor_function,
+        flags: 0,
+        control: 0,
+        device_id: 0,
+        file_id: 0,
+        completion_routine_id: INVALID_HANDLER_ID,
+        param0: param0,
+        param1: param1,
+        param2: 0,
+        param3: 0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Irp (fixed 8 stack locations, pure Copy)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct Irp {
+    pub major_function: u8
+    pub minor_function: u8
+    pub completed: bool
+    pub cancelled: bool
+    pub cancel_routine_id: u32
+    pub status: u32
+    pub pad0: u32 = 0
+    pub information: u64
+    pub user_buffer: u64
+    pub user_length: u64
+    pub file_handle: u32
+    pub thread_id: u32
+    pub current_location: u64
+    pub stack_count: u64
+    pub stack: [IoStackLocation; 8]
+}
+
+pub fn Irp.new(
+    major_function: u8,
+    minor_function: u8,
+    user_buffer: u64,
+    user_length: u64,
+) -> Result<Irp, IoError> {
+    if major_function > IRP_MJ_MAXIMUM {
+        return .Err(.InvalidMajorFunction)
+    }
+    let slots: [IoStackLocation; 8] = [IoStackLocation.empty(); 8]
+    slots[0] = IoStackLocation.new(major_function, minor_function, user_buffer, user_length)
+    .Ok(Irp {
+        major_function: major_function,
+        minor_function: minor_function,
+        completed: false,
+        cancelled: false,
+        cancel_routine_id: INVALID_HANDLER_ID,
+        status: STATUS_PENDING,
+        pad0: 0,
+        information: 0,
+        user_buffer: user_buffer,
+        user_length: user_length,
+        file_handle: 0,
+        thread_id: 0,
+        current_location: 0,
+        stack_count: 1,
+        stack: slots,
+    })
+}
+
+pub fn Irp.new_with_stack(
+    major_function: u8,
+    minor_function: u8,
+    user_buffer: u64,
+    user_length: u64,
+    stack_count: u64,
+) -> Result<Irp, IoError> {
+    if major_function > IRP_MJ_MAXIMUM {
+        return .Err(.InvalidMajorFunction)
+    }
+    if stack_count == 0 || stack_count > MAX_IRP_STACK_LOCATIONS {
+        return .Err(.StackFull)
+    }
+    let irp: Irp = Irp.new(major_function, minor_function, user_buffer, user_length)?
+    irp.stack_count = stack_count
+    irp.current_location = stack_count - 1
+    irp.stack[stack_count - 1] = IoStackLocation.new(major_function, minor_function, user_buffer, user_length)
+    .Ok(irp)
+}
+
+pub fn Irp.current_location(irp: Irp) -> u64 {
+    irp.current_location
+}
+
+pub fn Irp.current_stack_location(irp: Irp) -> Result<IoStackLocation, IoError> {
+    if irp.current_location >= MAX_IRP_STACK_LOCATIONS {
+        return .Err(.StackFull)
+    }
+    .Ok(irp.stack[irp.current_location])
+}
+
+pub fn Irp.next_stack_location(irp: Irp) -> Result<IoStackLocation, IoError> {
+    if irp.current_location == 0 {
+        return .Err(.EmptyStack)
+    }
+    .Ok(irp.stack[irp.current_location - 1])
+}
+
+pub fn Irp.copy_current_to_next(mut irp: Irp) -> Result<(), IoError> {
+    if irp.current_location == 0 || irp.current_location >= MAX_IRP_STACK_LOCATIONS {
+        return .Err(.EmptyStack)
+    }
+    let cur: IoStackLocation = irp.stack[irp.current_location]
+    let next_loc: IoStackLocation = IoStackLocation {
+        major_function: cur.major_function,
+        minor_function: cur.minor_function,
+        flags: cur.flags,
+        control: 0,
+        device_id: cur.device_id,
+        file_id: cur.file_id,
+        completion_routine_id: INVALID_HANDLER_ID,
+        param0: cur.param0,
+        param1: cur.param1,
+        param2: cur.param2,
+        param3: cur.param3,
+    }
+    irp.stack[irp.current_location - 1] = next_loc
+    .Ok(())
+}
+
+pub fn Irp.skip_current(mut irp: Irp) -> Result<(), IoError> {
+    if irp.current_location == 0 || irp.current_location >= MAX_IRP_STACK_LOCATIONS {
+        return .Err(.EmptyStack)
+    }
+    let cur: IoStackLocation = irp.stack[irp.current_location]
+    irp.stack[irp.current_location - 1] = cur
+    .Ok(())
+}
+
+pub fn Irp.set_completion_routine(
+    mut irp: Irp,
+    routine_id: u32,
+    invoke_on_success: bool,
+    invoke_on_error: bool,
+    invoke_on_cancel: bool,
+) -> Result<(), IoError> {
+    if irp.current_location == 0 || irp.current_location >= MAX_IRP_STACK_LOCATIONS {
+        return .Err(.EmptyStack)
+    }
+    let next_idx: u64 = irp.current_location - 1
+    let control: u8 = 0
+    if invoke_on_success {
+        control |= SL_INVOKE_ON_SUCCESS
+    }
+    if invoke_on_error {
+        control |= SL_INVOKE_ON_ERROR
+    }
+    if invoke_on_cancel {
+        control |= SL_INVOKE_ON_CANCEL
+    }
+    irp.stack[next_idx].completion_routine_id = routine_id
+    irp.stack[next_idx].control = control
+    .Ok(())
+}
+
+pub fn Irp.complete(mut irp: Irp, status: u32, information: u64) {
+    irp.status = status
+    irp.information = information
+    irp.completed = true
+}
+
+pub fn Irp.mark_pending(mut irp: Irp) {
+    irp.status = STATUS_PENDING
+    irp.completed = false
+    if irp.current_location < MAX_IRP_STACK_LOCATIONS {
+        irp.stack[irp.current_location].control |= SL_PENDING_RETURNED
+    }
+}
+
+pub fn Irp.cancel(mut irp: Irp) -> bool {
+    if irp.completed {
+        return false
+    }
+    irp.cancelled = true
+    irp.status = STATUS_CANCELLED
+    irp.information = 0
+    irp.completed = true
+    true
+}
+
+// ---------------------------------------------------------------------------
+// DeviceNode & DeviceStack (NT-IO-0001)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct DeviceNode {
+    pub occupied: bool
+    pub has_handler: bool
+    pub pad0: u16 = 0
+    pub device_id: u32
+    pub handler_id: u32
+    pub device_type: u32
+    pub flags: u32
+}
+
+pub fn DeviceNode.empty() -> DeviceNode {
+    DeviceNode {
+        occupied: false,
+        has_handler: false,
+        pad0: 0,
+        device_id: 0,
+        handler_id: INVALID_HANDLER_ID,
+        device_type: FILE_DEVICE_UNKNOWN,
+        flags: 0,
+    }
+}
+
+pub fn DeviceNode.new(device_id: u32, handler_id: u32) -> DeviceNode {
+    DeviceNode {
+        occupied: true,
+        has_handler: true,
+        pad0: 0,
+        device_id: device_id,
+        handler_id: handler_id,
+        device_type: FILE_DEVICE_UNKNOWN,
+        flags: 0,
+    }
+}
+
+pub fn DeviceNode.without_handler(device_id: u32) -> DeviceNode {
+    DeviceNode {
+        occupied: true,
+        has_handler: false,
+        pad0: 0,
+        device_id: device_id,
+        handler_id: INVALID_HANDLER_ID,
+        device_type: FILE_DEVICE_UNKNOWN,
+        flags: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct DeviceStack {
+    pub devices: [DeviceNode; 8]
+    pub count: u64
+}
+
+pub fn DeviceStack.new() -> DeviceStack {
+    DeviceStack {
+        devices: [DeviceNode.empty(); 8],
+        count: 0,
+    }
+}
+
+/// Attaches a device above every existing device. Index 0 is the bottom of the
+/// stack; the highest occupied index receives new IRPs first.
+pub fn DeviceStack.attach_top(mut stack: DeviceStack, device: DeviceNode) -> Result<u64, IoError> {
+    if stack.count >= MAX_DEVICE_STACK {
+        return .Err(.StackFull)
+    }
+    let idx: u64 = stack.count
+    let node: DeviceNode = device
+    node.occupied = true
+    stack.devices[idx] = node
+    stack.count += 1
+    .Ok(idx)
+}
+
+pub fn DeviceStack.device(stack: DeviceStack, index: u64) -> Result<DeviceNode, IoError> {
+    if index >= stack.count || !stack.devices[index].occupied {
+        return .Err(.InvalidDevice)
+    }
+    .Ok(stack.devices[index])
+}
+
+pub fn DeviceStack.device_count(stack: DeviceStack) -> u64 {
+    stack.count
+}
+
+/// Dispatches an IRP top-down through the device stack using `callback(irp, handler_id, device_id)`.
+pub fn DeviceStack.dispatch(
+    stack: DeviceStack,
+    mut irp: Irp,
+    callback: (mut Irp, u32, u32) -> IoDisposition,
+) -> Result<u32, IoError> {
+    if stack.count == 0 {
+        return .Err(.EmptyStack)
+    }
+    let top: u64 = stack.count - 1
+    irp.stack_count = stack.count
+    irp.current_location = top
+    irp.completed = false
+    irp.stack[top].major_function = irp.major_function
+    irp.stack[top].minor_function = irp.minor_function
+    irp.stack[top].device_id = stack.devices[top].device_id
+
+    loop (loc: u64 = top) {
+        irp.current_location = loc
+        let dev: DeviceNode = stack.devices[loc]
+        irp.stack[loc].device_id = dev.device_id
+        let disp: IoDisposition = if dev.has_handler {
+            callback(mut irp, dev.handler_id, dev.device_id)
+        } else {
+            .PassDown
+        }
+        match disp {
+            .Complete { status, information } => {
+                irp.status = status
+                irp.information = information
+                irp.completed = true
+                return .Ok(status)
+            }
+            .Pending => {
+                irp.status = STATUS_PENDING
+                irp.completed = false
+                return .Ok(STATUS_PENDING)
+            }
+            .MoreProcessingRequired => {
+                irp.completed = false
+                return .Ok(STATUS_MORE_PROCESSING_REQUIRED)
+            }
+            .PassDown => {
+                if loc == 0 {
+                    irp.status = STATUS_NOT_IMPLEMENTED
+                    irp.information = 0
+                    irp.completed = true
+                    return .Ok(STATUS_NOT_IMPLEMENTED)
+                }
+                continue(loc - 1)
+            }
+        }
+    }
+}
+
+/// Dispatches an IRP top-down and, upon completion, unwinds completion routines
+/// registered on upper stack locations (bottom-up).
+pub fn DeviceStack.dispatch_with_completion(
+    stack: DeviceStack,
+    mut irp: Irp,
+    dispatch_cb: (mut Irp, u32, u32) -> IoDisposition,
+    complete_cb: (mut Irp, u32, u32) -> IoDisposition,
+) -> Result<u32, IoError> {
+    let status: u32 = stack.dispatch(mut irp, dispatch_cb)?
+    if !irp.completed {
+        return .Ok(status)
+    }
+    let start_loc: u64 = irp.current_location
+    let top: u64 = stack.count - 1
+    loop (loc: u64 = start_loc) {
+        if loc > top {
+            return .Ok(irp.status)
+        }
+        let slot: IoStackLocation = irp.stack[loc]
+        if slot.completion_routine_id != INVALID_HANDLER_ID {
+            let ok_bit: bool = nt_is_success(irp.status) && ((slot.control & SL_INVOKE_ON_SUCCESS) != 0)
+            let err_bit: bool = nt_is_error(irp.status) && ((slot.control & SL_INVOKE_ON_ERROR) != 0)
+            let cancel_bit: bool = irp.cancelled && ((slot.control & SL_INVOKE_ON_CANCEL) != 0)
+            if ok_bit || err_bit || cancel_bit {
+                irp.current_location = loc
+                let cdisp: IoDisposition = complete_cb(mut irp, slot.completion_routine_id, slot.device_id)
+                match cdisp {
+                    .MoreProcessingRequired => {
+                        irp.completed = false
+                        return .Ok(STATUS_MORE_PROCESSING_REQUIRED)
+                    }
+                    .Complete { status: s, information: info } => {
+                        irp.status = s
+                        irp.information = info
+                        irp.completed = true
+                    }
+                    .Pending => {
+                        irp.status = STATUS_PENDING
+                        irp.completed = false
+                        return .Ok(STATUS_PENDING)
+                    }
+                    .PassDown => ()
+                }
+            }
+        }
+        if loc == top {
+            return .Ok(irp.status)
+        }
+        continue(loc + 1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DriverDispatchTable (NT-IO-0002)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct DriverDispatchTable {
+    pub occupied: [bool; 28]
+    pub handler_ids: [u32; 28]
+}
+
+pub fn DriverDispatchTable.new() -> DriverDispatchTable {
+    DriverDispatchTable {
+        occupied: [false; 28],
+        handler_ids: [INVALID_HANDLER_ID; 28],
+    }
+}
+
+pub fn DriverDispatchTable.set_major_function(
+    mut table: DriverDispatchTable,
+    major_function: u8,
+    handler_id: u32,
+) -> Result<(), IoError> {
+    if major_function > IRP_MJ_MAXIMUM {
+        return .Err(.InvalidMajorFunction)
+    }
+    let idx: u64 = major_function.to_u64()
+    table.occupied[idx] = true
+    table.handler_ids[idx] = handler_id
+    .Ok(())
+}
+
+pub fn DriverDispatchTable.clear_major_function(
+    mut table: DriverDispatchTable,
+    major_function: u8,
+) -> Result<(), IoError> {
+    if major_function > IRP_MJ_MAXIMUM {
+        return .Err(.InvalidMajorFunction)
+    }
+    let idx: u64 = major_function.to_u64()
+    table.occupied[idx] = false
+    table.handler_ids[idx] = INVALID_HANDLER_ID
+    .Ok(())
+}
+
+pub fn DriverDispatchTable.handler_id(table: DriverDispatchTable, major_function: u8) -> Option<u32> {
+    if major_function > IRP_MJ_MAXIMUM {
+        return .None
+    }
+    let idx: u64 = major_function.to_u64()
+    if table.occupied[idx] {
+        .Some(table.handler_ids[idx])
+    } else {
+        .None
+    }
+}
+
+pub fn DriverDispatchTable.dispatch(
+    table: DriverDispatchTable,
+    mut irp: Irp,
+    device_id: u32,
+    callback: (mut Irp, u32, u32) -> IoDisposition,
+) -> IoDisposition {
+    match table.handler_id(irp.major_function) {
+        .Some(hid) => callback(mut irp, hid, device_id)
+        .None => .Complete { status: STATUS_NOT_IMPLEMENTED, information: 0 }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PendingIoQueue (NT-IO-0003 + cancel support)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct PendingIrpSlot {
+    pub occupied: bool
+    pub pad0: [u8; 7]
+    pub irp: Irp
+}
+
+pub fn PendingIrpSlot.empty() -> PendingIrpSlot {
+    let dummy: Irp = Irp {
+        major_function: 0,
+        minor_function: 0,
+        completed: false,
+        cancelled: false,
+        cancel_routine_id: INVALID_HANDLER_ID,
+        status: STATUS_PENDING,
+        pad0: 0,
+        information: 0,
+        user_buffer: 0,
+        user_length: 0,
+        file_handle: 0,
+        thread_id: 0,
+        current_location: 0,
+        stack_count: 0,
+        stack: [IoStackLocation.empty(); 8],
+    }
+    PendingIrpSlot {
+        occupied: false,
+        pad0: [0; 7],
+        irp: dummy,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct PendingIoQueue {
+    pub slots: [PendingIrpSlot; 16]
+}
+
+pub fn PendingIoQueue.new() -> PendingIoQueue {
+    PendingIoQueue {
+        slots: [PendingIrpSlot.empty(); 16],
+    }
+}
+
+pub fn PendingIoQueue.queue(mut q: PendingIoQueue, irp: Irp) -> Result<u64, IoError> {
+    if irp.completed || irp.status != STATUS_PENDING {
+        return .Err(.InvalidPendingIrp)
+    }
+    for i in 0..MAX_PENDING_IRPS {
+        if !q.slots[i].occupied {
+            q.slots[i].occupied = true
+            q.slots[i].irp = irp
+            return .Ok(i)
+        }
+    }
+    .Err(.QueueFull)
+}
+
+pub fn PendingIoQueue.get(q: PendingIoQueue, index: u64) -> Option<Irp> {
+    if index >= MAX_PENDING_IRPS || !q.slots[index].occupied {
+        return .None
+    }
+    .Some(q.slots[index].irp)
+}
+
+pub fn PendingIoQueue.complete(
+    mut q: PendingIoQueue,
+    index: u64,
+    status: u32,
+    information: u64,
+) -> Result<Irp, IoError> {
+    if index >= MAX_PENDING_IRPS || !q.slots[index].occupied {
+        return .Err(.InvalidPendingIrp)
+    }
+    let irp: Irp = q.slots[index].irp
+    q.slots[index].occupied = false
+    irp.status = status
+    irp.information = information
+    irp.completed = true
+    .Ok(irp)
+}
+
+pub fn PendingIoQueue.cancel_slot(mut q: PendingIoQueue, index: u64) -> Result<Irp, IoError> {
+    if index >= MAX_PENDING_IRPS || !q.slots[index].occupied {
+        return .Err(.InvalidPendingIrp)
+    }
+    let irp: Irp = q.slots[index].irp
+    q.slots[index].occupied = false
+    irp.cancelled = true
+    irp.status = STATUS_CANCELLED
+    irp.information = 0
+    irp.completed = true
+    .Ok(irp)
+}
+
+/// Cancels all pending IRPs matching `file_handle`; returns count cancelled.
+pub fn PendingIoQueue.cancel_for_handle(mut q: PendingIoQueue, file_handle: u32) -> u64 {
+    let cancelled: u64 = 0
+    for i in 0..MAX_PENDING_IRPS {
+        if q.slots[i].occupied && q.slots[i].irp.file_handle == file_handle {
+            q.slots[i].occupied = false
+            cancelled += 1
+        }
+    }
+    cancelled
+}
+
+/// Cancels all pending IRPs matching `thread_id`; returns count cancelled.
+pub fn PendingIoQueue.cancel_for_thread(mut q: PendingIoQueue, thread_id: u32) -> u64 {
+    let cancelled: u64 = 0
+    for i in 0..MAX_PENDING_IRPS {
+        if q.slots[i].occupied && q.slots[i].irp.thread_id == thread_id {
+            q.slots[i].occupied = false
+            cancelled += 1
+        }
+    }
+    cancelled
+}
+
+pub fn PendingIoQueue.pending_count(q: PendingIoQueue) -> u64 {
+    let count: u64 = 0
+    for i in 0..MAX_PENDING_IRPS {
+        if q.slots[i].occupied {
+            count += 1
+        }
+    }
+    count
+}

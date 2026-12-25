@@ -1,0 +1,867 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Comprehensive unit test suite for `north_alpc`.
+
+namespace north_alpc
+
+fn fill_str(s: str, mut buf: [u8]) -> u64 {
+    let n: u64 = s.len()
+    for i in 0..n {
+        buf[i] = s.byte(i)
+    }
+    n
+}
+
+fn make_raw_msg(
+    payload: [u8]
+    msg_type: u16
+    message_id: u32
+    reply_context: u64
+    mut out: [u8]
+) -> u64 {
+    let plen: u64 = payload.len()
+    let total: u64 = PORT_MESSAGE_HEADER_LENGTH + plen
+    for i in 0..total {
+        out[i] = 0
+    }
+    write_u16_le(mut out, 0x00, plen.to_u16())
+    write_u16_le(mut out, 0x02, total.to_u16())
+    write_u16_le(mut out, 0x04, msg_type)
+    write_u32_le(mut out, 0x18, message_id)
+    write_u64_le(mut out, 0x20, reply_context)
+    for j in 0..plen {
+        out[PORT_MESSAGE_HEADER_LENGTH + j] = payload[j]
+    }
+    total
+}
+
+fn setup_connected_pair(
+    mut table: PortObjectTable
+    qos: Option<SecurityQualityOfService>
+) -> (u32, u32, u32) {
+    let nbuf: [u8; 32] = [0; 32]
+    let nlen: u64 = fill_str("NorthPort", mut nbuf)
+    let listener: u32 = match create_port(mut table, nbuf[0..nlen], PORT_ALL_ACCESS, PORT_MAX_MESSAGE_LENGTH) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+    assert listener != 0
+    let c_sender: ClientId = ClientId.new(0x1111, 0x2222)
+    let lbuf: [u8; 32] = [0; 32]
+    let llen: u64 = fill_str("northport", mut lbuf)
+    let pbuf: [u8; 16] = [0; 16]
+    let plen: u64 = fill_str("hi", mut pbuf)
+    let conn: ConnectPortResult = match connect_port(
+        mut table
+        lbuf[0..llen]
+        PORT_ALL_ACCESS
+        pbuf[0..plen]
+        qos
+        c_sender
+        10
+    ) {
+        .Ok(r) => r
+        .Err(_) => ConnectPortResult {
+            client_handle: 0
+            server_port_id: 0
+            status: STATUS_UNSUCCESSFUL
+            has_client_view: false
+            client_view: PortView.zero()
+            client_remote_view: RemotePortView.zero()
+        }
+    }
+    assert conn.client_handle != 0
+    assert conn.status == STATUS_PENDING
+
+    let offer: ConnectionOffer = match listen_port(mut table, listener) {
+        .Ok(o) => o
+        .Err(_) => ConnectionOffer {
+            client_port_id: 0
+            has_message: false
+            message: PortMessage.empty()
+        }
+    }
+    assert offer.client_port_id == conn.client_handle
+    assert offer.has_message
+
+    let req_buf: [u8; 648] = [0; 648]
+    let rlen: u64 = match offer.message.copy_out(mut req_buf) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert rlen == PORT_MESSAGE_HEADER_LENGTH + 2
+
+    let acc: AcceptResult = match accept_connect_port(
+        mut table
+        req_buf[0..rlen]
+        true
+        PORT_ALL_ACCESS
+        .None
+        .None
+    ) {
+        .Ok(a) => a
+        .Err(_) => AcceptResult {
+            accepted: false
+            server_handle: 0
+            client_port_id: 0
+            has_server_view: false
+            server_view: PortView.zero()
+            client_remote_view: RemotePortView.zero()
+        }
+    }
+    assert acc.accepted
+    assert acc.server_handle != 0
+    assert complete_connect_port(mut table, conn.client_handle) == STATUS_SUCCESS
+    (listener, conn.client_handle, acc.server_handle)
+}
+
+// ---------------------------------------------------------------------------
+// 1. ABI layout assertions
+// ---------------------------------------------------------------------------
+
+test "x64 ABI struct sizes match Windows NT contract" {
+    assert std.mem.size_of<ClientId>() == 16
+    assert std.mem.size_of<PortMessageHeader>() == 40
+    assert std.mem.size_of<SecurityQualityOfService>() == 12
+    assert std.mem.size_of<PortView>() == 48
+    assert std.mem.size_of<RemotePortView>() == 24
+    assert MAX_LPC_DATA_SIZE == PORT_MAX_MESSAGE_LENGTH - PORT_MESSAGE_HEADER_LENGTH
+    assert PORT_MAX_MESSAGE_LENGTH == 0x288
+    assert PORT_MESSAGE_HEADER_LENGTH == 0x28
+    assert std.mem.size_of<PortObjectTable>() <= 40_960
+}
+
+test "PortMessageHeader LE encode/decode preserves exact x64 offsets" {
+    let hdr: PortMessageHeader = PortMessageHeader {
+        data_length: 12
+        total_length: 52
+        msg_type: LPC_REQUEST
+        data_info_offset: 0
+        client_id: ClientId.new(0x0102_0304_0506_0708, 0x1112_1314_1516_1718)
+        message_id: 0xDEAD_BEEF
+        pad: 0
+        client_view_size: 0xCAFE_BABE_1234_5678
+    }
+    let buf: [u8; 40] = [0; 40]
+    assert hdr.encode_le(mut buf) is .Ok(())
+
+    assert read_u16_le(buf, 0x00) == 12
+    assert read_u16_le(buf, 0x02) == 52
+    assert read_u16_le(buf, 0x04) == LPC_REQUEST
+    assert read_u16_le(buf, 0x06) == 0
+    assert read_u64_le(buf, 0x08) == 0x0102_0304_0506_0708
+    assert read_u64_le(buf, 0x10) == 0x1112_1314_1516_1718
+    assert read_u32_le(buf, 0x18) == 0xDEAD_BEEF
+    assert read_u32_le(buf, 0x1C) == 0
+    assert read_u64_le(buf, 0x20) == 0xCAFE_BABE_1234_5678
+
+    let dec: PortMessageHeader = match PortMessageHeader.decode_le(buf) {
+        .Ok(h) => h
+        .Err(_) => PortMessageHeader.zero()
+    }
+    assert dec == hdr
+    assert dec.callback_id() == 0xCAFE_BABE_1234_5678
+    assert dec.reply_context() == 0xCAFE_BABE_1234_5678
+}
+
+// ---------------------------------------------------------------------------
+// 2. NT-LPC-0023 malformed envelope validation
+// ---------------------------------------------------------------------------
+
+test "NT-LPC-0023 rejects malformed message envelopes" {
+    let empty: [u8; 0] = []
+    assert validate_port_message_bytes(empty, PORT_MAX_MESSAGE_LENGTH) is .Err(STATUS_INVALID_PARAMETER)
+
+    let tiny: [u8; 3] = [0, 0, 0x28]
+    assert validate_port_message_bytes(tiny, PORT_MAX_MESSAGE_LENGTH) is .Err(STATUS_INVALID_PARAMETER)
+
+    // total_length < 0x28
+    let short_total: [u8; 40] = [0; 40]
+    write_u16_le(mut short_total, 0, 0)
+    write_u16_le(mut short_total, 2, 0x27)
+    assert validate_port_message_bytes(short_total, PORT_MAX_MESSAGE_LENGTH) is .Err(STATUS_INVALID_PARAMETER)
+
+    // data_length + 0x28 > total_length
+    let bad_data: [u8; 48] = [0; 48]
+    write_u16_le(mut bad_data, 0, 9)
+    write_u16_le(mut bad_data, 2, 48)
+    assert validate_port_message_bytes(bad_data, PORT_MAX_MESSAGE_LENGTH) is .Err(STATUS_INVALID_PARAMETER)
+
+    // total_length > supplied buffer
+    let truncated: [u8; 40] = [0; 40]
+    write_u16_le(mut truncated, 0, 8)
+    write_u16_le(mut truncated, 2, 48)
+    assert validate_port_message_bytes(truncated, PORT_MAX_MESSAGE_LENGTH) is .Err(STATUS_INVALID_PARAMETER)
+
+    // total_length > receiving port maximum
+    let oversized: [u8; 64] = [0; 64]
+    write_u16_le(mut oversized, 0, 16)
+    write_u16_le(mut oversized, 2, 56)
+    assert validate_port_message_bytes(oversized, 48) is .Err(STATUS_INVALID_PARAMETER)
+
+    // Valid exact boundary: total_length == 0x28, data_length == 0
+    let ok_hdr: [u8; 40] = [0; 40]
+    write_u16_le(mut ok_hdr, 0, 0)
+    write_u16_le(mut ok_hdr, 2, 0x28)
+    assert validate_port_message_bytes(ok_hdr, PORT_MAX_MESSAGE_LENGTH) is .Ok(0x28)
+
+    // Valid slack case: data_length < total_length - 0x28
+    let slack: [u8; 56] = [0; 56]
+    write_u16_le(mut slack, 0, 4)
+    write_u16_le(mut slack, 2, 56)
+    assert validate_port_message_bytes(slack, PORT_MAX_MESSAGE_LENGTH) is .Ok(56)
+}
+
+// ---------------------------------------------------------------------------
+// 3. Port creation bounds & naming
+// ---------------------------------------------------------------------------
+
+test "create_port validates max length, collisions, open_if, and unnamed" {
+    let table: PortObjectTable = PortObjectTable.new()
+    let nbuf: [u8; 32] = [0; 32]
+    let n1: u64 = fill_str("Bad", mut nbuf)
+    assert create_port(mut table, nbuf[0..n1], PORT_ALL_ACCESS, PORT_MAX_MESSAGE_LENGTH + 1)
+        is .Err(STATUS_INVALID_PARAMETER)
+    let n2: u64 = fill_str("Bad2", mut nbuf)
+    assert create_port(mut table, nbuf[0..n2], PORT_ALL_ACCESS, 0x290)
+        is .Err(STATUS_INVALID_PARAMETER)
+
+    // Exact boundary 0x288 succeeds.
+    let n3: u64 = fill_str("MyPort", mut nbuf)
+    let h1: u32 = match create_port(mut table, nbuf[0..n3], PORT_ALL_ACCESS, PORT_MAX_MESSAGE_LENGTH) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+    assert h1 != 0
+
+    // Case-insensitive duplicate without open_if fails.
+    let n4: u64 = fill_str("myport", mut nbuf)
+    assert create_port(mut table, nbuf[0..n4], PORT_ALL_ACCESS, PORT_MAX_MESSAGE_LENGTH)
+        is .Err(STATUS_OBJECT_NAME_COLLISION)
+
+    // Duplicate with open_if increments handle_refs and returns same port id.
+    let n5: u64 = fill_str("MYPORT", mut nbuf)
+    let opened: CreatePortResult = match create_port_ex(
+        mut table
+        nbuf[0..n5]
+        PORT_ALL_ACCESS
+        PORT_MAX_MESSAGE_LENGTH
+        true
+        true
+    ) {
+        .Ok(r) => r
+        .Err(_) => CreatePortResult { handle: 0, disposition: .Created }
+    }
+    assert opened.handle == h1
+    assert opened.disposition == .OpenedExisting
+    let snap: PortSnapshot = match table.snapshot(h1) {
+        .Some(s) => s
+        .None => PortSnapshot {
+            port_id: 0, kind: .Connection, max_message_length: 0, handle_refs: 0,
+            accepted: false, completed: false, connected: false, broken: false,
+            partner_id: 0, pending_connections: 0, queued_messages: 0,
+            impersonation_level: 0, required_sid: 0
+        }
+    }
+    assert snap.handle_refs == 2
+
+    // Unnamed port succeeds with empty name.
+    let empty_name: [u8; 0] = []
+    assert create_port(mut table, empty_name, PORT_ALL_ACCESS, 0x100) is .Ok(_)
+
+    // Connect with empty / missing name.
+    assert connect_port(mut table, empty_name, PORT_ALL_ACCESS, empty_name, .None, ClientId.zero(), 0)
+        is .Err(STATUS_OBJECT_NAME_INVALID)
+    let n6: u64 = fill_str("Missing", mut nbuf)
+    assert connect_port(mut table, nbuf[0..n6], PORT_ALL_ACCESS, empty_name, .None, ClientId.zero(), 0)
+        is .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Full lifecycle, NT-LPC-0017 edit, type rewriting, identity, rendezvous
+// ---------------------------------------------------------------------------
+
+test "full lifecycle with datagram, request_wait_reply, reply_wait_receive, and identity" {
+    let table: PortObjectTable = PortObjectTable.new()
+    let (listener, client, server): (u32, u32, u32) = setup_connected_pair(mut table, .None)
+
+    // Idle complete succeeds (NT-LPC-0003).
+    assert complete_connect_port(mut table, listener) == STATUS_SUCCESS
+
+    // Second listen sees no unoffered connection.
+    assert listen_port(mut table, listener) is .Err(STATUS_TIMEOUT)
+
+    // Datagram (NT-LPC-0007): rejects non-zero types, rewrites 0 -> 3, stamps identity.
+    let raw: [u8; 128] = [0; 128]
+    let pbuf: [u8; 16] = [0; 16]
+    let p_dg: u64 = fill_str("dg", mut pbuf)
+    let dlen_bad: u64 = make_raw_msg(pbuf[0..p_dg], LPC_REQUEST, 0, 0, mut raw)
+    assert request_port(mut table, client, raw[0..dlen_bad], ClientId.new(0x100, 0x200))
+        == STATUS_INVALID_PARAMETER
+
+    let dlen: u64 = make_raw_msg(pbuf[0..p_dg], LPC_NEW_MESSAGE, 99, 777, mut raw)
+    // Spoof caller PID/TID — kernel must overwrite!
+    write_u64_le(mut raw, 0x08, 0xAAAA)
+    write_u64_le(mut raw, 0x10, 0xBBBB)
+    assert request_port(mut table, client, raw[0..dlen], ClientId.new(0x100, 0x200)) == STATUS_SUCCESS
+
+    let recv_buf: [u8; 648] = [0; 648]
+    let got_dg: u64 = match receive_message(mut table, server, mut recv_buf) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert got_dg == PORT_MESSAGE_HEADER_LENGTH + 2
+    assert read_u16_le(recv_buf, 0x04) == LPC_DATAGRAM
+    assert read_u64_le(recv_buf, 0x08) == 0x100
+    assert read_u64_le(recv_buf, 0x10) == 0x200
+    assert read_u32_le(recv_buf, 0x18) != 0
+    assert read_u32_le(recv_buf, 0x18) != 99
+    assert read_u64_le(recv_buf, 0x20) != 777
+    assert recv_buf[0x28] == 'd'
+    assert recv_buf[0x29] == 'g'
+
+    // Standalone reply with no outstanding request fails with 0xC0000702.
+    let p_no: u64 = fill_str("no", mut pbuf)
+    let bad_rep_len: u64 = make_raw_msg(pbuf[0..p_no], LPC_REPLY, 42, 0, mut raw)
+    assert reply_port(mut table, server, raw[0..bad_rep_len], ClientId.new(0x300, 0x400))
+        == STATUS_PORT_REPLY_MESSAGE_MISMATCH
+
+    // RequestWaitReply (NT-LPC-0008): nonzero message_id rejected.
+    let p_rq: u64 = fill_str("rq", mut pbuf)
+    let bad_req_len: u64 = make_raw_msg(pbuf[0..p_rq], LPC_NEW_MESSAGE, 5, 0, mut raw)
+    assert request_wait_reply_port(
+        mut table, client, raw[0..bad_req_len], ClientId.new(0x100, 0x200), 100, mut recv_buf
+    ) is .Err(STATUS_PORT_REPLY_MESSAGE_MISMATCH)
+
+    // Arbitrary input type (0xFFFF) is rewritten to LPC_REQUEST (1).
+    let p_ping: u64 = fill_str("ping", mut pbuf)
+    let req_len: u64 = make_raw_msg(pbuf[0..p_ping], 0xFFFF, 0, 0, mut raw)
+    let client_out: [u8; 648] = [0; 648]
+    assert request_wait_reply_port(
+        mut table, client, raw[0..req_len], ClientId.new(0x100, 0x200), 100, mut client_out
+    ) is .Err(STATUS_PENDING)
+
+    // Waiter is registered and not yet woken.
+    let ws1: WaiterStatus = match table.waiter_status(100) {
+        .Some(w) => w
+        .None => WaiterStatus {
+            active: false, woken: false, kind: .None, port_id: 0,
+            terminal_status: 0, has_reply: false, reply_slot: INVALID_RENDEZVOUS_SLOT
+        }
+    }
+    assert ws1.active && !ws1.woken && ws1.kind == .RequestReply
+
+    // Server receives via reply_wait_receive_port (header probe before reply).
+    let tiny_out: [u8; 16] = [0; 16]
+    assert reply_wait_receive_port(
+        mut table, server, true, raw[0..bad_rep_len], ClientId.new(0x300, 0x400), 200, mut tiny_out
+    ) is .Err(STATUS_ACCESS_VIOLATION)
+
+    let got_req: u64 = match reply_wait_receive_port(
+        mut table, server, false, raw[0..0], ClientId.new(0x300, 0x400), 200, mut recv_buf
+    ) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert got_req == PORT_MESSAGE_HEADER_LENGTH + 4
+    assert read_u16_le(recv_buf, 0x04) == LPC_REQUEST
+    let req_msg_id: u32 = read_u32_le(recv_buf, 0x18)
+    let req_ctx: u64 = read_u64_le(recv_buf, 0x20)
+    assert req_msg_id != 0
+    assert req_ctx != 0
+
+    // Mismatched nonzero context rejected; mismatched message_id rejected.
+    let p_x: u64 = fill_str("x", mut pbuf)
+    let wrong_ctx_len: u64 = make_raw_msg(pbuf[0..p_x], LPC_REPLY, req_msg_id, req_ctx + 99, mut raw)
+    assert reply_port(mut table, server, raw[0..wrong_ctx_len], ClientId.new(0x300, 0x400))
+        == STATUS_PORT_REPLY_MESSAGE_MISMATCH
+    let wrong_id_len: u64 = make_raw_msg(pbuf[0..p_x], LPC_REPLY, req_msg_id + 99, req_ctx, mut raw)
+    assert reply_port(mut table, server, raw[0..wrong_id_len], ClientId.new(0x300, 0x400))
+        == STATUS_PORT_REPLY_MESSAGE_MISMATCH
+
+    // Valid reply with caller type 10 (rewritten to type 2) wakes client waiter!
+    let p_pong: u64 = fill_str("pong", mut pbuf)
+    let rep_len: u64 = make_raw_msg(pbuf[0..p_pong], LPC_CONNECTION_REQUEST, req_msg_id, req_ctx, mut raw)
+    assert reply_port(mut table, server, raw[0..rep_len], ClientId.new(0x300, 0x400)) == STATUS_SUCCESS
+
+    // Client waiter woken with staged reply; take_waiter_completion delivers it.
+    let ws2: WaiterStatus = match table.waiter_status(100) {
+        .Some(w) => w
+        .None => WaiterStatus {
+            active: false, woken: false, kind: .None, port_id: 0,
+            terminal_status: 0, has_reply: false, reply_slot: INVALID_RENDEZVOUS_SLOT
+        }
+    }
+    assert ws2.woken && ws2.has_reply
+
+    let got_rep: u64 = match table.take_waiter_completion(100, mut client_out) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert got_rep == PORT_MESSAGE_HEADER_LENGTH + 4
+    assert read_u16_le(client_out, 0x04) == LPC_REPLY
+    assert read_u64_le(client_out, 0x08) == 0x300
+    assert read_u64_le(client_out, 0x10) == 0x400
+    assert read_u32_le(client_out, 0x18) == req_msg_id
+    assert read_u64_le(client_out, 0x20) == req_ctx
+    assert client_out[0x28] == 'p'
+    assert client_out[0x29] == 'o'
+    assert client_out[0x2A] == 'n'
+    assert client_out[0x2B] == 'g'
+}
+
+test "NT-LPC-0017 accept accepts server-edited connection request lengths and payload" {
+    let table: PortObjectTable = PortObjectTable.new()
+    let nbuf: [u8; 32] = [0; 32]
+    let nlen: u64 = fill_str("EditPort", mut nbuf)
+    let pbuf: [u8; 16] = [0; 16]
+    let plen: u64 = fill_str("ab", mut pbuf)
+    let listener: u32 = match create_port(mut table, nbuf[0..nlen], PORT_ALL_ACCESS, PORT_MAX_MESSAGE_LENGTH) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+    let conn: ConnectPortResult = match connect_port(
+        mut table, nbuf[0..nlen], PORT_ALL_ACCESS, pbuf[0..plen], .None, ClientId.new(1, 2), 1
+    ) {
+        .Ok(r) => r
+        .Err(_) => ConnectPortResult {
+            client_handle: 0, server_port_id: 0, status: 0,
+            has_client_view: false, client_view: PortView.zero(), client_remote_view: RemotePortView.zero()
+        }
+    }
+    let offer: ConnectionOffer = match listen_port(mut table, listener) {
+        .Ok(o) => o
+        .Err(_) => ConnectionOffer { client_port_id: 0, has_message: false, message: PortMessage.empty() }
+    }
+    let buf: [u8; 648] = [0; 648]
+    let _: Result<u64, u32> = offer.message.copy_out(mut buf)
+    // Edit data length (2 -> 4), total length (42 -> 44), and payload bytes.
+    write_u16_le(mut buf, 0x00, 4)
+    write_u16_le(mut buf, 0x02, 44)
+    buf[0x28] = 'o'
+    buf[0x29] = 'k'
+    buf[0x2A] = '!'
+    buf[0x2B] = '!'
+
+    let acc: AcceptResult = match accept_connect_port(
+        mut table, buf[0..44], true, PORT_ALL_ACCESS, .None, .None
+    ) {
+        .Ok(a) => a
+        .Err(_) => AcceptResult {
+            accepted: false, server_handle: 0, client_port_id: 0,
+            has_server_view: false, server_view: PortView.zero(), client_remote_view: RemotePortView.zero()
+        }
+    }
+    assert acc.accepted
+    assert acc.client_port_id == conn.client_handle
+}
+
+test "secure_connect_port enforces expected server SID" {
+    let table: PortObjectTable = PortObjectTable.new()
+    let nbuf: [u8; 32] = [0; 32]
+    let nlen: u64 = fill_str("SecPort", mut nbuf)
+    let empty_pay: [u8; 0] = []
+    let listener: u32 = match create_port(mut table, nbuf[0..nlen], PORT_ALL_ACCESS, PORT_MAX_MESSAGE_LENGTH) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+    assert table.set_port_server_sid(listener, 0x51D0_0001) == STATUS_SUCCESS
+
+    assert secure_connect_port(
+        mut table, nbuf[0..nlen], PORT_ALL_ACCESS, 0xDEAD_BEEF, empty_pay, .None, ClientId.new(1, 2), 1
+    ) is .Err(STATUS_ACCESS_DENIED)
+
+    assert secure_connect_port(
+        mut table, nbuf[0..nlen], PORT_ALL_ACCESS, 0x51D0_0001, empty_pay, .None, ClientId.new(1, 2), 2
+    ) is .Ok(_)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Close wakeup, broken-port state, and type-5 close notification
+// ---------------------------------------------------------------------------
+
+test "close_port wakes listeners with PORT_CLOSED, spares plain receivers, and sends type-5 close notice" {
+    let table: PortObjectTable = PortObjectTable.new()
+    let (listener, client, server): (u32, u32, u32) = setup_connected_pair(mut table, .None)
+
+    // Register a blocking listener (close_wakeup = true) and a plain receiver on listener (close_wakeup = false).
+    assert listen_port_blocking(mut table, listener, 50) is .Err(STATUS_PENDING)
+    let dummy_out: [u8; 64] = [0; 64]
+    let empty_rep: [u8; 0] = []
+    assert reply_wait_receive_port(
+        mut table, listener, false, empty_rep, ClientId.zero(), 51, mut dummy_out
+    ) is .Err(STATUS_PENDING)
+
+    // Queue a pending connect waiter on listener too.
+    let nbuf: [u8; 32] = [0; 32]
+    let nlen: u64 = fill_str("NorthPort", mut nbuf)
+    let empty_pay: [u8; 0] = []
+    let _ = connect_port(
+        mut table, nbuf[0..nlen], PORT_ALL_ACCESS, empty_pay, .None, ClientId.new(9, 9), 52
+    )
+
+    // Closing duplicate handle does NOT destroy listener (NT-LPC-0015).
+    let dup: u32 = match table.duplicate_handle(listener) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+    assert close_port(mut table, dup) == STATUS_SUCCESS
+    assert table.snapshot(listener) is .Some(_)
+
+    // Final close destroys listener -> wakes thread 50 with PORT_CLOSED,
+    // thread 52 with PORT_CONNECTION_REFUSED, leaves thread 51 NOT woken.
+    assert close_port(mut table, listener) == STATUS_SUCCESS
+    let out: [u8; 64] = [0; 64]
+    assert table.take_waiter_completion(50, mut out) is .Err(STATUS_PORT_CLOSED)
+    assert table.take_waiter_completion(52, mut out) is .Err(STATUS_PORT_CONNECTION_REFUSED)
+    let w51: WaiterStatus = match table.waiter_status(51) {
+        .Some(w) => w
+        .None => WaiterStatus {
+            active: false, woken: false, kind: .None, port_id: 0,
+            terminal_status: 0, has_reply: false, reply_slot: INVALID_RENDEZVOUS_SLOT
+        }
+    }
+    assert w51.active && !w51.woken
+
+    // Close client communication port -> marks server broken & delivers type-5 close notice.
+    assert close_port(mut table, client) == STATUS_SUCCESS
+    let ssnap: PortSnapshot = match table.snapshot(server) {
+        .Some(s) => s
+        .None => PortSnapshot {
+            port_id: 0, kind: .Connection, max_message_length: 0, handle_refs: 0,
+            accepted: false, completed: false, connected: false, broken: false,
+            partner_id: 0, pending_connections: 0, queued_messages: 0,
+            impersonation_level: 0, required_sid: 0
+        }
+    }
+    assert ssnap.broken
+    assert !ssnap.connected
+
+    let notice_buf: [u8; 648] = [0; 648]
+    let nlen: u64 = match receive_message(mut table, server, mut notice_buf) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+    assert nlen == PORT_CLOSE_NOTIFICATION_TOTAL_LENGTH
+    assert read_u16_le(notice_buf, 0x00) == PORT_CLOSE_NOTIFICATION_DATA_LENGTH.to_u16()
+    assert read_u16_le(notice_buf, 0x02) == PORT_CLOSE_NOTIFICATION_TOTAL_LENGTH.to_u16()
+    assert read_u16_le(notice_buf, 0x04) == LPC_PORT_CLOSED
+    assert read_u64_le(notice_buf, 0x08) == 0
+    assert read_u64_le(notice_buf, 0x10) == 0
+    assert read_u32_le(notice_buf, 0x18) != 0
+    assert read_u64_le(notice_buf, 0x20) != 0
+    assert read_u64_le(notice_buf, 0x28) == FIXED_MODEL_CLOSE_NOTIFICATION_PROCESS_PAYLOAD
+}
+
+// ---------------------------------------------------------------------------
+// 6. Shared view lifetime & SecurityQos validation (NT-LPC-0018, NT-LPC-0021)
+// ---------------------------------------------------------------------------
+
+test "NT-LPC-0018/0021 SecurityQos and shared view lifetime rules" {
+    // Qos validation: arbitrary length ok, bad level -> 0xC00000A5, bad tracking -> 0xC000000D.
+    let bad_lvl: SecurityQualityOfService = SecurityQualityOfService {
+        length: 0, impersonation_level: 4, context_tracking_mode: 0, effective_only: 0, pad: 0
+    }
+    assert bad_lvl.validate() is .Err(STATUS_BAD_IMPERSONATION_LEVEL)
+
+    let bad_trk: SecurityQualityOfService = SecurityQualityOfService {
+        length: 99, impersonation_level: 2, context_tracking_mode: 2, effective_only: 0xFF, pad: 0
+    }
+    assert bad_trk.validate() is .Err(STATUS_INVALID_PARAMETER)
+
+    let ok_qos: SecurityQualityOfService = SecurityQualityOfService {
+        length: 0, impersonation_level: SECURITY_IMPERSONATION, context_tracking_mode: 1, effective_only: 0xAB, pad: 0
+    }
+    assert ok_qos.validate() is .Ok(())
+
+    // PortView validation edge cases.
+    let bad_len: PortView = PortView {
+        length: 0x28, pad: 0, section_handle: 1, section_offset: 0, pad2: 0,
+        view_size: 0x1000, view_base: 0, view_remote_base: 0
+    }
+    assert bad_len.validate(0x2000) is .Err(STATUS_INVALID_PARAMETER)
+    let zero_sec: PortView = PortView.new(0, 0, 0x1000)
+    assert zero_sec.validate(0x2000) is .Err(STATUS_INVALID_HANDLE)
+    let unaligned: PortView = PortView.new(1, 0x1000, 0x1000)
+    assert unaligned.validate(0x2000) is .Err(STATUS_INVALID_VIEW_SIZE)
+    let too_big: PortView = PortView.new(1, 0, 0x3000)
+    assert too_big.validate(0x2000) is .Err(STATUS_INSUFFICIENT_RESOURCES)
+    let whole: PortView = PortView.new(1, 0, 0)
+    assert whole.validate(0x2000) is .Ok(0x2000)
+
+    // Full shared view lifetime test.
+    let table: PortObjectTable = PortObjectTable.new()
+    let nbuf: [u8; 32] = [0; 32]
+    let nlen: u64 = fill_str("ViewPort", mut nbuf)
+    let empty_pay: [u8; 0] = []
+    let listener: u32 = match create_port(mut table, nbuf[0..nlen], PORT_ALL_ACCESS, PORT_MAX_MESSAGE_LENGTH) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+    assert table.register_section_handle(0x11, 0x2000) == STATUS_SUCCESS
+    assert table.register_section_handle(0x22, 0x2000) == STATUS_SUCCESS
+    assert table.register_section_handle(0x33, 0x2000) == STATUS_SUCCESS
+
+    let cv_in: PortView = PortView.new(0x11, 0, 0)
+    let crv_in: RemotePortView = RemotePortView.new()
+    let conn: ConnectPortResult = match connect_port_with_views(
+        mut table, nbuf[0..nlen], PORT_ALL_ACCESS, empty_pay, .Some(ok_qos),
+        .Some(cv_in), .Some(crv_in), ClientId.new(1, 2), 300
+    ) {
+        .Ok(r) => r
+        .Err(_) => ConnectPortResult {
+            client_handle: 0, server_port_id: 0, status: 0,
+            has_client_view: false, client_view: PortView.zero(), client_remote_view: RemotePortView.zero()
+        }
+    }
+    assert conn.has_client_view
+    assert conn.client_view.view_size == 0x2000
+    let c_local: u64 = conn.client_view.view_base
+    let c_remote: u64 = conn.client_view.view_remote_base
+    assert c_local != 0 && c_remote != 0 && c_local != c_remote
+
+    // Closing client section handle BEFORE accept still allows accept to succeed!
+    assert table.close_section_handle(0x11) == STATUS_SUCCESS
+
+    let offer: ConnectionOffer = match listen_port(mut table, listener) {
+        .Ok(o) => o
+        .Err(_) => ConnectionOffer { client_port_id: 0, has_message: false, message: PortMessage.empty() }
+    }
+    let req_buf: [u8; 648] = [0; 648]
+    let rlen: u64 = match offer.message.copy_out(mut req_buf) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+
+    // Closing server section handle 0x33 BEFORE accept fails with STATUS_INVALID_HANDLE.
+    assert table.close_section_handle(0x33) == STATUS_SUCCESS
+    assert accept_connect_port(
+        mut table, req_buf[0..rlen], true, PORT_ALL_ACCESS,
+        .Some(PortView.new(0x33, 0, 0)), .Some(RemotePortView.new())
+    ) is .Err(STATUS_INVALID_HANDLE)
+
+    // Accept with open server section handle 0x22 succeeds!
+    let acc: AcceptResult = match accept_connect_port(
+        mut table, req_buf[0..rlen], true, PORT_ALL_ACCESS,
+        .Some(PortView.new(0x22, 0, 0)), .Some(RemotePortView.new())
+    ) {
+        .Ok(a) => a
+        .Err(_) => AcceptResult {
+            accepted: false, server_handle: 0, client_port_id: 0,
+            has_server_view: false, server_view: PortView.zero(), client_remote_view: RemotePortView.zero()
+        }
+    }
+    assert acc.accepted
+    assert acc.has_server_view
+    assert acc.client_remote_view.length == REMOTE_PORT_VIEW_LENGTH_X64
+    assert acc.client_remote_view.view_base == c_remote
+    let s_base: u64 = acc.server_view.view_base
+    assert s_base != 0
+    assert s_base == acc.server_view.view_remote_base
+
+    // Close server section handle AND close both port handles: views MUST remain accessible!
+    assert table.close_section_handle(0x22) == STATUS_SUCCESS
+    assert close_port(mut table, conn.client_handle) == STATUS_SUCCESS
+    assert close_port(mut table, acc.server_handle) == STATUS_SUCCESS
+    assert table.is_view_accessible(c_local)
+    assert !table.is_view_accessible(c_remote) // remote base inaccessible in same process
+    assert table.is_view_accessible(s_base)
+
+    // Explicit unmap makes views inaccessible.
+    assert table.unmap_view(c_local) == STATUS_SUCCESS
+    assert !table.is_view_accessible(c_local)
+    assert table.unmap_view(s_base) == STATUS_SUCCESS
+    assert !table.is_view_accessible(s_base)
+}
+
+// ---------------------------------------------------------------------------
+// 7. Impersonation validation & revert (NT-LPC-0019, 0020, 0022)
+// ---------------------------------------------------------------------------
+
+test "NT-LPC-0019/0020/0022 impersonation validation ordering, levels, and revert" {
+    let table: PortObjectTable = PortObjectTable.new()
+    let qos_imp: SecurityQualityOfService = SecurityQualityOfService.new(SECURITY_IMPERSONATION, 1, 0)
+    let (listener, client, server): (u32, u32, u32) = setup_connected_pair(mut table, .Some(qos_imp))
+
+    // Wrong handles / endpoint kinds.
+    let buf: [u8; 648] = [0; 648]
+    assert impersonate_client_of_port(mut table, 0x9999, buf[0..40], 7) == STATUS_INVALID_HANDLE
+    assert impersonate_client_of_port(mut table, listener, buf[0..40], 7) == STATUS_ACCESS_DENIED
+    assert impersonate_client_of_port(mut table, client, buf[0..40], 7) == STATUS_ACCESS_DENIED
+    assert impersonate_client_of_port(mut table, server, buf[0..16], 7) == STATUS_ACCESS_VIOLATION
+
+    // Send a request and receive it on the server.
+    let pbuf: [u8; 16] = [0; 16]
+    let p_imp: u64 = fill_str("imp", mut pbuf)
+    let req_len: u64 = make_raw_msg(pbuf[0..p_imp], LPC_NEW_MESSAGE, 0, 0, mut buf)
+    let dummy: [u8; 648] = [0; 648]
+    assert request_wait_reply_port(
+        mut table, client, buf[0..req_len], ClientId.new(0x1111, 0x2222), 70, mut dummy
+    ) is .Err(STATUS_PENDING)
+    let recv_buf: [u8; 648] = [0; 648]
+    assert receive_message(mut table, server, mut recv_buf) is .Ok(_)
+    let msg_id: u32 = read_u32_le(recv_buf, 0x18)
+    let ctx: u64 = read_u64_le(recv_buf, 0x20)
+
+    // Zero message_id -> INVALID_PARAMETER; unknown -> OBJECTID_NOT_FOUND; bad ctx -> MISMATCH.
+    let mut_buf: [u8; 40] = [0; 40]
+    write_u16_le(mut mut_buf, 0x04, 999) // type & lengths ignored!
+    write_u32_le(mut mut_buf, 0x18, 0)
+    assert impersonate_client_of_port(mut table, server, mut_buf, 7) == STATUS_INVALID_PARAMETER
+
+    write_u32_le(mut mut_buf, 0x18, msg_id + 55)
+    assert impersonate_client_of_port(mut table, server, mut_buf, 7) == STATUS_OBJECTID_NOT_FOUND
+
+    write_u32_le(mut mut_buf, 0x18, msg_id)
+    write_u64_le(mut mut_buf, 0x20, ctx + 1)
+    assert impersonate_client_of_port(mut table, server, mut_buf, 7) == STATUS_PORT_REPLY_MESSAGE_MISMATCH
+
+    // Wildcard zero context succeeds; repeated call succeeds; type/length ignored.
+    write_u64_le(mut mut_buf, 0x20, 0)
+    assert impersonate_client_of_port(mut table, server, mut_buf, 7) == STATUS_SUCCESS
+    assert impersonate_client_of_port(mut table, server, mut_buf, 7) == STATUS_SUCCESS
+    assert open_thread_impersonation_level(table, 7) is .Ok(2)
+
+    // RevertToSelf is idempotent and restores STATUS_NO_TOKEN.
+    assert revert_to_self(mut table, 7) == STATUS_SUCCESS
+    assert revert_to_self(mut table, 7) == STATUS_SUCCESS
+    assert open_thread_impersonation_level(table, 7) is .Err(STATUS_NO_TOKEN)
+
+    // Anonymous impersonation (null SecurityQos -> level 0): impersonate ok, open -> CANT_OPEN_ANONYMOUS.
+    let table2: PortObjectTable = PortObjectTable.new()
+    let (_, c2, s2): (u32, u32, u32) = setup_connected_pair(mut table2, .None)
+    let r2_len: u64 = fill_str("a", mut pbuf)
+    let r2: u64 = make_raw_msg(pbuf[0..r2_len], LPC_NEW_MESSAGE, 0, 0, mut buf)
+    assert request_wait_reply_port(
+        mut table2, c2, buf[0..r2], ClientId.new(1, 2), 80, mut dummy
+    ) is .Err(STATUS_PENDING)
+    assert receive_message(mut table2, s2, mut recv_buf) is .Ok(_)
+    assert impersonate_client_of_port(mut table2, s2, recv_buf[0..40], 8) == STATUS_SUCCESS
+    assert open_thread_impersonation_level(table2, 8) is .Err(STATUS_CANT_OPEN_ANONYMOUS)
+}
+
+// ---------------------------------------------------------------------------
+// 8. Extended ALPC state tests (sections, views, reserves, security contexts,
+//    request data, cancel, query/set info, terminate port)
+// ---------------------------------------------------------------------------
+
+test "ALPC port sections, views, reserves, and security contexts lifecycle" {
+    let table: PortObjectTable = PortObjectTable.new()
+    let (listener, client, server): (u32, u32, u32) = setup_connected_pair(mut table, .None)
+
+    // Port section create / invalid flag / zero size / delete.
+    assert alpc_create_port_section(mut table, 0x9999, 0, 0, 0x10000) is .Err(STATUS_INVALID_HANDLE)
+    assert alpc_create_port_section(mut table, server, 0x1, 0, 0x10000) is .Err(STATUS_INVALID_PARAMETER_2)
+    assert alpc_create_port_section(mut table, server, 0, 0, 0) is .Err(STATUS_INVALID_VIEW_SIZE)
+
+    let sec_res: (u64, u64) = match alpc_create_port_section(mut table, server, 0, 0, 0x20000) {
+        .Ok(p) => p
+        .Err(_) => (0, 0)
+    }
+    assert sec_res.0 != 0 && sec_res.1 == 0x20000
+
+    // Section view create (unaligned rejected, valid offset=0 size=0 -> remainder).
+    assert alpc_create_section_view(mut table, server, 0, sec_res.0, 0x1000, 0)
+        is .Err(STATUS_INVALID_VIEW_SIZE)
+    let view_res: (u64, u64) = match alpc_create_section_view(mut table, server, 0, sec_res.0, 0, 0) {
+        .Ok(p) => p
+        .Err(_) => (0, 0)
+    }
+    assert view_res.0 != 0 && view_res.1 == 0x20000
+    assert table.is_view_accessible(view_res.0)
+
+    // Deleting port section leaves already-mapped view intact (NT-LPC-0021).
+    assert alpc_delete_port_section(mut table, server, 0, sec_res.0) == STATUS_SUCCESS
+    assert alpc_delete_port_section(mut table, server, 0, sec_res.0) == STATUS_INVALID_HANDLE
+    assert table.is_view_accessible(view_res.0)
+
+    // Delete section view unmaps it.
+    assert alpc_delete_section_view(mut table, server, 0, view_res.0) == STATUS_SUCCESS
+    assert !table.is_view_accessible(view_res.0)
+    assert alpc_delete_section_view(mut table, server, 0, view_res.0) == STATUS_NOT_MAPPED_VIEW
+
+    // Resource reserve create / bad size / delete.
+    assert alpc_create_resource_reserve(mut table, server, 0, 0) is .Err(STATUS_INVALID_PARAMETER_3)
+    assert alpc_create_resource_reserve(mut table, server, 0, PORT_MAX_MESSAGE_LENGTH + 1)
+        is .Err(STATUS_INVALID_PARAMETER_3)
+    let rid: u64 = match alpc_create_resource_reserve(mut table, server, 0, 128) {
+        .Ok(v) => v
+        .Err(_) => 0
+    }
+    assert rid != 0
+    assert alpc_delete_resource_reserve(mut table, server, 0, rid) == STATUS_SUCCESS
+    assert alpc_delete_resource_reserve(mut table, server, 0, rid) == STATUS_INVALID_HANDLE
+
+    // Security context create / bad level / revoke / delete.
+    let bad_qos: SecurityQualityOfService = SecurityQualityOfService.new(4, 0, 0)
+    assert alpc_create_security_context(mut table, server, 0, bad_qos, 1, 2)
+        is .Err(STATUS_BAD_IMPERSONATION_LEVEL)
+    let ok_qos: SecurityQualityOfService = SecurityQualityOfService.new(SECURITY_IMPERSONATION, 1, 0)
+    let cid: u64 = match alpc_create_security_context(mut table, server, 0, ok_qos, 1, 2) {
+        .Ok(v) => v
+        .Err(_) => 0
+    }
+    assert cid != 0
+    assert alpc_revoke_security_context(mut table, server, 0, cid) == STATUS_SUCCESS
+    assert alpc_delete_security_context(mut table, server, 0, cid) == STATUS_SUCCESS
+    assert alpc_delete_security_context(mut table, server, 0, cid) == STATUS_INVALID_HANDLE
+
+    // Thread terminate port registration & IOCP association & query info.
+    assert register_thread_terminate_port(mut table, 42, client) == STATUS_SUCCESS
+    assert has_thread_terminate_port(table, 42)
+    assert !has_thread_terminate_port(table, 43)
+    assert alpc_set_iocp_assoc(mut table, server, 0x77, 0xBEEF) == STATUS_SUCCESS
+    let qbuf: [u8; 32] = [0; 32]
+    assert alpc_query_information(table, server, ALPC_BASIC_INFORMATION, 16, mut qbuf) is .Ok(16)
+    assert read_u32_le(qbuf, 0) == 1
+    assert alpc_query_information(table, server, ALPC_ASSOCIATE_COMPLETION_PORT_INFO, 16, mut qbuf) is .Ok(16)
+    assert read_u64_le(qbuf, 0) == 0x77
+    assert read_u64_le(qbuf, 8) == 0xBEEF
+    assert alpc_query_information(table, server, 99, 16, mut qbuf) is .Err(STATUS_INVALID_INFO_CLASS)
+    assert alpc_query_information(table, server, ALPC_BASIC_INFORMATION, 8, mut qbuf) is .Err(STATUS_INFO_LENGTH_MISMATCH)
+    assert listener != 0
+}
+
+test "ALPC request data read/write, cancel, query_info_msg, and sender validation" {
+    let table: PortObjectTable = PortObjectTable.new()
+    let (_, client, server): (u32, u32, u32) = setup_connected_pair(mut table, .None)
+
+    let raw: [u8; 128] = [0; 128]
+    let pbuf: [u8; 16] = [0; 16]
+    let plen: u64 = fill_str("req", mut pbuf)
+    let rlen: u64 = make_raw_msg(pbuf[0..plen], LPC_NEW_MESSAGE, 0, 0, mut raw)
+    let dummy: [u8; 648] = [0; 648]
+    assert request_wait_reply_port(mut table, client, raw[0..rlen], ClientId.new(0x1111, 0x2222), 77, mut dummy)
+        is .Err(STATUS_PENDING)
+    let recv_buf: [u8; 648] = [0; 648]
+    assert receive_message(mut table, server, mut recv_buf) is .Ok(_)
+    let msg_id: u32 = read_u32_le(recv_buf, 0x18)
+
+    // Write & read request data.
+    let data_buf: [u8; 16] = [0; 16]
+    let dlen: u64 = fill_str("hello", mut data_buf)
+    assert alpc_write_request_data(mut table, server, 0, 0, data_buf[0..dlen]) is .Err(STATUS_INVALID_PARAMETER)
+    assert alpc_write_request_data(mut table, server, msg_id + 50, 0, data_buf[0..dlen]) is .Err(STATUS_OBJECTID_NOT_FOUND)
+    assert alpc_write_request_data(mut table, server, msg_id, 0, data_buf[0..dlen]) is .Ok(5)
+
+    let out_buf: [u8; 32] = [0; 32]
+    assert alpc_read_request_data(table, server, msg_id, 0, 5, mut out_buf) is .Ok(5)
+    assert out_buf[0] == 'h' && out_buf[4] == 'o'
+    assert alpc_read_request_data(table, server, msg_id, 0, 64, mut out_buf) is .Err(STATUS_BUFFER_TOO_SMALL)
+
+    // Query information message.
+    assert alpc_query_information_message(table, server, ALPC_MSG_SID_INFORMATION, msg_id, 8, mut out_buf) is .Ok(8)
+    assert read_u64_le(out_buf, 0) == 0x1111
+    assert alpc_query_information_message(table, server, ALPC_MSG_DIRECT_STATUS_INFO, msg_id, 4, mut out_buf) is .Ok(4)
+    assert read_u32_le(out_buf, 0) == STATUS_SUCCESS
+    assert alpc_query_information_message(table, server, 99, msg_id, 8, mut out_buf) is .Err(STATUS_INVALID_INFO_CLASS)
+
+    // Sender validation.
+    let cid_res: Result<ClientId, u32> = alpc_validate_request_sender(table, server, recv_buf[0..40])
+    assert cid_res is .Ok(ClientId { unique_process: 0x1111, unique_thread: 0x2222 })
+
+    // Cancel message clears tracked context and pending waiter.
+    assert alpc_cancel_message(mut table, server, 0xFF, msg_id) == STATUS_INVALID_PARAMETER_2
+    assert alpc_cancel_message(mut table, server, 0, 0) == STATUS_INVALID_PARAMETER
+    assert alpc_cancel_message(mut table, server, 0, msg_id) == STATUS_SUCCESS
+    assert alpc_cancel_message(mut table, server, 0, msg_id) == STATUS_NOT_FOUND
+}

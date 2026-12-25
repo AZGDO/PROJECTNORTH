@@ -1,0 +1,1086 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Fixed-capacity IPC / I/O synchronization & messaging primitives:
+// - IoCompletionTable (FIFO completion packet queues, NT-IO-0030)
+// - KeyedEventTable (key wait/release pairing with timeout semantics)
+// - MailslotTable (create/open/write/read datagram slots, NT-IO-0022)
+// - NamedPipeTable (create/connect/read/write/disconnect pipes, NT-IO-0023)
+//
+// Pure `Copy`, zero-heap, modest size for freestanding UEFI stacks.
+
+namespace north_io
+
+// ---------------------------------------------------------------------------
+// IoCompletionTable
+// ---------------------------------------------------------------------------
+
+pub const MAX_IO_COMPLETIONS: u64 = 8
+pub const MAX_COMPLETION_PACKETS: u64 = 8
+pub const MAX_WAIT_COMPLETION_PACKETS: u64 = 8
+pub const MAX_IO_RINGS: u64 = 4
+pub const INVALID_OBJECT_ID: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+@derive(Copy, Eq)
+pub struct IoCompletionPacket {
+    pub key: u64
+    pub context: u64
+    pub status: u32
+    pub pad0: u32 = 0
+    pub information: u64
+}
+
+pub fn IoCompletionPacket.empty() -> IoCompletionPacket {
+    IoCompletionPacket { key: 0, context: 0, status: 0, pad0: 0, information: 0 }
+}
+
+pub fn IoCompletionPacket.new(key: u64, context: u64, status: u32, information: u64) -> IoCompletionPacket {
+    IoCompletionPacket { key: key, context: context, status: status, pad0: 0, information: information }
+}
+
+@derive(Copy, Eq)
+pub struct IoCompletionQuery {
+    pub depth: u64
+    pub max_concurrency: i32
+    pub pad0: u32 = 0
+}
+
+@derive(Copy, Eq)
+pub struct IoCompletion {
+    pub active: bool
+    pub pad0: [u8; 3]
+    pub max_concurrency: i32
+    pub object_id: u64
+    pub head: u64
+    pub count: u64
+    pub packets: [IoCompletionPacket; 8]
+}
+
+pub fn IoCompletion.empty() -> IoCompletion {
+    IoCompletion {
+        active: false,
+        pad0: [0; 3],
+        max_concurrency: 0,
+        object_id: INVALID_OBJECT_ID,
+        head: 0,
+        count: 0,
+        packets: [IoCompletionPacket.empty(); 8],
+    }
+}
+
+@derive(Copy, Eq)
+pub struct WaitCompletionPacket {
+    pub active: bool
+    pub associated: bool
+    pub signaled: bool
+    pub pad0: u8 = 0
+    pub apc_status: u32
+    pub object_id: u64
+    pub iocp_slot: u64
+    pub target_handle: u64
+    pub key_context: u64
+    pub apc_context: u64
+}
+
+pub fn WaitCompletionPacket.empty() -> WaitCompletionPacket {
+    WaitCompletionPacket {
+        active: false,
+        associated: false,
+        signaled: false,
+        pad0: 0,
+        apc_status: 0,
+        object_id: INVALID_OBJECT_ID,
+        iocp_slot: 0,
+        target_handle: 0,
+        key_context: 0,
+        apc_context: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct IoRingEntry {
+    pub active: bool
+    pub has_event: bool
+    pub pad0: u16 = 0
+    pub version: u32
+    pub flags: u32
+    pub sq_size: u32
+    pub cq_size: u32
+    pub sq_tail: u32
+    pub cq_tail: u32
+    pub pad1: u32 = 0
+    pub object_id: u64
+    pub event_handle: u64
+}
+
+pub fn IoRingEntry.empty() -> IoRingEntry {
+    IoRingEntry {
+        active: false,
+        has_event: false,
+        pad0: 0,
+        version: 0,
+        flags: 0,
+        sq_size: 0,
+        cq_size: 0,
+        sq_tail: 0,
+        cq_tail: 0,
+        pad1: 0,
+        object_id: INVALID_OBJECT_ID,
+        event_handle: 0,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct IoCompletionTable {
+    pub entries: [IoCompletion; 8]
+    pub wait_packets: [WaitCompletionPacket; 8]
+    pub io_rings: [IoRingEntry; 4]
+}
+
+pub fn IoCompletionTable.new() -> IoCompletionTable {
+    IoCompletionTable {
+        entries: [IoCompletion.empty(); 8],
+        wait_packets: [WaitCompletionPacket.empty(); 8],
+        io_rings: [IoRingEntry.empty(); 4],
+    }
+}
+
+pub fn IoCompletionTable.create(
+    mut t: IoCompletionTable,
+    object_id: u64,
+    max_concurrency: i32,
+) -> Result<u64, IoCompletionError> {
+    for i in 0..MAX_IO_COMPLETIONS {
+        if !t.entries[i].active {
+            let e: IoCompletion = IoCompletion.empty()
+            e.active = true
+            e.object_id = object_id
+            e.max_concurrency = max_concurrency
+            t.entries[i] = e
+            return .Ok(i)
+        }
+    }
+    .Err(.TableFull)
+}
+
+pub fn IoCompletionTable.open(t: IoCompletionTable, object_id: u64) -> Result<u64, u32> {
+    for i in 0..MAX_IO_COMPLETIONS {
+        if t.entries[i].active && t.entries[i].object_id == object_id {
+            return .Ok(i)
+        }
+    }
+    .Err(STATUS_INVALID_HANDLE)
+}
+
+pub fn IoCompletionTable.set(mut t: IoCompletionTable, slot: u64, packet: IoCompletionPacket) -> u32 {
+    if slot >= MAX_IO_COMPLETIONS || !t.entries[slot].active {
+        return STATUS_INVALID_HANDLE
+    }
+    if t.entries[slot].count >= MAX_COMPLETION_PACKETS {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    let tail: u64 = (t.entries[slot].head + t.entries[slot].count) % MAX_COMPLETION_PACKETS
+    t.entries[slot].packets[tail] = packet
+    t.entries[slot].count += 1
+    STATUS_SUCCESS
+}
+
+pub fn IoCompletionTable.remove(mut t: IoCompletionTable, slot: u64) -> Result<IoCompletionPacket, u32> {
+    if slot >= MAX_IO_COMPLETIONS || !t.entries[slot].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if t.entries[slot].count == 0 {
+        return .Err(STATUS_TIMEOUT)
+    }
+    let head: u64 = t.entries[slot].head
+    let pkt: IoCompletionPacket = t.entries[slot].packets[head]
+    t.entries[slot].packets[head] = IoCompletionPacket.empty()
+    t.entries[slot].head = (head + 1) % MAX_COMPLETION_PACKETS
+    t.entries[slot].count -= 1
+    .Ok(pkt)
+}
+
+/// Batched nonblocking dequeue matching NT-IO-0030 (`NtRemoveIoCompletionEx`).
+pub fn IoCompletionTable.remove_ex(
+    mut t: IoCompletionTable,
+    slot: u64,
+    max_entries: u64,
+    mut out: [IoCompletionPacket],
+) -> Result<u64, u32> {
+    if slot >= MAX_IO_COMPLETIONS || !t.entries[slot].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if max_entries == 0 || max_entries > out.len() {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if t.entries[slot].count == 0 {
+        return .Err(STATUS_TIMEOUT)
+    }
+    let removed: u64 = 0
+    for _ in 0..max_entries {
+        if t.entries[slot].count == 0 {
+            break
+        }
+        match t.remove(slot) {
+            .Ok(pkt) => {
+                out[removed] = pkt
+                removed += 1
+            }
+            .Err(_) => break
+        }
+    }
+    .Ok(removed)
+}
+
+pub fn IoCompletionTable.query(t: IoCompletionTable, slot: u64) -> Result<IoCompletionQuery, u32> {
+    if slot >= MAX_IO_COMPLETIONS || !t.entries[slot].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(IoCompletionQuery {
+        depth: t.entries[slot].count,
+        max_concurrency: t.entries[slot].max_concurrency,
+        pad0: 0,
+    })
+}
+
+pub fn IoCompletionTable.remove_object(mut t: IoCompletionTable, object_id: u64) {
+    for i in 0..MAX_IO_COMPLETIONS {
+        if t.entries[i].active && t.entries[i].object_id == object_id {
+            t.entries[i] = IoCompletion.empty()
+            return
+        }
+    }
+    for i in 0..MAX_WAIT_COMPLETION_PACKETS {
+        if t.wait_packets[i].active && t.wait_packets[i].object_id == object_id {
+            t.wait_packets[i] = WaitCompletionPacket.empty()
+            return
+        }
+    }
+    for i in 0..MAX_IO_RINGS {
+        if t.io_rings[i].active && t.io_rings[i].object_id == object_id {
+            t.io_rings[i] = IoRingEntry.empty()
+            return
+        }
+    }
+}
+
+// --- Wait Completion Packet operations (NT-IO-0031, NT-IO-0053) ---
+
+pub fn IoCompletionTable.create_wait_packet(mut t: IoCompletionTable, object_id: u64) -> Result<u64, u32> {
+    for i in 0..MAX_WAIT_COMPLETION_PACKETS {
+        if !t.wait_packets[i].active {
+            let p: WaitCompletionPacket = WaitCompletionPacket.empty()
+            p.active = true
+            p.object_id = object_id
+            t.wait_packets[i] = p
+            return .Ok(i)
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+/// Associates a wait completion packet with an IOCP slot and target object handle.
+/// Returns `Ok(true)` if `target_signaled` was true and the completion packet was
+/// immediately queued into `iocp_slot`; returns `Ok(false)` if queued pending signal.
+pub fn IoCompletionTable.associate_wait_packet(
+    mut t: IoCompletionTable,
+    wcp_slot: u64,
+    iocp_slot: u64,
+    target_handle: u64,
+    key_context: u64,
+    apc_context: u64,
+    apc_status: u32,
+    target_signaled: bool,
+) -> Result<bool, u32> {
+    if wcp_slot >= MAX_WAIT_COMPLETION_PACKETS || !t.wait_packets[wcp_slot].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if iocp_slot >= MAX_IO_COMPLETIONS || !t.entries[iocp_slot].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if target_handle == 0 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if t.wait_packets[wcp_slot].associated {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if target_signaled {
+        let pkt: IoCompletionPacket = IoCompletionPacket.new(key_context, apc_context, apc_status, 0)
+        let st: u32 = t.set(iocp_slot, pkt)
+        if st != STATUS_SUCCESS {
+            return .Err(st)
+        }
+        t.wait_packets[wcp_slot].associated = false
+        t.wait_packets[wcp_slot].signaled = true
+        t.wait_packets[wcp_slot].iocp_slot = iocp_slot
+        t.wait_packets[wcp_slot].target_handle = target_handle
+        t.wait_packets[wcp_slot].key_context = key_context
+        t.wait_packets[wcp_slot].apc_context = apc_context
+        t.wait_packets[wcp_slot].apc_status = apc_status
+        return .Ok(true)
+    }
+    t.wait_packets[wcp_slot].associated = true
+    t.wait_packets[wcp_slot].signaled = false
+    t.wait_packets[wcp_slot].iocp_slot = iocp_slot
+    t.wait_packets[wcp_slot].target_handle = target_handle
+    t.wait_packets[wcp_slot].key_context = key_context
+    t.wait_packets[wcp_slot].apc_context = apc_context
+    t.wait_packets[wcp_slot].apc_status = apc_status
+    .Ok(false)
+}
+
+/// Cancels an active wait completion packet association.
+pub fn IoCompletionTable.cancel_wait_packet(
+    mut t: IoCompletionTable,
+    wcp_slot: u64,
+    remove_signaled: bool,
+) -> u32 {
+    if wcp_slot >= MAX_WAIT_COMPLETION_PACKETS || !t.wait_packets[wcp_slot].active {
+        return STATUS_INVALID_HANDLE
+    }
+    if t.wait_packets[wcp_slot].associated {
+        t.wait_packets[wcp_slot].associated = false
+        t.wait_packets[wcp_slot].target_handle = 0
+        return STATUS_SUCCESS
+    }
+    if t.wait_packets[wcp_slot].signaled {
+        if remove_signaled {
+            t.wait_packets[wcp_slot].signaled = false
+            return STATUS_SUCCESS
+        }
+        return STATUS_CANCELLED
+    }
+    STATUS_PENDING
+}
+
+pub fn IoCompletionTable.remove_wait_packet(mut t: IoCompletionTable, wcp_slot: u64) {
+    if wcp_slot < MAX_WAIT_COMPLETION_PACKETS {
+        t.wait_packets[wcp_slot] = WaitCompletionPacket.empty()
+    }
+}
+
+// --- I/O Ring operations ---
+
+priv fn is_power_of_two_u32(v: u32) -> bool {
+    v > 0 && (v & (v - 1)) == 0
+}
+
+pub fn IoCompletionTable.create_io_ring(
+    mut t: IoCompletionTable,
+    object_id: u64,
+    version: u32,
+    flags: u32,
+    sq_size: u32,
+    cq_size: u32,
+) -> Result<u64, u32> {
+    if version == 0 || version > IORING_MAX_VERSION {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if flags != 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if !is_power_of_two_u32(sq_size) || sq_size > IORING_MAX_SQ_SIZE {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if !is_power_of_two_u32(cq_size) || cq_size > IORING_MAX_CQ_SIZE {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    for i in 0..MAX_IO_RINGS {
+        if !t.io_rings[i].active {
+            let r: IoRingEntry = IoRingEntry.empty()
+            r.active = true
+            r.version = version
+            r.flags = flags
+            r.sq_size = sq_size
+            r.cq_size = cq_size
+            r.object_id = object_id
+            t.io_rings[i] = r
+            return .Ok(i)
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+pub fn IoCompletionTable.set_io_ring_event(
+    mut t: IoCompletionTable,
+    ring_slot: u64,
+    event_handle: u64,
+) -> u32 {
+    if ring_slot >= MAX_IO_RINGS || !t.io_rings[ring_slot].active {
+        return STATUS_INVALID_HANDLE
+    }
+    t.io_rings[ring_slot].has_event = event_handle != 0
+    t.io_rings[ring_slot].event_handle = event_handle
+    STATUS_SUCCESS
+}
+
+pub fn IoCompletionTable.submit_io_ring(
+    mut t: IoCompletionTable,
+    ring_slot: u64,
+    submitted: u32,
+    wait_ops: u32,
+) -> Result<(u32, u64), u32> {
+    if ring_slot >= MAX_IO_RINGS || !t.io_rings[ring_slot].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if submitted > t.io_rings[ring_slot].sq_size || wait_ops > t.io_rings[ring_slot].cq_size {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    t.io_rings[ring_slot].sq_tail += submitted
+    t.io_rings[ring_slot].cq_tail += submitted
+    let ev: u64 = if t.io_rings[ring_slot].has_event { t.io_rings[ring_slot].event_handle } else { 0 }
+    .Ok((submitted, ev))
+}
+
+pub fn IoCompletionTable.remove_io_ring(mut t: IoCompletionTable, ring_slot: u64) {
+    if ring_slot < MAX_IO_RINGS {
+        t.io_rings[ring_slot] = IoRingEntry.empty()
+    }
+}
+
+/// Writes the 20-byte Windows `IORING_CAPABILITIES` structure.
+pub fn query_io_ring_capabilities(cap_len: u64, mut out_buf: [u8]) -> Result<u64, u32> {
+    if cap_len < IORING_CAPABILITIES_BYTES || out_buf.len() < IORING_CAPABILITIES_BYTES {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    zero_slice(mut out_buf, 0, 20)
+    write_u32_le(mut out_buf, 0, IORING_MAX_VERSION)
+    write_u32_le(mut out_buf, 4, IORING_MAX_SQ_SIZE)
+    write_u32_le(mut out_buf, 8, IORING_MAX_CQ_SIZE)
+    write_u32_le(mut out_buf, 12, 0)
+    write_u32_le(mut out_buf, 16, 0)
+    .Ok(20)
+}
+
+// ---------------------------------------------------------------------------
+// KeyedEventTable
+// ---------------------------------------------------------------------------
+
+pub const MAX_KEYED_EVENTS: u64 = 8
+pub const MAX_KEYED_EVENT_KEYS: u64 = 8
+
+@derive(Copy, Eq)
+pub struct KeyedEventSlot {
+    pub active: bool
+    pub pad0: [u8; 7]
+    pub key: u64
+    pub waiters: u32
+    pub releases: u32
+}
+
+pub fn KeyedEventSlot.empty() -> KeyedEventSlot {
+    KeyedEventSlot { active: false, pad0: [0; 7], key: 0, waiters: 0, releases: 0 }
+}
+
+@derive(Copy, Eq)
+pub struct KeyedEvent {
+    pub active: bool
+    pub pad0: [u8; 7]
+    pub object_id: u64
+    pub slots: [KeyedEventSlot; 8]
+}
+
+pub fn KeyedEvent.empty() -> KeyedEvent {
+    KeyedEvent {
+        active: false,
+        pad0: [0; 7],
+        object_id: INVALID_OBJECT_ID,
+        slots: [KeyedEventSlot.empty(); 8],
+    }
+}
+
+@derive(Copy, Eq)
+pub struct KeyedEventTable {
+    pub entries: [KeyedEvent; 8]
+}
+
+pub fn KeyedEventTable.new() -> KeyedEventTable {
+    KeyedEventTable {
+        entries: [KeyedEvent.empty(); 8],
+    }
+}
+
+pub fn KeyedEventTable.create(mut t: KeyedEventTable, object_id: u64) -> Result<u64, KeyedEventError> {
+    for i in 0..MAX_KEYED_EVENTS {
+        if !t.entries[i].active {
+            let e: KeyedEvent = KeyedEvent.empty()
+            e.active = true
+            e.object_id = object_id
+            t.entries[i] = e
+            return .Ok(i)
+        }
+    }
+    .Err(.TableFull)
+}
+
+pub fn KeyedEventTable.open(t: KeyedEventTable, object_id: u64) -> Result<u64, u32> {
+    for i in 0..MAX_KEYED_EVENTS {
+        if t.entries[i].active && t.entries[i].object_id == object_id {
+            return .Ok(i)
+        }
+    }
+    .Err(STATUS_INVALID_HANDLE)
+}
+
+priv fn KeyedEventTable.find_or_alloc_key(mut t: KeyedEventTable, slot: u64, key: u64) -> Option<u64> {
+    for i in 0..MAX_KEYED_EVENT_KEYS {
+        if t.entries[slot].slots[i].active && t.entries[slot].slots[i].key == key {
+            return .Some(i)
+        }
+    }
+    for i in 0..MAX_KEYED_EVENT_KEYS {
+        if !t.entries[slot].slots[i].active {
+            t.entries[slot].slots[i] = KeyedEventSlot {
+                active: true,
+                pad0: [0; 7],
+                key: key,
+                waiters: 0,
+                releases: 0,
+            }
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn KeyedEventTable.reap_idle_key(mut t: KeyedEventTable, slot: u64, ki: u64) {
+    if t.entries[slot].slots[ki].waiters == 0 && t.entries[slot].slots[ki].releases == 0 {
+        t.entries[slot].slots[ki] = KeyedEventSlot.empty()
+    }
+}
+
+/// Waits for `key`. If a pending release exists, pairs immediately (`STATUS_SUCCESS`).
+/// Otherwise, if `timeout_100ns == 0` returns `STATUS_TIMEOUT` without lingering;
+/// if `has_deadline` and `elapsed_100ns >= timeout_100ns`, returns `STATUS_TIMEOUT`;
+/// else queues the waiter and returns `STATUS_PENDING`.
+pub fn KeyedEventTable.wait(
+    mut t: KeyedEventTable,
+    slot: u64,
+    key: u64,
+    timeout_100ns: u64,
+    elapsed_100ns: u64,
+    infinite: bool,
+) -> u32 {
+    if slot >= MAX_KEYED_EVENTS || !t.entries[slot].active {
+        return STATUS_INVALID_HANDLE
+    }
+    let .Some(ki) = t.find_or_alloc_key(slot, key) else {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    if t.entries[slot].slots[ki].releases > 0 {
+        t.entries[slot].slots[ki].releases -= 1
+        t.reap_idle_key(slot, ki)
+        return STATUS_SUCCESS
+    }
+    if !infinite && elapsed_100ns >= timeout_100ns {
+        t.reap_idle_key(slot, ki)
+        return STATUS_TIMEOUT
+    }
+    t.entries[slot].slots[ki].waiters += 1
+    STATUS_PENDING
+}
+
+/// Releases `key`. If a pending waiter exists, pairs immediately (`STATUS_SUCCESS`).
+/// Otherwise, if `timeout_100ns == 0` (and not infinite) returns `STATUS_TIMEOUT`;
+/// else queues the release and returns `STATUS_PENDING`.
+pub fn KeyedEventTable.release(
+    mut t: KeyedEventTable,
+    slot: u64,
+    key: u64,
+    timeout_100ns: u64,
+    elapsed_100ns: u64,
+    infinite: bool,
+) -> u32 {
+    if slot >= MAX_KEYED_EVENTS || !t.entries[slot].active {
+        return STATUS_INVALID_HANDLE
+    }
+    let .Some(ki) = t.find_or_alloc_key(slot, key) else {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    if t.entries[slot].slots[ki].waiters > 0 {
+        t.entries[slot].slots[ki].waiters -= 1
+        t.reap_idle_key(slot, ki)
+        return STATUS_SUCCESS
+    }
+    if !infinite && elapsed_100ns >= timeout_100ns {
+        t.reap_idle_key(slot, ki)
+        return STATUS_TIMEOUT
+    }
+    t.entries[slot].slots[ki].releases += 1
+    STATUS_PENDING
+}
+
+pub fn KeyedEventTable.pending_waiters(t: KeyedEventTable, slot: u64, key: u64) -> u32 {
+    if slot >= MAX_KEYED_EVENTS || !t.entries[slot].active {
+        return 0
+    }
+    for i in 0..MAX_KEYED_EVENT_KEYS {
+        if t.entries[slot].slots[i].active && t.entries[slot].slots[i].key == key {
+            return t.entries[slot].slots[i].waiters
+        }
+    }
+    0
+}
+
+pub fn KeyedEventTable.pending_releases(t: KeyedEventTable, slot: u64, key: u64) -> u32 {
+    if slot >= MAX_KEYED_EVENTS || !t.entries[slot].active {
+        return 0
+    }
+    for i in 0..MAX_KEYED_EVENT_KEYS {
+        if t.entries[slot].slots[i].active && t.entries[slot].slots[i].key == key {
+            return t.entries[slot].slots[i].releases
+        }
+    }
+    0
+}
+
+pub fn KeyedEventTable.remove_object(mut t: KeyedEventTable, object_id: u64) {
+    for i in 0..MAX_KEYED_EVENTS {
+        if t.entries[i].active && t.entries[i].object_id == object_id {
+            t.entries[i] = KeyedEvent.empty()
+            return
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MailslotTable (NT-IO-0022 + FIFO message queue)
+// ---------------------------------------------------------------------------
+
+pub const MAX_MAILSLOTS: u64 = 8
+pub const MAX_MAILSLOT_NAME: u64 = 48
+pub const MAX_MAILSLOT_MSGS: u64 = 4
+pub const MAX_MAILSLOT_MSG_BYTES: u64 = 128
+
+@derive(Copy, Eq)
+pub struct MailslotMessage {
+    pub len: u16
+    pub pad0: [u8; 6]
+    pub data: [u8; 128]
+}
+
+pub fn MailslotMessage.empty() -> MailslotMessage {
+    MailslotMessage { len: 0, pad0: [0; 6], data: [0; 128] }
+}
+
+@derive(Copy, Eq)
+pub struct Mailslot {
+    pub active: bool
+    pub name_len: u8
+    pub head: u8
+    pub count: u8
+    pub max_message_size: u32
+    pub read_timeout_100ns: i64
+    pub name: [u8; 48]
+    pub messages: [MailslotMessage; 4]
+}
+
+pub fn Mailslot.empty() -> Mailslot {
+    Mailslot {
+        active: false,
+        name_len: 0,
+        head: 0,
+        count: 0,
+        max_message_size: 0,
+        read_timeout_100ns: 0,
+        name: [0; 48],
+        messages: [MailslotMessage.empty(); 4],
+    }
+}
+
+@derive(Copy, Eq)
+pub struct MailslotTable {
+    pub slots: [Mailslot; 8]
+}
+
+pub fn MailslotTable.new() -> MailslotTable {
+    MailslotTable {
+        slots: [Mailslot.empty(); 8],
+    }
+}
+
+pub fn MailslotTable.open(t: MailslotTable, name: [u8], case_insensitive: bool) -> Result<u64, u32> {
+    if name.len() == 0 || name.len() > MAX_MAILSLOT_NAME {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    for i in 0..MAX_MAILSLOTS {
+        if t.slots[i].active {
+            let nlen: u64 = t.slots[i].name_len.to_u64()
+            if bytes_equal(t.slots[i].name[0..nlen], name, case_insensitive) {
+                return .Ok(i)
+            }
+        }
+    }
+    .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+}
+
+pub fn MailslotTable.create(
+    mut t: MailslotTable,
+    name: [u8],
+    max_message_size: u32,
+    read_timeout_100ns: i64,
+    case_insensitive: bool,
+) -> Result<u64, u32> {
+    let nlen: u64 = name.len()
+    if nlen == 0 || nlen > MAX_MAILSLOT_NAME {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    if t.open(name, case_insensitive) is .Ok(_) {
+        return .Err(STATUS_OBJECT_NAME_COLLISION)
+    }
+    let effective_max: u32 = if max_message_size == 0 || max_message_size.to_u64() > MAX_MAILSLOT_MSG_BYTES {
+        MAX_MAILSLOT_MSG_BYTES.to_u32()
+    } else {
+        max_message_size
+    }
+    for i in 0..MAX_MAILSLOTS {
+        if !t.slots[i].active {
+            let m: Mailslot = Mailslot.empty()
+            m.active = true
+            m.name_len = nlen.to_u8()
+            m.max_message_size = effective_max
+            m.read_timeout_100ns = read_timeout_100ns
+            for j in 0..nlen {
+                m.name[j] = name[j]
+            }
+            t.slots[i] = m
+            return .Ok(i)
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+pub fn MailslotTable.write(mut t: MailslotTable, slot: u64, data: [u8]) -> Result<u64, u32> {
+    if slot >= MAX_MAILSLOTS || !t.slots[slot].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let dlen: u64 = data.len()
+    if dlen > t.slots[slot].max_message_size.to_u64() || dlen > MAX_MAILSLOT_MSG_BYTES {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    if t.slots[slot].count.to_u64() >= MAX_MAILSLOT_MSGS {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let tail: u64 = (t.slots[slot].head.to_u64() + t.slots[slot].count.to_u64()) % MAX_MAILSLOT_MSGS
+    let msg: MailslotMessage = MailslotMessage.empty()
+    msg.len = dlen.to_u16()
+    for i in 0..dlen {
+        msg.data[i] = data[i]
+    }
+    t.slots[slot].messages[tail] = msg
+    t.slots[slot].count += 1
+    .Ok(dlen)
+}
+
+pub fn MailslotTable.read(mut t: MailslotTable, slot: u64, mut output: [u8]) -> Result<u64, u32> {
+    if slot >= MAX_MAILSLOTS || !t.slots[slot].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if t.slots[slot].count == 0 {
+        return .Err(STATUS_TIMEOUT)
+    }
+    let head: u64 = t.slots[slot].head.to_u64()
+    let mlen: u64 = t.slots[slot].messages[head].len.to_u64()
+    if output.len() < mlen {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    for i in 0..mlen {
+        output[i] = t.slots[slot].messages[head].data[i]
+    }
+    t.slots[slot].messages[head] = MailslotMessage.empty()
+    t.slots[slot].head = ((head + 1) % MAX_MAILSLOT_MSGS).to_u8()
+    t.slots[slot].count -= 1
+    .Ok(mlen)
+}
+
+pub fn MailslotTable.message_count(t: MailslotTable, slot: u64) -> u64 {
+    if slot >= MAX_MAILSLOTS || !t.slots[slot].active {
+        return 0
+    }
+    t.slots[slot].count.to_u64()
+}
+
+pub fn MailslotTable.close(mut t: MailslotTable, slot: u64) -> u32 {
+    if slot >= MAX_MAILSLOTS || !t.slots[slot].active {
+        return STATUS_INVALID_HANDLE
+    }
+    t.slots[slot] = Mailslot.empty()
+    STATUS_SUCCESS
+}
+
+// ---------------------------------------------------------------------------
+// NamedPipeTable (NT-IO-0023 + full-duplex client/server messaging)
+// ---------------------------------------------------------------------------
+
+pub const MAX_PIPES: u64 = 8
+pub const MAX_PIPE_NAME: u64 = 48
+pub const MAX_PIPE_BUFFER: u64 = 256
+
+pub const PIPE_STATE_LISTENING: u8 = 1
+pub const PIPE_STATE_CONNECTED: u8 = 2
+pub const PIPE_STATE_DISCONNECTED: u8 = 3
+
+@derive(Copy, Eq)
+pub struct NamedPipe {
+    pub active: bool
+    pub state: u8
+    pub name_len: u8
+    pub pad0: u8 = 0
+    pub pipe_type: u32
+    pub read_mode: u32
+    pub completion_mode: u32
+    pub max_instances: u32
+    pub c2s_head: u16
+    pub c2s_count: u16
+    pub s2c_head: u16
+    pub s2c_count: u16
+    pub name: [u8; 48]
+    pub c2s_buf: [u8; 256]
+    pub s2c_buf: [u8; 256]
+}
+
+pub fn NamedPipe.empty() -> NamedPipe {
+    NamedPipe {
+        active: false,
+        state: 0,
+        name_len: 0,
+        pad0: 0,
+        pipe_type: FILE_PIPE_BYTE_STREAM_TYPE,
+        read_mode: FILE_PIPE_BYTE_STREAM_MODE,
+        completion_mode: FILE_PIPE_QUEUE_OPERATION,
+        max_instances: 1,
+        c2s_head: 0,
+        c2s_count: 0,
+        s2c_head: 0,
+        s2c_count: 0,
+        name: [0; 48],
+        c2s_buf: [0; 256],
+        s2c_buf: [0; 256],
+    }
+}
+
+@derive(Copy, Eq)
+pub struct NamedPipeTable {
+    pub slots: [NamedPipe; 8]
+}
+
+pub fn NamedPipeTable.new() -> NamedPipeTable {
+    NamedPipeTable {
+        slots: [NamedPipe.empty(); 8],
+    }
+}
+
+priv fn NamedPipeTable.count_name(t: NamedPipeTable, name: [u8], case_insensitive: bool) -> (u32, u32) {
+    let instances: u32 = 0
+    let limit: u32 = 0
+    for i in 0..MAX_PIPES {
+        if t.slots[i].active {
+            let nlen: u64 = t.slots[i].name_len.to_u64()
+            if bytes_equal(t.slots[i].name[0..nlen], name, case_insensitive) {
+                instances += 1
+                if limit == 0 {
+                    limit = t.slots[i].max_instances
+                }
+            }
+        }
+    }
+    (instances, limit)
+}
+
+/// Creates a named pipe instance, matching NT-IO-0023 parameter validation and
+/// same-name instance-limit enforcement (`STATUS_PIPE_NOT_AVAILABLE`).
+pub fn NamedPipeTable.create(
+    mut t: NamedPipeTable,
+    name: [u8],
+    disposition: u32,
+    pipe_type: u32,
+    read_mode: u32,
+    completion_mode: u32,
+    max_instances: u32,
+    case_insensitive: bool,
+) -> Result<u64, u32> {
+    if disposition != FILE_CREATE
+        || pipe_type > 1
+        || read_mode > 1
+        || completion_mode > 1
+        || max_instances == 0
+    {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let nlen: u64 = name.len()
+    if nlen == 0 || nlen > MAX_PIPE_NAME {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    let (instances, limit): (u32, u32) = t.count_name(name, case_insensitive)
+    if instances > 0 && instances >= limit {
+        return .Err(STATUS_PIPE_NOT_AVAILABLE)
+    }
+    for i in 0..MAX_PIPES {
+        if !t.slots[i].active {
+            let p: NamedPipe = NamedPipe.empty()
+            p.active = true
+            p.state = PIPE_STATE_LISTENING
+            p.name_len = nlen.to_u8()
+            p.pipe_type = pipe_type
+            p.read_mode = read_mode
+            p.completion_mode = completion_mode
+            p.max_instances = max_instances
+            for j in 0..nlen {
+                p.name[j] = name[j]
+            }
+            t.slots[i] = p
+            return .Ok(i)
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+/// Finds a listening instance by name and connects a client to it.
+pub fn NamedPipeTable.open_client(
+    mut t: NamedPipeTable,
+    name: [u8],
+    case_insensitive: bool,
+) -> Result<u64, u32> {
+    let seen: bool = false
+    for i in 0..MAX_PIPES {
+        if t.slots[i].active {
+            let nlen: u64 = t.slots[i].name_len.to_u64()
+            if bytes_equal(t.slots[i].name[0..nlen], name, case_insensitive) {
+                seen = true
+                if t.slots[i].state == PIPE_STATE_LISTENING {
+                    t.slots[i].state = PIPE_STATE_CONNECTED
+                    return .Ok(i)
+                }
+            }
+        }
+    }
+    if seen {
+        .Err(STATUS_PIPE_NOT_AVAILABLE)
+    } else {
+        .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+    }
+}
+
+pub fn NamedPipeTable.connect(mut t: NamedPipeTable, slot: u64) -> u32 {
+    if slot >= MAX_PIPES || !t.slots[slot].active {
+        return STATUS_INVALID_HANDLE
+    }
+    if t.slots[slot].state == PIPE_STATE_CONNECTED {
+        return STATUS_PIPE_CONNECTED
+    }
+    t.slots[slot].state = PIPE_STATE_CONNECTED
+    STATUS_SUCCESS
+}
+
+pub fn NamedPipeTable.disconnect(mut t: NamedPipeTable, slot: u64) -> u32 {
+    if slot >= MAX_PIPES || !t.slots[slot].active {
+        return STATUS_INVALID_HANDLE
+    }
+    if t.slots[slot].state == PIPE_STATE_DISCONNECTED {
+        return STATUS_PIPE_DISCONNECTED
+    }
+    t.slots[slot].state = PIPE_STATE_DISCONNECTED
+    t.slots[slot].c2s_head = 0
+    t.slots[slot].c2s_count = 0
+    t.slots[slot].s2c_head = 0
+    t.slots[slot].s2c_count = 0
+    STATUS_SUCCESS
+}
+
+pub fn NamedPipeTable.state(t: NamedPipeTable, slot: u64) -> Option<u8> {
+    if slot >= MAX_PIPES || !t.slots[slot].active {
+        return .None
+    }
+    .Some(t.slots[slot].state)
+}
+
+pub fn NamedPipeTable.write(
+    mut t: NamedPipeTable,
+    slot: u64,
+    from_server: bool,
+    data: [u8],
+) -> Result<u64, u32> {
+    if slot >= MAX_PIPES || !t.slots[slot].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if t.slots[slot].state != PIPE_STATE_CONNECTED {
+        return .Err(STATUS_PIPE_DISCONNECTED)
+    }
+    let dlen: u64 = data.len()
+    if from_server {
+        let count: u64 = t.slots[slot].s2c_count.to_u64()
+        let space: u64 = MAX_PIPE_BUFFER - count
+        if dlen > space {
+            return .Err(STATUS_BUFFER_TOO_SMALL)
+        }
+        let head: u64 = t.slots[slot].s2c_head.to_u64()
+        for i in 0..dlen {
+            let pos: u64 = (head + count + i) % MAX_PIPE_BUFFER
+            t.slots[slot].s2c_buf[pos] = data[i]
+        }
+        t.slots[slot].s2c_count = (count + dlen).to_u16()
+        .Ok(dlen)
+    } else {
+        let count: u64 = t.slots[slot].c2s_count.to_u64()
+        let space: u64 = MAX_PIPE_BUFFER - count
+        if dlen > space {
+            return .Err(STATUS_BUFFER_TOO_SMALL)
+        }
+        let head: u64 = t.slots[slot].c2s_head.to_u64()
+        for i in 0..dlen {
+            let pos: u64 = (head + count + i) % MAX_PIPE_BUFFER
+            t.slots[slot].c2s_buf[pos] = data[i]
+        }
+        t.slots[slot].c2s_count = (count + dlen).to_u16()
+        .Ok(dlen)
+    }
+}
+
+pub fn NamedPipeTable.read(
+    mut t: NamedPipeTable,
+    slot: u64,
+    as_server: bool,
+    mut output: [u8],
+) -> Result<u64, u32> {
+    if slot >= MAX_PIPES || !t.slots[slot].active {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if t.slots[slot].state != PIPE_STATE_CONNECTED {
+        return .Err(STATUS_PIPE_DISCONNECTED)
+    }
+    if as_server {
+        let count: u64 = t.slots[slot].c2s_count.to_u64()
+        if count == 0 {
+            return .Err(STATUS_PIPE_EMPTY)
+        }
+        let n: u64 = if output.len() < count { output.len() } else { count }
+        let head: u64 = t.slots[slot].c2s_head.to_u64()
+        for i in 0..n {
+            let pos: u64 = (head + i) % MAX_PIPE_BUFFER
+            output[i] = t.slots[slot].c2s_buf[pos]
+        }
+        t.slots[slot].c2s_head = ((head + n) % MAX_PIPE_BUFFER).to_u16()
+        t.slots[slot].c2s_count = (count - n).to_u16()
+        .Ok(n)
+    } else {
+        let count: u64 = t.slots[slot].s2c_count.to_u64()
+        if count == 0 {
+            return .Err(STATUS_PIPE_EMPTY)
+        }
+        let n: u64 = if output.len() < count { output.len() } else { count }
+        let head: u64 = t.slots[slot].s2c_head.to_u64()
+        for i in 0..n {
+            let pos: u64 = (head + i) % MAX_PIPE_BUFFER
+            output[i] = t.slots[slot].s2c_buf[pos]
+        }
+        t.slots[slot].s2c_head = ((head + n) % MAX_PIPE_BUFFER).to_u16()
+        t.slots[slot].s2c_count = (count - n).to_u16()
+        .Ok(n)
+    }
+}
+
+pub fn NamedPipeTable.close(mut t: NamedPipeTable, slot: u64) -> u32 {
+    if slot >= MAX_PIPES || !t.slots[slot].active {
+        return STATUS_INVALID_HANDLE
+    }
+    t.slots[slot] = NamedPipe.empty()
+    STATUS_SUCCESS
+}

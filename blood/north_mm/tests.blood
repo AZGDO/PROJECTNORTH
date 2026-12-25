@@ -1,0 +1,1384 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Comprehensive unit tests for `north_mm`.
+
+namespace north_mm
+
+// ---------------------------------------------------------------------------
+// ABI layout & struct byte-size assertions
+// ---------------------------------------------------------------------------
+
+test "abi struct layouts and compact sizes" {
+    assert std.mem.size_of<BootMemoryDescriptor>() == 24
+    assert std.mem.size_of<MemoryBasicInformation>() == 48
+    assert std.mem.size_of<SectionBasicInformation>() == 24
+    assert std.mem.size_of<SectionImageInformation>() == 64
+
+    // Exact compact freestanding-friendly struct footprints.
+    assert std.mem.size_of<BitmapFrameAllocator>() == 288
+    assert std.mem.size_of<PoolAllocator>() == 5528
+    assert std.mem.size_of<VirtualSpaceAllocator>() == 1552
+    assert std.mem.size_of<VirtualMemoryTable>() == 2792
+    assert std.mem.size_of<AddressSpace>() == 3104
+    assert std.mem.size_of<SectionTable>() == 2952
+    assert std.mem.size_of<PfnEntry>() == 32
+    assert std.mem.size_of<PfnDatabase>() == 8216
+    assert std.mem.size_of<WorkingSetEntry>() == 24
+    assert std.mem.size_of<WorkingSetTracker>() == 1568
+    assert std.mem.size_of<BuddyAllocator>() == 568
+    assert std.mem.size_of<MmioMappingTable>() == 1032
+    assert std.mem.size_of<PagefileSwapTable>() == 9736
+    assert std.mem.size_of<MdlTable>() == 2696
+    assert std.mem.size_of<ModuleArena>() == 1672
+}
+
+test "alignment and canonical address helpers" {
+    assert align_down(0x1FFF, PAGE_SIZE) == 0x1000
+    assert align_up(0x1000, PAGE_SIZE) == .Some(0x1000)
+    assert align_up(0x1001, PAGE_SIZE) == .Some(0x2000)
+    assert align_up(0xFFFF_FFFF_FFFF_FFFF, PAGE_SIZE) == .None
+    assert bytes_to_frames(1) == .Some(1)
+    assert bytes_to_frames(4096) == .Some(1)
+    assert bytes_to_frames(4097) == .Some(2)
+    assert is_power_of_two(1)
+    assert is_power_of_two(4096)
+    assert !is_power_of_two(0)
+    assert !is_power_of_two(3)
+
+    assert is_canonical_address(0x0000_0000_0010_0000)
+    assert is_canonical_address(0x0000_7FFF_FFFF_FFFF)
+    assert !is_canonical_address(0x0000_8000_0000_0000)
+    assert !is_canonical_address(0xFFFF_7FFF_FFFF_FFFF)
+    assert is_canonical_address(0xFFFF_8000_0000_0000)
+    assert is_user_canonical_range(0x1000_0000, 0x2000)
+    assert !is_user_canonical_range(0x0000_7FFF_FFFF_F000, 0x2000)
+    assert !is_canonical_range(0x0000_7FFF_FFFF_F000, 0x2000)
+}
+
+test "protection helpers and wx detection" {
+    assert is_supported_page_protection(PAGE_READONLY)
+    assert is_supported_page_protection(PAGE_READWRITE)
+    assert is_supported_page_protection(PAGE_READWRITE | PAGE_GUARD)
+    assert !is_supported_page_protection(PAGE_GUARD)
+    assert !is_supported_page_protection(0x999)
+    assert !is_supported_page_protection(PAGE_READWRITE | PAGE_NOCACHE | PAGE_WRITECOMBINE)
+
+    assert protection_is_wx(PAGE_EXECUTE_READWRITE)
+    assert !protection_is_wx(PAGE_EXECUTE_READ)
+    assert !protection_is_wx(PAGE_READWRITE)
+    assert protection_is_copy_on_write(PAGE_WRITECOPY)
+    assert protection_is_copy_on_write(PAGE_EXECUTE_WRITECOPY)
+    assert status_is_success(STATUS_SUCCESS)
+    assert status_is_error(STATUS_ACCESS_VIOLATION)
+}
+
+// ---------------------------------------------------------------------------
+// BitmapFrameAllocator tests
+// ---------------------------------------------------------------------------
+
+test "frame alloc stats ignore nonusable and deduplicate overlaps" {
+    let descs: [BootMemoryDescriptor; 5] = [
+        BootMemoryDescriptor.new(0x0800, 1, BOOT_MEM_USABLE),
+        BootMemoryDescriptor.new(0x1000, 4, BOOT_MEM_USABLE),
+        BootMemoryDescriptor.new(0x3000, 4, BOOT_MEM_USABLE),
+        BootMemoryDescriptor.new(0x7000, 2, BOOT_MEM_RESERVED),
+        BootMemoryDescriptor.new(0x9000, 4, BOOT_MEM_USABLE),
+    ]
+    let stats_opt = memory_map_stats(descs)
+    let .Some(stats) = stats_opt else {
+        assert false
+        return
+    }
+    assert stats.lowest_frame == 1
+    assert stats.highest_exclusive_frame == 13
+    assert stats.usable_frames == 10
+}
+
+test "frame alloc holes alignment double-free and counts" {
+    let descs: [BootMemoryDescriptor; 3] = [
+        BootMemoryDescriptor.new(0x1000, 4, BOOT_MEM_USABLE),
+        BootMemoryDescriptor.new(0x5000, 2, BOOT_MEM_RESERVED),
+        BootMemoryDescriptor.new(0x7000, 4, BOOT_MEM_USABLE),
+    ]
+    let .Ok(alloc) = BitmapFrameAllocator.from_memory_map(descs) else {
+        assert false
+        return
+    }
+    assert alloc.total_frames() == 10
+    assert alloc.usable_frames() == 8
+    assert alloc.free_frames() == 8
+    assert alloc.allocated_frames() == 0
+
+    // Invalid inputs
+    assert alloc.allocate(0, 1) == .Err(.InvalidRange)
+    assert alloc.allocate(1, 3) == .Err(.InvalidAlignment)
+
+    // Allocate contiguous & aligned frames
+    let a1 = alloc.allocate(2, 1)
+    assert a1 == .Ok(0x1000)
+    let a2 = alloc.allocate(2, 1)
+    assert a2 == .Ok(0x3000)
+    let a3 = alloc.allocate(3, 4)
+    assert a3 == .Ok(0x8000)
+    assert alloc.free_frames() == 1
+    assert alloc.allocated_frames() == 7
+    assert alloc.allocate(2, 1) == .Err(.OutOfMemory)
+
+    // Reserved hole cannot be freed
+    assert alloc.free(0x5000, 1) is .Err(.NotAllocated)
+    // Unallocated usable frame reports DoubleFree
+    assert alloc.free(0x7000, 1) is .Err(.DoubleFree)
+    // Misaligned free rejected
+    assert alloc.free(0x1001, 1) is .Err(.InvalidRange)
+
+    // Free and detect double-free
+    assert alloc.free(0x1000, 2) is .Ok(_)
+    assert alloc.free_frames() == 3
+    assert alloc.allocated_frames() == 5
+    assert alloc.is_free(0x1000)
+    assert !alloc.is_free(0x5000)
+    assert alloc.free(0x1000, 2) is .Err(.DoubleFree)
+
+    // Reuse freed range
+    assert alloc.allocate(2, 1) == .Ok(0x1000)
+    assert alloc.free_frames() == 1
+
+    // Reserve boot region shrinks usable/free counts
+    assert alloc.reserve_region(0x7000, 1) is .Ok(_)
+    assert !alloc.is_usable(0x7000)
+    assert alloc.usable_frames() == 7
+    assert alloc.free_frames() == 0
+}
+
+// ---------------------------------------------------------------------------
+// PoolAllocator tests
+// ---------------------------------------------------------------------------
+
+test "pool alloc align free coalesce tag accounting and corruption guard" {
+    let pool = PoolAllocator.new()
+    let tag_ob = pool_tag(79, 98, 77, 103)
+    let tag_mm = pool_tag(77, 109, 86, 109)
+
+    assert pool.free_bytes() == POOL_CAPACITY_BYTES
+    assert pool.allocation_count() == 0
+
+    // Reject invalid inputs
+    assert pool.allocate(.NonPaged, 0, tag_ob) == .Err(.InvalidSize)
+    assert pool.allocate_with_tag(.NonPaged, 16, 3, tag_ob) == .Err(.InvalidAlignment)
+    assert pool.allocate(.NonPaged, 16, 0) == .Err(.InvalidTag)
+
+    // Allocate NonPaged and Paged blocks, verify 16B alignment
+    let .Ok(p1) = pool.allocate(.NonPaged, 24, tag_ob) else {
+        assert false
+        return
+    }
+    let .Ok(p2) = pool.allocate_with_tag(.Paged, 40, 32, tag_mm) else {
+        assert false
+        return
+    }
+    assert (p1 % 16) == 0
+    assert (p2 % 32) == 0
+    assert pool.allocation_count() == 2
+    assert pool.non_paged_bytes() == 48
+    assert pool.paged_bytes() == 64
+
+    // Read/write inside payload bounds
+    assert pool.write_byte(p1, 0, 0x42) is .Ok(_)
+    assert pool.write_byte(p1, 23, 0x99) is .Ok(_)
+    assert pool.write_byte(p1, 24, 0xFF) is .Err(.InvalidSize)
+    assert pool.read_byte(p1, 0) == .Ok(0x42)
+    assert pool.read_byte(p1, 23) == .Ok(0x99)
+    assert pool.check_integrity() is .Ok(_)
+
+    // Tag mismatch rejected on free
+    assert pool.free(p1, tag_mm) is .Err(.InvalidTag)
+
+    // Free and verify coalescing + double-free rejection + tag accounting
+    assert pool.free(p1, tag_ob) is .Ok(_)
+    assert pool.free(p1, tag_ob) is .Err(.DoubleFree)
+    assert pool.free(p2, tag_mm) is .Ok(_)
+    assert pool.free_bytes() == POOL_CAPACITY_BYTES
+    assert pool.largest_free_block() == POOL_CAPACITY_BYTES
+    assert pool.free_block_count() == 1
+    assert pool.non_paged_bytes() == 0
+    assert pool.paged_bytes() == 0
+
+    let ob_stat_opt = pool.tag_stats(tag_ob)
+    let .Some(stat) = ob_stat_opt else {
+        assert false
+        return
+    }
+    assert stat.alloc_count == 1
+    assert stat.free_count == 1
+    assert stat.live_bytes == 0
+    assert stat.peak_bytes == 48
+
+    // Corruption guard detection
+    let .Ok(p3) = pool.allocate(.NonPaged, 16, tag_ob) else {
+        assert false
+        return
+    }
+    assert pool.check_integrity() is .Ok(_)
+    assert pool.poke_storage_byte(p3 + 16, 0x00)
+    assert pool.check_integrity() is .Err(.CorruptionDetected)
+    assert pool.free(p3, tag_ob) is .Err(.CorruptionDetected)
+}
+
+// ---------------------------------------------------------------------------
+// VirtualSpaceAllocator & VirtualMemoryTable tests
+// ---------------------------------------------------------------------------
+
+test "virtual memory reserve commit top-down zero-bits protect query decommit release" {
+    let .Ok(space) = VirtualSpaceAllocator.new(0x1000, 0x100) else {
+        assert false
+        return
+    }
+    let vm = VirtualMemoryTable.new()
+
+    // Validation checks
+    assert vm.allocate(mut space, 0, 0, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) == .Err(STATUS_INVALID_PARAMETER)
+    assert vm.allocate(mut space, 0, 0x1000, 0, PAGE_READWRITE) == .Err(STATUS_INVALID_PARAMETER)
+    assert vm.allocate(mut space, 0, 0x1000, MEM_RELEASE, PAGE_READWRITE) == .Err(STATUS_INVALID_PARAMETER)
+    assert vm.allocate(mut space, 0, 0x1000, MEM_RESERVE | MEM_COMMIT, 0x999) == .Err(STATUS_INVALID_PAGE_PROTECTION)
+    assert vm.allocate(mut space, 0, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_GUARD) == .Err(STATUS_INVALID_PAGE_PROTECTION)
+
+    // Explicit-base commit on free memory fails (NT-MM-0021)
+    assert vm.allocate(mut space, 0x1010 * PAGE_SIZE, 0x1000, MEM_COMMIT, PAGE_READWRITE) == .Err(STATUS_CONFLICTING_ADDRESSES)
+
+    // Reserve then commit inside reservation
+    let .Ok(res) = vm.allocate(mut space, 0, 0x4000, MEM_RESERVE, PAGE_READWRITE) else {
+        assert false
+        return
+    }
+    assert (res.base % ALLOCATION_GRANULARITY) == 0
+    assert res.size == 0x4000
+    assert !vm.is_committed(res.base)
+
+    let .Ok(com) = vm.allocate(mut space, res.base + 0x1100, 0x1200, MEM_COMMIT, PAGE_READWRITE) else {
+        assert false
+        return
+    }
+    assert com.base == res.base + 0x1000
+    assert com.size == 0x2000
+    assert vm.is_committed(res.base + 0x1000)
+    assert vm.is_committed(res.base + 0x2000)
+    assert !vm.is_committed(res.base)
+
+    // Top-down allocation places region higher than bottom-up
+    let .Ok(top) = vm.allocate_ex(mut space, 0, 0, 0x2000, MEM_RESERVE | MEM_COMMIT | MEM_TOP_DOWN, PAGE_READWRITE) else {
+        assert false
+        return
+    }
+    assert top.base > res.base
+    assert (top.base % ALLOCATION_GRANULARITY) == 0
+
+    // ZeroBits ceiling constraint (64 - 39 = 25 -> 0x200_0000 = 32 MiB; space is 0x100_0000..0x110_0000)
+    let .Ok(zb) = vm.allocate_ex(mut space, 0, 39, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) else {
+        assert false
+        return
+    }
+    assert zb.base < (1u64 << 25)
+    // Impossible zero-bits fails with NO_MEMORY
+    assert vm.allocate_ex(mut space, 0, 41, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) == .Err(STATUS_NO_MEMORY)
+
+    // Protect committed range and check old-protect output
+    let .Ok((p_range, old_prot)) = vm.protect(res.base + 0x1000, 0x1000, PAGE_READONLY) else {
+        assert false
+        return
+    }
+    assert p_range.size == 0x1000
+    assert old_prot == PAGE_READWRITE
+    assert vm.protection_for_page(res.base + 0x1000) == .Some(PAGE_READONLY)
+    assert vm.protection_for_page(res.base + 0x2000) == .Some(PAGE_READWRITE)
+    assert vm.protect(res.base, 0x1000, PAGE_READONLY) == .Err(STATUS_NOT_COMMITTED)
+
+    // Query basic & class/length validation
+    assert vm.query_virtual_memory(space, res.base, 99, 48) == .Err(STATUS_INVALID_INFO_CLASS)
+    assert vm.query_virtual_memory(space, res.base, 0, 16) == .Err(STATUS_INFO_LENGTH_MISMATCH)
+    let .Ok(mbi_com) = vm.query_virtual_memory(space, res.base + 0x1123, 0, 48) else {
+        assert false
+        return
+    }
+    assert mbi_com.base_address == res.base
+    assert mbi_com.state == MEM_COMMIT
+    assert mbi_com.protect == PAGE_READONLY
+    assert mbi_com.mem_type == MEM_PRIVATE
+
+    let mbi_res = vm.query_basic(space, res.base)
+    assert mbi_res.state == MEM_RESERVE
+    assert mbi_res.protect == 0
+
+    // Read/Write validation (NT-MM-0024)
+    assert vm.validate_read(res.base + 0x1000, 0) == .Ok(0)
+    assert vm.validate_read(res.base + 0x1000, 64) == .Ok(64)
+    assert vm.validate_write(res.base + 0x1000, 64) == .Err(STATUS_PARTIAL_COPY)
+    assert vm.validate_write(res.base + 0x2000, 64) == .Ok(64)
+    assert vm.validate_read(0xDEAD_0000, 16) == .Err(STATUS_PARTIAL_COPY)
+
+    // Decommit & release
+    assert vm.free(mut space, res.base + 0x1000, 0x1000, MEM_DECOMMIT) == .Ok(VirtualMemoryAllocation { base: res.base + 0x1000, size: 0x1000 })
+    assert !vm.is_committed(res.base + 0x1000)
+    assert vm.free(mut space, res.base + 0x1000, 0x1000, MEM_DECOMMIT) == .Err(STATUS_MEMORY_NOT_ALLOCATED)
+    assert vm.free(mut space, res.base + 0x1000, 0, MEM_RELEASE) == .Err(STATUS_FREE_VM_NOT_AT_BASE)
+    assert vm.free(mut space, res.base, 0, MEM_RELEASE) == .Ok(VirtualMemoryAllocation { base: res.base, size: 0x4000 })
+    assert vm.free(mut space, res.base, 0, MEM_RELEASE) == .Err(STATUS_MEMORY_NOT_ALLOCATED)
+}
+
+test "demand paging copy-on-write guard faults and paging file validation" {
+    let .Ok(space) = VirtualSpaceAllocator.new(0x2000, 0x40) else {
+        assert false
+        return
+    }
+    let vm = VirtualMemoryTable.new()
+    let .Ok(alloc) = vm.allocate(mut space, 0, 0x3000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) else {
+        assert false
+        return
+    }
+
+    // Demand-zero fault
+    assert vm.mark_demand_zero(alloc.base, 0x1000) is .Ok(_)
+    assert vm.is_demand_zero(alloc.base)
+    assert vm.handle_page_fault(alloc.base + 16, false, false) == .Ok(.DemandZeroAllocated)
+    assert !vm.is_demand_zero(alloc.base)
+    // Subsequent fault without pending state is ACCESS_VIOLATION
+    assert vm.handle_page_fault(alloc.base + 16, false, false) == .Err(STATUS_ACCESS_VIOLATION)
+
+    // Write-protect copy-on-write fault
+    let cow_page = alloc.base + 0x1000
+    assert vm.mark_copy_on_write(cow_page, 0x1000) is .Ok(_)
+    assert vm.is_cow(cow_page)
+    assert vm.protection_for_page(cow_page) == .Some(PAGE_WRITECOPY)
+    assert vm.handle_page_fault(cow_page, true, false) == .Ok(.CopyOnWriteTriggered)
+    assert !vm.is_cow(cow_page)
+    assert vm.protection_for_page(cow_page) == .Some(PAGE_READWRITE)
+
+    // Guard page one-shot fault
+    let guard_page = alloc.base + 0x2000
+    let .Ok((_, _)) = vm.protect(guard_page, 0x1000, PAGE_READWRITE | PAGE_GUARD) else {
+        assert false
+        return
+    }
+    assert vm.is_guard_page(guard_page)
+    assert vm.handle_page_fault(guard_page, false, false) == .Ok(.GuardPageCleared)
+    assert !vm.is_guard_page(guard_page)
+
+    // Paging file registration validation
+    assert vm.register_paging_file(0, 0x10000, 1) == .Err(STATUS_INVALID_PARAMETER)
+    assert vm.register_paging_file(0x2000, 0x1000, 1) == .Err(STATUS_INVALID_PARAMETER)
+    assert vm.register_paging_file(0x1001, 0x2000, 1) == .Err(STATUS_INVALID_PARAMETER)
+    assert vm.register_paging_file(0x1000, 0x2000, 0) == .Err(STATUS_OBJECT_NAME_INVALID)
+    assert vm.register_paging_file(0x1000, 0x4000, 0xCAFE) == .Ok(0)
+    assert vm.register_paging_file(0x1000, 0x4000, 0xCAFE) == .Err(STATUS_OBJECT_NAME_COLLISION)
+    assert vm.paging_file_count() == 1
+}
+
+// ---------------------------------------------------------------------------
+// AddressSpace tests
+// ---------------------------------------------------------------------------
+
+test "address space wx canonical isolation and teardown reclamation" {
+    let descs: [BootMemoryDescriptor; 1] = [
+        BootMemoryDescriptor.new(0x10000, 16, BOOT_MEM_USABLE),
+    ]
+    let .Ok(frames) = BitmapFrameAllocator.from_memory_map(descs) else {
+        assert false
+        return
+    }
+    assert frames.free_frames() == 16
+
+    // Allocate CR3 root frames for two processes
+    let .Ok(cr3_a) = frames.allocate_one() else {
+        assert false
+        return
+    }
+    let .Ok(cr3_b) = frames.allocate_one() else {
+        assert false
+        return
+    }
+
+    // Invalid CR3 or non-canonical range rejected (0x0000_8000_0000_0000 >> 12 = 0x0000_0008_0000_0000)
+    assert AddressSpace.new(1, 0, 0x1000, 0x10, true) is .Err(.InvalidRootFrame)
+    assert AddressSpace.new(1, cr3_a >> PAGE_SHIFT, 0x0000_0008_0000_0000, 0x10, true) is .Err(.NonCanonical)
+
+    let .Ok(as_a) = AddressSpace.new(1, cr3_a >> PAGE_SHIFT, 0x1000, 0x20, true) else {
+        assert false
+        return
+    }
+    let .Ok(as_b) = AddressSpace.new(2, cr3_b >> PAGE_SHIFT, 0x1000, 0x20, true) else {
+        assert false
+        return
+    }
+
+    let .Ok(fa1) = frames.allocate_one() else {
+        assert false
+        return
+    }
+    let .Ok(fa2) = frames.allocate_one() else {
+        assert false
+        return
+    }
+    let .Ok(fb1) = frames.allocate_one() else {
+        assert false
+        return
+    }
+
+    let .Ok(va_a) = as_a.reserve_pages(2, 1) else {
+        assert false
+        return
+    }
+    let .Ok(va_b) = as_b.reserve_pages(1, 1) else {
+        assert false
+        return
+    }
+
+    // W^X enforced
+    let wx_perms = PagePermissions.new(true, true, true)
+    let rw_perms = PagePermissions.new(true, true, false)
+    let rx_perms = PagePermissions.new(true, false, true)
+    assert as_a.map_reserved_page(va_a, fa1 >> PAGE_SHIFT, wx_perms) is .Err(.WxViolation)
+
+    let batch: [u64; 2] = [fa1 >> PAGE_SHIFT, fa2 >> PAGE_SHIFT]
+    assert as_a.map_reserved_pages(va_a, batch, rw_perms) is .Ok(_)
+    assert as_b.map_reserved_page(va_b, fb1 >> PAGE_SHIFT, rx_perms) is .Ok(_)
+
+    assert as_a.translate(va_a + 0x123) == .Some(fa1 + 0x123)
+    assert as_b.translate(va_b + 0x456) == .Some(fb1 + 0x456)
+    assert address_spaces_isolated(as_a, as_b)
+
+    // Teardown reclaims mapped frames + CR3 roots
+    assert frames.free_frames() == 11
+    assert as_a.teardown(mut frames) == .Ok(3)
+    assert as_a.is_torn_down()
+    assert as_a.teardown(mut frames) == .Err(.AlreadyTornDown)
+    assert frames.free_frames() == 14
+    assert as_b.teardown(mut frames) == .Ok(2)
+    assert frames.free_frames() == 16
+}
+
+// ---------------------------------------------------------------------------
+// SectionTable tests
+// ---------------------------------------------------------------------------
+
+test "section create open case-insensitive extend query map unmap and refcount lifetime" {
+    let descs: [BootMemoryDescriptor; 1] = [
+        BootMemoryDescriptor.new(0x20000, 32, BOOT_MEM_USABLE),
+    ]
+    let .Ok(frames) = BitmapFrameAllocator.from_memory_map(descs) else {
+        assert false
+        return
+    }
+    let .Ok(cr3_1) = frames.allocate_one() else {
+        assert false
+        return
+    }
+    let .Ok(cr3_2) = frames.allocate_one() else {
+        assert false
+        return
+    }
+    let .Ok(as1) = AddressSpace.new(10, cr3_1 >> PAGE_SHIFT, 0x1000, 0x100, true) else {
+        assert false
+        return
+    }
+    let .Ok(as2) = AddressSpace.new(20, cr3_2 >> PAGE_SHIFT, 0x1000, 0x100, true) else {
+        assert false
+        return
+    }
+
+    let tbl = SectionTable.new()
+    // "NorthSec" vs "northsec"
+    let upper_bytes: [u8; 8] = [78, 111, 114, 116, 104, 83, 101, 99]
+    let lower_bytes: [u8; 8] = [110, 111, 114, 116, 104, 115, 101, 99]
+    let .Ok(name_upper) = SectionName.from_bytes(upper_bytes) else {
+        assert false
+        return
+    }
+    let .Ok(name_lower) = SectionName.from_bytes(lower_bytes) else {
+        assert false
+        return
+    }
+
+    // Validation errors
+    assert tbl.create_section_alloc(mut frames, 0, PAGE_READWRITE, SEC_COMMIT, name_upper) == .Err(STATUS_INVALID_PARAMETER_2)
+    assert tbl.create_section_alloc(mut frames, 0x2000, 0x999, SEC_COMMIT, name_upper) == .Err(STATUS_INVALID_PAGE_PROTECTION)
+    assert tbl.create_section_alloc(mut frames, 0x2000, PAGE_READWRITE, 0, name_upper) == .Err(STATUS_INVALID_PARAMETER_6)
+
+    // Create named 2-page section
+    let .Ok(sec_id) = tbl.create_section_alloc(mut frames, 0x2000, PAGE_READWRITE, SEC_COMMIT, name_upper) else {
+        assert false
+        return
+    }
+    assert tbl.active_section_count() == 1
+    // Case-insensitive collision rejected
+    assert tbl.create_section_alloc(mut frames, 0x1000, PAGE_READWRITE, SEC_COMMIT, name_lower) == .Err(STATUS_OBJECT_NAME_COLLISION)
+    // Case-insensitive open succeeds and increments handle_refs
+    assert tbl.open_section(name_lower, SECTION_MAP_READ | SECTION_MAP_WRITE) == .Ok(sec_id)
+    assert tbl.section_ref_counts(sec_id) == .Some((2, 0))
+
+    // Query basic info (24B, base always 0)
+    assert tbl.query_basic(sec_id, 16) == .Err(STATUS_INFO_LENGTH_MISMATCH)
+    let .Ok(basic) = tbl.query_basic(sec_id, 24) else {
+        assert false
+        return
+    }
+    assert basic.base_address == 0
+    assert basic.allocation_attributes == SEC_COMMIT
+    assert basic.maximum_size == 0x2000
+
+    // Non-image query fails
+    assert tbl.query_image(sec_id, 64) == .Err(STATUS_SECTION_NOT_IMAGE)
+
+    // Extend writable section from 2 pages -> 3 pages
+    assert tbl.extend_section(mut frames, sec_id, 0x3000) == .Ok(0x3000)
+    let .Ok(basic2) = tbl.query_basic(sec_id, 24) else {
+        assert false
+        return
+    }
+    assert basic2.maximum_size == 0x3000
+
+    // Read-only section cannot be extended or mapped read-write
+    let .Ok(ro_id) = tbl.create_section_alloc(mut frames, 0x1000, PAGE_READONLY, SEC_COMMIT, SectionName.empty()) else {
+        assert false
+        return
+    }
+    assert tbl.extend_section(mut frames, ro_id, 0x2000) == .Err(STATUS_ACCESS_DENIED)
+    assert tbl.map_view(ro_id, mut as1, 0, 0, 0, VIEW_UNMAP, PAGE_READWRITE) == .Err(STATUS_ACCESS_DENIED)
+    assert tbl.close_section_handle(ro_id, mut frames) == .Ok(true)
+
+    // Map view validation (NT-MM-0018/20/36)
+    assert tbl.map_view(sec_id, mut as1, 0, 1, 0, VIEW_UNMAP, PAGE_READWRITE) == .Err(STATUS_MAPPED_ALIGNMENT)
+    assert tbl.map_view(sec_id, mut as1, 0, 0x1000, 0, VIEW_UNMAP, PAGE_READWRITE) == .Err(STATUS_MAPPED_ALIGNMENT)
+    assert tbl.map_view(sec_id, mut as1, 0, 0, 0x10000, VIEW_UNMAP, PAGE_READWRITE) == .Err(STATUS_INVALID_VIEW_SIZE)
+    assert tbl.map_view(sec_id, mut as1, 0, 0, 0, 99, PAGE_READWRITE) == .Err(STATUS_INVALID_PARAMETER)
+
+    // Map shared view into two address spaces and verify identical backing physical frames
+    let .Ok(v1) = tbl.map_view(sec_id, mut as1, 0, 0, 0x1200, VIEW_SHARE, PAGE_READWRITE) else {
+        assert false
+        return
+    }
+    assert v1.view_size == 0x2000
+    let .Ok(v2) = tbl.map_view(sec_id, mut as2, 0, 0, 0, VIEW_UNMAP, PAGE_READWRITE) else {
+        assert false
+        return
+    }
+    assert v2.view_size == 0x3000
+    assert tbl.section_ref_counts(sec_id) == .Some((2, 2))
+    assert as1.translate(v1.base_address) == as2.translate(v2.base_address)
+    assert as1.translate(v1.base_address + PAGE_SIZE) == as2.translate(v2.base_address + PAGE_SIZE)
+
+    // Closing both handles keeps section alive while views exist!
+    assert tbl.close_section_handle(sec_id, mut frames) == .Ok(false)
+    assert tbl.close_section_handle(sec_id, mut frames) == .Ok(false)
+    assert tbl.section_ref_counts(sec_id) == .Some((0, 2))
+    assert tbl.active_section_count() == 1
+
+    // Unmapping with interior address unmaps whole view (NT-MM-0028)
+    assert tbl.unmap_view(mut as1, 0, mut frames) == .Err(STATUS_NOT_MAPPED_VIEW)
+    assert tbl.unmap_view(mut as1, v1.base_address + 0x555, mut frames) == .Ok(false)
+    assert tbl.unmap_view(mut as1, v1.base_address, mut frames) == .Err(STATUS_NOT_MAPPED_VIEW)
+    assert tbl.section_ref_counts(sec_id) == .Some((0, 1))
+    assert as1.mapped_page_count() == 0
+
+    // Unmapping last view destroys section and reclaims all 3 backing frames!
+    let free_before_last = frames.free_frames()
+    assert tbl.unmap_view(mut as2, v2.base_address, mut frames) == .Ok(true)
+    assert tbl.active_section_count() == 0
+    assert tbl.active_view_count() == 0
+    assert frames.free_frames() == free_before_last + 3
+}
+
+test "extended vm lock flush write-watch set-info pss awe and mapped file compare" {
+    let descs: [BootMemoryDescriptor; 1] = [
+        BootMemoryDescriptor.new(0x30000, 32, BOOT_MEM_USABLE),
+    ]
+    let .Ok(frames) = BitmapFrameAllocator.from_memory_map(descs) else {
+        assert false
+        return
+    }
+    let .Ok(space) = VirtualSpaceAllocator.new(0x4000, 0x100) else {
+        assert false
+        return
+    }
+    let vm = VirtualMemoryTable.new()
+
+    // Allocate a MEM_WRITE_WATCH region and a normal region
+    let .Ok(ww) = vm.allocate_ex(mut space, 0, 0, 0x2000, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) else {
+        assert false
+        return
+    }
+    let .Ok(plain) = vm.allocate(mut space, 0, 0x2000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) else {
+        assert false
+        return
+    }
+
+    // Lock / unlock virtual memory
+    assert vm.lock_pages(plain.base, 0x1000, 0) == .Err(STATUS_INVALID_PARAMETER)
+    assert vm.unlock_pages(plain.base, 0x1000, MAP_PROCESS) == .Err(STATUS_NOT_LOCKED)
+    assert vm.lock_pages(plain.base, 0x1000, MAP_PROCESS) is .Ok(_)
+    assert vm.is_locked(plain.base)
+    assert !vm.is_locked(plain.base + 0x1000)
+    assert vm.unlock_pages(plain.base, 0x1000, MAP_PROCESS) is .Ok(_)
+    assert !vm.is_locked(plain.base)
+
+    // Write-watch validation (NT-MM-0031, NT-MM-0012)
+    let ww_buf: [u8; 64] = [0u8; 64]
+    assert vm.get_write_watch(0, plain.base, 0x1000, mut ww_buf) == .Err(STATUS_INVALID_PARAMETER_1)
+    assert vm.get_write_watch(0x80, ww.base, 0x1000, mut ww_buf) == .Err(STATUS_INVALID_PARAMETER_2)
+    assert vm.get_write_watch(0, 0, 0x1000, mut ww_buf) == .Err(STATUS_ACCESS_VIOLATION)
+    assert vm.mark_written(ww.base + 0x1000, 0x1000) is .Ok(_)
+    assert vm.get_write_watch(0, ww.base, 0x2000, mut ww_buf) == .Ok(1)
+    // Verify LE u64 address of written page written into ww_buf[0..8]
+    let got_addr: u64 = ww_buf[0].to_u64()
+        | (ww_buf[1].to_u64() << 8)
+        | (ww_buf[2].to_u64() << 16)
+        | (ww_buf[3].to_u64() << 24)
+        | (ww_buf[4].to_u64() << 32)
+        | (ww_buf[5].to_u64() << 40)
+        | (ww_buf[6].to_u64() << 48)
+        | (ww_buf[7].to_u64() << 56)
+    assert got_addr == ww.base + 0x1000
+    // Reset via WRITE_WATCH_FLAG_RESET
+    assert vm.get_write_watch(WRITE_WATCH_FLAG_RESET, ww.base, 0x2000, mut ww_buf) == .Ok(1)
+    assert vm.get_write_watch(0, ww.base, 0x2000, mut ww_buf) == .Ok(0)
+    // Reset write-watch standalone
+    assert vm.reset_write_watch(0, 0x1000) == .Err(STATUS_INVALID_PARAMETER_2)
+    assert vm.reset_write_watch(plain.base, 0x1000) == .Err(STATUS_INVALID_PARAMETER_1)
+    assert vm.mark_written(ww.base, 0x2000) is .Ok(_)
+    assert vm.reset_write_watch(ww.base, 0x2000) == .Ok(2)
+
+    // Flush virtual memory
+    assert vm.flush_range(0, 0x1000) == .Err(STATUS_ACCESS_VIOLATION)
+    assert vm.mark_written(ww.base, 0x1000) is .Ok(_)
+    assert vm.flush_range(ww.base, 0x1000) is .Ok(_)
+    assert vm.get_write_watch(0, ww.base, 0x1000, mut ww_buf) == .Ok(0)
+
+    // SetInformationVirtualMemory
+    assert vm.set_information(0, 0, 0x1000, 0) == .Err(STATUS_INVALID_PARAMETER_4)
+    assert vm.set_information(99, plain.base, 0x1000, 0) == .Err(STATUS_INVALID_INFO_CLASS)
+    assert vm.set_information(VM_PAGE_PRIORITY_INFO, plain.base, 0x1000, 0) == .Err(STATUS_INVALID_PARAMETER_5)
+    assert vm.set_information(VM_PAGE_PRIORITY_INFO, plain.base, 0x1000, 3) == .Ok(3)
+    assert vm.mark_demand_zero(plain.base, 0x1000) is .Ok(_)
+    assert vm.set_information(VM_PREFETCH_INFO, plain.base, 0x1000, 0) == .Ok(1)
+    assert !vm.is_demand_zero(plain.base)
+
+    // PssCaptureVaSpaceBulk
+    let bulk_buf: [u8; 192] = [0u8; 192]
+    assert vm.capture_va_space_bulk(space, ww.base, 16, mut bulk_buf) == .Err(STATUS_INFO_LENGTH_MISMATCH)
+    let .Ok((bytes_written, recs)) = vm.capture_va_space_bulk(space, ww.base, 192, mut bulk_buf) else {
+        assert false
+        return
+    }
+    assert recs >= 2
+    assert bytes_written == recs * 48
+
+    // AWE user physical pages
+    let pfn_buf: [u8; 32] = [0u8; 32]
+    let free_before_awe = frames.free_frames()
+    assert vm.alloc_user_physical_pages(mut frames, 4, 0, mut pfn_buf) == .Err(STATUS_INVALID_PARAMETER_2)
+    let .Ok((got_awe, first_pfn)) = vm.alloc_user_physical_pages(mut frames, 4, 2, mut pfn_buf) else {
+        assert false
+        return
+    }
+    assert got_awe == 2
+    assert vm.awe_page_count() == 2
+    assert vm.map_user_physical_pages_scatter(4, 0, 0, 0) == .Ok(0)
+    assert vm.map_user_physical_page(4, 0, 1, first_pfn) == .Err(STATUS_INVALID_PARAMETER_1)
+    assert vm.map_user_physical_page(4, 0x5000_0000, 1, first_pfn) == .Ok(1)
+    assert vm.awe_mapped_va(first_pfn) == .Some(0x5000_0000)
+    assert vm.map_user_physical_page(4, 0x5000_0000, 1, 0) == .Ok(1)
+    assert vm.awe_mapped_va(first_pfn) == .None
+    assert vm.free_user_physical_pages(mut frames, 4, 2, 0) == .Ok(2)
+    assert vm.awe_page_count() == 0
+    assert frames.free_frames() == free_before_awe
+
+    // NtAreMappedFilesTheSame (NT-MM-0025)
+    let .Ok(cr3) = frames.allocate_one() else {
+        assert false
+        return
+    }
+    let .Ok(aspace) = AddressSpace.new(4, cr3 >> PAGE_SHIFT, 0x1000, 0x100, true) else {
+        assert false
+        return
+    }
+    let stbl = SectionTable.new()
+    assert stbl.are_mapped_files_same(4, 0, 0) == STATUS_INVALID_ADDRESS
+    let .Ok(s1) = stbl.create_section_alloc(mut frames, 0x2000, PAGE_READWRITE, SEC_COMMIT, SectionName.empty()) else {
+        assert false
+        return
+    }
+    let .Ok(s2) = stbl.create_section_alloc(mut frames, 0x1000, PAGE_READWRITE, SEC_COMMIT, SectionName.empty()) else {
+        assert false
+        return
+    }
+    let .Ok(va1) = stbl.map_view(s1, mut aspace, 0, 0, 0, VIEW_UNMAP, PAGE_READWRITE) else {
+        assert false
+        return
+    }
+    let .Ok(va2) = stbl.map_view(s2, mut aspace, 0, 0, 0, VIEW_UNMAP, PAGE_READWRITE) else {
+        assert false
+        return
+    }
+    assert stbl.are_mapped_files_same(4, va1.base_address, va1.base_address + 0x1000) == STATUS_SUCCESS
+    assert stbl.are_mapped_files_same(4, va1.base_address, va2.base_address) == STATUS_NOT_SAME_DEVICE
+    assert stbl.are_mapped_files_same(4, va1.base_address, 0xDEAD_0000) == STATUS_INVALID_ADDRESS
+}
+
+// ---------------------------------------------------------------------------
+// PFN Database tests
+// ---------------------------------------------------------------------------
+
+test "pfn database lifecycle transitions refcounts standby modified bad and zeroing" {
+    let .Ok(db) = PfnDatabase.new(0x100, 8) else {
+        assert false
+        return
+    }
+    assert PfnDatabase.new(0x100, 0) is .Err(.OutOfBounds)
+    assert PfnDatabase.new(0x100, 257) is .Err(.OutOfBounds)
+
+    let c0 = db.state_counts()
+    assert c0.free == 8
+    assert c0.zeroed == 0
+
+    // Background zero-page thread scrubs 3 Free -> Zeroed
+    assert db.zero_free_list(3) == 3
+    let c1 = db.state_counts()
+    assert c1.zeroed == 3
+    assert c1.free == 5
+    assert db.zero_scrub_count() == 3
+
+    // allocate_zeroed prefers Zeroed list without incrementing scrub count
+    let .Ok(p1) = db.allocate_zeroed(0x900) else {
+        assert false
+        return
+    }
+    assert db.state_of(p1) == .Some(.ActiveAndValid)
+    assert db.share_count(p1) == .Some(1)
+    assert db.ref_count(p1) == .Some(1)
+    assert db.zero_scrub_count() == 3
+
+    // Share count bump + decrement back to Free (non-backed, clean)
+    assert db.increment_share(p1) == .Ok(2)
+    assert db.share_count(p1) == .Some(2)
+    assert db.ref_count(p1) == .Some(2)
+    assert db.decrement_share(p1) == .Ok(1)
+    assert db.state_of(p1) == .Some(.ActiveAndValid)
+    assert db.decrement_share(p1) == .Ok(0)
+    assert db.state_of(p1) == .Some(.Free)
+
+    // Underflow rejected
+    assert db.decrement_share(p1) is .Err(.ShareCountUnderflow)
+    assert db.decrement_ref(p1) is .Err(.RefCountUnderflow)
+
+    // Section-backed page transitions Active -> Standby -> reclaim -> Modified
+    let .Ok(p2) = db.allocate_zeroed(0x900) else {
+        assert false
+        return
+    }
+    assert db.set_backing_section(p2, 42) is .Ok(_)
+    assert db.decrement_share(p2) == .Ok(0)
+    assert db.state_of(p2) == .Some(.Standby)
+    assert db.reclaim_standby(p2, 0x901) is .Ok(_)
+    assert db.state_of(p2) == .Some(.ActiveAndValid)
+    assert db.share_count(p2) == .Some(1)
+
+    // Modified list transition on unshared page
+    assert db.move_to_modified(p2) is .Err(.InvalidState)
+    assert db.set_flag(p2, PFN_FLAG_MODIFIED) is .Ok(_)
+    assert db.decrement_share(p2) == .Ok(0)
+    assert db.state_of(p2) == .Some(.Modified)
+    assert db.move_to_standby(p2) is .Ok(_)
+    assert db.state_of(p2) == .Some(.Standby)
+
+    // Pinned page cannot be marked bad; unpinned can
+    let .Ok(p3) = db.allocate_zeroed(0x900) else {
+        assert false
+        return
+    }
+    assert db.set_flag(p3, PFN_FLAG_PINNED) is .Ok(_)
+    assert db.mark_bad(p3) is .Err(.PagePinned)
+    assert db.clear_flag(p3, PFN_FLAG_PINNED) is .Ok(_)
+    assert db.mark_bad(p3) is .Ok(_)
+    assert db.state_of(p3) == .Some(.Bad)
+    assert db.increment_share(p3) is .Err(.BadPage)
+}
+
+// ---------------------------------------------------------------------------
+// Copy-on-Write fork, working-set tracker, and probe_user_buffer tests
+// ---------------------------------------------------------------------------
+
+test "cow fork write-fault split in-place promotion working-set trim and probe" {
+    let descs: [BootMemoryDescriptor; 1] = [
+        BootMemoryDescriptor.new(0x10_0000, 32, BOOT_MEM_USABLE),
+    ]
+    let .Ok(frames) = BitmapFrameAllocator.from_memory_map(descs) else {
+        assert false
+        return
+    }
+    let .Ok(pfn) = PfnDatabase.new(0x100, 32) else {
+        assert false
+        return
+    }
+
+    let .Ok(cr3_p) = frames.allocate_one() else {
+        assert false
+        return
+    }
+    let .Ok(cr3_c) = frames.allocate_one() else {
+        assert false
+        return
+    }
+    let .Ok(parent) = AddressSpace.new(1, cr3_p >> PAGE_SHIFT, 0x1000, 0x20, true) else {
+        assert false
+        return
+    }
+    let .Ok(rw_addr) = frames.allocate_one() else {
+        assert false
+        return
+    }
+    let .Ok(rx_addr) = frames.allocate_one() else {
+        assert false
+        return
+    }
+    let .Ok(k_addr) = frames.allocate_one() else {
+        assert false
+        return
+    }
+    let rw_pfn = rw_addr >> PAGE_SHIFT
+    let rx_pfn = rx_addr >> PAGE_SHIFT
+    let k_pfn = k_addr >> PAGE_SHIFT
+
+    assert pfn.register_active(rw_pfn, cr3_p >> PAGE_SHIFT, 0) is .Ok(_)
+    assert pfn.register_active(rx_pfn, cr3_p >> PAGE_SHIFT, 0) is .Ok(_)
+    assert pfn.register_active(k_pfn, cr3_p >> PAGE_SHIFT, 0) is .Ok(_)
+
+    let .Ok(va_rw) = parent.reserve_pages(1, 1) else {
+        assert false
+        return
+    }
+    let .Ok(va_rx) = parent.reserve_pages(1, 1) else {
+        assert false
+        return
+    }
+    let .Ok(va_k) = parent.reserve_pages(1, 1) else {
+        assert false
+        return
+    }
+
+    assert parent.map_reserved_page(va_rw, rw_pfn, PagePermissions.new(true, true, false)) is .Ok(_)
+    assert parent.map_reserved_page(va_rx, rx_pfn, PagePermissions.new(true, false, true)) is .Ok(_)
+    assert parent.map_reserved_page(va_k, k_pfn, PagePermissions.new(false, true, false)) is .Ok(_)
+
+    // probe_user_buffer validation
+    assert probe_user_buffer(parent, va_rw, 0, true) == STATUS_SUCCESS
+    assert probe_user_buffer(parent, va_rw, 128, true) == STATUS_SUCCESS
+    assert probe_user_buffer(parent, va_rx, 64, false) == STATUS_SUCCESS
+    assert probe_user_buffer(parent, va_rx, 64, true) == STATUS_ACCESS_VIOLATION
+    assert probe_user_buffer(parent, va_k, 64, false) == STATUS_ACCESS_VIOLATION
+    assert probe_user_buffer(parent, 0x0000_8000_0000_0000, 64, false) == STATUS_ACCESS_VIOLATION
+    assert probe_user_buffer(parent, 0xFFFF_FFFF_FFFF_FFF0, 64, false) == STATUS_ACCESS_VIOLATION
+    // Cross-page boundary: RW -> RX fails for write, RX -> kernel fails for read!
+    assert probe_user_buffer(parent, va_rw + PAGE_SIZE - 4, 16, false) == STATUS_SUCCESS
+    assert probe_user_buffer(parent, va_rw + PAGE_SIZE - 4, 16, true) == STATUS_ACCESS_VIOLATION
+    assert probe_user_buffer(parent, va_rx + PAGE_SIZE - 4, 16, false) == STATUS_ACCESS_VIOLATION
+    assert probe_user_exec(parent, va_rx, 16) == STATUS_SUCCESS
+    assert probe_user_exec(parent, va_rw, 16) == STATUS_ACCESS_VIOLATION
+
+    // Symmetric CoW fork: both parent & child become RO on rw_pfn, share_count = 2
+    let .Ok(child) = fork_address_space_symmetric(mut parent, 2, cr3_c >> PAGE_SHIFT, mut pfn) else {
+        assert false
+        return
+    }
+    assert pfn.is_cow(rw_pfn)
+    assert pfn.share_count(rw_pfn) == .Some(2)
+    assert pfn.share_count(rx_pfn) == .Some(2)
+    assert probe_user_buffer(parent, va_rw, 64, true) == STATUS_ACCESS_VIOLATION
+    assert probe_user_buffer(child, va_rw, 64, true) == STATUS_ACCESS_VIOLATION
+
+    // Child CoW write fault splits to a new private writable frame; old share_count drops to 1
+    let .Ok(split_pfn) = resolve_cow_fault(mut child, mut pfn, mut frames, va_rw + 16) else {
+        assert false
+        return
+    }
+    assert split_pfn != rw_pfn
+    assert pfn.share_count(rw_pfn) == .Some(1)
+    assert pfn.share_count(split_pfn) == .Some(1)
+    assert probe_user_buffer(child, va_rw, 64, true) == STATUS_SUCCESS
+    assert probe_user_buffer(parent, va_rw, 64, true) == STATUS_ACCESS_VIOLATION
+
+    // Parent CoW write fault sees share_count == 1 -> promotes in-place (no new frame!)
+    let free_before_promote = frames.free_frames()
+    let .Ok(promoted_pfn) = resolve_cow_fault(mut parent, mut pfn, mut frames, va_rw) else {
+        assert false
+        return
+    }
+    assert promoted_pfn == rw_pfn
+    assert frames.free_frames() == free_before_promote
+    assert !pfn.is_cow(rw_pfn)
+    assert probe_user_buffer(parent, va_rw, 64, true) == STATUS_SUCCESS
+
+    // Non-CoW fault rejected
+    assert resolve_cow_fault(mut parent, mut pfn, mut frames, va_rx) == .Err(STATUS_ACCESS_VIOLATION)
+
+    // Non-symmetric fork_address_space check
+    let .Ok(child2) = fork_address_space(parent, 3, cr3_c >> PAGE_SHIFT, mut pfn) else {
+        assert false
+        return
+    }
+    assert child2.mapped_page_count() == 3
+    assert probe_user_buffer(child2, va_rw, 64, true) == STATUS_ACCESS_VIOLATION
+
+    // WorkingSetTracker FIFO/Clock replacement + soft-limit trim
+    let .Ok(ws) = WorkingSetTracker.new(2, 3) else {
+        assert false
+        return
+    }
+    assert WorkingSetTracker.new(0, 3) is .Err(STATUS_INVALID_PARAMETER)
+    assert WorkingSetTracker.new(4, 3) is .Err(STATUS_INVALID_PARAMETER)
+
+    let .Ok(wp1) = pfn.allocate_zeroed(0x900) else { assert false; return }
+    let .Ok(wp2) = pfn.allocate_zeroed(0x900) else { assert false; return }
+    let .Ok(wp3) = pfn.allocate_zeroed(0x900) else { assert false; return }
+    let .Ok(wp4) = pfn.allocate_zeroed(0x900) else { assert false; return }
+
+    assert ws.record_access(0x100, wp1, true) is .None
+    assert ws.record_access(0x101, wp2, false) is .None
+    assert ws.record_access(0x102, wp3, false) is .None
+    assert ws.resident_count() == 3
+    assert ws.fault_count() == 3
+
+    // Hard limit (3) triggers eviction; locked page 0x100 must survive!
+    let ev_opt = ws.record_access(0x103, wp4, false)
+    assert ev_opt is .Some(_)
+    assert ws.is_resident(0x100)
+    assert ws.is_resident(0x103)
+    assert ws.eviction_count() == 1
+
+    // Trim down to soft limit (2) and verify PFN share count dropped to Free
+    let trimmed = ws.trim_to_soft_limit(mut pfn)
+    assert trimmed == 1
+    assert ws.resident_count() == 2
+    assert ws.is_resident(0x100)
+}
+
+// ---------------------------------------------------------------------------
+// Contiguous Binary Buddy Allocator tests
+// ---------------------------------------------------------------------------
+
+test "buddy split coalesce mixed-order stress double-free contiguous bytes and integrity" {
+    let base: u64 = 0x1000
+    let b = BuddyAllocator.new(base)
+    assert b.free_pages() == 0
+    assert b.allocated_pages() == 0
+    assert b.largest_free_order() == .None
+    assert b.integrity_check()
+
+    // Invalid add_free_block inputs rejected
+    assert b.add_free_block(base - 1, 0) is .Err(_)
+    match b.add_free_block(base + 1, 2) {
+        .Err(e) => assert e == STATUS_DATATYPE_MISALIGNMENT
+        .Ok(_) => assert false
+    }
+    match b.add_free_block(base, 9) {
+        .Err(e) => assert e == STATUS_INVALID_PARAMETER
+        .Ok(_) => assert false
+    }
+    assert b.free_order(base) == .Err(STATUS_INVALID_ADDRESS)
+
+    // Populate full order-8 (256-page = 1 MiB) block
+    assert b.add_free_block(base, BUDDY_ORDER_MAX) is .Ok(_)
+    assert b.free_pages() == 256
+    assert b.largest_free_order() == .Some(8)
+    assert b.integrity_check()
+
+    // Split all the way down to order 0, allocate pair of buddies
+    let p0_opt = b.alloc_order(0)
+    let p1_opt = b.alloc_order(0)
+    let .Some(p0) = p0_opt else { assert false; return }
+    let .Some(p1) = p1_opt else { assert false; return }
+    assert p0 == base
+    assert p1 == base + 1
+    assert b.allocated_order_of(p0) == .Some(0)
+    assert b.allocated_order_of(p1) == .Some(0)
+    assert b.free_pages() == 254
+    assert b.allocated_pages() == 2
+    assert b.integrity_check()
+
+    // Freeing both order-0 buddies coalesces all the way back to order 8!
+    assert b.free_order(p1) == .Ok(0)
+    assert b.free_order(p1) == .Err(STATUS_MEMORY_NOT_ALLOCATED)
+    assert b.integrity_check()
+    assert b.free_order(p0) == .Ok(0)
+    assert b.free_pages() == 256
+    assert b.allocated_pages() == 0
+    assert b.largest_free_order() == .Some(8)
+    assert b.integrity_check()
+
+    // Mixed-order allocations + non-sequential free (no fragmentation leak)
+    let .Some(a3) = b.alloc_order(3) else { assert false; return }
+    let .Some(a0) = b.alloc_order(0) else { assert false; return }
+    let .Some(a5) = b.alloc_order(5) else { assert false; return }
+    let .Some(a2) = b.alloc_order(2) else { assert false; return }
+    let .Some(a4) = b.alloc_order(4) else { assert false; return }
+    assert b.allocated_pages() == 8 + 1 + 32 + 4 + 16
+    assert b.free_pages() == 256 - 61
+    assert b.integrity_check()
+
+    // Interior-page free rejected cleanly
+    assert b.free_order(a3 + 1) == .Err(STATUS_FREE_VM_NOT_AT_BASE)
+
+    // Free in scrambled order and verify full coalesce back to ORDER_MAX
+    assert b.free_order(a5) == .Ok(5)
+    assert b.free_order(a0) == .Ok(0)
+    assert b.free_order(a4) == .Ok(4)
+    assert b.free_order(a3) == .Ok(3)
+    assert b.free_order(a2) == .Ok(2)
+    assert b.free_pages() == 256
+    assert b.allocated_pages() == 0
+    assert b.largest_free_order() == .Some(8)
+    assert b.integrity_check()
+
+    // alloc_contiguous_bytes rounding & overflow safety
+    assert b.alloc_contiguous_bytes(0) == .None
+    assert b.alloc_contiguous_bytes(0xFFFF_FFFF_FFFF_FFFF) == .None
+    assert b.alloc_contiguous_bytes(2 * 1024 * 1024) == .None
+    let .Some(c1) = b.alloc_contiguous_bytes(4097) else { assert false; return }
+    assert b.allocated_order_of(c1) == .Some(1)
+    let .Some(c2) = b.alloc_contiguous_bytes(100 * 1024) else { assert false; return }
+    assert b.allocated_order_of(c2) == .Some(5)
+    assert b.integrity_check()
+    assert b.free_order(c1) == .Ok(1)
+    assert b.free_order(c2) == .Ok(5)
+    assert b.largest_free_order() == .Some(8)
+    assert b.integrity_check()
+
+    // Adding separate adjacent free buddies coalesces upward automatically
+    let b2 = BuddyAllocator.new(0x2000)
+    assert b2.add_free_block(0x2000, 1) is .Ok(_)
+    assert b2.add_free_block(0x2002, 1) is .Ok(_)
+    assert b2.largest_free_order() == .Some(2)
+    assert b2.free_pages() == 4
+    assert b2.integrity_check()
+
+    // Exhaustion stress: allocate 256 order-0 pages, reject 257th, free all
+    let b3 = BuddyAllocator.new_full(0x3000)
+    let saved: [u64; 256] = [0u64; 256]
+    for i in 0..256 {
+        let .Some(pf) = b3.alloc_order(0) else { assert false; return }
+        saved[i] = pf
+    }
+    assert b3.alloc_order(0) == .None
+    assert b3.free_pages() == 0
+    assert b3.allocated_pages() == 256
+    assert b3.largest_free_order() == .None
+    assert b3.integrity_check()
+    // Free in reverse order
+    for i in 0..256 {
+        assert b3.free_order(saved[255 - i]) == .Ok(0)
+    }
+    assert b3.free_pages() == 256
+    assert b3.allocated_pages() == 0
+    assert b3.largest_free_order() == .Some(8)
+    assert b3.integrity_check()
+}
+
+// ---------------------------------------------------------------------------
+// MMIO Mapping Table & Pagefile Swap Table tests
+// ---------------------------------------------------------------------------
+
+test "mmio map alignment cache conflict unmap reuse and pagefile swap roundtrip" {
+    let mmio = MmioMappingTable.new()
+    assert mmio.active_count() == 0
+
+    // Invalid inputs rejected
+    assert mmio.map_io_space(0xFEE0_0000, 0, .NonCached) == .Err(STATUS_INVALID_PARAMETER)
+    assert mmio.map_io_space(0xFFFF_FFFF_FFFF_FFF0, 64, .NonCached) == .Err(STATUS_INVALID_PARAMETER)
+
+    // Unaligned physical address aligns down to 4 KiB while preserving offset
+    let .Ok(va1) = mmio.map_io_space(0xFEE0_0320, 16, .NonCached) else {
+        assert false
+        return
+    }
+    assert (va1 & PAGE_MASK) == 0x320
+    assert mmio.active_count() == 1
+    assert mmio.lookup_phys(va1) == .Some(0xFEE0_0320)
+    assert mmio.lookup_phys(va1 + 4) == .Some(0xFEE0_0324)
+    assert mmio.lookup_cache_type(va1) == .Some(.NonCached)
+
+    // Overlapping physical range with conflicting cache type rejected
+    assert mmio.map_io_space(0xFEE0_0000, 0x1000, .Cached) == .Err(STATUS_CONFLICTING_ADDRESSES)
+    assert mmio.map_io_space(0xFEE0_0000, 0x1000, .WriteCombined) == .Err(STATUS_CONFLICTING_ADDRESSES)
+    // Overlapping physical range with MATCHING cache type succeeds
+    let .Ok(va2) = mmio.map_io_space(0xFEE0_0000, 0x1000, .NonCached) else {
+        assert false
+        return
+    }
+    assert va2 != align_down(va1, PAGE_SIZE)
+    assert mmio.active_count() == 2
+
+    // Invalid unmap rejected; valid unmap reuses VA space
+    match mmio.unmap_io_space(0, 16) {
+        .Err(e) => assert e == STATUS_INVALID_PARAMETER
+        .Ok(_) => assert false
+    }
+    match mmio.unmap_io_space(0xDEAD_0000, 16) {
+        .Err(e) => assert e == STATUS_NOT_MAPPED_VIEW
+        .Ok(_) => assert false
+    }
+    match mmio.unmap_io_space(va1, 0x2000) {
+        .Err(e) => assert e == STATUS_INVALID_PARAMETER
+        .Ok(_) => assert false
+    }
+    assert mmio.unmap_io_space(va1, 16) is .Ok(_)
+    assert mmio.active_count() == 1
+    assert mmio.lookup_phys(va1) == .None
+
+    // Re-mapping after unmap reuses freed VA slot at MMIO_WINDOW_BASE
+    let .Ok(va3) = mmio.map_io_space(0xFED0_0000, 0x1000, .WriteCombined) else {
+        assert false
+        return
+    }
+    assert va3 == MMIO_WINDOW_BASE
+    assert mmio.lookup_cache_type(va3) == .Some(.WriteCombined)
+    assert mmio.active_count() == 2
+
+    // PagefileSwapTable tests
+    let swap = PagefileSwapTable.new()
+    assert swap.used_slots() == 0
+    assert swap.free_slots() == 64
+    assert swap.integrity_check()
+
+    assert swap.alloc_slot(0, 4) == .Err(STATUS_INVALID_PARAMETER)
+    let .Ok(s0) = swap.alloc_slot(0x1000_0000, 4) else { assert false; return }
+    let .Ok(s1) = swap.alloc_slot(0x1000_1000, 4) else { assert false; return }
+    assert swap.used_slots() == 2
+    assert swap.free_slots() == 62
+    assert swap.integrity_check()
+
+    // Reading unwritten slot returns STATUS_END_OF_FILE
+    let rbuf: [u8; 16] = [0u8; 16]
+    assert swap.read_slot(s0, mut rbuf) == .Err(STATUS_END_OF_FILE)
+
+    // Write & read roundtrip
+    let payload: [u8; 8] = [0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04]
+    assert swap.write_slot(s0, payload) == .Ok(8)
+    let small: [u8; 4] = [0u8; 4]
+    assert swap.read_slot(s0, mut small) == .Err(STATUS_BUFFER_TOO_SMALL)
+    assert swap.read_slot(s0, mut rbuf) == .Ok(8)
+    for i in 0..8 {
+        assert rbuf[i] == payload[i]
+    }
+    // Oversized write rejected
+    let big: [u8; 129] = [0u8; 129]
+    assert swap.write_slot(s1, big) == .Err(STATUS_BUFFER_TOO_SMALL)
+    assert swap.integrity_check()
+
+    // Free & double-free rejection
+    assert swap.free_slot(s0) is .Ok(_)
+    match swap.free_slot(s0) {
+        .Err(e) => assert e == STATUS_MEMORY_NOT_ALLOCATED
+        .Ok(_) => assert false
+    }
+    assert swap.read_slot(s0, mut rbuf) == .Err(STATUS_INVALID_HANDLE)
+    assert swap.used_slots() == 1
+    assert swap.free_slots() == 63
+    assert swap.free_slot(s1) is .Ok(_)
+    assert swap.used_slots() == 0
+    assert swap.integrity_check()
+}
+
+// ---------------------------------------------------------------------------
+// WDK MDL (Memory Descriptor List) tests
+// ---------------------------------------------------------------------------
+
+test "mdl allocate probe-lock pfn-refcount system-va-map unlock free and nonpaged pool" {
+    let .Ok(pfn) = PfnDatabase.new(0x200, 16) else {
+        assert false
+        return
+    }
+    let .Ok(p0) = pfn.allocate_zeroed(0x900) else { assert false; return }
+    let .Ok(p1) = pfn.allocate_zeroed(0x900) else { assert false; return }
+    assert pfn.ref_count(p0) == .Some(1)
+    assert pfn.ref_count(p1) == .Some(1)
+
+    let mdls = MdlTable.new()
+    assert mdls.active_count() == 0
+
+    // Invalid allocations rejected
+    assert mdls.io_allocate_mdl(0x1000_0000, 0) == .Err(STATUS_INVALID_PARAMETER)
+    assert mdls.io_allocate_mdl(0x0000_8000_0000_0000, 64) == .Err(STATUS_ACCESS_VIOLATION)
+
+    // Unaligned VA spanning 2 pages (offset 0xF00 + len 0x300 = 0x1200 -> 2 pages)
+    let .Ok(m1) = mdls.io_allocate_mdl(0x1000_0F00, 0x300) else {
+        assert false
+        return
+    }
+    assert mdls.active_count() == 1
+    assert mdls.mm_get_mdl_byte_count(m1) == .Some(0x300)
+    assert mdls.mm_get_mdl_byte_offset(m1) == .Some(0x0F00)
+    assert mdls.mm_get_mdl_pfn_count(m1) == .Some(2)
+
+    // Cannot map system VA before locking or nonpaged build
+    assert mdls.mm_get_system_address_for_mdl_safe(m1) == .Err(STATUS_NOT_LOCKED)
+    // Cannot lock before PFNs populated
+    assert mdls.mm_probe_and_lock_pages(m1, mut pfn, true) == .Err(STATUS_ACCESS_VIOLATION)
+
+    // Populate PFNs and lock for write
+    let pair: [u64; 2] = [p0, p1]
+    assert mdls.set_mdl_pfns(m1, pair) is .Ok(_)
+    assert mdls.mm_probe_and_lock_pages(m1, mut pfn, true) == .Ok(2)
+    assert pfn.ref_count(p0) == .Some(2)
+    assert pfn.ref_count(p1) == .Some(2)
+    let .Some(f1) = mdls.mm_get_mdl_flags(m1) else { assert false; return }
+    assert (f1 & MDL_PAGES_LOCKED) != 0
+    assert (f1 & MDL_WRITE_OPERATION) != 0
+
+    // Double-lock rejected; freeing locked MDL rejected
+    assert mdls.mm_probe_and_lock_pages(m1, mut pfn, false) == .Err(STATUS_INVALID_PARAMETER)
+    match mdls.io_free_mdl(m1) {
+        .Err(e) => assert e == STATUS_INVALID_PARAMETER
+        .Ok(_) => assert false
+    }
+
+    // Map into system VA window (preserves byte_offset 0xF00)
+    let .Ok(sys_va) = mdls.mm_get_system_address_for_mdl_safe(m1) else {
+        assert false
+        return
+    }
+    assert (sys_va & PAGE_MASK) == 0x0F00
+    assert sys_va >= MDL_SYSTEM_VA_BASE
+    // Idempotent second call returns identical VA
+    assert mdls.mm_get_system_address_for_mdl_safe(m1) == .Ok(sys_va)
+
+    // Unlock decrements PFN ref_count and clears lock + system VA flag
+    assert mdls.mm_unlock_pages(m1, mut pfn) == .Ok(2)
+    assert pfn.ref_count(p0) == .Some(1)
+    assert pfn.ref_count(p1) == .Some(1)
+    let .Some(f2) = mdls.mm_get_mdl_flags(m1) else { assert false; return }
+    assert (f2 & MDL_PAGES_LOCKED) == 0
+    assert (f2 & MDL_MAPPED_TO_SYSTEM_VA) == 0
+
+    // Double-unlock rejected
+    assert mdls.mm_unlock_pages(m1, mut pfn) == .Err(STATUS_NOT_LOCKED)
+    assert mdls.io_free_mdl(m1) is .Ok(_)
+    assert mdls.active_count() == 0
+
+    // NonPaged pool MDL: build sets SOURCE_IS_NONPAGED_POOL and populates PFNs directly
+    let .Ok(m2) = mdls.io_allocate_mdl(0xFFFF_F800_0020_0100, 0x100) else {
+        assert false
+        return
+    }
+    assert mdls.mm_build_mdl_for_nonpaged_pool(m2) is .Ok(_)
+    let .Some(f3) = mdls.mm_get_mdl_flags(m2) else { assert false; return }
+    assert (f3 & MDL_SOURCE_IS_NONPAGED_POOL) != 0
+    assert mdls.mm_get_mdl_pfn(m2, 0) == .Some(0xFFFF_F800_0020_0100u64 >> PAGE_SHIFT)
+    let .Ok(np_va) = mdls.mm_get_system_address_for_mdl_safe(m2) else {
+        assert false
+        return
+    }
+    assert (np_va & PAGE_MASK) == 0x0100
+    assert mdls.io_free_mdl(m2) is .Ok(_)
+    assert mdls.active_count() == 0
+}
+
+// ---------------------------------------------------------------------------
+// W^X Kernel Module Arena tests
+// ---------------------------------------------------------------------------
+
+test "module arena alloc wx protect guard gap lookup unload and integrity" {
+    let descs: [BootMemoryDescriptor; 1] = [
+        BootMemoryDescriptor.new(0x40000, 32, BOOT_MEM_USABLE),
+    ]
+    let .Ok(frames) = BitmapFrameAllocator.from_memory_map(descs) else {
+        assert false
+        return
+    }
+    let free0 = frames.free_frames()
+    let arena = ModuleArena.new()
+    assert arena.active_count() == 0
+    assert arena.integrity_check()
+
+    let drv1_bytes: [u8; 7] = [110, 116, 118, 46, 115, 121, 115] // "ntv.sys"
+    let drv1_up: [u8; 7] = [78, 84, 86, 46, 83, 89, 83]          // "NTV.SYS"
+    let drv2_bytes: [u8; 7] = [102, 115, 100, 46, 115, 121, 115] // "fsd.sys"
+    let .Ok(n1) = SectionName.from_bytes(drv1_bytes) else { assert false; return }
+    let .Ok(n1_up) = SectionName.from_bytes(drv1_up) else { assert false; return }
+    let .Ok(n2) = SectionName.from_bytes(drv2_bytes) else { assert false; return }
+
+    // Reject empty name / zero size
+    match arena.alloc_module(mut frames, SectionName.empty(), 0x1000) {
+        .Err(e) => assert e == STATUS_OBJECT_NAME_INVALID
+        .Ok(_) => assert false
+    }
+    match arena.alloc_module(mut frames, n1, 0) {
+        .Err(e) => assert e == STATUS_INVALID_PARAMETER
+        .Ok(_) => assert false
+    }
+
+    // Load 3-page driver (.text, .rdata, .data)
+    let .Ok((id1, base1)) = arena.alloc_module(mut frames, n1, 0x3000) else {
+        assert false
+        return
+    }
+    assert base1 == MODULE_ARENA_BASE
+    assert arena.active_count() == 1
+    assert arena.total_allocated_pages() == 3
+    assert frames.free_frames() == free0 - 3
+    // Duplicate case-insensitive name rejected
+    match arena.alloc_module(mut frames, n1_up, 0x1000) {
+        .Err(e) => assert e == STATUS_OBJECT_NAME_COLLISION
+        .Ok(_) => assert false
+    }
+
+    // Load second driver: must be separated by an unmapped guard page!
+    let .Ok((id2, base2)) = arena.alloc_module(mut frames, n2, 0x1000) else {
+        assert false
+        return
+    }
+    assert base2 == base1 + 0x4000
+    assert arena.find_module_by_va(base1 + 0x3000) == .None // guard page unmapped!
+    assert arena.find_module_by_va(base1 + 0x123) == .Some((id1, base1, 0x3000))
+    assert arena.find_module_by_name(n1_up) == .Some((id1, base1, 0x3000))
+    assert arena.find_module_by_va(base2) == .Some((id2, base2, 0x1000))
+
+    // Enforce strict W^X: RWX & WCX rejected
+    match arena.set_section_protect(id1, 0, 0x1000, PAGE_EXECUTE_READWRITE) {
+        .Err(e) => assert e == STATUS_INVALID_PAGE_PROTECTION
+        .Ok(_) => assert false
+    }
+    match arena.set_section_protect(id1, 0, 0x1000, PAGE_EXECUTE_WRITECOPY) {
+        .Err(e) => assert e == STATUS_INVALID_PAGE_PROTECTION
+        .Ok(_) => assert false
+    }
+    // Misaligned / out-of-bounds section rejected
+    match arena.set_section_protect(id1, 0x100, 0x1000, PAGE_EXECUTE_READ) {
+        .Err(e) => assert e == STATUS_DATATYPE_MISALIGNMENT
+        .Ok(_) => assert false
+    }
+    match arena.set_section_protect(id1, 0x2000, 0x2000, PAGE_READONLY) {
+        .Err(e) => assert e == STATUS_INVALID_PARAMETER
+        .Ok(_) => assert false
+    }
+
+    // Apply .text=RX, .rdata=RO, .data=RW
+    assert arena.set_section_protect(id1, 0x0000, 0x1000, PAGE_EXECUTE_READ) is .Ok(_)
+    assert arena.set_section_protect(id1, 0x1000, 0x1000, PAGE_READONLY) is .Ok(_)
+    assert arena.set_section_protect(id1, 0x2000, 0x1000, PAGE_READWRITE) is .Ok(_)
+    assert arena.page_protection_at(base1 + 0x0010) == .Some(PAGE_EXECUTE_READ)
+    assert arena.page_protection_at(base1 + 0x1020) == .Some(PAGE_READONLY)
+    assert arena.page_protection_at(base1 + 0x2030) == .Some(PAGE_READWRITE)
+    assert arena.integrity_check()
+
+    // Unload driver 1: frees 3 frames, scrubs slot, rejects double-unload
+    assert arena.unload_module(mut frames, id1) == .Ok(3)
+    assert arena.unload_module(mut frames, id1) == .Err(STATUS_INVALID_HANDLE)
+    assert arena.find_module_by_va(base1) == .None
+    assert arena.find_module_by_name(n1) == .None
+    assert arena.active_count() == 1
+    assert frames.free_frames() == free0 - 1
+    assert arena.integrity_check()
+
+    // Unload driver 2: all frames reclaimed
+    assert arena.unload_module(mut frames, id2) == .Ok(1)
+    assert arena.active_count() == 0
+    assert arena.total_allocated_pages() == 0
+    assert frames.free_frames() == free0
+    assert arena.integrity_check()
+}

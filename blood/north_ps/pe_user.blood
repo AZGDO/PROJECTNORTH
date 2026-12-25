@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap Windows x64 user-mode PE32+ loader helpers:
+// - `.pdata` `RUNTIME_FUNCTION` (12 B) O(log n) binary search (`RtlLookupFunctionEntry`)
+// - `UNWIND_INFO` (4 B) header parser
+// - `IMAGE_TLS_DIRECTORY64` (40 B) parser + callback table walker
+// - `UserImagePlan` + `plan_user_pe64` (CUI/GUI subsystem, stack/heap, NX/ASLR, sections, dirs)
+// - `find_user_export_rva` (export name lookup across PE32+ images)
+//
+// Evidence class: official (PE/COFF Specification, Microsoft x64 Exception Handling & TLS docs).
+
+namespace north_ps
+
+pub const DIR_EXCEPTION: u64 = 3
+pub const DIR_TLS: u64 = 9
+
+pub const IMAGE_SUBSYSTEM_WINDOWS_GUI: u16 = 2
+pub const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3
+
+pub const IMAGE_DLLCHAR_HIGH_ENTROPY_VA: u16 = 0x0020
+pub const IMAGE_DLLCHAR_DYNAMIC_BASE: u16 = 0x0040
+pub const IMAGE_DLLCHAR_NX_COMPAT: u16 = 0x0100
+
+pub const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000
+pub const IMAGE_SCN_MEM_READ: u32 = 0x4000_0000
+pub const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000
+
+// ---------------------------------------------------------------------------
+// x64 SEH .pdata RUNTIME_FUNCTION (12 B) & UNWIND_INFO header (4 B)
+// ---------------------------------------------------------------------------
+
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct RuntimeFunction {
+    pub begin_rva: u32
+    pub end_rva: u32
+    pub unwind_data_rva: u32
+}
+
+/// Binary-search a sorted x64 `.pdata` slice for `rva` (matching `RtlLookupFunctionEntry`).
+/// Matches entries where `begin_rva <= rva && rva < end_rva`.
+pub fn lookup_runtime_function(pdata: [u8], rva: u32) -> Option<RuntimeFunction> {
+    let count: u64 = pdata.len() / 12
+    if count == 0 {
+        return .None
+    }
+    let lo: u64 = 0
+    let hi: u64 = count
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2
+        let off: u64 = mid * 12
+        let begin_rva: u32 = read_u32_le(pdata, off)
+        let end_rva: u32 = read_u32_le(pdata, off + 4)
+        if rva < begin_rva {
+            hi = mid
+        } else if rva >= end_rva {
+            lo = mid + 1
+        } else {
+            let unwind_rva: u32 = read_u32_le(pdata, off + 8)
+            return .Some(RuntimeFunction {
+                begin_rva: begin_rva,
+                end_rva: end_rva,
+                unwind_data_rva: unwind_rva,
+            })
+        }
+    }
+    .None
+}
+
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct UnwindInfoHeader {
+    pub version_and_flags: u8
+    pub size_of_prolog: u8
+    pub count_of_codes: u8
+    pub frame_reg_and_off: u8
+}
+
+pub fn UnwindInfoHeader.version(h: UnwindInfoHeader) -> u8 {
+    h.version_and_flags & 0x07
+}
+
+pub fn UnwindInfoHeader.flags(h: UnwindInfoHeader) -> u8 {
+    (h.version_and_flags >> 3) & 0x1F
+}
+
+pub fn UnwindInfoHeader.frame_register(h: UnwindInfoHeader) -> u8 {
+    h.frame_reg_and_off & 0x0F
+}
+
+pub fn UnwindInfoHeader.frame_offset(h: UnwindInfoHeader) -> u8 {
+    ((h.frame_reg_and_off >> 4) & 0x0F) * 16
+}
+
+/// Parse a 4-byte x64 `UNWIND_INFO` header at `bytes[off..off+4]`.
+/// Rejects truncated buffers and unsupported version numbers (must be 1 or 2).
+pub fn parse_unwind_info_header(bytes: [u8], off: u64) -> Result<UnwindInfoHeader, u32> {
+    if off > bytes.len() || bytes.len() - off < 4 {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    let h: UnwindInfoHeader = UnwindInfoHeader {
+        version_and_flags: bytes[off],
+        size_of_prolog: bytes[off + 1],
+        count_of_codes: bytes[off + 2],
+        frame_reg_and_off: bytes[off + 3],
+    }
+    let ver: u8 = UnwindInfoHeader.version(h)
+    if ver != 1 && ver != 2 {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    .Ok(h)
+}
+
+// ---------------------------------------------------------------------------
+// PE32+ IMAGE_TLS_DIRECTORY64 (40 B) & callback walker
+// ---------------------------------------------------------------------------
+
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct TlsDirectory64 {
+    pub start_raw: u64
+    pub end_raw: u64
+    pub index_va: u64
+    pub callbacks_va: u64
+    pub zero_fill: u32
+    pub characteristics: u32
+}
+
+pub fn parse_tls_directory64(bytes: [u8], dir_offset: u64) -> Result<TlsDirectory64, u32> {
+    if dir_offset > bytes.len() || bytes.len() - dir_offset < 40 {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    let start_raw: u64 = read_u64_le(bytes, dir_offset)
+    let end_raw: u64 = read_u64_le(bytes, dir_offset + 8)
+    let index_va: u64 = read_u64_le(bytes, dir_offset + 16)
+    let callbacks_va: u64 = read_u64_le(bytes, dir_offset + 24)
+    let zero_fill: u32 = read_u32_le(bytes, dir_offset + 32)
+    let characteristics: u32 = read_u32_le(bytes, dir_offset + 36)
+    if end_raw < start_raw {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    .Ok(TlsDirectory64 {
+        start_raw: start_raw,
+        end_raw: end_raw,
+        index_va: index_va,
+        callbacks_va: callbacks_va,
+        zero_fill: zero_fill,
+        characteristics: characteristics,
+    })
+}
+
+/// Walk a null-terminated array of 64-bit `PIMAGE_TLS_CALLBACK` VAs starting at
+/// `table_offset` inside `bytes`, writing up to `out.len()` callback VAs.
+/// Returns the number of callbacks copied.
+pub fn walk_tls_callbacks(bytes: [u8], table_offset: u64, mut out: [u64]) -> Result<u64, u32> {
+    if table_offset > bytes.len() {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    let count: u64 = 0
+    let pos: u64 = table_offset
+    while pos + 8 <= bytes.len() {
+        let cb: u64 = read_u64_le(bytes, pos)
+        if cb == 0 {
+            return .Ok(count)
+        }
+        if count >= out.len() {
+            return .Err(STATUS_BUFFER_TOO_SMALL)
+        }
+        out[count] = cb
+        count += 1
+        pos += 8
+    }
+    .Err(STATUS_INVALID_IMAGE_FORMAT)
+}
+
+// ---------------------------------------------------------------------------
+// User-mode PE32+ image plan
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct UserSectionDesc {
+    pub valid: bool
+    pub virtual_address: u32
+    pub virtual_size: u32
+    pub raw_pointer: u32
+    pub raw_size: u32
+    pub readable: bool
+    pub writable: bool
+    pub executable: bool
+}
+
+pub fn UserSectionDesc.empty() -> UserSectionDesc {
+    UserSectionDesc {
+        valid: false,
+        virtual_address: 0,
+        virtual_size: 0,
+        raw_pointer: 0,
+        raw_size: 0,
+        readable: false,
+        writable: false,
+        executable: false,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct UserImagePlan {
+    pub image_base: u64
+    pub preferred_base: u64
+    pub entry_point_rva: u32
+    pub size_of_image: u32
+    pub subsystem: u16
+    pub dll_characteristics: u16
+    pub nx_compat: bool
+    pub dynamic_base: bool
+    pub high_entropy_va: bool
+    pub stack_reserve: u64
+    pub stack_commit: u64
+    pub heap_reserve: u64
+    pub heap_commit: u64
+    pub export_rva: u32
+    pub export_size: u32
+    pub exception_rva: u32
+    pub exception_size: u32
+    pub tls_rva: u32
+    pub tls_size: u32
+    pub reloc_rva: u32
+    pub reloc_size: u32
+    pub section_count: u32
+    pub sections: [UserSectionDesc; 16]
+}
+
+pub fn UserImagePlan.empty() -> UserImagePlan {
+    UserImagePlan {
+        image_base: 0,
+        preferred_base: 0,
+        entry_point_rva: 0,
+        size_of_image: 0,
+        subsystem: 0,
+        dll_characteristics: 0,
+        nx_compat: false,
+        dynamic_base: false,
+        high_entropy_va: false,
+        stack_reserve: 0,
+        stack_commit: 0,
+        heap_reserve: 0,
+        heap_commit: 0,
+        export_rva: 0,
+        export_size: 0,
+        exception_rva: 0,
+        exception_size: 0,
+        tls_rva: 0,
+        tls_size: 0,
+        reloc_rva: 0,
+        reloc_size: 0,
+        section_count: 0,
+        sections: [UserSectionDesc.empty(); 16],
+    }
+}
+
+/// Validate a user-mode PE32+ AMD64 image (`WINDOWS_CUI=3` or `WINDOWS_GUI=2`)
+/// and extract entry point, stack/heap sizes, NX/ASLR policy, section protections,
+/// and Export / Exception (`.pdata`) / TLS / Reloc data directories.
+pub fn plan_user_pe64(bytes: [u8], preferred_base: u64) -> Result<UserImagePlan, u32> {
+    let len: u64 = bytes.len()
+    if len < 0x40 || read_u16_le(bytes, 0) != DOS_MAGIC {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    let e_lfanew: u64 = read_u32_le(bytes, 0x3C).to_u64()
+    if e_lfanew + 24 > len || read_u32_le(bytes, e_lfanew) != PE_SIGNATURE {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    let coff_off: u64 = e_lfanew + 4
+    if read_u16_le(bytes, coff_off) != IMAGE_FILE_MACHINE_AMD64 {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    let section_count: u32 = read_u16_le(bytes, coff_off + 2).to_u32()
+    let opt_size: u64 = read_u16_le(bytes, coff_off + 16).to_u64()
+    let opt_off: u64 = coff_off + 20
+    if opt_size < 112 || opt_off + opt_size > len {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    if read_u16_le(bytes, opt_off) != PE32PLUS_MAGIC {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    let subsystem: u16 = read_u16_le(bytes, opt_off + 68)
+    if subsystem != IMAGE_SUBSYSTEM_WINDOWS_CUI && subsystem != IMAGE_SUBSYSTEM_WINDOWS_GUI {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    if section_count == 0 || section_count.to_u64() > MAX_IMAGE_SECTIONS {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    let size_of_image: u32 = read_u32_le(bytes, opt_off + 56)
+    let entry_rva: u32 = read_u32_le(bytes, opt_off + 16)
+    if size_of_image == 0 || entry_rva >= size_of_image {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    let stack_reserve: u64 = read_u64_le(bytes, opt_off + 72)
+    let stack_commit: u64 = read_u64_le(bytes, opt_off + 80)
+    let heap_reserve: u64 = read_u64_le(bytes, opt_off + 88)
+    let heap_commit: u64 = read_u64_le(bytes, opt_off + 96)
+    if stack_commit > stack_reserve || heap_commit > heap_reserve {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    let dll_chars: u16 = read_u16_le(bytes, opt_off + 70)
+    let num_rvas: u32 = read_u32_le(bytes, opt_off + 108)
+    let dirs_off: u64 = opt_off + 112
+
+    let plan: UserImagePlan = UserImagePlan.empty()
+    plan.image_base = read_u64_le(bytes, opt_off + 24)
+    plan.preferred_base = if preferred_base != 0 { preferred_base } else { plan.image_base }
+    plan.entry_point_rva = entry_rva
+    plan.size_of_image = size_of_image
+    plan.subsystem = subsystem
+    plan.dll_characteristics = dll_chars
+    plan.nx_compat = (dll_chars & IMAGE_DLLCHAR_NX_COMPAT) != 0
+    plan.dynamic_base = (dll_chars & IMAGE_DLLCHAR_DYNAMIC_BASE) != 0
+    plan.high_entropy_va = (dll_chars & IMAGE_DLLCHAR_HIGH_ENTROPY_VA) != 0
+    plan.stack_reserve = stack_reserve
+    plan.stack_commit = stack_commit
+    plan.heap_reserve = heap_reserve
+    plan.heap_commit = heap_commit
+    plan.section_count = section_count
+
+    if num_rvas > DIR_EXPORT.to_u32() && dirs_off + (DIR_EXPORT + 1) * 8 <= opt_off + opt_size {
+        plan.export_rva = read_u32_le(bytes, dirs_off + DIR_EXPORT * 8)
+        plan.export_size = read_u32_le(bytes, dirs_off + DIR_EXPORT * 8 + 4)
+    }
+    if num_rvas > DIR_EXCEPTION.to_u32() && dirs_off + (DIR_EXCEPTION + 1) * 8 <= opt_off + opt_size {
+        plan.exception_rva = read_u32_le(bytes, dirs_off + DIR_EXCEPTION * 8)
+        plan.exception_size = read_u32_le(bytes, dirs_off + DIR_EXCEPTION * 8 + 4)
+    }
+    if num_rvas > DIR_BASERELOC.to_u32() && dirs_off + (DIR_BASERELOC + 1) * 8 <= opt_off + opt_size {
+        plan.reloc_rva = read_u32_le(bytes, dirs_off + DIR_BASERELOC * 8)
+        plan.reloc_size = read_u32_le(bytes, dirs_off + DIR_BASERELOC * 8 + 4)
+    }
+    if num_rvas > DIR_TLS.to_u32() && dirs_off + (DIR_TLS + 1) * 8 <= opt_off + opt_size {
+        plan.tls_rva = read_u32_le(bytes, dirs_off + DIR_TLS * 8)
+        plan.tls_size = read_u32_le(bytes, dirs_off + DIR_TLS * 8 + 4)
+    }
+
+    let sec_tbl_off: u64 = opt_off + opt_size
+    if sec_tbl_off + section_count.to_u64() * 40 > len {
+        return .Err(STATUS_INVALID_IMAGE_FORMAT)
+    }
+    for i in 0..section_count.to_u64() {
+        let off: u64 = sec_tbl_off + i * 40
+        let vsize: u32 = read_u32_le(bytes, off + 8)
+        let va: u32 = read_u32_le(bytes, off + 12)
+        let rsize: u32 = read_u32_le(bytes, off + 16)
+        let rptr: u32 = read_u32_le(bytes, off + 20)
+        let chars: u32 = read_u32_le(bytes, off + 36)
+        plan.sections[i] = UserSectionDesc {
+            valid: true,
+            virtual_address: va,
+            virtual_size: vsize,
+            raw_pointer: rptr,
+            raw_size: rsize,
+            readable: (chars & IMAGE_SCN_MEM_READ) != 0,
+            writable: (chars & IMAGE_SCN_MEM_WRITE) != 0,
+            executable: (chars & IMAGE_SCN_MEM_EXECUTE) != 0,
+        }
+    }
+    .Ok(plan)
+}
+
+// ---------------------------------------------------------------------------
+// Export lookup helper (e.g. LdrInitializeThunk / RtlUserThreadStart)
+// ---------------------------------------------------------------------------
+
+priv fn rva_to_offset(plan: UserImagePlan, rva: u32, buf_len: u64) -> Option<u64> {
+    for i in 0..plan.section_count.to_u64() {
+        let s: UserSectionDesc = plan.sections[i]
+        let span: u32 = if s.virtual_size >= s.raw_size { s.virtual_size } else { s.raw_size }
+        if rva >= s.virtual_address && rva < s.virtual_address + span {
+            let delta: u32 = rva - s.virtual_address
+            let off: u64 = s.raw_pointer.to_u64() + delta.to_u64()
+            if off < buf_len {
+                return .Some(off)
+            }
+        }
+    }
+    // Fallback for already-mapped virtual images where RVA == offset.
+    if rva.to_u64() < buf_len {
+        return .Some(rva.to_u64())
+    }
+    .None
+}
+
+priv fn cstr_eq_at(bytes: [u8], off: u64, target: [u8]) -> bool {
+    if off > bytes.len() || bytes.len() - off <= target.len() {
+        return false
+    }
+    for i in 0..target.len() {
+        if bytes[off + i] != target[i] {
+            return false
+        }
+    }
+    bytes[off + target.len()] == 0
+}
+
+/// Look up an exported symbol RVA by exact ASCII name in a PE32+ image.
+pub fn find_user_export_rva(bytes: [u8], export_name: [u8]) -> Option<u32> {
+    let .Ok(plan) = plan_user_pe64(bytes, 0) else {
+        return .None
+    }
+    if plan.export_rva == 0 || plan.export_size < 40 {
+        return .None
+    }
+    let .Some(exp_off) = rva_to_offset(plan, plan.export_rva, bytes.len()) else {
+        return .None
+    }
+    if exp_off + 40 > bytes.len() {
+        return .None
+    }
+    let num_funcs: u32 = read_u32_le(bytes, exp_off + 20)
+    let num_names: u32 = read_u32_le(bytes, exp_off + 24)
+    let funcs_rva: u32 = read_u32_le(bytes, exp_off + 28)
+    let names_rva: u32 = read_u32_le(bytes, exp_off + 32)
+    let ords_rva: u32 = read_u32_le(bytes, exp_off + 36)
+
+    let .Some(funcs_off) = rva_to_offset(plan, funcs_rva, bytes.len()) else {
+        return .None
+    }
+    let .Some(names_off) = rva_to_offset(plan, names_rva, bytes.len()) else {
+        return .None
+    }
+    let .Some(ords_off) = rva_to_offset(plan, ords_rva, bytes.len()) else {
+        return .None
+    }
+
+    let limit: u64 = num_names.to_u64()
+    if limit > 1024 {
+        limit = 1024
+    }
+    for i in 0..limit {
+        if names_off + i * 4 + 4 > bytes.len() || ords_off + i * 2 + 2 > bytes.len() {
+            return .None
+        }
+        let name_rva: u32 = read_u32_le(bytes, names_off + i * 4)
+        let .Some(name_off) = rva_to_offset(plan, name_rva, bytes.len()) else {
+            continue
+        }
+        if cstr_eq_at(bytes, name_off, export_name) {
+            let ord: u32 = read_u16_le(bytes, ords_off + i * 2).to_u32()
+            if ord >= num_funcs || funcs_off + ord.to_u64() * 4 + 4 > bytes.len() {
+                return .None
+            }
+            return .Some(read_u32_le(bytes, funcs_off + ord.to_u64() * 4))
+        }
+    }
+    .None
+}

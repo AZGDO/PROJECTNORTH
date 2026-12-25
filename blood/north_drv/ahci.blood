@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SATA / AHCI 1.3.1 HBA register offsets, device signatures, FIS/PRDT/Command
+// Header ABI structs (@repr(C, nopad)), and DMA command builders. Zero heap, pure Copy.
+
+namespace north_drv
+
+// AHCI Generic Host Control registers (offset from ABAR / BAR5)
+pub const AHCI_REG_CAP: u32 = 0x00u32
+pub const AHCI_REG_GHC: u32 = 0x04u32
+pub const AHCI_REG_IS: u32 = 0x08u32
+pub const AHCI_REG_PI: u32 = 0x0Cu32
+pub const AHCI_REG_VS: u32 = 0x10u32
+pub const AHCI_REG_CCC_CTL: u32 = 0x14u32
+pub const AHCI_REG_CAP2: u32 = 0x24u32
+pub const AHCI_REG_BOHC: u32 = 0x28u32
+
+// AHCI Port register layout (port base = 0x100 + port * 0x80)
+pub const AHCI_PORT_BASE: u32 = 0x100u32
+pub const AHCI_PORT_STRIDE: u32 = 0x80u32
+pub const AHCI_MAX_PORTS: u32 = 32u32
+
+pub const AHCI_PX_CLB: u32 = 0x00u32
+pub const AHCI_PX_CLBU: u32 = 0x04u32
+pub const AHCI_PX_FB: u32 = 0x08u32
+pub const AHCI_PX_FBU: u32 = 0x0Cu32
+pub const AHCI_PX_IS: u32 = 0x10u32
+pub const AHCI_PX_IE: u32 = 0x14u32
+pub const AHCI_PX_CMD: u32 = 0x18u32
+pub const AHCI_PX_TFD: u32 = 0x20u32
+pub const AHCI_PX_SIG: u32 = 0x24u32
+pub const AHCI_PX_SSTS: u32 = 0x28u32
+pub const AHCI_PX_SCTL: u32 = 0x2Cu32
+pub const AHCI_PX_SERR: u32 = 0x30u32
+pub const AHCI_PX_SACT: u32 = 0x34u32
+pub const AHCI_PX_CI: u32 = 0x38u32
+
+// GHC bits
+pub const AHCI_GHC_HR: u32 = 1u32 << 0u32
+pub const AHCI_GHC_IE: u32 = 1u32 << 1u32
+pub const AHCI_GHC_AE: u32 = 1u32 << 31u32
+
+// PxCMD bits
+pub const AHCI_PX_CMD_ST: u32 = 1u32 << 0u32
+pub const AHCI_PX_CMD_SUD: u32 = 1u32 << 1u32
+pub const AHCI_PX_CMD_FRE: u32 = 1u32 << 4u32
+pub const AHCI_PX_CMD_FR: u32 = 1u32 << 14u32
+pub const AHCI_PX_CMD_CR: u32 = 1u32 << 15u32
+
+// PxSSTS DET/IPM values
+pub const AHCI_SSTS_DET_PRESENT: u32 = 3u32
+pub const AHCI_SSTS_IPM_ACTIVE: u32 = 1u32
+
+// SATA device signatures (PxSIG)
+pub const AHCI_SIG_ATA: u32 = 0x0000_0101u32
+pub const AHCI_SIG_ATAPI: u32 = 0xEB14_0101u32
+pub const AHCI_SIG_SEMB: u32 = 0xC33C_0101u32
+pub const AHCI_SIG_PM: u32 = 0x9669_0101u32
+
+// FIS / ATA commands
+pub const FIS_TYPE_REG_H2D: u8 = 0x27u8
+pub const ATA_CMD_READ_DMA_EXT: u8 = 0x25u8
+pub const ATA_CMD_WRITE_DMA_EXT: u8 = 0x35u8
+pub const ATA_CMD_IDENTIFY: u8 = 0xECu8
+pub const ATA_MAX_LBA48: u64 = 0x0001_0000_0000_0000u64
+
+@derive(Copy, Eq)
+pub enum AhciDeviceKind {
+    None
+    Sata
+    Satapi
+    Semb
+    PortMultiplier
+    Unknown
+}
+
+pub fn ahci_port_reg_offset(port: u32, reg_off: u32) -> Result<u32, u32> {
+    if port >= AHCI_MAX_PORTS || reg_off >= AHCI_PORT_STRIDE {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    .Ok(AHCI_PORT_BASE + port * AHCI_PORT_STRIDE + reg_off)
+}
+
+pub fn ahci_classify_signature(sig: u32) -> AhciDeviceKind {
+    if sig == AHCI_SIG_ATA {
+        return .Sata
+    }
+    if sig == AHCI_SIG_ATAPI {
+        return .Satapi
+    }
+    if sig == AHCI_SIG_SEMB {
+        return .Semb
+    }
+    if sig == AHCI_SIG_PM {
+        return .PortMultiplier
+    }
+    if sig == 0u32 || sig == 0xFFFF_FFFFu32 {
+        return .None
+    }
+    .Unknown
+}
+
+pub fn ahci_port_link_active(ssts: u32) -> bool {
+    let det: u32 = ssts & 0x0Fu32
+    let ipm: u32 = (ssts >> 8u32) & 0x0Fu32
+    det == AHCI_SSTS_DET_PRESENT && ipm == AHCI_SSTS_IPM_ACTIVE
+}
+
+/// AHCI Command Header (exact 32-byte ABI layout per AHCI 1.3.1 §4.2.2).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct AhciCmdHeader {
+    pub flags_cfl: u16
+    pub prdtl: u16
+    pub prdbc: u32
+    pub ctba: u32
+    pub ctbau: u32
+    pub reserved: [u32; 4]
+}
+
+/// AHCI Physical Region Descriptor Table entry (exact 16-byte ABI layout per §4.2.3.3).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct AhciPrdtEntry {
+    pub dba: u32
+    pub dbau: u32
+    pub reserved: u32
+    pub dbc_i: u32
+}
+
+/// SATA Register Host-to-Device FIS (exact 20-byte ABI layout).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct FisRegH2D {
+    pub fis_type: u8
+    pub pmport_c: u8
+    pub command: u8
+    pub feature_lo: u8
+    pub lba0: u8
+    pub lba1: u8
+    pub lba2: u8
+    pub device: u8
+    pub lba3: u8
+    pub lba4: u8
+    pub lba5: u8
+    pub feature_hi: u8
+    pub count_lo: u8
+    pub count_hi: u8
+    pub icc: u8
+    pub control: u8
+    pub reserved: [u8; 4]
+}
+
+priv fn build_fis_lba48(command: u8, lba: u64, sector_count: u16) -> Result<FisRegH2D, u32> {
+    if lba >= ATA_MAX_LBA48 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    .Ok(FisRegH2D {
+        fis_type: FIS_TYPE_REG_H2D,
+        pmport_c: 0x80u8,
+        command: command,
+        feature_lo: 0u8,
+        lba0: (lba & 0xFFu64).to_u8(),
+        lba1: ((lba >> 8u64) & 0xFFu64).to_u8(),
+        lba2: ((lba >> 16u64) & 0xFFu64).to_u8(),
+        device: 0x40u8,
+        lba3: ((lba >> 24u64) & 0xFFu64).to_u8(),
+        lba4: ((lba >> 32u64) & 0xFFu64).to_u8(),
+        lba5: ((lba >> 40u64) & 0xFFu64).to_u8(),
+        feature_hi: 0u8,
+        count_lo: (sector_count & 0xFFu16).to_u8(),
+        count_hi: (sector_count >> 8u16).to_u8(),
+        icc: 0u8,
+        control: 0u8,
+        reserved: [0u8; 4],
+    })
+}
+
+pub fn build_fis_read_dma_ext(lba: u64, sector_count: u16) -> Result<FisRegH2D, u32> {
+    build_fis_lba48(ATA_CMD_READ_DMA_EXT, lba, sector_count)
+}
+
+pub fn build_fis_write_dma_ext(lba: u64, sector_count: u16) -> Result<FisRegH2D, u32> {
+    build_fis_lba48(ATA_CMD_WRITE_DMA_EXT, lba, sector_count)
+}
+
+pub fn build_fis_identify_device() -> FisRegH2D {
+    FisRegH2D {
+        fis_type: FIS_TYPE_REG_H2D,
+        pmport_c: 0x80u8,
+        command: ATA_CMD_IDENTIFY,
+        feature_lo: 0u8,
+        lba0: 0u8,
+        lba1: 0u8,
+        lba2: 0u8,
+        device: 0u8,
+        lba3: 0u8,
+        lba4: 0u8,
+        lba5: 0u8,
+        feature_hi: 0u8,
+        count_lo: 0u8,
+        count_hi: 0u8,
+        icc: 0u8,
+        control: 0u8,
+        reserved: [0u8; 4],
+    }
+}
+
+/// Build an AHCI PRDT entry. AHCI requires 2-byte aligned buffer and even byte count
+/// in `[2, 4 MiB]`; stored length is `byte_count - 1`.
+pub fn build_prdt_entry(dba: u64, byte_count: u32, interrupt: bool) -> Result<AhciPrdtEntry, u32> {
+    if dba == 0u64 || (dba & 1u64) != 0u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    if byte_count < 2u32 || byte_count > 0x0040_0000u32 || (byte_count & 1u32) != 0u32 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let dbc: u32 = byte_count - 1u32
+    let dbc_i: u32 = if interrupt { dbc | (1u32 << 31u32) } else { dbc }
+    .Ok(AhciPrdtEntry {
+        dba: (dba & 0xFFFF_FFFFu64).to_u32(),
+        dbau: (dba >> 32u64).to_u32(),
+        reserved: 0u32,
+        dbc_i: dbc_i,
+    })
+}
+
+/// Build an AHCI Command Header. `cfl_dwords` must be in `[2, 16]`, `ctba` 128-byte aligned.
+pub fn build_cmd_header(cfl_dwords: u8, write: bool, prdtl: u16, ctba: u64) -> Result<AhciCmdHeader, u32> {
+    if cfl_dwords < 2u8 || cfl_dwords > 16u8 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    if ctba == 0u64 || (ctba & 0x7Fu64) != 0u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let flags: u16 = cfl_dwords.to_u16() | (if write { 1u16 << 6u16 } else { 0u16 })
+    .Ok(AhciCmdHeader {
+        flags_cfl: flags,
+        prdtl: prdtl,
+        prdbc: 0u32,
+        ctba: (ctba & 0xFFFF_FFFFu64).to_u32(),
+        ctbau: (ctba >> 32u64).to_u32(),
+        reserved: [0u32; 4],
+    })
+}

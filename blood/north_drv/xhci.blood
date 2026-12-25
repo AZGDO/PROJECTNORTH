@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// USB 3.x xHCI 1.2 controller register offsets, @repr(C, nopad) 16-byte TRB,
+// TRB builders, and cycle-bit producer/consumer ring with Link TRB wrap toggle.
+// Zero heap, pure Copy.
+
+namespace north_drv
+
+// Capability register offsets (from MMIO BAR base)
+pub const XHCI_CAP_CAPLENGTH: u32 = 0x00u32
+pub const XHCI_CAP_HCIVERSION: u32 = 0x02u32
+pub const XHCI_CAP_HCSPARAMS1: u32 = 0x04u32
+pub const XHCI_CAP_HCSPARAMS2: u32 = 0x08u32
+pub const XHCI_CAP_HCSPARAMS3: u32 = 0x0Cu32
+pub const XHCI_CAP_HCCPARAMS1: u32 = 0x10u32
+pub const XHCI_CAP_DBOFF: u32 = 0x14u32
+pub const XHCI_CAP_RTSOFF: u32 = 0x18u32
+
+// Operational register offsets (from base + CAPLENGTH)
+pub const XHCI_OP_USBCMD: u32 = 0x00u32
+pub const XHCI_OP_USBSTS: u32 = 0x04u32
+pub const XHCI_OP_PAGESIZE: u32 = 0x08u32
+pub const XHCI_OP_DNCTRL: u32 = 0x14u32
+pub const XHCI_OP_CRCR: u32 = 0x18u32
+pub const XHCI_OP_DCBAAP: u32 = 0x30u32
+pub const XHCI_OP_CONFIG: u32 = 0x38u32
+pub const XHCI_OP_PORTSC_BASE: u32 = 0x400u32
+pub const XHCI_OP_PORT_STRIDE: u32 = 0x10u32
+
+// Runtime register offsets (from base + RTSOFF)
+pub const XHCI_RT_MFINDEX: u32 = 0x00u32
+pub const XHCI_RT_IR0: u32 = 0x20u32
+pub const XHCI_IR_IMAN: u32 = 0x00u32
+pub const XHCI_IR_IMOD: u32 = 0x04u32
+pub const XHCI_IR_ERSTSZ: u32 = 0x08u32
+pub const XHCI_IR_ERSTBA: u32 = 0x10u32
+pub const XHCI_IR_ERDP: u32 = 0x18u32
+
+// USBCMD / USBSTS / PORTSC bits
+pub const XHCI_CMD_RS: u32 = 1u32 << 0u32
+pub const XHCI_CMD_HCRST: u32 = 1u32 << 1u32
+pub const XHCI_CMD_INTE: u32 = 1u32 << 2u32
+pub const XHCI_STS_HCH: u32 = 1u32 << 0u32
+pub const XHCI_STS_HSE: u32 = 1u32 << 2u32
+pub const XHCI_STS_EINT: u32 = 1u32 << 3u32
+pub const XHCI_STS_PCD: u32 = 1u32 << 4u32
+pub const XHCI_STS_CNR: u32 = 1u32 << 11u32
+pub const XHCI_PORTSC_CCS: u32 = 1u32 << 0u32
+pub const XHCI_PORTSC_PED: u32 = 1u32 << 1u32
+pub const XHCI_PORTSC_PR: u32 = 1u32 << 4u32
+pub const XHCI_PORTSC_PP: u32 = 1u32 << 9u32
+
+// TRB types (xHCI 1.2 §6.4.6)
+pub const TRB_NORMAL: u8 = 1u8
+pub const TRB_SETUP_STAGE: u8 = 2u8
+pub const TRB_DATA_STAGE: u8 = 3u8
+pub const TRB_STATUS_STAGE: u8 = 4u8
+pub const TRB_LINK: u8 = 6u8
+pub const TRB_ENABLE_SLOT: u8 = 9u8
+pub const TRB_ADDRESS_DEVICE: u8 = 11u8
+pub const TRB_CONFIGURE_ENDPOINT: u8 = 12u8
+pub const TRB_TRANSFER_EVENT: u8 = 32u8
+pub const TRB_COMMAND_COMPLETION: u8 = 33u8
+pub const TRB_PORT_STATUS_CHANGE: u8 = 34u8
+
+// TRB control flags
+pub const TRB_FLAG_CYCLE: u32 = 1u32 << 0u32
+pub const TRB_FLAG_TC: u32 = 1u32 << 1u32
+pub const TRB_FLAG_IOC: u32 = 1u32 << 5u32
+pub const TRB_FLAG_BSR: u32 = 1u32 << 9u32
+
+// Common TRB completion codes
+pub const XHCI_CC_SUCCESS: u8 = 1u8
+pub const XHCI_CC_SHORT_PACKET: u8 = 13u8
+
+pub const XHCI_RING_LEN: u64 = 16u64
+pub const XHCI_LINK_SLOT: u64 = 15u64
+
+pub fn xhci_max_slots(hcsparams1: u32) -> u8 {
+    (hcsparams1 & 0xFFu32).to_u8()
+}
+
+pub fn xhci_max_intrs(hcsparams1: u32) -> u16 {
+    ((hcsparams1 >> 8u32) & 0x07FFu32).to_u16()
+}
+
+pub fn xhci_max_ports(hcsparams1: u32) -> u8 {
+    ((hcsparams1 >> 24u32) & 0xFFu32).to_u8()
+}
+
+pub fn xhci_portsc_offset(caplen: u8, port_index: u8) -> u32 {
+    caplen.to_u32() + XHCI_OP_PORTSC_BASE + port_index.to_u32() * XHCI_OP_PORT_STRIDE
+}
+
+/// xHCI Transfer Request Block (exact 16-byte ABI layout per xHCI 1.2 §4.11.1).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct XhciTrb {
+    pub param: u64
+    pub status: u32
+    pub control: u32
+}
+
+pub fn XhciTrb.zero() -> XhciTrb {
+    XhciTrb { param: 0u64, status: 0u32, control: 0u32 }
+}
+
+pub fn XhciTrb.make(param: u64, status: u32, trb_type: u8, cycle: bool, flags: u32) -> XhciTrb {
+    let ctrl: u32 = (flags & ~0xFC01u32)
+        | (trb_type.to_u32() << 10u32)
+        | (if cycle { TRB_FLAG_CYCLE } else { 0u32 })
+    XhciTrb { param: param, status: status, control: ctrl }
+}
+
+pub fn XhciTrb.link(next_ring_phys: u64, cycle: bool, toggle_cycle: bool) -> XhciTrb {
+    let flags: u32 = if toggle_cycle { TRB_FLAG_TC } else { 0u32 }
+    XhciTrb.make(next_ring_phys & ~0x0Fu64, 0u32, TRB_LINK, cycle, flags)
+}
+
+pub fn XhciTrb.enable_slot(cycle: bool) -> XhciTrb {
+    XhciTrb.make(0u64, 0u32, TRB_ENABLE_SLOT, cycle, 0u32)
+}
+
+pub fn XhciTrb.address_device(input_ctx_phys: u64, slot_id: u8, bsr: bool, cycle: bool) -> XhciTrb {
+    let flags: u32 = (slot_id.to_u32() << 24u32) | (if bsr { TRB_FLAG_BSR } else { 0u32 })
+    XhciTrb.make(input_ctx_phys & ~0x0Fu64, 0u32, TRB_ADDRESS_DEVICE, cycle, flags)
+}
+
+pub fn XhciTrb.configure_endpoint(input_ctx_phys: u64, slot_id: u8, cycle: bool) -> XhciTrb {
+    let flags: u32 = slot_id.to_u32() << 24u32
+    XhciTrb.make(input_ctx_phys & ~0x0Fu64, 0u32, TRB_CONFIGURE_ENDPOINT, cycle, flags)
+}
+
+pub fn XhciTrb.trb_type(t: XhciTrb) -> u8 {
+    ((t.control >> 10u32) & 0x3Fu32).to_u8()
+}
+
+pub fn XhciTrb.cycle(t: XhciTrb) -> bool {
+    (t.control & TRB_FLAG_CYCLE) != 0u32
+}
+
+pub fn XhciTrb.slot_id(t: XhciTrb) -> u8 {
+    ((t.control >> 24u32) & 0xFFu32).to_u8()
+}
+
+pub fn XhciTrb.completion_code(t: XhciTrb) -> u8 {
+    ((t.status >> 24u32) & 0xFFu32).to_u8()
+}
+
+/// Fixed-capacity 16-slot TRB ring with Link TRB in slot 15 and automatic cycle-bit toggle.
+@derive(Copy, Eq)
+pub struct XhciTrbRing {
+    pub trbs: [XhciTrb; 16]
+    pub ring_phys: u64
+    pub enqueue_idx: u64
+    pub dequeue_idx: u64
+    pub producer_cycle: bool
+    pub consumer_cycle: bool
+    pub wrap_count: u32
+    pub pad0: [u8; 2]
+}
+
+pub fn XhciTrbRing.new(ring_phys: u64) -> Result<XhciTrbRing, u32> {
+    if ring_phys == 0u64 || (ring_phys & 0x3Fu64) != 0u64 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let trbs: [XhciTrb; 16] = [XhciTrb.zero(); 16]
+    trbs[XHCI_LINK_SLOT] = XhciTrb.link(ring_phys, true, true)
+    .Ok(XhciTrbRing {
+        trbs: trbs,
+        ring_phys: ring_phys,
+        enqueue_idx: 0u64,
+        dequeue_idx: 0u64,
+        producer_cycle: true,
+        consumer_cycle: true,
+        wrap_count: 0u32,
+        pad0: [0u8; 2],
+    })
+}
+
+/// Enqueue a TRB at the producer index, automatically handling the Link TRB & cycle toggle.
+/// Returns the physical address of the written TRB slot.
+pub fn XhciTrbRing.enqueue(
+    mut r: XhciTrbRing,
+    param: u64,
+    status: u32,
+    trb_type: u8,
+    flags: u32,
+) -> u64 {
+    let slot: u64 = r.enqueue_idx
+    r.trbs[slot] = XhciTrb.make(param, status, trb_type, r.producer_cycle, flags)
+    let addr: u64 = r.ring_phys + slot * 16u64
+    r.enqueue_idx += 1u64
+    if r.enqueue_idx == XHCI_LINK_SLOT {
+        // Stamp Link TRB with current producer cycle bit and toggle cycle on wrap
+        let link: XhciTrb = XhciTrb.link(r.ring_phys, r.producer_cycle, true)
+        r.trbs[XHCI_LINK_SLOT] = link
+        r.producer_cycle = !r.producer_cycle
+        r.enqueue_idx = 0u64
+        r.wrap_count += 1u32
+    }
+    addr
+}
+
+/// Consume the next TRB whose cycle bit matches `consumer_cycle`, transparently
+/// following the Link TRB and toggling `consumer_cycle` on wrap.
+pub fn XhciTrbRing.dequeue(mut r: XhciTrbRing) -> Option<XhciTrb> {
+    let t: XhciTrb = r.trbs[r.dequeue_idx]
+    if t.cycle() != r.consumer_cycle {
+        return .None
+    }
+    if t.trb_type() == TRB_LINK {
+        if (t.control & TRB_FLAG_TC) != 0u32 {
+            r.consumer_cycle = !r.consumer_cycle
+        }
+        r.dequeue_idx = 0u64
+        let wrapped: XhciTrb = r.trbs[0]
+        if wrapped.cycle() != r.consumer_cycle {
+            return .None
+        }
+        r.dequeue_idx = 1u64
+        return .Some(wrapped)
+    }
+    r.dequeue_idx += 1u64
+    .Some(t)
+}

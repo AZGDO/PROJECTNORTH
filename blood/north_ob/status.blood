@@ -1,0 +1,337 @@
+namespace north_ob
+
+// NT Object Manager status codes, object type tags, handle/object attributes,
+// and access mask constants. Zero-heap, freestanding-friendly.
+
+// NTSTATUS codes
+pub const STATUS_SUCCESS: u32 = 0x0000_0000u32
+pub const STATUS_TIMEOUT: u32 = 0x0000_0102u32
+pub const STATUS_PENDING: u32 = 0x0000_0103u32
+pub const STATUS_REPARSE: u32 = 0x0000_0104u32
+pub const STATUS_NO_MORE_ENTRIES: u32 = 0x8000_001Au32
+pub const STATUS_DATATYPE_MISALIGNMENT: u32 = 0x8000_0002u32
+pub const STATUS_OBJECT_NAME_EXISTS: u32 = 0x4000_0000u32
+
+pub const STATUS_UNSUCCESSFUL: u32 = 0xC000_0001u32
+pub const STATUS_NOT_IMPLEMENTED: u32 = 0xC000_0002u32
+pub const STATUS_INVALID_INFO_CLASS: u32 = 0xC000_0003u32
+pub const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC000_0004u32
+pub const STATUS_ACCESS_VIOLATION: u32 = 0xC000_0005u32
+pub const STATUS_INVALID_HANDLE: u32 = 0xC000_0008u32
+pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000Du32
+pub const STATUS_NO_MEMORY: u32 = 0xC000_0017u32
+pub const STATUS_ACCESS_DENIED: u32 = 0xC000_0022u32
+pub const STATUS_BUFFER_TOO_SMALL: u32 = 0xC000_0023u32
+pub const STATUS_OBJECT_TYPE_MISMATCH: u32 = 0xC000_0024u32
+pub const STATUS_INVALID_PARAMETER_MIX: u32 = 0xC000_0030u32
+pub const STATUS_OBJECT_NAME_INVALID: u32 = 0xC000_0033u32
+pub const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xC000_0034u32
+pub const STATUS_OBJECT_NAME_COLLISION: u32 = 0xC000_0035u32
+pub const STATUS_OBJECT_PATH_INVALID: u32 = 0xC000_0039u32
+pub const STATUS_OBJECT_PATH_NOT_FOUND: u32 = 0xC000_003Au32
+pub const STATUS_OBJECT_PATH_SYNTAX_BAD: u32 = 0xC000_003Bu32
+pub const STATUS_INSUFFICIENT_RESOURCES: u32 = 0xC000_009Au32
+pub const STATUS_NAME_TOO_LONG: u32 = 0xC000_0106u32
+pub const STATUS_HANDLE_NOT_CLOSABLE: u32 = 0xC000_0235u32
+pub const STATUS_NOT_SAME_OBJECT: u32 = 0xC000_01ACu32
+pub const STATUS_TOO_MANY_LINKS: u32 = 0xC000_0265u32
+pub const STATUS_REPARSE_POINT_ENCOUNTERED: u32 = 0xC000_050Bu32
+
+// Win32 / user-API handle flag constants
+pub const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001u32
+pub const HANDLE_FLAG_PROTECT_FROM_CLOSE: u32 = 0x0000_0002u32
+pub const HANDLE_FLAG_VALID_MASK: u32 = HANDLE_FLAG_INHERIT | HANDLE_FLAG_PROTECT_FROM_CLOSE
+
+// NT OBJECT_ATTRIBUTES.Attributes and ObjectBasicInformation.Attributes bits.
+// Per NT-OB-0009, ObjectBasicInformation.Attributes reports ProtectFromClose in bit 0 (1)
+// and Inherit in bit 1 (2).
+pub const OBJ_PROTECT_CLOSE: u32 = 0x0000_0001u32
+pub const OBJ_INHERIT: u32 = 0x0000_0002u32
+pub const OBJ_PERMANENT: u32 = 0x0000_0010u32
+pub const OBJ_EXCLUSIVE: u32 = 0x0000_0020u32
+pub const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040u32
+pub const OBJ_OPENIF: u32 = 0x0000_0080u32
+pub const OBJ_OPENLINK: u32 = 0x0000_0100u32
+pub const OBJ_KERNEL_HANDLE: u32 = 0x0000_0200u32
+pub const OBJ_FORCE_ACCESS_CHECK: u32 = 0x0000_0400u32
+pub const OBJ_IGNORE_IMPERSONATED_DEVICEMAP: u32 = 0x0000_0800u32
+pub const OBJ_DONT_REPARSE: u32 = 0x0000_1000u32
+
+// Standard and generic access rights
+pub const DELETE: u32 = 0x0001_0000u32
+pub const READ_CONTROL: u32 = 0x0002_0000u32
+pub const WRITE_DAC: u32 = 0x0004_0000u32
+pub const WRITE_OWNER: u32 = 0x0008_0000u32
+pub const SYNCHRONIZE: u32 = 0x0010_0000u32
+pub const STANDARD_RIGHTS_REQUIRED: u32 = 0x000F_0000u32
+pub const STANDARD_RIGHTS_READ: u32 = READ_CONTROL
+pub const STANDARD_RIGHTS_WRITE: u32 = READ_CONTROL
+pub const STANDARD_RIGHTS_EXECUTE: u32 = READ_CONTROL
+pub const STANDARD_RIGHTS_ALL: u32 = 0x001F_0000u32
+pub const SPECIFIC_RIGHTS_ALL: u32 = 0x0000_FFFFu32
+pub const ACCESS_SYSTEM_SECURITY: u32 = 0x0100_0000u32
+pub const MAXIMUM_ALLOWED: u32 = 0x0200_0000u32
+
+pub const GENERIC_ALL: u32 = 0x1000_0000u32
+pub const GENERIC_EXECUTE: u32 = 0x2000_0000u32
+pub const GENERIC_WRITE: u32 = 0x4000_0000u32
+pub const GENERIC_READ: u32 = 0x8000_0000u32
+
+// Directory and SymbolicLink access masks
+pub const DIRECTORY_QUERY: u32 = 0x0000_0001u32
+pub const DIRECTORY_TRAVERSE: u32 = 0x0000_0002u32
+pub const DIRECTORY_CREATE_OBJECT: u32 = 0x0000_0004u32
+pub const DIRECTORY_CREATE_SUBDIRECTORY: u32 = 0x0000_0008u32
+pub const DIRECTORY_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | 0x0000_000Fu32
+
+pub const SYMBOLIC_LINK_QUERY: u32 = 0x0000_0001u32
+pub const SYMBOLIC_LINK_SET: u32 = 0x0000_0002u32
+pub const SYMBOLIC_LINK_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | 0x0000_0001u32
+
+// NtSetInformationSymbolicLink information classes
+pub const SYMBOLIC_LINK_GLOBAL_INFORMATION: u32 = 1u32
+pub const SYMBOLIC_LINK_ACCESS_MASK: u32 = 2u32
+
+// Private namespace capacity limits
+pub const MAX_PRIVATE_NAMESPACES: u64 = 8u64
+pub const MAX_BOUNDARY_BYTES: u64 = 64u64
+
+// NtDuplicateObject option flags
+pub const DUPLICATE_CLOSE_SOURCE: u32 = 0x0000_0001u32
+pub const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002u32
+pub const DUPLICATE_SAME_ATTRIBUTES: u32 = 0x0000_0004u32
+pub const DUPLICATE_VALID_OPTIONS: u32 = DUPLICATE_CLOSE_SOURCE | DUPLICATE_SAME_ACCESS | DUPLICATE_SAME_ATTRIBUTES
+
+// Process and thread pseudo-handles (sign-extended x64 values)
+pub const CURRENT_PROCESS_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+pub const CURRENT_THREAD_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFEu64
+pub const FULL_OBJECT_ACCESS: u32 = 0x001F_FFFFu32
+
+// Documented x64 ABI header constants (NT-OB-0004)
+pub const UNICODE_STRING_MAX_BYTES: u16 = 0xFFFEu16
+pub const UNICODE_STRING_SIZE: u32 = 16u32
+pub const OBJECT_ATTRIBUTES_SIZE: u32 = 48u32
+
+// Exact x64 UNICODE_STRING header layout (16 bytes, align 8)
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct UnicodeStringHeader {
+    pub length: u16,
+    pub maximum_length: u16,
+    pub pad: u32,
+    pub buffer: u64,
+}
+
+pub fn UnicodeStringHeader.empty() -> UnicodeStringHeader {
+    UnicodeStringHeader {
+        length: 0u16,
+        maximum_length: 0u16,
+        pad: 0u32,
+        buffer: 0u64,
+    }
+}
+
+pub fn UnicodeStringHeader.structurally_valid(u: UnicodeStringHeader) -> bool {
+    if (u.length & 1u16) != 0u16 { return false }
+    if (u.maximum_length & 1u16) != 0u16 { return false }
+    if u.length > u.maximum_length { return false }
+    if u.length > 0u16 && u.buffer == 0u64 { return false }
+    if u.buffer != 0u64 && (u.buffer & 1u64) != 0u64 { return false }
+    true
+}
+
+// Exact x64 OBJECT_ATTRIBUTES header layout (48 bytes, align 8)
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct ObjectAttributesHeader {
+    pub length: u32,
+    pub pad0: u32,
+    pub root_directory: u64,
+    pub object_name: u64,
+    pub attributes: u32,
+    pub pad1: u32,
+    pub security_descriptor: u64,
+    pub security_quality_of_service: u64,
+}
+
+pub fn ObjectAttributesHeader.empty() -> ObjectAttributesHeader {
+    ObjectAttributesHeader {
+        length: OBJECT_ATTRIBUTES_SIZE,
+        pad0: 0u32,
+        root_directory: 0u64,
+        object_name: 0u64,
+        attributes: 0u32,
+        pad1: 0u32,
+        security_descriptor: 0u64,
+        security_quality_of_service: 0u64,
+    }
+}
+
+pub fn ObjectAttributesHeader.structurally_valid(oa: ObjectAttributesHeader) -> bool {
+    oa.length == OBJECT_ATTRIBUTES_SIZE
+}
+
+pub const OBJECT_TYPE_COUNT: u32 = 17u32
+
+@derive(Copy, Eq)
+pub enum ObjectType {
+    Event,
+    Semaphore,
+    Mutant,
+    Timer,
+    Section,
+    Directory,
+    SymbolicLink,
+    File,
+    Token,
+    Process,
+    Thread,
+    Job,
+    Port,
+    IoCompletion,
+    KeyedEvent,
+    Key,
+    DebugObject,
+}
+
+pub fn ObjectType.to_index(t: ObjectType) -> u8 {
+    match t {
+        .Event => 0u8,
+        .Semaphore => 1u8,
+        .Mutant => 2u8,
+        .Timer => 3u8,
+        .Section => 4u8,
+        .Directory => 5u8,
+        .SymbolicLink => 6u8,
+        .File => 7u8,
+        .Token => 8u8,
+        .Process => 9u8,
+        .Thread => 10u8,
+        .Job => 11u8,
+        .Port => 12u8,
+        .IoCompletion => 13u8,
+        .KeyedEvent => 14u8,
+        .Key => 15u8,
+        .DebugObject => 16u8,
+    }
+}
+
+pub fn ObjectType.from_index(idx: u8) -> Option<ObjectType> {
+    match idx {
+        0u8 => .Some(.Event),
+        1u8 => .Some(.Semaphore),
+        2u8 => .Some(.Mutant),
+        3u8 => .Some(.Timer),
+        4u8 => .Some(.Section),
+        5u8 => .Some(.Directory),
+        6u8 => .Some(.SymbolicLink),
+        7u8 => .Some(.File),
+        8u8 => .Some(.Token),
+        9u8 => .Some(.Process),
+        10u8 => .Some(.Thread),
+        11u8 => .Some(.Job),
+        12u8 => .Some(.Port),
+        13u8 => .Some(.IoCompletion),
+        14u8 => .Some(.KeyedEvent),
+        15u8 => .Some(.Key),
+        16u8 => .Some(.DebugObject),
+        _ => .None,
+    }
+}
+
+pub fn ObjectType.name_ascii(t: ObjectType) -> view str {
+    match t {
+        .Event => "Event",
+        .Semaphore => "Semaphore",
+        .Mutant => "Mutant",
+        .Timer => "Timer",
+        .Section => "Section",
+        .Directory => "Directory",
+        .SymbolicLink => "SymbolicLink",
+        .File => "File",
+        .Token => "Token",
+        .Process => "Process",
+        .Thread => "Thread",
+        .Job => "Job",
+        .Port => "ALPC Port",
+        .IoCompletion => "IoCompletion",
+        .KeyedEvent => "KeyedEvent",
+        .Key => "Key",
+        .DebugObject => "DebugObject",
+    }
+}
+
+pub fn ObjectType.valid_access_mask(t: ObjectType) -> u32 {
+    match t {
+        .Directory => DIRECTORY_ALL_ACCESS,
+        .SymbolicLink => SYMBOLIC_LINK_ALL_ACCESS,
+        .Event => 0x001F_0003u32,
+        .Semaphore => 0x001F_0003u32,
+        .Mutant => 0x001F_0001u32,
+        .Timer => 0x001F_0003u32,
+        .Section => 0x000F_001Fu32,
+        .File => 0x001F_01FFu32,
+        .Token => 0x000F_01FFu32,
+        .Process => 0x001F_FFFFu32,
+        .Thread => 0x001F_FFFFu32,
+        .Job => 0x001F_003Fu32,
+        .Port => 0x001F_0001u32,
+        .IoCompletion => 0x001F_0003u32,
+        .KeyedEvent => 0x000F_0003u32,
+        .Key => 0x000F_003Fu32,
+        .DebugObject => 0x001F_000Fu32,
+    }
+}
+
+pub fn ObjectType.write_name_utf16_le_at(t: ObjectType, mut out: [u8], off: u64) -> u16 {
+    let s = ObjectType.name_ascii(t)
+    let b: [u8] = s
+    let n: u64 = b.len()
+    let needed: u64 = n * 2u64
+    if off + needed > out.len() {
+        return 0u16
+    }
+    for i in 0u64..n {
+        out[off + i * 2u64] = b[i]
+        out[off + i * 2u64 + 1u64] = 0u8
+    }
+    needed.to_u16()
+}
+
+pub fn ObjectType.write_name_utf16_le(t: ObjectType, mut out: [u8]) -> u16 {
+    ObjectType.write_name_utf16_le_at(t, mut out, 0u64)
+}
+
+pub fn ObjectType.name_utf16_bytes(t: ObjectType) -> u16 {
+    let s = ObjectType.name_ascii(t)
+    let b: [u8] = s
+    (b.len() * 2u64).to_u16()
+}
+
+pub fn nt_status_is_success(status: u32) -> bool {
+    (status & 0x8000_0000u32) == 0u32
+}
+
+// Convert user-mode HANDLE_FLAG_* bits to NT ObjectBasicInformation.Attributes bits.
+pub fn handle_flags_to_obj_attrs(flags: u32) -> u32 {
+    let out: u32 = 0u32
+    if (flags & HANDLE_FLAG_INHERIT) != 0u32 {
+        out = out | OBJ_INHERIT
+    }
+    if (flags & HANDLE_FLAG_PROTECT_FROM_CLOSE) != 0u32 {
+        out = out | OBJ_PROTECT_CLOSE
+    }
+    out
+}
+
+// Convert NT OBJ_INHERIT / OBJ_PROTECT_CLOSE bits to user-mode HANDLE_FLAG_* bits.
+pub fn obj_attrs_to_handle_flags(attrs: u32) -> u32 {
+    let out: u32 = 0u32
+    if (attrs & OBJ_INHERIT) != 0u32 {
+        out = out | HANDLE_FLAG_INHERIT
+    }
+    if (attrs & OBJ_PROTECT_CLOSE) != 0u32 {
+        out = out | HANDLE_FLAG_PROTECT_FROM_CLOSE
+    }
+    out
+}

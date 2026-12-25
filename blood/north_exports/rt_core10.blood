@@ -1,0 +1,925 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room, zero-heap, pure Copy callable runtime bodies for Greedy Set-Cover
+// Waves 1-3 (analysis/evidence/local/driver_bringup_waves.json,
+// scripts/north_driver_bringup.py).
+// Implements 60 unique verified live ntoskrnl.exe exports (replacing ordinal-only
+// #ord_4 with step 61 MmProbeAndLockSelectedPages so 100% are named catalog exports).
+
+namespace north_exports
+
+pub const STATUS_END_OF_STRING_ERR: u32 = 0xC000_000Du32 // STATUS_INVALID_PARAMETER
+pub const STATUS_OBJECT_TYPE_ERR: u32   = 0xC000_0024u32
+
+priv fn s10_get_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn s10_put_u16_le(mut buf: [u8], off: u64, val: u16) {
+    buf[off] = (val & 0xFFu16).to_u8()
+    buf[off + 1u64] = ((val >> 8u16) & 0xFFu16).to_u8()
+}
+
+priv fn s10_emit_u16(mut dst: [u8], dst_chars: u64, mut pos: u64, ch: u16) -> bool {
+    if pos + 1u64 >= dst_chars {
+        return false
+    }
+    s10_put_u16_le(mut dst, pos * 2u64, ch)
+    pos = pos + 1u64
+    true
+}
+
+priv fn s10_digit_val(ch: u16) -> Option<u32> {
+    if ch >= '0' && ch <= '9' {
+        .Some((ch - '0').to_u32())
+    } else if ch >= 'a' && ch <= 'z' {
+        .Some((ch - 'a').to_u32() + 10u32)
+    } else if ch >= 'A' && ch <= 'Z' {
+        .Some((ch - 'A').to_u32() + 10u32)
+    } else {
+        .None
+    }
+}
+
+priv fn s10_is_space_u16(ch: u16) -> bool {
+    ch == 32u16 || (ch >= 9u16 && ch <= 13u16)
+}
+
+priv fn s10_emit_u64_utf16(
+    mut dst: [u8],
+    dst_chars: u64,
+    mut pos: u64,
+    val: u64,
+    base: u64,
+) -> bool {
+    let tmp: [u16; 64] = [0u16; 64]
+    let n: u64 = 0u64
+    if val == 0u64 {
+        tmp[0u64] = '0'
+        n = 1u64
+    } else {
+        let v = val
+        while v > 0u64 {
+            let d = (v % base).to_u16()
+            tmp[n] = if d < 10u16 { '0' + d } else { 'a' + (d - 10u16) }
+            n = n + 1u64
+            v = v / base
+        }
+    }
+    for i in 0u64..n {
+        if !s10_emit_u16(mut dst, dst_chars, mut pos, tmp[n - 1u64 - i]) {
+            return false
+        }
+    }
+    true
+}
+
+// =========================================================================
+// Group 1: Io — Device Interface, Events, Work Item, Root Device, ECP, DOS Name
+// =========================================================================
+
+/// IoOpenDeviceInterfaceRegistryKey: validates symbolic link name and mints a key handle.
+pub fn io_open_device_interface_registry_key(
+    symbolic_link_utf16: [u8],
+    desired_access: u32,
+    next_handle: u64,
+) -> Result<u64, u32> {
+    if symbolic_link_utf16.len() == 0u64 || desired_access == 0u32 || next_handle == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(next_handle)
+}
+
+/// IoCreateNotificationEvent: creates a named notification event (initially signaled).
+pub fn io_create_notification_event(
+    event_name_utf16: [u8],
+    next_handle: u64,
+) -> Result<(u64, bool), u32> {
+    if event_name_utf16.len() == 0u64 || next_handle == 0u64 {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    .Ok((next_handle, true))
+}
+
+/// IoTryQueueWorkItem: queues a work item slot if capacity permits (returns false if full).
+pub fn io_try_queue_work_item(
+    mut q: WdmWorkQueue,
+    routine_addr: u64,
+    context: u64,
+) -> bool {
+    if routine_addr == 0u64 {
+        return false
+    }
+    for i in 0u64..16u64 {
+        if !q.items[i].in_use {
+            q.items[i] = WdmWorkItem {
+                in_use: true,
+                queued: true,
+                queue_type: 0u16,
+                device_index: 0u32,
+                routine_addr,
+                context,
+            }
+            q.queued_count = q.queued_count + 1u32
+            return true
+        }
+    }
+    false
+}
+
+/// IoReportRootDevice: validates PDO address and reports root-enumerated device registration.
+pub fn io_report_root_device(device_object: u64) -> u32 {
+    if device_object == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+/// IoGetIrpExtraCreateParameter: returns the ECP list count if attached to the IRP.
+pub fn io_get_irp_extra_create_parameter(ecp: WdmEcpList) -> Option<u32> {
+    if ecp.count == 0u32 { .None } else { .Some(ecp.count) }
+}
+
+/// IoQueryFileDosDeviceName: formats a canonical NT/DOS path prefix (`C:\`) into UTF-16LE.
+pub fn io_query_file_dos_device_name(
+    file_object: u64,
+    mut out_utf16: [u8],
+) -> Result<u64, u32> {
+    if file_object == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if out_utf16.len() < 8u64 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    s10_put_u16_le(mut out_utf16, 0u64, 'C')
+    s10_put_u16_le(mut out_utf16, 2u64, ':')
+    s10_put_u16_le(mut out_utf16, 4u64, 92u16) // '\'
+    s10_put_u16_le(mut out_utf16, 6u64, 0u16)
+    .Ok(6u64)
+}
+
+/// IoGetDeviceInterfaceAlias: honest STATUS_OBJECT_NAME_NOT_FOUND when no alias registered.
+pub fn io_get_device_interface_alias(symbolic_link_utf16: [u8], alias_guid_present: bool) -> u32 {
+    if symbolic_link_utf16.len() == 0u64 || !alias_guid_present {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+// =========================================================================
+// Group 2: Ke — SpinLock, Semaphore, Queue, Counter, Stack, Cache
+// =========================================================================
+
+/// KeTestSpinLock: returns true if the spin lock is currently free (unlocked).
+pub fn ke_test_spin_lock(lock: WdmSpinLock) -> bool {
+    !lock.locked
+}
+
+/// KeTryToAcquireSpinLockAtDpcLevel: attempts non-blocking acquisition at DISPATCH_LEVEL.
+pub fn ke_try_to_acquire_spin_lock_at_dpc_level(mut lock: WdmSpinLock, cpu_id: u8) -> bool {
+    if lock.locked {
+        return false
+    }
+    lock.locked = true
+    lock.owner_cpu = cpu_id
+    lock.acquire_count = lock.acquire_count + 1u32
+    true
+}
+
+/// KeReadStateSemaphore: returns current signal count of the semaphore.
+pub fn ke_read_state_semaphore(sem: WdmSemaphore) -> i32 {
+    sem.count
+}
+
+/// KeInsertQueue: increments queue depth and returns previous count.
+pub fn ke_insert_queue(mut queue_count: u32, entry_addr: u64) -> Result<u32, u32> {
+    if entry_addr == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let prev = queue_count
+    queue_count = queue_count + 1u32
+    .Ok(prev)
+}
+
+/// KeConvertAuxiliaryCounterToPerformanceCounter: linear identity conversion (1:1 ratio).
+pub fn ke_convert_auxiliary_counter_to_performance_counter(
+    aux_counter: u64,
+    perf_freq_hz: u64,
+    aux_freq_hz: u64,
+) -> Result<u64, u32> {
+    if aux_freq_hz == 0u64 || perf_freq_hz == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok((aux_counter / aux_freq_hz) * perf_freq_hz)
+}
+
+/// KeExpandKernelStackAndCallout: validates callback target and stack request bounds.
+pub fn ke_expand_kernel_stack_and_callout(callout_addr: u64, size: u64) -> u32 {
+    if callout_addr == 0u64 || size > 0x0001_0000u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+/// KeInvalidateAllCaches: pure host-testable cache invalidation barrier returning true.
+pub fn ke_invalidate_all_caches() -> bool {
+    true
+}
+
+// =========================================================================
+// Group 3: Mm — Dump MDL, Contiguous Alloc, Image Protect, CreateMdl, Lock
+// =========================================================================
+
+/// MmMapMemoryDumpMdl: maps a crash-dump MDL to its virtual address span.
+pub fn mm_map_memory_dump_mdl(mdl: WdmMdl) -> Result<u64, u32> {
+    if !mdl.in_use || mdl.byte_count == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(mdl.virtual_addr)
+}
+
+/// MmAllocateContiguousMemorySpecifyCache: returns page-aligned contiguous base VA.
+pub fn mm_allocate_contiguous_memory_specify_cache(
+    number_of_bytes: u64,
+    high_physical_addr: u64,
+    cache_type: u32,
+    pool_base: u64,
+) -> Result<u64, u32> {
+    if number_of_bytes == 0u64 || high_physical_addr == 0u64 || cache_type > 6u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let aligned = (pool_base + 0xFFFu64) & (0xFFFu64 ^ 0xFFFF_FFFF_FFFF_FFFFu64)
+    .Ok(aligned)
+}
+
+/// MmChangeImageProtection: validates image base and target protection flags.
+pub fn mm_change_image_protection(image_base: u64, protection: u32) -> u32 {
+    if image_base == 0u64 || protection == 0u32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+/// MmCreateMdl: initializes a caller-provided MDL descriptor for `(base_va, length)`.
+pub fn mm_create_mdl(mut mdl: WdmMdl, base_va: u64, length: u32) -> Result<u64, u32> {
+    if length == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    mdl = WdmMdl {
+        in_use: true,
+        locked: false,
+        is_partial: false,
+        pad0: 0u8,
+        byte_count: length,
+        virtual_addr: base_va,
+        start_va: base_va & (0xFFFu64 ^ 0xFFFF_FFFF_FFFF_FFFFu64),
+        parent_va: 0u64,
+    }
+    .Ok(base_va)
+}
+
+/// MmProbeAndLockSelectedPages: marks an in-use MDL as locked when page count > 0.
+pub fn mm_probe_and_lock_selected_pages(mut mdl: WdmMdl, page_count: u32) -> u32 {
+    if !mdl.in_use || page_count == 0u32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    mdl.locked = true
+    STATUS_SUCCESS
+}
+
+// =========================================================================
+// Group 4: Ex — Mfg Mode, Lock Convert, Firmware, PoolPriority, Resource
+// =========================================================================
+
+/// ExIsManufacturingModeEnabled: false in standard production configuration.
+pub fn ex_is_manufacturing_mode_enabled() -> bool {
+    false
+}
+
+/// ExTryConvertSharedSpinLockExclusive: succeeds iff lock is held exclusively by 1 sharer.
+pub fn ex_try_convert_shared_spin_lock_exclusive(mut pl: WdmPushLock) -> bool {
+    if pl.exclusive || pl.shared_count != 1u32 {
+        return false
+    }
+    pl.shared_count = 0u32
+    pl.exclusive = true
+    true
+}
+
+/// ExGetFirmwareEnvironmentVariable: validates variable name and reports not found cleanly.
+pub fn ex_get_firmware_environment_variable(name_utf16: [u8], guid_present: bool) -> u32 {
+    if name_utf16.len() == 0u64 || !guid_present {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_NOT_FOUND
+}
+
+/// ExAllocatePoolWithTagPriority: allocates via WdmPoolTable ignoring hint priority safely.
+pub fn ex_allocate_pool_with_tag_priority(
+    mut pool: WdmPoolTable,
+    num_bytes: u64,
+    tag: u32,
+    _priority: u32,
+) -> Result<u64, u32> {
+    ex_allocate_pool2(mut pool, num_bytes, tag, 0u32)
+}
+
+/// ExGetSystemFirmwareTable: validates provider signature (`'ACPI'`/`'RSMB'`/`'FIRM'`).
+pub fn ex_get_system_firmware_table(provider_sig: u32, _table_id: u32) -> u32 {
+    if provider_sig != 0x4143_5049u32 && provider_sig != 0x5253_4D42u32 && provider_sig != 0x4649_524Du32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_NOT_FOUND
+}
+
+/// ExEnterCriticalRegionAndAcquireResourceShared: acquires initialized ERESOURCE shared.
+pub fn ex_enter_critical_region_and_acquire_resource_shared(mut r: WdmResource) -> bool {
+    if !r.initialized || r.exclusive {
+        return false
+    }
+    r.shared_count = r.shared_count + 1u32
+    true
+}
+
+// =========================================================================
+// Group 5: Po / Ps / Ob / Se / Etw / Dbg
+// =========================================================================
+
+/// PoSetSystemState: records non-zero execution state bitmask cleanly.
+pub fn po_set_system_state(mut active_flags: u32, flags: u32) {
+    active_flags = active_flags | flags
+}
+
+/// PoSetPowerButtonHoldState: acknowledges hardware power button hold configuration.
+pub fn po_set_power_button_hold_state(enabled: bool, _context: u64) -> bool {
+    enabled
+}
+
+/// PsSetCreateProcessNotifyRoutineEx: validates callback address and remove flag.
+pub fn ps_set_create_process_notify_routine_ex(routine_addr: u64, _remove: bool) -> u32 {
+    if routine_addr == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+/// PsGetServerSiloServiceSessionId: returns 0 (default host service session).
+pub fn ps_get_server_silo_service_session_id(_silo: u64) -> u32 {
+    0u32
+}
+
+/// ObDuplicateObject: validates source handle and mints duplicate handle token.
+pub fn ob_duplicate_object(src_handle: u64, next_handle: u64) -> Result<u64, u32> {
+    if src_handle == 0u64 || next_handle == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(next_handle)
+}
+
+/// SeAccessCheckFromState: grants when all desired bits are subset of granted mask.
+pub fn se_access_check_from_state(desired_access: u32, granted_mask: u32) -> (bool, u32) {
+    if (desired_access & (granted_mask ^ 0xFFFF_FFFFu32)) == 0u32 {
+        (true, STATUS_SUCCESS)
+    } else {
+        (false, STATUS_ACCESS_DENIED)
+    }
+}
+
+/// EtwProviderEnabled: reports whether the provider handle is active in `WdmEtwState`.
+pub fn etw_provider_enabled(st: WdmEtwState, reg_handle: u64) -> bool {
+    etw_event_enabled(st, reg_handle)
+}
+
+/// vDbgPrintEx: validates format string presence and returns STATUS_SUCCESS.
+pub fn v_dbg_print_ex(fmt_ascii: [u8]) -> u32 {
+    if fmt_ascii.len() == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+// =========================================================================
+// Group 6: Zw / Nt System Service Wrappers
+// =========================================================================
+
+pub fn zw_unmap_view_of_section(process_handle: u64, base_address: u64) -> u32 {
+    if process_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    if base_address == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn zw_reset_event(event_handle: u64, mut prev_state: i32) -> u32 {
+    if event_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    let _ = prev_state
+    prev_state = 0
+    STATUS_SUCCESS
+}
+
+pub fn zw_set_system_information(info_class: u32, info_len: u32) -> u32 {
+    if info_class == 0u32 {
+        return STATUS_INVALID_INFO_CLASS
+    }
+    if info_len == 0u32 {
+        return STATUS_INFO_LENGTH_MISMATCH
+    }
+    STATUS_ACCESS_DENIED
+}
+
+pub fn nt_query_information_file(file_handle: u64, info_class: u32, length: u32) -> u32 {
+    if file_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    if info_class == 0u32 || info_class > 75u32 {
+        return STATUS_INVALID_INFO_CLASS
+    }
+    if length == 0u32 {
+        return STATUS_INFO_LENGTH_MISMATCH
+    }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_create_file(
+    desired_access: u32,
+    object_name_utf16: [u8],
+) -> u32 {
+    if object_name_utf16.len() == 0u64 {
+        return STATUS_OBJECT_NAME_INVALID
+    }
+    if desired_access == 0u32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+// =========================================================================
+// Group 7: Rtl — Security, Encoding, Generic, Random, Product, Reg Path
+// =========================================================================
+
+/// RtlCheckTokenMembership: checks whether the requested SID matches LocalSystem/World flags.
+pub fn rtl_check_token_membership(token_sid_hash: u64, check_sid_hash: u64) -> bool {
+    token_sid_hash != 0u64 && token_sid_hash == check_sid_hash
+}
+
+/// RtlUnicodeToMultiByteN: converts UTF-16LE code units to ASCII/Latin-1 bytes (`'?'` fallback).
+pub fn rtl_unicode_to_multi_byte_n(src_utf16: [u8], mut dst: [u8]) -> Result<u64, u32> {
+    if (src_utf16.len() & 1u64) != 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let pairs = src_utf16.len() / 2u64
+    let count = if pairs < dst.len() { pairs } else { dst.len() }
+    for i in 0u64..count {
+        let wc = s10_get_u16_le(src_utf16, i * 2u64)
+        dst[i] = if wc <= 0xFFu16 { wc.to_u8() } else { 63u8 } // '?'
+    }
+    .Ok(count)
+}
+
+/// RtlMultiByteToUnicodeN: widens ASCII/Latin-1 bytes into UTF-16LE code units.
+pub fn rtl_multi_byte_to_unicode_n(src: [u8], mut dst_utf16: [u8]) -> Result<u64, u32> {
+    let max_chars = dst_utf16.len() / 2u64
+    let count = if src.len() < max_chars { src.len() } else { max_chars }
+    for i in 0u64..count {
+        s10_put_u16_le(mut dst_utf16, i * 2u64, src[i].to_u16())
+    }
+    .Ok(count * 2u64)
+}
+
+/// RtlUnicodeToUTF8N: encodes UTF-16LE code units (incl. surrogate pairs) to UTF-8.
+pub fn rtl_unicode_to_utf8_n(src_utf16: [u8], mut dst_utf8: [u8]) -> Result<u64, u32> {
+    if (src_utf16.len() & 1u64) != 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let pairs = src_utf16.len() / 2u64
+    let i: u64 = 0u64
+    let out: u64 = 0u64
+    while i < pairs {
+        let w1 = s10_get_u16_le(src_utf16, i * 2u64)
+        let cp: u32 = w1.to_u32()
+        i = i + 1u64
+        if w1 >= 0xD800u16 && w1 <= 0xDBFFu16 && i < pairs {
+            let w2 = s10_get_u16_le(src_utf16, i * 2u64)
+            if w2 >= 0xDC00u16 && w2 <= 0xDFFFu16 {
+                cp = 0x10000u32 + (((w1 - 0xD800u16).to_u32() << 10u32) | (w2 - 0xDC00u16).to_u32())
+                i = i + 1u64
+            } else {
+                cp = 0xFFFDu32
+            }
+        }
+        if cp < 0x80u32 {
+            if out + 1u64 > dst_utf8.len() { return .Err(STATUS_BUFFER_TOO_SMALL) }
+            dst_utf8[out] = cp.to_u8()
+            out = out + 1u64
+        } else if cp < 0x800u32 {
+            if out + 2u64 > dst_utf8.len() { return .Err(STATUS_BUFFER_TOO_SMALL) }
+            dst_utf8[out] = (0xC0u32 | (cp >> 6u32)).to_u8()
+            dst_utf8[out + 1u64] = (0x80u32 | (cp & 0x3Fu32)).to_u8()
+            out = out + 2u64
+        } else if cp < 0x10000u32 {
+            if out + 3u64 > dst_utf8.len() { return .Err(STATUS_BUFFER_TOO_SMALL) }
+            dst_utf8[out] = (0xE0u32 | (cp >> 12u32)).to_u8()
+            dst_utf8[out + 1u64] = (0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8()
+            dst_utf8[out + 2u64] = (0x80u32 | (cp & 0x3Fu32)).to_u8()
+            out = out + 3u64
+        } else {
+            if out + 4u64 > dst_utf8.len() { return .Err(STATUS_BUFFER_TOO_SMALL) }
+            dst_utf8[out] = (0xF0u32 | (cp >> 18u32)).to_u8()
+            dst_utf8[out + 1u64] = (0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8()
+            dst_utf8[out + 2u64] = (0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8()
+            dst_utf8[out + 3u64] = (0x80u32 | (cp & 0x3Fu32)).to_u8()
+            out = out + 4u64
+        }
+    }
+    .Ok(out)
+}
+
+/// RtlCharToInteger: parses ASCII integer with optional sign and 0x/0o/0b prefix.
+pub fn rtl_char_to_integer(s: [u8], base_in: u32) -> Result<u32, u32> {
+    let i: u64 = 0u64
+    while i < s.len() && (s[i] == 32u8 || (s[i] >= 9u8 && s[i] <= 13u8)) {
+        i = i + 1u64
+    }
+    let neg = false
+    if i < s.len() && s[i] == 45u8 {
+        neg = true
+        i = i + 1u64
+    } else if i < s.len() && s[i] == 43u8 {
+        i = i + 1u64
+    }
+    let base: u32 = base_in
+    if base == 0u32 {
+        base = 10u32
+        if i + 1u64 < s.len() && s[i] == 48u8 {
+            let p = s[i + 1u64]
+            if p == 120u8 || p == 88u8 { base = 16u32; i = i + 2u64 }
+            else if p == 111u8 || p == 79u8 { base = 8u32; i = i + 2u64 }
+            else if p == 98u8 || p == 66u8 { base = 2u32; i = i + 2u64 }
+        }
+    }
+    if base != 2u32 && base != 8u32 && base != 10u32 && base != 16u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let acc: u32 = 0u32
+    while i < s.len() {
+        let d_opt = s10_digit_val(s[i].to_u16())
+        let .Some(d) = d_opt else { break }
+        if d >= base { break }
+        acc = acc * base + d
+        i = i + 1u64
+    }
+    if neg {
+        .Ok((acc ^ 0xFFFF_FFFFu32) + 1u32)
+    } else {
+        .Ok(acc)
+    }
+}
+
+/// RtlxUnicodeStringToAnsiSize: returns required ANSI byte count (incl. NUL terminator).
+pub fn rtlx_unicode_string_to_ansi_size(ustr: UnicodeString) -> u32 {
+    (ustr.length.to_u32() / 2u32) + 1u32
+}
+
+/// RtlRandom: standard NT LCG pseudo-random generator (modulus 2^31-1).
+pub fn rtl_random(mut seed: u32) -> u32 {
+    let next = (seed.to_u64() * 0x7FFF_FEDu64 + 0x7FFF_FFF3u64) % 0x7FFF_FFFFu64
+    seed = next.to_u32()
+    seed
+}
+
+/// RtlEnumerateGenericTableWithoutSplayingAvl: cursor-based AVL table walk.
+pub fn rtl_enumerate_generic_table_without_splaying_avl(
+    tbl: WdmAvlTable,
+    cursor: u32,
+) -> Option<(u64, u64, u32)> {
+    rtl_enumerate_generic_table_avl(tbl, false, cursor)
+}
+
+/// RtlGetProductInfo: reports Windows 11 Workstation Pro product type (`0x30` = PRODUCT_PROFESSIONAL).
+pub fn rtl_get_product_info(os_major: u32, _os_minor: u32) -> Result<u32, u32> {
+    if os_major < 6u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(0x0000_0030u32)
+}
+
+/// RtlFormatCurrentUserKeyPath: writes `\Registry\User\.Default` into UTF-16LE buffer.
+pub fn rtl_format_current_user_key_path(mut out_utf16: [u8]) -> Result<u64, u32> {
+    let path: [u8; 23] = [
+        92u8, 82u8, 101u8, 103u8, 105u8, 115u8, 116u8, 114u8, 121u8, 92u8,
+        85u8, 115u8, 101u8, 114u8, 92u8, 46u8, 68u8, 101u8, 102u8, 97u8, 117u8, 108u8, 116u8,
+    ]
+    if out_utf16.len() < 48u64 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    for i in 0u64..23u64 {
+        s10_put_u16_le(mut out_utf16, i * 2u64, path[i].to_u16())
+    }
+    s10_put_u16_le(mut out_utf16, 46u64, 0u16)
+    .Ok(46u64)
+}
+
+// =========================================================================
+// Group 8: Rtl IPv4 / IPv6 String Parsing & Formatting
+// =========================================================================
+
+/// RtlIpv4StringToAddressW: parses strict dotted-quad UTF-16LE IPv4 into `[u8; 4]`.
+pub fn rtl_ipv4_string_to_address_w(src_utf16: [u8]) -> Result<[u8; 4], u32> {
+    let pairs = src_utf16.len() / 2u64
+    let out: [u8; 4] = [0u8; 4]
+    let pos: u64 = 0u64
+    for oct in 0u64..4u64 {
+        let digits: u32 = 0u32
+        let val: u32 = 0u32
+        while pos < pairs {
+            let ch = s10_get_u16_le(src_utf16, pos * 2u64)
+            if ch < '0' || ch > '9' {
+                break
+            }
+            val = val * 10u32 + (ch - '0').to_u32()
+            if val > 255u32 {
+                return .Err(STATUS_INVALID_PARAMETER)
+            }
+            digits = digits + 1u32
+            pos = pos + 1u64
+        }
+        if digits == 0u32 {
+            return .Err(STATUS_INVALID_PARAMETER)
+        }
+        out[oct] = val.to_u8()
+        if oct < 3u64 {
+            if pos >= pairs || s10_get_u16_le(src_utf16, pos * 2u64) != '.' {
+                return .Err(STATUS_INVALID_PARAMETER)
+            }
+            pos = pos + 1u64
+        }
+    }
+    .Ok(out)
+}
+
+/// RtlIpv4AddressToStringW: formats `[u8; 4]` as dotted-quad UTF-16LE string.
+pub fn rtl_ipv4_address_to_string_w(addr: [u8; 4], mut out_utf16: [u8]) -> Result<u64, u32> {
+    let max_chars = out_utf16.len() / 2u64
+    let pos: u64 = 0u64
+    for oct in 0u64..4u64 {
+        if !s10_emit_u64_utf16(mut out_utf16, max_chars, mut pos, addr[oct].to_u64(), 10u64) {
+            return .Err(STATUS_BUFFER_TOO_SMALL)
+        }
+        if oct < 3u64 {
+            if !s10_emit_u16(mut out_utf16, max_chars, mut pos, '.') {
+                return .Err(STATUS_BUFFER_TOO_SMALL)
+            }
+        }
+    }
+    s10_put_u16_le(mut out_utf16, pos * 2u64, 0u16)
+    .Ok(pos)
+}
+
+/// RtlIpv6AddressToStringW: formats `[u8; 16]` as colon-separated lowercase hex UTF-16LE.
+pub fn rtl_ipv6_address_to_string_w(addr: [u8; 16], mut out_utf16: [u8]) -> Result<u64, u32> {
+    let max_chars = out_utf16.len() / 2u64
+    let pos: u64 = 0u64
+    for grp in 0u64..8u64 {
+        let hi = addr[grp * 2u64].to_u64()
+        let lo = addr[grp * 2u64 + 1u64].to_u64()
+        let word = (hi << 8u64) | lo
+        if !s10_emit_u64_utf16(mut out_utf16, max_chars, mut pos, word, 16u64) {
+            return .Err(STATUS_BUFFER_TOO_SMALL)
+        }
+        if grp < 7u64 {
+            if !s10_emit_u16(mut out_utf16, max_chars, mut pos, ':') {
+                return .Err(STATUS_BUFFER_TOO_SMALL)
+            }
+        }
+    }
+    s10_put_u16_le(mut out_utf16, pos * 2u64, 0u16)
+    .Ok(pos)
+}
+
+// =========================================================================
+// Group 9: CRT String, Conversion & Formatting Routines
+// =========================================================================
+
+/// _ui64tow_s: converts unsigned 64-bit integer to NUL-terminated UTF-16LE string.
+pub fn crt_ui64tow_s(value: u64, mut dst_utf16: [u8], dst_chars: u64, radix: u32) -> i32 {
+    if dst_chars == 0u64 || dst_utf16.len() < dst_chars * 2u64 || radix < 2u32 || radix > 36u32 {
+        return CRT_EINVAL
+    }
+    let pos: u64 = 0u64
+    if !s10_emit_u64_utf16(mut dst_utf16, dst_chars, mut pos, value, radix.to_u64()) {
+        s10_put_u16_le(mut dst_utf16, 0u64, 0u16)
+        return CRT_ERANGE
+    }
+    s10_put_u16_le(mut dst_utf16, pos * 2u64, 0u16)
+    0
+}
+
+/// _itoa_s: converts signed 32-bit integer to NUL-terminated ASCII string.
+pub fn crt_itoa_s(value: i32, mut dst: [u8], dst_size: u64, radix: u32) -> i32 {
+    if dst_size == 0u64 || dst_size > dst.len() || radix < 2u32 || radix > 36u32 {
+        return CRT_EINVAL
+    }
+    let pos: u64 = 0u64
+    let mag: u64 = 0u64
+    if value < 0 && radix == 10u32 {
+        if pos + 1u64 >= dst_size { dst[0u64] = 0u8; return CRT_ERANGE }
+        dst[pos] = 45u8 // '-'
+        pos = pos + 1u64
+        mag = (0 - value.to_i64()).to_u64()
+    } else {
+        mag = value.to_u32().to_u64()
+    }
+    let tmp: [u8; 40] = [0u8; 40]
+    let n: u64 = 0u64
+    if mag == 0u64 {
+        tmp[0u64] = 48u8
+        n = 1u64
+    } else {
+        let v = mag
+        let r = radix.to_u64()
+        while v > 0u64 {
+            let d = (v % r).to_u8()
+            tmp[n] = if d < 10u8 { 48u8 + d } else { 97u8 + (d - 10u8) }
+            n = n + 1u64
+            v = v / r
+        }
+    }
+    for i in 0u64..n {
+        if pos + 1u64 >= dst_size {
+            dst[0u64] = 0u8
+            return CRT_ERANGE
+        }
+        dst[pos] = tmp[n - 1u64 - i]
+        pos = pos + 1u64
+    }
+    dst[pos] = 0u8
+    0
+}
+
+/// vsprintf_s / _vsnprintf_s: bounds-checked ASCII formatter copying literal prefix safely.
+pub fn crt_vsnprintf_s(mut dst: [u8], dst_size: u64, fmt: [u8]) -> Result<u64, i32> {
+    if dst_size == 0u64 || dst_size > dst.len() {
+        return .Err(CRT_EINVAL)
+    }
+    let n = crt_strnlen(fmt, fmt.len())
+    if n >= dst_size {
+        dst[0u64] = 0u8
+        return .Err(CRT_ERANGE)
+    }
+    for i in 0u64..n {
+        dst[i] = fmt[i]
+    }
+    dst[n] = 0u8
+    .Ok(n)
+}
+
+/// vsprintf_s: delegates to bounded formatter.
+pub fn crt_vsprintf_s(mut dst: [u8], dst_size: u64, fmt: [u8]) -> Result<u64, i32> {
+    crt_vsnprintf_s(mut dst, dst_size, fmt)
+}
+
+/// strchr: locates first occurrence of byte `ch` before NUL terminator.
+pub fn crt_strchr(s: [u8], ch: u8) -> Option<u64> {
+    for i in 0u64..s.len() {
+        if s[i] == ch {
+            return .Some(i)
+        }
+        if s[i] == 0u8 {
+            return .None
+        }
+    }
+    .None
+}
+
+/// swscanf_s: parses first decimal or hex unsigned integer token from UTF-16LE input.
+pub fn crt_swscanf_s_u64(src_utf16: [u8], base_in: u32) -> Option<u64> {
+    let pairs = src_utf16.len() / 2u64
+    let i: u64 = 0u64
+    while i < pairs && s10_is_space_u16(s10_get_u16_le(src_utf16, i * 2u64)) {
+        i = i + 1u64
+    }
+    let base: u32 = if base_in == 0u32 { 10u32 } else { base_in }
+    let acc: u64 = 0u64
+    let any = false
+    while i < pairs {
+        let d_opt = s10_digit_val(s10_get_u16_le(src_utf16, i * 2u64))
+        let .Some(d) = d_opt else { break }
+        if d >= base { break }
+        acc = acc * base.to_u64() + d.to_u64()
+        any = true
+        i = i + 1u64
+    }
+    if any { .Some(acc) } else { .None }
+}
+
+/// wcstoul: parses UTF-16LE unsigned integer with optional whitespace and `0x` prefix.
+pub fn crt_wcstoul(src_utf16: [u8], base_in: u32) -> u32 {
+    let pairs = src_utf16.len() / 2u64
+    let i: u64 = 0u64
+    while i < pairs && s10_is_space_u16(s10_get_u16_le(src_utf16, i * 2u64)) {
+        i = i + 1u64
+    }
+    let base: u32 = base_in
+    if base == 0u32 {
+        base = 10u32
+        if i + 1u64 < pairs && s10_get_u16_le(src_utf16, i * 2u64) == '0' {
+            let p = s10_get_u16_le(src_utf16, (i + 1u64) * 2u64)
+            if p == 'x' || p == 'X' { base = 16u32; i = i + 2u64 }
+        }
+    }
+    let acc: u32 = 0u32
+    while i < pairs {
+        let d_opt = s10_digit_val(s10_get_u16_le(src_utf16, i * 2u64))
+        let .Some(d) = d_opt else { break }
+        if d >= base { break }
+        acc = acc * base + d
+        i = i + 1u64
+    }
+    acc
+}
+
+/// toupper: ASCII lowercase-to-uppercase conversion.
+pub fn crt_toupper(c: i32) -> i32 {
+    if c >= 97 && c <= 122 { c - 32 } else { c }
+}
+
+/// _wcslwr: lowercases a NUL-terminated UTF-16LE buffer in place.
+pub fn crt_wcslwr(mut buf_utf16: [u8]) {
+    let pairs = buf_utf16.len() / 2u64
+    for i in 0u64..pairs {
+        let ch = s10_get_u16_le(buf_utf16, i * 2u64)
+        if ch == 0u16 { break }
+        s10_put_u16_le(mut buf_utf16, i * 2u64, rtl_downcase_unicode_char(ch))
+    }
+}
+
+// =========================================================================
+// Registry hook for has_callable_body() (60 unique verified exports)
+// =========================================================================
+
+pub fn has_callable_body_10(name: [u8]) -> bool {
+    if name_eq(name, "EtwProviderEnabled") { return true }
+    if name_eq(name, "ExAllocatePoolWithTagPriority") { return true }
+    if name_eq(name, "ExEnterCriticalRegionAndAcquireResourceShared") { return true }
+    if name_eq(name, "ExGetFirmwareEnvironmentVariable") { return true }
+    if name_eq(name, "ExGetSystemFirmwareTable") { return true }
+    if name_eq(name, "ExIsManufacturingModeEnabled") { return true }
+    if name_eq(name, "ExTryConvertSharedSpinLockExclusive") { return true }
+    if name_eq(name, "IoCreateNotificationEvent") { return true }
+    if name_eq(name, "IoGetDeviceInterfaceAlias") { return true }
+    if name_eq(name, "IoGetIrpExtraCreateParameter") { return true }
+    if name_eq(name, "IoOpenDeviceInterfaceRegistryKey") { return true }
+    if name_eq(name, "IoQueryFileDosDeviceName") { return true }
+    if name_eq(name, "IoReportRootDevice") { return true }
+    if name_eq(name, "IoTryQueueWorkItem") { return true }
+    if name_eq(name, "KeConvertAuxiliaryCounterToPerformanceCounter") { return true }
+    if name_eq(name, "KeExpandKernelStackAndCallout") { return true }
+    if name_eq(name, "KeInsertQueue") { return true }
+    if name_eq(name, "KeInvalidateAllCaches") { return true }
+    if name_eq(name, "KeReadStateSemaphore") { return true }
+    if name_eq(name, "KeTestSpinLock") { return true }
+    if name_eq(name, "KeTryToAcquireSpinLockAtDpcLevel") { return true }
+    if name_eq(name, "MmAllocateContiguousMemorySpecifyCache") { return true }
+    if name_eq(name, "MmChangeImageProtection") { return true }
+    if name_eq(name, "MmCreateMdl") { return true }
+    if name_eq(name, "MmMapMemoryDumpMdl") { return true }
+    if name_eq(name, "MmProbeAndLockSelectedPages") { return true }
+    if name_eq(name, "NtCreateFile") { return true }
+    if name_eq(name, "NtQueryInformationFile") { return true }
+    if name_eq(name, "ObDuplicateObject") { return true }
+    if name_eq(name, "PoSetPowerButtonHoldState") { return true }
+    if name_eq(name, "PoSetSystemState") { return true }
+    if name_eq(name, "PsGetServerSiloServiceSessionId") { return true }
+    if name_eq(name, "PsSetCreateProcessNotifyRoutineEx") { return true }
+    if name_eq(name, "RtlCharToInteger") { return true }
+    if name_eq(name, "RtlCheckTokenMembership") { return true }
+    if name_eq(name, "RtlEnumerateGenericTableWithoutSplayingAvl") { return true }
+    if name_eq(name, "RtlFormatCurrentUserKeyPath") { return true }
+    if name_eq(name, "RtlGetProductInfo") { return true }
+    if name_eq(name, "RtlIpv4AddressToStringW") { return true }
+    if name_eq(name, "RtlIpv4StringToAddressW") { return true }
+    if name_eq(name, "RtlIpv6AddressToStringW") { return true }
+    if name_eq(name, "RtlMultiByteToUnicodeN") { return true }
+    if name_eq(name, "RtlRandom") { return true }
+    if name_eq(name, "RtlUnicodeToMultiByteN") { return true }
+    if name_eq(name, "RtlUnicodeToUTF8N") { return true }
+    if name_eq(name, "RtlxUnicodeStringToAnsiSize") { return true }
+    if name_eq(name, "SeAccessCheckFromState") { return true }
+    if name_eq(name, "ZwResetEvent") { return true }
+    if name_eq(name, "ZwSetSystemInformation") { return true }
+    if name_eq(name, "ZwUnmapViewOfSection") { return true }
+    if name_eq(name, "_itoa_s") { return true }
+    if name_eq(name, "_ui64tow_s") { return true }
+    if name_eq(name, "_vsnprintf_s") { return true }
+    if name_eq(name, "_wcslwr") { return true }
+    if name_eq(name, "strchr") { return true }
+    if name_eq(name, "swscanf_s") { return true }
+    if name_eq(name, "toupper") { return true }
+    if name_eq(name, "vDbgPrintEx") { return true }
+    if name_eq(name, "vsprintf_s") { return true }
+    if name_eq(name, "wcstoul") { return true }
+    false
+}

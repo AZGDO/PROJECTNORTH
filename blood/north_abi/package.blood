@@ -1,0 +1,4 @@
+Package {
+    name: "north_abi"
+    version: "0.1.0"
+}

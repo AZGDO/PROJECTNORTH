@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// VirtIO 1.x network device header (@repr(C, nopad), 12 B) and RX/TX
+// split-virtqueue descriptor helpers. Zero heap, pure Copy.
+
+namespace north_drv
+
+pub const VIRTIO_NET_HDR_SIZE: u64 = 12u64
+pub const VIRTIO_NET_MAX_MTU: u32 = 1514u32
+
+// VirtIO-net header flags
+pub const VIRTIO_NET_HDR_F_NEEDS_CSUM: u8 = 1u8
+pub const VIRTIO_NET_HDR_F_DATA_VALID: u8 = 2u8
+pub const VIRTIO_NET_HDR_F_RSC_INFO: u8 = 4u8
+
+// VirtIO-net GSO types
+pub const VIRTIO_NET_HDR_GSO_NONE: u8 = 0u8
+pub const VIRTIO_NET_HDR_GSO_TCPV4: u8 = 1u8
+pub const VIRTIO_NET_HDR_GSO_UDP: u8 = 3u8
+pub const VIRTIO_NET_HDR_GSO_TCPV6: u8 = 4u8
+
+/// VirtIO 1.x network packet header (exact 12-byte ABI layout per VirtIO spec v1.2 §5.1.6).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct VirtioNetHdr {
+    pub flags: u8
+    pub gso_type: u8
+    pub hdr_len: u16
+    pub gso_size: u16
+    pub csum_start: u16
+    pub csum_offset: u16
+    pub num_buffers: u16
+}
+
+pub fn VirtioNetHdr.tx_plain() -> VirtioNetHdr {
+    VirtioNetHdr {
+        flags: 0u8,
+        gso_type: VIRTIO_NET_HDR_GSO_NONE,
+        hdr_len: 0u16,
+        gso_size: 0u16,
+        csum_start: 0u16,
+        csum_offset: 0u16,
+        num_buffers: 0u16,
+    }
+}
+
+pub fn VirtioNetHdr.rx_empty() -> VirtioNetHdr {
+    VirtioNetHdr.tx_plain()
+}
+
+/// Queue a 2-descriptor TX chain (device-readable VirtioNetHdr 12 B -> payload frame).
+/// Returns the head descriptor index queued into `avail_ring`.
+@overflow(wrap)
+pub fn virtio_net_submit_tx(
+    mut q: VirtqState,
+    hdr_addr: u64,
+    frame_addr: u64,
+    frame_len: u32,
+) -> Result<u16, u32> {
+    if hdr_addr == 0u64 || frame_addr == 0u64 || frame_len == 0u32 || frame_len > 65535u32 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let d0: u16 = q.alloc_desc()?
+    let d1: u16 = match q.alloc_desc() {
+        .Ok(d) => d
+        .Err(e) => {
+            let _ = q.free_desc(d0)
+            return .Err(e)
+        }
+    }
+    q.desc[d0.to_u64()] = VirtqDesc {
+        addr: hdr_addr,
+        len: VIRTIO_NET_HDR_SIZE.to_u32(),
+        flags: VIRTQ_DESC_F_NEXT,
+        next: d1,
+    }
+    q.desc[d1.to_u64()] = VirtqDesc {
+        addr: frame_addr,
+        len: frame_len,
+        flags: 0u16,
+        next: 0u16,
+    }
+    let slot: u64 = (q.avail_idx % 16u16).to_u64()
+    q.avail_ring[slot] = d0
+    q.avail_idx = q.avail_idx + 1u16
+    q.pending_count = q.pending_count + 1u16
+    .Ok(d0)
+}
+
+/// Post a 2-descriptor RX buffer chain (device-writable VirtioNetHdr 12 B -> frame buffer).
+/// Returns the head descriptor index queued into `avail_ring`.
+@overflow(wrap)
+pub fn virtio_net_post_rx(
+    mut q: VirtqState,
+    hdr_addr: u64,
+    buf_addr: u64,
+    buf_len: u32,
+) -> Result<u16, u32> {
+    if hdr_addr == 0u64 || buf_addr == 0u64 || buf_len < 60u32 || buf_len > 65535u32 {
+        return .Err(DRV_STATUS_INVALID_PARAM)
+    }
+    let d0: u16 = q.alloc_desc()?
+    let d1: u16 = match q.alloc_desc() {
+        .Ok(d) => d
+        .Err(e) => {
+            let _ = q.free_desc(d0)
+            return .Err(e)
+        }
+    }
+    q.desc[d0.to_u64()] = VirtqDesc {
+        addr: hdr_addr,
+        len: VIRTIO_NET_HDR_SIZE.to_u32(),
+        flags: VIRTQ_DESC_F_NEXT | VIRTQ_DESC_F_WRITE,
+        next: d1,
+    }
+    q.desc[d1.to_u64()] = VirtqDesc {
+        addr: buf_addr,
+        len: buf_len,
+        flags: VIRTQ_DESC_F_WRITE,
+        next: 0u16,
+    }
+    let slot: u64 = (q.avail_idx % 16u16).to_u64()
+    q.avail_ring[slot] = d0
+    q.avail_idx = q.avail_idx + 1u16
+    q.pending_count = q.pending_count + 1u16
+    .Ok(d0)
+}

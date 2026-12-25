@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Windows WDK Memory Descriptor List (MDL) foundation.
+// Models IoAllocateMdl, MmBuildMdlForNonPagedPool, MmProbeAndLockPages,
+// MmUnlockPages, MmGetSystemAddressForMdlSafe, MmGetMdlByteCount/Offset,
+// and IoFreeMdl with PFN reference counting and transactional rollback.
+//
+// Zero-heap, pure Copy, freestanding-friendly leaf module.
+// Does NOT alter VirtualMemoryTable or AddressSpace struct layouts/sizes.
+
+namespace north_mm
+
+pub const MDL_MAX_COUNT: u64 = 16
+pub const MDL_MAX_PFNS: u64 = 16
+pub const MDL_SYSTEM_VA_BASE: u64 = 0xFFFF_F880_0000_0000
+pub const MDL_SYSTEM_VA_LIMIT: u64 = 0xFFFF_FFFF_FFFF_F000
+
+// WDK MDL flag bits.
+pub const MDL_MAPPED_TO_SYSTEM_VA: u16 = 0x0001
+pub const MDL_PAGES_LOCKED: u16 = 0x0002
+pub const MDL_SOURCE_IS_NONPAGED_POOL: u16 = 0x0004
+pub const MDL_PARTIAL: u16 = 0x0010
+pub const MDL_IO_SPACE: u16 = 0x0040
+pub const MDL_WRITE_OPERATION: u16 = 0x0200
+
+@derive(Copy, Eq)
+pub struct Mdl {
+    pub id: u32
+    pub next_id: u32
+    pub flags: u16
+    pub byte_offset: u16
+    pub byte_count: u32
+    pub start_va: u64
+    pub mapped_system_va: u64
+    pub pfn_count: u32
+    pub used: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub pfns: [u64; 16]
+}
+
+fn empty_mdl() -> Mdl {
+    Mdl {
+        id: 0,
+        next_id: 0,
+        flags: 0,
+        byte_offset: 0,
+        byte_count: 0,
+        start_va: 0,
+        mapped_system_va: 0,
+        pfn_count: 0,
+        used: false,
+        pad0: 0,
+        pad1: 0,
+        pfns: [0u64; 16],
+    }
+}
+
+@derive(Copy, Eq)
+pub struct MdlTable {
+    entries: [Mdl; 16]
+    active: u32
+    next_id: u32
+}
+
+pub fn MdlTable.new() -> MdlTable {
+    MdlTable {
+        entries: [empty_mdl(); 16],
+        active: 0,
+        next_id: 1,
+    }
+}
+
+fn find_mdl_idx(tbl: MdlTable, mdl_id: u32) -> Option<u64> {
+    if mdl_id == 0 {
+        return .None
+    }
+    loop (i: u64 = 0) {
+        if i >= MDL_MAX_COUNT {
+            break .None
+        }
+        if tbl.entries[i].used && tbl.entries[i].id == mdl_id {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+fn mdl_ranges_overlap(a_start: u64, a_size: u64, b_start: u64, b_size: u64) -> bool {
+    a_start < b_start + b_size && b_start < a_start + a_size
+}
+
+fn find_free_mdl_system_va(tbl: MdlTable, mapped_size: u64) -> Option<u64> {
+    let candidate: u64 = MDL_SYSTEM_VA_BASE
+    loop (attempt: u64 = 0) {
+        if attempt > MDL_MAX_COUNT {
+            break .None
+        }
+        if candidate > MDL_SYSTEM_VA_LIMIT || MDL_SYSTEM_VA_LIMIT - candidate < mapped_size {
+            break .None
+        }
+        let conflict_end_opt: Option<u64> = loop (i: u64 = 0) {
+            if i >= MDL_MAX_COUNT {
+                break .None
+            }
+            let m = tbl.entries[i]
+            if m.used && (m.flags & MDL_MAPPED_TO_SYSTEM_VA) != 0 {
+                let m_size = m.pfn_count.to_u64() * PAGE_SIZE
+                if mdl_ranges_overlap(candidate, mapped_size, m.mapped_system_va, m_size) {
+                    break .Some(m.mapped_system_va + m_size)
+                }
+            }
+            continue(i + 1)
+        }
+        if conflict_end_opt is .Some(end_va) {
+            candidate = end_va
+            continue(attempt + 1)
+        } else {
+            break .Some(candidate)
+        }
+    }
+}
+
+/// Allocate an MDL describing `[va, va + byte_count)` (models `IoAllocateMdl`).
+pub fn MdlTable.io_allocate_mdl(
+    mut tbl: MdlTable,
+    va: u64,
+    byte_count: u32,
+) -> Result<u32, u32> {
+    if byte_count == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if !is_canonical_range(va, byte_count.to_u64()) {
+        return .Err(STATUS_ACCESS_VIOLATION)
+    }
+    let start_va: u64 = align_down(va, PAGE_SIZE)
+    let byte_offset: u64 = va - start_va
+    let .Some(pfn_count) = bytes_to_frames(byte_offset + byte_count.to_u64()) else {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if pfn_count == 0 || pfn_count > MDL_MAX_PFNS {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let slot_opt: Option<u64> = loop (i: u64 = 0) {
+        if i >= MDL_MAX_COUNT {
+            break .None
+        }
+        if !tbl.entries[i].used {
+            break .Some(i)
+        }
+        continue(i + 1)
+    }
+    let .Some(slot) = slot_opt else {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let id = tbl.next_id
+    tbl.next_id += 1
+    tbl.entries[slot] = Mdl {
+        id,
+        next_id: 0,
+        flags: 0,
+        byte_offset: byte_offset.to_u16(),
+        byte_count,
+        start_va,
+        mapped_system_va: 0,
+        pfn_count: pfn_count.to_u32(),
+        used: true,
+        pad0: 0,
+        pad1: 0,
+        pfns: [0u64; 16],
+    }
+    tbl.active += 1
+    .Ok(id)
+}
+
+/// Populate an MDL's backing PFN array before locking or building.
+pub fn MdlTable.set_mdl_pfns(
+    mut tbl: MdlTable,
+    mdl_id: u32,
+    pfns: [u64],
+) -> Result<(), u32> {
+    let .Some(idx) = find_mdl_idx(tbl, mdl_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if (tbl.entries[idx].flags & MDL_PAGES_LOCKED) != 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let expected: u64 = tbl.entries[idx].pfn_count.to_u64()
+    if pfns.len() != expected {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    for i in 0..expected {
+        if pfns[i] == 0 {
+            return .Err(STATUS_INVALID_ADDRESS)
+        }
+    }
+    for i in 0..expected {
+        tbl.entries[idx].pfns[i] = pfns[i]
+    }
+    .Ok(())
+}
+
+/// Build an MDL directly for nonpaged pool memory (models `MmBuildMdlForNonPagedPool`).
+/// If PFNs were not already supplied, derives them linearly from `start_va >> PAGE_SHIFT`.
+pub fn MdlTable.mm_build_mdl_for_nonpaged_pool(
+    mut tbl: MdlTable,
+    mdl_id: u32,
+) -> Result<(), u32> {
+    let .Some(idx) = find_mdl_idx(tbl, mdl_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if (tbl.entries[idx].flags & MDL_PAGES_LOCKED) != 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let count: u64 = tbl.entries[idx].pfn_count.to_u64()
+    let base_pfn: u64 = tbl.entries[idx].start_va >> PAGE_SHIFT
+    for i in 0..count {
+        if tbl.entries[idx].pfns[i] == 0 {
+            tbl.entries[idx].pfns[i] = base_pfn + i
+        }
+    }
+    tbl.entries[idx].flags = tbl.entries[idx].flags | MDL_SOURCE_IS_NONPAGED_POOL
+    .Ok(())
+}
+
+/// Probe and lock all pages described by `mdl_id`, incrementing each PFN's
+/// `ref_count` transactionally (models `MmProbeAndLockPages`).
+pub fn MdlTable.mm_probe_and_lock_pages(
+    mut tbl: MdlTable,
+    mdl_id: u32,
+    mut pfn_db: PfnDatabase,
+    for_write: bool,
+) -> Result<u32, u32> {
+    let .Some(idx) = find_mdl_idx(tbl, mdl_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if (tbl.entries[idx].flags & MDL_PAGES_LOCKED) != 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let count: u64 = tbl.entries[idx].pfn_count.to_u64()
+    // Pre-validate every PFN before incrementing any ref_count.
+    for i in 0..count {
+        let pfn: u64 = tbl.entries[idx].pfns[i]
+        if pfn == 0 {
+            return .Err(STATUS_ACCESS_VIOLATION)
+        }
+        let st_opt = pfn_db.state_of(pfn)
+        let .Some(st) = st_opt else {
+            return .Err(STATUS_INVALID_ADDRESS)
+        }
+        if st == .Bad {
+            return .Err(STATUS_NO_MEMORY)
+        }
+    }
+    // Lock all pages with rollback on failure.
+    let locked: u64 = 0
+    for i in 0..count {
+        let pfn: u64 = tbl.entries[idx].pfns[i]
+        match pfn_db.increment_ref(pfn) {
+            .Ok(_) => { locked += 1 }
+            .Err(_) => {
+                for j in 0..locked {
+                    let _ = pfn_db.decrement_ref(tbl.entries[idx].pfns[j])
+                }
+                return .Err(STATUS_UNSUCCESSFUL)
+            }
+        }
+    }
+    let new_flags: u16 = tbl.entries[idx].flags | MDL_PAGES_LOCKED
+    tbl.entries[idx].flags = if for_write {
+        new_flags | MDL_WRITE_OPERATION
+    } else {
+        new_flags
+    }
+    .Ok(count.to_u32())
+}
+
+/// Unlock pages previously locked by `mm_probe_and_lock_pages` (models `MmUnlockPages`).
+/// Rejects double-unlock and refcount underflow; clears any system VA mapping.
+pub fn MdlTable.mm_unlock_pages(
+    mut tbl: MdlTable,
+    mdl_id: u32,
+    mut pfn_db: PfnDatabase,
+) -> Result<u32, u32> {
+    let .Some(idx) = find_mdl_idx(tbl, mdl_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if (tbl.entries[idx].flags & MDL_PAGES_LOCKED) == 0 {
+        return .Err(STATUS_NOT_LOCKED)
+    }
+    let count: u64 = tbl.entries[idx].pfn_count.to_u64()
+    // Validate no PFN will underflow before mutating.
+    for i in 0..count {
+        let pfn: u64 = tbl.entries[idx].pfns[i]
+        let .Some(rc) = pfn_db.ref_count(pfn) else {
+            return .Err(STATUS_INVALID_ADDRESS)
+        }
+        if rc == 0 {
+            return .Err(STATUS_UNSUCCESSFUL)
+        }
+    }
+    for i in 0..count {
+        let _ = pfn_db.decrement_ref(tbl.entries[idx].pfns[i])
+    }
+    let clear_mask: u16 = MDL_PAGES_LOCKED | MDL_MAPPED_TO_SYSTEM_VA
+    tbl.entries[idx].flags = tbl.entries[idx].flags & (0xFFFF ^ clear_mask)
+    tbl.entries[idx].mapped_system_va = 0
+    .Ok(count.to_u32())
+}
+
+/// Map a locked or nonpaged-pool MDL into the kernel system VA window
+/// (models `MmGetSystemAddressForMdlSafe`). Preserves `byte_offset`.
+pub fn MdlTable.mm_get_system_address_for_mdl_safe(
+    mut tbl: MdlTable,
+    mdl_id: u32,
+) -> Result<u64, u32> {
+    let .Some(idx) = find_mdl_idx(tbl, mdl_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    let m = tbl.entries[idx]
+    let valid_backing: bool = (m.flags & (MDL_PAGES_LOCKED | MDL_SOURCE_IS_NONPAGED_POOL)) != 0
+    if !valid_backing {
+        return .Err(STATUS_NOT_LOCKED)
+    }
+    if (m.flags & MDL_MAPPED_TO_SYSTEM_VA) != 0 {
+        return .Ok(m.mapped_system_va + m.byte_offset.to_u64())
+    }
+    let mapped_size: u64 = m.pfn_count.to_u64() * PAGE_SIZE
+    let .Some(sys_va) = find_free_mdl_system_va(tbl, mapped_size) else {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    tbl.entries[idx].mapped_system_va = sys_va
+    tbl.entries[idx].flags = m.flags | MDL_MAPPED_TO_SYSTEM_VA
+    .Ok(sys_va + m.byte_offset.to_u64())
+}
+
+pub fn MdlTable.mm_get_mdl_byte_count(tbl: MdlTable, mdl_id: u32) -> Option<u32> {
+    let .Some(idx) = find_mdl_idx(tbl, mdl_id) else {
+        return .None
+    }
+    .Some(tbl.entries[idx].byte_count)
+}
+
+pub fn MdlTable.mm_get_mdl_byte_offset(tbl: MdlTable, mdl_id: u32) -> Option<u16> {
+    let .Some(idx) = find_mdl_idx(tbl, mdl_id) else {
+        return .None
+    }
+    .Some(tbl.entries[idx].byte_offset)
+}
+
+pub fn MdlTable.mm_get_mdl_flags(tbl: MdlTable, mdl_id: u32) -> Option<u16> {
+    let .Some(idx) = find_mdl_idx(tbl, mdl_id) else {
+        return .None
+    }
+    .Some(tbl.entries[idx].flags)
+}
+
+pub fn MdlTable.mm_get_mdl_pfn_count(tbl: MdlTable, mdl_id: u32) -> Option<u32> {
+    let .Some(idx) = find_mdl_idx(tbl, mdl_id) else {
+        return .None
+    }
+    .Some(tbl.entries[idx].pfn_count)
+}
+
+pub fn MdlTable.mm_get_mdl_pfn(tbl: MdlTable, mdl_id: u32, index: u64) -> Option<u64> {
+    let .Some(idx) = find_mdl_idx(tbl, mdl_id) else {
+        return .None
+    }
+    if index >= tbl.entries[idx].pfn_count.to_u64() {
+        return .None
+    }
+    .Some(tbl.entries[idx].pfns[index])
+}
+
+/// Free an unlocked MDL (models `IoFreeMdl`). Rejects freeing a locked MDL
+/// so callers must call `mm_unlock_pages` first per WDK contract.
+pub fn MdlTable.io_free_mdl(mut tbl: MdlTable, mdl_id: u32) -> Result<(), u32> {
+    let .Some(idx) = find_mdl_idx(tbl, mdl_id) else {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if (tbl.entries[idx].flags & MDL_PAGES_LOCKED) != 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    tbl.entries[idx] = empty_mdl()
+    if tbl.active > 0 {
+        tbl.active -= 1
+    }
+    .Ok(())
+}
+
+pub fn MdlTable.active_count(tbl: MdlTable) -> u64 {
+    tbl.active.to_u64()
+}

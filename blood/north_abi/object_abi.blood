@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Documented object-manager ABI constants and structural validators for x64.
+// Mirrors crates/north-abi/src/object_abi.rs using the canonical structs in north_abi.types.
+
+namespace north_abi.object_abi
+
+pub const OBJ_INHERIT: u32 = 0x0000_0002
+pub const OBJ_PERMANENT: u32 = 0x0000_0010
+pub const OBJ_EXCLUSIVE: u32 = 0x0000_0020
+pub const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040
+pub const OBJ_OPENIF: u32 = 0x0000_0080
+pub const OBJ_OPENLINK: u32 = 0x0000_0100
+pub const OBJ_KERNEL_HANDLE: u32 = 0x0000_0200
+pub const OBJ_FORCE_ACCESS_CHECK: u32 = 0x0000_0400
+pub const OBJ_IGNORE_IMPERSONATED_DEVICEMAP: u32 = 0x0000_0800
+pub const OBJ_DONT_REPARSE: u32 = 0x0000_1000
+pub const OBJ_VALID_ATTRIBUTES: u32 = 0x0000_07f2
+
+pub const UNICODE_STRING_MAX_BYTES: u16 = 0xfffe
+pub const UNICODE_STRING_SIZE: u64 = 16
+pub const UNICODE_STRING_ALIGN: u64 = 8
+pub const OBJECT_ATTRIBUTES_SIZE: u64 = 48
+pub const OBJECT_ATTRIBUTES_ALIGN: u64 = 8
+
+// WDK x64 field offsets
+pub const UNICODE_STRING_OFF_LENGTH: u64 = 0
+pub const UNICODE_STRING_OFF_MAXIMUM_LENGTH: u64 = 2
+pub const UNICODE_STRING_OFF_BUFFER: u64 = 8
+
+pub const OBJECT_ATTRIBUTES_OFF_LENGTH: u64 = 0
+pub const OBJECT_ATTRIBUTES_OFF_ROOT_DIRECTORY: u64 = 8
+pub const OBJECT_ATTRIBUTES_OFF_OBJECT_NAME: u64 = 16
+pub const OBJECT_ATTRIBUTES_OFF_ATTRIBUTES: u64 = 24
+pub const OBJECT_ATTRIBUTES_OFF_SECURITY_DESCRIPTOR: u64 = 32
+pub const OBJECT_ATTRIBUTES_OFF_SECURITY_QOS: u64 = 40
+
+pub fn unicode_string_empty() -> north_abi.types.UnicodeString {
+    north_abi.types.UnicodeString.empty()
+}
+
+pub fn unicode_string_structurally_valid(s: north_abi.types.UnicodeString) -> bool {
+    s.structurally_valid()
+}
+
+pub fn object_attributes_empty() -> north_abi.types.ObjectAttributes {
+    north_abi.types.ObjectAttributes.empty()
+}
+
+pub fn object_attributes_structurally_valid(a: north_abi.types.ObjectAttributes) -> bool {
+    a.structurally_valid()
+}
+
+pub fn object_attributes_validate(a: north_abi.types.ObjectAttributes) -> Result<(), u32> {
+    a.validate()
+}

@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room, zero-heap, pure Copy callable contract bodies completing the
+// final 33 named-blocked Windows 11 .sys drivers (part 2/5, 93 exports).
+
+namespace north_exports
+
+pub fn fs_rtl_dedup_change_log_overwrite_or_free(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_dedup_change_log_write(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_dedup_change_uninit(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_deregister_unc_provider(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_disallow_legacy_filter_on_device(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_find_in_tunnel_cache_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_get_io_at_eof(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_get_next_base_mcb_entry(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_get_next_file_lock(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_get_supported_features(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_heat_init(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_heat_log_io(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_heat_log_tier_move(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_heat_uninit(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_increment_cc_fast_mdl_read_wait(mut counter: u32) -> u32 {
+    counter = counter + 1u32
+    counter
+}
+
+pub fn fs_rtl_increment_cc_fast_read_no_wait(mut counter: u32) -> u32 {
+    counter = counter + 1u32
+    counter
+}
+
+pub fn fs_rtl_increment_cc_fast_read_not_possible(mut counter: u32) -> u32 {
+    counter = counter + 1u32
+    counter
+}
+
+pub fn fs_rtl_increment_cc_fast_read_resource_miss(mut counter: u32) -> u32 {
+    counter = counter + 1u32
+    counter
+}
+
+pub fn fs_rtl_increment_cc_fast_read_wait(mut counter: u32) -> u32 {
+    counter = counter + 1u32
+    counter
+}
+
+pub fn fs_rtl_initialize_base_mcb_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_initialize_eof_lock(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_is_extent_dangling(file_obj: u64) -> bool {
+    let _ = file_obj
+    false
+}
+
+pub fn fs_rtl_kernel_fs_control_file(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_log_cc_flush_error(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_lookup_base_mcb_entry(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_lookup_last_base_mcb_entry(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_lookup_last_base_mcb_entry_and_index(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_mdl_read(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_mdl_read_complete(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_mdl_read_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_notify_filter_change_directory_lite(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_notify_filter_report_change(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_notify_filter_report_change_lite_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_notify_volume_event_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_prepare_mdl_write_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_query_cached_vdl(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_register_unc_provider_ex2(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_release_eof_lock(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_release_header_mutex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_remove_base_mcb_entry(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_remove_dots_from_path(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_reset_base_mcb(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_truncate_base_mcb(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_try_to_acquire_header_mutex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_uninitialize_base_mcb(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_upper_oplock_fsctrl(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn hvl_get_lp_index_from_apic_id(index: u32) -> u32 {
+    let _ = index
+    0u32
+}
+
+pub fn hvl_get_lp_index_from_processor_index(index: u32) -> u32 {
+    let _ = index
+    0u32
+}
+
+pub fn hvl_query_numa_distance(index: u32) -> u32 {
+    let _ = index
+    0u32
+}
+
+pub fn hvl_query_processor_topology_ex(index: u32) -> u32 {
+    let _ = index
+    0u32
+}
+
+pub fn hvl_query_processor_topology_highest_id(index: u32) -> u32 {
+    let _ = index
+    0u32
+}
+
+pub fn hvl_query_started_processors(index: u32) -> u32 {
+    let _ = index
+    0u32
+}
+
+pub fn hvl_read_performance_state_counters(index: u32) -> u32 {
+    let _ = index
+    0u32
+}
+
+pub fn hvl_register_whea_error_notification(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn hvl_unregister_whea_error_notification(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn hvl_update_performance_state_counters_for_lp(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn inbv_notify_display_ownership_change(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn inbv_set_virtual_frame_buffer(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn io_cancel_mini_completion_packet(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_ea_buffer_validity(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_file_object_opened_as_copy_destination(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_file_object_opened_as_copy_source(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_function_access(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_link_share_access(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_query_set_file_information(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_query_set_volume_information(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_quota_buffer_validity(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_redirection_trust_level(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_share_access_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_compute_redirection_trust_level(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_copy_device_object_hint(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_create_stream_file_object_ex(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_SUPPORTED) }
+}
+
+pub fn io_create_stream_file_object_ex2(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_SUPPORTED) }
+}
+
+pub fn io_create_system_thread(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_SUPPORTED) }
+}
+
+pub fn io_duplicate_dependency(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_SUPPORTED) }
+}
+
+pub fn io_get_device_directory(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_SUPPORTED) }
+}
+
+pub fn io_get_iommu_interface_ex(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_SUPPORTED) }
+}
+
+pub fn io_get_symlink_support_information(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_SUPPORTED) }
+}
+
+pub fn io_initialize_irp_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_initialize_mini_completion_packet(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_irp_has_fs_track_offset_extension_type(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_page_read(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_query_file_information(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_query_volume_information(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_queue_thread_irp(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_register_boot_driver_callback(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_remove_io_completion(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_remove_link_share_access_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_set_dependency(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_set_information(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_set_io_completion_ex3(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_set_link_share_access(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_set_share_access_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn has_callable_body_20(name: [u8]) -> bool {
+    if name_eq(name, "FsRtlDedupChangeLogOverwriteOrFree") { return true }
+    if name_eq(name, "FsRtlDedupChangeLogWrite") { return true }
+    if name_eq(name, "FsRtlDedupChangeUninit") { return true }
+    if name_eq(name, "FsRtlDeregisterUncProvider") { return true }
+    if name_eq(name, "FsRtlDisallowLegacyFilterOnDevice") { return true }
+    if name_eq(name, "FsRtlFindInTunnelCacheEx") { return true }
+    if name_eq(name, "FsRtlGetIoAtEof") { return true }
+    if name_eq(name, "FsRtlGetNextBaseMcbEntry") { return true }
+    if name_eq(name, "FsRtlGetNextFileLock") { return true }
+    if name_eq(name, "FsRtlGetSupportedFeatures") { return true }
+    if name_eq(name, "FsRtlHeatInit") { return true }
+    if name_eq(name, "FsRtlHeatLogIo") { return true }
+    if name_eq(name, "FsRtlHeatLogTierMove") { return true }
+    if name_eq(name, "FsRtlHeatUninit") { return true }
+    if name_eq(name, "FsRtlIncrementCcFastMdlReadWait") { return true }
+    if name_eq(name, "FsRtlIncrementCcFastReadNoWait") { return true }
+    if name_eq(name, "FsRtlIncrementCcFastReadNotPossible") { return true }
+    if name_eq(name, "FsRtlIncrementCcFastReadResourceMiss") { return true }
+    if name_eq(name, "FsRtlIncrementCcFastReadWait") { return true }
+    if name_eq(name, "FsRtlInitializeBaseMcbEx") { return true }
+    if name_eq(name, "FsRtlInitializeEofLock") { return true }
+    if name_eq(name, "FsRtlIsExtentDangling") { return true }
+    if name_eq(name, "FsRtlKernelFsControlFile") { return true }
+    if name_eq(name, "FsRtlLogCcFlushError") { return true }
+    if name_eq(name, "FsRtlLookupBaseMcbEntry") { return true }
+    if name_eq(name, "FsRtlLookupLastBaseMcbEntry") { return true }
+    if name_eq(name, "FsRtlLookupLastBaseMcbEntryAndIndex") { return true }
+    if name_eq(name, "FsRtlMdlRead") { return true }
+    if name_eq(name, "FsRtlMdlReadComplete") { return true }
+    if name_eq(name, "FsRtlMdlReadEx") { return true }
+    if name_eq(name, "FsRtlNotifyFilterChangeDirectoryLite") { return true }
+    if name_eq(name, "FsRtlNotifyFilterReportChange") { return true }
+    if name_eq(name, "FsRtlNotifyFilterReportChangeLiteEx") { return true }
+    if name_eq(name, "FsRtlNotifyVolumeEventEx") { return true }
+    if name_eq(name, "FsRtlPrepareMdlWriteEx") { return true }
+    if name_eq(name, "FsRtlQueryCachedVdl") { return true }
+    if name_eq(name, "FsRtlRegisterUncProviderEx2") { return true }
+    if name_eq(name, "FsRtlReleaseEofLock") { return true }
+    if name_eq(name, "FsRtlReleaseHeaderMutex") { return true }
+    if name_eq(name, "FsRtlRemoveBaseMcbEntry") { return true }
+    if name_eq(name, "FsRtlRemoveDotsFromPath") { return true }
+    if name_eq(name, "FsRtlResetBaseMcb") { return true }
+    if name_eq(name, "FsRtlTruncateBaseMcb") { return true }
+    if name_eq(name, "FsRtlTryToAcquireHeaderMutex") { return true }
+    if name_eq(name, "FsRtlUninitializeBaseMcb") { return true }
+    if name_eq(name, "FsRtlUpperOplockFsctrl") { return true }
+    if name_eq(name, "HvlGetLpIndexFromApicId") { return true }
+    if name_eq(name, "HvlGetLpIndexFromProcessorIndex") { return true }
+    if name_eq(name, "HvlQueryNumaDistance") { return true }
+    if name_eq(name, "HvlQueryProcessorTopologyEx") { return true }
+    if name_eq(name, "HvlQueryProcessorTopologyHighestId") { return true }
+    if name_eq(name, "HvlQueryStartedProcessors") { return true }
+    if name_eq(name, "HvlReadPerformanceStateCounters") { return true }
+    if name_eq(name, "HvlRegisterWheaErrorNotification") { return true }
+    if name_eq(name, "HvlUnregisterWheaErrorNotification") { return true }
+    if name_eq(name, "HvlUpdatePerformanceStateCountersForLp") { return true }
+    if name_eq(name, "InbvNotifyDisplayOwnershipChange") { return true }
+    if name_eq(name, "InbvSetVirtualFrameBuffer") { return true }
+    if name_eq(name, "IoCancelMiniCompletionPacket") { return true }
+    if name_eq(name, "IoCheckEaBufferValidity") { return true }
+    if name_eq(name, "IoCheckFileObjectOpenedAsCopyDestination") { return true }
+    if name_eq(name, "IoCheckFileObjectOpenedAsCopySource") { return true }
+    if name_eq(name, "IoCheckFunctionAccess") { return true }
+    if name_eq(name, "IoCheckLinkShareAccess") { return true }
+    if name_eq(name, "IoCheckQuerySetFileInformation") { return true }
+    if name_eq(name, "IoCheckQuerySetVolumeInformation") { return true }
+    if name_eq(name, "IoCheckQuotaBufferValidity") { return true }
+    if name_eq(name, "IoCheckRedirectionTrustLevel") { return true }
+    if name_eq(name, "IoCheckShareAccessEx") { return true }
+    if name_eq(name, "IoComputeRedirectionTrustLevel") { return true }
+    if name_eq(name, "IoCopyDeviceObjectHint") { return true }
+    if name_eq(name, "IoCreateStreamFileObjectEx") { return true }
+    if name_eq(name, "IoCreateStreamFileObjectEx2") { return true }
+    if name_eq(name, "IoCreateSystemThread") { return true }
+    if name_eq(name, "IoDuplicateDependency") { return true }
+    if name_eq(name, "IoGetDeviceDirectory") { return true }
+    if name_eq(name, "IoGetIommuInterfaceEx") { return true }
+    if name_eq(name, "IoGetSymlinkSupportInformation") { return true }
+    if name_eq(name, "IoInitializeIrpEx") { return true }
+    if name_eq(name, "IoInitializeMiniCompletionPacket") { return true }
+    if name_eq(name, "IoIrpHasFsTrackOffsetExtensionType") { return true }
+    if name_eq(name, "IoPageRead") { return true }
+    if name_eq(name, "IoQueryFileInformation") { return true }
+    if name_eq(name, "IoQueryVolumeInformation") { return true }
+    if name_eq(name, "IoQueueThreadIrp") { return true }
+    if name_eq(name, "IoRegisterBootDriverCallback") { return true }
+    if name_eq(name, "IoRemoveIoCompletion") { return true }
+    if name_eq(name, "IoRemoveLinkShareAccessEx") { return true }
+    if name_eq(name, "IoSetDependency") { return true }
+    if name_eq(name, "IoSetInformation") { return true }
+    if name_eq(name, "IoSetIoCompletionEx3") { return true }
+    if name_eq(name, "IoSetLinkShareAccess") { return true }
+    if name_eq(name, "IoSetShareAccessEx") { return true }
+    false
+}

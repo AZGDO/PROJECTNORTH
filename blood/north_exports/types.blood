@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room WDK-documented ntoskrnl.exe / hal.dll ABI layout constants,
+// export table structures, and IRQL constraint enums. Zero heap, pure Copy.
+
+namespace north_exports
+
+// Core NTSTATUS codes returned by Rtl* and MmGetSystemRoutineAddress helpers.
+pub const STATUS_SUCCESS: u32                = 0x0000_0000u32
+pub const STATUS_BUFFER_OVERFLOW: u32        = 0x8000_0005u32
+pub const STATUS_UNSUCCESSFUL: u32           = 0xC000_0001u32
+pub const STATUS_NOT_IMPLEMENTED: u32        = 0xC000_0002u32
+pub const STATUS_INVALID_INFO_CLASS: u32     = 0xC000_0003u32
+pub const STATUS_INFO_LENGTH_MISMATCH: u32   = 0xC000_0004u32
+pub const STATUS_ACCESS_VIOLATION: u32       = 0xC000_0005u32
+pub const STATUS_INVALID_HANDLE: u32         = 0xC000_0008u32
+pub const STATUS_INVALID_PARAMETER: u32      = 0xC000_000Du32
+pub const STATUS_NO_SUCH_FILE: u32           = 0xC000_000Fu32
+pub const STATUS_END_OF_FILE: u32            = 0xC000_0011u32
+pub const STATUS_NO_MEMORY: u32              = 0xC000_0017u32
+pub const STATUS_CONFLICTING_ADDRESSES: u32  = 0xC000_0018u32
+pub const STATUS_ACCESS_DENIED: u32          = 0xC000_0022u32
+pub const STATUS_BUFFER_TOO_SMALL: u32       = 0xC000_0023u32
+pub const STATUS_OBJECT_TYPE_MISMATCH: u32   = 0xC000_0024u32
+pub const STATUS_OBJECT_NAME_INVALID: u32    = 0xC000_0033u32
+pub const STATUS_OBJECT_NAME_NOT_FOUND: u32  = 0xC000_0034u32
+pub const STATUS_OBJECT_NAME_COLLISION: u32  = 0xC000_0035u32
+pub const STATUS_OBJECT_PATH_NOT_FOUND: u32  = 0xC000_003Au32
+pub const STATUS_OBJECT_PATH_SYNTAX_BAD: u32 = 0xC000_003Bu32
+pub const STATUS_INSUFFICIENT_RESOURCES: u32 = 0xC000_009Au32
+pub const STATUS_NOT_SUPPORTED: u32          = 0xC000_00BBu32
+pub const STATUS_INVALID_IMAGE_FORMAT: u32   = 0xC000_007Bu32
+pub const STATUS_INVALID_IMAGE_PROTECT: u32  = 0xC000_007Cu32
+pub const STATUS_PROCEDURE_NOT_FOUND: u32    = 0xC000_007Au32
+pub const STATUS_NAME_TOO_LONG: u32          = 0xC000_0106u32
+pub const STATUS_HANDLE_NOT_CLOSABLE: u32    = 0xC000_0235u32
+
+// Documented Win32 DOS error codes produced by RtlNtStatusToDosError.
+pub const ERROR_SUCCESS: u32                 = 0u32
+pub const ERROR_INVALID_FUNCTION: u32        = 1u32
+pub const ERROR_FILE_NOT_FOUND: u32          = 2u32
+pub const ERROR_PATH_NOT_FOUND: u32          = 3u32
+pub const ERROR_ACCESS_DENIED: u32           = 5u32
+pub const ERROR_INVALID_HANDLE: u32          = 6u32
+pub const ERROR_NOT_ENOUGH_MEMORY: u32       = 8u32
+pub const ERROR_OUTOFMEMORY: u32             = 14u32
+pub const ERROR_INVALID_PARAMETER: u32       = 87u32
+pub const ERROR_INSUFFICIENT_BUFFER: u32     = 122u32
+pub const ERROR_INVALID_NAME: u32            = 123u32
+pub const ERROR_PROC_NOT_FOUND: u32          = 127u32
+pub const ERROR_ALREADY_EXISTS: u32          = 183u32
+pub const ERROR_FILENAME_EXCED_RANGE: u32    = 206u32
+pub const ERROR_NO_SYSTEM_RESOURCES: u32     = 1450u32
+pub const ERROR_NOT_SUPPORTED: u32           = 50u32
+pub const ERROR_MORE_DATA: u32               = 234u32
+pub const ERROR_NOACCESS: u32                = 998u32
+pub const ERROR_HANDLE_EOF: u32              = 38u32
+pub const ERROR_MR_MID_NOT_FOUND: u32        = 317u32
+
+// Documented x64 WDK ABI structure sizes and field offsets.
+pub const UNICODE_STRING_SIZE: u64           = 16u64
+pub const UNICODE_STRING_MAX_BYTES: u16      = 0xFFFEu16
+pub const ANSI_STRING_SIZE: u64              = 16u64
+pub const LIST_ENTRY_SIZE: u64               = 16u64
+pub const IRP_MJ_MAXIMUM_FUNCTION: u64       = 27u64
+pub const MAJOR_FUNCTION_COUNT: u64          = 28u64
+
+// DRIVER_OBJECT x64 layout constants (wdm.h, 336 = 0x150 bytes).
+pub const DRIVER_OBJECT_SIZE: u64            = 336u64
+pub const DRIVER_OFF_TYPE: u64               = 0u64
+pub const DRIVER_OFF_SIZE: u64               = 2u64
+pub const DRIVER_OFF_DEVICE_OBJECT: u64      = 8u64
+pub const DRIVER_OFF_FLAGS: u64              = 16u64
+pub const DRIVER_OFF_DRIVER_START: u64       = 24u64
+pub const DRIVER_OFF_DRIVER_SIZE: u64        = 32u64
+pub const DRIVER_OFF_DRIVER_SECTION: u64     = 40u64
+pub const DRIVER_OFF_DRIVER_EXTENSION: u64   = 48u64
+pub const DRIVER_OFF_DRIVER_NAME: u64        = 56u64
+pub const DRIVER_OFF_HARDWARE_DATABASE: u64  = 72u64
+pub const DRIVER_OFF_FAST_IO_DISPATCH: u64   = 80u64
+pub const DRIVER_OFF_DRIVER_INIT: u64        = 88u64
+pub const DRIVER_OFF_DRIVER_START_IO: u64    = 96u64
+pub const DRIVER_OFF_DRIVER_UNLOAD: u64      = 104u64
+pub const DRIVER_OFF_MAJOR_FUNCTION: u64     = 112u64
+
+// DEVICE_OBJECT x64 layout constants (wdm.h, 336 = 0x150 bytes).
+pub const DEVICE_OBJECT_SIZE: u64            = 336u64
+pub const DEVICE_OFF_TYPE: u64               = 0u64
+pub const DEVICE_OFF_SIZE: u64               = 2u64
+pub const DEVICE_OFF_REFERENCE_COUNT: u64    = 4u64
+pub const DEVICE_OFF_DRIVER_OBJECT: u64      = 8u64
+pub const DEVICE_OFF_NEXT_DEVICE: u64        = 16u64
+pub const DEVICE_OFF_ATTACHED_DEVICE: u64    = 24u64
+pub const DEVICE_OFF_CURRENT_IRP: u64        = 32u64
+pub const DEVICE_OFF_TIMER: u64              = 40u64
+pub const DEVICE_OFF_FLAGS: u64              = 48u64
+pub const DEVICE_OFF_CHARACTERISTICS: u64    = 52u64
+pub const DEVICE_OFF_VPB: u64                = 56u64
+pub const DEVICE_OFF_DEVICE_EXTENSION: u64   = 64u64
+pub const DEVICE_OFF_DEVICE_TYPE: u64        = 72u64
+pub const DEVICE_OFF_STACK_SIZE: u64         = 76u64
+
+// Exact x64 UNICODE_STRING (16 bytes).
+@repr(C, nopad)
+@derive(Copy, Eq, Show, Default)
+pub struct UnicodeString {
+    pub length: u16
+    pub maximum_length: u16
+    pub pad: u32
+    pub buffer: u64
+}
+
+// Exact x64 ANSI_STRING (16 bytes).
+@repr(C, nopad)
+@derive(Copy, Eq, Show, Default)
+pub struct AnsiString {
+    pub length: u16
+    pub maximum_length: u16
+    pub pad: u32
+    pub buffer: u64
+}
+
+// Exact x64 LIST_ENTRY (16 bytes).
+@repr(C, nopad)
+@derive(Copy, Eq, Show, Default)
+pub struct ListEntry {
+    pub flink: u64
+    pub blink: u64
+}
+
+// Documented x64 DRIVER_OBJECT ABI structure (336 bytes).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct DriverObjectHeader {
+    pub obj_type: u16
+    pub obj_size: u16
+    pub pad0: u32
+    pub device_object: u64
+    pub flags: u32
+    pub pad1: u32
+    pub driver_start: u64
+    pub driver_size: u32
+    pub pad2: u32
+    pub driver_section: u64
+    pub driver_extension: u64
+    pub driver_name: UnicodeString
+    pub hardware_database: u64
+    pub fast_io_dispatch: u64
+    pub driver_init: u64
+    pub driver_start_io: u64
+    pub driver_unload: u64
+    pub major_function: [u64; 28]
+}
+
+// Documented x64 DEVICE_OBJECT header prefix (80 bytes; full WDM object = 336B).
+@repr(C, nopad)
+@derive(Copy, Eq)
+pub struct DeviceObjectHeader {
+    pub obj_type: u16
+    pub obj_size: u16
+    pub reference_count: i32
+    pub driver_object: u64
+    pub next_device: u64
+    pub attached_device: u64
+    pub current_irp: u64
+    pub timer: u64
+    pub flags: u32
+    pub characteristics: u32
+    pub vpb: u64
+    pub device_extension: u64
+    pub device_type: u32
+    pub stack_size: i8
+    pub pad0: u8
+    pub pad1: u16
+}
+
+// Export owning kernel binary.
+// On Windows 11 24H2 (10.0.26100.1), hal.dll is a pure forwarder shim (91/91 exports forward to ntoskrnl.exe).
+@repr(C, u32)
+@derive(Copy, Eq, Hash, Show)
+pub enum ExportModule {
+    Ntoskrnl
+    Hal
+}
+
+pub fn ExportModule.is_hal_forwarder(module: ExportModule) -> bool {
+    match module {
+        .Hal => true
+        .Ntoskrnl => false
+    }
+}
+
+// Kernel subsystem owning an exported routine.
+@repr(C, u32)
+@derive(Copy, Eq, Hash, Show)
+pub enum ExportSubsystem {
+    Rtl
+    Ke
+    Ex
+    Ob
+    Mm
+    Io
+    Se
+    Ps
+    Hal
+    Cm
+    Zw
+    Dbg
+    Etw
+    Tm
+    FsRtl
+    Cc
+    Po
+    PoFx
+    Whea
+    Hv
+    Kd
+    Inbv
+    Crt
+}
+
+// Documented WDK caller IRQL constraint.
+@repr(C, u32)
+@derive(Copy, Eq, Hash, Show)
+pub enum IrqlConstraint {
+    PassiveOnly
+    ApcMax
+    DispatchMax
+    DirqlMax
+    AnyIrql
+}
+
+pub fn IrqlConstraint.allows(constraint: IrqlConstraint, current_irql: u8) -> bool {
+    match constraint {
+        .PassiveOnly => current_irql == 0u8
+        .ApcMax => current_irql <= 1u8
+        .DispatchMax => current_irql <= 2u8
+        .DirqlMax => current_irql <= 12u8
+        .AnyIrql => current_irql <= 15u8
+    }
+}
+
+pub const MAX_EXPORT_NAME_LEN: u64 = 64u64
+pub const MAX_EXPORTS: u64         = 3584u64
+
+// Single kernel export descriptor (pure Copy, fixed-size).
+@derive(Copy, Eq)
+pub struct ExportEntry {
+    pub in_use: bool
+    pub hal_forwarded: bool
+    pub param_count: u8
+    pub pad1: u8
+    pub name_len: u16
+    pub pad2: u16
+    pub routine_id: u32
+    pub module: ExportModule
+    pub subsystem: ExportSubsystem
+    pub irql: IrqlConstraint
+    pub address: u64
+    pub name: [u8; 64]
+}
+
+pub fn ExportEntry.empty() -> ExportEntry {
+    ExportEntry {
+        in_use: false
+        hal_forwarded: false
+        param_count: 0u8
+        pad1: 0u8
+        name_len: 0u16
+        pad2: 0u16
+        routine_id: 0u32
+        module: .Ntoskrnl
+        subsystem: .Rtl
+        irql: .AnyIrql
+        address: 0u64
+        name: [0u8; 64]
+    }
+}
+
+pub fn ExportEntry.name_matches_ascii(entry: ExportEntry, query: [u8]) -> bool {
+    if !entry.in_use {
+        return false
+    }
+    let n = entry.name_len.to_u64()
+    if n != query.len() {
+        return false
+    }
+    for i in 0u64..n {
+        if entry.name[i] != query[i] {
+            return false
+        }
+    }
+    true
+}
+
+pub fn ExportEntry.name_matches_utf16_le(entry: ExportEntry, utf16_bytes: [u8]) -> bool {
+    if !entry.in_use {
+        return false
+    }
+    if (utf16_bytes.len() & 1u64) != 0u64 {
+        return false
+    }
+    let n = utf16_bytes.len() / 2u64
+    if n != entry.name_len.to_u64() {
+        return false
+    }
+    for i in 0u64..n {
+        let lo = utf16_bytes[i * 2u64]
+        let hi = utf16_bytes[i * 2u64 + 1u64]
+        if hi != 0u8 || entry.name[i] != lo {
+            return false
+        }
+    }
+    true
+}
+
+// Fixed-capacity kernel export directory supporting MmGetSystemRoutineAddress lookup.
+@derive(Copy)
+pub struct ExportTable {
+    pub entries: [ExportEntry; 3584]
+    pub count: u32
+}
+
+pub fn ExportTable.empty() -> ExportTable {
+    ExportTable {
+        entries: [ExportEntry.empty(); 3584]
+        count: 0u32
+    }
+}

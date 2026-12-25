@@ -1,0 +1,1305 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Full zero-heap Windows NT binary `regf` / `hbin` hive cell tree parser & serializer.
+// Clean-room Blood implementation of `analysis/specs/NT-CM-0027.toml`.
+//
+// Supported structures:
+// - 4096-byte `regf` base block (magic, sequence1/sequence2, FILETIME, major=1/minor>=3,
+//   root cell offset, hive bins data size, exact XOR-32 checksum at 0x1FC)
+// - `hbin` hive bin header(s) (magic, offset, size, cell walk with signed i32 sizes)
+// - `nk` key nodes (ASCII `KEY_COMP_NAME` and UTF-16LE names, flags, timestamp, counts)
+// - `vk` value keys (inline <= 4 B with bit 31 set AND cell-allocated > 4 B payloads)
+// - Subkey index lists: `lf`, `lh`, `li`, and 1-level `ri` (loader); `lf` (serializer)
+//
+// Zero heap allocations, zero recursion (bounded work stacks matching MAX_KEYS = 32),
+// zero changes to `RegistryHive` layout or size.
+
+namespace north_cm
+
+// ---------------------------------------------------------------------------
+// Binary regf / hbin / cell constants (NT-CM-0027)
+// ---------------------------------------------------------------------------
+
+pub const REGF_BASE_BLOCK_SIZE: u64 = 4096
+pub const HBIN_HEADER_SIZE: u64 = 32
+pub const HBIN_ALIGN_SIZE: u64 = 4096
+pub const HCELL_NIL: u32 = 0xFFFF_FFFF
+pub const REGF_MAX_BINS_SIZE: u32 = 0x7FFF_E000
+
+// Signatures (little-endian)
+pub const HBIN_SIGNATURE: u32 = 0x6E69_6268 // "hbin"
+pub const NK_SIGNATURE: u16 = 0x6B6E // "nk"
+pub const VK_SIGNATURE: u16 = 0x6B76 // "vk"
+pub const LF_SIGNATURE: u16 = 0x666C // "lf"
+pub const LH_SIGNATURE: u16 = 0x686C // "lh"
+pub const LI_SIGNATURE: u16 = 0x696C // "li"
+pub const RI_SIGNATURE: u16 = 0x6972 // "ri"
+pub const DB_SIGNATURE: u16 = 0x6264 // "db" (big-data cell, REGF-DB-01)
+
+// Big-data record limits (REGF-DB-01 / REGF-VK-03)
+pub const DB_MIN_DATA_SIZE: u64 = 8
+pub const DB_MAX_SEGMENT_BYTES: u64 = 16_344 // 0x3FD8
+pub const DB_VK_THRESHOLD: u32 = 0x3FD8
+
+// Transaction log entry constants (NT-CM-0028 REGF-LOG-05..06)
+pub const HVLE_SIGNATURE: u32 = 0x454C_7648 // "HvLE" LE
+pub const HVLE_HEADER_SIZE: u64 = 40
+pub const HVLE_SECTOR_SIZE: u64 = 512
+pub const HVLE_MARVIN_SEED_LO: u32 = 0x884D_EF82 // 82 EF 4D 88 LE
+pub const HVLE_MARVIN_SEED_HI: u32 = 0xC555_4E7A // 7A 4E 55 C5 LE
+
+// NK flags (REGF-NK-02)
+pub const NK_FLAG_VOLATILE: u16 = 0x0001
+pub const NK_FLAG_HIVE_EXIT: u16 = 0x0002
+pub const NK_FLAG_HIVE_ENTRY: u16 = 0x0004
+pub const NK_FLAG_NO_DELETE: u16 = 0x0008
+pub const NK_FLAG_SYM_LINK: u16 = 0x0010
+pub const NK_FLAG_COMP_NAME: u16 = 0x0020
+
+// VK flags & inline data bit (REGF-VK-01..02)
+pub const VK_FLAG_COMP_NAME: u16 = 0x0001
+pub const VK_INLINE_BIT: u32 = 0x8000_0000
+
+// Minimum fixed cell data sizes (excluding the 4-byte cell size prefix)
+pub const NK_MIN_DATA_SIZE: u64 = 0x4C
+pub const VK_MIN_DATA_SIZE: u64 = 0x14
+
+// ---------------------------------------------------------------------------
+// Inspection result
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct RegfImageInfo {
+    pub base: RegfHeaderInfo
+    pub bins_size: u32
+    pub bin_count: u32
+    pub allocated_cells: u32
+    pub free_cells: u32
+    pub needs_recovery: bool
+}
+
+// ---------------------------------------------------------------------------
+// Little-endian helpers (local to regf_tree.blood)
+// ---------------------------------------------------------------------------
+
+priv fn rt_read_u16_le(src: [u8], off: u64) -> u16 {
+    src[off].to_u16() | (src[off + 1].to_u16() << 8)
+}
+
+priv fn rt_read_u32_le(src: [u8], off: u64) -> u32 {
+    let b0: u32 = src[off].to_u32()
+    let b1: u32 = src[off + 1].to_u32()
+    let b2: u32 = src[off + 2].to_u32()
+    let b3: u32 = src[off + 3].to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+priv fn rt_read_u64_le(src: [u8], off: u64) -> u64 {
+    let lo: u64 = rt_read_u32_le(src, off).to_u64()
+    let hi: u64 = rt_read_u32_le(src, off + 4).to_u64()
+    lo | (hi << 32)
+}
+
+priv fn rt_write_u16_le(mut dst: [u8], off: u64, v: u16) {
+    dst[off] = (v & 0xFF).to_u8()
+    dst[off + 1] = ((v >> 8) & 0xFF).to_u8()
+}
+
+priv fn rt_write_u32_le(mut dst: [u8], off: u64, v: u32) {
+    dst[off] = (v & 0xFF).to_u8()
+    dst[off + 1] = ((v >> 8) & 0xFF).to_u8()
+    dst[off + 2] = ((v >> 16) & 0xFF).to_u8()
+    dst[off + 3] = ((v >> 24) & 0xFF).to_u8()
+}
+
+priv fn rt_write_u64_le(mut dst: [u8], off: u64, v: u64) {
+    rt_write_u32_le(mut dst, off, (v & 0xFFFF_FFFF).to_u32())
+    rt_write_u32_le(mut dst, off + 4, (v >> 32).to_u32())
+}
+
+priv fn align_up_8(n: u64) -> u64 {
+    (n + 7) & (0xFFFF_FFFF_FFFF_FFF8)
+}
+
+priv fn align_up_4096(n: u64) -> u64 {
+    (n + 4095) & (0xFFFF_FFFF_FFFF_F000)
+}
+
+priv fn is_ascii_name(name: FixedName) -> bool {
+    let count: u64 = name.len.to_u64()
+    for i in 0..count {
+        if name.units[i] > 0x007F {
+            return false
+        }
+    }
+    true
+}
+
+/// Computes the REGF `lh` subkey hash (REGF-IDX-02): H = 37*H + upcase(C).
+pub fn regf_lh_hash(name: FixedName) -> u32 {
+    let h: u32 = 0
+    let count: u64 = name.len.to_u64()
+    for i in 0..count {
+        let up: u32 = upcase_bmp(name.units[i]).to_u32()
+        h = h.wrapping_mul(37).wrapping_add(up)
+    }
+    h
+}
+
+/// Computes the 4-byte `lf` subkey name hint (REGF-IDX-02).
+priv fn write_lf_hint(name: FixedName, mut dst: [u8], off: u64) {
+    for i in 0..4 {
+        dst[off + i] = 0
+    }
+    if name.len == 0 || name.units[0] > 0x00FF {
+        return
+    }
+    let take: u64 = if name.len.to_u64() < 4 { name.len.to_u64() } else { 4 }
+    for i in 0..take {
+        let u: u16 = name.units[i]
+        if u > 0x00FF {
+            break
+        }
+        dst[off + i] = u.to_u8()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Base block & hbin validation
+// ---------------------------------------------------------------------------
+
+priv fn parse_base_block(bytes: [u8], allow_dirty_seq: bool) -> Result<RegfHeaderInfo, RegistryError> {
+    if bytes.len() < REGF_BASE_BLOCK_SIZE {
+        return .Err(.RegistryCorrupt)
+    }
+    let sig: u32 = rt_read_u32_le(bytes, 0x000)
+    if sig != REGF_SIGNATURE {
+        return .Err(.RegistryCorrupt)
+    }
+    let seq1: u32 = rt_read_u32_le(bytes, 0x004)
+    let seq2: u32 = rt_read_u32_le(bytes, 0x008)
+    let major: u32 = rt_read_u32_le(bytes, 0x014)
+    let minor: u32 = rt_read_u32_le(bytes, 0x018)
+    let bins_size: u32 = rt_read_u32_le(bytes, 0x028)
+    let stored_csum: u32 = rt_read_u32_le(bytes, 0x1FC)
+    let expected_csum: u32 = regf_checksum(bytes[0..508])
+
+    if major != REGF_MAJOR_VERSION || minor < 3 {
+        return .Err(.RegistryCorrupt)
+    }
+    if stored_csum == 0 || stored_csum == 0xFFFF_FFFF || stored_csum != expected_csum {
+        return .Err(.RegistryCorrupt)
+    }
+    if !allow_dirty_seq && seq1 != seq2 {
+        return .Err(.RegistryCorrupt)
+    }
+    if bins_size < HBIN_ALIGN_SIZE.to_u32() || (bins_size & 0x0FFF) != 0 || bins_size > REGF_MAX_BINS_SIZE {
+        return .Err(.RegistryCorrupt)
+    }
+    let bins_u64: u64 = bins_size.to_u64()
+    if bytes.len() < REGF_BASE_BLOCK_SIZE + bins_u64 {
+        return .Err(.RegistryCorrupt)
+    }
+    let root_cell: u32 = rt_read_u32_le(bytes, 0x024)
+    if root_cell == HCELL_NIL || root_cell.to_u64() >= bins_u64 {
+        return .Err(.RegistryCorrupt)
+    }
+    .Ok(RegfHeaderInfo {
+        sequence1: seq1
+        sequence2: seq2
+        last_write_time: rt_read_u64_le(bytes, 0x00C)
+        major_version: major
+        minor_version: minor
+        root_key_id: root_cell
+        bins_size: bins_size
+        key_count: rt_read_u32_le(bytes, 0x070)
+        value_count: rt_read_u32_le(bytes, 0x074)
+        flags: rt_read_u32_le(bytes, 0x090)
+        checksum: stored_csum
+    })
+}
+
+/// Validates all `hbin` headers and walks every cell checking signed sizes & bounds.
+/// Returns `(bin_count, allocated_cells, free_cells)`.
+priv fn validate_hbins(bytes: [u8], bins_size: u64) -> Result<(u32, u32, u32), RegistryError> {
+    let bin_off: u64 = 0
+    let bin_count: u32 = 0
+    let alloc_cells: u32 = 0
+    let free_cells: u32 = 0
+
+    while bin_off < bins_size {
+        if bins_size - bin_off < HBIN_HEADER_SIZE {
+            return .Err(.RegistryCorrupt)
+        }
+        let abs_bin: u64 = REGF_BASE_BLOCK_SIZE + bin_off
+        if rt_read_u32_le(bytes, abs_bin) != HBIN_SIGNATURE {
+            return .Err(.RegistryCorrupt)
+        }
+        let hdr_off: u32 = rt_read_u32_le(bytes, abs_bin + 4)
+        let hdr_size: u32 = rt_read_u32_le(bytes, abs_bin + 8)
+        if hdr_off.to_u64() != bin_off {
+            return .Err(.RegistryCorrupt)
+        }
+        let bsz: u64 = hdr_size.to_u64()
+        if bsz < HBIN_ALIGN_SIZE || (bsz & 0x0FFF) != 0 || bsz > bins_size - bin_off {
+            return .Err(.RegistryCorrupt)
+        }
+        // Walk every cell inside this bin.
+        let cursor: u64 = HBIN_HEADER_SIZE
+        while cursor < bsz {
+            if bsz - cursor < 8 {
+                return .Err(.RegistryCorrupt)
+            }
+            let raw_sz: u32 = rt_read_u32_le(bytes, abs_bin + cursor)
+            if raw_sz == 0 {
+                return .Err(.RegistryCorrupt)
+            }
+            let cell_bytes: u64 = 0
+            if (raw_sz & 0x8000_0000) != 0 {
+                // Negative signed i32 => allocated cell
+                cell_bytes = 0u32.wrapping_sub(raw_sz).to_u64()
+                alloc_cells += 1
+            } else {
+                // Positive signed i32 => free cell
+                cell_bytes = raw_sz.to_u64()
+                free_cells += 1
+            }
+            if cell_bytes < 8 || (cell_bytes & 7) != 0 || cell_bytes > bsz - cursor {
+                return .Err(.RegistryCorrupt)
+            }
+            cursor += cell_bytes
+        }
+        bin_count += 1
+        bin_off += bsz
+    }
+    .Ok((bin_count, alloc_cells, free_cells))
+}
+
+/// Inspects a full binary `regf` image including sequence mismatch recovery detection.
+/// Unlike `load_regf_image`, this allows `sequence1 != sequence2` and reports it via
+/// `needs_recovery = true` while still rejecting corrupt signatures, checksums, `hbin`s,
+/// and truncated cells.
+pub fn inspect_regf_image(bytes: [u8]) -> Result<RegfImageInfo, RegistryError> {
+    let base: RegfHeaderInfo = parse_base_block(bytes, true)?
+    let bins_u64: u64 = base.bins_size.to_u64()
+    let (bins, allocs, frees) = validate_hbins(bytes, bins_u64)?
+    .Ok(RegfImageInfo {
+        base: base
+        bins_size: base.bins_size
+        bin_count: bins
+        allocated_cells: allocs
+        free_cells: frees
+        needs_recovery: base.sequence1 != base.sequence2
+    })
+}
+
+/// Resolves an allocated cell index relative to hive bins data into `(abs_data_off, data_len)`.
+priv fn resolve_alloc_cell(bytes: [u8], bins_size: u64, cell_index: u32) -> Result<(u64, u64), RegistryError> {
+    if cell_index == HCELL_NIL {
+        return .Err(.RegistryCorrupt)
+    }
+    let rel: u64 = cell_index.to_u64()
+    if rel + 8 > bins_size || (rel & 3) != 0 {
+        return .Err(.RegistryCorrupt)
+    }
+    let abs_cell: u64 = REGF_BASE_BLOCK_SIZE + rel
+    let raw_sz: u32 = rt_read_u32_le(bytes, abs_cell)
+    if (raw_sz & 0x8000_0000) == 0 {
+        // Must be negative (allocated), never free or zero.
+        return .Err(.RegistryCorrupt)
+    }
+    let total: u64 = 0u32.wrapping_sub(raw_sz).to_u64()
+    if total < 8 || (total & 7) != 0 || total > bins_size - rel {
+        return .Err(.RegistryCorrupt)
+    }
+    .Ok((abs_cell + 4, total - 4))
+}
+
+priv fn decode_regf_name(bytes: [u8], off: u64, byte_len: u64, is_ascii: bool) -> Result<FixedName, RegistryError> {
+    if byte_len == 0 {
+        return .Err(.InvalidName)
+    }
+    if is_ascii {
+        return FixedName.from_ascii(bytes[off..off + byte_len])
+    }
+    if (byte_len & 1) != 0 {
+        return .Err(.RegistryCorrupt)
+    }
+    let chars: u64 = byte_len / 2
+    if chars > MAX_NAME_CHARS {
+        return .Err(.InvalidName)
+    }
+    let units: [u16; 64] = [0; 64]
+    for i in 0..chars {
+        units[i] = rt_read_u16_le(bytes, off + i * 2)
+    }
+    FixedName.from_utf16(units[..chars])
+}
+
+// ---------------------------------------------------------------------------
+// Subkey list parser supporting lf, lh, li, and 1-level ri
+// ---------------------------------------------------------------------------
+
+priv fn collect_subkey_list(
+    bytes: [u8],
+    bins_size: u64,
+    list_cell: u32,
+    expected_count: u32,
+    allow_ri: bool,
+    mut out_nk_cells: [u32],
+    mut out_count: u64,
+) -> Result<(), RegistryError> {
+    let (off, dlen) = resolve_alloc_cell(bytes, bins_size, list_cell)?
+    if dlen < 4 {
+        return .Err(.RegistryCorrupt)
+    }
+    let sig: u16 = rt_read_u16_le(bytes, off)
+    let count: u64 = rt_read_u16_le(bytes, off + 2).to_u64()
+    if sig == LF_SIGNATURE || sig == LH_SIGNATURE {
+        if 4 + count * 8 > dlen {
+            return .Err(.RegistryCorrupt)
+        }
+        for i in 0..count {
+            if out_count >= out_nk_cells.len() {
+                return .Err(.TableFull)
+            }
+            out_nk_cells[out_count] = rt_read_u32_le(bytes, off + 4 + i * 8)
+            out_count += 1
+        }
+        if allow_ri && out_count != expected_count.to_u64() {
+            return .Err(.RegistryCorrupt)
+        }
+        return .Ok(())
+    }
+    if sig == LI_SIGNATURE {
+        if 4 + count * 4 > dlen {
+            return .Err(.RegistryCorrupt)
+        }
+        for i in 0..count {
+            if out_count >= out_nk_cells.len() {
+                return .Err(.TableFull)
+            }
+            out_nk_cells[out_count] = rt_read_u32_le(bytes, off + 4 + i * 4)
+            out_count += 1
+        }
+        if allow_ri && out_count != expected_count.to_u64() {
+            return .Err(.RegistryCorrupt)
+        }
+        return .Ok(())
+    }
+    if sig == RI_SIGNATURE {
+        // NT-CM-0027 REGF-IDX-03: an `ri` cannot point to another `ri`.
+        if !allow_ri {
+            return .Err(.RegistryCorrupt)
+        }
+        if 4 + count * 4 > dlen {
+            return .Err(.RegistryCorrupt)
+        }
+        for i in 0..count {
+            let sub_list: u32 = rt_read_u32_le(bytes, off + 4 + i * 4)
+            collect_subkey_list(bytes, bins_size, sub_list, expected_count, false, mut out_nk_cells, mut out_count)?
+        }
+        if out_count != expected_count.to_u64() {
+            return .Err(.RegistryCorrupt)
+        }
+        return .Ok(())
+    }
+    .Err(.RegistryCorrupt)
+}
+
+priv fn load_values_for_key(
+    bytes: [u8],
+    bins_size: u64,
+    value_count: u32,
+    value_list_cell: u32,
+    mut hive: RegistryHive,
+    key_id: u32,
+) -> Result<(), RegistryError> {
+    if value_count == 0 {
+        return .Ok(())
+    }
+    let (vlist_off, vlist_len) = resolve_alloc_cell(bytes, bins_size, value_list_cell)?
+    let vc: u64 = value_count.to_u64()
+    if vc * 4 > vlist_len {
+        return .Err(.RegistryCorrupt)
+    }
+    for i in 0..vc {
+        let vk_cell: u32 = rt_read_u32_le(bytes, vlist_off + i * 4)
+        let (vk_off, vk_len) = resolve_alloc_cell(bytes, bins_size, vk_cell)?
+        if vk_len < VK_MIN_DATA_SIZE {
+            return .Err(.RegistryCorrupt)
+        }
+        if rt_read_u16_le(bytes, vk_off) != VK_SIGNATURE {
+            return .Err(.RegistryCorrupt)
+        }
+        let vname_len: u64 = rt_read_u16_le(bytes, vk_off + 0x02).to_u64()
+        let raw_data_size: u32 = rt_read_u32_le(bytes, vk_off + 0x04)
+        let data_field: u32 = rt_read_u32_le(bytes, vk_off + 0x08)
+        let value_type: u32 = rt_read_u32_le(bytes, vk_off + 0x0C)
+        let vk_flags: u16 = rt_read_u16_le(bytes, vk_off + 0x10)
+        if VK_MIN_DATA_SIZE + vname_len > vk_len {
+            return .Err(.RegistryCorrupt)
+        }
+        if vname_len == 0 {
+            // Skip unnamed default value (FixedName requires non-empty name).
+            continue
+        }
+        let vname: FixedName = decode_regf_name(
+            bytes,
+            vk_off + 0x14,
+            vname_len,
+            (vk_flags & VK_FLAG_COMP_NAME) != 0,
+        )?
+        if (raw_data_size & VK_INLINE_BIT) != 0 {
+            let inline_len: u64 = (raw_data_size & 0x7FFF_FFFF).to_u64()
+            if inline_len > 4 {
+                return .Err(.RegistryCorrupt)
+            }
+            hive.set_value_name(key_id, vname, value_type, bytes[vk_off + 0x08..vk_off + 0x08 + inline_len])?
+        } else {
+            let dlen: u64 = raw_data_size.to_u64()
+            if dlen == 0 {
+                let empty_buf: [u8; 0] = []
+                hive.set_value_name(key_id, vname, value_type, empty_buf)?
+            } else {
+                if dlen > MAX_VALUE_BYTES {
+                    return .Err(.ValueTooLarge)
+                }
+                let (data_off, cell_dlen) = resolve_alloc_cell(bytes, bins_size, data_field)?
+                if dlen > cell_dlen {
+                    return .Err(.RegistryCorrupt)
+                }
+                hive.set_value_name(key_id, vname, value_type, bytes[data_off..data_off + dlen])?
+            }
+        }
+    }
+    .Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Public Loader: load_regf_image
+// ---------------------------------------------------------------------------
+
+/// Parses a full binary NT `regf`+`hbin` hive image and loads its key/value tree
+/// into `hive` (iterative BFS/DFS, zero heap, zero recursion).
+/// Rejects corrupt checksums, dirty sequence mismatches, bad `hbin` signatures,
+/// nested `ri->ri` lists, and truncated cells with `RegistryError.RegistryCorrupt`.
+/// Returns `Ok(root_key_id)` (always `ROOT_KEY_ID` = 0).
+pub fn load_regf_image(bytes: [u8], mut hive: RegistryHive) -> Result<u32, RegistryError> {
+    if hive.frozen {
+        return .Err(.Frozen)
+    }
+    let base: RegfHeaderInfo = parse_base_block(bytes, false)?
+    let bins_u64: u64 = base.bins_size.to_u64()
+    let _ = validate_hbins(bytes, bins_u64)?
+
+    // Reset hive into clean target state before loading.
+    let case_ins: bool = hive.case_insensitive
+    hive.keys = [RegistryKey.empty(); 32]
+    hive.values = [RegistryValue.empty(); 64]
+    hive.watches = [NotifyWatch.empty(); 8]
+    hive.loaded_hives = [LoadedHive.empty(); 4]
+    hive.case_insensitive = case_ins
+    hive.initialized = true
+    hive.frozen = false
+    hive.dirty = false
+    hive.active_key_count = 1
+    hive.active_value_count = 0
+    hive.regf_sequence = base.sequence1
+    hive.keys[0] = RegistryKey {
+        active: true
+        flags: KEY_FLAG_HIVE_ENTRY | KEY_FLAG_NO_DELETE
+        id: 0
+        parent_id: INVALID_KEY_ID
+        child_count: 0
+        value_count: 0
+        name: FixedName.empty()
+        last_write_time: base.last_write_time
+        wow64_flags: 0
+        control_flags: 0
+    }
+
+    // Iterative work queue of (nk_cell_index, hive_key_id).
+    let q_nk: [u32; 32] = [0; 32]
+    let q_key: [u32; 32] = [0; 32]
+    let q_head: u64 = 0
+    let q_tail: u64 = 1
+    q_nk[0] = base.root_key_id
+    q_key[0] = ROOT_KEY_ID
+
+    while q_head < q_tail {
+        let cur_nk: u32 = q_nk[q_head]
+        let cur_key: u32 = q_key[q_head]
+        q_head += 1
+
+        let (nk_off, nk_len) = resolve_alloc_cell(bytes, bins_u64, cur_nk)?
+        if nk_len < NK_MIN_DATA_SIZE || rt_read_u16_le(bytes, nk_off) != NK_SIGNATURE {
+            return .Err(.RegistryCorrupt)
+        }
+        let nk_flags: u16 = rt_read_u16_le(bytes, nk_off + 0x02)
+        let nk_ts: u64 = rt_read_u64_le(bytes, nk_off + 0x04)
+        let subkey_count: u32 = rt_read_u32_le(bytes, nk_off + 0x14)
+        let subkey_list: u32 = rt_read_u32_le(bytes, nk_off + 0x1C)
+        let value_count: u32 = rt_read_u32_le(bytes, nk_off + 0x24)
+        let value_list: u32 = rt_read_u32_le(bytes, nk_off + 0x28)
+        let name_len: u64 = rt_read_u16_le(bytes, nk_off + 0x48).to_u64()
+        if NK_MIN_DATA_SIZE + name_len > nk_len {
+            return .Err(.RegistryCorrupt)
+        }
+        hive.keys[cur_key.to_u64()].last_write_time = nk_ts
+        if (nk_flags & NK_FLAG_VOLATILE) != 0 {
+            hive.keys[cur_key.to_u64()].flags = hive.keys[cur_key.to_u64()].flags | KEY_FLAG_VOLATILE
+        }
+
+        // Load values attached to this key.
+        load_values_for_key(bytes, bins_u64, value_count, value_list, mut hive, cur_key)?
+
+        // Queue child subkeys from lf/lh/li/ri list.
+        if subkey_count > 0 {
+            let children: [u32; 32] = [0; 32]
+            let child_cnt: u64 = 0
+            collect_subkey_list(bytes, bins_u64, subkey_list, subkey_count, true, mut children, mut child_cnt)?
+            for i in 0..child_cnt {
+                let c_nk: u32 = children[i]
+                let (c_off, c_len) = resolve_alloc_cell(bytes, bins_u64, c_nk)?
+                if c_len < NK_MIN_DATA_SIZE || rt_read_u16_le(bytes, c_off) != NK_SIGNATURE {
+                    return .Err(.RegistryCorrupt)
+                }
+                let c_flags: u16 = rt_read_u16_le(bytes, c_off + 0x02)
+                let c_name_len: u64 = rt_read_u16_le(bytes, c_off + 0x48).to_u64()
+                if NK_MIN_DATA_SIZE + c_name_len > c_len {
+                    return .Err(.RegistryCorrupt)
+                }
+                let c_name: FixedName = decode_regf_name(
+                    bytes,
+                    c_off + 0x4C,
+                    c_name_len,
+                    (c_flags & NK_FLAG_COMP_NAME) != 0,
+                )?
+                let kflags: u8 = if (c_flags & NK_FLAG_VOLATILE) != 0 { KEY_FLAG_VOLATILE } else { 0 }
+                let created: CreateKeyResult = hive.create_subkey_name(cur_key, c_name, kflags)?
+                if q_tail >= MAX_KEYS {
+                    return .Err(.TableFull)
+                }
+                q_nk[q_tail] = c_nk
+                q_key[q_tail] = created.key_id
+                q_tail += 1
+            }
+        }
+    }
+    hive.dirty = false
+    .Ok(ROOT_KEY_ID)
+}
+
+// ---------------------------------------------------------------------------
+// Public Serializer: save_regf_image
+// ---------------------------------------------------------------------------
+
+/// Allocates an aligned cell inside `out` starting at `REGF_BASE_BLOCK_SIZE + cursor`,
+/// writing the negative signed i32 cell size prefix. Returns `(cell_rel_index, abs_data_off)`.
+priv fn alloc_cell(
+    mut out: [u8],
+    mut cursor: u64,
+    data_bytes: u64,
+    limit: u64,
+) -> Result<(u32, u64), RegistryError> {
+    let total: u64 = align_up_8(4 + data_bytes)
+    if total > limit || cursor > limit - total {
+        return .Err(.BufferTooSmall)
+    }
+    let rel: u64 = cursor
+    let abs_cell: u64 = REGF_BASE_BLOCK_SIZE + rel
+    let neg_size: u32 = 0u32.wrapping_sub(total.to_u32())
+    rt_write_u32_le(mut out, abs_cell, neg_size)
+    // Zero-fill cell payload bytes (including alignment pad).
+    for i in 4..total {
+        out[abs_cell + i] = 0
+    }
+    cursor += total
+    .Ok((rel.to_u32(), abs_cell + 4))
+}
+
+/// Serializes the entire `RegistryHive` into a valid, round-trippable Windows NT
+/// binary `regf` + `hbin` + `nk` + `vk` + `lf` image.
+/// Returns total image size in bytes (`4096 + aligned_bins_size`).
+pub fn save_regf_image(hive: RegistryHive, mut out: [u8]) -> Result<u64, RegistryError> {
+    if out.len() < REGF_BASE_BLOCK_SIZE + HBIN_ALIGN_SIZE {
+        return .Err(.BufferTooSmall)
+    }
+    // Zero base block + initial bin header.
+    for i in 0..REGF_BASE_BLOCK_SIZE + HBIN_HEADER_SIZE {
+        out[i] = 0
+    }
+    let bins_cap: u64 = out.len() - REGF_BASE_BLOCK_SIZE
+    let cursor: u64 = HBIN_HEADER_SIZE
+
+    // Map hive key slot -> allocated nk cell index.
+    let nk_cells: [u32; 32] = [HCELL_NIL; 32]
+
+    // Pass 1: emit nk, vk, backing data cells, and value list cells for every live key.
+    for k_idx in 0..MAX_KEYS {
+        let k: RegistryKey = hive.keys[k_idx]
+        if !k.active {
+            continue
+        }
+        let is_root: bool = k_idx == 0
+        let root_name: FixedName = if is_root {
+            match FixedName.from_str("ROOT") {
+                .Ok(n) => n
+                .Err(_) => FixedName.empty()
+            }
+        } else {
+            k.name
+        }
+        let ascii: bool = is_ascii_name(root_name)
+        let name_bytes: u64 = if ascii { root_name.len.to_u64() } else { root_name.len.to_u64() * 2 }
+        let (nk_rel, nk_data) = alloc_cell(mut out, mut cursor, NK_MIN_DATA_SIZE + name_bytes, bins_cap)?
+        nk_cells[k_idx] = nk_rel
+
+        let nk_flags: u16 = 0
+        if ascii {
+            nk_flags = nk_flags | NK_FLAG_COMP_NAME
+        }
+        if is_root {
+            nk_flags = nk_flags | NK_FLAG_HIVE_ENTRY | NK_FLAG_NO_DELETE
+        }
+        if k.is_volatile() {
+            nk_flags = nk_flags | NK_FLAG_VOLATILE
+        }
+
+        // Write nk fixed fields.
+        rt_write_u16_le(mut out, nk_data + 0x00, NK_SIGNATURE)
+        rt_write_u16_le(mut out, nk_data + 0x02, nk_flags)
+        rt_write_u64_le(mut out, nk_data + 0x04, k.last_write_time)
+        rt_write_u32_le(mut out, nk_data + 0x10, HCELL_NIL) // parent patched in pass 2
+        rt_write_u32_le(mut out, nk_data + 0x14, k.child_count.to_u32())
+        rt_write_u32_le(mut out, nk_data + 0x1C, HCELL_NIL) // subkey list patched in pass 2
+        rt_write_u32_le(mut out, nk_data + 0x20, HCELL_NIL)
+        rt_write_u32_le(mut out, nk_data + 0x24, 0) // value count patched below
+        rt_write_u32_le(mut out, nk_data + 0x28, HCELL_NIL)
+        rt_write_u32_le(mut out, nk_data + 0x2C, HCELL_NIL)
+        rt_write_u32_le(mut out, nk_data + 0x30, HCELL_NIL)
+        rt_write_u16_le(mut out, nk_data + 0x48, name_bytes.to_u16())
+        rt_write_u16_le(mut out, nk_data + 0x4A, 0)
+        if ascii {
+            for i in 0..root_name.len.to_u64() {
+                out[nk_data + 0x4C + i] = root_name.units[i].to_u8()
+            }
+        } else {
+            for i in 0..root_name.len.to_u64() {
+                rt_write_u16_le(mut out, nk_data + 0x4C + i * 2, root_name.units[i])
+            }
+        }
+
+        // Emit values belonging to this key.
+        let vk_cells: [u32; 64] = [HCELL_NIL; 64]
+        let vcount: u64 = 0
+        for v_idx in 0..MAX_VALUES {
+            let v: RegistryValue = hive.values[v_idx]
+            if !v.active || v.key_id.to_u64() != k_idx {
+                continue
+            }
+            let dlen: u64 = v.data_len.to_u64()
+            let data_field: u32 = HCELL_NIL
+            let size_field: u32 = 0
+            if dlen <= 4 {
+                size_field = VK_INLINE_BIT | dlen.to_u32()
+            } else {
+                let (d_rel, d_off) = alloc_cell(mut out, mut cursor, dlen, bins_cap)?
+                for b in 0..dlen {
+                    out[d_off + b] = v.data[b]
+                }
+                data_field = d_rel
+                size_field = dlen.to_u32()
+            }
+            let v_ascii: bool = is_ascii_name(v.name)
+            let vname_bytes: u64 = if v_ascii { v.name.len.to_u64() } else { v.name.len.to_u64() * 2 }
+            let (vk_rel, vk_data) = alloc_cell(mut out, mut cursor, VK_MIN_DATA_SIZE + vname_bytes, bins_cap)?
+            rt_write_u16_le(mut out, vk_data + 0x00, VK_SIGNATURE)
+            rt_write_u16_le(mut out, vk_data + 0x02, vname_bytes.to_u16())
+            rt_write_u32_le(mut out, vk_data + 0x04, size_field)
+            if dlen <= 4 {
+                for b in 0..dlen {
+                    out[vk_data + 0x08 + b] = v.data[b]
+                }
+            } else {
+                rt_write_u32_le(mut out, vk_data + 0x08, data_field)
+            }
+            rt_write_u32_le(mut out, vk_data + 0x0C, v.value_type)
+            rt_write_u16_le(mut out, vk_data + 0x10, if v_ascii { VK_FLAG_COMP_NAME } else { 0 })
+            rt_write_u16_le(mut out, vk_data + 0x12, 0)
+            if v_ascii {
+                for i in 0..v.name.len.to_u64() {
+                    out[vk_data + 0x14 + i] = v.name.units[i].to_u8()
+                }
+            } else {
+                for i in 0..v.name.len.to_u64() {
+                    rt_write_u16_le(mut out, vk_data + 0x14 + i * 2, v.name.units[i])
+                }
+            }
+            vk_cells[vcount] = vk_rel
+            vcount += 1
+        }
+        if vcount > 0 {
+            let (vl_rel, vl_data) = alloc_cell(mut out, mut cursor, vcount * 4, bins_cap)?
+            for i in 0..vcount {
+                rt_write_u32_le(mut out, vl_data + i * 4, vk_cells[i])
+            }
+            rt_write_u32_le(mut out, nk_data + 0x24, vcount.to_u32())
+            rt_write_u32_le(mut out, nk_data + 0x28, vl_rel)
+        }
+    }
+
+    // Pass 2: patch parent cell links and emit `lf` subkey index lists.
+    for p_idx in 0..MAX_KEYS {
+        if !hive.keys[p_idx].active {
+            continue
+        }
+        let child_ids: [u64; 32] = [0; 32]
+        let ccount: u64 = 0
+        for c_idx in 1..MAX_KEYS {
+            let ck: RegistryKey = hive.keys[c_idx]
+            if ck.active && ck.parent_id.to_u64() == p_idx {
+                child_ids[ccount] = c_idx
+                ccount += 1
+                // Patch child's parent_cell pointer.
+                let c_nk_abs: u64 = REGF_BASE_BLOCK_SIZE + nk_cells[c_idx].to_u64() + 4
+                rt_write_u32_le(mut out, c_nk_abs + 0x10, nk_cells[p_idx])
+            }
+        }
+        let p_nk_abs: u64 = REGF_BASE_BLOCK_SIZE + nk_cells[p_idx].to_u64() + 4
+        rt_write_u32_le(mut out, p_nk_abs + 0x14, ccount.to_u32())
+        if ccount > 0 {
+            let (lf_rel, lf_data) = alloc_cell(mut out, mut cursor, 4 + ccount * 8, bins_cap)?
+            rt_write_u16_le(mut out, lf_data + 0x00, LF_SIGNATURE)
+            rt_write_u16_le(mut out, lf_data + 0x02, ccount.to_u16())
+            for i in 0..ccount {
+                let cid: u64 = child_ids[i]
+                let entry_off: u64 = lf_data + 4 + i * 8
+                rt_write_u32_le(mut out, entry_off, nk_cells[cid])
+                write_lf_hint(hive.keys[cid].name, mut out, entry_off + 4)
+            }
+            rt_write_u32_le(mut out, p_nk_abs + 0x1C, lf_rel)
+        }
+    }
+
+    // Pad bin to a 4096-byte boundary with a trailing positive free cell (REGF-CELL-01).
+    let bins_size: u64 = align_up_4096(cursor)
+    if bins_size > bins_cap {
+        return .Err(.BufferTooSmall)
+    }
+    let rem: u64 = bins_size - cursor
+    if rem > 0 {
+        if rem < 8 {
+            // Extend to next 4 KiB page so free cell header fits cleanly.
+            let next_sz: u64 = bins_size + HBIN_ALIGN_SIZE
+            if next_sz > bins_cap {
+                return .Err(.BufferTooSmall)
+            }
+            bins_size = next_sz
+            rem = bins_size - cursor
+        }
+        let free_abs: u64 = REGF_BASE_BLOCK_SIZE + cursor
+        rt_write_u32_le(mut out, free_abs, rem.to_u32())
+        for i in 4..rem {
+            out[free_abs + i] = 0
+        }
+    }
+
+    // Write `hbin` header at file offset 4096 (single contiguous bin covering bins_size).
+    rt_write_u32_le(mut out, REGF_BASE_BLOCK_SIZE + 0x00, HBIN_SIGNATURE)
+    rt_write_u32_le(mut out, REGF_BASE_BLOCK_SIZE + 0x04, 0)
+    rt_write_u32_le(mut out, REGF_BASE_BLOCK_SIZE + 0x08, bins_size.to_u32())
+    rt_write_u64_le(mut out, REGF_BASE_BLOCK_SIZE + 0x14, hive.keys[0].last_write_time)
+
+    // Write full 4096-byte `regf` base block at offset 0.
+    rt_write_u32_le(mut out, 0x000, REGF_SIGNATURE)
+    rt_write_u32_le(mut out, 0x004, hive.regf_sequence)
+    rt_write_u32_le(mut out, 0x008, hive.regf_sequence)
+    rt_write_u64_le(mut out, 0x00C, hive.keys[0].last_write_time)
+    rt_write_u32_le(mut out, 0x014, REGF_MAJOR_VERSION)
+    rt_write_u32_le(mut out, 0x018, REGF_MINOR_VERSION)
+    rt_write_u32_le(mut out, 0x01C, REGF_FILE_TYPE_PRIMARY)
+    rt_write_u32_le(mut out, 0x020, REGF_FILE_FORMAT_DIRECT)
+    rt_write_u32_le(mut out, 0x024, nk_cells[0])
+    rt_write_u32_le(mut out, 0x028, bins_size.to_u32())
+    rt_write_u32_le(mut out, 0x02C, 1)
+    let sub_cnt: u32 = hive.count_subkeys_recursive(0)
+    rt_write_u32_le(mut out, 0x070, sub_cnt)
+    rt_write_u32_le(mut out, 0x074, hive.active_value_count)
+    rt_write_u32_le(mut out, 0x090, 0)
+    rt_write_u32_le(mut out, 0x0A4, RMTM_SIGNATURE)
+    let csum: u32 = regf_checksum(out[0..508])
+    rt_write_u32_le(mut out, 0x1FC, csum)
+
+    .Ok(REGF_BASE_BLOCK_SIZE + bins_size)
+}
+
+// ---------------------------------------------------------------------------
+// NT Registry Path Canonicalizer
+// ---------------------------------------------------------------------------
+
+priv fn ascii_upper_byte(b: u8) -> u8 {
+    if b >= 'a' && b <= 'z' {
+        b - 32
+    } else {
+        b
+    }
+}
+
+priv fn eq_ascii_ci(bytes: [u8], target: str) -> bool {
+    let n: u64 = target.len()
+    if bytes.len() != n {
+        return false
+    }
+    for i in 0..n {
+        if ascii_upper_byte(bytes[i]) != ascii_upper_byte(target.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn write_ascii_str(s: str, mut dst: [u8]) -> Result<u64, RegistryError> {
+    let n: u64 = s.len()
+    if dst.len() < n {
+        return .Err(.BufferTooSmall)
+    }
+    for i in 0..n {
+        dst[i] = s.byte(i)
+    }
+    .Ok(n)
+}
+
+/// Validates and canonicalizes an NT registry path into `(hive_name, relative_subkey)`.
+/// Supported prefixes (case-insensitive):
+/// - `\Registry\Machine\{SYSTEM|SOFTWARE|SAM|SECURITY|HARDWARE|DEFAULT}[\...]`
+/// - `\Registry\User\<SID>[\...]` (e.g. `\Registry\User\S-1-5-18\Software` or `.DEFAULT`)
+/// Rejects empty paths, missing leading `\`, double `\\`, trailing `\`, control chars,
+/// `.` / `..` traversal components, unknown prefixes/hives, and undersized output buffers.
+/// Returns `Ok((hive_bytes_written, subkey_bytes_written))`.
+pub fn canonicalize_registry_path(
+    raw: [u8],
+    mut out_hive: [u8],
+    mut out_subkey: [u8],
+) -> Result<(u64, u64), RegistryError> {
+    let total: u64 = raw.len()
+    if total < 2 || raw[0] != '\\' || raw[total - 1] == '\\' {
+        return .Err(.InvalidPath)
+    }
+    // Reject control characters (including NUL) and double backslashes upfront.
+    for i in 0..total {
+        let b: u8 = raw[i]
+        if b < 0x20 || b == 0x7F {
+            return .Err(.InvalidPath)
+        }
+        if b == '\\' && i + 1 < total && raw[i + 1] == '\\' {
+            return .Err(.InvalidPath)
+        }
+    }
+    // Split into up to 32 validated non-empty components, rejecting '.' and '..'.
+    let seg_starts: [u64; 32] = [0; 32]
+    let seg_lens: [u64; 32] = [0; 32]
+    let seg_count: u64 = 0
+    let pos: u64 = 1
+    while pos < total {
+        let start: u64 = pos
+        while pos < total && raw[pos] != '\\' {
+            pos += 1
+        }
+        let slen: u64 = pos - start
+        if slen == 0 || slen > MAX_NAME_CHARS {
+            return .Err(.InvalidName)
+        }
+        // Reject path traversal segments "." and "..".
+        if (slen == 1 && raw[start] == '.')
+            || (slen == 2 && raw[start] == '.' && raw[start + 1] == '.')
+        {
+            return .Err(.InvalidPath)
+        }
+        if seg_count >= 32 {
+            return .Err(.InvalidPath)
+        }
+        seg_starts[seg_count] = start
+        seg_lens[seg_count] = slen
+        seg_count += 1
+        if pos < total {
+            pos += 1
+        }
+    }
+    // Need at least \Registry\<Machine|User>\<Hive|SID>
+    if seg_count < 3 {
+        return .Err(.InvalidPath)
+    }
+    let s0: [u8] = raw[seg_starts[0]..seg_starts[0] + seg_lens[0]]
+    if !eq_ascii_ci(s0, "REGISTRY") {
+        return .Err(.InvalidPath)
+    }
+    let s1: [u8] = raw[seg_starts[1]..seg_starts[1] + seg_lens[1]]
+    let s2: [u8] = raw[seg_starts[2]..seg_starts[2] + seg_lens[2]]
+    let hive_len: u64 = 0
+
+    if eq_ascii_ci(s1, "MACHINE") {
+        if eq_ascii_ci(s2, "SYSTEM") {
+            hive_len = write_ascii_str("SYSTEM", mut out_hive)?
+        } else if eq_ascii_ci(s2, "SOFTWARE") {
+            hive_len = write_ascii_str("SOFTWARE", mut out_hive)?
+        } else if eq_ascii_ci(s2, "SAM") {
+            hive_len = write_ascii_str("SAM", mut out_hive)?
+        } else if eq_ascii_ci(s2, "SECURITY") {
+            hive_len = write_ascii_str("SECURITY", mut out_hive)?
+        } else if eq_ascii_ci(s2, "HARDWARE") {
+            hive_len = write_ascii_str("HARDWARE", mut out_hive)?
+        } else if eq_ascii_ci(s2, "DEFAULT") {
+            hive_len = write_ascii_str("DEFAULT", mut out_hive)?
+        } else {
+            return .Err(.InvalidPath)
+        }
+    } else if eq_ascii_ci(s1, "USER") {
+        // Validate SID / .DEFAULT characters: ASCII alnum, '-', '_', or leading '.'.
+        let n2: u64 = s2.len()
+        for i in 0..n2 {
+            let ch: u8 = s2[i]
+            let ok: bool = (ch >= '0' && ch <= '9')
+                || (ch >= 'A' && ch <= 'Z')
+                || (ch >= 'a' && ch <= 'z')
+                || ch == '-'
+                || ch == '_'
+                || (i == 0 && ch == '.')
+            if !ok {
+                return .Err(.InvalidPath)
+            }
+        }
+        let needed: u64 = 5 + n2 // "USER\" + uppercased SID
+        if out_hive.len() < needed {
+            return .Err(.BufferTooSmall)
+        }
+        let _ = write_ascii_str("USER\\", mut out_hive)?
+        for i in 0..n2 {
+            out_hive[5 + i] = ascii_upper_byte(s2[i])
+        }
+        hive_len = needed
+    } else {
+        return .Err(.InvalidPath)
+    }
+
+    // Write relative subkey preserving original component casing, joined by '\'.
+    let sub_len: u64 = 0
+    if seg_count > 3 {
+        let sub_start: u64 = seg_starts[3]
+        let sub_end: u64 = total
+        let slen: u64 = sub_end - sub_start
+        if out_subkey.len() < slen {
+            return .Err(.BufferTooSmall)
+        }
+        for i in 0..slen {
+            out_subkey[i] = raw[sub_start + i]
+        }
+        sub_len = slen
+    }
+    .Ok((hive_len, sub_len))
+}
+
+// ---------------------------------------------------------------------------
+// REGF Big-Data (`db`) Cell Parser (NT-CM-0027 REGF-DB-01)
+// ---------------------------------------------------------------------------
+
+/// Parses a `db` big-data cell and reconstructs a multi-segment `vk` payload
+/// into `out` with strict overflow and bounds checking.
+/// Per `REGF-DB-01`:
+/// - `db` cell layout: `"db"` u16 @0, `segment_count` u16 @2, `segment_list_index` u32 @4.
+/// - Rejects `segment_count` of 0 or 1 with `RegistryError.RegistryCorrupt`.
+/// - Every segment except the last provides `16,344` (`0x3FD8`) bytes; the last
+///   segment provides the remaining `1..=16,343` bytes (bounded by `total_data_size`).
+pub fn parse_db_big_data(
+    bytes: [u8],
+    bins_size: u64,
+    db_cell_index: u32,
+    total_data_size: u32,
+    mut out: [u8],
+) -> Result<u64, RegistryError> {
+    let total: u64 = total_data_size.to_u64()
+    if total == 0 {
+        return .Err(.RegistryCorrupt)
+    }
+    if total > out.len() {
+        return .Err(.BufferTooSmall)
+    }
+    let (db_off, db_len) = resolve_alloc_cell(bytes, bins_size, db_cell_index)?
+    if db_len < DB_MIN_DATA_SIZE || rt_read_u16_le(bytes, db_off) != DB_SIGNATURE {
+        return .Err(.RegistryCorrupt)
+    }
+    let seg_count: u64 = rt_read_u16_le(bytes, db_off + 2).to_u64()
+    let seg_list_cell: u32 = rt_read_u32_le(bytes, db_off + 4)
+    if seg_count < 2 {
+        return .Err(.RegistryCorrupt)
+    }
+    let (list_off, list_len) = resolve_alloc_cell(bytes, bins_size, seg_list_cell)?
+    if seg_count > list_len / 4 {
+        return .Err(.RegistryCorrupt)
+    }
+    let written: u64 = 0
+    for i in 0..seg_count {
+        if written >= total {
+            return .Err(.RegistryCorrupt)
+        }
+        let seg_cell: u32 = rt_read_u32_le(bytes, list_off + i * 4)
+        let (seg_off, seg_cap) = resolve_alloc_cell(bytes, bins_size, seg_cell)?
+        let remaining: u64 = total - written
+        let is_last: bool = (i + 1 == seg_count)
+        let take: u64 = if is_last {
+            if remaining > DB_MAX_SEGMENT_BYTES {
+                return .Err(.RegistryCorrupt)
+            }
+            remaining
+        } else {
+            if remaining <= DB_MAX_SEGMENT_BYTES {
+                return .Err(.RegistryCorrupt)
+            }
+            DB_MAX_SEGMENT_BYTES
+        }
+        if take > seg_cap {
+            return .Err(.RegistryCorrupt)
+        }
+        for b in 0..take {
+            out[written + b] = bytes[seg_off + b]
+        }
+        written += take
+    }
+    if written != total {
+        return .Err(.RegistryCorrupt)
+    }
+    .Ok(written)
+}
+
+// ---------------------------------------------------------------------------
+// NT Registry Transaction Log (`HvLE`) Validator & Replay (NT-CM-0028)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct HvleHeaderInfo {
+    pub entry_size: u32
+    pub flags: u32
+    pub sequence: u32
+    pub hive_bins_size: u32
+    pub dirty_pages_count: u32
+    pub hash1: u64
+    pub hash2: u64
+}
+
+priv fn rotl32(x: u32, n: u32) -> u32 {
+    (x << n) | (x >> (32 - n))
+}
+
+/// Computes Microsoft Marvin32 hash using the fixed REGF `HvLE` seed
+/// (`82 EF 4D 88 7A 4E 55 C5`, NT-CM-0028 `REGF-LOG-06`).
+pub fn marvin32_hvle(data: [u8]) -> u64 {
+    let lo: u32 = HVLE_MARVIN_SEED_LO
+    let hi: u32 = HVLE_MARVIN_SEED_HI
+    let len: u64 = data.len()
+    let pos: u64 = 0
+    while len - pos >= 4 {
+        let v: u32 = rt_read_u32_le(data, pos)
+        lo = lo.wrapping_add(v)
+        hi = hi ^ lo
+        lo = rotl32(lo, 20).wrapping_add(hi)
+        hi = rotl32(hi, 9) ^ lo
+        lo = rotl32(lo, 27).wrapping_add(hi)
+        hi = rotl32(hi, 19)
+        pos += 4
+    }
+    let rem: u64 = len - pos
+    let tail: u32 = 0x0000_0080
+    if rem == 1 {
+        tail = data[pos].to_u32() | 0x0000_8000
+    } else if rem == 2 {
+        tail = data[pos].to_u32() | (data[pos + 1].to_u32() << 8) | 0x0080_0000
+    } else if rem == 3 {
+        tail = data[pos].to_u32()
+            | (data[pos + 1].to_u32() << 8)
+            | (data[pos + 2].to_u32() << 16)
+            | 0x8000_0000
+    }
+    lo = lo.wrapping_add(tail)
+    hi = hi ^ lo
+    lo = rotl32(lo, 20).wrapping_add(hi)
+    hi = rotl32(hi, 9) ^ lo
+    lo = rotl32(lo, 27).wrapping_add(hi)
+    hi = rotl32(hi, 19)
+    // Final zero-word mix.
+    hi = hi ^ lo
+    lo = rotl32(lo, 20).wrapping_add(hi)
+    hi = rotl32(hi, 9) ^ lo
+    lo = rotl32(lo, 27).wrapping_add(hi)
+    hi = rotl32(hi, 19)
+    (hi.to_u64() << 32) | lo.to_u64()
+}
+
+/// Validates an `HvLE` transaction log entry header, both Marvin32 hashes, and
+/// all dirty-page reference bounds (NT-CM-0028 `REGF-LOG-05..07`).
+pub fn validate_hvle_entry(log_bytes: [u8]) -> Result<HvleHeaderInfo, RegistryError> {
+    if log_bytes.len() < HVLE_HEADER_SIZE {
+        return .Err(.RegistryCorrupt)
+    }
+    if rt_read_u32_le(log_bytes, 0x00) != HVLE_SIGNATURE {
+        return .Err(.RegistryCorrupt)
+    }
+    let entry_size: u32 = rt_read_u32_le(log_bytes, 0x04)
+    let flags: u32 = rt_read_u32_le(log_bytes, 0x08)
+    let sequence: u32 = rt_read_u32_le(log_bytes, 0x0C)
+    let bins_size: u32 = rt_read_u32_le(log_bytes, 0x10)
+    let dirty_count: u32 = rt_read_u32_le(log_bytes, 0x14)
+    let hash1: u64 = rt_read_u64_le(log_bytes, 0x18)
+    let hash2: u64 = rt_read_u64_le(log_bytes, 0x20)
+
+    let esz: u64 = entry_size.to_u64()
+    if esz < HVLE_SECTOR_SIZE || (esz & (HVLE_SECTOR_SIZE - 1)) != 0 || esz > log_bytes.len() {
+        return .Err(.RegistryCorrupt)
+    }
+    if (flags & 0xFFFF_FFFE) != 0 {
+        return .Err(.RegistryCorrupt)
+    }
+    if bins_size < HBIN_ALIGN_SIZE.to_u32() || (bins_size & 0x0FFF) != 0 || bins_size > REGF_MAX_BINS_SIZE {
+        return .Err(.RegistryCorrupt)
+    }
+    // Verify hash-1 (payload after 40-byte header) and hash-2 (first 32 header bytes).
+    if marvin32_hvle(log_bytes[HVLE_HEADER_SIZE..esz]) != hash1 {
+        return .Err(.RegistryCorrupt)
+    }
+    if marvin32_hvle(log_bytes[0..32]) != hash2 {
+        return .Err(.RegistryCorrupt)
+    }
+    // Validate every dirty-page reference table entry & total payload span.
+    let dc: u64 = dirty_count.to_u64()
+    let refs_bytes: u64 = dc * 8
+    if refs_bytes > esz - HVLE_HEADER_SIZE {
+        return .Err(.RegistryCorrupt)
+    }
+    let data_cursor: u64 = HVLE_HEADER_SIZE + refs_bytes
+    let bins_u64: u64 = bins_size.to_u64()
+    for i in 0..dc {
+        let ref_off: u64 = HVLE_HEADER_SIZE + i * 8
+        let page_off: u64 = rt_read_u32_le(log_bytes, ref_off).to_u64()
+        let page_sz: u64 = rt_read_u32_le(log_bytes, ref_off + 4).to_u64()
+        if page_sz == 0 || (page_sz & (HVLE_SECTOR_SIZE - 1)) != 0 {
+            return .Err(.RegistryCorrupt)
+        }
+        if page_off > bins_u64 || page_sz > bins_u64 - page_off {
+            return .Err(.RegistryCorrupt)
+        }
+        if page_sz > esz - data_cursor {
+            return .Err(.RegistryCorrupt)
+        }
+        data_cursor += page_sz
+    }
+    .Ok(HvleHeaderInfo {
+        entry_size: entry_size
+        flags: flags
+        sequence: sequence
+        hive_bins_size: bins_size
+        dirty_pages_count: dirty_count
+        hash1: hash1
+        hash2: hash2
+    })
+}
+
+/// Returns the validated dirty-page count from an `HvLE` transaction log entry.
+pub fn dirty_pages_count(log_bytes: [u8]) -> Result<u32, RegistryError> {
+    let info: HvleHeaderInfo = validate_hvle_entry(log_bytes)?
+    .Ok(info.dirty_pages_count)
+}
+
+/// Atomically replays dirty 512B/4096B pages from a validated `HvLE` log entry
+/// into a `regf` base image (`NT-CM-0028 REGF-LOG-07..09`).
+/// Pre-validates Marvin32 hashes, sequence monotonicity (`entry.sequence >= seq1`),
+/// and target image bounds before mutating a single byte of `hive_img`.
+/// Reconciles `sequence1 = sequence2 = entry.sequence`, updates base-block flag
+/// bit 0x1 and `hive_bins_data_size`, and recomputes the XOR-32 checksum.
+pub fn regf_apply_dirty_pages(
+    mut hive_img: [u8],
+    log_bytes: [u8],
+) -> Result<u32, RegistryError> {
+    if hive_img.len() < REGF_BASE_BLOCK_SIZE {
+        return .Err(.RegistryCorrupt)
+    }
+    if rt_read_u32_le(hive_img, 0x000) != REGF_SIGNATURE {
+        return .Err(.RegistryCorrupt)
+    }
+    let primary_seq1: u32 = rt_read_u32_le(hive_img, 0x004)
+    let entry: HvleHeaderInfo = validate_hvle_entry(log_bytes)?
+
+    // Reject stale log entries whose sequence precedes the primary hive.
+    if entry.sequence < primary_seq1 {
+        return .Err(.RegistryCorrupt)
+    }
+    let bins_u64: u64 = entry.hive_bins_size.to_u64()
+    if hive_img.len() < REGF_BASE_BLOCK_SIZE + bins_u64 {
+        return .Err(.BufferTooSmall)
+    }
+    // Replay dirty pages in reference order (all bounds already validated).
+    let dc: u64 = entry.dirty_pages_count.to_u64()
+    let data_cursor: u64 = HVLE_HEADER_SIZE + dc * 8
+    for i in 0..dc {
+        let ref_off: u64 = HVLE_HEADER_SIZE + i * 8
+        let page_off: u64 = rt_read_u32_le(log_bytes, ref_off).to_u64()
+        let page_sz: u64 = rt_read_u32_le(log_bytes, ref_off + 4).to_u64()
+        let dst_abs: u64 = REGF_BASE_BLOCK_SIZE + page_off
+        for b in 0..page_sz {
+            hive_img[dst_abs + b] = log_bytes[data_cursor + b]
+        }
+        data_cursor += page_sz
+    }
+    // Reconcile base block sequence numbers, flags bit 0x1, bins size & checksum.
+    rt_write_u32_le(mut hive_img, 0x004, entry.sequence)
+    rt_write_u32_le(mut hive_img, 0x008, entry.sequence)
+    rt_write_u32_le(mut hive_img, 0x028, entry.hive_bins_size)
+    let old_flags: u32 = rt_read_u32_le(hive_img, 0x090)
+    rt_write_u32_le(mut hive_img, 0x090, (old_flags & 0xFFFF_FFFE) | (entry.flags & 0x1))
+    let new_csum: u32 = regf_checksum(hive_img[0..508])
+    rt_write_u32_le(mut hive_img, 0x1FC, new_csum)
+    .Ok(entry.dirty_pages_count)
+}
+
+/// Builds a valid, sector-aligned, dual-Marvin32-hashed `HvLE` transaction log
+/// entry into `out_log` (helper for tests and log writers).
+pub fn hvle_build_entry(
+    sequence: u32,
+    flags: u32,
+    hive_bins_size: u32,
+    dirty_offsets: [u32],
+    dirty_sizes: [u32],
+    dirty_data: [u8],
+    mut out_log: [u8],
+) -> Result<u64, RegistryError> {
+    let dc: u64 = dirty_offsets.len()
+    if dc != dirty_sizes.len() || (flags & 0xFFFF_FFFE) != 0 {
+        return .Err(.InvalidParameter)
+    }
+    let raw_end: u64 = HVLE_HEADER_SIZE + dc * 8 + dirty_data.len()
+    let esz: u64 = (raw_end + HVLE_SECTOR_SIZE - 1) & (0xFFFF_FFFF_FFFF_FE00)
+    if esz < HVLE_SECTOR_SIZE || esz > out_log.len() {
+        return .Err(.BufferTooSmall)
+    }
+    for i in 0..esz {
+        out_log[i] = 0
+    }
+    rt_write_u32_le(mut out_log, 0x00, HVLE_SIGNATURE)
+    rt_write_u32_le(mut out_log, 0x04, esz.to_u32())
+    rt_write_u32_le(mut out_log, 0x08, flags)
+    rt_write_u32_le(mut out_log, 0x0C, sequence)
+    rt_write_u32_le(mut out_log, 0x10, hive_bins_size)
+    rt_write_u32_le(mut out_log, 0x14, dc.to_u32())
+    for i in 0..dc {
+        let ref_off: u64 = HVLE_HEADER_SIZE + i * 8
+        rt_write_u32_le(mut out_log, ref_off, dirty_offsets[i])
+        rt_write_u32_le(mut out_log, ref_off + 4, dirty_sizes[i])
+    }
+    let data_start: u64 = HVLE_HEADER_SIZE + dc * 8
+    for b in 0..dirty_data.len() {
+        out_log[data_start + b] = dirty_data[b]
+    }
+    let h1: u64 = marvin32_hvle(out_log[HVLE_HEADER_SIZE..esz])
+    rt_write_u64_le(mut out_log, 0x18, h1)
+    let h2: u64 = marvin32_hvle(out_log[0..32])
+    rt_write_u64_le(mut out_log, 0x20, h2)
+    .Ok(esz)
+}

@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// PS/2 i8042 controller port/status constants and Scancode Set 1 decoder.
+// Zero heap, pure Copy.
+
+namespace north_drv
+
+pub const PS2_DATA_PORT: u16 = 0x60u16
+pub const PS2_STATUS_PORT: u16 = 0x64u16
+pub const PS2_CMD_PORT: u16 = 0x64u16
+
+// i8042 status register bits
+pub const PS2_STS_OBF: u8 = 1u8 << 0u8
+pub const PS2_STS_IBF: u8 = 1u8 << 1u8
+pub const PS2_STS_SYS: u8 = 1u8 << 2u8
+pub const PS2_STS_CMD_DATA: u8 = 1u8 << 3u8
+pub const PS2_STS_AUX_DATA: u8 = 1u8 << 5u8
+pub const PS2_STS_TIMEOUT: u8 = 1u8 << 6u8
+pub const PS2_STS_PARITY: u8 = 1u8 << 7u8
+
+// Special Scancode Set 1 bytes
+pub const PS2_SC_EXTENDED: u8 = 0xE0u8
+pub const PS2_SC_BREAK_BIT: u8 = 0x80u8
+pub const PS2_SC_LSHIFT: u8 = 0x2Au8
+pub const PS2_SC_RSHIFT: u8 = 0x36u8
+pub const PS2_SC_CTRL: u8 = 0x1Du8
+pub const PS2_SC_ALT: u8 = 0x38u8
+pub const PS2_SC_CAPSLOCK: u8 = 0x3Au8
+
+@derive(Copy, Eq)
+pub struct Ps2KeyEvent {
+    pub scancode: u8
+    pub extended: bool
+    pub pressed: bool
+    pub shift: bool
+    pub ctrl: bool
+    pub alt: bool
+    pub ascii: u8
+}
+
+@derive(Copy, Eq)
+pub struct Ps2State {
+    pub extended: bool
+    pub shift_left: bool
+    pub shift_right: bool
+    pub ctrl: bool
+    pub alt: bool
+    pub caps_lock: bool
+}
+
+pub fn Ps2State.new() -> Ps2State {
+    Ps2State {
+        extended: false,
+        shift_left: false,
+        shift_right: false,
+        ctrl: false,
+        alt: false,
+        caps_lock: false,
+    }
+}
+
+pub fn Ps2State.is_shift(st: Ps2State) -> bool {
+    st.shift_left || st.shift_right
+}
+
+priv fn scancode_set1_letter(sc: u8, upper: bool) -> u8 {
+    let base: u8 = match sc {
+        0x10u8 => 'q'
+        0x11u8 => 'w'
+        0x12u8 => 'e'
+        0x13u8 => 'r'
+        0x14u8 => 't'
+        0x15u8 => 'y'
+        0x16u8 => 'u'
+        0x17u8 => 'i'
+        0x18u8 => 'o'
+        0x19u8 => 'p'
+        0x1Eu8 => 'a'
+        0x1Fu8 => 's'
+        0x20u8 => 'd'
+        0x21u8 => 'f'
+        0x22u8 => 'g'
+        0x23u8 => 'h'
+        0x24u8 => 'j'
+        0x25u8 => 'k'
+        0x26u8 => 'l'
+        0x2Cu8 => 'z'
+        0x2Du8 => 'x'
+        0x2Eu8 => 'c'
+        0x2Fu8 => 'v'
+        0x30u8 => 'b'
+        0x31u8 => 'n'
+        0x32u8 => 'm'
+        _ => 0u8
+    }
+    if base == 0u8 {
+        return 0u8
+    }
+    if upper { base - 32u8 } else { base }
+}
+
+priv fn scancode_set1_ascii(sc: u8, shift: bool, caps: bool) -> u8 {
+    let upper: bool = shift != caps
+    let ch: u8 = scancode_set1_letter(sc, upper)
+    if ch != 0u8 {
+        return ch
+    }
+    match sc {
+        0x01u8 => 0x1Bu8 // Esc
+        0x02u8 => if shift { '!' } else { '1' }
+        0x03u8 => if shift { '@' } else { '2' }
+        0x04u8 => if shift { '#' } else { '3' }
+        0x05u8 => if shift { '$' } else { '4' }
+        0x06u8 => if shift { '%' } else { '5' }
+        0x07u8 => if shift { '^' } else { '6' }
+        0x08u8 => if shift { '&' } else { '7' }
+        0x09u8 => if shift { '*' } else { '8' }
+        0x0Au8 => if shift { '(' } else { '9' }
+        0x0Bu8 => if shift { ')' } else { '0' }
+        0x0Cu8 => if shift { '_' } else { '-' }
+        0x0Du8 => if shift { '+' } else { '=' }
+        0x0Eu8 => 0x08u8 // Backspace
+        0x0Fu8 => '\t'
+        0x1Cu8 => '\n'
+        0x39u8 => ' '
+        0x1Au8 => if shift { '{' } else { '[' }
+        0x1Bu8 => if shift { '}' } else { ']' }
+        0x27u8 => if shift { ':' } else { ';' }
+        0x28u8 => if shift { '"' } else { '\'' }
+        0x29u8 => if shift { '~' } else { '`' }
+        0x2Bu8 => if shift { '|' } else { '\\' }
+        0x33u8 => if shift { '<' } else { ',' }
+        0x34u8 => if shift { '>' } else { '.' }
+        0x35u8 => if shift { '?' } else { '/' }
+        _ => 0u8
+    }
+}
+
+/// Feed one raw Scancode Set 1 byte from port `0x60`.
+/// Returns `.None` on the `0xE0` extended prefix; otherwise emits a `Ps2KeyEvent`.
+pub fn Ps2State.feed(mut st: Ps2State, raw: u8) -> Option<Ps2KeyEvent> {
+    if raw == PS2_SC_EXTENDED {
+        st.extended = true
+        return .None
+    }
+    let ext: bool = st.extended
+    st.extended = false
+    let pressed: bool = (raw & PS2_SC_BREAK_BIT) == 0u8
+    let sc: u8 = raw & 0x7Fu8
+
+    if !ext {
+        if sc == PS2_SC_LSHIFT {
+            st.shift_left = pressed
+        } else if sc == PS2_SC_RSHIFT {
+            st.shift_right = pressed
+        } else if sc == PS2_SC_CTRL {
+            st.ctrl = pressed
+        } else if sc == PS2_SC_ALT {
+            st.alt = pressed
+        } else if sc == PS2_SC_CAPSLOCK && pressed {
+            st.caps_lock = !st.caps_lock
+        }
+    } else {
+        if sc == PS2_SC_CTRL {
+            st.ctrl = pressed
+        } else if sc == PS2_SC_ALT {
+            st.alt = pressed
+        }
+    }
+
+    let shift_on: bool = st.is_shift()
+    let ascii: u8 = if pressed && !ext {
+        scancode_set1_ascii(sc, shift_on, st.caps_lock)
+    } else {
+        0u8
+    }
+
+    .Some(Ps2KeyEvent {
+        scancode: sc,
+        extended: ext,
+        pressed: pressed,
+        shift: shift_on,
+        ctrl: st.ctrl,
+        alt: st.alt,
+        ascii: ascii,
+    })
+}

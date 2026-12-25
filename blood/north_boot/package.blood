@@ -1,0 +1,29 @@
+Package {
+    name: "north_boot"
+    version: "0.1.0"
+    entry: "north_boot.main"
+    deps: [
+        Dep { name: "north_abi", source: .Path { path: "../north_abi" } }
+        Dep { name: "north_hal", source: .Path { path: "../north_hal" } }
+        Dep { name: "north_cm", source: .Path { path: "../north_cm" } }
+        Dep { name: "north_mm", source: .Path { path: "../north_mm" } }
+        Dep { name: "north_ke", source: .Path { path: "../north_ke" } }
+        Dep { name: "north_ob", source: .Path { path: "../north_ob" } }
+        Dep { name: "north_se", source: .Path { path: "../north_se" } }
+        Dep { name: "north_io", source: .Path { path: "../north_io" } }
+        Dep { name: "north_ps", source: .Path { path: "../north_ps" } }
+        Dep { name: "north_alpc", source: .Path { path: "../north_alpc" } }
+        Dep { name: "north_misc", source: .Path { path: "../north_misc" } }
+        Dep { name: "north_exports", source: .Path { path: "../north_exports" } }
+        Dep { name: "north_drv", source: .Path { path: "../north_drv" } }
+        Dep { name: "north_exec", source: .Path { path: "../north_exec" } }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "hal_*",
+            "efi_entry",
+            "north_boot_exec_fiber_main",
+            "north_boot_cont1_proofs"
+        ]
+    }
+}

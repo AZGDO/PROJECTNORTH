@@ -1,0 +1,398 @@
+namespace north_ke
+
+// Executive primitives (LUID, UUID, AtomTable, SystemTime/PerfCounter,
+// ProcessorNumber, DebugFilter, HardError validation). Zero heap, pure Copy.
+
+pub const BASE_FILETIME_2026: u64 = 134_116_992_000_000_000u64
+pub const PERF_FREQUENCY_10MHZ: u64 = 10_000_000u64
+pub const MAX_ATOMS: u64 = 32u64
+pub const ATOM_NAME_MAX: u64 = 32u64
+pub const ATOM_BASE: u16 = 0xC000u16
+pub const DEBUG_COMPONENT_MAX: u64 = 16u64
+
+@repr(C) @derive(Copy, Eq)
+pub struct Luid {
+    pub low_part: u32
+    pub high_part: i32
+}
+
+@derive(Copy, Eq)
+pub struct LuidAllocator {
+    pub next_low: u32
+    pub next_high: i32
+}
+
+pub fn LuidAllocator.new() -> LuidAllocator {
+    LuidAllocator { next_low: 0x03E8u32, next_high: 0i32 }
+}
+
+pub fn LuidAllocator.allocate(mut a: LuidAllocator) -> Result<Luid, u32> {
+    let out = Luid { low_part: a.next_low, high_part: a.next_high }
+    if a.next_low == 0xFFFF_FFFFu32 {
+        if a.next_high == 0x7FFF_FFFFi32 {
+            return .Err(STATUS_INTEGER_OVERFLOW)
+        }
+        a.next_low = 0u32
+        a.next_high += 1i32
+    } else {
+        a.next_low += 1u32
+    }
+    .Ok(out)
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct Uuid {
+    pub data1: u32
+    pub data2: u16
+    pub data3: u16
+    pub data4: [u8; 8]
+}
+
+@derive(Copy, Eq)
+pub struct UuidAllocator {
+    pub seq: u64
+    pub node_lo: u32
+    pub node_hi: u16
+}
+
+pub fn UuidAllocator.new(node_lo: u32, node_hi: u16) -> UuidAllocator {
+    UuidAllocator { seq: 1u64, node_lo: node_lo, node_hi: node_hi }
+}
+
+pub fn UuidAllocator.set_seed(mut a: UuidAllocator, node_lo: u32, node_hi: u16) {
+    a.node_lo = node_lo
+    a.node_hi = node_hi
+}
+
+pub fn UuidAllocator.allocate(mut a: UuidAllocator) -> Uuid {
+    let s = a.seq
+    a.seq += 1u64
+    let d4: [u8; 8] = [
+        0x80u8,
+        ((s >> 40u64) & 0xFFu64).to_u8(),
+        ((a.node_hi >> 8u16) & 0xFFu16).to_u8(),
+        (a.node_hi & 0xFFu16).to_u8(),
+        ((a.node_lo >> 24u32) & 0xFFu32).to_u8(),
+        ((a.node_lo >> 16u32) & 0xFFu32).to_u8(),
+        ((a.node_lo >> 8u32) & 0xFFu32).to_u8(),
+        (a.node_lo & 0xFFu32).to_u8(),
+    ]
+    Uuid {
+        data1: (s & 0xFFFF_FFFFu64).to_u32(),
+        data2: ((s >> 32u64) & 0xFFFFu64).to_u16(),
+        data3: 0x4000u16 | (((s >> 48u64) & 0x0FFFu64).to_u16()),
+        data4: d4,
+    }
+}
+
+// ---------- AtomTable (case-insensitive ASCII, refcounted) ----------
+
+@derive(Copy, Eq)
+pub struct AtomEntry {
+    pub used: bool
+    pub flags: u8
+    pub atom_id: u16
+    pub refcount: u32
+    pub len: u8
+    pub name: [u8; 32]
+}
+
+pub fn AtomEntry.empty() -> AtomEntry {
+    AtomEntry {
+        used: false,
+        flags: 0u8,
+        atom_id: 0u16,
+        refcount: 0u32,
+        len: 0u8,
+        name: [0u8; 32],
+    }
+}
+
+@derive(Copy, Eq)
+pub struct AtomTable {
+    pub entries: [AtomEntry; 32]
+}
+
+pub fn AtomTable.new() -> AtomTable {
+    AtomTable { entries: [AtomEntry.empty(); 32] }
+}
+
+priv fn ascii_fold(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+priv fn atom_matches(e: AtomEntry, name: [u8]) -> bool {
+    if e.len.to_u64() != name.len() {
+        return false
+    }
+    for i in 0u64..name.len() {
+        if ascii_fold(e.name[i]) != ascii_fold(name[i]) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn AtomTable.find(t: AtomTable, name: [u8]) -> Result<u16, u32> {
+    if name.len() == 0u64 || name.len() > ATOM_NAME_MAX {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    for i in 0u64..MAX_ATOMS {
+        if t.entries[i].used && atom_matches(t.entries[i], name) {
+            return .Ok(t.entries[i].atom_id)
+        }
+    }
+    .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+}
+
+pub fn AtomTable.add_ex(mut t: AtomTable, name: [u8], flags: u8) -> Result<u16, u32> {
+    if (flags & ~1u8) != 0u8 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if name.len() == 0u64 || name.len() > ATOM_NAME_MAX {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    for i in 0u64..MAX_ATOMS {
+        if t.entries[i].used && atom_matches(t.entries[i], name) {
+            if t.entries[i].refcount == 0xFFFF_FFFFu32 {
+                return .Err(STATUS_INTEGER_OVERFLOW)
+            }
+            t.entries[i].refcount += 1u32
+            t.entries[i].flags |= flags
+            return .Ok(t.entries[i].atom_id)
+        }
+    }
+    for i in 0u64..MAX_ATOMS {
+        if !t.entries[i].used {
+            let buf = [0u8; 32]
+            for j in 0u64..name.len() {
+                buf[j] = name[j]
+            }
+            let id = ATOM_BASE + i.to_u16()
+            t.entries[i] = AtomEntry {
+                used: true,
+                flags: flags,
+                atom_id: id,
+                refcount: 1u32,
+                len: name.len().to_u8(),
+                name: buf,
+            }
+            return .Ok(id)
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+pub fn AtomTable.add(mut t: AtomTable, name: [u8]) -> Result<u16, u32> {
+    t.add_ex(name, 0u8)
+}
+
+pub fn AtomTable.delete(mut t: AtomTable, atom_id: u16) -> u32 {
+    if atom_id < ATOM_BASE {
+        return STATUS_INVALID_PARAMETER
+    }
+    let idx = (atom_id - ATOM_BASE).to_u64()
+    if idx >= MAX_ATOMS || !t.entries[idx].used {
+        return STATUS_OBJECT_NAME_NOT_FOUND
+    }
+    if (t.entries[idx].flags & 1u8) != 0u8 {
+        return STATUS_SUCCESS
+    }
+    if t.entries[idx].refcount <= 1u32 {
+        t.entries[idx] = AtomEntry.empty()
+    } else {
+        t.entries[idx].refcount -= 1u32
+    }
+    STATUS_SUCCESS
+}
+
+pub fn AtomTable.query(t: AtomTable, atom_id: u16) -> Result<(u32, u8), u32> {
+    if atom_id < ATOM_BASE {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let idx = (atom_id - ATOM_BASE).to_u64()
+    if idx >= MAX_ATOMS || !t.entries[idx].used {
+        return .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+    }
+    .Ok((t.entries[idx].refcount, t.entries[idx].len))
+}
+
+/// NT-KE-0028: AtomBasicInformation layout (usage_count: u16, flags: u16, name_len_bytes: u16, utf16le name).
+/// Returns (status, bytes_required_or_written).
+pub fn AtomTable.query_basic_info(t: AtomTable, atom_id: u16, req_len: u64, mut out_buf: [u8]) -> (u32, u64) {
+    if atom_id < ATOM_BASE {
+        return (STATUS_INVALID_HANDLE, 0u64)
+    }
+    let idx = (atom_id - ATOM_BASE).to_u64()
+    if idx >= MAX_ATOMS || !t.entries[idx].used {
+        return (STATUS_INVALID_HANDLE, 0u64)
+    }
+    let e = t.entries[idx]
+    let name_bytes: u64 = e.len.to_u64() * 2u64
+    let needed: u64 = 6u64 + name_bytes
+    if req_len < needed || out_buf.len() < needed {
+        return (STATUS_INFO_LENGTH_MISMATCH, needed)
+    }
+    let usage: u16 = if e.refcount > 0xFFFFu32 { 0xFFFFu16 } else { e.refcount.to_u16() }
+    let flags: u16 = e.flags.to_u16()
+    let nlen16: u16 = name_bytes.to_u16()
+    out_buf[0] = (usage & 0xFFu16).to_u8()
+    out_buf[1] = (usage >> 8u16).to_u8()
+    out_buf[2] = (flags & 0xFFu16).to_u8()
+    out_buf[3] = (flags >> 8u16).to_u8()
+    out_buf[4] = (nlen16 & 0xFFu16).to_u8()
+    out_buf[5] = (nlen16 >> 8u16).to_u8()
+    for i in 0u64..e.len.to_u64() {
+        out_buf[6u64 + i * 2u64] = e.name[i]
+        out_buf[7u64 + i * 2u64] = 0u8
+    }
+    (STATUS_SUCCESS, needed)
+}
+
+// ---------- SystemTime / PerfCounter ----------
+
+@derive(Copy, Eq)
+pub struct SystemClock {
+    pub base_filetime: u64
+    pub offset_100ns: u64
+    pub tick_count: u64
+    pub frequency_hz: u64
+    pub max_resolution_100ns: u32
+    pub min_resolution_100ns: u32
+    pub current_resolution_100ns: u32
+    pub resolution_requests: u32
+    pub aux_frequency_hz: u64
+}
+
+pub fn SystemClock.new() -> SystemClock {
+    SystemClock {
+        base_filetime: BASE_FILETIME_2026,
+        offset_100ns: 0u64,
+        tick_count: 0u64,
+        frequency_hz: PERF_FREQUENCY_10MHZ,
+        max_resolution_100ns: 156_250u32,
+        min_resolution_100ns: 5_000u32,
+        current_resolution_100ns: 156_250u32,
+        resolution_requests: 0u32,
+        aux_frequency_hz: 0u64,
+    }
+}
+
+pub fn SystemClock.set_timer_resolution(mut c: SystemClock, desired_100ns: u32, enable: bool) -> u32 {
+    if enable {
+        let clamped: u32 = if desired_100ns < c.min_resolution_100ns {
+            c.min_resolution_100ns
+        } else if desired_100ns > c.max_resolution_100ns {
+            c.max_resolution_100ns
+        } else {
+            desired_100ns
+        }
+        c.current_resolution_100ns = clamped
+        c.resolution_requests += 1u32
+    } else if c.resolution_requests > 0u32 {
+        c.resolution_requests -= 1u32
+        if c.resolution_requests == 0u32 {
+            c.current_resolution_100ns = c.max_resolution_100ns
+        }
+    }
+    c.current_resolution_100ns
+}
+
+pub fn SystemClock.advance_ticks(mut c: SystemClock, ticks: u64) {
+    c.tick_count += ticks
+}
+
+@overflow(wrap)
+pub fn SystemClock.query_system_time(c: SystemClock) -> u64 {
+    c.base_filetime + c.offset_100ns + c.tick_count
+}
+
+pub fn SystemClock.set_system_time(mut c: SystemClock, new_time_100ns: u64) -> u64 {
+    let old = c.query_system_time()
+    c.base_filetime = new_time_100ns
+    c.offset_100ns = 0u64
+    c.tick_count = 0u64
+    old
+}
+
+@overflow(wrap)
+pub fn SystemClock.query_performance_counter(c: SystemClock) -> (u64, u64) {
+    (c.tick_count * 10_000u64, c.frequency_hz)
+}
+
+// ---------- ProcessorNumber ----------
+
+@repr(C) @derive(Copy, Eq)
+pub struct ProcessorNumber {
+    pub group: u16
+    pub number: u8
+    pub reserved: u8
+}
+
+pub fn ProcessorNumber.bsp() -> ProcessorNumber {
+    ProcessorNumber { group: 0u16, number: 0u8, reserved: 0u8 }
+}
+
+pub fn ProcessorNumber.is_valid(p: ProcessorNumber, max_processors: u8) -> bool {
+    p.group == 0u16 && p.number < max_processors && p.reserved == 0u8
+}
+
+// ---------- DebugFilter ----------
+
+@derive(Copy, Eq)
+pub struct DebugFilterTable {
+    pub masks: [u32; 16]
+    pub default_hard_error_port: u64
+}
+
+pub fn DebugFilterTable.new() -> DebugFilterTable {
+    DebugFilterTable {
+        masks: [0u32; 16],
+        default_hard_error_port: 0u64,
+    }
+}
+
+pub fn DebugFilterTable.query(t: DebugFilterTable, component_id: u32, level: u32) -> Result<bool, u32> {
+    if component_id.to_u64() >= DEBUG_COMPONENT_MAX || level >= 32u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok((t.masks[component_id] & (1u32 << level)) != 0u32)
+}
+
+pub fn DebugFilterTable.set(mut t: DebugFilterTable, component_id: u32, level: u32, enabled: bool) -> u32 {
+    if component_id.to_u64() >= DEBUG_COMPONENT_MAX || level >= 32u32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    let bit = 1u32 << level
+    if enabled {
+        t.masks[component_id] |= bit
+    } else {
+        t.masks[component_id] &= ~bit
+    }
+    STATUS_SUCCESS
+}
+
+// ---------- HardError validation ----------
+
+pub const HARDERROR_RESPONSE_OPTION_OK: u32 = 2u32
+pub const HARDERROR_RESPONSE_OPTION_OK_CANCEL: u32 = 3u32
+pub const HARDERROR_RESPONSE_OPTION_YES_NO: u32 = 5u32
+pub const HARDERROR_RESPONSE_OPTION_MAX: u32 = 7u32
+pub const HARDERROR_RESPONSE_RETURN_HANDLED: u32 = 0u32
+pub const HARDERROR_RESPONSE_OK: u32 = 6u32
+
+/// Validate NtRaiseHardError arguments and return the default unattended response.
+pub fn validate_hard_error(
+    error_status: u32,
+    number_of_parameters: u32,
+    valid_response_options: u32,
+) -> Result<u32, u32> {
+    if number_of_parameters > 4u32 {
+        return .Err(STATUS_INVALID_PARAMETER_2)
+    }
+    if valid_response_options > HARDERROR_RESPONSE_OPTION_MAX {
+        return .Err(STATUS_INVALID_PARAMETER_5)
+    }
+    let _ = error_status
+    .Ok(HARDERROR_RESPONSE_OK)
+}

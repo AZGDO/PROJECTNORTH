@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Zero-heap, freestanding NTFS $BITMAP cluster allocator & resident $DATA writer.
+
+namespace north_io
+
+/// Returns whether cluster `lcn` is marked allocated (bit = 1) in `bitmap`.
+pub fn ntfs_bitmap_is_allocated(bitmap: [u8], lcn: u64) -> Result<bool, u32> {
+    let byte_idx: u64 = lcn / 8
+    if byte_idx >= bitmap.len() {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let bit_idx: u8 = (lcn & 7).to_u8()
+    .Ok(((bitmap[byte_idx] >> bit_idx) & 1) != 0)
+}
+
+/// Allocates the first free cluster bit starting from `start_hint` (wrapping once)
+/// within `0..total_clusters`, marks it allocated, and returns its LCN.
+pub fn ntfs_bitmap_alloc_cluster(
+    mut bitmap: [u8],
+    total_clusters: u64,
+    start_hint: u64,
+) -> Result<u64, u32> {
+    if total_clusters == 0 {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let cap_bits: u64 = bitmap.len() * 8
+    let limit: u64 = if total_clusters < cap_bits { total_clusters } else { cap_bits }
+    if limit == 0 {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let start: u64 = start_hint % limit
+    for step in 0..limit {
+        let lcn: u64 = (start + step) % limit
+        let byte_idx: u64 = lcn / 8
+        let bit_idx: u32 = (lcn & 7).to_u32()
+        let mask: u8 = (1u32 << bit_idx).to_u8()
+        if (bitmap[byte_idx] & mask) == 0 {
+            bitmap[byte_idx] |= mask
+            return .Ok(lcn)
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+/// Frees cluster `lcn` in `bitmap`. Rejects out-of-range LCNs and double-frees
+/// with `STATUS_INVALID_PARAMETER`.
+pub fn ntfs_bitmap_free_cluster(mut bitmap: [u8], lcn: u64) -> Result<(), u32> {
+    let byte_idx: u64 = lcn / 8
+    if byte_idx >= bitmap.len() {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let bit_idx: u32 = (lcn & 7).to_u32()
+    let mask: u8 = (1u32 << bit_idx).to_u8()
+    if (bitmap[byte_idx] & mask) == 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    bitmap[byte_idx] &= mask ^ 0xFF
+    .Ok(())
+}
+
+/// Writes `data` in place inside a resident NTFS attribute (`attr_offset` in `record`),
+/// bounded strictly by the attribute's existing `attr_length`, and updates the
+/// resident `value_length` (`content_size`) field at `+16`.
+pub fn ntfs_write_resident_data(
+    mut record: [u8],
+    attr_offset: u64,
+    offset: u64,
+    data: [u8],
+) -> Result<u64, u32> {
+    let rlen: u64 = record.len()
+    if attr_offset > rlen || rlen - attr_offset < 24 {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let attr_len: u64 = read_u32_le(record, attr_offset + 4).to_u64()
+    if attr_len < 24 || attr_len > rlen - attr_offset {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    if record[attr_offset + 8] != 0 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let old_val_len: u64 = read_u32_le(record, attr_offset + 16).to_u64()
+    let val_rel: u64 = read_u16_le(record, attr_offset + 20).to_u64()
+    if val_rel > attr_len {
+        return .Err(NTFS_STATUS_DISK_CORRUPT)
+    }
+    let max_val_len: u64 = attr_len - val_rel
+    let dlen: u64 = data.len()
+    if offset > max_val_len || dlen > max_val_len - offset {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let dst_base: u64 = attr_offset + val_rel + offset
+    for i in 0..dlen {
+        record[dst_base + i] = data[i]
+    }
+    let end_pos: u64 = offset + dlen
+    if end_pos > old_val_len {
+        write_u32_le(mut record, attr_offset + 16, end_pos.to_u32())
+    }
+    .Ok(dlen)
+}
