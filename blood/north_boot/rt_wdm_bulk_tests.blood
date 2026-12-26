@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Unit tests for pure-Blood bulk WDM/NT exports (blood/north_boot/rt_wdm_bulk.blood).
+// Uses only calloc/free and the package's nb_blk_* / hal_* ABI so it runs cleanly
+// in `blood test` without extra test-only C symbols.
+
+namespace north_boot
+
+priv extern service BlkTestMem {
+    fn calloc(n: u64, size: u64) -> u64 = "calloc";
+    fn free(ptr: u64) = "free";
+}
+
+@overflow(wrap)
+priv fn blk_t_r8(p: u64) -> u8 needs { std.Unsafe } {
+    let rp: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(p)
+    rp.read()
+}
+
+@overflow(wrap)
+priv fn blk_t_w8(p: u64, v: u8) needs { std.Unsafe } {
+    let wp: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(p)
+    wp.write(v)
+}
+
+@overflow(wrap)
+priv fn blk_t_r16(p: u64) -> u16 needs { std.Unsafe } {
+    let rp: std.ffi.Ptr<u16> = std.ffi.Ptr.from_raw(p)
+    rp.read()
+}
+
+@overflow(wrap)
+priv fn blk_t_w16(p: u64, v: u16) needs { std.Unsafe } {
+    let wp: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(p)
+    wp.write(v)
+}
+
+@overflow(wrap)
+priv fn blk_t_r32(p: u64) -> u32 needs { std.Unsafe } {
+    let rp: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(p)
+    rp.read()
+}
+
+@overflow(wrap)
+priv fn blk_t_w32(p: u64, v: u32) needs { std.Unsafe } {
+    let wp: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(p)
+    wp.write(v)
+}
+
+@overflow(wrap)
+priv fn blk_t_r64(p: u64) -> u64 needs { std.Unsafe } {
+    let rp: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(p)
+    rp.read()
+}
+
+@overflow(wrap)
+priv fn blk_t_w64(p: u64, v: u64) needs { std.Unsafe } {
+    let wp: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(p)
+    wp.write(v)
+}
+
+@overflow(wrap)
+priv fn blk_t_put_ascii(dst: u64, s: [u8]) needs { std.Unsafe } {
+    let i = 0u64
+    while i < s.len() { blk_t_w8(dst + i, s[i]); i = i + 1u64 }
+    blk_t_w8(dst + s.len(), 0u8)
+}
+
+@overflow(wrap)
+priv fn blk_t_put_wascii(dst: u64, s: [u8]) needs { std.Unsafe } {
+    let i = 0u64
+    while i < s.len() { blk_t_w16(dst + i * 2u64, s[i].to_u16()); i = i + 1u64 }
+    blk_t_w16(dst + s.len() * 2u64, 0u16)
+}
+
+test "bulk data exports initialize exact contract values" {
+    let base = blk_data_init()
+    assert base != 0u64
+    provide { std.Unsafe } {
+        assert blk_t_r64(blk_data_hal_priv_dispatch_table()) == 4u64
+        assert blk_t_r32(blk_data_nt_build_number()) == 0x000065F4u32
+        assert blk_t_r8(blk_data_mm_64bit_physical_address()) == 1u8
+        assert blk_t_r32(blk_t_r64(blk_data_ps_thread_type())) == 0x44524854u32
+        assert blk_t_r32(blk_t_r64(blk_data_ex_semaphore_object_type())) == 0x544D4553u32
+        assert blk_t_r32(blk_t_r64(blk_data_mm_section_object_type())) == 0x54434553u32
+        let ml = blk_t_r64(blk_data_ps_loaded_module_list())
+        assert ml != 0u64 && blk_t_r64(ml) == ml && blk_t_r64(ml + 8u64) == ml
+        let dacl = blk_t_r64(blk_data_se_public_default_dacl())
+        assert blk_t_r8(dacl) == 2u8 && blk_t_r8(dacl + 2u64) == 8u8
+        assert blk_data_io_read_operation_count() != blk_data_io_write_operation_count()
+        assert blk_data_ki_bugcheck_data() != blk_data_nls_oem_lead_byte_info()
+    }
+}
+
+test "bulk shared stubs preserve exact return contracts" {
+    blk_stub_noop()
+    assert blk_stub_ret_0() == 0u64
+    assert blk_stub_ret_1() == 1u64
+    assert blk_stub_ret_2() == 2u32
+    assert blk_stub_ret_4() == 4u64
+    assert blk_stub_ret_invalid_handle() == -1073741816i32
+    assert blk_stub_ret_not_supported() == -1073741637i32
+    assert blk_stub_nz_ok_inv_param(0u64) == -1073741811i32
+    assert blk_stub_nz_ok_inv_param(1u64) == 0i32
+    assert blk_stub_nz_ok_inv_handle(0u64) == -1073741816i32
+    assert blk_stub_nz_ok_inv_handle(1u64) == 0i32
+    assert blk_stub_nz_ns_inv_param(0u64) == -1073741811i32
+    assert blk_stub_nz_ns_inv_param(1u64) == -1073741637i32
+    assert blk_stub_nz_u8(0u64) == 0u8
+    assert blk_stub_nz_u8(9u64) == 1u8
+    assert blk_stub_ret_a0(0x12345678u64) == 0x12345678u64
+    assert blk_stub_ret_win_create_time() == 134116992000000000i64
+    assert blk_mm_unmap_view_of_section(1u64, 0u64) == -1073741811i32
+    assert blk_mm_unmap_view_of_section(0u64, 1u64) == 0i32
+}
+
+test "bulk rundown protection, pool alignment, timers, and spinlocks" {
+    provide { BlkTestMem } {
+        let mem = BlkTestMem.calloc(16u64, 8u64)
+        assert mem != 0u64
+        provide { std.Unsafe } {
+            assert blk_ex_acquire_rundown_protection_ex(0u64, 1u32) == 0u8
+            assert blk_ex_acquire_rundown_protection_ex(mem, 2u32) == 1u8
+            assert blk_t_r64(mem) == 4u64
+            blk_ex_release_rundown_protection_ex(mem, 1u32)
+            assert blk_t_r64(mem) == 2u64
+            blk_ex_rundown_completed_cache_aware(mem)
+            assert blk_ex_acquire_rundown_protection_ex(mem, 1u32) == 0u8
+
+            let p1 = blk_ex_allocate_pool(0u32, 3u64)
+            let p2 = blk_ex_allocate_pool(0u32, 17u64)
+            assert p1 != 0u64 && p2 != 0u64 && (p1 & 15u64) == 0u64 && (p2 - p1) == 16u64
+
+            assert blk_ex_set_timer_resolution(10000u32, 1u8) == 10000u32
+            assert blk_ex_set_timer_resolution(999u32, 1u8) == 10000u32
+            blk_ex_query_timer_resolution(mem + 8u64, mem + 12u64, mem + 16u64)
+            assert blk_t_r32(mem + 8u64) == 156250u32
+            assert blk_t_r32(mem + 12u64) == 5000u32
+            assert blk_t_r32(mem + 16u64) == 10000u32
+
+            assert blk_ke_try_acq_spinlock_dpc(mem + 24u64) == 1u8
+            assert blk_ke_try_acq_spinlock_dpc(mem + 24u64) == 0u8
+            assert blk_ke_acq_spinlock_dpc(0u64) == 2u8
+        }
+        BlkTestMem.free(mem)
+    }
+}
+
+test "bulk Ke, Io, Mm, Ps, and Se state transitions" {
+    provide { BlkTestMem } {
+        let buf = BlkTestMem.calloc(64u64, 8u64)
+        assert buf != 0u64
+        provide { std.Unsafe } {
+            // APC + PulseEvent + DPC target
+            blk_ke_initialize_apc(buf, 0x1111u64, 0u32, 0x2222u64, 0x3333u64, 0x4444u64, 1i8, 0x5555u64)
+            assert blk_t_r64(buf + 8u64) == 0x1111u64 && blk_t_r8(buf + 81u64) == 1u8
+            assert blk_ke_insert_queue_apc(buf, 0x66u64, 0x77u64, 0i32) == 1u8
+            assert blk_t_r8(buf + 82u64) == 1u8
+            blk_t_w32(buf + 100u64, 5u32)
+            assert blk_ke_pulse_event(buf + 96u64, 0i32, 0u8) == 5i32
+            assert blk_t_r32(buf + 100u64) == 0u32
+
+            blk_t_w16(buf + 120u64, 0u16)
+            blk_t_w8(buf + 122u64, 3u8)
+            assert blk_ke_set_target_proc_dpc_ex(buf + 128u64, buf + 120u64) == 0i32
+            assert (blk_t_r32(buf + 128u64) >> 16u32) == 3u32
+            blk_t_w8(buf + 122u64, 64u8)
+            assert blk_ke_set_target_proc_dpc_ex(buf + 128u64, buf + 120u64) == -1073741811i32
+
+            // MDL create + map + free
+            let mdl = blk_mm_alloc_pages_for_mdl(0i64, 0i64, 0i64, 5000u64)
+            assert mdl != 0u64 && blk_t_r32(mdl + 40u64) == 5000u32
+            let va = blk_mm_map_mem_dump_mdl(mdl)
+            assert va != 0u64
+            assert blk_mm_map_mdl(mdl, 0u32, 0u64, 0u64) == 0i32
+            assert (blk_t_r16(mdl + 10u64) & 1u16) == 1u16
+            blk_mm_free_pages_from_mdl(mdl)
+            assert blk_t_r16(mdl + 10u64) == 0u16
+
+            // Process image name + notify add/remove
+            let sys_s = blk_ps_get_proc_image_name(1u64)
+            assert blk_t_r8(sys_s) == 83u8 && blk_t_r8(sys_s + 5u64) == 109u8 && blk_t_r8(sys_s + 6u64) == 0u8
+            assert blk_t_r8(blk_ps_get_proc_image_name(0u64)) == 0u8
+            assert blk_ps_set_create_proc_notify(0xCAFEu64, 0u8) == 0i32
+            assert blk_ps_set_create_proc_notify(0xCAFEu64, 1u8) == 0i32
+            assert blk_ps_set_create_proc_notify(0xCAFEu64, 1u8) == -1073741811i32
+
+            // FsRtl reparse validation + SeValidSecurityDescriptor + IoAllocateIrpEx
+            blk_t_w16(buf + 204u64, 4u16)
+            assert blk_fsrtl_validate_reparse_point_buffer(12u32, buf + 200u64) == 0i32
+            assert blk_fsrtl_validate_reparse_point_buffer(11u32, buf + 200u64) == -1073741811i32
+            blk_t_w8(buf + 220u64, 1u8)
+            assert blk_se_valid_sd(20u32, buf + 220u64) == 1u8
+            assert blk_se_valid_sd(19u32, buf + 220u64) == 0u8
+            let irp = blk_io_allocate_irp_ex(0u64, 2i8, 0u8)
+            assert irp != 0u64 && blk_t_r16(irp) == 6u16 && blk_t_r8(irp + 0x42u64) == 2u8
+        }
+        BlkTestMem.free(buf)
+    }
+}
+
+test "bulk RTL ACL, trees, HashTable, GUID, PE, and CmRes" {
+    provide { BlkTestMem } {
+        let buf = BlkTestMem.calloc(128u64, 8u64)
+        assert buf != 0u64
+        provide { std.Unsafe } {
+            // ACL + SID (rev=1, sub_auth_cnt=1 => 12B)
+            let acl = buf
+            let sid = buf + 128u64
+            blk_t_w8(acl, 2u8)
+            blk_t_w16(acl + 2u64, 64u16)
+            blk_t_w16(acl + 4u64, 0u16)
+            blk_t_w8(sid, 1u8)
+            blk_t_w8(sid + 1u64, 1u8)
+            assert blk_rtl_add_access_allowed_ace_ex(acl, 2u32, 0u32, 0x1Fu32, sid) == 0i32
+            assert blk_rtl_add_mandatory_ace(acl, 2u32, 0u32, 1u32, 0u32, sid) == 0i32
+            assert blk_t_r16(acl + 4u64) == 2u16
+            assert blk_rtl_get_ace(acl, 1u32, buf + 160u64) == 0i32
+            assert blk_t_r8(blk_t_r64(buf + 160u64)) == 0x11u8
+
+            // AVL & RB insert/remove/replace
+            let root = buf + 200u64
+            let n1 = buf + 208u64
+            let n2 = buf + 240u64
+            let n3 = buf + 272u64
+            blk_rtl_avl_insert_node_ex(root, 0u64, 0u8, n1)
+            blk_rtl_avl_insert_node_ex(root, n1, 1u8, n2)
+            assert blk_t_r64(root) == n1 && blk_t_r64(n1 + 16u64) == n2
+            blk_rtl_avl_remove_node(root, n1)
+            assert blk_t_r64(root) == n2 && blk_t_r64(n2) == 0u64
+
+            blk_t_w64(root, 0u64)
+            blk_rtl_rb_insert_node_ex(root, 0u64, 0u8, n1)
+            blk_rtl_rb_replace_node(root, n1, n3)
+            assert blk_t_r64(root) == n3
+
+            // HashTable create/insert/lookup/enum/remove
+            let ht_out = buf + 320u64
+            assert blk_rtl_create_hash_table(ht_out, 6u32, 0u32) == 1u8
+            let ht = blk_t_r64(ht_out)
+            let he = buf + 336u64
+            let hctx = buf + 368u64
+            assert blk_rtl_insert_entry_hash_table(ht, he, 42u64, 0u64) == 1u8
+            assert blk_rtl_lookup_entry_hash_table(ht, 42u64, hctx) == he
+            assert blk_rtl_init_enum_hash_table(ht, hctx) == 1u8
+            assert blk_rtl_enum_entry_hash_table(ht, hctx) == he
+            assert blk_rtl_remove_entry_hash_table(ht, he, 0u64) == 1u8
+            assert blk_t_r32(ht + 8u64) == 0u32
+            blk_rtl_delete_hash_table(ht)
+
+            // Class5 GUID version/variant nibbles
+            let ns = buf + 400u64
+            let out_g = buf + 432u64
+            assert blk_rtl_gen_class5_guid(ns, ns, 4u32, out_g) == 0i32
+            assert (blk_t_r8(out_g + 7u64) & 0xF0u8) == 0x50u8
+            assert (blk_t_r8(out_g + 8u64) & 0xC0u8) == 0x80u8
+
+            // PE header + DataDirectory[0]
+            let pe = buf + 512u64
+            blk_t_w16(pe, 0x5A4Du16)
+            blk_t_w32(pe + 0x3Cu64, 0x40u32)
+            blk_t_w32(pe + 0x40u64, 0x00004550u32)
+            blk_t_w16(pe + 0x58u64, 0x020Bu16)
+            blk_t_w32(pe + 0x58u64 + 108u64, 1u32)
+            blk_t_w32(pe + 0x58u64 + 112u64, 0x200u32)
+            blk_t_w32(pe + 0x58u64 + 116u64, 0x40u32)
+            assert blk_rtl_image_nt_header(pe) == pe + 0x40u64
+            assert blk_rtl_image_dir_entry_to_data(pe, 1u8, 0u16, buf + 480u64) == pe + 0x200u64
+            assert blk_t_r32(buf + 480u64) == 0x40u32
+
+            // CmRes encode/decode (alignment offset 8/16)
+            let desc = buf + 800u64
+            assert blk_rtl_cm_encode_mem_io(desc, 3u8, 0x1000u64, 0xFEE00000u64) == 0i32
+            assert blk_rtl_cm_decode_mem_io(desc, buf + 832u64) == 0x1000u64
+            assert blk_t_r64(buf + 832u64) == 0xFEE00000u64
+        }
+        BlkTestMem.free(buf)
+    }
+}
+
+test "bulk RTL IPv4/IPv6, Unicode/OEM, bitmap, and NTSTATUS" {
+    provide { BlkTestMem } {
+        let buf = BlkTestMem.calloc(128u64, 8u64)
+        assert buf != 0u64
+        provide { std.Unsafe } {
+            // IPv4 round-trip A & W & ExA
+            let ip4 = buf
+            blk_t_w8(ip4, 192u8)
+            blk_t_w8(ip4 + 1u64, 168u8)
+            blk_t_w8(ip4 + 2u64, 10u8)
+            blk_t_w8(ip4 + 3u64, 5u8)
+            let s4 = buf + 16u64
+            let end4 = blk_rtl_ipv4_to_str_a(ip4, s4)
+            assert (end4 - s4) == 12u64
+            let ip4_out = buf + 64u64
+            assert blk_rtl_ipv4_str_to_addr_a(s4, 0u8, buf + 80u64, ip4_out) == 0i32
+            assert blk_t_r32(ip4_out) == blk_t_r32(ip4)
+            let w4 = buf + 96u64
+            let wend4 = blk_rtl_ipv4_to_str_w(ip4, w4)
+            assert (wend4 - w4) == 24u64
+            assert blk_rtl_ipv4_str_to_addr_w(w4, 0u8, 0u64, ip4_out + 8u64) == 0i32
+            assert blk_t_r32(ip4_out + 8u64) == blk_t_r32(ip4)
+            blk_t_w32(buf + 160u64, 16u32)
+            assert blk_rtl_ipv4_to_str_ex_a(ip4, 0u16, s4, buf + 160u64) == 0i32
+            assert blk_t_r32(buf + 160u64) == 13u32
+
+            // IPv6 parse with "::" compression (A & W) + format
+            let v6s = buf + 200u64
+            blk_t_put_ascii(v6s, b"2001:db8::1")
+            let v6a = buf + 256u64
+            assert blk_rtl_ipv6_str_to_addr_a(v6s, 0u64, v6a) == 0i32
+            assert blk_t_r8(v6a) == 0x20u8 && blk_t_r8(v6a + 1u64) == 0x01u8 && blk_t_r8(v6a + 15u64) == 1u8
+            let v6ws = buf + 280u64
+            blk_t_put_wascii(v6ws, b"2001:db8::1")
+            assert blk_rtl_ipv6_str_to_addr_w(v6ws, 0u64, v6a + 16u64) == 0i32
+            assert blk_t_r64(v6a) == blk_t_r64(v6a + 16u64)
+            assert blk_t_r64(v6a + 8u64) == blk_t_r64(v6a + 24u64)
+            let v6out = buf + 340u64
+            assert (blk_rtl_ipv6_to_str_a(v6a, v6out) - v6out) > 10u64
+
+            // Unicode substring (case-insensitive)
+            let hay_b = buf + 420u64
+            let nd_b = buf + 460u64
+            blk_t_put_wascii(hay_b, b"HelloWorld")
+            blk_t_put_wascii(nd_b, b"world")
+            let hay_us = buf + 480u64
+            let nd_us = buf + 496u64
+            blk_t_w16(hay_us, 20u16)
+            blk_t_w64(hay_us + 8u64, hay_b)
+            blk_t_w16(nd_us, 10u16)
+            blk_t_w64(nd_us + 8u64, nd_b)
+            assert blk_rtl_find_unicode_substr(hay_us, nd_us, 0u8) == 0u64
+            assert blk_rtl_find_unicode_substr(hay_us, nd_us, 1u8) == hay_b + 10u64
+
+            // Bitmap run clear: bits 0..2 set (0b111 = 7), 3..6 clear => start 3 len 4
+            let bm_words = buf + 520u64
+            blk_t_w32(bm_words, 0xFFFFFF87u32)
+            let bm = buf + 528u64
+            blk_t_w32(bm, 32u32)
+            blk_t_w64(bm + 8u64, bm_words)
+            assert blk_rtl_find_next_fwd_run_clear(bm, 0u32, buf + 544u64) == 4u32
+            assert blk_t_r32(buf + 544u64) == 3u32
+
+            // NTSTATUS to DOS error
+            assert blk_rtl_ntstatus_to_dos_error(0i32) == 0u32
+            assert blk_rtl_ntstatus_to_dos_error(-1073741811i32) == 87u32
+            assert blk_rtl_ntstatus_to_dos_error(-1073741275i32) == 1168u32
+            assert blk_rtl_ntstatus_to_dos_error(1234i32) == 317u32
+        }
+        BlkTestMem.free(buf)
+    }
+}
+
+test "bulk CRT conversions, ctype, strtok_s, and PRNG" {
+    provide { BlkTestMem } {
+        let buf = BlkTestMem.calloc(64u64, 8u64)
+        assert buf != 0u64
+        provide { std.Unsafe } {
+            // _i64tow_s(INT64_MIN)
+            assert blk_i64tow_s(-9223372036854775808i64, buf, 32u64, 10i32) == 0i32
+            assert blk_t_r16(buf) == 45u16 && blk_t_r16(buf + 2u64) == 57u16 && blk_t_r16(buf + 38u64) == 56u16
+            assert blk_ui64tow_s(255u64, buf + 80u64, 8u64, 16i32) == 0i32
+            assert blk_t_r16(buf + 80u64) == 102u16 && blk_t_r16(buf + 82u64) == 102u16
+            assert blk_ultow_s(42u32, buf + 100u64, 1u64, 10i32) == 34i32  // ERANGE
+            assert blk_iswdigit(48u16) == 1i32 && blk_iswdigit(65u16) == 0i32
+            assert blk_iswspace(32u16) == 1i32 && blk_iswspace(65u16) == 0i32
+
+            // RtlInt64ToUnicodeString
+            let us = buf + 128u64
+            let wb = buf + 144u64
+            blk_t_w16(us + 2u64, 32u16)
+            blk_t_w64(us + 8u64, wb)
+            assert blk_rtl_int64_to_unicode_str(0xABu64, 16u32, us) == 0i32
+            assert blk_t_r16(us) == 4u16 && blk_t_r16(wb) == 65u16 && blk_t_r16(wb + 2u64) == 66u16
+
+            // strtok_s
+            let str_p = buf + 200u64
+            let del_p = buf + 224u64
+            let ctx_p = buf + 232u64
+            blk_t_put_ascii(str_p, b",a,,bc,")
+            blk_t_put_ascii(del_p, b",")
+            let t1 = blk_strtok_s(str_p, del_p, ctx_p)
+            assert t1 == str_p + 1u64 && blk_t_r8(t1) == 97u8 && blk_t_r8(t1 + 1u64) == 0u8
+            let t2 = blk_strtok_s(0u64, del_p, ctx_p)
+            assert t2 == str_p + 4u64 && blk_t_r8(t2) == 98u8 && blk_t_r8(t2 + 1u64) == 99u8
+            assert blk_strtok_s(0u64, del_p, ctx_p) == 0u64
+
+            // rand/srand + RtlRandom
+            blk_srand(1u32)
+            assert blk_rand() == 41i32
+            blk_t_w32(buf + 256u64, 12345u32)
+            let r1 = blk_rtl_random(buf + 256u64)
+            assert r1 == blk_t_r32(buf + 256u64) && (r1 & 0x80000000u32) == 0u32
+        }
+        BlkTestMem.free(buf)
+    }
+}

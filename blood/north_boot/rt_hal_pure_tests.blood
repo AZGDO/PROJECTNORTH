@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Unit tests for pure-Blood rt_hal_pure.blood (verified in scratch harness with
+// mock hal_bss_hal_ptr / hal_asm_* / hal_atm_* / hal_call* stubs).
+
+namespace north_boot
+
+test "rt_hal_pure arena sizes and slab alignment match contract" {
+    assert hal_kernel_bss_size_exp() == 1048576u64
+    assert hal_pt_pool_size_exp() == 262144u64
+    assert hal_exec_scratch_size_exp() == 1024u64
+    assert hal_get_boot_mmap_capacity_exp() == 32768u64
+    assert hal_flex_data_buf_size_exp() == 4096u64 || hal_flex_data_buf_size_exp() == 14680064u64
+    assert hal_pt_pool_ptr_exp() > hal_exec_scratch_ptr_exp()
+    assert hal_kernel_bss_ptr_exp() > hal_pt_pool_ptr_exp()
+    assert (hal_pt_pool_ptr_exp() & 4095u64) == 0u64
+    assert (hal_kernel_bss_ptr_exp() & 4095u64) == 0u64
+    assert hal_get_kpcr_addr_exp(0u32) != hal_get_kpcr_addr_exp(1u32)
+    assert hal_get_kpcr_addr_exp(0u32) == hal_get_kpcr_addr_exp(8u32)
+    assert hal_get_boot_thread_addr_exp(0u32) != hal_get_boot_thread_addr_exp(1u32)
+    assert hal_get_boot_process_addr_exp() != 0u64
+}
+
+test "rt_hal_pure null safety, canonical checks, and pure helpers" {
+    hal_mem_zero_exp(0u64, 16u64)
+    hal_mem_copy_exp(0u64, 0u64, 16u64)
+    hal_get_last_exception_exp(0u64)
+    hal_flex_phase0_get_native_hooks_exp(0u64)
+    assert hal_hpet_read_counter_exp(0u64) == 0u64
+    assert hal_hpet_read_period_fs_exp(0u64) == 0u64
+    assert hal_call_fn3_exp(0u64, 1u64, 2u64, 3u64) == 0u64
+    assert hal_efi_set_watchdog_exp(0u64, 0u64) == 1u64
+    assert hal_efi_exit_boot_services_exp(0u64, 0u64, 0u64) == 1u64
+    assert hal_calibrate_lapic_with_hpet_exp(0u64, 0u64) == 0u64
+    assert hal_cr3_map_range_exp(0u64, 0u64, 0u64, 3u64) == 0u64
+    assert hal_cr3_map_range_exp(0x1001u64, 0x2000u64, 4096u64, 3u64) == 0u64
+    assert hal_cr3_map_range_exp(0x0001000000000000u64, 0x2000u64, 4096u64, 3u64) == 0u64
+    assert hal_cr3_virt_to_phys_exp(0x0001000000000000u64) == 0u64
+    assert hal_flex_load_data_bundle_exp(0u64, 0u64) == 0u64
+    assert hal_flex_load_data_bundle_exp(hal_exec_scratch_ptr_exp(), 4u64) == 0u64
+    assert hal_smp_run_flex_all_cpus_exp(0u64) == 0u64
+    assert hal_run_ring3_batch_proof_exp(0u64, 0u64, 0u64, 0u64) == 0u64
+}
+
+test "rt_hal_pure exec scratch, flex window push/pop, and default SMP getters" {
+    assert hal_smp_get_online_count_exp() == 1u64
+    assert hal_smp_get_ap_apic_id_exp() == 0xFFFFFFFFu64
+    assert hal_flex_data_window_count_exp() == 0u64
+    assert hal_flex_addr_is_mapped_exp(0xFFFFF80000000000u64) == 0u64
+
+    let scr = hal_exec_scratch_ptr_exp()
+    assert hal_flex_push_window_exp(0xFFFFF80000000000u64, scr, 256u64) == 1u64
+    assert hal_flex_data_window_count_exp() == 1u64
+    assert hal_flex_addr_is_mapped_exp(0xFFFFF80000000040u64) == 1u64
+    assert hal_flex_addr_is_mapped_exp(0xFFFFF80000000100u64) == 0u64
+
+    hal_flex_store_u32_exp(0xFFFFF80000000020u64, 0xCAFEBABEu32)
+    assert hal_flex_load_u32_exp(0xFFFFF80000000020u64) == 0xCAFEBABEu32
+    hal_flex_store_u64_exp(0xFFFFF80000000030u64, 0x0123456789ABCDEFu64)
+    assert hal_flex_load_u64_exp(0xFFFFF80000000030u64) == 0x0123456789ABCDEFu64
+    assert hal_flex_load_u8_exp(0xFFFFF80000000030u64) == 0xEFu8
+    assert hal_flex_load_u16_exp(0xFFFFF80000000030u64) == 0xCDEFu16
+
+    hal_flex_pop_window_exp()
+    assert hal_flex_data_window_count_exp() == 0u64
+    assert hal_flex_addr_is_mapped_exp(0xFFFFF80000000020u64) == 0u64
+}
+
+test "rt_hal_pure flex atomic cmpxchg/xadd/rmw/bit-test and bit floor offset" {
+    let scr = hal_exec_scratch_ptr_exp()
+    assert hal_flex_push_window_exp(0xFFFFF80000010000u64, scr, 256u64) == 1u64
+    let va = 0xFFFFF80000010000u64
+    hal_flex_store_u32_exp(va, 10u32)
+    assert hal_flex_xadd_u32_exp(va, 5u32) == 10u32
+    assert hal_flex_load_u32_exp(va) == 15u32
+    assert hal_flex_cmpxchg_u32_exp(va, 15u32, 42u32) == 15u32
+    assert hal_flex_cmpxchg_u32_exp(va, 15u32, 99u32) == 42u32
+    assert hal_flex_xchg_u32_exp(va, 0x0Fu32) == 42u32
+    assert hal_flex_lock_rmw_u32_exp(1u32, va, 5u32) == 0x0Fu32 // sub -> 10
+    assert hal_flex_lock_rmw_u32_exp(3u32, va, 0x10u32) == 10u32 // or -> 26
+    assert hal_flex_lock_rmw_u32_exp(2u32, va, 0x18u32) == 26u32 // and -> 24
+    assert hal_flex_lock_rmw_u32_exp(4u32, va, 0x08u32) == 24u32 // xor -> 16
+    assert hal_flex_load_u32_exp(va) == 16u32
+
+    hal_flex_store_u64_exp(va + 16u64, 0u64)
+    assert hal_flex_lock_bt_u64_exp(0u32, va + 16u64, 7u64) == 0u64
+    assert hal_flex_lock_bt_u64_exp(0u32, va + 16u64, 7u64) == 1u64
+    assert hal_flex_lock_bt_u64_exp(1u32, va + 16u64, 7u64) == 1u64
+    assert hal_flex_lock_bt_u64_exp(2u32, va + 16u64, 7u64) == 0u64
+    assert hal_flex_load_u64_exp(va + 16u64) == 128u64
+
+    hal_flex_pop_window_exp()
+}
+
+test "rt_hal_pure exec reply/buf and pf/syscall/ctz32 helpers" {
+    hal_exec_fiber_mark_ready_exp()
+    assert hal_exec_get_instance_count_exp() == 1u64
+    hal_exec_fiber_set_reply_exp(0u64, 11u64, 22u64, 33u64)
+    assert hal_exec_get_dispatch_count_exp() == 1u64
+
+    hal_set_pf_handler_exp(0x1234u64)
+    assert hal_get_pf_count_exp() == 0u64
+    assert hal_get_last_pf_cr2_exp() == 0u64
+    assert hal_get_last_pf_error_exp() == 0u64
+    assert hal_get_int3_count_exp() == 0u64
+    assert hal_get_timer_ticks_exp() == 0u64
+
+    assert ctz32(0u32) == 32u32
+    assert ctz32(1u32) == 0u32
+    assert ctz32(0x80000000u32) == 31u32
+    assert ctz32(0x00100000u32) == 20u32
+    assert flex_bt_word_off(63u64, 5u32) == 1u64
+    assert flex_bt_word_off(0xFFFFFFFFFFFFFFFFu64, 5u32) == 0xFFFFFFFFFFFFFFFFu64
+    assert flex_bt_word_off(0xFFFFFFFFFFFFFFDFu64, 5u32) == 0xFFFFFFFFFFFFFFFEu64
+}

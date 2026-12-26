@@ -1,0 +1,4682 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Pure-Blood MS-x64-ABI clean-room WDM/CRT/RTL/Zw shim library
+// (replaces blood/rt/gen_wdm_shims.c — all 454 exports: 450 table entries + 4 public symbols).
+//
+// Zero static mut: all mutable state lives in the 256 KiB 4096-aligned zero-init
+// slab returned by hal_bss_shims_ptr() (provided by blood/rt/hal_stubs.S):
+//   0x0000 .. 0x0007  (8 B)      NorthZwDispatchFn callback pointer (atomic load/store)
+//   0x0008 .. 0x000F  (8 B)      Registered O(1) shim table entry count
+//   0x0040 .. 0x403F  (16,384 B) 1024-slot open-addressing FNV-1a shim lookup table
+//                                slot[i] = { name_ptr: u64 (+0), fn_ptr: u64 (+8) }
+//   0x4040 .. 0x3FFFF            Reserved (zero-init, 0 B on disk)
+//
+// Calling convention: MS-x64 LLP64 (int/long = 32-bit, size_t/uintptr_t = 64-bit).
+// Every @export function is needs-free; `provide { ... }` is scoped strictly to
+// @export roots. Identical handlers share a single @export symbol to cut code size.
+
+namespace north_boot
+
+// ---------- Status & layout constants ----------
+
+priv const NG_STATUS_INVALID_PARAMETER: i32 = -1073741811i32 // 0xC000000D
+priv const NG_STATUS_BUFFER_TOO_SMALL: i32  = -1073741789i32 // 0xC0000023
+priv const NG_STATUS_NOT_IMPLEMENTED: i32   = -1073741822i32 // 0xC0000002
+priv const NG_STATUS_NAME_TOO_LONG: i32     = -1073741562i32 // 0xC0000106
+
+priv const NG_EINVAL: i32 = 22i32
+priv const NG_ERANGE: i32 = 34i32
+
+priv const NG_GEN_SHIM_CANONICAL_COUNT: u64 = 450u64
+
+priv const SHIMS_OFF_ZW_DISPATCH: u64 = 0x0000u64
+priv const SHIMS_OFF_COUNT: u64       = 0x0008u64
+priv const SHIMS_OFF_TABLE: u64       = 0x0040u64
+priv const SHIMS_TABLE_CAP: u64       = 1024u64
+priv const SHIMS_TABLE_MASK: u64      = 0x3FFu64
+
+priv const FNV1A_OFFSET: u64 = 0xCBF2_9CE4_8422_2325u64
+priv const FNV1A_PRIME: u64  = 0x0000_0100_0000_01B3u64
+
+priv const USER_ADDR_LIMIT: u64  = 0x0000_7FFF_FFFF_0000u64
+priv const KUSD_USER_START: u64  = 0x0000_0000_7FFE_0000u64
+priv const KUSD_USER_END: u64    = 0x0000_0000_7FFE_1000u64
+
+// ---------- External HAL / atomic services (frozen hal_stubs.S contract) ----------
+
+priv extern service ShimsAtm {
+    fn load_64(addr: u64) -> u64 = "hal_atm_load_64";
+    fn store_64(addr: u64, val: u64) = "hal_atm_store_64";
+    fn xchg_64(addr: u64, val: u64) -> u64 = "hal_atm_xchg_64";
+    fn cas_64(addr: u64, expected: u64, desired: u64) -> u64 = "hal_atm_cas_64";
+    fn add_32(addr: u64, val: u32) -> u32 = "hal_atm_add_32";
+    fn add_64(addr: u64, val: u64) -> u64 = "hal_atm_add_64";
+    fn sub_64(addr: u64, val: u64) -> u64 = "hal_atm_sub_64";
+}
+
+priv extern service ShimsHal {
+    fn bss_ptr() -> u64 = "hal_bss_shims_ptr";
+    fn call7(fp: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64 = "hal_call7";
+}
+
+// ---------- Low-level raw pointer helpers ----------
+
+@overflow(wrap)
+priv fn rd_u8(addr: u64) -> u8 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn wr_u8(addr: u64, v: u8) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(addr)
+    p.write(v)
+}
+
+@overflow(wrap)
+priv fn rd_u16(addr: u64) -> u16 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u16> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn wr_u16(addr: u64, v: u16) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(addr)
+    p.write(v)
+}
+
+@overflow(wrap)
+priv fn rd_u32(addr: u64) -> u32 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn wr_u32(addr: u64, v: u32) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(addr)
+    p.write(v)
+}
+
+@overflow(wrap)
+priv fn rd_u64(addr: u64) -> u64 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn wr_u64(addr: u64, v: u64) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(addr)
+    p.write(v)
+}
+
+// ---------- Internal memory & character primitives ----------
+
+@overflow(wrap)
+priv fn ng_memcpy_impl(dst: u64, src: u64, n: u64) -> u64 needs { std.Unsafe } {
+    let d: u64 = dst
+    let s: u64 = src
+    let rem: u64 = n
+    while rem >= 8u64 {
+        wr_u64(d, rd_u64(s))
+        d += 8u64
+        s += 8u64
+        rem -= 8u64
+    }
+    while rem != 0u64 {
+        wr_u8(d, rd_u8(s))
+        d += 1u64
+        s += 1u64
+        rem -= 1u64
+    }
+    dst
+}
+
+@overflow(wrap)
+priv fn ng_memset_impl(dst: u64, v: u8, n: u64) -> u64 needs { std.Unsafe } {
+    let d: u64 = dst
+    let rem: u64 = n
+    if rem >= 8u64 {
+        let w: u64 = v.to_u64() * 0x0101_0101_0101_0101u64
+        while rem >= 8u64 {
+            wr_u64(d, w)
+            d += 8u64
+            rem -= 8u64
+        }
+    }
+    while rem != 0u64 {
+        wr_u8(d, v)
+        d += 1u64
+        rem -= 1u64
+    }
+    dst
+}
+
+@overflow(wrap)
+priv fn ng_memmove_impl(dst: u64, src: u64, n: u64) -> u64 needs { std.Unsafe } {
+    if dst == src || n == 0u64 { return dst }
+    if dst < src { return ng_memcpy_impl(dst, src, n) }
+    let d: u64 = dst + n
+    let s: u64 = src + n
+    let rem: u64 = n
+    while rem >= 8u64 {
+        d -= 8u64
+        s -= 8u64
+        rem -= 8u64
+        wr_u64(d, rd_u64(s))
+    }
+    while rem != 0u64 {
+        d -= 1u64
+        s -= 1u64
+        wr_u8(d, rd_u8(s))
+        rem -= 1u64
+    }
+    dst
+}
+
+@overflow(wrap)
+priv fn ng_memcmp_impl(a: u64, b: u64, n: u64) -> i32 needs { std.Unsafe } {
+    let pa: u64 = a
+    let pb: u64 = b
+    let rem: u64 = n
+    while rem >= 8u64 {
+        if rd_u64(pa) != rd_u64(pb) { break }
+        pa += 8u64
+        pb += 8u64
+        rem -= 8u64
+    }
+    while rem != 0u64 {
+        let ba = rd_u8(pa)
+        let bb = rd_u8(pb)
+        if ba != bb { return ba.to_i32() - bb.to_i32() }
+        pa += 1u64
+        pb += 1u64
+        rem -= 1u64
+    }
+    0i32
+}
+
+@overflow(wrap)
+priv fn ng_tolower_i32(c: i32) -> i32 {
+    if c >= 65i32 && c <= 90i32 { c + 32i32 } else { c }
+}
+
+@overflow(wrap)
+priv fn ng_toupper_i32(c: i32) -> i32 {
+    if c >= 97i32 && c <= 122i32 { c - 32i32 } else { c }
+}
+
+@overflow(wrap)
+priv fn ng_towlower_u16(c: u16) -> u16 {
+    if c >= 65u16 && c <= 90u16 { c + 32u16 } else { c }
+}
+
+@overflow(wrap)
+priv fn ng_towupper_u16(c: u16) -> u16 {
+    if c >= 97u16 && c <= 122u16 { c - 32u16 } else { c }
+}
+
+@overflow(wrap)
+priv fn ng_is_digit_u8(c: u8) -> bool {
+    c >= 48u8 && c <= 57u8
+}
+
+@overflow(wrap)
+priv fn ng_is_space_i32(c: i32) -> bool {
+    c == 32i32 || c == 9i32 || c == 10i32 || c == 13i32 || c == 11i32 || c == 12i32
+}
+
+@overflow(wrap)
+priv fn ng_digit_val_u8(c: u8) -> u32 {
+    if c >= 48u8 && c <= 57u8 { return (c - 48u8).to_u32() }
+    if c >= 97u8 && c <= 122u8 { return (c - 97u8).to_u32() + 10u32 }
+    if c >= 65u8 && c <= 90u8 { return (c - 65u8).to_u32() + 10u32 }
+    99u32
+}
+
+@overflow(wrap)
+priv fn ng_digit_val_rtl_u16(c: u16) -> u32 {
+    if c >= 48u16 && c <= 57u16 { return (c - 48u16).to_u32() }
+    if c >= 97u16 && c <= 102u16 { return (c - 97u16).to_u32() + 10u32 }
+    if c >= 65u16 && c <= 70u16 { return (c - 65u16).to_u32() + 10u32 }
+    99u32
+}
+
+@overflow(wrap)
+priv fn ng_strlen_impl(s: u64) -> u64 needs { std.Unsafe } {
+    let n: u64 = 0u64
+    while rd_u8(s + n) != 0u8 { n += 1u64 }
+    n
+}
+
+@overflow(wrap)
+priv fn ng_strnlen_impl(s: u64, maxlen: u64) -> u64 needs { std.Unsafe } {
+    let n: u64 = 0u64
+    while n < maxlen && rd_u8(s + n) != 0u8 { n += 1u64 }
+    n
+}
+
+@overflow(wrap)
+priv fn ng_wcslen_impl(s: u64) -> u64 needs { std.Unsafe } {
+    let n: u64 = 0u64
+    while rd_u16(s + n * 2u64) != 0u16 { n += 1u64 }
+    n
+}
+
+@overflow(wrap)
+priv fn ng_wcsnlen_impl(s: u64, maxlen: u64) -> u64 needs { std.Unsafe } {
+    let n: u64 = 0u64
+    while n < maxlen && rd_u16(s + n * 2u64) != 0u16 { n += 1u64 }
+    n
+}
+
+@overflow(wrap)
+priv fn ng_ascii_cmp_impl(a: u64, b: u64) -> i32 needs { std.Unsafe } {
+    let pa: u64 = a
+    let pb: u64 = b
+    while rd_u8(pa) != 0u8 && rd_u8(pa) == rd_u8(pb) {
+        pa += 1u64
+        pb += 1u64
+    }
+    rd_u8(pa).to_i32() - rd_u8(pb).to_i32()
+}
+
+@overflow(wrap)
+priv fn ng_strcpy_s_impl(dst: u64, dst_sz: u64, src: u64) -> i32 needs { std.Unsafe } {
+    if dst == 0u64 || dst_sz == 0u64 { return NG_EINVAL }
+    if src == 0u64 {
+        wr_u8(dst, 0u8)
+        return NG_EINVAL
+    }
+    let i: u64 = 0u64
+    while i + 1u64 < dst_sz && rd_u8(src + i) != 0u8 {
+        wr_u8(dst + i, rd_u8(src + i))
+        i += 1u64
+    }
+    if rd_u8(src + i) != 0u8 {
+        wr_u8(dst, 0u8)
+        return NG_ERANGE
+    }
+    wr_u8(dst + i, 0u8)
+    0i32
+}
+
+@overflow(wrap)
+priv fn ng_strncpy_s_impl(dst: u64, dst_sz: u64, src: u64, count: u64) -> i32 needs { std.Unsafe } {
+    if dst == 0u64 || dst_sz == 0u64 { return NG_EINVAL }
+    if src == 0u64 {
+        wr_u8(dst, 0u8)
+        return NG_EINVAL
+    }
+    let cap: u64 = dst_sz - 1u64
+    let lim: u64 = if count < cap { count } else { cap }
+    let i: u64 = 0u64
+    while i < lim && rd_u8(src + i) != 0u8 {
+        wr_u8(dst + i, rd_u8(src + i))
+        i += 1u64
+    }
+    wr_u8(dst + i, 0u8)
+    if i < count && rd_u8(src + i) != 0u8 { return NG_ERANGE }
+    0i32
+}
+
+@overflow(wrap)
+priv fn ng_wcscpy_s_impl(dst: u64, dst_sz: u64, src: u64) -> i32 needs { std.Unsafe } {
+    if dst == 0u64 || dst_sz == 0u64 { return NG_EINVAL }
+    if src == 0u64 {
+        wr_u16(dst, 0u16)
+        return NG_EINVAL
+    }
+    let i: u64 = 0u64
+    while i + 1u64 < dst_sz && rd_u16(src + i * 2u64) != 0u16 {
+        wr_u16(dst + i * 2u64, rd_u16(src + i * 2u64))
+        i += 1u64
+    }
+    if rd_u16(src + i * 2u64) != 0u16 {
+        wr_u16(dst, 0u16)
+        return NG_ERANGE
+    }
+    wr_u16(dst + i * 2u64, 0u16)
+    0i32
+}
+
+@overflow(wrap)
+priv fn ng_wcsncpy_s_impl(dst: u64, dst_sz: u64, src: u64, count: u64) -> i32 needs { std.Unsafe } {
+    if dst == 0u64 || dst_sz == 0u64 { return NG_EINVAL }
+    if src == 0u64 {
+        wr_u16(dst, 0u16)
+        return NG_EINVAL
+    }
+    let cap: u64 = dst_sz - 1u64
+    let lim: u64 = if count < cap { count } else { cap }
+    let i: u64 = 0u64
+    while i < lim && rd_u16(src + i * 2u64) != 0u16 {
+        wr_u16(dst + i * 2u64, rd_u16(src + i * 2u64))
+        i += 1u64
+    }
+    wr_u16(dst + i * 2u64, 0u16)
+    if i < count && rd_u16(src + i * 2u64) != 0u16 { return NG_ERANGE }
+    0i32
+}
+
+@overflow(wrap)
+priv fn ng_atol_impl(s: u64) -> i32 needs { std.Unsafe } {
+    if s == 0u64 { return 0i32 }
+    let p: u64 = s
+    while ng_is_space_i32(rd_u8(p).to_i32()) { p += 1u64 }
+    let neg: bool = false
+    let c0 = rd_u8(p)
+    if c0 == 45u8 {
+        neg = true
+        p += 1u64
+    } else if c0 == 43u8 {
+        p += 1u64
+    }
+    let v: u32 = 0u32
+    while ng_is_digit_u8(rd_u8(p)) {
+        v = v * 10u32 + (rd_u8(p) - 48u8).to_u32()
+        p += 1u64
+    }
+    if neg { (0u32 - v).to_i32() } else { v.to_i32() }
+}
+
+// ---------- Public dispatch & O(1) FNV-1a shim registry ----------
+
+@overflow(wrap)
+priv fn fnv1a_cstr(s: u64) -> u64 needs { std.Unsafe } {
+    let h: u64 = FNV1A_OFFSET
+    let p: u64 = s
+    loop {
+        let b = rd_u8(p)
+        if b == 0u8 { break }
+        h = (h ^ b.to_u64()) * FNV1A_PRIME
+        p += 1u64
+    }
+    h
+}
+
+@overflow(wrap)
+priv fn fnv1a_utf16_ascii(buf: u64, n: u64) -> (bool, u64) needs { std.Unsafe } {
+    let h: u64 = FNV1A_OFFSET
+    let i: u64 = 0u64
+    while i < n {
+        let ch = rd_u16(buf + i * 2u64)
+        if ch > 0x7Fu16 { return (false, 0u64) }
+        h = (h ^ ch.to_u64()) * FNV1A_PRIME
+        i += 1u64
+    }
+    (true, h)
+}
+
+@overflow(wrap)
+priv fn cstr_eq_utf16(cstr: u64, buf: u64, n: u64) -> bool needs { std.Unsafe } {
+    let i: u64 = 0u64
+    while i < n {
+        let b = rd_u8(cstr + i)
+        if b == 0u8 || b.to_u16() != rd_u16(buf + i * 2u64) { return false }
+        i += 1u64
+    }
+    rd_u8(cstr + n) == 0u8
+}
+
+@overflow(wrap)
+priv fn find_gen_shim_impl(name: u64) -> u64 needs { std.Unsafe, ShimsAtm, ShimsHal } {
+    if name == 0u64 { return 0u64 }
+    let tbl = ShimsHal.bss_ptr() + SHIMS_OFF_TABLE
+    let idx = fnv1a_cstr(name) & SHIMS_TABLE_MASK
+    let step: u64 = 0u64
+    while step < SHIMS_TABLE_CAP {
+        let slot = tbl + ((idx + step) & SHIMS_TABLE_MASK) * 16u64
+        let k = ShimsAtm.load_64(slot)
+        if k == 0u64 { return 0u64 }
+        if ng_ascii_cmp_impl(name, k) == 0i32 {
+            return ShimsAtm.load_64(slot + 8u64)
+        }
+        step += 1u64
+    }
+    0u64
+}
+
+/// Replaces C `north_set_zw_dispatch(NorthZwDispatchFn fn)`.
+@overflow(wrap)
+@export("nb_gs_set_zw_dispatch")
+pub fn gs_set_zw_dispatch(fn_ptr: u64) {
+    provide { ShimsAtm } {
+        provide { ShimsHal } {
+            ShimsAtm.store_64(ShimsHal.bss_ptr() + SHIMS_OFF_ZW_DISPATCH, fn_ptr)
+        }
+    }
+}
+
+/// Replaces C `north_gen_shim_count()`.
+@export("nb_gs_gen_shim_count")
+pub fn gs_gen_shim_count() -> u64 {
+    NG_GEN_SHIM_CANONICAL_COUNT
+}
+
+/// Registers one `(name_cstr, fn_ptr)` entry into the O(1) FNV-1a lookup table.
+/// Returns 1 on insert/update, 0 on null args or table full.
+@overflow(wrap)
+@export("nb_gs_register_gen_shim")
+pub fn gs_register_gen_shim(name_ptr: u64, fn_ptr: u64) -> u32 {
+    if name_ptr == 0u64 || fn_ptr == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        provide { ShimsAtm } {
+            provide { ShimsHal } {
+                let base = ShimsHal.bss_ptr()
+                let tbl = base + SHIMS_OFF_TABLE
+                let idx = fnv1a_cstr(name_ptr) & SHIMS_TABLE_MASK
+                let step: u64 = 0u64
+                while step < SHIMS_TABLE_CAP {
+                    let slot = tbl + ((idx + step) & SHIMS_TABLE_MASK) * 16u64
+                    let k = ShimsAtm.load_64(slot)
+                    if k == 0u64 {
+                        ShimsAtm.store_64(slot + 8u64, fn_ptr)
+                        ShimsAtm.store_64(slot, name_ptr)
+                        let _ = ShimsAtm.add_64(base + SHIMS_OFF_COUNT, 1u64)
+                        return 1u32
+                    }
+                    if ng_ascii_cmp_impl(k, name_ptr) == 0i32 {
+                        ShimsAtm.store_64(slot + 8u64, fn_ptr)
+                        return 1u32
+                    }
+                    step += 1u64
+                }
+                0u32
+            }
+        }
+    }
+}
+
+/// Replaces C `north_find_gen_shim(const char *name)` using O(1) FNV-1a probing.
+@overflow(wrap)
+@export("nb_gs_find_gen_shim")
+pub fn gs_find_gen_shim(name: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide { ShimsAtm } {
+            provide { ShimsHal } {
+                find_gen_shim_impl(name)
+            }
+        }
+    }
+}
+
+// ---------- CRT memory, character, narrow & wide string exports (73 exports) ----------
+
+@overflow(wrap)
+@export("nb_gs_memcpy")
+pub fn gs_memcpy(dst: u64, src: u64, n: u64) -> u64 {
+    provide { std.Unsafe } { ng_memcpy_impl(dst, src, n) }
+}
+
+@overflow(wrap)
+@export("nb_gs_memset")
+pub fn gs_memset(dst: u64, c: i32, n: u64) -> u64 {
+    provide { std.Unsafe } { ng_memset_impl(dst, (c & 0xFFi32).to_u8(), n) }
+}
+
+@overflow(wrap)
+@export("nb_gs_memcpy_s")
+pub fn gs_memcpy_s(dst: u64, dst_sz: u64, src: u64, n: u64) -> i32 {
+    if dst == 0u64 { return NG_EINVAL }
+    provide { std.Unsafe } {
+        if src == 0u64 || n > dst_sz {
+            let _ = ng_memset_impl(dst, 0u8, dst_sz)
+            return if src != 0u64 { NG_ERANGE } else { NG_EINVAL }
+        }
+        let _ = ng_memcpy_impl(dst, src, n)
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_memmove")
+pub fn gs_memmove(dst: u64, src: u64, n: u64) -> u64 {
+    provide { std.Unsafe } { ng_memmove_impl(dst, src, n) }
+}
+
+@overflow(wrap)
+@export("nb_gs_memmove_s")
+pub fn gs_memmove_s(dst: u64, dst_sz: u64, src: u64, n: u64) -> i32 {
+    if dst == 0u64 || src == 0u64 { return NG_EINVAL }
+    if n > dst_sz { return NG_ERANGE }
+    provide { std.Unsafe } {
+        let _ = ng_memmove_impl(dst, src, n)
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_memcmp")
+pub fn gs_memcmp(a: u64, b: u64, n: u64) -> i32 {
+    provide { std.Unsafe } { ng_memcmp_impl(a, b, n) }
+}
+
+@overflow(wrap)
+@export("nb_gs_memchr")
+pub fn gs_memchr(buf: u64, c: i32, n: u64) -> u64 {
+    let v = (c & 0xFFi32).to_u8()
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < n {
+            if rd_u8(buf + i) == v { return buf + i }
+            i += 1u64
+        }
+        0u64
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_tolower")
+pub fn gs_tolower(c: i32) -> i32 { ng_tolower_i32(c) }
+
+@overflow(wrap)
+@export("nb_gs_toupper")
+pub fn gs_toupper(c: i32) -> i32 { ng_toupper_i32(c) }
+
+@overflow(wrap)
+@export("nb_gs_towlower")
+pub fn gs_towlower(c: u16) -> u16 { ng_towlower_u16(c) }
+
+@overflow(wrap)
+@export("nb_gs_towupper")
+pub fn gs_towupper(c: u16) -> u16 { ng_towupper_u16(c) }
+
+@export("nb_gs_isdigit")
+pub fn gs_isdigit(c: i32) -> i32 { if c >= 48i32 && c <= 57i32 { 1i32 } else { 0i32 } }
+
+@export("nb_gs_islower")
+pub fn gs_islower(c: i32) -> i32 { if c >= 97i32 && c <= 122i32 { 1i32 } else { 0i32 } }
+
+@export("nb_gs_isupper")
+pub fn gs_isupper(c: i32) -> i32 { if c >= 65i32 && c <= 90i32 { 1i32 } else { 0i32 } }
+
+@export("nb_gs_isprint")
+pub fn gs_isprint(c: i32) -> i32 { if c >= 0x20i32 && c <= 0x7Ei32 { 1i32 } else { 0i32 } }
+
+@export("nb_gs_isspace")
+pub fn gs_isspace(c: i32) -> i32 { if ng_is_space_i32(c) { 1i32 } else { 0i32 } }
+
+@export("nb_gs_isxdigit")
+pub fn gs_isxdigit(c: i32) -> i32 {
+    if (c >= 48i32 && c <= 57i32) || (c >= 97i32 && c <= 102i32) || (c >= 65i32 && c <= 70i32) {
+        1i32
+    } else {
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_strlen")
+pub fn gs_strlen(s: u64) -> u64 {
+    provide { std.Unsafe } { ng_strlen_impl(s) }
+}
+
+@overflow(wrap)
+@export("nb_gs_strnlen")
+pub fn gs_strnlen(s: u64, maxlen: u64) -> u64 {
+    provide { std.Unsafe } { ng_strnlen_impl(s, maxlen) }
+}
+
+@overflow(wrap)
+@export("nb_gs_strcmp")
+pub fn gs_strcmp(a: u64, b: u64) -> i32 {
+    provide { std.Unsafe } { ng_ascii_cmp_impl(a, b) }
+}
+
+@overflow(wrap)
+@export("nb_gs_strncmp")
+pub fn gs_strncmp(a: u64, b: u64, n: u64) -> i32 {
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < n {
+            let ca = rd_u8(a + i)
+            let cb = rd_u8(b + i)
+            if ca != cb || ca == 0u8 { return ca.to_i32() - cb.to_i32() }
+            i += 1u64
+        }
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__stricmp")
+pub fn gs_stricmp(a: u64, b: u64) -> i32 {
+    provide { std.Unsafe } {
+        let pa: u64 = a
+        let pb: u64 = b
+        while rd_u8(pa) != 0u8 && rd_u8(pb) != 0u8 {
+            let ca = ng_tolower_i32(rd_u8(pa).to_i32())
+            let cb = ng_tolower_i32(rd_u8(pb).to_i32())
+            if ca != cb { return ca - cb }
+            pa += 1u64
+            pb += 1u64
+        }
+        ng_tolower_i32(rd_u8(pa).to_i32()) - ng_tolower_i32(rd_u8(pb).to_i32())
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__strnicmp")
+pub fn gs_strnicmp(a: u64, b: u64, n: u64) -> i32 {
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < n {
+            let ba = rd_u8(a + i)
+            let ca = ng_tolower_i32(ba.to_i32())
+            let cb = ng_tolower_i32(rd_u8(b + i).to_i32())
+            if ca != cb || ba == 0u8 { return ca - cb }
+            i += 1u64
+        }
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_strcpy")
+pub fn gs_strcpy(dst: u64, src: u64) -> u64 {
+    provide { std.Unsafe } {
+        let d: u64 = dst
+        let s: u64 = src
+        loop {
+            let ch = rd_u8(s)
+            wr_u8(d, ch)
+            if ch == 0u8 { break }
+            d += 1u64
+            s += 1u64
+        }
+        dst
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_strcpy_s")
+pub fn gs_strcpy_s(dst: u64, dst_sz: u64, src: u64) -> i32 {
+    provide { std.Unsafe } { ng_strcpy_s_impl(dst, dst_sz, src) }
+}
+
+@overflow(wrap)
+@export("nb_gs_strncpy")
+pub fn gs_strncpy(dst: u64, src: u64, n: u64) -> u64 {
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < n && rd_u8(src + i) != 0u8 {
+            wr_u8(dst + i, rd_u8(src + i))
+            i += 1u64
+        }
+        while i < n {
+            wr_u8(dst + i, 0u8)
+            i += 1u64
+        }
+        dst
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_strncpy_s")
+pub fn gs_strncpy_s(dst: u64, dst_sz: u64, src: u64, count: u64) -> i32 {
+    provide { std.Unsafe } { ng_strncpy_s_impl(dst, dst_sz, src, count) }
+}
+
+@overflow(wrap)
+@export("nb_gs_strcat")
+pub fn gs_strcat(dst: u64, src: u64) -> u64 {
+    provide { std.Unsafe } {
+        let d: u64 = dst + ng_strlen_impl(dst)
+        let s: u64 = src
+        loop {
+            let ch = rd_u8(s)
+            wr_u8(d, ch)
+            if ch == 0u8 { break }
+            d += 1u64
+            s += 1u64
+        }
+        dst
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_strcat_s")
+pub fn gs_strcat_s(dst: u64, dst_sz: u64, src: u64) -> i32 {
+    if dst == 0u64 || src == 0u64 || dst_sz == 0u64 { return NG_EINVAL }
+    provide { std.Unsafe } {
+        let dlen = ng_strnlen_impl(dst, dst_sz)
+        if dlen >= dst_sz {
+            wr_u8(dst, 0u8)
+            return NG_EINVAL
+        }
+        ng_strcpy_s_impl(dst + dlen, dst_sz - dlen, src)
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_strncat")
+pub fn gs_strncat(dst: u64, src: u64, n: u64) -> u64 {
+    provide { std.Unsafe } {
+        let d: u64 = dst + ng_strlen_impl(dst)
+        let i: u64 = 0u64
+        while i < n && rd_u8(src + i) != 0u8 {
+            wr_u8(d + i, rd_u8(src + i))
+            i += 1u64
+        }
+        wr_u8(d + i, 0u8)
+        dst
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_strncat_s")
+pub fn gs_strncat_s(dst: u64, dst_sz: u64, src: u64, count: u64) -> i32 {
+    if dst == 0u64 || src == 0u64 || dst_sz == 0u64 { return NG_EINVAL }
+    provide { std.Unsafe } {
+        let dlen = ng_strnlen_impl(dst, dst_sz)
+        if dlen >= dst_sz {
+            wr_u8(dst, 0u8)
+            return NG_EINVAL
+        }
+        ng_strncpy_s_impl(dst + dlen, dst_sz - dlen, src, count)
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_strchr")
+pub fn gs_strchr(s: u64, c: i32) -> u64 {
+    let ch = (c & 0xFFi32).to_u8()
+    provide { std.Unsafe } {
+        let p: u64 = s
+        loop {
+            let b = rd_u8(p)
+            if b == ch { return p }
+            if b == 0u8 { return 0u64 }
+            p += 1u64
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_strrchr")
+pub fn gs_strrchr(s: u64, c: i32) -> u64 {
+    let ch = (c & 0xFFi32).to_u8()
+    provide { std.Unsafe } {
+        let p: u64 = s
+        let last: u64 = 0u64
+        loop {
+            let b = rd_u8(p)
+            if b == ch { last = p }
+            if b == 0u8 { return last }
+            p += 1u64
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_strspn")
+pub fn gs_strspn(s: u64, accept: u64) -> u64 {
+    provide { std.Unsafe } {
+        let n: u64 = 0u64
+        while rd_u8(s + n) != 0u8 {
+            let ch = rd_u8(s + n)
+            let ok: bool = false
+            let j: u64 = 0u64
+            while rd_u8(accept + j) != 0u8 {
+                if ch == rd_u8(accept + j) {
+                    ok = true
+                    break
+                }
+                j += 1u64
+            }
+            if !ok { break }
+            n += 1u64
+        }
+        n
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_strstr")
+pub fn gs_strstr(hay: u64, needle: u64) -> u64 {
+    provide { std.Unsafe } {
+        if rd_u8(needle) == 0u8 { return hay }
+        let p: u64 = hay
+        while rd_u8(p) != 0u8 {
+            let i: u64 = 0u64
+            while rd_u8(needle + i) != 0u8 && rd_u8(p + i) == rd_u8(needle + i) {
+                i += 1u64
+            }
+            if rd_u8(needle + i) == 0u8 { return p }
+            p += 1u64
+        }
+        0u64
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__strlwr")
+pub fn gs_strlwr(s: u64) -> u64 {
+    provide { std.Unsafe } {
+        let p: u64 = s
+        while rd_u8(p) != 0u8 {
+            wr_u8(p, ng_tolower_i32(rd_u8(p).to_i32()).to_u8())
+            p += 1u64
+        }
+        s
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__strupr")
+pub fn gs_strupr(s: u64) -> u64 {
+    provide { std.Unsafe } {
+        let p: u64 = s
+        while rd_u8(p) != 0u8 {
+            wr_u8(p, ng_toupper_i32(rd_u8(p).to_i32()).to_u8())
+            p += 1u64
+        }
+        s
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__strrev")
+pub fn gs_strrev(s: u64) -> u64 {
+    provide { std.Unsafe } {
+        let n = ng_strlen_impl(s)
+        let i: u64 = 0u64
+        let half = n / 2u64
+        while i < half {
+            let j = n - 1u64 - i
+            let t = rd_u8(s + i)
+            wr_u8(s + i, rd_u8(s + j))
+            wr_u8(s + j, t)
+            i += 1u64
+        }
+        s
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__strset")
+pub fn gs_strset(s: u64, c: i32) -> u64 {
+    let ch = (c & 0xFFi32).to_u8()
+    provide { std.Unsafe } {
+        let p: u64 = s
+        while rd_u8(p) != 0u8 {
+            wr_u8(p, ch)
+            p += 1u64
+        }
+        s
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__strset_s")
+pub fn gs_strset_s(s: u64, sz: u64, c: i32) -> i32 {
+    if s == 0u64 || sz == 0u64 { return NG_EINVAL }
+    let ch = (c & 0xFFi32).to_u8()
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < sz && rd_u8(s + i) != 0u8 {
+            wr_u8(s + i, ch)
+            i += 1u64
+        }
+        if i == sz {
+            wr_u8(s, 0u8)
+            return NG_EINVAL
+        }
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__strnset")
+pub fn gs_strnset(s: u64, c: i32, n: u64) -> u64 {
+    let ch = (c & 0xFFi32).to_u8()
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < n && rd_u8(s + i) != 0u8 {
+            wr_u8(s + i, ch)
+            i += 1u64
+        }
+        s
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__strnset_s")
+pub fn gs_strnset_s(s: u64, sz: u64, c: i32, n: u64) -> i32 {
+    if s == 0u64 || sz == 0u64 { return NG_EINVAL }
+    let ch = (c & 0xFFi32).to_u8()
+    let lim = if n < sz { n } else { sz }
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < lim && rd_u8(s + i) != 0u8 {
+            wr_u8(s + i, ch)
+            i += 1u64
+        }
+        0i32
+    }
+}
+
+/// Shared by `atol` and `atoi` (both return 32-bit signed on MS-x64 LLP64).
+@overflow(wrap)
+@export("nb_gs_atol")
+pub fn gs_atol(s: u64) -> i32 {
+    provide { std.Unsafe } { ng_atol_impl(s) }
+}
+
+@overflow(wrap)
+@export("nb_gs__strtoui64")
+pub fn gs_strtoui64(s: u64, endptr: u64, base_in: i32) -> u64 {
+    provide { std.Unsafe } {
+        if s == 0u64 {
+            if endptr != 0u64 { wr_u64(endptr, 0u64) }
+            return 0u64
+        }
+        let p: u64 = s
+        while ng_is_space_i32(rd_u8(p).to_i32()) { p += 1u64 }
+        if rd_u8(p) == 43u8 { p += 1u64 }
+        let base: i32 = base_in
+        if base == 0i32 {
+            if rd_u8(p) == 48u8 && (rd_u8(p + 1u64) == 120u8 || rd_u8(p + 1u64) == 88u8) {
+                base = 16i32
+                p += 2u64
+            } else if rd_u8(p) == 48u8 {
+                base = 8i32
+                p += 1u64
+            } else {
+                base = 10i32
+            }
+        } else if base == 16i32 && rd_u8(p) == 48u8 && (rd_u8(p + 1u64) == 120u8 || rd_u8(p + 1u64) == 88u8) {
+            p += 2u64
+        }
+        let v: u64 = 0u64
+        let base_u: u32 = base.to_u32()
+        loop {
+            let d = ng_digit_val_u8(rd_u8(p))
+            if base <= 0i32 || d >= base_u { break }
+            v = v * base_u.to_u64() + d.to_u64()
+            p += 1u64
+        }
+        if endptr != 0u64 { wr_u64(endptr, p) }
+        v
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcslen")
+pub fn gs_wcslen(s: u64) -> u64 {
+    provide { std.Unsafe } { ng_wcslen_impl(s) }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcsnlen")
+pub fn gs_wcsnlen(s: u64, maxlen: u64) -> u64 {
+    provide { std.Unsafe } { ng_wcsnlen_impl(s, maxlen) }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcscmp")
+pub fn gs_wcscmp(a: u64, b: u64) -> i32 {
+    provide { std.Unsafe } {
+        let pa: u64 = a
+        let pb: u64 = b
+        while rd_u16(pa) != 0u16 && rd_u16(pa) == rd_u16(pb) {
+            pa += 2u64
+            pb += 2u64
+        }
+        rd_u16(pa).to_i32() - rd_u16(pb).to_i32()
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcsncmp")
+pub fn gs_wcsncmp(a: u64, b: u64, n: u64) -> i32 {
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < n {
+            let ca = rd_u16(a + i * 2u64)
+            let cb = rd_u16(b + i * 2u64)
+            if ca != cb || ca == 0u16 { return ca.to_i32() - cb.to_i32() }
+            i += 1u64
+        }
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__wcsicmp")
+pub fn gs_wcsicmp(a: u64, b: u64) -> i32 {
+    provide { std.Unsafe } {
+        let pa: u64 = a
+        let pb: u64 = b
+        while rd_u16(pa) != 0u16 && rd_u16(pb) != 0u16 {
+            let ca = ng_towlower_u16(rd_u16(pa))
+            let cb = ng_towlower_u16(rd_u16(pb))
+            if ca != cb { return ca.to_i32() - cb.to_i32() }
+            pa += 2u64
+            pb += 2u64
+        }
+        ng_towlower_u16(rd_u16(pa)).to_i32() - ng_towlower_u16(rd_u16(pb)).to_i32()
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__wcsnicmp")
+pub fn gs_wcsnicmp(a: u64, b: u64, n: u64) -> i32 {
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < n {
+            let wa = rd_u16(a + i * 2u64)
+            let ca = ng_towlower_u16(wa)
+            let cb = ng_towlower_u16(rd_u16(b + i * 2u64))
+            if ca != cb || wa == 0u16 { return ca.to_i32() - cb.to_i32() }
+            i += 1u64
+        }
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcscpy")
+pub fn gs_wcscpy(dst: u64, src: u64) -> u64 {
+    provide { std.Unsafe } {
+        let d: u64 = dst
+        let s: u64 = src
+        loop {
+            let ch = rd_u16(s)
+            wr_u16(d, ch)
+            if ch == 0u16 { break }
+            d += 2u64
+            s += 2u64
+        }
+        dst
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcscpy_s")
+pub fn gs_wcscpy_s(dst: u64, dst_sz: u64, src: u64) -> i32 {
+    provide { std.Unsafe } { ng_wcscpy_s_impl(dst, dst_sz, src) }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcsncpy")
+pub fn gs_wcsncpy(dst: u64, src: u64, n: u64) -> u64 {
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < n && rd_u16(src + i * 2u64) != 0u16 {
+            wr_u16(dst + i * 2u64, rd_u16(src + i * 2u64))
+            i += 1u64
+        }
+        while i < n {
+            wr_u16(dst + i * 2u64, 0u16)
+            i += 1u64
+        }
+        dst
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcsncpy_s")
+pub fn gs_wcsncpy_s(dst: u64, dst_sz: u64, src: u64, count: u64) -> i32 {
+    provide { std.Unsafe } { ng_wcsncpy_s_impl(dst, dst_sz, src, count) }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcscat")
+pub fn gs_wcscat(dst: u64, src: u64) -> u64 {
+    provide { std.Unsafe } {
+        let d: u64 = dst + ng_wcslen_impl(dst) * 2u64
+        let s: u64 = src
+        loop {
+            let ch = rd_u16(s)
+            wr_u16(d, ch)
+            if ch == 0u16 { break }
+            d += 2u64
+            s += 2u64
+        }
+        dst
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcscat_s")
+pub fn gs_wcscat_s(dst: u64, dst_sz: u64, src: u64) -> i32 {
+    if dst == 0u64 || src == 0u64 || dst_sz == 0u64 { return NG_EINVAL }
+    provide { std.Unsafe } {
+        let dlen = ng_wcsnlen_impl(dst, dst_sz)
+        if dlen >= dst_sz {
+            wr_u16(dst, 0u16)
+            return NG_EINVAL
+        }
+        ng_wcscpy_s_impl(dst + dlen * 2u64, dst_sz - dlen, src)
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcsncat")
+pub fn gs_wcsncat(dst: u64, src: u64, n: u64) -> u64 {
+    provide { std.Unsafe } {
+        let d: u64 = dst + ng_wcslen_impl(dst) * 2u64
+        let i: u64 = 0u64
+        while i < n && rd_u16(src + i * 2u64) != 0u16 {
+            wr_u16(d + i * 2u64, rd_u16(src + i * 2u64))
+            i += 1u64
+        }
+        wr_u16(d + i * 2u64, 0u16)
+        dst
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcsncat_s")
+pub fn gs_wcsncat_s(dst: u64, dst_sz: u64, src: u64, count: u64) -> i32 {
+    if dst == 0u64 || src == 0u64 || dst_sz == 0u64 { return NG_EINVAL }
+    provide { std.Unsafe } {
+        let dlen = ng_wcsnlen_impl(dst, dst_sz)
+        if dlen >= dst_sz {
+            wr_u16(dst, 0u16)
+            return NG_EINVAL
+        }
+        ng_wcsncpy_s_impl(dst + dlen * 2u64, dst_sz - dlen, src, count)
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcschr")
+pub fn gs_wcschr(s: u64, c: u16) -> u64 {
+    provide { std.Unsafe } {
+        let p: u64 = s
+        loop {
+            let w = rd_u16(p)
+            if w == c { return p }
+            if w == 0u16 { return 0u64 }
+            p += 2u64
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcsrchr")
+pub fn gs_wcsrchr(s: u64, c: u16) -> u64 {
+    provide { std.Unsafe } {
+        let p: u64 = s
+        let last: u64 = 0u64
+        loop {
+            let w = rd_u16(p)
+            if w == c { last = p }
+            if w == 0u16 { return last }
+            p += 2u64
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcsspn")
+pub fn gs_wcsspn(s: u64, accept: u64) -> u64 {
+    provide { std.Unsafe } {
+        let n: u64 = 0u64
+        while rd_u16(s + n * 2u64) != 0u16 {
+            let ch = rd_u16(s + n * 2u64)
+            let ok: bool = false
+            let j: u64 = 0u64
+            while rd_u16(accept + j * 2u64) != 0u16 {
+                if ch == rd_u16(accept + j * 2u64) {
+                    ok = true
+                    break
+                }
+                j += 1u64
+            }
+            if !ok { break }
+            n += 1u64
+        }
+        n
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcscspn")
+pub fn gs_wcscspn(s: u64, reject: u64) -> u64 {
+    provide { std.Unsafe } {
+        let n: u64 = 0u64
+        while rd_u16(s + n * 2u64) != 0u16 {
+            let ch = rd_u16(s + n * 2u64)
+            let j: u64 = 0u64
+            while rd_u16(reject + j * 2u64) != 0u16 {
+                if ch == rd_u16(reject + j * 2u64) { return n }
+                j += 1u64
+            }
+            n += 1u64
+        }
+        n
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcsstr")
+pub fn gs_wcsstr(hay: u64, needle: u64) -> u64 {
+    provide { std.Unsafe } {
+        if rd_u16(needle) == 0u16 { return hay }
+        let p: u64 = hay
+        while rd_u16(p) != 0u16 {
+            let i: u64 = 0u64
+            while rd_u16(needle + i * 2u64) != 0u16 && rd_u16(p + i * 2u64) == rd_u16(needle + i * 2u64) {
+                i += 1u64
+            }
+            if rd_u16(needle + i * 2u64) == 0u16 { return p }
+            p += 2u64
+        }
+        0u64
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__wcslwr")
+pub fn gs_wcslwr(s: u64) -> u64 {
+    provide { std.Unsafe } {
+        let p: u64 = s
+        while rd_u16(p) != 0u16 {
+            wr_u16(p, ng_towlower_u16(rd_u16(p)))
+            p += 2u64
+        }
+        s
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__wcslwr_s")
+pub fn gs_wcslwr_s(s: u64, sz: u64) -> i32 {
+    if s == 0u64 || sz == 0u64 { return NG_EINVAL }
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < sz && rd_u16(s + i * 2u64) != 0u16 {
+            wr_u16(s + i * 2u64, ng_towlower_u16(rd_u16(s + i * 2u64)))
+            i += 1u64
+        }
+        if i == sz {
+            wr_u16(s, 0u16)
+            return NG_EINVAL
+        }
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__wcsupr")
+pub fn gs_wcsupr(s: u64) -> u64 {
+    provide { std.Unsafe } {
+        let p: u64 = s
+        while rd_u16(p) != 0u16 {
+            wr_u16(p, ng_towupper_u16(rd_u16(p)))
+            p += 2u64
+        }
+        s
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__wcsrev")
+pub fn gs_wcsrev(s: u64) -> u64 {
+    provide { std.Unsafe } {
+        let n = ng_wcslen_impl(s)
+        let i: u64 = 0u64
+        let half = n / 2u64
+        while i < half {
+            let j = n - 1u64 - i
+            let t = rd_u16(s + i * 2u64)
+            wr_u16(s + i * 2u64, rd_u16(s + j * 2u64))
+            wr_u16(s + j * 2u64, t)
+            i += 1u64
+        }
+        s
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__wcsnset")
+pub fn gs_wcsnset(s: u64, c: u16, n: u64) -> u64 {
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < n && rd_u16(s + i * 2u64) != 0u16 {
+            wr_u16(s + i * 2u64, c)
+            i += 1u64
+        }
+        s
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__wcsnset_s")
+pub fn gs_wcsnset_s(s: u64, sz: u64, c: u16, n: u64) -> i32 {
+    if s == 0u64 || sz == 0u64 { return NG_EINVAL }
+    let lim = if n < sz { n } else { sz }
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < lim && rd_u16(s + i * 2u64) != 0u16 {
+            wr_u16(s + i * 2u64, c)
+            i += 1u64
+        }
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs__wcsset_s")
+pub fn gs_wcsset_s(s: u64, sz: u64, c: u16) -> i32 {
+    if s == 0u64 || sz == 0u64 { return NG_EINVAL }
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < sz && rd_u16(s + i * 2u64) != 0u16 {
+            wr_u16(s + i * 2u64, c)
+            i += 1u64
+        }
+        if i == sz {
+            wr_u16(s, 0u16)
+            return NG_EINVAL
+        }
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_wcstombs")
+pub fn gs_wcstombs(dst: u64, src: u64, n: u64) -> u64 {
+    if src == 0u64 { return 0xFFFF_FFFF_FFFF_FFFFu64 }
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < n && rd_u16(src + i * 2u64) != 0u16 {
+            let w = rd_u16(src + i * 2u64)
+            if w > 0x7Fu16 { return 0xFFFF_FFFF_FFFF_FFFFu64 }
+            if dst != 0u64 { wr_u8(dst + i, (w & 0x7Fu16).to_u8()) }
+            i += 1u64
+        }
+        if dst != 0u64 && i < n { wr_u8(dst + i, 0u8) }
+        i
+    }
+}
+
+/// Returns 32-bit `unsigned long` (MS-x64 LLP64).
+@overflow(wrap)
+@export("nb_gs_wcstoul")
+pub fn gs_wcstoul(s: u64, endptr: u64, base_in: i32) -> u32 {
+    provide { std.Unsafe } {
+        if s == 0u64 {
+            if endptr != 0u64 { wr_u64(endptr, 0u64) }
+            return 0u32
+        }
+        let p: u64 = s
+        while rd_u16(p) == 32u16 || rd_u16(p) == 9u16 || rd_u16(p) == 10u16 || rd_u16(p) == 13u16 {
+            p += 2u64
+        }
+        if rd_u16(p) == 43u16 { p += 2u64 }
+        let base: i32 = base_in
+        if base == 0i32 {
+            if rd_u16(p) == 48u16 && (rd_u16(p + 2u64) == 120u16 || rd_u16(p + 2u64) == 88u16) {
+                base = 16i32
+                p += 4u64
+            } else if rd_u16(p) == 48u16 {
+                base = 8i32
+                p += 2u64
+            } else {
+                base = 10i32
+            }
+        } else if base == 16i32 && rd_u16(p) == 48u16 && (rd_u16(p + 2u64) == 120u16 || rd_u16(p + 2u64) == 88u16) {
+            p += 4u64
+        }
+        let v: u32 = 0u32
+        let base_u: u32 = base.to_u32()
+        loop {
+            let w = rd_u16(p)
+            let d: u32 = 99u32
+            if w >= 48u16 && w <= 57u16 { d = (w - 48u16).to_u32() }
+            else if w >= 97u16 && w <= 122u16 { d = (w - 97u16).to_u32() + 10u32 }
+            else if w >= 65u16 && w <= 90u16 { d = (w - 65u16).to_u32() + 10u32 }
+            if base <= 0i32 || d >= base_u { break }
+            v = v * base_u + d
+            p += 2u64
+        }
+        if endptr != 0u64 { wr_u64(endptr, p) }
+        v
+    }
+}
+
+// ---------- RTL core memory, STRING, UNICODE_STRING & integer conversion (38 exports) ----------
+// Aliases shared via mapping table:
+//   RtlCopyMemory, RtlCopyMemoryNonTemporal -> nb_gs_memcpy
+//   RtlMoveMemory                           -> nb_gs_memmove
+//   RtlFillMemoryNonTemporal                -> nb_gs_RtlFillMemory
+//   RtlInitString, RtlInitUTF8String        -> nb_gs_RtlInitAnsiString
+//   RtlInitStringEx, RtlInitUTF8StringEx    -> nb_gs_RtlInitAnsiStringEx
+//   RtlUpcaseUnicodeChar                    -> nb_gs_towupper
+//   RtlDowncaseUnicodeChar                  -> nb_gs_towlower
+//   RtlUnicodeStringToOemSize               -> nb_gs_RtlUnicodeStringToAnsiSize
+
+@overflow(wrap)
+@export("nb_gs_RtlZeroMemory")
+pub fn gs_rtl_zero_memory(dst: u64, n: u64) {
+    provide { std.Unsafe } { let _ = ng_memset_impl(dst, 0u8, n) }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlFillMemory")
+pub fn gs_rtl_fill_memory(dst: u64, n: u64, fill: u8) {
+    provide { std.Unsafe } { let _ = ng_memset_impl(dst, fill, n) }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlCompareMemory")
+pub fn gs_rtl_compare_memory(a: u64, b: u64, n: u64) -> u64 {
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while n - i >= 8u64 && rd_u64(a + i) == rd_u64(b + i) {
+            i += 8u64
+        }
+        while i < n && rd_u8(a + i) == rd_u8(b + i) {
+            i += 1u64
+        }
+        i
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlCompareMemoryUlong")
+pub fn gs_rtl_compare_memory_ulong(src: u64, len: u64, pattern: u32) -> u64 {
+    let count = len / 4u64
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < count && rd_u32(src + i * 4u64) == pattern {
+            i += 1u64
+        }
+        i * 4u64
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlInitAnsiString")
+pub fn gs_rtl_init_ansi_string(dst: u64, src: u64) {
+    if dst == 0u64 { return }
+    provide { std.Unsafe } {
+        if src == 0u64 {
+            wr_u16(dst, 0u16)
+            wr_u16(dst + 2u64, 0u16)
+            wr_u32(dst + 4u64, 0u32)
+            wr_u64(dst + 8u64, 0u64)
+            return
+        }
+        let n = ng_strlen_impl(src)
+        let capped = if n > 0xFFFEu64 { 0xFFFEu64 } else { n }
+        wr_u16(dst, capped.to_u16())
+        wr_u16(dst + 2u64, (capped + 1u64).to_u16())
+        wr_u32(dst + 4u64, 0u32)
+        wr_u64(dst + 8u64, src)
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlInitAnsiStringEx")
+pub fn gs_rtl_init_ansi_string_ex(dst: u64, src: u64) -> i32 {
+    if dst == 0u64 { return NG_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        if src == 0u64 {
+            wr_u16(dst, 0u16)
+            wr_u16(dst + 2u64, 0u16)
+            wr_u32(dst + 4u64, 0u32)
+            wr_u64(dst + 8u64, 0u64)
+            return 0i32
+        }
+        let n = ng_strnlen_impl(src, 0xFFFFu64)
+        if n >= 0xFFFFu64 { return NG_STATUS_NAME_TOO_LONG }
+        wr_u16(dst, n.to_u16())
+        wr_u16(dst + 2u64, (n + 1u64).to_u16())
+        wr_u32(dst + 4u64, 0u32)
+        wr_u64(dst + 8u64, src)
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlInitUnicodeString")
+pub fn gs_rtl_init_unicode_string(dst: u64, src: u64) {
+    if dst == 0u64 { return }
+    provide { std.Unsafe } {
+        if src == 0u64 {
+            wr_u16(dst, 0u16)
+            wr_u16(dst + 2u64, 0u16)
+            wr_u32(dst + 4u64, 0u32)
+            wr_u64(dst + 8u64, 0u64)
+            return
+        }
+        let n = ng_wcslen_impl(src)
+        let capped = if n > 0x7FFEu64 { 0x7FFEu64 } else { n }
+        wr_u16(dst, (capped * 2u64).to_u16())
+        wr_u16(dst + 2u64, ((capped + 1u64) * 2u64).to_u16())
+        wr_u32(dst + 4u64, 0u32)
+        wr_u64(dst + 8u64, src)
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlInitUnicodeStringEx")
+pub fn gs_rtl_init_unicode_string_ex(dst: u64, src: u64) -> i32 {
+    if dst == 0u64 { return NG_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        if src == 0u64 {
+            wr_u16(dst, 0u16)
+            wr_u16(dst + 2u64, 0u16)
+            wr_u32(dst + 4u64, 0u32)
+            wr_u64(dst + 8u64, 0u64)
+            return 0i32
+        }
+        let n = ng_wcsnlen_impl(src, 0x7FFFu64)
+        if n >= 0x7FFFu64 { return NG_STATUS_NAME_TOO_LONG }
+        wr_u16(dst, (n * 2u64).to_u16())
+        wr_u16(dst + 2u64, ((n + 1u64) * 2u64).to_u16())
+        wr_u32(dst + 4u64, 0u32)
+        wr_u64(dst + 8u64, src)
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlCopyString")
+pub fn gs_rtl_copy_string(dst: u64, src: u64) {
+    if dst == 0u64 { return }
+    provide { std.Unsafe } {
+        let dbuf = rd_u64(dst + 8u64)
+        if src == 0u64 || rd_u64(src + 8u64) == 0u64 || dbuf == 0u64 {
+            wr_u16(dst, 0u16)
+            return
+        }
+        let slen = rd_u16(src)
+        let dmax = rd_u16(dst + 2u64)
+        let n = if slen < dmax { slen } else { dmax }
+        let _ = ng_memcpy_impl(dbuf, rd_u64(src + 8u64), n.to_u64())
+        wr_u16(dst, n)
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlCopyUnicodeString")
+pub fn gs_rtl_copy_unicode_string(dst: u64, src: u64) {
+    if dst == 0u64 { return }
+    provide { std.Unsafe } {
+        let dbuf = rd_u64(dst + 8u64)
+        if src == 0u64 || rd_u64(src + 8u64) == 0u64 || dbuf == 0u64 {
+            wr_u16(dst, 0u16)
+            return
+        }
+        let slen = rd_u16(src)
+        let dmax = rd_u16(dst + 2u64)
+        let n = (if slen < dmax { slen } else { dmax }) & 0xFFFEu16
+        let _ = ng_memcpy_impl(dbuf, rd_u64(src + 8u64), n.to_u64())
+        wr_u16(dst, n)
+    }
+}
+
+@overflow(wrap)
+priv fn rtl_cmp_string_impl(a: u64, b: u64, ci: u8) -> i32 needs { std.Unsafe } {
+    let la: u16 = if a != 0u64 { rd_u16(a) } else { 0u16 }
+    let lb: u16 = if b != 0u64 { rd_u16(b) } else { 0u16 }
+    let n: u16 = if la < lb { la } else { lb }
+    let abuf: u64 = if a != 0u64 { rd_u64(a + 8u64) } else { 0u64 }
+    let bbuf: u64 = if b != 0u64 { rd_u64(b + 8u64) } else { 0u64 }
+    let i: u16 = 0u16
+    while i < n {
+        let ba = rd_u8(abuf + i.to_u64()).to_i32()
+        let bb = rd_u8(bbuf + i.to_u64()).to_i32()
+        let ca = if ci != 0u8 { ng_toupper_i32(ba) } else { ba }
+        let cb = if ci != 0u8 { ng_toupper_i32(bb) } else { bb }
+        if ca != cb { return ca - cb }
+        i += 1u16
+    }
+    la.to_i32() - lb.to_i32()
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlCompareString")
+pub fn gs_rtl_compare_string(a: u64, b: u64, ci: u8) -> i32 {
+    provide { std.Unsafe } { rtl_cmp_string_impl(a, b, ci) }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlEqualString")
+pub fn gs_rtl_equal_string(a: u64, b: u64, ci: u8) -> u8 {
+    provide { std.Unsafe } {
+        if a == 0u64 || b == 0u64 || rd_u16(a) != rd_u16(b) { return 0u8 }
+        if rtl_cmp_string_impl(a, b, ci) == 0i32 { 1u8 } else { 0u8 }
+    }
+}
+
+@overflow(wrap)
+priv fn rtl_cmp_unicode_string_impl(a: u64, b: u64, ci: u8) -> i32 needs { std.Unsafe } {
+    let la: u16 = if a != 0u64 { rd_u16(a) / 2u16 } else { 0u16 }
+    let lb: u16 = if b != 0u64 { rd_u16(b) / 2u16 } else { 0u16 }
+    let n: u16 = if la < lb { la } else { lb }
+    let abuf: u64 = if a != 0u64 { rd_u64(a + 8u64) } else { 0u64 }
+    let bbuf: u64 = if b != 0u64 { rd_u64(b + 8u64) } else { 0u64 }
+    let i: u16 = 0u16
+    while i < n {
+        let wa = rd_u16(abuf + i.to_u64() * 2u64)
+        let wb = rd_u16(bbuf + i.to_u64() * 2u64)
+        let ca = if ci != 0u8 { ng_towupper_u16(wa) } else { wa }
+        let cb = if ci != 0u8 { ng_towupper_u16(wb) } else { wb }
+        if ca != cb { return ca.to_i32() - cb.to_i32() }
+        i += 1u16
+    }
+    la.to_i32() - lb.to_i32()
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlCompareUnicodeString")
+pub fn gs_rtl_compare_unicode_string(a: u64, b: u64, ci: u8) -> i32 {
+    provide { std.Unsafe } { rtl_cmp_unicode_string_impl(a, b, ci) }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlCompareUnicodeStrings")
+pub fn gs_rtl_compare_unicode_strings(s1: u64, l1: u64, s2: u64, l2: u64, ci: u8) -> i32 {
+    let n = if l1 < l2 { l1 } else { l2 }
+    provide { std.Unsafe } {
+        let i: u64 = 0u64
+        while i < n {
+            let wa = rd_u16(s1 + i * 2u64)
+            let wb = rd_u16(s2 + i * 2u64)
+            let ca = if ci != 0u8 { ng_towupper_u16(wa) } else { wa }
+            let cb = if ci != 0u8 { ng_towupper_u16(wb) } else { wb }
+            if ca != cb { return ca.to_i32() - cb.to_i32() }
+            i += 1u64
+        }
+        if l1 < l2 { -1i32 } else if l1 > l2 { 1i32 } else { 0i32 }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlEqualUnicodeString")
+pub fn gs_rtl_equal_unicode_string(a: u64, b: u64, ci: u8) -> u8 {
+    provide { std.Unsafe } {
+        if a == 0u64 || b == 0u64 || rd_u16(a) != rd_u16(b) { return 0u8 }
+        if rtl_cmp_unicode_string_impl(a, b, ci) == 0i32 { 1u8 } else { 0u8 }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlPrefixUnicodeString")
+pub fn gs_rtl_prefix_unicode_string(prefix: u64, str_p: u64, ci: u8) -> u8 {
+    if prefix == 0u64 || str_p == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        let plen = rd_u16(prefix)
+        let slen = rd_u16(str_p)
+        if plen > slen { return 0u8 }
+        let pbuf = rd_u64(prefix + 8u64)
+        let sbuf = rd_u64(str_p + 8u64)
+        let n = plen / 2u16
+        let i: u16 = 0u16
+        while i < n {
+            let wa = rd_u16(pbuf + i.to_u64() * 2u64)
+            let wb = rd_u16(sbuf + i.to_u64() * 2u64)
+            let ca = if ci != 0u8 { ng_towupper_u16(wa) } else { wa }
+            let cb = if ci != 0u8 { ng_towupper_u16(wb) } else { wb }
+            if ca != cb { return 0u8 }
+            i += 1u16
+        }
+        1u8
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlAppendUnicodeToString")
+pub fn gs_rtl_append_unicode_to_string(dst: u64, src: u64) -> i32 {
+    if dst == 0u64 { return NG_STATUS_INVALID_PARAMETER }
+    if src == 0u64 { return 0i32 }
+    provide { std.Unsafe } {
+        let slen = ng_wcslen_impl(src) * 2u64
+        let dlen = rd_u16(dst)
+        let dmax = rd_u16(dst + 2u64)
+        if dlen > dmax || slen > (dmax - dlen).to_u64() { return NG_STATUS_BUFFER_TOO_SMALL }
+        let dbuf = rd_u64(dst + 8u64)
+        let _ = ng_memcpy_impl(dbuf + dlen.to_u64(), src, slen)
+        let new_len = (dlen.to_u64() + slen).to_u16()
+        wr_u16(dst, new_len)
+        if new_len.to_u32() + 2u32 <= dmax.to_u32() {
+            wr_u16(dbuf + new_len.to_u64(), 0u16)
+        }
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlAppendUnicodeStringToString")
+pub fn gs_rtl_append_unicode_string_to_string(dst: u64, src: u64) -> i32 {
+    if dst == 0u64 || src == 0u64 { return NG_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let slen = rd_u16(src)
+        if slen == 0u16 { return 0i32 }
+        let dlen = rd_u16(dst)
+        let dmax = rd_u16(dst + 2u64)
+        if dlen > dmax || slen > dmax - dlen { return NG_STATUS_BUFFER_TOO_SMALL }
+        let dbuf = rd_u64(dst + 8u64)
+        let _ = ng_memcpy_impl(dbuf + dlen.to_u64(), rd_u64(src + 8u64), slen.to_u64())
+        let new_len = dlen + slen
+        wr_u16(dst, new_len)
+        if new_len.to_u32() + 2u32 <= dmax.to_u32() {
+            wr_u16(dbuf + new_len.to_u64(), 0u16)
+        }
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlHashUnicodeString")
+pub fn gs_rtl_hash_unicode_string(s: u64, ci: u8, algo: u32, out_p: u64) -> i32 {
+    if s == 0u64 || out_p == 0u64 { return NG_STATUS_INVALID_PARAMETER }
+    if algo != 0u32 && algo != 1u32 { return NG_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let h: u32 = 0u32
+        let n = rd_u16(s) / 2u16
+        let buf = rd_u64(s + 8u64)
+        let i: u16 = 0u16
+        while i < n {
+            let w = rd_u16(buf + i.to_u64() * 2u64)
+            let ch = if ci != 0u8 { ng_towupper_u16(w) } else { w }
+            h = h * 65599u32 + ch.to_u32()
+            i += 1u16
+        }
+        wr_u32(out_p, h)
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlCharToInteger")
+pub fn gs_rtl_char_to_integer(s: u64, base_in: u32, out_p: u64) -> i32 {
+    if s == 0u64 || out_p == 0u64 { return NG_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let p: u64 = s
+        while ng_is_space_i32(rd_u8(p).to_i32()) { p += 1u64 }
+        let neg: bool = false
+        let c0 = rd_u8(p)
+        if c0 == 45u8 { neg = true; p += 1u64 }
+        else if c0 == 43u8 { p += 1u64 }
+        let base: u32 = base_in
+        if base == 0u32 {
+            let c1 = rd_u8(p + 1u64)
+            if rd_u8(p) == 48u8 && (c1 == 120u8 || c1 == 88u8) { base = 16u32; p += 2u64 }
+            else if rd_u8(p) == 48u8 && (c1 == 98u8 || c1 == 66u8) { base = 2u32; p += 2u64 }
+            else if rd_u8(p) == 48u8 && (c1 == 111u8 || c1 == 79u8) { base = 8u32; p += 2u64 }
+            else { base = 10u32 }
+        }
+        if base != 2u32 && base != 8u32 && base != 10u32 && base != 16u32 {
+            return NG_STATUS_INVALID_PARAMETER
+        }
+        let v: u32 = 0u32
+        loop {
+            let d = ng_digit_val_rtl_u16(rd_u8(p).to_u16())
+            if d >= base { break }
+            v = v * base + d
+            p += 1u64
+        }
+        wr_u32(out_p, if neg { 0u32 - v } else { v })
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlUnicodeStringToInteger")
+pub fn gs_rtl_unicode_string_to_integer(s: u64, base_in: u32, out_p: u64) -> i32 {
+    if s == 0u64 || out_p == 0u64 { return NG_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let len = rd_u16(s)
+        let buf = rd_u64(s + 8u64)
+        if buf == 0u64 && len != 0u16 { return NG_STATUS_INVALID_PARAMETER }
+        let n = len / 2u16
+        let i: u16 = 0u16
+        while i < n && (rd_u16(buf + i.to_u64() * 2u64) == 32u16 || rd_u16(buf + i.to_u64() * 2u64) == 9u16) {
+            i += 1u16
+        }
+        let neg: bool = false
+        if i < n && rd_u16(buf + i.to_u64() * 2u64) == 45u16 {
+            neg = true
+            i += 1u16
+        } else if i < n && rd_u16(buf + i.to_u64() * 2u64) == 43u16 {
+            i += 1u16
+        }
+        let base: u32 = base_in
+        if base == 0u32 {
+            if i + 1u16 < n && rd_u16(buf + i.to_u64() * 2u64) == 48u16 {
+                let c1 = rd_u16(buf + (i + 1u16).to_u64() * 2u64)
+                if c1 == 120u16 || c1 == 88u16 { base = 16u32; i += 2u16 }
+                else if c1 == 98u16 || c1 == 66u16 { base = 2u32; i += 2u16 }
+                else if c1 == 111u16 || c1 == 79u16 { base = 8u32; i += 2u16 }
+                else { base = 10u32 }
+            } else {
+                base = 10u32
+            }
+        }
+        if base != 2u32 && base != 8u32 && base != 10u32 && base != 16u32 {
+            return NG_STATUS_INVALID_PARAMETER
+        }
+        let v: u32 = 0u32
+        while i < n {
+            let d = ng_digit_val_rtl_u16(rd_u16(buf + i.to_u64() * 2u64))
+            if d >= base { break }
+            v = v * base + d
+            i += 1u16
+        }
+        wr_u32(out_p, if neg { 0u32 - v } else { v })
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlUnicodeStringToInt64")
+pub fn gs_rtl_unicode_string_to_int64(s: u64, base_in: u32, out_p: u64, endptr: u64) -> i32 {
+    if s == 0u64 || out_p == 0u64 { return NG_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let n = rd_u16(s) / 2u16
+        let buf = rd_u64(s + 8u64)
+        let i: u16 = 0u16
+        while i < n && (rd_u16(buf + i.to_u64() * 2u64) == 32u16 || rd_u16(buf + i.to_u64() * 2u64) == 9u16) {
+            i += 1u16
+        }
+        let neg: bool = false
+        if i < n && rd_u16(buf + i.to_u64() * 2u64) == 45u16 {
+            neg = true
+            i += 1u16
+        } else if i < n && rd_u16(buf + i.to_u64() * 2u64) == 43u16 {
+            i += 1u16
+        }
+        let base: u32 = if base_in == 0u32 { 10u32 } else { base_in }
+        if base != 2u32 && base != 8u32 && base != 10u32 && base != 16u32 {
+            return NG_STATUS_INVALID_PARAMETER
+        }
+        let v: u64 = 0u64
+        while i < n {
+            let d = ng_digit_val_rtl_u16(rd_u16(buf + i.to_u64() * 2u64))
+            if d >= base { break }
+            v = v * base.to_u64() + d.to_u64()
+            i += 1u16
+        }
+        if endptr != 0u64 {
+            wr_u64(endptr, if buf != 0u64 { buf + i.to_u64() * 2u64 } else { 0u64 })
+        }
+        wr_u64(out_p, if neg { 0u64 - v } else { v })
+        0i32
+    }
+}
+
+@overflow(wrap)
+priv fn format_u32_rev(value: u32, base: u32, mut tmp: [u8; 34]) -> u32 {
+    if value == 0u32 {
+        tmp[0] = 48u8
+        return 1u32
+    }
+    let v: u32 = value
+    let n: u32 = 0u32
+    while v != 0u32 {
+        let d = v % base
+        tmp[n.to_u64()] = if d < 10u32 { (48u32 + d).to_u8() } else { (65u32 + d - 10u32).to_u8() }
+        n += 1u32
+        v /= base
+    }
+    n
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlIntegerToUnicodeString")
+pub fn gs_rtl_integer_to_unicode_string(value: u32, base_in: u32, out_p: u64) -> i32 {
+    if out_p == 0u64 { return NG_STATUS_INVALID_PARAMETER }
+    let base: u32 = if base_in == 0u32 { 10u32 } else { base_in }
+    if base != 2u32 && base != 8u32 && base != 10u32 && base != 16u32 {
+        return NG_STATUS_INVALID_PARAMETER
+    }
+    provide { std.Unsafe } {
+        let buf = rd_u64(out_p + 8u64)
+        if buf == 0u64 { return NG_STATUS_INVALID_PARAMETER }
+        let tmp: [u8; 34] = [0u8; 34]
+        let n = format_u32_rev(value, base, mut tmp)
+        let max_len = rd_u16(out_p + 2u64)
+        if (n * 2u32).to_u16() > max_len { return NG_STATUS_BUFFER_TOO_SMALL }
+        let i: u32 = 0u32
+        while i < n {
+            wr_u16(buf + i.to_u64() * 2u64, tmp[(n - 1u32 - i).to_u64()].to_u16())
+            i += 1u32
+        }
+        let byte_len = (n * 2u32).to_u16()
+        wr_u16(out_p, byte_len)
+        if byte_len.to_u32() + 2u32 <= max_len.to_u32() {
+            wr_u16(buf + n.to_u64() * 2u64, 0u16)
+        }
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlIntegerToChar")
+pub fn gs_rtl_integer_to_char(value: u32, base_in: u32, len: i32, out_p: u64) -> i32 {
+    if out_p == 0u64 || len <= 0i32 { return NG_STATUS_INVALID_PARAMETER }
+    let base: u32 = if base_in == 0u32 { 10u32 } else { base_in }
+    if base != 2u32 && base != 8u32 && base != 10u32 && base != 16u32 {
+        return NG_STATUS_INVALID_PARAMETER
+    }
+    let tmp: [u8; 34] = [0u8; 34]
+    let n = format_u32_rev(value, base, mut tmp)
+    if n.to_i32() > len { return NG_STATUS_BUFFER_TOO_SMALL }
+    provide { std.Unsafe } {
+        let i: u32 = 0u32
+        while i < n {
+            wr_u8(out_p + i.to_u64(), tmp[(n - 1u32 - i).to_u64()])
+            i += 1u32
+        }
+        if n.to_i32() < len { wr_u8(out_p + n.to_u64(), 0u8) }
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlIntegerToUnicode")
+pub fn gs_rtl_integer_to_unicode(value: u32, base_in: u32, len: i32, out_p: u64) -> i32 {
+    if out_p == 0u64 || len <= 0i32 { return NG_STATUS_INVALID_PARAMETER }
+    let base: u32 = if base_in == 0u32 { 10u32 } else { base_in }
+    if base != 2u32 && base != 8u32 && base != 10u32 && base != 16u32 {
+        return NG_STATUS_INVALID_PARAMETER
+    }
+    let tmp: [u8; 34] = [0u8; 34]
+    let n = format_u32_rev(value, base, mut tmp)
+    if n.to_i32() * 2i32 > len { return NG_STATUS_BUFFER_TOO_SMALL }
+    provide { std.Unsafe } {
+        let i: u32 = 0u32
+        while i < n {
+            wr_u16(out_p + i.to_u64() * 2u64, tmp[(n - 1u32 - i).to_u64()].to_u16())
+            i += 1u32
+        }
+        if (n.to_i32() + 1i32) * 2i32 <= len {
+            wr_u16(out_p + n.to_u64() * 2u64, 0u16)
+        }
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlAnsiStringToUnicodeSize")
+pub fn gs_rtl_ansi_string_to_unicode_size(s: u64) -> u32 {
+    if s == 0u64 { return 2u32 }
+    provide { std.Unsafe } { (rd_u16(s).to_u32() + 1u32) * 2u32 }
+}
+
+/// Shared by `RtlUnicodeStringToAnsiSize` and `RtlUnicodeStringToOemSize`.
+@overflow(wrap)
+@export("nb_gs_RtlUnicodeStringToAnsiSize")
+pub fn gs_rtl_unicode_string_to_ansi_size(s: u64) -> u32 {
+    if s == 0u64 { return 1u32 }
+    provide { std.Unsafe } { (rd_u16(s).to_u32() / 2u32) + 1u32 }
+}
+
+// ---------- SID, LUID & WNF helpers (10 exports) ----------
+
+@overflow(wrap)
+priv fn sid_valid_impl(sid: u64) -> bool needs { std.Unsafe } {
+    sid != 0u64 && rd_u8(sid) == 1u8 && rd_u8(sid + 1u64) <= 15u8
+}
+
+@overflow(wrap)
+priv fn sid_len_impl(sid: u64) -> u32 needs { std.Unsafe } {
+    if sid == 0u64 { return 0u32 }
+    8u32 + rd_u8(sid + 1u64).to_u32() * 4u32
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlCopyLuid")
+pub fn gs_rtl_copy_luid(dst: u64, src: u64) {
+    if dst == 0u64 || src == 0u64 { return }
+    provide { std.Unsafe } { wr_u64(dst, rd_u64(src)) }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlEqualLuid")
+pub fn gs_rtl_equal_luid(a: u64, b: u64) -> u8 {
+    if a == 0u64 || b == 0u64 { return 0u8 }
+    provide { std.Unsafe } { if rd_u64(a) == rd_u64(b) { 1u8 } else { 0u8 } }
+}
+
+@export("nb_gs_RtlEqualWnfChangeStamps")
+pub fn gs_rtl_equal_wnf_change_stamps(a: u32, b: u32) -> u8 {
+    if a == b { 1u8 } else { 0u8 }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlLengthSid")
+pub fn gs_rtl_length_sid(sid: u64) -> u32 {
+    provide { std.Unsafe } { sid_len_impl(sid) }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlValidSid")
+pub fn gs_rtl_valid_sid(sid: u64) -> u8 {
+    provide { std.Unsafe } { if sid_valid_impl(sid) { 1u8 } else { 0u8 } }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlSubAuthorityCountSid")
+pub fn gs_rtl_sub_authority_count_sid(sid: u64) -> u64 {
+    if sid == 0u64 { 0u64 } else { sid + 1u64 }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlSubAuthoritySid")
+pub fn gs_rtl_sub_authority_sid(sid: u64, idx: u32) -> u64 {
+    if sid == 0u64 || idx >= 15u32 { 0u64 } else { sid + 8u64 + idx.to_u64() * 4u64 }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlEqualSid")
+pub fn gs_rtl_equal_sid(a: u64, b: u64) -> u8 {
+    provide { std.Unsafe } {
+        if !sid_valid_impl(a) || !sid_valid_impl(b) { return 0u8 }
+        let la = sid_len_impl(a)
+        let lb = sid_len_impl(b)
+        if la != lb { return 0u8 }
+        if ng_memcmp_impl(a, b, la.to_u64()) == 0i32 { 1u8 } else { 0u8 }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlCopySid")
+pub fn gs_rtl_copy_sid(dst_len: u32, dst: u64, src: u64) -> i32 {
+    provide { std.Unsafe } {
+        if dst == 0u64 || !sid_valid_impl(src) { return NG_STATUS_INVALID_PARAMETER }
+        let need = sid_len_impl(src)
+        if dst_len < need { return NG_STATUS_BUFFER_TOO_SMALL }
+        let _ = ng_memcpy_impl(dst, src, need.to_u64())
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlInitializeSid")
+pub fn gs_rtl_initialize_sid(sid: u64, ident_auth: u64, sub_count: u8) -> i32 {
+    if sid == 0u64 || ident_auth == 0u64 || sub_count > 15u8 {
+        return NG_STATUS_INVALID_PARAMETER
+    }
+    provide { std.Unsafe } {
+        wr_u8(sid, 1u8)
+        wr_u8(sid + 1u64, sub_count)
+        let _ = ng_memcpy_impl(sid + 2u64, ident_auth, 6u64)
+        let _ = ng_memset_impl(sid + 8u64, 0u8, sub_count.to_u64() * 4u64)
+        0i32
+    }
+}
+
+// ---------- Bitmap & BitmapEx (34 exports) ----------
+// RTL_BITMAP   layout: size_of_bitmap: u32 @ +0, pad0: u32 @ +4, buffer: u64 @ +8
+// RTL_BITMAP_EX layout: size_of_bitmap: u64 @ +0, buffer: u64 @ +8
+
+@overflow(wrap)
+priv fn bm_set_bit(bm: u64, bit: u32) needs { std.Unsafe } {
+    if bm == 0u64 { return }
+    let buf = rd_u64(bm + 8u64)
+    if buf == 0u64 || bit >= rd_u32(bm) { return }
+    let wa = buf + (bit >> 5u32).to_u64() * 4u64
+    wr_u32(wa, rd_u32(wa) | (1u32 << (bit & 31u32)))
+}
+
+@overflow(wrap)
+priv fn bm_set_bit_ex(bm: u64, bit: u64) needs { std.Unsafe } {
+    if bm == 0u64 { return }
+    let buf = rd_u64(bm + 8u64)
+    if buf == 0u64 || bit >= rd_u64(bm) { return }
+    let wa = buf + (bit >> 6u64) * 8u64
+    wr_u64(wa, rd_u64(wa) | (1u64 << (bit & 63u64)))
+}
+
+@overflow(wrap)
+priv fn bm_clear_bit(bm: u64, bit: u32) needs { std.Unsafe } {
+    if bm == 0u64 { return }
+    let buf = rd_u64(bm + 8u64)
+    if buf == 0u64 || bit >= rd_u32(bm) { return }
+    let wa = buf + (bit >> 5u32).to_u64() * 4u64
+    wr_u32(wa, rd_u32(wa) & ((1u32 << (bit & 31u32)) ^ 0xFFFF_FFFFu32))
+}
+
+@overflow(wrap)
+priv fn bm_clear_bit_ex(bm: u64, bit: u64) needs { std.Unsafe } {
+    if bm == 0u64 { return }
+    let buf = rd_u64(bm + 8u64)
+    if buf == 0u64 || bit >= rd_u64(bm) { return }
+    let wa = buf + (bit >> 6u64) * 8u64
+    wr_u64(wa, rd_u64(wa) & ((1u64 << (bit & 63u64)) ^ 0xFFFF_FFFF_FFFF_FFFFu64))
+}
+
+@overflow(wrap)
+priv fn bm_test_bit(bm: u64, bit: u32) -> u8 needs { std.Unsafe } {
+    if bm == 0u64 { return 0u8 }
+    let buf = rd_u64(bm + 8u64)
+    if buf == 0u64 || bit >= rd_u32(bm) { return 0u8 }
+    let w = rd_u32(buf + (bit >> 5u32).to_u64() * 4u64)
+    ((w >> (bit & 31u32)) & 1u32).to_u8()
+}
+
+@overflow(wrap)
+priv fn bm_test_bit_ex(bm: u64, bit: u64) -> u8 needs { std.Unsafe } {
+    if bm == 0u64 { return 0u8 }
+    let buf = rd_u64(bm + 8u64)
+    if buf == 0u64 || bit >= rd_u64(bm) { return 0u8 }
+    let w = rd_u64(buf + (bit >> 6u64) * 8u64)
+    ((w >> (bit & 63u64)) & 1u64).to_u8()
+}
+
+@overflow(wrap)
+priv fn bm_set_bits(bm: u64, start: u32, count: u32) needs { std.Unsafe } {
+    let i: u32 = 0u32
+    while i < count {
+        bm_set_bit(bm, start + i)
+        i += 1u32
+    }
+}
+
+@overflow(wrap)
+priv fn bm_set_bits_ex(bm: u64, start: u64, count: u64) needs { std.Unsafe } {
+    let i: u64 = 0u64
+    while i < count {
+        bm_set_bit_ex(bm, start + i)
+        i += 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn bm_clear_bits(bm: u64, start: u32, count: u32) needs { std.Unsafe } {
+    let i: u32 = 0u32
+    while i < count {
+        bm_clear_bit(bm, start + i)
+        i += 1u32
+    }
+}
+
+@overflow(wrap)
+priv fn bm_clear_bits_ex(bm: u64, start: u64, count: u64) needs { std.Unsafe } {
+    let i: u64 = 0u64
+    while i < count {
+        bm_clear_bit_ex(bm, start + i)
+        i += 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn bm_are_set(bm: u64, start: u32, count: u32) -> u8 needs { std.Unsafe } {
+    if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0u8 }
+    let lim = rd_u32(bm)
+    if start > lim || count > lim - start { return 0u8 }
+    let i: u32 = 0u32
+    while i < count {
+        if bm_test_bit(bm, start + i) == 0u8 { return 0u8 }
+        i += 1u32
+    }
+    1u8
+}
+
+@overflow(wrap)
+priv fn bm_are_clear(bm: u64, start: u32, count: u32) -> u8 needs { std.Unsafe } {
+    if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0u8 }
+    let lim = rd_u32(bm)
+    if start > lim || count > lim - start { return 0u8 }
+    let i: u32 = 0u32
+    while i < count {
+        if bm_test_bit(bm, start + i) != 0u8 { return 0u8 }
+        i += 1u32
+    }
+    1u8
+}
+
+@overflow(wrap)
+priv fn popcount_u64(x_in: u64) -> u64 {
+    let x: u64 = x_in
+    let n: u64 = 0u64
+    while x != 0u64 {
+        x &= x - 1u64
+        n += 1u64
+    }
+    n
+}
+
+@overflow(wrap)
+priv fn bm_count_set(bm: u64, start: u32, count: u32) -> u32 needs { std.Unsafe } {
+    if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0u32 }
+    let lim = rd_u32(bm)
+    if start > lim || count > lim - start { return 0u32 }
+    let buf = rd_u64(bm + 8u64)
+    let total: u32 = 0u32
+    let i: u32 = 0u32
+    while i < count && ((start + i) & 31u32) != 0u32 {
+        total += bm_test_bit(bm, start + i).to_u32()
+        i += 1u32
+    }
+    while count - i >= 32u32 {
+        let w = rd_u32(buf + ((start + i) >> 5u32).to_u64() * 4u64)
+        total += popcount_u64(w.to_u64()).to_u32()
+        i += 32u32
+    }
+    while i < count {
+        total += bm_test_bit(bm, start + i).to_u32()
+        i += 1u32
+    }
+    total
+}
+
+@overflow(wrap)
+priv fn bm_count_set_ex(bm: u64, start: u64, count: u64) -> u64 needs { std.Unsafe } {
+    if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0u64 }
+    let lim = rd_u64(bm)
+    if start > lim || count > lim - start { return 0u64 }
+    let buf = rd_u64(bm + 8u64)
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < count && ((start + i) & 63u64) != 0u64 {
+        total += bm_test_bit_ex(bm, start + i).to_u64()
+        i += 1u64
+    }
+    while count - i >= 64u64 {
+        let w = rd_u64(buf + ((start + i) >> 6u64) * 8u64)
+        total += popcount_u64(w)
+        i += 64u64
+    }
+    while i < count {
+        total += bm_test_bit_ex(bm, start + i).to_u64()
+        i += 1u64
+    }
+    total
+}
+
+@overflow(wrap)
+priv fn bm_find_set(bm: u64, need: u32, hint: u32) -> u32 needs { std.Unsafe } {
+    if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0xFFFF_FFFFu32 }
+    let lim = rd_u32(bm)
+    if need == 0u32 || need > lim { return 0xFFFF_FFFFu32 }
+    let start = if hint < lim { hint } else { 0u32 }
+    let max_step = lim - need
+    let step: u32 = 0u32
+    while step <= max_step {
+        let sum = start.to_u64() + step.to_u64()
+        let idx = if sum >= lim.to_u64() { (sum - lim.to_u64()).to_u32() } else { sum.to_u32() }
+        if idx <= lim - need && bm_are_set(bm, idx, need) != 0u8 { return idx }
+        step += 1u32
+    }
+    0xFFFF_FFFFu32
+}
+
+@overflow(wrap)
+priv fn bm_find_clear(bm: u64, need: u32, hint: u32) -> u32 needs { std.Unsafe } {
+    if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0xFFFF_FFFFu32 }
+    let lim = rd_u32(bm)
+    if need == 0u32 || need > lim { return 0xFFFF_FFFFu32 }
+    let start = if hint < lim { hint } else { 0u32 }
+    let max_step = lim - need
+    let step: u32 = 0u32
+    while step <= max_step {
+        let sum = start.to_u64() + step.to_u64()
+        let idx = if sum >= lim.to_u64() { (sum - lim.to_u64()).to_u32() } else { sum.to_u32() }
+        if idx <= lim - need && bm_are_clear(bm, idx, need) != 0u8 { return idx }
+        step += 1u32
+    }
+    0xFFFF_FFFFu32
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlInitializeBitMap")
+pub fn gs_rtl_init_bitmap(bm: u64, buf: u64, size_bits: u32) {
+    if bm == 0u64 { return }
+    provide { std.Unsafe } {
+        wr_u32(bm, size_bits)
+        wr_u64(bm + 8u64, buf)
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlInitializeBitMapEx")
+pub fn gs_rtl_init_bitmap_ex(bm: u64, buf: u64, size_bits: u64) {
+    if bm == 0u64 { return }
+    provide { std.Unsafe } {
+        wr_u64(bm, size_bits)
+        wr_u64(bm + 8u64, buf)
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlSetBit")
+pub fn gs_rtl_set_bit(bm: u64, bit: u32) { provide { std.Unsafe } { bm_set_bit(bm, bit) } }
+
+@overflow(wrap)
+@export("nb_gs_RtlSetBitEx")
+pub fn gs_rtl_set_bit_ex(bm: u64, bit: u64) { provide { std.Unsafe } { bm_set_bit_ex(bm, bit) } }
+
+@overflow(wrap)
+@export("nb_gs_RtlClearBit")
+pub fn gs_rtl_clear_bit(bm: u64, bit: u32) { provide { std.Unsafe } { bm_clear_bit(bm, bit) } }
+
+@overflow(wrap)
+@export("nb_gs_RtlClearBitEx")
+pub fn gs_rtl_clear_bit_ex(bm: u64, bit: u64) { provide { std.Unsafe } { bm_clear_bit_ex(bm, bit) } }
+
+@overflow(wrap)
+@export("nb_gs_RtlTestBit")
+pub fn gs_rtl_test_bit(bm: u64, bit: u32) -> u8 { provide { std.Unsafe } { bm_test_bit(bm, bit) } }
+
+@overflow(wrap)
+@export("nb_gs_RtlTestBitEx")
+pub fn gs_rtl_test_bit_ex(bm: u64, bit: u64) -> u8 { provide { std.Unsafe } { bm_test_bit_ex(bm, bit) } }
+
+@overflow(wrap)
+@export("nb_gs_RtlSetBits")
+pub fn gs_rtl_set_bits(bm: u64, start: u32, count: u32) { provide { std.Unsafe } { bm_set_bits(bm, start, count) } }
+
+@overflow(wrap)
+@export("nb_gs_RtlSetBitsEx")
+pub fn gs_rtl_set_bits_ex(bm: u64, start: u64, count: u64) { provide { std.Unsafe } { bm_set_bits_ex(bm, start, count) } }
+
+@overflow(wrap)
+@export("nb_gs_RtlClearBits")
+pub fn gs_rtl_clear_bits(bm: u64, start: u32, count: u32) { provide { std.Unsafe } { bm_clear_bits(bm, start, count) } }
+
+@overflow(wrap)
+@export("nb_gs_RtlClearBitsEx")
+pub fn gs_rtl_clear_bits_ex(bm: u64, start: u64, count: u64) { provide { std.Unsafe } { bm_clear_bits_ex(bm, start, count) } }
+
+@overflow(wrap)
+@export("nb_gs_RtlSetAllBits")
+pub fn gs_rtl_set_all_bits(bm: u64) {
+    provide { std.Unsafe } {
+        if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return }
+        bm_set_bits(bm, 0u32, rd_u32(bm))
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlSetAllBitsEx")
+pub fn gs_rtl_set_all_bits_ex(bm: u64) {
+    provide { std.Unsafe } {
+        if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return }
+        bm_set_bits_ex(bm, 0u64, rd_u64(bm))
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlClearAllBits")
+pub fn gs_rtl_clear_all_bits(bm: u64) {
+    provide { std.Unsafe } {
+        if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return }
+        bm_clear_bits(bm, 0u32, rd_u32(bm))
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlClearAllBitsEx")
+pub fn gs_rtl_clear_all_bits_ex(bm: u64) {
+    provide { std.Unsafe } {
+        if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return }
+        bm_clear_bits_ex(bm, 0u64, rd_u64(bm))
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlAreBitsSet")
+pub fn gs_rtl_are_bits_set(bm: u64, start: u32, count: u32) -> u8 {
+    provide { std.Unsafe } { bm_are_set(bm, start, count) }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlAreBitsSetEx")
+pub fn gs_rtl_are_bits_set_ex(bm: u64, start: u64, count: u64) -> u8 {
+    provide { std.Unsafe } {
+        if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0u8 }
+        let lim = rd_u64(bm)
+        if start > lim || count > lim - start { return 0u8 }
+        let i: u64 = 0u64
+        while i < count {
+            if bm_test_bit_ex(bm, start + i) == 0u8 { return 0u8 }
+            i += 1u64
+        }
+        1u8
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlAreBitsClear")
+pub fn gs_rtl_are_bits_clear(bm: u64, start: u32, count: u32) -> u8 {
+    provide { std.Unsafe } { bm_are_clear(bm, start, count) }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlAreBitsClearEx")
+pub fn gs_rtl_are_bits_clear_ex(bm: u64, start: u64, count: u64) -> u8 {
+    provide { std.Unsafe } {
+        if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0u8 }
+        let lim = rd_u64(bm)
+        if start > lim || count > lim - start { return 0u8 }
+        let i: u64 = 0u64
+        while i < count {
+            if bm_test_bit_ex(bm, start + i) != 0u8 { return 0u8 }
+            i += 1u64
+        }
+        1u8
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlNumberOfSetBitsInRange")
+pub fn gs_rtl_num_set_in_range(bm: u64, start: u32, count: u32) -> u32 {
+    provide { std.Unsafe } { bm_count_set(bm, start, count) }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlNumberOfSetBitsInRangeEx")
+pub fn gs_rtl_num_set_in_range_ex(bm: u64, start: u64, count: u64) -> u64 {
+    provide { std.Unsafe } { bm_count_set_ex(bm, start, count) }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlNumberOfSetBits")
+pub fn gs_rtl_num_set(bm: u64) -> u32 {
+    provide { std.Unsafe } { if bm != 0u64 { bm_count_set(bm, 0u32, rd_u32(bm)) } else { 0u32 } }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlNumberOfSetBitsEx")
+pub fn gs_rtl_num_set_ex(bm: u64) -> u64 {
+    provide { std.Unsafe } { if bm != 0u64 { bm_count_set_ex(bm, 0u64, rd_u64(bm)) } else { 0u64 } }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlNumberOfClearBitsInRange")
+pub fn gs_rtl_num_clear_in_range(bm: u64, start: u32, count: u32) -> u32 {
+    provide { std.Unsafe } {
+        if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0u32 }
+        let lim = rd_u32(bm)
+        if start > lim || count > lim - start { return 0u32 }
+        count - bm_count_set(bm, start, count)
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlNumberOfClearBits")
+pub fn gs_rtl_num_clear(bm: u64) -> u32 {
+    provide { std.Unsafe } {
+        if bm != 0u64 { rd_u32(bm) - bm_count_set(bm, 0u32, rd_u32(bm)) } else { 0u32 }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlNumberOfClearBitsEx")
+pub fn gs_rtl_num_clear_ex(bm: u64) -> u64 {
+    provide { std.Unsafe } {
+        if bm != 0u64 { rd_u64(bm) - bm_count_set_ex(bm, 0u64, rd_u64(bm)) } else { 0u64 }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlNumberOfSetBitsUlongPtr")
+pub fn gs_rtl_num_set_ulong_ptr(target: u64) -> u64 {
+    popcount_u64(target)
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlFindSetBits")
+pub fn gs_rtl_find_set_bits(bm: u64, need: u32, hint: u32) -> u32 {
+    provide { std.Unsafe } { bm_find_set(bm, need, hint) }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlFindClearBits")
+pub fn gs_rtl_find_clear_bits(bm: u64, need: u32, hint: u32) -> u32 {
+    provide { std.Unsafe } { bm_find_clear(bm, need, hint) }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlFindClearBitsAndSet")
+pub fn gs_rtl_find_clear_bits_and_set(bm: u64, need: u32, hint: u32) -> u32 {
+    provide { std.Unsafe } {
+        let idx = bm_find_clear(bm, need, hint)
+        if idx != 0xFFFF_FFFFu32 { bm_set_bits(bm, idx, need) }
+        idx
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlFindSetBitsAndClear")
+pub fn gs_rtl_find_set_bits_and_clear(bm: u64, need: u32, hint: u32) -> u32 {
+    provide { std.Unsafe } {
+        let idx = bm_find_set(bm, need, hint)
+        if idx != 0xFFFF_FFFFu32 { bm_clear_bits(bm, idx, need) }
+        idx
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlCopyBitMap")
+pub fn gs_rtl_copy_bitmap(src: u64, dst: u64, target_bit: u32) {
+    provide { std.Unsafe } {
+        if src == 0u64 || dst == 0u64 || rd_u64(src + 8u64) == 0u64 || rd_u64(dst + 8u64) == 0u64 {
+            return
+        }
+        let lim = rd_u32(src)
+        let i: u32 = 0u32
+        while i < lim {
+            if bm_test_bit(src, i) != 0u8 { bm_set_bit(dst, target_bit + i) }
+            else { bm_clear_bit(dst, target_bit + i) }
+            i += 1u32
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlCopyBitMapEx")
+pub fn gs_rtl_copy_bitmap_ex(src: u64, dst: u64, target_bit: u64) {
+    provide { std.Unsafe } {
+        if src == 0u64 || dst == 0u64 || rd_u64(src + 8u64) == 0u64 || rd_u64(dst + 8u64) == 0u64 {
+            return
+        }
+        let lim = rd_u64(src)
+        let i: u64 = 0u64
+        while i < lim {
+            if bm_test_bit_ex(src, i) != 0u8 { bm_set_bit_ex(dst, target_bit + i) }
+            else { bm_clear_bit_ex(dst, target_bit + i) }
+            i += 1u64
+        }
+    }
+}
+
+// ---------- Interlocked SList, doubly-linked LIST_ENTRY & atomics (11 exports) ----------
+
+@overflow(wrap)
+@export("nb_gs_InitializeSListHead")
+pub fn gs_init_slist_head(head: u64) {
+    if head == 0u64 { return }
+    provide { std.Unsafe } {
+        wr_u64(head, 0u64)
+        wr_u64(head + 8u64, 0u64)
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_ExpInterlockedPushEntrySList")
+pub fn gs_exp_interlocked_push_slist(head: u64, entry: u64) -> u64 {
+    if head == 0u64 || entry == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        provide { ShimsAtm } {
+            loop (old: u64 = ShimsAtm.load_64(head + 8u64)) {
+                wr_u64(entry, old)
+                let got = ShimsAtm.cas_64(head + 8u64, old, entry)
+                if got == old {
+                    let _ = ShimsAtm.add_64(head, 1u64)
+                    return old
+                }
+                continue(got)
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_ExpInterlockedPopEntrySList")
+pub fn gs_exp_interlocked_pop_slist(head: u64) -> u64 {
+    if head == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        provide { ShimsAtm } {
+            loop (old: u64 = ShimsAtm.load_64(head + 8u64)) {
+                if old == 0u64 { return 0u64 }
+                let next = rd_u64(old)
+                let got = ShimsAtm.cas_64(head + 8u64, old, next)
+                if got == old {
+                    let _ = ShimsAtm.sub_64(head, 1u64)
+                    return old
+                }
+                continue(got)
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_ExpInterlockedFlushSList")
+pub fn gs_exp_interlocked_flush_slist(head: u64) -> u64 {
+    if head == 0u64 { return 0u64 }
+    provide { ShimsAtm } {
+        let old = ShimsAtm.xchg_64(head + 8u64, 0u64)
+        ShimsAtm.store_64(head, 0u64)
+        old
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_ExInterlockedAddUlong")
+pub fn gs_ex_interlocked_add_ulong(addend: u64, inc: u32, _lock: u64) -> u32 {
+    provide { ShimsAtm } { ShimsAtm.add_32(addend, inc) }
+}
+
+@overflow(wrap)
+@export("nb_gs_ExInterlockedAddLargeInteger")
+pub fn gs_ex_interlocked_add_large_int(addend: u64, inc: i64, _lock: u64) -> i64 {
+    provide { ShimsAtm } { ShimsAtm.add_64(addend, inc.to_u64()).to_i64() }
+}
+
+@overflow(wrap)
+@export("nb_gs_ExInterlockedInsertHeadList")
+pub fn gs_ex_interlocked_insert_head_list(head: u64, entry: u64, lock: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide { ShimsAtm } {
+            while ShimsAtm.xchg_64(lock, 1u64) != 0u64 {}
+            let old_flink = rd_u64(head)
+            wr_u64(entry, old_flink)
+            wr_u64(entry + 8u64, head)
+            wr_u64(old_flink + 8u64, entry)
+            wr_u64(head, entry)
+            ShimsAtm.store_64(lock, 0u64)
+            if old_flink == head { 0u64 } else { old_flink }
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_ExInterlockedInsertTailList")
+pub fn gs_ex_interlocked_insert_tail_list(head: u64, entry: u64, lock: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide { ShimsAtm } {
+            while ShimsAtm.xchg_64(lock, 1u64) != 0u64 {}
+            let old_blink = rd_u64(head + 8u64)
+            wr_u64(entry, head)
+            wr_u64(entry + 8u64, old_blink)
+            wr_u64(old_blink, entry)
+            wr_u64(head + 8u64, entry)
+            ShimsAtm.store_64(lock, 0u64)
+            if old_blink == head { 0u64 } else { old_blink }
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_ExInterlockedRemoveHeadList")
+pub fn gs_ex_interlocked_remove_head_list(head: u64, lock: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide { ShimsAtm } {
+            while ShimsAtm.xchg_64(lock, 1u64) != 0u64 {}
+            let first = rd_u64(head)
+            let res: u64 = 0u64
+            if first != head {
+                let next = rd_u64(first)
+                wr_u64(head, next)
+                wr_u64(next + 8u64, head)
+                res = first
+            }
+            ShimsAtm.store_64(lock, 0u64)
+            res
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_ExInterlockedPushEntryList")
+pub fn gs_ex_interlocked_push_entry_list(head: u64, entry: u64, lock: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide { ShimsAtm } {
+            while ShimsAtm.xchg_64(lock, 1u64) != 0u64 {}
+            let old = rd_u64(head)
+            wr_u64(entry, old)
+            wr_u64(head, entry)
+            ShimsAtm.store_64(lock, 0u64)
+            old
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_ExInterlockedPopEntryList")
+pub fn gs_ex_interlocked_pop_entry_list(head: u64, lock: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide { ShimsAtm } {
+            while ShimsAtm.xchg_64(lock, 1u64) != 0u64 {}
+            let old = rd_u64(head)
+            if old != 0u64 { wr_u64(head, rd_u64(old)) }
+            ShimsAtm.store_64(lock, 0u64)
+            old
+        }
+    }
+}
+
+// ---------- Scalar queries, probes, RtlGetVersion & MmGetSystemRoutineAddress (16 exports) ----------
+// Shared handlers:
+//   nb_gs_ret_u8_0  -> KeGetCurrentIrql, IoIs32bitProcess
+//   nb_gs_ret_u16_1 -> KeQueryActiveGroupCount, KeQueryMaximumGroupCount
+
+@export("nb_gs_ret_u8_0")
+pub fn gs_ret_u8_0() -> u8 { 0u8 }
+
+@export("nb_gs_ret_u16_1")
+pub fn gs_ret_u16_1() -> u16 { 1u16 }
+
+@overflow(wrap)
+@export("nb_gs_KeQueryActiveProcessorCount")
+pub fn gs_ke_query_active_proc_count(affinity: u64) -> u32 {
+    if affinity != 0u64 {
+        provide { std.Unsafe } { wr_u64(affinity, 1u64) }
+    }
+    1u32
+}
+
+@export("nb_gs_KeQueryActiveProcessorCountEx")
+pub fn gs_ke_query_active_proc_count_ex(group: u16) -> u32 {
+    if group == 0u16 || group == 0xFFFFu16 { 1u32 } else { 0u32 }
+}
+
+@export("nb_gs_KeQueryMaximumProcessorCount")
+pub fn gs_ke_query_max_proc_count() -> u32 { 16u32 }
+
+@export("nb_gs_KeQueryMaximumProcessorCountEx")
+pub fn gs_ke_query_max_proc_count_ex(group: u16) -> u32 {
+    if group == 0u16 || group == 0xFFFFu16 { 16u32 } else { 0u32 }
+}
+
+@export("nb_gs_KeQueryActiveProcessors")
+pub fn gs_ke_query_active_processors() -> u64 { 1u64 }
+
+@export("nb_gs_KeQueryTimeIncrement")
+pub fn gs_ke_query_time_increment() -> u32 { 156250u32 }
+
+@overflow(wrap)
+@export("nb_gs_KeGetCurrentProcessorNumberEx")
+pub fn gs_ke_get_curr_proc_num_ex(proc_num: u64) -> u32 {
+    if proc_num != 0u64 {
+        provide { std.Unsafe } { wr_u32(proc_num, 0u32) }
+    }
+    0u32
+}
+
+@export("nb_gs_MmIsAddressValid")
+pub fn gs_mm_is_address_valid(va: u64) -> u8 {
+    if va >= 0x1000u64 && va != 0xFFFF_FFFF_FFFF_FFFFu64 { 1u8 } else { 0u8 }
+}
+
+@overflow(wrap)
+priv fn probe_for_read_impl(addr: u64, len: u64, align: u32) {
+    if len == 0u64 { return }
+    if align > 1u32 && (addr & (align.to_u64() - 1u64)) != 0u64 { assert false }
+    if addr == 0u64 || addr >= USER_ADDR_LIMIT || len > (USER_ADDR_LIMIT - addr) {
+        assert false
+    }
+}
+
+@overflow(wrap)
+priv fn probe_for_write_impl(addr: u64, len: u64, align: u32) {
+    if len == 0u64 { return }
+    if align > 1u32 && (addr & (align.to_u64() - 1u64)) != 0u64 { assert false }
+    if addr == 0u64 || addr >= USER_ADDR_LIMIT || len > (USER_ADDR_LIMIT - addr) {
+        assert false
+    }
+    if addr < KUSD_USER_END && (addr + len) > KUSD_USER_START {
+        assert false
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_ProbeForRead")
+pub fn gs_probe_for_read(addr: u64, len: u64, align: u32) {
+    probe_for_read_impl(addr, len, align)
+}
+
+@overflow(wrap)
+@export("nb_gs_ProbeForWrite")
+pub fn gs_probe_for_write(addr: u64, len: u64, align: u32) {
+    probe_for_write_impl(addr, len, align)
+}
+
+@overflow(wrap)
+@export("nb_gs_RtlGetVersion")
+pub fn gs_rtl_get_version(info: u64) -> i32 {
+    if info == 0u64 { return NG_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let sz = rd_u32(info)
+        if sz < 276u32 { return NG_STATUS_INVALID_PARAMETER }
+        let _ = ng_memset_impl(info + 4u64, 0u8, (sz - 4u32).to_u64())
+        wr_u32(info + 4u64, 10u32)    // dwMajorVersion
+        wr_u32(info + 8u64, 0u32)     // dwMinorVersion
+        wr_u32(info + 12u64, 26100u32) // dwBuildNumber (Win11 24H2)
+        wr_u32(info + 16u64, 2u32)    // VER_PLATFORM_WIN32_NT
+        0i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_gs_MmGetSystemRoutineAddress")
+pub fn gs_mm_get_system_routine_address(name: u64) -> u64 {
+    if name == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        provide { ShimsAtm } {
+            provide { ShimsHal } {
+                let buf = rd_u64(name + 8u64)
+                let len = rd_u16(name)
+                if buf == 0u64 || len == 0u16 { return 0u64 }
+                let n = (len / 2u16).to_u64()
+                if n >= 127u64 { return 0u64 }
+                let (ok, h) = fnv1a_utf16_ascii(buf, n)
+                if !ok { return 0u64 }
+                let tbl = ShimsHal.bss_ptr() + SHIMS_OFF_TABLE
+                let idx = h & SHIMS_TABLE_MASK
+                let step: u64 = 0u64
+                while step < SHIMS_TABLE_CAP {
+                    let slot = tbl + ((idx + step) & SHIMS_TABLE_MASK) * 16u64
+                    let k = ShimsAtm.load_64(slot)
+                    if k == 0u64 { return 0u64 }
+                    if cstr_eq_utf16(k, buf, n) {
+                        return ShimsAtm.load_64(slot + 8u64)
+                    }
+                    step += 1u64
+                }
+                0u64
+            }
+        }
+    }
+}
+
+// ---------- Live Zw* ABI trampolines (268 exports) ----------
+
+@overflow(wrap)
+priv fn zw_call(ssn: u32, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 needs { ShimsAtm, ShimsHal } {
+    let disp = ShimsAtm.load_64(ShimsHal.bss_ptr() + SHIMS_OFF_ZW_DISPATCH)
+    if disp == 0u64 || ssn == 0xFFFF_FFFFu32 {
+        return NG_STATUS_NOT_IMPLEMENTED
+    }
+    ShimsHal.call7(disp, ssn.to_u64(), a0, a1, a2, a3, a4, a5).to_i32()
+}
+
+@export("nb_gs_ZwAccessCheckAndAuditAlarm")
+pub fn gs_ZwAccessCheckAndAuditAlarm(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0029u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAddBootEntry")
+pub fn gs_ZwAddBootEntry(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x006Au32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAddDriverEntry")
+pub fn gs_ZwAddDriverEntry(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x006Bu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAdjustPrivilegesToken")
+pub fn gs_ZwAdjustPrivilegesToken(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0041u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlertThread")
+pub fn gs_ZwAlertThread(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0070u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAllocateLocallyUniqueId")
+pub fn gs_ZwAllocateLocallyUniqueId(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0073u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAllocateReserveObject")
+pub fn gs_ZwAllocateReserveObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0074u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAllocateVirtualMemory")
+pub fn gs_ZwAllocateVirtualMemory(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0018u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAllocateVirtualMemoryEx")
+pub fn gs_ZwAllocateVirtualMemoryEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0078u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcAcceptConnectPort")
+pub fn gs_ZwAlpcAcceptConnectPort(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0079u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcCancelMessage")
+pub fn gs_ZwAlpcCancelMessage(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x007Au32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcConnectPort")
+pub fn gs_ZwAlpcConnectPort(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x007Bu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcConnectPortEx")
+pub fn gs_ZwAlpcConnectPortEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x007Cu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcCreatePort")
+pub fn gs_ZwAlpcCreatePort(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x007Du32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcCreatePortSection")
+pub fn gs_ZwAlpcCreatePortSection(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x007Eu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcCreateResourceReserve")
+pub fn gs_ZwAlpcCreateResourceReserve(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x007Fu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcCreateSectionView")
+pub fn gs_ZwAlpcCreateSectionView(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0080u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcCreateSecurityContext")
+pub fn gs_ZwAlpcCreateSecurityContext(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0081u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcDeletePortSection")
+pub fn gs_ZwAlpcDeletePortSection(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0082u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcDeleteResourceReserve")
+pub fn gs_ZwAlpcDeleteResourceReserve(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0083u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcDeleteSectionView")
+pub fn gs_ZwAlpcDeleteSectionView(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0084u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcDeleteSecurityContext")
+pub fn gs_ZwAlpcDeleteSecurityContext(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0085u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcDisconnectPort")
+pub fn gs_ZwAlpcDisconnectPort(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0086u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcOpenSenderProcess")
+pub fn gs_ZwAlpcOpenSenderProcess(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0089u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcOpenSenderThread")
+pub fn gs_ZwAlpcOpenSenderThread(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x008Au32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcQueryInformation")
+pub fn gs_ZwAlpcQueryInformation(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x008Bu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcQueryInformationMessage")
+pub fn gs_ZwAlpcQueryInformationMessage(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x008Cu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcSendWaitReceivePort")
+pub fn gs_ZwAlpcSendWaitReceivePort(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x008Eu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAlpcSetInformation")
+pub fn gs_ZwAlpcSetInformation(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x008Fu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAssignProcessToJobObject")
+pub fn gs_ZwAssignProcessToJobObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0091u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwAssociateWaitCompletionPacket")
+pub fn gs_ZwAssociateWaitCompletionPacket(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0092u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCancelIoFile")
+pub fn gs_ZwCancelIoFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x005Du32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCancelIoFileEx")
+pub fn gs_ZwCancelIoFileEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0094u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCancelTimer")
+pub fn gs_ZwCancelTimer(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0061u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCancelWaitCompletionPacket")
+pub fn gs_ZwCancelWaitCompletionPacket(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0097u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwClearEvent")
+pub fn gs_ZwClearEvent(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x003Eu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwClose")
+pub fn gs_ZwClose(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x000Fu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCloseObjectAuditAlarm")
+pub fn gs_ZwCloseObjectAuditAlarm(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x003Bu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCommitComplete")
+pub fn gs_ZwCommitComplete(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x009Au32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCommitEnlistment")
+pub fn gs_ZwCommitEnlistment(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x009Bu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCommitRegistryTransaction")
+pub fn gs_ZwCommitRegistryTransaction(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x009Cu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCommitTransaction")
+pub fn gs_ZwCommitTransaction(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x009Du32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCompareTokens")
+pub fn gs_ZwCompareTokens(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00A1u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwConnectPort")
+pub fn gs_ZwConnectPort(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00A4u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateCpuPartition")
+pub fn gs_ZwCreateCpuPartition(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00A8u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateCrossVmEvent")
+pub fn gs_ZwCreateCrossVmEvent(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00A9u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateDirectoryObject")
+pub fn gs_ZwCreateDirectoryObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00ACu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateEnlistment")
+pub fn gs_ZwCreateEnlistment(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00AFu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateEvent")
+pub fn gs_ZwCreateEvent(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0048u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateFile")
+pub fn gs_ZwCreateFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0055u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateIoCompletion")
+pub fn gs_ZwCreateIoCompletion(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00B2u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateJobObject")
+pub fn gs_ZwCreateJobObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00B4u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateKey")
+pub fn gs_ZwCreateKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x001Du32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateKeyTransacted")
+pub fn gs_ZwCreateKeyTransacted(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00B6u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreatePartition")
+pub fn gs_ZwCreatePartition(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00BDu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateProcessEx")
+pub fn gs_ZwCreateProcessEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x004Du32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateProfileEx")
+pub fn gs_ZwCreateProfileEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00C3u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateRegistryTransaction")
+pub fn gs_ZwCreateRegistryTransaction(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00C4u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateResourceManager")
+pub fn gs_ZwCreateResourceManager(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00C5u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateSection")
+pub fn gs_ZwCreateSection(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x004Au32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateSectionEx")
+pub fn gs_ZwCreateSectionEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00C6u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateSemaphore")
+pub fn gs_ZwCreateSemaphore(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00C7u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateSymbolicLinkObject")
+pub fn gs_ZwCreateSymbolicLinkObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00C8u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateTimer")
+pub fn gs_ZwCreateTimer(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00CBu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateTransaction")
+pub fn gs_ZwCreateTransaction(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00CFu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateTransactionManager")
+pub fn gs_ZwCreateTransactionManager(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00D0u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateWaitCompletionPacket")
+pub fn gs_ZwCreateWaitCompletionPacket(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00D2u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwCreateWnfStateName")
+pub fn gs_ZwCreateWnfStateName(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00D4u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwDeleteBootEntry")
+pub fn gs_ZwDeleteBootEntry(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00D9u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwDeleteDriverEntry")
+pub fn gs_ZwDeleteDriverEntry(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00DAu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwDeleteFile")
+pub fn gs_ZwDeleteFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00DBu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwDeleteKey")
+pub fn gs_ZwDeleteKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00DCu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwDeleteValueKey")
+pub fn gs_ZwDeleteValueKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00DFu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwDeleteWnfStateData")
+pub fn gs_ZwDeleteWnfStateData(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00E0u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwDeleteWnfStateName")
+pub fn gs_ZwDeleteWnfStateName(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00E1u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwDeviceIoControlFile")
+pub fn gs_ZwDeviceIoControlFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0007u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwDisplayString")
+pub fn gs_ZwDisplayString(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00E4u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwDuplicateObject")
+pub fn gs_ZwDuplicateObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x003Cu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwDuplicateToken")
+pub fn gs_ZwDuplicateToken(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0042u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwEnumerateBootEntries")
+pub fn gs_ZwEnumerateBootEntries(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00E7u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwEnumerateDriverEntries")
+pub fn gs_ZwEnumerateDriverEntries(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00E8u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwEnumerateKey")
+pub fn gs_ZwEnumerateKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0032u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwEnumerateTransactionObject")
+pub fn gs_ZwEnumerateTransactionObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00EAu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwEnumerateValueKey")
+pub fn gs_ZwEnumerateValueKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0013u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwFlushBuffersFile")
+pub fn gs_ZwFlushBuffersFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x004Bu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwFlushBuffersFileEx")
+pub fn gs_ZwFlushBuffersFileEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00EFu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwFlushInstructionCache")
+pub fn gs_ZwFlushInstructionCache(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00F1u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwFlushKey")
+pub fn gs_ZwFlushKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00F2u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwFlushVirtualMemory")
+pub fn gs_ZwFlushVirtualMemory(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00F4u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwFreeVirtualMemory")
+pub fn gs_ZwFreeVirtualMemory(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x001Eu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwFsControlFile")
+pub fn gs_ZwFsControlFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0039u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwGetCachedSigningLevel")
+pub fn gs_ZwGetCachedSigningLevel(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x00F9u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwGetNextProcess")
+pub fn gs_ZwGetNextProcess(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0100u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwGetNextThread")
+pub fn gs_ZwGetNextThread(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0101u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwGetNotificationResourceManager")
+pub fn gs_ZwGetNotificationResourceManager(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0103u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwGetWriteWatch")
+pub fn gs_ZwGetWriteWatch(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0104u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwImpersonateAnonymousToken")
+pub fn gs_ZwImpersonateAnonymousToken(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0105u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwInitiatePowerAction")
+pub fn gs_ZwInitiatePowerAction(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x010Au32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwIsProcessInJob")
+pub fn gs_ZwIsProcessInJob(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x004Fu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwLoadDriver")
+pub fn gs_ZwLoadDriver(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x010Eu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwLoadKey")
+pub fn gs_ZwLoadKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0110u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwLoadKeyEx")
+pub fn gs_ZwLoadKeyEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0113u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwLockFile")
+pub fn gs_ZwLockFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0114u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwLockProductActivationKeys")
+pub fn gs_ZwLockProductActivationKeys(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0115u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwLockVirtualMemory")
+pub fn gs_ZwLockVirtualMemory(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0117u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwMakeTemporaryObject")
+pub fn gs_ZwMakeTemporaryObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0119u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwManageHotPatch")
+pub fn gs_ZwManageHotPatch(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x011Au32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwManagePartition")
+pub fn gs_ZwManagePartition(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x011Bu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwMapViewOfSection")
+pub fn gs_ZwMapViewOfSection(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0028u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwMapViewOfSectionEx")
+pub fn gs_ZwMapViewOfSectionEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x011Eu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwModifyBootEntry")
+pub fn gs_ZwModifyBootEntry(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x011Fu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwModifyDriverEntry")
+pub fn gs_ZwModifyDriverEntry(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0120u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwNotifyChangeDirectoryFile")
+pub fn gs_ZwNotifyChangeDirectoryFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0121u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwNotifyChangeDirectoryFileEx")
+pub fn gs_ZwNotifyChangeDirectoryFileEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0122u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwNotifyChangeKey")
+pub fn gs_ZwNotifyChangeKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0123u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwNotifyChangeSession")
+pub fn gs_ZwNotifyChangeSession(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0125u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenCpuPartition")
+pub fn gs_ZwOpenCpuPartition(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0126u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenDirectoryObject")
+pub fn gs_ZwOpenDirectoryObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0058u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenEnlistment")
+pub fn gs_ZwOpenEnlistment(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0127u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenEvent")
+pub fn gs_ZwOpenEvent(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0040u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenFile")
+pub fn gs_ZwOpenFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0033u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenJobObject")
+pub fn gs_ZwOpenJobObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x012Au32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenKey")
+pub fn gs_ZwOpenKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0012u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenKeyEx")
+pub fn gs_ZwOpenKeyEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x012Bu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenKeyTransacted")
+pub fn gs_ZwOpenKeyTransacted(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x012Cu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenKeyTransactedEx")
+pub fn gs_ZwOpenKeyTransactedEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x012Du32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenPartition")
+pub fn gs_ZwOpenPartition(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0131u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenProcess")
+pub fn gs_ZwOpenProcess(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0026u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenProcessToken")
+pub fn gs_ZwOpenProcessToken(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0133u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenProcessTokenEx")
+pub fn gs_ZwOpenProcessTokenEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0030u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenRegistryTransaction")
+pub fn gs_ZwOpenRegistryTransaction(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0134u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenResourceManager")
+pub fn gs_ZwOpenResourceManager(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0135u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenSection")
+pub fn gs_ZwOpenSection(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0037u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenSession")
+pub fn gs_ZwOpenSession(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0137u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenSymbolicLinkObject")
+pub fn gs_ZwOpenSymbolicLinkObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0138u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenThread")
+pub fn gs_ZwOpenThread(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0139u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenThreadToken")
+pub fn gs_ZwOpenThreadToken(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0024u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenThreadTokenEx")
+pub fn gs_ZwOpenThreadTokenEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x002Fu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenTimer")
+pub fn gs_ZwOpenTimer(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x013Au32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenTransaction")
+pub fn gs_ZwOpenTransaction(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x013Bu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwOpenTransactionManager")
+pub fn gs_ZwOpenTransactionManager(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x013Cu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwPowerInformation")
+pub fn gs_ZwPowerInformation(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x005Fu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwPrePrepareComplete")
+pub fn gs_ZwPrePrepareComplete(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x013Eu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwPrePrepareEnlistment")
+pub fn gs_ZwPrePrepareEnlistment(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x013Fu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwPrepareComplete")
+pub fn gs_ZwPrepareComplete(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0140u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwPrepareEnlistment")
+pub fn gs_ZwPrepareEnlistment(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0141u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwPropagationComplete")
+pub fn gs_ZwPropagationComplete(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0145u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwPropagationFailed")
+pub fn gs_ZwPropagationFailed(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0146u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwProtectVirtualMemory")
+pub fn gs_ZwProtectVirtualMemory(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0050u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwPulseEvent")
+pub fn gs_ZwPulseEvent(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0148u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryBootEntryOrder")
+pub fn gs_ZwQueryBootEntryOrder(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x014Au32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryBootOptions")
+pub fn gs_ZwQueryBootOptions(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x014Bu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryDefaultLocale")
+pub fn gs_ZwQueryDefaultLocale(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0015u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryDefaultUILanguage")
+pub fn gs_ZwQueryDefaultUILanguage(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0044u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryDirectoryFile")
+pub fn gs_ZwQueryDirectoryFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0035u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryDirectoryFileEx")
+pub fn gs_ZwQueryDirectoryFileEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x014Du32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryDirectoryObject")
+pub fn gs_ZwQueryDirectoryObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x014Eu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryDriverEntryOrder")
+pub fn gs_ZwQueryDriverEntryOrder(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x014Fu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryEaFile")
+pub fn gs_ZwQueryEaFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0150u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryFullAttributesFile")
+pub fn gs_ZwQueryFullAttributesFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0151u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryInformationByName")
+pub fn gs_ZwQueryInformationByName(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0153u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryInformationCpuPartition")
+pub fn gs_ZwQueryInformationCpuPartition(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0154u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryInformationEnlistment")
+pub fn gs_ZwQueryInformationEnlistment(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0155u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryInformationFile")
+pub fn gs_ZwQueryInformationFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0011u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryInformationJobObject")
+pub fn gs_ZwQueryInformationJobObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0156u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryInformationProcess")
+pub fn gs_ZwQueryInformationProcess(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0019u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryInformationResourceManager")
+pub fn gs_ZwQueryInformationResourceManager(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0158u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryInformationThread")
+pub fn gs_ZwQueryInformationThread(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0025u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryInformationToken")
+pub fn gs_ZwQueryInformationToken(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0021u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryInformationTransaction")
+pub fn gs_ZwQueryInformationTransaction(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0159u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryInformationTransactionManager")
+pub fn gs_ZwQueryInformationTransactionManager(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x015Au32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryInstallUILanguage")
+pub fn gs_ZwQueryInstallUILanguage(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x015Cu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryIntervalProfile")
+pub fn gs_ZwQueryIntervalProfile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x015Du32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryKey")
+pub fn gs_ZwQueryKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0016u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryLicenseValue")
+pub fn gs_ZwQueryLicenseValue(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0160u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryObject")
+pub fn gs_ZwQueryObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0010u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryQuotaInformationFile")
+pub fn gs_ZwQueryQuotaInformationFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0166u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQuerySection")
+pub fn gs_ZwQuerySection(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0051u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQuerySecurityAttributesToken")
+pub fn gs_ZwQuerySecurityAttributesToken(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0167u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQuerySecurityObject")
+pub fn gs_ZwQuerySecurityObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0168u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQuerySecurityPolicy")
+pub fn gs_ZwQuerySecurityPolicy(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0169u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQuerySymbolicLinkObject")
+pub fn gs_ZwQuerySymbolicLinkObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x016Bu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQuerySystemEnvironmentValueEx")
+pub fn gs_ZwQuerySystemEnvironmentValueEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x016Du32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQuerySystemInformation")
+pub fn gs_ZwQuerySystemInformation(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0036u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQuerySystemInformationEx")
+pub fn gs_ZwQuerySystemInformationEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x016Eu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryTimerResolution")
+pub fn gs_ZwQueryTimerResolution(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x016Fu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryValueKey")
+pub fn gs_ZwQueryValueKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0017u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryVirtualMemory")
+pub fn gs_ZwQueryVirtualMemory(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0023u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryVolumeInformationFile")
+pub fn gs_ZwQueryVolumeInformationFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0049u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryWnfStateData")
+pub fn gs_ZwQueryWnfStateData(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0170u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwQueryWnfStateNameInformation")
+pub fn gs_ZwQueryWnfStateNameInformation(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0171u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwReadFile")
+pub fn gs_ZwReadFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0006u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwReadOnlyEnlistment")
+pub fn gs_ZwReadOnlyEnlistment(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0176u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwRecoverEnlistment")
+pub fn gs_ZwRecoverEnlistment(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0178u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwRecoverResourceManager")
+pub fn gs_ZwRecoverResourceManager(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0179u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwRecoverTransactionManager")
+pub fn gs_ZwRecoverTransactionManager(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x017Au32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwReleaseSemaphore")
+pub fn gs_ZwReleaseSemaphore(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x000Au32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwRemoveIoCompletion")
+pub fn gs_ZwRemoveIoCompletion(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0009u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwRemoveIoCompletionEx")
+pub fn gs_ZwRemoveIoCompletionEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x017Fu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwRenameKey")
+pub fn gs_ZwRenameKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0181u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwReplaceKey")
+pub fn gs_ZwReplaceKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0183u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwRequestPort")
+pub fn gs_ZwRequestPort(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0186u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwRequestWaitReplyPort")
+pub fn gs_ZwRequestWaitReplyPort(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0022u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwResetEvent")
+pub fn gs_ZwResetEvent(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0187u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwResetWriteWatch")
+pub fn gs_ZwResetWriteWatch(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0188u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwRestoreKey")
+pub fn gs_ZwRestoreKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0189u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwResumeThread")
+pub fn gs_ZwResumeThread(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0052u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwRollbackComplete")
+pub fn gs_ZwRollbackComplete(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x018Cu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwRollbackEnlistment")
+pub fn gs_ZwRollbackEnlistment(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x018Du32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwRollbackRegistryTransaction")
+pub fn gs_ZwRollbackRegistryTransaction(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x018Eu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwRollbackTransaction")
+pub fn gs_ZwRollbackTransaction(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x018Fu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSaveKey")
+pub fn gs_ZwSaveKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0191u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSaveKeyEx")
+pub fn gs_ZwSaveKeyEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0192u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSecureConnectPort")
+pub fn gs_ZwSecureConnectPort(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0194u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetBootEntryOrder")
+pub fn gs_ZwSetBootEntryOrder(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0196u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetBootOptions")
+pub fn gs_ZwSetBootOptions(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0197u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetCachedSigningLevel")
+pub fn gs_ZwSetCachedSigningLevel(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0198u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetDefaultLocale")
+pub fn gs_ZwSetDefaultLocale(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x019Du32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetDefaultUILanguage")
+pub fn gs_ZwSetDefaultUILanguage(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x019Eu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetDriverEntryOrder")
+pub fn gs_ZwSetDriverEntryOrder(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x019Fu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetEaFile")
+pub fn gs_ZwSetEaFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01A0u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetEvent")
+pub fn gs_ZwSetEvent(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x000Eu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetInformationCpuPartition")
+pub fn gs_ZwSetInformationCpuPartition(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01A5u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetInformationEnlistment")
+pub fn gs_ZwSetInformationEnlistment(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01A7u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetInformationFile")
+pub fn gs_ZwSetInformationFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0027u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetInformationJobObject")
+pub fn gs_ZwSetInformationJobObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01A9u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetInformationKey")
+pub fn gs_ZwSetInformationKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01AAu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetInformationObject")
+pub fn gs_ZwSetInformationObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x005Cu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetInformationProcess")
+pub fn gs_ZwSetInformationProcess(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x001Cu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetInformationResourceManager")
+pub fn gs_ZwSetInformationResourceManager(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01ABu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetInformationThread")
+pub fn gs_ZwSetInformationThread(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x000Du32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetInformationToken")
+pub fn gs_ZwSetInformationToken(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01ADu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetInformationTransaction")
+pub fn gs_ZwSetInformationTransaction(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01AEu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetInformationVirtualMemory")
+pub fn gs_ZwSetInformationVirtualMemory(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01B0u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetIntervalProfile")
+pub fn gs_ZwSetIntervalProfile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01B2u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetIoCompletion")
+pub fn gs_ZwSetIoCompletion(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01B3u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetIoCompletionEx")
+pub fn gs_ZwSetIoCompletionEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01B4u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetQuotaInformationFile")
+pub fn gs_ZwSetQuotaInformationFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01B8u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetSecurityObject")
+pub fn gs_ZwSetSecurityObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01B9u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetSystemEnvironmentValueEx")
+pub fn gs_ZwSetSystemEnvironmentValueEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01BBu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetSystemInformation")
+pub fn gs_ZwSetSystemInformation(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01BCu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetSystemTime")
+pub fn gs_ZwSetSystemTime(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01BEu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetTimer")
+pub fn gs_ZwSetTimer(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0062u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetTimerEx")
+pub fn gs_ZwSetTimerEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01C1u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetTimerResolution")
+pub fn gs_ZwSetTimerResolution(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01C2u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetValueKey")
+pub fn gs_ZwSetValueKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0060u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSetVolumeInformationFile")
+pub fn gs_ZwSetVolumeInformationFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01C4u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwStartProfile")
+pub fn gs_ZwStartProfile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01CAu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwStopProfile")
+pub fn gs_ZwStopProfile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01CBu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSuspendThread")
+pub fn gs_ZwSuspendThread(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01CFu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwSystemDebugControl")
+pub fn gs_ZwSystemDebugControl(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01D0u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwTerminateJobObject")
+pub fn gs_ZwTerminateJobObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01D2u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwTerminateProcess")
+pub fn gs_ZwTerminateProcess(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x002Cu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwTraceControl")
+pub fn gs_ZwTraceControl(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01D6u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwTraceEvent")
+pub fn gs_ZwTraceEvent(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x005Eu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwTranslateFilePath")
+pub fn gs_ZwTranslateFilePath(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01D7u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwUnloadDriver")
+pub fn gs_ZwUnloadDriver(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01D9u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwUnloadKey")
+pub fn gs_ZwUnloadKey(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01DAu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwUnloadKey2")
+pub fn gs_ZwUnloadKey2(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01DBu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwUnloadKeyEx")
+pub fn gs_ZwUnloadKeyEx(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01DCu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwUnlockFile")
+pub fn gs_ZwUnlockFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01DDu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwUnlockVirtualMemory")
+pub fn gs_ZwUnlockVirtualMemory(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01DEu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwUnmapViewOfSection")
+pub fn gs_ZwUnmapViewOfSection(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x002Au32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwUpdateWnfStateData")
+pub fn gs_ZwUpdateWnfStateData(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x01E1u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwWaitForMultipleObjects")
+pub fn gs_ZwWaitForMultipleObjects(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x005Bu32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwWaitForSingleObject")
+pub fn gs_ZwWaitForSingleObject(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0004u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwWriteFile")
+pub fn gs_ZwWriteFile(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0008u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+@export("nb_gs_ZwYieldExecution")
+pub fn gs_ZwYieldExecution(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> i32 {
+    provide { ShimsAtm } { provide { ShimsHal } { zw_call(0x0046u32, a0, a1, a2, a3, a4, a5) } }
+}
+
+// ---------- Exact 454/454 export mapping table (450 g_north_gen_shims + 4 public symbols) ----------
+// Public symbols (4):
+//   north_set_zw_dispatch -> nb_gs_set_zw_dispatch
+//   north_gen_shim_count  -> nb_gs_gen_shim_count
+//   north_find_gen_shim   -> nb_gs_find_gen_shim
+//   g_north_gen_shims     -> C pointer table below (+ nb_gs_register_gen_shim for O(1) lookup)
+//
+// g_north_gen_shims[] entries (450):
+//   { "ExInterlockedAddLargeInteger", "nb_gs_ExInterlockedAddLargeInteger", NG_KIND_ATOMIC_LIST }
+//   { "ExInterlockedAddUlong", "nb_gs_ExInterlockedAddUlong", NG_KIND_ATOMIC_LIST }
+//   { "ExInterlockedInsertHeadList", "nb_gs_ExInterlockedInsertHeadList", NG_KIND_ATOMIC_LIST }
+//   { "ExInterlockedInsertTailList", "nb_gs_ExInterlockedInsertTailList", NG_KIND_ATOMIC_LIST }
+//   { "ExInterlockedPopEntryList", "nb_gs_ExInterlockedPopEntryList", NG_KIND_ATOMIC_LIST }
+//   { "ExInterlockedPushEntryList", "nb_gs_ExInterlockedPushEntryList", NG_KIND_ATOMIC_LIST }
+//   { "ExInterlockedRemoveHeadList", "nb_gs_ExInterlockedRemoveHeadList", NG_KIND_ATOMIC_LIST }
+//   { "ExpInterlockedFlushSList", "nb_gs_ExpInterlockedFlushSList", NG_KIND_ATOMIC_LIST }
+//   { "ExpInterlockedPopEntrySList", "nb_gs_ExpInterlockedPopEntrySList", NG_KIND_ATOMIC_LIST }
+//   { "ExpInterlockedPushEntrySList", "nb_gs_ExpInterlockedPushEntrySList", NG_KIND_ATOMIC_LIST }
+//   { "InitializeSListHead", "nb_gs_InitializeSListHead", NG_KIND_ATOMIC_LIST }
+//   { "IoIs32bitProcess", "nb_gs_ret_u8_0", NG_KIND_SCALAR_QUERY }
+//   { "KeGetCurrentIrql", "nb_gs_ret_u8_0", NG_KIND_SCALAR_QUERY }
+//   { "KeGetCurrentProcessorNumberEx", "nb_gs_KeGetCurrentProcessorNumberEx", NG_KIND_SCALAR_QUERY }
+//   { "KeQueryActiveGroupCount", "nb_gs_ret_u16_1", NG_KIND_SCALAR_QUERY }
+//   { "KeQueryActiveProcessorCount", "nb_gs_KeQueryActiveProcessorCount", NG_KIND_SCALAR_QUERY }
+//   { "KeQueryActiveProcessorCountEx", "nb_gs_KeQueryActiveProcessorCountEx", NG_KIND_SCALAR_QUERY }
+//   { "KeQueryActiveProcessors", "nb_gs_KeQueryActiveProcessors", NG_KIND_SCALAR_QUERY }
+//   { "KeQueryMaximumGroupCount", "nb_gs_ret_u16_1", NG_KIND_SCALAR_QUERY }
+//   { "KeQueryMaximumProcessorCount", "nb_gs_KeQueryMaximumProcessorCount", NG_KIND_SCALAR_QUERY }
+//   { "KeQueryMaximumProcessorCountEx", "nb_gs_KeQueryMaximumProcessorCountEx", NG_KIND_SCALAR_QUERY }
+//   { "KeQueryTimeIncrement", "nb_gs_KeQueryTimeIncrement", NG_KIND_SCALAR_QUERY }
+//   { "MmGetSystemRoutineAddress", "nb_gs_MmGetSystemRoutineAddress", NG_KIND_SCALAR_QUERY }
+//   { "MmIsAddressValid", "nb_gs_MmIsAddressValid", NG_KIND_SCALAR_QUERY }
+//   { "ProbeForRead", "nb_gs_ProbeForRead", NG_KIND_SCALAR_QUERY }
+//   { "ProbeForWrite", "nb_gs_ProbeForWrite", NG_KIND_SCALAR_QUERY }
+//   { "RtlAnsiStringToUnicodeSize", "nb_gs_RtlAnsiStringToUnicodeSize", NG_KIND_RTL_CORE }
+//   { "RtlAppendUnicodeStringToString", "nb_gs_RtlAppendUnicodeStringToString", NG_KIND_RTL_CORE }
+//   { "RtlAppendUnicodeToString", "nb_gs_RtlAppendUnicodeToString", NG_KIND_RTL_CORE }
+//   { "RtlAreBitsClear", "nb_gs_RtlAreBitsClear", NG_KIND_BITMAP }
+//   { "RtlAreBitsClearEx", "nb_gs_RtlAreBitsClearEx", NG_KIND_BITMAP }
+//   { "RtlAreBitsSet", "nb_gs_RtlAreBitsSet", NG_KIND_BITMAP }
+//   { "RtlAreBitsSetEx", "nb_gs_RtlAreBitsSetEx", NG_KIND_BITMAP }
+//   { "RtlCharToInteger", "nb_gs_RtlCharToInteger", NG_KIND_RTL_CORE }
+//   { "RtlClearAllBits", "nb_gs_RtlClearAllBits", NG_KIND_BITMAP }
+//   { "RtlClearAllBitsEx", "nb_gs_RtlClearAllBitsEx", NG_KIND_BITMAP }
+//   { "RtlClearBit", "nb_gs_RtlClearBit", NG_KIND_BITMAP }
+//   { "RtlClearBitEx", "nb_gs_RtlClearBitEx", NG_KIND_BITMAP }
+//   { "RtlClearBits", "nb_gs_RtlClearBits", NG_KIND_BITMAP }
+//   { "RtlClearBitsEx", "nb_gs_RtlClearBitsEx", NG_KIND_BITMAP }
+//   { "RtlCompareMemory", "nb_gs_RtlCompareMemory", NG_KIND_RTL_CORE }
+//   { "RtlCompareMemoryUlong", "nb_gs_RtlCompareMemoryUlong", NG_KIND_RTL_CORE }
+//   { "RtlCompareString", "nb_gs_RtlCompareString", NG_KIND_RTL_CORE }
+//   { "RtlCompareUnicodeString", "nb_gs_RtlCompareUnicodeString", NG_KIND_RTL_CORE }
+//   { "RtlCompareUnicodeStrings", "nb_gs_RtlCompareUnicodeStrings", NG_KIND_RTL_CORE }
+//   { "RtlCopyBitMap", "nb_gs_RtlCopyBitMap", NG_KIND_BITMAP }
+//   { "RtlCopyBitMapEx", "nb_gs_RtlCopyBitMapEx", NG_KIND_BITMAP }
+//   { "RtlCopyLuid", "nb_gs_RtlCopyLuid", NG_KIND_SID_LUID }
+//   { "RtlCopyMemory", "nb_gs_memcpy", NG_KIND_RTL_CORE }
+//   { "RtlCopyMemoryNonTemporal", "nb_gs_memcpy", NG_KIND_RTL_CORE }
+//   { "RtlCopySid", "nb_gs_RtlCopySid", NG_KIND_SID_LUID }
+//   { "RtlCopyString", "nb_gs_RtlCopyString", NG_KIND_RTL_CORE }
+//   { "RtlCopyUnicodeString", "nb_gs_RtlCopyUnicodeString", NG_KIND_RTL_CORE }
+//   { "RtlDowncaseUnicodeChar", "nb_gs_towlower", NG_KIND_RTL_CORE }
+//   { "RtlEqualLuid", "nb_gs_RtlEqualLuid", NG_KIND_SID_LUID }
+//   { "RtlEqualSid", "nb_gs_RtlEqualSid", NG_KIND_SID_LUID }
+//   { "RtlEqualString", "nb_gs_RtlEqualString", NG_KIND_RTL_CORE }
+//   { "RtlEqualUnicodeString", "nb_gs_RtlEqualUnicodeString", NG_KIND_RTL_CORE }
+//   { "RtlEqualWnfChangeStamps", "nb_gs_RtlEqualWnfChangeStamps", NG_KIND_SID_LUID }
+//   { "RtlFillMemory", "nb_gs_RtlFillMemory", NG_KIND_RTL_CORE }
+//   { "RtlFillMemoryNonTemporal", "nb_gs_RtlFillMemory", NG_KIND_RTL_CORE }
+//   { "RtlFindClearBits", "nb_gs_RtlFindClearBits", NG_KIND_BITMAP }
+//   { "RtlFindClearBitsAndSet", "nb_gs_RtlFindClearBitsAndSet", NG_KIND_BITMAP }
+//   { "RtlFindSetBits", "nb_gs_RtlFindSetBits", NG_KIND_BITMAP }
+//   { "RtlFindSetBitsAndClear", "nb_gs_RtlFindSetBitsAndClear", NG_KIND_BITMAP }
+//   { "RtlGetVersion", "nb_gs_RtlGetVersion", NG_KIND_SCALAR_QUERY }
+//   { "RtlHashUnicodeString", "nb_gs_RtlHashUnicodeString", NG_KIND_RTL_CORE }
+//   { "RtlInitAnsiString", "nb_gs_RtlInitAnsiString", NG_KIND_RTL_CORE }
+//   { "RtlInitAnsiStringEx", "nb_gs_RtlInitAnsiStringEx", NG_KIND_RTL_CORE }
+//   { "RtlInitString", "nb_gs_RtlInitAnsiString", NG_KIND_RTL_CORE }
+//   { "RtlInitStringEx", "nb_gs_RtlInitAnsiStringEx", NG_KIND_RTL_CORE }
+//   { "RtlInitUTF8String", "nb_gs_RtlInitAnsiString", NG_KIND_RTL_CORE }
+//   { "RtlInitUTF8StringEx", "nb_gs_RtlInitAnsiStringEx", NG_KIND_RTL_CORE }
+//   { "RtlInitUnicodeString", "nb_gs_RtlInitUnicodeString", NG_KIND_RTL_CORE }
+//   { "RtlInitUnicodeStringEx", "nb_gs_RtlInitUnicodeStringEx", NG_KIND_RTL_CORE }
+//   { "RtlInitializeBitMap", "nb_gs_RtlInitializeBitMap", NG_KIND_BITMAP }
+//   { "RtlInitializeBitMapEx", "nb_gs_RtlInitializeBitMapEx", NG_KIND_BITMAP }
+//   { "RtlInitializeSid", "nb_gs_RtlInitializeSid", NG_KIND_SID_LUID }
+//   { "RtlIntegerToChar", "nb_gs_RtlIntegerToChar", NG_KIND_RTL_CORE }
+//   { "RtlIntegerToUnicode", "nb_gs_RtlIntegerToUnicode", NG_KIND_RTL_CORE }
+//   { "RtlIntegerToUnicodeString", "nb_gs_RtlIntegerToUnicodeString", NG_KIND_RTL_CORE }
+//   { "RtlLengthSid", "nb_gs_RtlLengthSid", NG_KIND_SID_LUID }
+//   { "RtlMoveMemory", "nb_gs_memmove", NG_KIND_RTL_CORE }
+//   { "RtlNumberOfClearBits", "nb_gs_RtlNumberOfClearBits", NG_KIND_BITMAP }
+//   { "RtlNumberOfClearBitsEx", "nb_gs_RtlNumberOfClearBitsEx", NG_KIND_BITMAP }
+//   { "RtlNumberOfClearBitsInRange", "nb_gs_RtlNumberOfClearBitsInRange", NG_KIND_BITMAP }
+//   { "RtlNumberOfSetBits", "nb_gs_RtlNumberOfSetBits", NG_KIND_BITMAP }
+//   { "RtlNumberOfSetBitsEx", "nb_gs_RtlNumberOfSetBitsEx", NG_KIND_BITMAP }
+//   { "RtlNumberOfSetBitsInRange", "nb_gs_RtlNumberOfSetBitsInRange", NG_KIND_BITMAP }
+//   { "RtlNumberOfSetBitsInRangeEx", "nb_gs_RtlNumberOfSetBitsInRangeEx", NG_KIND_BITMAP }
+//   { "RtlNumberOfSetBitsUlongPtr", "nb_gs_RtlNumberOfSetBitsUlongPtr", NG_KIND_BITMAP }
+//   { "RtlPrefixUnicodeString", "nb_gs_RtlPrefixUnicodeString", NG_KIND_RTL_CORE }
+//   { "RtlSetAllBits", "nb_gs_RtlSetAllBits", NG_KIND_BITMAP }
+//   { "RtlSetAllBitsEx", "nb_gs_RtlSetAllBitsEx", NG_KIND_BITMAP }
+//   { "RtlSetBit", "nb_gs_RtlSetBit", NG_KIND_BITMAP }
+//   { "RtlSetBitEx", "nb_gs_RtlSetBitEx", NG_KIND_BITMAP }
+//   { "RtlSetBits", "nb_gs_RtlSetBits", NG_KIND_BITMAP }
+//   { "RtlSetBitsEx", "nb_gs_RtlSetBitsEx", NG_KIND_BITMAP }
+//   { "RtlSubAuthorityCountSid", "nb_gs_RtlSubAuthorityCountSid", NG_KIND_SID_LUID }
+//   { "RtlSubAuthoritySid", "nb_gs_RtlSubAuthoritySid", NG_KIND_SID_LUID }
+//   { "RtlTestBit", "nb_gs_RtlTestBit", NG_KIND_BITMAP }
+//   { "RtlTestBitEx", "nb_gs_RtlTestBitEx", NG_KIND_BITMAP }
+//   { "RtlUnicodeStringToAnsiSize", "nb_gs_RtlUnicodeStringToAnsiSize", NG_KIND_RTL_CORE }
+//   { "RtlUnicodeStringToInt64", "nb_gs_RtlUnicodeStringToInt64", NG_KIND_RTL_CORE }
+//   { "RtlUnicodeStringToInteger", "nb_gs_RtlUnicodeStringToInteger", NG_KIND_RTL_CORE }
+//   { "RtlUnicodeStringToOemSize", "nb_gs_RtlUnicodeStringToAnsiSize", NG_KIND_RTL_CORE }
+//   { "RtlUpcaseUnicodeChar", "nb_gs_towupper", NG_KIND_RTL_CORE }
+//   { "RtlValidSid", "nb_gs_RtlValidSid", NG_KIND_SID_LUID }
+//   { "RtlZeroMemory", "nb_gs_RtlZeroMemory", NG_KIND_RTL_CORE }
+//   { "ZwAccessCheckAndAuditAlarm", "nb_gs_ZwAccessCheckAndAuditAlarm", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAddBootEntry", "nb_gs_ZwAddBootEntry", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAddDriverEntry", "nb_gs_ZwAddDriverEntry", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAdjustPrivilegesToken", "nb_gs_ZwAdjustPrivilegesToken", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlertThread", "nb_gs_ZwAlertThread", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAllocateLocallyUniqueId", "nb_gs_ZwAllocateLocallyUniqueId", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAllocateReserveObject", "nb_gs_ZwAllocateReserveObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAllocateVirtualMemory", "nb_gs_ZwAllocateVirtualMemory", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAllocateVirtualMemoryEx", "nb_gs_ZwAllocateVirtualMemoryEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcAcceptConnectPort", "nb_gs_ZwAlpcAcceptConnectPort", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcCancelMessage", "nb_gs_ZwAlpcCancelMessage", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcConnectPort", "nb_gs_ZwAlpcConnectPort", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcConnectPortEx", "nb_gs_ZwAlpcConnectPortEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcCreatePort", "nb_gs_ZwAlpcCreatePort", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcCreatePortSection", "nb_gs_ZwAlpcCreatePortSection", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcCreateResourceReserve", "nb_gs_ZwAlpcCreateResourceReserve", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcCreateSectionView", "nb_gs_ZwAlpcCreateSectionView", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcCreateSecurityContext", "nb_gs_ZwAlpcCreateSecurityContext", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcDeletePortSection", "nb_gs_ZwAlpcDeletePortSection", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcDeleteResourceReserve", "nb_gs_ZwAlpcDeleteResourceReserve", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcDeleteSectionView", "nb_gs_ZwAlpcDeleteSectionView", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcDeleteSecurityContext", "nb_gs_ZwAlpcDeleteSecurityContext", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcDisconnectPort", "nb_gs_ZwAlpcDisconnectPort", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcOpenSenderProcess", "nb_gs_ZwAlpcOpenSenderProcess", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcOpenSenderThread", "nb_gs_ZwAlpcOpenSenderThread", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcQueryInformation", "nb_gs_ZwAlpcQueryInformation", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcQueryInformationMessage", "nb_gs_ZwAlpcQueryInformationMessage", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcSendWaitReceivePort", "nb_gs_ZwAlpcSendWaitReceivePort", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAlpcSetInformation", "nb_gs_ZwAlpcSetInformation", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAssignProcessToJobObject", "nb_gs_ZwAssignProcessToJobObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwAssociateWaitCompletionPacket", "nb_gs_ZwAssociateWaitCompletionPacket", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCancelIoFile", "nb_gs_ZwCancelIoFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCancelIoFileEx", "nb_gs_ZwCancelIoFileEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCancelTimer", "nb_gs_ZwCancelTimer", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCancelWaitCompletionPacket", "nb_gs_ZwCancelWaitCompletionPacket", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwClearEvent", "nb_gs_ZwClearEvent", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwClose", "nb_gs_ZwClose", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCloseObjectAuditAlarm", "nb_gs_ZwCloseObjectAuditAlarm", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCommitComplete", "nb_gs_ZwCommitComplete", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCommitEnlistment", "nb_gs_ZwCommitEnlistment", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCommitRegistryTransaction", "nb_gs_ZwCommitRegistryTransaction", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCommitTransaction", "nb_gs_ZwCommitTransaction", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCompareTokens", "nb_gs_ZwCompareTokens", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwConnectPort", "nb_gs_ZwConnectPort", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateCpuPartition", "nb_gs_ZwCreateCpuPartition", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateCrossVmEvent", "nb_gs_ZwCreateCrossVmEvent", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateDirectoryObject", "nb_gs_ZwCreateDirectoryObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateEnlistment", "nb_gs_ZwCreateEnlistment", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateEvent", "nb_gs_ZwCreateEvent", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateFile", "nb_gs_ZwCreateFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateIoCompletion", "nb_gs_ZwCreateIoCompletion", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateJobObject", "nb_gs_ZwCreateJobObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateKey", "nb_gs_ZwCreateKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateKeyTransacted", "nb_gs_ZwCreateKeyTransacted", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreatePartition", "nb_gs_ZwCreatePartition", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateProcessEx", "nb_gs_ZwCreateProcessEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateProfileEx", "nb_gs_ZwCreateProfileEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateRegistryTransaction", "nb_gs_ZwCreateRegistryTransaction", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateResourceManager", "nb_gs_ZwCreateResourceManager", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateSection", "nb_gs_ZwCreateSection", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateSectionEx", "nb_gs_ZwCreateSectionEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateSemaphore", "nb_gs_ZwCreateSemaphore", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateSymbolicLinkObject", "nb_gs_ZwCreateSymbolicLinkObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateTimer", "nb_gs_ZwCreateTimer", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateTransaction", "nb_gs_ZwCreateTransaction", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateTransactionManager", "nb_gs_ZwCreateTransactionManager", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateWaitCompletionPacket", "nb_gs_ZwCreateWaitCompletionPacket", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwCreateWnfStateName", "nb_gs_ZwCreateWnfStateName", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwDeleteBootEntry", "nb_gs_ZwDeleteBootEntry", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwDeleteDriverEntry", "nb_gs_ZwDeleteDriverEntry", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwDeleteFile", "nb_gs_ZwDeleteFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwDeleteKey", "nb_gs_ZwDeleteKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwDeleteValueKey", "nb_gs_ZwDeleteValueKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwDeleteWnfStateData", "nb_gs_ZwDeleteWnfStateData", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwDeleteWnfStateName", "nb_gs_ZwDeleteWnfStateName", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwDeviceIoControlFile", "nb_gs_ZwDeviceIoControlFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwDisplayString", "nb_gs_ZwDisplayString", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwDuplicateObject", "nb_gs_ZwDuplicateObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwDuplicateToken", "nb_gs_ZwDuplicateToken", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwEnumerateBootEntries", "nb_gs_ZwEnumerateBootEntries", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwEnumerateDriverEntries", "nb_gs_ZwEnumerateDriverEntries", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwEnumerateKey", "nb_gs_ZwEnumerateKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwEnumerateTransactionObject", "nb_gs_ZwEnumerateTransactionObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwEnumerateValueKey", "nb_gs_ZwEnumerateValueKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwFlushBuffersFile", "nb_gs_ZwFlushBuffersFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwFlushBuffersFileEx", "nb_gs_ZwFlushBuffersFileEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwFlushInstructionCache", "nb_gs_ZwFlushInstructionCache", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwFlushKey", "nb_gs_ZwFlushKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwFlushVirtualMemory", "nb_gs_ZwFlushVirtualMemory", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwFreeVirtualMemory", "nb_gs_ZwFreeVirtualMemory", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwFsControlFile", "nb_gs_ZwFsControlFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwGetCachedSigningLevel", "nb_gs_ZwGetCachedSigningLevel", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwGetNextProcess", "nb_gs_ZwGetNextProcess", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwGetNextThread", "nb_gs_ZwGetNextThread", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwGetNotificationResourceManager", "nb_gs_ZwGetNotificationResourceManager", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwGetWriteWatch", "nb_gs_ZwGetWriteWatch", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwImpersonateAnonymousToken", "nb_gs_ZwImpersonateAnonymousToken", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwInitiatePowerAction", "nb_gs_ZwInitiatePowerAction", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwIsProcessInJob", "nb_gs_ZwIsProcessInJob", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwLoadDriver", "nb_gs_ZwLoadDriver", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwLoadKey", "nb_gs_ZwLoadKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwLoadKeyEx", "nb_gs_ZwLoadKeyEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwLockFile", "nb_gs_ZwLockFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwLockProductActivationKeys", "nb_gs_ZwLockProductActivationKeys", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwLockVirtualMemory", "nb_gs_ZwLockVirtualMemory", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwMakeTemporaryObject", "nb_gs_ZwMakeTemporaryObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwManageHotPatch", "nb_gs_ZwManageHotPatch", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwManagePartition", "nb_gs_ZwManagePartition", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwMapViewOfSection", "nb_gs_ZwMapViewOfSection", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwMapViewOfSectionEx", "nb_gs_ZwMapViewOfSectionEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwModifyBootEntry", "nb_gs_ZwModifyBootEntry", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwModifyDriverEntry", "nb_gs_ZwModifyDriverEntry", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwNotifyChangeDirectoryFile", "nb_gs_ZwNotifyChangeDirectoryFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwNotifyChangeDirectoryFileEx", "nb_gs_ZwNotifyChangeDirectoryFileEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwNotifyChangeKey", "nb_gs_ZwNotifyChangeKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwNotifyChangeSession", "nb_gs_ZwNotifyChangeSession", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenCpuPartition", "nb_gs_ZwOpenCpuPartition", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenDirectoryObject", "nb_gs_ZwOpenDirectoryObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenEnlistment", "nb_gs_ZwOpenEnlistment", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenEvent", "nb_gs_ZwOpenEvent", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenFile", "nb_gs_ZwOpenFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenJobObject", "nb_gs_ZwOpenJobObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenKey", "nb_gs_ZwOpenKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenKeyEx", "nb_gs_ZwOpenKeyEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenKeyTransacted", "nb_gs_ZwOpenKeyTransacted", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenKeyTransactedEx", "nb_gs_ZwOpenKeyTransactedEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenPartition", "nb_gs_ZwOpenPartition", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenProcess", "nb_gs_ZwOpenProcess", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenProcessToken", "nb_gs_ZwOpenProcessToken", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenProcessTokenEx", "nb_gs_ZwOpenProcessTokenEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenRegistryTransaction", "nb_gs_ZwOpenRegistryTransaction", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenResourceManager", "nb_gs_ZwOpenResourceManager", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenSection", "nb_gs_ZwOpenSection", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenSession", "nb_gs_ZwOpenSession", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenSymbolicLinkObject", "nb_gs_ZwOpenSymbolicLinkObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenThread", "nb_gs_ZwOpenThread", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenThreadToken", "nb_gs_ZwOpenThreadToken", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenThreadTokenEx", "nb_gs_ZwOpenThreadTokenEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenTimer", "nb_gs_ZwOpenTimer", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenTransaction", "nb_gs_ZwOpenTransaction", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwOpenTransactionManager", "nb_gs_ZwOpenTransactionManager", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwPowerInformation", "nb_gs_ZwPowerInformation", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwPrePrepareComplete", "nb_gs_ZwPrePrepareComplete", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwPrePrepareEnlistment", "nb_gs_ZwPrePrepareEnlistment", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwPrepareComplete", "nb_gs_ZwPrepareComplete", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwPrepareEnlistment", "nb_gs_ZwPrepareEnlistment", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwPropagationComplete", "nb_gs_ZwPropagationComplete", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwPropagationFailed", "nb_gs_ZwPropagationFailed", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwProtectVirtualMemory", "nb_gs_ZwProtectVirtualMemory", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwPulseEvent", "nb_gs_ZwPulseEvent", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryBootEntryOrder", "nb_gs_ZwQueryBootEntryOrder", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryBootOptions", "nb_gs_ZwQueryBootOptions", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryDefaultLocale", "nb_gs_ZwQueryDefaultLocale", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryDefaultUILanguage", "nb_gs_ZwQueryDefaultUILanguage", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryDirectoryFile", "nb_gs_ZwQueryDirectoryFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryDirectoryFileEx", "nb_gs_ZwQueryDirectoryFileEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryDirectoryObject", "nb_gs_ZwQueryDirectoryObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryDriverEntryOrder", "nb_gs_ZwQueryDriverEntryOrder", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryEaFile", "nb_gs_ZwQueryEaFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryFullAttributesFile", "nb_gs_ZwQueryFullAttributesFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryInformationByName", "nb_gs_ZwQueryInformationByName", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryInformationCpuPartition", "nb_gs_ZwQueryInformationCpuPartition", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryInformationEnlistment", "nb_gs_ZwQueryInformationEnlistment", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryInformationFile", "nb_gs_ZwQueryInformationFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryInformationJobObject", "nb_gs_ZwQueryInformationJobObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryInformationProcess", "nb_gs_ZwQueryInformationProcess", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryInformationResourceManager", "nb_gs_ZwQueryInformationResourceManager", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryInformationThread", "nb_gs_ZwQueryInformationThread", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryInformationToken", "nb_gs_ZwQueryInformationToken", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryInformationTransaction", "nb_gs_ZwQueryInformationTransaction", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryInformationTransactionManager", "nb_gs_ZwQueryInformationTransactionManager", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryInstallUILanguage", "nb_gs_ZwQueryInstallUILanguage", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryIntervalProfile", "nb_gs_ZwQueryIntervalProfile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryKey", "nb_gs_ZwQueryKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryLicenseValue", "nb_gs_ZwQueryLicenseValue", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryObject", "nb_gs_ZwQueryObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryQuotaInformationFile", "nb_gs_ZwQueryQuotaInformationFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQuerySection", "nb_gs_ZwQuerySection", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQuerySecurityAttributesToken", "nb_gs_ZwQuerySecurityAttributesToken", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQuerySecurityObject", "nb_gs_ZwQuerySecurityObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQuerySecurityPolicy", "nb_gs_ZwQuerySecurityPolicy", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQuerySymbolicLinkObject", "nb_gs_ZwQuerySymbolicLinkObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQuerySystemEnvironmentValueEx", "nb_gs_ZwQuerySystemEnvironmentValueEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQuerySystemInformation", "nb_gs_ZwQuerySystemInformation", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQuerySystemInformationEx", "nb_gs_ZwQuerySystemInformationEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryTimerResolution", "nb_gs_ZwQueryTimerResolution", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryValueKey", "nb_gs_ZwQueryValueKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryVirtualMemory", "nb_gs_ZwQueryVirtualMemory", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryVolumeInformationFile", "nb_gs_ZwQueryVolumeInformationFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryWnfStateData", "nb_gs_ZwQueryWnfStateData", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwQueryWnfStateNameInformation", "nb_gs_ZwQueryWnfStateNameInformation", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwReadFile", "nb_gs_ZwReadFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwReadOnlyEnlistment", "nb_gs_ZwReadOnlyEnlistment", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwRecoverEnlistment", "nb_gs_ZwRecoverEnlistment", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwRecoverResourceManager", "nb_gs_ZwRecoverResourceManager", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwRecoverTransactionManager", "nb_gs_ZwRecoverTransactionManager", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwReleaseSemaphore", "nb_gs_ZwReleaseSemaphore", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwRemoveIoCompletion", "nb_gs_ZwRemoveIoCompletion", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwRemoveIoCompletionEx", "nb_gs_ZwRemoveIoCompletionEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwRenameKey", "nb_gs_ZwRenameKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwReplaceKey", "nb_gs_ZwReplaceKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwRequestPort", "nb_gs_ZwRequestPort", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwRequestWaitReplyPort", "nb_gs_ZwRequestWaitReplyPort", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwResetEvent", "nb_gs_ZwResetEvent", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwResetWriteWatch", "nb_gs_ZwResetWriteWatch", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwRestoreKey", "nb_gs_ZwRestoreKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwResumeThread", "nb_gs_ZwResumeThread", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwRollbackComplete", "nb_gs_ZwRollbackComplete", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwRollbackEnlistment", "nb_gs_ZwRollbackEnlistment", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwRollbackRegistryTransaction", "nb_gs_ZwRollbackRegistryTransaction", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwRollbackTransaction", "nb_gs_ZwRollbackTransaction", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSaveKey", "nb_gs_ZwSaveKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSaveKeyEx", "nb_gs_ZwSaveKeyEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSecureConnectPort", "nb_gs_ZwSecureConnectPort", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetBootEntryOrder", "nb_gs_ZwSetBootEntryOrder", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetBootOptions", "nb_gs_ZwSetBootOptions", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetCachedSigningLevel", "nb_gs_ZwSetCachedSigningLevel", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetDefaultLocale", "nb_gs_ZwSetDefaultLocale", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetDefaultUILanguage", "nb_gs_ZwSetDefaultUILanguage", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetDriverEntryOrder", "nb_gs_ZwSetDriverEntryOrder", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetEaFile", "nb_gs_ZwSetEaFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetEvent", "nb_gs_ZwSetEvent", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetInformationCpuPartition", "nb_gs_ZwSetInformationCpuPartition", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetInformationEnlistment", "nb_gs_ZwSetInformationEnlistment", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetInformationFile", "nb_gs_ZwSetInformationFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetInformationJobObject", "nb_gs_ZwSetInformationJobObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetInformationKey", "nb_gs_ZwSetInformationKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetInformationObject", "nb_gs_ZwSetInformationObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetInformationProcess", "nb_gs_ZwSetInformationProcess", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetInformationResourceManager", "nb_gs_ZwSetInformationResourceManager", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetInformationThread", "nb_gs_ZwSetInformationThread", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetInformationToken", "nb_gs_ZwSetInformationToken", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetInformationTransaction", "nb_gs_ZwSetInformationTransaction", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetInformationVirtualMemory", "nb_gs_ZwSetInformationVirtualMemory", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetIntervalProfile", "nb_gs_ZwSetIntervalProfile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetIoCompletion", "nb_gs_ZwSetIoCompletion", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetIoCompletionEx", "nb_gs_ZwSetIoCompletionEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetQuotaInformationFile", "nb_gs_ZwSetQuotaInformationFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetSecurityObject", "nb_gs_ZwSetSecurityObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetSystemEnvironmentValueEx", "nb_gs_ZwSetSystemEnvironmentValueEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetSystemInformation", "nb_gs_ZwSetSystemInformation", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetSystemTime", "nb_gs_ZwSetSystemTime", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetTimer", "nb_gs_ZwSetTimer", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetTimerEx", "nb_gs_ZwSetTimerEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetTimerResolution", "nb_gs_ZwSetTimerResolution", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetValueKey", "nb_gs_ZwSetValueKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSetVolumeInformationFile", "nb_gs_ZwSetVolumeInformationFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwStartProfile", "nb_gs_ZwStartProfile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwStopProfile", "nb_gs_ZwStopProfile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSuspendThread", "nb_gs_ZwSuspendThread", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwSystemDebugControl", "nb_gs_ZwSystemDebugControl", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwTerminateJobObject", "nb_gs_ZwTerminateJobObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwTerminateProcess", "nb_gs_ZwTerminateProcess", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwTraceControl", "nb_gs_ZwTraceControl", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwTraceEvent", "nb_gs_ZwTraceEvent", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwTranslateFilePath", "nb_gs_ZwTranslateFilePath", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwUnloadDriver", "nb_gs_ZwUnloadDriver", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwUnloadKey", "nb_gs_ZwUnloadKey", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwUnloadKey2", "nb_gs_ZwUnloadKey2", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwUnloadKeyEx", "nb_gs_ZwUnloadKeyEx", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwUnlockFile", "nb_gs_ZwUnlockFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwUnlockVirtualMemory", "nb_gs_ZwUnlockVirtualMemory", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwUnmapViewOfSection", "nb_gs_ZwUnmapViewOfSection", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwUpdateWnfStateData", "nb_gs_ZwUpdateWnfStateData", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwWaitForMultipleObjects", "nb_gs_ZwWaitForMultipleObjects", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwWaitForSingleObject", "nb_gs_ZwWaitForSingleObject", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwWriteFile", "nb_gs_ZwWriteFile", NG_KIND_ZW_TRAMPOLINE }
+//   { "ZwYieldExecution", "nb_gs_ZwYieldExecution", NG_KIND_ZW_TRAMPOLINE }
+//   { "_stricmp", "nb_gs__stricmp", NG_KIND_CRT_MEMSTR }
+//   { "_strlwr", "nb_gs__strlwr", NG_KIND_CRT_MEMSTR }
+//   { "_strnicmp", "nb_gs__strnicmp", NG_KIND_CRT_MEMSTR }
+//   { "_strnset", "nb_gs__strnset", NG_KIND_CRT_MEMSTR }
+//   { "_strnset_s", "nb_gs__strnset_s", NG_KIND_CRT_MEMSTR }
+//   { "_strrev", "nb_gs__strrev", NG_KIND_CRT_MEMSTR }
+//   { "_strset", "nb_gs__strset", NG_KIND_CRT_MEMSTR }
+//   { "_strset_s", "nb_gs__strset_s", NG_KIND_CRT_MEMSTR }
+//   { "_strtoui64", "nb_gs__strtoui64", NG_KIND_CRT_MEMSTR }
+//   { "_strupr", "nb_gs__strupr", NG_KIND_CRT_MEMSTR }
+//   { "_wcsicmp", "nb_gs__wcsicmp", NG_KIND_CRT_MEMSTR }
+//   { "_wcslwr", "nb_gs__wcslwr", NG_KIND_CRT_MEMSTR }
+//   { "_wcslwr_s", "nb_gs__wcslwr_s", NG_KIND_CRT_MEMSTR }
+//   { "_wcsnicmp", "nb_gs__wcsnicmp", NG_KIND_CRT_MEMSTR }
+//   { "_wcsnset", "nb_gs__wcsnset", NG_KIND_CRT_MEMSTR }
+//   { "_wcsnset_s", "nb_gs__wcsnset_s", NG_KIND_CRT_MEMSTR }
+//   { "_wcsrev", "nb_gs__wcsrev", NG_KIND_CRT_MEMSTR }
+//   { "_wcsset_s", "nb_gs__wcsset_s", NG_KIND_CRT_MEMSTR }
+//   { "_wcsupr", "nb_gs__wcsupr", NG_KIND_CRT_MEMSTR }
+//   { "atoi", "nb_gs_atol", NG_KIND_CRT_MEMSTR }
+//   { "atol", "nb_gs_atol", NG_KIND_CRT_MEMSTR }
+//   { "isdigit", "nb_gs_isdigit", NG_KIND_CRT_MEMSTR }
+//   { "islower", "nb_gs_islower", NG_KIND_CRT_MEMSTR }
+//   { "isprint", "nb_gs_isprint", NG_KIND_CRT_MEMSTR }
+//   { "isspace", "nb_gs_isspace", NG_KIND_CRT_MEMSTR }
+//   { "isupper", "nb_gs_isupper", NG_KIND_CRT_MEMSTR }
+//   { "isxdigit", "nb_gs_isxdigit", NG_KIND_CRT_MEMSTR }
+//   { "memchr", "nb_gs_memchr", NG_KIND_CRT_MEMSTR }
+//   { "memcmp", "nb_gs_memcmp", NG_KIND_CRT_MEMSTR }
+//   { "memcpy", "nb_gs_memcpy", NG_KIND_CRT_MEMSTR }
+//   { "memcpy_s", "nb_gs_memcpy_s", NG_KIND_CRT_MEMSTR }
+//   { "memmove", "nb_gs_memmove", NG_KIND_CRT_MEMSTR }
+//   { "memmove_s", "nb_gs_memmove_s", NG_KIND_CRT_MEMSTR }
+//   { "memset", "nb_gs_memset", NG_KIND_CRT_MEMSTR }
+//   { "strcat", "nb_gs_strcat", NG_KIND_CRT_MEMSTR }
+//   { "strcat_s", "nb_gs_strcat_s", NG_KIND_CRT_MEMSTR }
+//   { "strchr", "nb_gs_strchr", NG_KIND_CRT_MEMSTR }
+//   { "strcmp", "nb_gs_strcmp", NG_KIND_CRT_MEMSTR }
+//   { "strcpy", "nb_gs_strcpy", NG_KIND_CRT_MEMSTR }
+//   { "strcpy_s", "nb_gs_strcpy_s", NG_KIND_CRT_MEMSTR }
+//   { "strlen", "nb_gs_strlen", NG_KIND_CRT_MEMSTR }
+//   { "strncat", "nb_gs_strncat", NG_KIND_CRT_MEMSTR }
+//   { "strncat_s", "nb_gs_strncat_s", NG_KIND_CRT_MEMSTR }
+//   { "strncmp", "nb_gs_strncmp", NG_KIND_CRT_MEMSTR }
+//   { "strncpy", "nb_gs_strncpy", NG_KIND_CRT_MEMSTR }
+//   { "strncpy_s", "nb_gs_strncpy_s", NG_KIND_CRT_MEMSTR }
+//   { "strnlen", "nb_gs_strnlen", NG_KIND_CRT_MEMSTR }
+//   { "strrchr", "nb_gs_strrchr", NG_KIND_CRT_MEMSTR }
+//   { "strspn", "nb_gs_strspn", NG_KIND_CRT_MEMSTR }
+//   { "strstr", "nb_gs_strstr", NG_KIND_CRT_MEMSTR }
+//   { "tolower", "nb_gs_tolower", NG_KIND_CRT_MEMSTR }
+//   { "toupper", "nb_gs_toupper", NG_KIND_CRT_MEMSTR }
+//   { "towlower", "nb_gs_towlower", NG_KIND_CRT_MEMSTR }
+//   { "towupper", "nb_gs_towupper", NG_KIND_CRT_MEMSTR }
+//   { "wcscat", "nb_gs_wcscat", NG_KIND_CRT_MEMSTR }
+//   { "wcscat_s", "nb_gs_wcscat_s", NG_KIND_CRT_MEMSTR }
+//   { "wcschr", "nb_gs_wcschr", NG_KIND_CRT_MEMSTR }
+//   { "wcscmp", "nb_gs_wcscmp", NG_KIND_CRT_MEMSTR }
+//   { "wcscpy", "nb_gs_wcscpy", NG_KIND_CRT_MEMSTR }
+//   { "wcscpy_s", "nb_gs_wcscpy_s", NG_KIND_CRT_MEMSTR }
+//   { "wcscspn", "nb_gs_wcscspn", NG_KIND_CRT_MEMSTR }
+//   { "wcslen", "nb_gs_wcslen", NG_KIND_CRT_MEMSTR }
+//   { "wcsncat", "nb_gs_wcsncat", NG_KIND_CRT_MEMSTR }
+//   { "wcsncat_s", "nb_gs_wcsncat_s", NG_KIND_CRT_MEMSTR }
+//   { "wcsncmp", "nb_gs_wcsncmp", NG_KIND_CRT_MEMSTR }
+//   { "wcsncpy", "nb_gs_wcsncpy", NG_KIND_CRT_MEMSTR }
+//   { "wcsncpy_s", "nb_gs_wcsncpy_s", NG_KIND_CRT_MEMSTR }
+//   { "wcsnlen", "nb_gs_wcsnlen", NG_KIND_CRT_MEMSTR }
+//   { "wcsrchr", "nb_gs_wcsrchr", NG_KIND_CRT_MEMSTR }
+//   { "wcsspn", "nb_gs_wcsspn", NG_KIND_CRT_MEMSTR }
+//   { "wcsstr", "nb_gs_wcsstr", NG_KIND_CRT_MEMSTR }
+//   { "wcstombs", "nb_gs_wcstombs", NG_KIND_CRT_MEMSTR }
+//   { "wcstoul", "nb_gs_wcstoul", NG_KIND_CRT_MEMSTR }

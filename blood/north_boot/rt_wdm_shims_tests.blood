@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Unit tests for pure-Blood WDM/CRT/RTL/Zw shims in rt_wdm_shims.blood.
+namespace north_boot
+
+priv extern service ShimsTestMem {
+    fn calloc(n: u64, size: u64) -> u64 = "calloc";
+    fn free(ptr: u64) = "free";
+}
+
+priv extern service ShimsTestCtrl {
+    fn mock_zw_fn() -> u64 = "hal_test_mock_zw_fn";
+    fn last_zw_ssn() -> u32 = "hal_test_last_zw_ssn";
+    fn last_zw_arg(idx: u32) -> u64 = "hal_test_last_zw_arg";
+}
+
+@overflow(wrap)
+priv fn sh_w8(addr: u64, v: u8) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(addr)
+    p.write(v)
+}
+
+@overflow(wrap)
+priv fn sh_r8(addr: u64) -> u8 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn sh_w16(addr: u64, v: u16) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(addr)
+    p.write(v)
+}
+
+@overflow(wrap)
+priv fn sh_r16(addr: u64) -> u16 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u16> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn sh_w32(addr: u64, v: u32) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(addr)
+    p.write(v)
+}
+
+@overflow(wrap)
+priv fn sh_r32(addr: u64) -> u32 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn sh_w64(addr: u64, v: u64) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(addr)
+    p.write(v)
+}
+
+@overflow(wrap)
+priv fn sh_r64(addr: u64) -> u64 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn sh_write_cstr(dst: u64, s: str) needs { std.Unsafe } {
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        sh_w8(dst + i, s.byte(i))
+        i += 1u64
+    }
+    sh_w8(dst + n, 0u8)
+}
+
+@overflow(wrap)
+priv fn sh_write_wstr(dst: u64, s: str) needs { std.Unsafe } {
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        sh_w16(dst + i * 2u64, s.byte(i).to_u16())
+        i += 1u64
+    }
+    sh_w16(dst + n * 2u64, 0u16)
+}
+
+@overflow(wrap)
+priv fn sh_write_ustr(us: u64, buf: u64, s: str) needs { std.Unsafe } {
+    sh_write_wstr(buf, s)
+    let bytes = (s.len() * 2u64).to_u16()
+    sh_w16(us, bytes)
+    sh_w16(us + 2u64, bytes + 2u16)
+    sh_w32(us + 4u64, 0u32)
+    sh_w64(us + 8u64, buf)
+}
+
+test "shims memory ops and safe variants" {
+    provide { ShimsTestMem } {
+        let a = ShimsTestMem.calloc(1u64, 128u64)
+        let b = ShimsTestMem.calloc(1u64, 128u64)
+        assert a != 0u64 && b != 0u64
+        provide { std.Unsafe } {
+            let _ = gs_memset(a, 0x5Ai32, 37u64)
+            assert sh_r8(a) == 0x5Au8
+            assert sh_r8(a + 36u64) == 0x5Au8
+            assert sh_r8(a + 37u64) == 0u8
+            let _ = gs_memcpy(b, a, 37u64)
+            assert gs_memcmp(a, b, 37u64) == 0i32
+            sh_w8(b + 19u64, 0x5Bu8)
+            assert gs_memcmp(a, b, 37u64) < 0i32
+            assert gs_memchr(b, 0x5Bu32.to_i32(), 37u64) == b + 19u64
+            assert gs_memchr(b, 0x99i32, 37u64) == 0u64
+
+            // Overlapping memmove forward and backward
+            let i: u64 = 0u64
+            while i < 20u64 {
+                sh_w8(a + i, (i + 1u64).to_u8())
+                i += 1u64
+            }
+            let _ = gs_memmove(a + 5u64, a, 12u64)
+            assert sh_r8(a + 5u64) == 1u8
+            assert sh_r8(a + 16u64) == 12u8
+            let _ = gs_memmove(a, a + 5u64, 12u64)
+            assert sh_r8(a) == 1u8
+            assert sh_r8(a + 11u64) == 12u8
+
+            // memcpy_s / memmove_s error codes & zeroing
+            assert gs_memcpy_s(0u64, 16u64, a, 4u64) == 22i32
+            assert gs_memcpy_s(b, 8u64, a, 16u64) == 34i32
+            assert sh_r64(b) == 0u64
+            sh_w64(b, 0x1122_3344_5566_7788u64)
+            assert gs_memcpy_s(b, 8u64, 0u64, 4u64) == 22i32
+            assert sh_r64(b) == 0u64
+            assert gs_memcpy_s(b, 16u64, a, 12u64) == 0i32
+            assert gs_memmove_s(0u64, 8u64, a, 4u64) == 22i32
+            assert gs_memmove_s(b, 8u64, a, 9u64) == 34i32
+            assert gs_memmove_s(b, 16u64, a, 12u64) == 0i32
+
+            // Rtl memory helpers
+            assert gs_rtl_compare_memory(a, b, 12u64) == 12u64
+            sh_w8(b + 9u64, 0xFEu8)
+            assert gs_rtl_compare_memory(a, b, 12u64) == 9u64
+            gs_rtl_fill_memory(b, 16u64, 0xAAu8)
+            assert gs_rtl_compare_memory_ulong(b, 16u64, 0xAAAA_AAAAu32) == 16u64
+            sh_w32(b + 8u64, 0x1234_5678u32)
+            assert gs_rtl_compare_memory_ulong(b, 16u64, 0xAAAA_AAAAu32) == 8u64
+            gs_rtl_zero_memory(b, 16u64)
+            assert sh_r64(b) == 0u64 && sh_r64(b + 8u64) == 0u64
+        }
+        ShimsTestMem.free(a)
+        ShimsTestMem.free(b)
+    }
+}
+
+test "shims char classify and narrow/wide strings" {
+    assert gs_tolower(65i32) == 97i32 && gs_tolower(97i32) == 97i32
+    assert gs_toupper(122i32) == 90i32 && gs_toupper(90i32) == 90i32
+    assert gs_towlower(66u16) == 98u16 && gs_towupper(98u16) == 66u16
+    assert gs_isdigit(53i32) == 1i32 && gs_isdigit(65i32) == 0i32
+    assert gs_islower(109i32) == 1i32 && gs_isupper(77i32) == 1i32
+    assert gs_isprint(32i32) == 1i32 && gs_isprint(127i32) == 0i32
+    assert gs_isspace(9i32) == 1i32 && gs_isspace(12i32) == 1i32 && gs_isspace(65i32) == 0i32
+    assert gs_isxdigit(70i32) == 1i32 && gs_isxdigit(102i32) == 1i32 && gs_isxdigit(71i32) == 0i32
+
+    provide { ShimsTestMem } {
+        let s1 = ShimsTestMem.calloc(1u64, 128u64)
+        let s2 = ShimsTestMem.calloc(1u64, 128u64)
+        let w1 = ShimsTestMem.calloc(1u64, 256u64)
+        let w2 = ShimsTestMem.calloc(1u64, 256u64)
+        let endp = ShimsTestMem.calloc(1u64, 16u64)
+        provide { std.Unsafe } {
+            sh_write_cstr(s1, "Hello")
+            sh_write_cstr(s2, "hELLo")
+            assert gs_strlen(s1) == 5u64
+            assert gs_strnlen(s1, 3u64) == 3u64
+            assert gs_strcmp(s1, s2) < 0i32
+            assert gs_stricmp(s1, s2) == 0i32
+            assert gs_strnicmp(s1, s2, 5u64) == 0i32
+            assert gs_strncmp(s1, s2, 0u64) == 0i32
+            assert gs_strchr(s1, 108i32) == s1 + 2u64
+            assert gs_strrchr(s1, 108i32) == s1 + 3u64
+            assert gs_strchr(s1, 0i32) == s1 + 5u64
+            assert gs_strstr(s1, s1 + 2u64) == s1 + 2u64
+            sh_write_cstr(s2, "eHlo")
+            assert gs_strspn(s1, s2) == 5u64
+            sh_write_cstr(s2, "eHl")
+            assert gs_strspn(s1, s2) == 4u64
+            assert gs_strcpy_s(s2, 4u64, s1) == 34i32
+            assert sh_r8(s2) == 0u8
+            assert gs_strcpy_s(s2, 16u64, s1) == 0i32
+            let _ = gs_strcat_s(s2, 16u64, s1)
+            assert gs_strlen(s2) == 10u64
+            let _ = gs_strlwr(s1)
+            assert sh_r8(s1) == 104u8
+            let _ = gs_strupr(s1)
+            assert sh_r8(s1) == 72u8
+            let _ = gs_strrev(s1)
+            assert sh_r8(s1) == 79u8 && sh_r8(s1 + 4u64) == 72u8
+            assert gs_strset_s(s1, 3u64, 88i32) == 22i32
+            assert gs_strnset_s(s2, 16u64, 89i32, 2u64) == 0i32
+            assert sh_r8(s2) == 89u8 && sh_r8(s2 + 2u64) == 108u8
+            sh_write_cstr(s1, "  -42")
+            assert gs_atol(s1) == -42i32
+            sh_write_cstr(s1, "0x1aZ")
+            assert gs_strtoui64(s1, endp, 0i32) == 26u64
+            assert sh_r64(endp) == s1 + 4u64
+
+            // Wide string checks
+            sh_write_wstr(w1, "Alpha")
+            sh_write_wstr(w2, "aLPHa")
+            assert gs_wcslen(w1) == 5u64
+            assert gs_wcsnlen(w1, 3u64) == 3u64
+            assert gs_wcscmp(w1, w2) < 0i32
+            assert gs_wcsicmp(w1, w2) == 0i32
+            assert gs_wcsnicmp(w1, w2, 4u64) == 0i32
+            assert gs_wcschr(w1, 104u16) == w1 + 6u64
+            assert gs_wcsrchr(w1, 97u16) == w1 + 8u64
+            assert gs_wcsstr(w1, w1 + 4u64) == w1 + 4u64
+            sh_write_wstr(w2, "p")
+            assert gs_wcscspn(w1, w2) == 2u64
+            sh_write_wstr(w2, "lA")
+            assert gs_wcsspn(w1, w2) == 2u64
+            assert gs_wcscpy_s(w2, 16u64, w1) == 0i32
+            assert gs_wcscat_s(w2, 16u64, w1) == 0i32
+            assert gs_wcslen(w2) == 10u64
+            assert gs_wcslwr_s(w1, 16u64) == 0i32
+            assert sh_r16(w1) == 97u16
+            let _ = gs_wcsupr(w1)
+            assert sh_r16(w1) == 65u16
+            let _ = gs_wcsrev(w1)
+            assert sh_r16(w1) == 65u16 && sh_r16(w1 + 2u64) == 72u16
+            assert gs_wcstombs(s1, w1, 16u64) == 5u64
+            assert sh_r8(s1) == 65u8 && sh_r8(s1 + 1u64) == 72u8
+            sh_write_wstr(w1, "0xFF!")
+            assert gs_wcstoul(w1, endp, 16i32) == 255u32
+            assert sh_r64(endp) == w1 + 8u64
+            sh_w16(w1, 0x0100u16)
+            assert gs_wcstombs(s1, w1, 4u64) == 0xFFFF_FFFF_FFFF_FFFFu64
+        }
+        ShimsTestMem.free(s1)
+        ShimsTestMem.free(s2)
+        ShimsTestMem.free(w1)
+        ShimsTestMem.free(w2)
+        ShimsTestMem.free(endp)
+    }
+}
+
+test "shims RTL strings, conversions, SID, LUID and version" {
+    provide { ShimsTestMem } {
+        let mem = ShimsTestMem.calloc(1u64, 1024u64)
+        provide { std.Unsafe } {
+            let as1 = mem
+            let us1 = mem + 32u64
+            let us2 = mem + 64u64
+            let abuf = mem + 128u64
+            let wbuf1 = mem + 256u64
+            let wbuf2 = mem + 384u64
+            let out_u32 = mem + 512u64
+            let out_u64 = mem + 528u64
+            let sid1 = mem + 560u64
+            let sid2 = mem + 624u64
+            let auth = mem + 688u64
+            let osver = mem + 704u64
+
+            sh_write_cstr(abuf, "NtTest")
+            assert gs_rtl_init_ansi_string_ex(as1, abuf) == 0i32
+            assert sh_r16(as1) == 6u16 && sh_r16(as1 + 2u64) == 7u16
+            assert gs_rtl_ansi_string_to_unicode_size(as1) == 14u32
+
+            sh_write_ustr(us1, wbuf1, "Nt")
+            sh_w16(us1 + 2u64, 32u16)
+            sh_write_ustr(us2, wbuf2, "NtOpen")
+            assert gs_rtl_prefix_unicode_string(us1, us2, 1u8) == 1u8
+            assert gs_rtl_equal_unicode_string(us1, us2, 1u8) == 0u8
+            assert gs_rtl_unicode_string_to_ansi_size(us2) == 7u32
+            assert gs_rtl_append_unicode_string_to_string(us1, us2) == 0i32
+            assert sh_r16(us1) == 16u16
+            assert gs_rtl_hash_unicode_string(us1, 0u8, 2u32, out_u32) == -1073741811i32
+            assert gs_rtl_hash_unicode_string(us1, 1u8, 0u32, out_u32) == 0i32
+            assert sh_r32(out_u32) != 0u32
+
+            sh_write_cstr(abuf, "  0x2a")
+            assert gs_rtl_char_to_integer(abuf, 0u32, out_u32) == 0i32
+            assert sh_r32(out_u32) == 42u32
+            sh_write_ustr(us1, wbuf1, " -123")
+            assert gs_rtl_unicode_string_to_integer(us1, 10u32, out_u32) == 0i32
+            assert sh_r32(out_u32).to_i32() == -123i32
+            assert gs_rtl_unicode_string_to_int64(us1, 10u32, out_u64, 0u64) == 0i32
+            assert sh_r64(out_u64).to_i64() == -123i64
+
+            sh_w64(us2 + 8u64, wbuf2)
+            sh_w16(us2 + 2u64, 32u16)
+            assert gs_rtl_integer_to_unicode_string(0xBEEFu32, 16u32, us2) == 0i32
+            assert sh_r16(us2) == 8u16 && sh_r16(wbuf2) == 66u16 // 'B'
+            assert gs_rtl_integer_to_char(255u32, 10u32, 8i32, abuf) == 0i32
+            assert sh_r8(abuf) == 50u8 && sh_r8(abuf + 1u64) == 53u8 && sh_r8(abuf + 2u64) == 53u8
+            assert gs_rtl_integer_to_unicode(15u32, 16u32, 4i32, wbuf1) == 0i32
+            assert sh_r16(wbuf1) == 70u16 // 'F'
+
+            // SID / LUID / WNF
+            sh_w64(mem + 672u64, 0x0102_0304_0506_0708u64)
+            gs_rtl_copy_luid(mem + 680u64, mem + 672u64)
+            assert gs_rtl_equal_luid(mem + 672u64, mem + 680u64) == 1u8
+            assert gs_rtl_equal_wnf_change_stamps(7u32, 7u32) == 1u8
+            sh_w8(auth + 5u64, 5u8)
+            assert gs_rtl_initialize_sid(sid1, auth, 2u8) == 0i32
+            assert gs_rtl_valid_sid(sid1) == 1u8
+            assert gs_rtl_length_sid(sid1) == 16u32
+            assert gs_rtl_sub_authority_count_sid(sid1) == sid1 + 1u64
+            let sa0 = gs_rtl_sub_authority_sid(sid1, 0u32)
+            sh_w32(sa0, 32u32)
+            assert gs_rtl_copy_sid(8u32, sid2, sid1) == -1073741789i32
+            assert gs_rtl_copy_sid(16u32, sid2, sid1) == 0i32
+            assert gs_rtl_equal_sid(sid1, sid2) == 1u8
+
+            // RtlGetVersion
+            sh_w32(osver, 276u32)
+            assert gs_rtl_get_version(osver) == 0i32
+            assert sh_r32(osver + 4u64) == 10u32
+            assert sh_r32(osver + 12u64) == 26100u32
+            assert sh_r32(osver + 16u64) == 2u32
+            sh_w32(osver, 100u32)
+            assert gs_rtl_get_version(osver) == -1073741811i32
+        }
+        ShimsTestMem.free(mem)
+    }
+}
+
+test "shims bitmap, bitmapex and interlocked lists" {
+    provide { ShimsTestMem } {
+        let mem = ShimsTestMem.calloc(1u64, 512u64)
+        provide { std.Unsafe } {
+            let bm = mem
+            let bm_buf = mem + 32u64
+            let bm_ex = mem + 64u64
+            let bm_ex_buf = mem + 96u64
+            let bm2 = mem + 128u64
+            let bm2_buf = mem + 160u64
+
+            gs_rtl_init_bitmap(bm, bm_buf, 128u32)
+            gs_rtl_set_bits(bm, 10u32, 30u32)
+            assert gs_rtl_test_bit(bm, 10u32) == 1u8
+            assert gs_rtl_test_bit(bm, 9u32) == 0u8
+            assert gs_rtl_are_bits_set(bm, 10u32, 30u32) == 1u8
+            assert gs_rtl_num_set(bm) == 30u32
+            assert gs_rtl_num_clear(bm) == 98u32
+            assert gs_rtl_num_set_in_range(bm, 28u32, 36u32) == 12u32
+            assert gs_rtl_num_clear_in_range(bm, 0u32, 10u32) == 10u32
+            assert gs_rtl_find_clear_bits_and_set(bm, 4u32, 35u32) == 40u32
+            assert gs_rtl_find_set_bits_and_clear(bm, 4u32, 40u32) == 40u32
+            assert gs_rtl_are_bits_clear(bm, 40u32, 4u32) == 1u8
+            assert gs_rtl_find_set_bits(bm, 4u32, 38u32) == 10u32
+            assert gs_rtl_find_set_bits(bm, 4u32, 36u32) == 36u32
+            gs_rtl_init_bitmap(bm2, bm2_buf, 128u32)
+            gs_rtl_copy_bitmap(bm, bm2, 0u32)
+            assert gs_rtl_num_set(bm2) == 30u32
+
+            gs_rtl_init_bitmap_ex(bm_ex, bm_ex_buf, 128u64)
+            gs_rtl_set_bits_ex(bm_ex, 60u64, 10u64)
+            assert gs_rtl_num_set_ex(bm_ex) == 10u64
+            assert gs_rtl_num_clear_ex(bm_ex) == 118u64
+            assert gs_rtl_are_bits_set_ex(bm_ex, 60u64, 10u64) == 1u8
+            gs_rtl_clear_all_bits_ex(bm_ex)
+            assert gs_rtl_num_set_ex(bm_ex) == 0u64
+            assert gs_rtl_num_set_ulong_ptr(0xF0F0_0000_0000_00FFu64) == 16u64
+
+            // SList + LIST_ENTRY + atomic add
+            let slist = mem + 200u64
+            let n1 = mem + 224u64
+            let n2 = mem + 240u64
+            gs_init_slist_head(slist)
+            assert gs_exp_interlocked_push_slist(slist, n1) == 0u64
+            assert gs_exp_interlocked_push_slist(slist, n2) == n1
+            assert sh_r64(slist) == 2u64
+            assert gs_exp_interlocked_pop_slist(slist) == n2
+            assert gs_exp_interlocked_flush_slist(slist) == n1
+            assert gs_exp_interlocked_pop_slist(slist) == 0u64
+
+            let head = mem + 256u64
+            let l1 = mem + 280u64
+            let l2 = mem + 304u64
+            let lock = mem + 328u64
+            sh_w64(head, head)
+            sh_w64(head + 8u64, head)
+            assert gs_ex_interlocked_insert_head_list(head, l1, lock) == 0u64
+            assert gs_ex_interlocked_insert_tail_list(head, l2, lock) == l1
+            assert gs_ex_interlocked_remove_head_list(head, lock) == l1
+            assert gs_ex_interlocked_remove_head_list(head, lock) == l2
+            assert gs_ex_interlocked_remove_head_list(head, lock) == 0u64
+
+            let sl_head = mem + 336u64
+            assert gs_ex_interlocked_push_entry_list(sl_head, l1, lock) == 0u64
+            assert gs_ex_interlocked_push_entry_list(sl_head, l2, lock) == l1
+            assert gs_ex_interlocked_pop_entry_list(sl_head, lock) == l2
+            assert gs_ex_interlocked_pop_entry_list(sl_head, lock) == l1
+
+            let add32 = mem + 352u64
+            let add64 = mem + 360u64
+            assert gs_ex_interlocked_add_ulong(add32, 7u32, lock) == 0u32
+            assert gs_ex_interlocked_add_ulong(add32, 5u32, lock) == 7u32
+            assert gs_ex_interlocked_add_large_int(add64, 100i64, lock) == 0i64
+            assert gs_ex_interlocked_add_large_int(add64, -20i64, lock) == 100i64
+            assert sh_r64(add64).to_i64() == 80i64
+        }
+        ShimsTestMem.free(mem)
+    }
+}
+
+test "shims registry, MmGetSystemRoutineAddress, queries, probes and Zw dispatch" {
+    assert gs_gen_shim_count() == 450u64
+    assert gs_ret_u8_0() == 0u8
+    assert gs_ret_u16_1() == 1u16
+    assert gs_ke_query_active_proc_count_ex(0u16) == 1u32
+    assert gs_ke_query_active_proc_count_ex(2u16) == 0u32
+    assert gs_ke_query_max_proc_count() == 16u32
+    assert gs_ke_query_max_proc_count_ex(0xFFFFu16) == 16u32
+    assert gs_ke_query_active_processors() == 1u64
+    assert gs_ke_query_time_increment() == 156250u32
+    assert gs_mm_is_address_valid(0x100u64) == 0u8
+    assert gs_mm_is_address_valid(0x1000u64) == 1u8
+    assert gs_mm_is_address_valid(0xFFFF_FFFF_FFFF_FFFFu64) == 0u8
+
+    gs_probe_for_read(0x10000u64, 16u64, 8u32)
+    gs_probe_for_write(0x10000u64, 16u64, 8u32)
+    gs_probe_for_write(0u64, 0u64, 16u32)
+
+    provide { ShimsTestMem } {
+        provide { ShimsTestCtrl } {
+            let mem = ShimsTestMem.calloc(1u64, 256u64)
+            provide { std.Unsafe } {
+                let cstr = mem
+                let us = mem + 64u64
+                let wbuf = mem + 96u64
+                sh_write_cstr(cstr, "ZwCreateFile")
+                assert gs_register_gen_shim(cstr, 0xCAFE_1234u64) == 1u32
+                assert gs_find_gen_shim(cstr) == 0xCAFE_1234u64
+                sh_write_ustr(us, wbuf, "ZwCreateFile")
+                assert gs_mm_get_system_routine_address(us) == 0xCAFE_1234u64
+                sh_write_ustr(us, wbuf, "DoesNotExist")
+                assert gs_mm_get_system_routine_address(us) == 0u64
+                sh_w16(wbuf, 0x00E9u16) // non-ASCII rejected
+                assert gs_mm_get_system_routine_address(us) == 0u64
+
+                // Unbound Zw* returns STATUS_NOT_IMPLEMENTED (0xC0000002)
+                gs_set_zw_dispatch(0u64)
+                assert gs_ZwCreateFile(1u64, 2u64, 3u64, 4u64, 5u64, 6u64) == -1073741822i32
+
+                // Bound Zw* forwards exact SSN and all 6 args
+                gs_set_zw_dispatch(ShimsTestCtrl.mock_zw_fn())
+                assert gs_ZwCreateFile(11u64, 22u64, 33u64, 44u64, 55u64, 66u64) == 0x0000_0103i32
+                assert ShimsTestCtrl.last_zw_ssn() == 0x0055u32
+                assert ShimsTestCtrl.last_zw_arg(0u32) == 11u64
+                assert ShimsTestCtrl.last_zw_arg(5u32) == 66u64
+                assert gs_ZwUpdateWnfStateData(1u64, 0u64, 0u64, 0u64, 0u64, 99u64) == 0x0000_0103i32
+                assert ShimsTestCtrl.last_zw_ssn() == 0x01E1u32
+                assert ShimsTestCtrl.last_zw_arg(5u32) == 99u64
+                gs_set_zw_dispatch(0u64)
+            }
+            ShimsTestMem.free(mem)
+        }
+    }
+}
+
+test "shims ProbeForRead and ProbeForWrite trap on invalid ranges" {
+    provide { std.test.TrapChild } {
+        std.r#test.expect_trap() { probe_for_read_impl(0x10002u64, 4u64, 4u32) }
+        std.r#test.expect_trap() { probe_for_read_impl(0x0000_8000_0000_0000u64, 8u64, 1u32) }
+        std.r#test.expect_trap() { probe_for_write_impl(0x7FFE_0000u64, 4u64, 4u32) }
+    }
+}

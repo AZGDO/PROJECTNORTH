@@ -1,0 +1,2909 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Pure-Blood port of blood/rt/wdm_thunks.c (24/24 public C exports + 28/28 inline
+// MS-x64 WDK thunks + 43 autospec data objects + 99 autospec entries + 30 tiny shims
+// + unified O(1) FNV-1a resolver + PE32+ .sys loader & relocator + drop-in KASLR
+// ntoskrnl_blood.exe loader & Phase-0 proofs).
+//
+// Reuses `north_exports.build_default_export_table()` directly (zero duplication of
+// blood/rt/gen_export_index.h), materializing a compact packed-name open-addressing
+// hash index inside hal_bss_thunks_ptr() once so lookups are O(1) with 0 stack bloat.
+//
+// Slab offset map inside hal_bss_thunks_ptr() (0x200000 bytes = 2 MiB, 4096-aligned):
+//   0x000000..0x000200  Scalars & counters
+//   0x000200..0x000210  g_dn_slist_head (16 B, aligned 16)
+//   0x000210..0x000610  g_dn_slist_nodes[4][16] (16 B each)
+//   0x000610..0x000810  g_dn_final_ids[4][16] (8 B each)
+//   0x000810..0x000960  g_drv_obj[0x150] (aligned 16)
+//   0x000960..0x0009C0  g_drv_ext[0x60] (aligned 16)
+//   0x0009C0..0x000B10  g_dev_obj[0x150] (aligned 16)
+//   0x000B10..0x000BE0  g_irp[0xD0] (aligned 16)
+//   0x000BE0..0x000BF0  g_reg_path (16 B WdkUnicodeString)
+//   0x000BF0..0x000C20  g_reg_path_chars[20] (UTF-16LE "\\Registry\\NorthTest\0")
+//   0x000C20..0x000D20  ext_ptr_tables[16] { ptr: u64, count: u64 }
+//   0x000D20..0x000E20  scratch slots (entry_va, image_size, out_b1/b2, pdata_sz, arr[8], key)
+//   0x000E20..0x000F20  g_smp_slist_head (16 B) + misc flex proof scratch (240 B)
+//   0x001000..0x002000  g_dev_ext[4096]
+//   0x002000..0x00A000  g_wdm_pool[32768]
+//   0x00A000..0x00C800  g_as_data_* (43 symbols, 10240 B exact)
+//   0x00D000..0x00DC00  g_ci_entries[128] (24 B: name_ptr, inline_addr, safe_kind, pad[7])
+//   0x00DC00..0x00DD00  g_ci_hash[256] (u8)
+//   0x00DD00..0x011D00  g_flex_exports_hash[8192] (u16)
+//   0x012000..0x022000  g_rt_shim_entries[2048] (32 B: name_ptr, addr, target_ptr, is_gen_only)
+//   0x022000..0x024000  g_rt_shim_hash[4096] (u16)
+//   0x024000..0x034000  g_drv_arena[65536] (aligned 4096)
+//   0x034000..0x044000  g_drv_arena2[65536] (aligned 4096)
+//   0x044000..0x054000  g_drv_arena3[65536] (aligned 4096)
+//   0x054000..0x094000  g_real_drv_arena[262144] (aligned 4096)
+//   0x094000..0x114000  g_sys_raw_buf[524288] (aligned 4096)
+//   0x114000..0x12C000  catalog packed names (96 KiB, NUL-terminated ASCII from north_exports)
+//   0x12C000..0x134000  catalog hash slots (8192 * 4 B = 32 KiB; u32 byte_off, 0xFFFFFFFF=empty)
+//   0x134000..0x200000  816 KiB headroom
+
+namespace north_boot
+
+// ---------- External leaves used by rt_thunks_pure ----------
+
+priv extern service ThkBss {
+    fn thunks_ptr() -> u64 = "hal_bss_thunks_ptr";
+}
+
+priv extern service ThkAtm {
+    fn fence() = "hal_atm_fence";
+    fn load_8(addr: u64) -> u8 = "hal_atm_load_8";
+    fn load_16(addr: u64) -> u16 = "hal_atm_load_16";
+    fn load_32(addr: u64) -> u32 = "hal_atm_load_32";
+    fn load_64(addr: u64) -> u64 = "hal_atm_load_64";
+    fn store_8(addr: u64, val: u8) = "hal_atm_store_8";
+    fn store_16(addr: u64, val: u16) = "hal_atm_store_16";
+    fn store_32(addr: u64, val: u32) = "hal_atm_store_32";
+    fn store_64(addr: u64, val: u64) = "hal_atm_store_64";
+    fn cas_32(addr: u64, expected: u32, desired: u32) -> u32 = "hal_atm_cas_32";
+    fn add_32(addr: u64, val: u32) -> u32 = "hal_atm_add_32";
+    fn add_64(addr: u64, val: u64) -> u64 = "hal_atm_add_64";
+    fn or_32(addr: u64, val: u32) -> u32 = "hal_atm_or_32";
+}
+
+priv extern service ThkAsm {
+    fn pause() = "hal_asm_pause";
+    fn rdtsc() -> u64 = "hal_asm_rdtsc";
+    fn sym_addr(id: u32) -> u64 = "hal_asm_sym_addr";
+}
+
+priv extern service ThkCall {
+    fn call2(fn_ptr: u64, a0: u64, a1: u64) -> u64 = "hal_call2";
+    fn call1(fn_ptr: u64, a0: u64) -> u64 = "hal_call1";
+    fn call6(fn_ptr: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64 = "hal_call6";
+}
+
+priv extern service ThkMem {
+    fn memcpy(dst: u64, src: u64, n: u64) -> u64 = "memcpy";
+    fn memset(dst: u64, c: i32, n: u64) -> u64 = "memset";
+    fn memcmp(a: u64, b: u64, n: u64) -> i32 = "memcmp";
+}
+
+// Reuses hal_* exports (implemented in rt_hal_pure.blood or hal_x64.c).
+priv extern service ThkHal {
+    fn serial_write_cstr(s: u64) = "hal_serial_write_cstr";
+    fn serial_write_hex64(v: u64) = "hal_serial_write_hex64";
+    fn serial_write_dec64(v: u64) = "hal_serial_write_dec64";
+    fn read_gs_base() -> u64 = "hal_read_gs_base";
+    fn rdmsr(msr: u32) -> u64 = "hal_rdmsr";
+    fn wrmsr(msr: u32, val: u64) = "hal_wrmsr";
+    fn get_boot_thread_addr(cpu_id: u32) -> u64 = "hal_get_boot_thread_addr";
+    fn get_boot_process_addr() -> u64 = "hal_get_boot_process_addr";
+    fn phys_alloc_contiguous(bytes: u64) -> u64 = "hal_phys_alloc_contiguous";
+    fn phys_free_bytes() -> u64 = "hal_phys_free_bytes";
+    fn cr3_map_range(va: u64, pa: u64, size: u64, flags: u64) -> u64 = "hal_cr3_map_range";
+    fn cr3_virt_to_phys(va: u64) -> u64 = "hal_cr3_virt_to_phys";
+    fn set_pf_handler(fn_ptr: u64) = "hal_set_pf_handler";
+    fn smp_get_online_count() -> u64 = "hal_smp_get_online_count";
+    fn smp_run_flex_all_cpus(fn_ptr: u64) -> u64 = "hal_smp_run_flex_all_cpus";
+    fn flex_data_window_count() -> u64 = "hal_flex_data_window_count";
+    fn flex_addr_is_mapped(addr: u64) -> u64 = "hal_flex_addr_is_mapped";
+    fn flex_load_u8(addr: u64) -> u8 = "hal_flex_load_u8";
+    fn flex_load_u16(addr: u64) -> u16 = "hal_flex_load_u16";
+    fn flex_load_u32(addr: u64) -> u32 = "hal_flex_load_u32";
+    fn flex_store_u8(addr: u64, val: u8) = "hal_flex_store_u8";
+    fn flex_store_u16(addr: u64, val: u16) = "hal_flex_store_u16";
+    fn flex_store_u32(addr: u64, val: u32) = "hal_flex_store_u32";
+    fn flex_store_u64(addr: u64, val: u64) = "hal_flex_store_u64";
+    fn flex_get_trap_count() -> u64 = "hal_flex_get_trap_count";
+    fn flex_phase0_get_native_hooks(hooks_out: u64) = "hal_flex_phase0_get_native_hooks";
+    fn flex_phase0_sandbox_enter(kpcr_va: u64, kgdt_va: u64, kidt_va: u64) = "hal_flex_phase0_sandbox_enter";
+    fn flex_phase0_sandbox_leave() = "hal_flex_phase0_sandbox_leave";
+    fn flex_phase0_get_msr(msr: u32, was_written_out: u64) -> u64 = "hal_flex_phase0_get_msr";
+}
+
+// ---------- Symbol IDs for hal_asm_sym_addr(id) (thunks range 100..170) ----------
+const WSYM_CHKSTK: u32                  = 100u32 // north_chkstk_probe in hal_stubs.S
+const WSYM_TK_BASE: u32                 = 101u32 // 101..128: nb_tk_* (28 inline thunks)
+const WSYM_FT_BASE: u32                 = 130u32 // 130..138: nb_ft_ret_* (9 tiny shims)
+const WSYM_AS_BASE: u32                 = 140u32 // 140..162: nb_as_* (23 autospec handlers)
+const WSYM_DN_SMP_WORKER: u32           = 164u32 // nb_wdm_dn_smp_stress_worker
+const WSYM_DN_CMP_CB: u32               = 165u32 // nb_wdm_dn_native_cmp_cb
+const WSYM_DN_P0_PF: u32                = 166u32 // nb_wdm_dn_p0_pf_handler
+
+// ---------- Slab Offsets & Constants (hal_bss_thunks_ptr() = 2 MiB) ----------
+
+const WDM_POOL_MAGIC: u32     = 0x57444D50u32 // "WDMP"
+const WDM_POOL_SIZE: u64      = 32768u64
+const WDM_DEV_EXT_SIZE: u64   = 4096u64
+const WDM_DRV_ARENA_SIZE: u64 = 65536u64
+const WDM_REAL_DRV_SIZE: u64  = 262144u64
+const WDM_SYS_RAW_SIZE: u64   = 524288u64
+const FLEX_BMETA_MAGIC: u32   = 0x444C424Eu32 // "NBLD"
+
+const FLEX_HASH_SLOTS: u32    = 8192u32
+const FLEX_HASH_MASK: u32     = 8191u32
+const FLEX_HASH_MAX_LOAD: u64 = 6144u64
+const RT_CI_MAX: u32          = 128u32
+const RT_CI_SLOTS: u32        = 256u32
+const RT_CI_MASK: u32         = 255u32
+const RT_SHIM_MAX: u32        = 2048u32
+const RT_SHIM_SLOTS: u32      = 4096u32
+const RT_SHIM_MASK: u32       = 4095u32
+const CAT_NAMES_CAP: u64      = 98304u64 // 96 KiB
+const CAT_SLOTS: u32          = 8192u32
+const CAT_MASK: u32           = 8191u32
+const EXT_PTR_TBL_MAX: u32    = 16u32
+
+const T_TOTAL_C_EXP: u64      = 0x000u64
+const T_FLEX_EXP_TBL: u64     = 0x008u64
+const T_FLEX_EXP_CNT: u64     = 0x010u64
+const T_FLEX_ORD_TBL: u64     = 0x018u64
+const T_FLEX_ORD_CNT: u64     = 0x020u64
+const T_FLEX_SORT_CHK: u64    = 0x028u64
+const T_FLEX_SORTED: u64      = 0x030u64
+const T_FLEX_HASH_ST: u64     = 0x038u64 // u32
+const T_RESOLVER_ST: u64      = 0x03Cu64 // u32
+const T_FLEX_DRV_BINDS: u64   = 0x040u64
+const T_FLEX_ORD_BINDS: u64   = 0x048u64
+const T_FLEX_TOT_IMPS: u64    = 0x050u64
+const T_POOL_POS: u64         = 0x058u64
+const T_CREATE_CNT: u64       = 0x060u64
+const T_DELETE_CNT: u64       = 0x068u64
+const T_COMPLETE_CNT: u64     = 0x070u64
+const T_POOL_ALLOC_CNT: u64   = 0x078u64
+const T_POOL_FREE_CNT: u64    = 0x080u64
+const T_POOL_BAD_FREE: u64    = 0x088u64
+const T_SPIN_LOCKS: u64       = 0x090u64
+const T_EVENT_SETS: u64       = 0x098u64
+const T_MUTEX_OPS: u64        = 0x0A0u64
+const T_PAGE_LOCK_DEPTH: u64  = 0x0A8u64
+const T_SEC_APPLIED: u64      = 0x0B0u64
+const T_CANCEL_LOCKS: u64     = 0x0B8u64
+const T_CANCEL_LOCKED: u64    = 0x0C0u64
+const T_PAGE_ENTIRE_CNT: u64  = 0x0C8u64
+const T_LAST_DEV_TYPE: u64    = 0x0D0u64 // u32
+const T_LAST_DEV_NLEN: u64    = 0x0D4u64 // u32
+const T_PAGE_LOCK_TOK: u64    = 0x0D8u64 // u8
+const T_STAGED_PA: u64        = 0x0E0u64
+const T_STAGED_LEN: u64       = 0x0E8u64
+const T_DN_SMP_EXP: u64       = 0x0F0u64 // u32
+const T_DN_SMP_ARR: u64       = 0x0F4u64 // u32
+const T_DN_SMP_MASK: u64      = 0x0F8u64 // u32
+const T_DN_PF_ACT: u64        = 0x0FCu64 // u32
+const T_DN_DP_PAGES: u64      = 0x100u64 // u32
+const T_DN_CB_CALLS: u64      = 0x104u64 // u32
+const T_DN_CB_REOK: u64       = 0x108u64 // u32
+const T_DN_CRC_OPS: u64       = 0x110u64
+const T_DN_SLIST_OPS: u64     = 0x118u64
+const T_DN_FN_CRC: u64        = 0x120u64
+const T_DN_FN_MSB: u64        = 0x128u64
+const T_DN_FN_SUITE: u64      = 0x130u64
+const T_DN_FN_PROCNUM: u64    = 0x138u64
+const T_DN_FN_SPUSH: u64      = 0x140u64
+const T_DN_FN_SPOP: u64       = 0x148u64
+const T_DN_CB_SUITE: u64      = 0x150u64
+const T_DN_CB_MSB: u64        = 0x158u64
+const T_CI_CNT: u64           = 0x160u64 // u32
+const T_SHIM_CNT: u64         = 0x164u64 // u32
+const T_CAT_INITED: u64       = 0x168u64 // u32
+const T_EXT_PTR_CNT: u64      = 0x16Cu64 // u32
+const T_EXT_GEN_PTR: u64      = 0x170u64
+const T_EXT_GEN_CNT: u64      = 0x178u64
+const T_CAT_NAMES_USED: u64   = 0x180u64 // u64
+const T_CAT_COUNT: u64        = 0x188u64 // u32
+
+const OFF_DN_SLIST_HEAD: u64  = 0x000200u64 // 16 B
+const OFF_DN_SLIST_NODES: u64 = 0x000210u64 // 4*16*16 = 1024 B
+const OFF_DN_FINAL_IDS: u64   = 0x000610u64 // 4*16*8 = 512 B
+const OFF_DRV_OBJ: u64        = 0x000810u64 // 0x150
+const OFF_DRV_EXT: u64        = 0x000960u64 // 0x60
+const OFF_DEV_OBJ: u64        = 0x0009C0u64 // 0x150
+const OFF_IRP: u64            = 0x000B10u64 // 0xD0
+const OFF_REG_PATH: u64       = 0x000BE0u64 // 16 B
+const OFF_REG_CHARS: u64      = 0x000BF0u64 // 40 B
+const OFF_EXT_PTR_TBLS: u64   = 0x000C20u64 // 16 * 16 = 256 B
+const OFF_THK_SCRATCH: u64    = 0x000D20u64 // 256 B
+const OFF_DEV_EXT: u64        = 0x001000u64 // 4096 B
+const OFF_WDM_POOL: u64       = 0x002000u64 // 32768 B
+const OFF_AS_DATA: u64        = 0x00A000u64 // 10240 B exact (43 objects)
+const OFF_CI_ENTRIES: u64     = 0x00D000u64 // 128 * 24 = 3072 B
+const OFF_CI_HASH: u64        = 0x00DC00u64 // 256 B
+const OFF_FLEX_EXP_HASH: u64  = 0x00DD00u64 // 8192 * 2 = 16384 B
+const OFF_SHIM_ENTRIES: u64   = 0x012000u64 // 2048 * 32 = 65536 B
+const OFF_SHIM_HASH: u64      = 0x022000u64 // 4096 * 2 = 8192 B
+const OFF_DRV_ARENA: u64      = 0x024000u64 // 65536 B
+const OFF_DRV_ARENA2: u64     = 0x034000u64 // 65536 B
+const OFF_DRV_ARENA3: u64     = 0x044000u64 // 65536 B
+const OFF_REAL_ARENA: u64     = 0x054000u64 // 262144 B
+const OFF_SYS_RAW_BUF: u64    = 0x094000u64 // 524288 B
+const OFF_CAT_NAMES: u64      = 0x114000u64 // 98304 B
+const OFF_CAT_SLOTS: u64      = 0x12C000u64 // 8192 * 4 = 32768 B
+const OFF_DN_TEST_BUF: u64    = 0x134000u64 // 1024 B scratch for drop-in Unicode/BitMap/Time checks
+
+// ---------- Low-level memory & ASCII / FNV-1a helpers ----------
+
+@overflow(wrap)
+priv fn tb() -> u64 needs { ThkBss } { ThkBss.thunks_ptr() }
+
+@overflow(wrap)
+priv fn tr8(addr: u64) -> u8 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(addr); p.read()
+}
+@overflow(wrap)
+priv fn tr16(addr: u64) -> u16 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u16> = std.ffi.Ptr.from_raw(addr); p.read()
+}
+@overflow(wrap)
+priv fn tr32(addr: u64) -> u32 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(addr); p.read()
+}
+@overflow(wrap)
+priv fn tr64(addr: u64) -> u64 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(addr); p.read()
+}
+@overflow(wrap)
+priv fn tw8(addr: u64, v: u8) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(addr); p.write(v)
+}
+@overflow(wrap)
+priv fn tw16(addr: u64, v: u16) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(addr); p.write(v)
+}
+@overflow(wrap)
+priv fn tw32(addr: u64, v: u32) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(addr); p.write(v)
+}
+@overflow(wrap)
+priv fn tw64(addr: u64, v: u64) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(addr); p.write(v)
+}
+
+@overflow(wrap)
+priv fn le_u16(p: u64) -> u16 needs { std.Unsafe } {
+    tr8(p).to_u16() | (tr8(p + 1u64).to_u16() << 8u16)
+}
+@overflow(wrap)
+priv fn le_u32(p: u64) -> u32 needs { std.Unsafe } {
+    tr8(p).to_u32()
+        | (tr8(p + 1u64).to_u32() << 8u32)
+        | (tr8(p + 2u64).to_u32() << 16u32)
+        | (tr8(p + 3u64).to_u32() << 24u32)
+}
+@overflow(wrap)
+priv fn le_u64(p: u64) -> u64 needs { std.Unsafe } {
+    le_u32(p).to_u64() | (le_u32(p + 4u64).to_u64() << 32u32)
+}
+
+@overflow(wrap)
+priv fn ascii_lo(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+}
+
+@overflow(wrap)
+priv fn ascii_eq_cs(a: u64, b: u64) -> bool needs { std.Unsafe } {
+    if a == 0u64 || b == 0u64 { return a == b }
+    let i: u64 = 0u64
+    loop {
+        let ca = tr8(a + i)
+        let cb = tr8(b + i)
+        if ca != cb { return false }
+        if ca == 0u8 { return true }
+        i = i + 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn ascii_eq_ci(a: u64, b: u64) -> bool needs { std.Unsafe } {
+    if a == 0u64 || b == 0u64 { return a == b }
+    let i: u64 = 0u64
+    loop {
+        let ca = ascii_lo(tr8(a + i))
+        let cb = ascii_lo(tr8(b + i))
+        if ca != cb { return false }
+        if ca == 0u8 { return true }
+        i = i + 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn ascii_cmp_ci(a: u64, b: u64) -> i32 needs { std.Unsafe } {
+    let i: u64 = 0u64
+    loop {
+        let ca = ascii_lo(tr8(a + i))
+        let cb = ascii_lo(tr8(b + i))
+        if ca != cb { return if ca < cb { -1i32 } else { 1i32 } }
+        if ca == 0u8 { return 0i32 }
+        i = i + 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn fnv1a_cs(s: u64) -> u32 needs { std.Unsafe } {
+    let h: u32 = 0x811C9DC5u32
+    let i: u64 = 0u64
+    loop {
+        let c = tr8(s + i)
+        if c == 0u8 { break }
+        h = (h ^ c.to_u32()) * 0x01000193u32
+        i = i + 1u64
+    }
+    h = h ^ (h >> 16u32)
+    h = h * 0x7FEB352Du32
+    h ^ (h >> 15u32)
+}
+
+@overflow(wrap)
+priv fn fnv1a_ci(s: u64) -> u32 needs { std.Unsafe } {
+    let h: u32 = 0x811C9DC5u32
+    let i: u64 = 0u64
+    loop {
+        let c = tr8(s + i)
+        if c == 0u8 { break }
+        h = (h ^ ascii_lo(c).to_u32()) * 0x01000193u32
+        i = i + 1u64
+    }
+    h = h ^ (h >> 16u32)
+    h = h * 0x7FEB352Du32
+    h ^ (h >> 15u32)
+}
+
+// ---------- O(1) Catalog Index backed by north_exports (replaces gen_export_index.h) ----------
+
+@overflow(wrap)
+priv fn catalog_ensure_init() needs { ThkAtm, ThkBss, ThkMem, std.Unsafe } {
+    let base = tb()
+    if ThkAtm.load_32(base + T_CAT_INITED) != 0u32 { return }
+    let names_dst = base + OFF_CAT_NAMES
+    let slots = base + OFF_CAT_SLOTS
+    let s: u32 = 0u32
+    while s < CAT_SLOTS { tw32(slots + s.to_u64() * 4u64, 0xFFFFFFFFu32); s = s + 1u32 }
+
+    let tbl = north_exports.build_default_export_table()
+    let used: u64 = 0u64
+    let cnt = tbl.count.to_u64()
+    let idx: u64 = 0u64
+    while idx < cnt {
+        let ent = tbl.entries[idx]
+        if ent.in_use {
+            let nlen = ent.name_len.to_u64()
+            if nlen > 0u64 && (used + nlen + 1u64) <= CAT_NAMES_CAP {
+                let start_off = used
+                let k: u64 = 0u64
+                let h: u32 = 0x811C9DC5u32
+                while k < nlen {
+                    let ch = ent.name[k]
+                    tw8(names_dst + used + k, ch)
+                    h = (h ^ ch.to_u32()) * 0x01000193u32
+                    k = k + 1u64
+                }
+                tw8(names_dst + used + nlen, 0u8)
+                used = used + nlen + 1u64
+                h = h ^ (h >> 16u32)
+                h = h * 0x7FEB352Du32
+                h = h ^ (h >> 15u32)
+                let pos = h & CAT_MASK
+                let step: u32 = 0u32
+                while step < CAT_SLOTS {
+                    let slot_addr = slots + ((pos + step) & CAT_MASK).to_u64() * 4u64
+                    let cur = tr32(slot_addr)
+                    if cur == 0xFFFFFFFFu32 {
+                        tw32(slot_addr, start_off.to_u32())
+                        break
+                    }
+                    if ascii_eq_cs(names_dst + cur.to_u64(), names_dst + start_off) { break }
+                    step = step + 1u32
+                }
+            }
+        }
+        idx = idx + 1u64
+    }
+    tw64(base + T_CAT_NAMES_USED, used)
+    tw32(base + T_CAT_COUNT, tbl.count)
+    ThkAtm.store_32(base + T_CAT_INITED, 1u32)
+}
+
+@overflow(wrap)
+priv fn catalog_find(name_ptr: u64) -> i32 needs { ThkAtm, ThkBss, ThkMem, std.Unsafe } {
+    if name_ptr == 0u64 { return -1i32 }
+    catalog_ensure_init()
+    let base = tb()
+    let names = base + OFF_CAT_NAMES
+    let slots = base + OFF_CAT_SLOTS
+    let h = fnv1a_cs(name_ptr)
+    let pos = h & CAT_MASK
+    let step: u32 = 0u32
+    while step < CAT_SLOTS {
+        let cur = tr32(slots + ((pos + step) & CAT_MASK).to_u64() * 4u64)
+        if cur == 0xFFFFFFFFu32 { return -1i32 }
+        if ascii_eq_cs(names + cur.to_u64(), name_ptr) { return cur.to_i32() }
+        step = step + 1u32
+    }
+    -1i32
+}
+
+// ---------- 43 Autospec Data Globals (exact offsets in OFF_AS_DATA, 10240 B) ----------
+
+priv fn as_data_offset(idx: u32) -> u64 {
+    if idx == 0u32  { 0x0000u64 } else if idx == 1u32  { 0x0040u64 }
+    else if idx == 2u32  { 0x0048u64 } else if idx == 3u32  { 0x0050u64 }
+    else if idx == 4u32  { 0x0058u64 } else if idx == 5u32  { 0x0078u64 }
+    else if idx == 6u32  { 0x0080u64 } else if idx == 7u32  { 0x0088u64 }
+    else if idx == 8u32  { 0x0190u64 } else if idx == 9u32  { 0x0198u64 }
+    else if idx == 10u32 { 0x01A0u64 } else if idx == 11u32 { 0x0280u64 }
+    else if idx == 12u32 { 0x0338u64 } else if idx == 13u32 { 0x0378u64 }
+    else if idx == 14u32 { 0x03B8u64 } else if idx == 15u32 { 0x03C0u64 }
+    else if idx == 16u32 { 0x0400u64 } else if idx == 17u32 { 0x0440u64 }
+    else if idx == 18u32 { 0x0468u64 } else if idx == 19u32 { 0x0480u64 }
+    else if idx == 20u32 { 0x04C0u64 } else if idx == 21u32 { 0x0500u64 }
+    else if idx == 22u32 { 0x0510u64 } else if idx == 23u32 { 0x0518u64 }
+    else if idx == 24u32 { 0x0F28u64 } else if idx == 25u32 { 0x1228u64 }
+    else if idx == 26u32 { 0x1230u64 } else if idx == 27u32 { 0x1270u64 }
+    else if idx == 28u32 { 0x1440u64 } else if idx == 29u32 { 0x1480u64 }
+    else if idx == 30u32 { 0x2158u64 } else if idx == 31u32 { 0x2178u64 }
+    else if idx == 32u32 { 0x21A8u64 } else if idx == 33u32 { 0x21E0u64 }
+    else if idx == 34u32 { 0x22A8u64 } else if idx == 35u32 { 0x2378u64 }
+    else if idx == 36u32 { 0x23F0u64 } else if idx == 37u32 { 0x2430u64 }
+    else if idx == 38u32 { 0x2440u64 } else if idx == 39u32 { 0x24D8u64 }
+    else if idx == 40u32 { 0x25C0u64 } else if idx == 41u32 { 0x27B8u64 }
+    else { 0x27C0u64 }
+}
+
+@export("hal_wdm_as_data_ptr")
+@overflow(wrap)
+pub fn hal_wdm_as_data_ptr_exp(idx: u32) -> u64 {
+    if idx >= 43u32 { return 0u64 }
+    provide { ThkBss } { tb() + OFF_AS_DATA + as_data_offset(idx) }
+}
+
+// ---------- 28 Pure-Blood MS-x64 Inline WDK Thunks (`nb_tk_*`) ----------
+
+@overflow(wrap)
+priv fn tk_init_unicode_string(dest: u64, src: u64) needs { std.Unsafe } {
+    if dest == 0u64 { return }
+    if src == 0u64 {
+        tw16(dest + 0u64, 0u16); tw16(dest + 2u64, 0u16); tw32(dest + 4u64, 0u32); tw64(dest + 8u64, 0u64)
+        return
+    }
+    let n: u32 = 0u32
+    while n < 256u32 && tr16(src + n.to_u64() * 2u64) != 0u16 { n = n + 1u32 }
+    tw16(dest + 0u64, (n * 2u32).to_u16())
+    tw16(dest + 2u64, ((n + 1u32) * 2u32).to_u16())
+    tw32(dest + 4u64, 0u32)
+    tw64(dest + 8u64, src)
+}
+
+@export("nb_tk_RtlInitUnicodeString")
+@overflow(wrap)
+pub fn nb_tk_rtl_init_unicode_string(dest: u64, src: u64) {
+    provide { std.Unsafe } { tk_init_unicode_string(dest, src) }
+}
+
+@export("nb_tk_IoCreateDevice")
+@overflow(wrap)
+pub fn nb_tk_io_create_device(drv_obj: u64, dev_ext_sz: u32, dev_name: u64, dev_type: u32, chars: u32, excl: u8, out_dev: u64) -> i32 {
+    let _ = chars; let _ = excl
+    if drv_obj == 0u64 || out_dev == 0u64 { return -1073741811i32 } // 0xC000000D
+    if dev_ext_sz.to_u64() > WDM_DEV_EXT_SIZE { return -1073741670i32 } // 0xC000009A
+    provide { ThkBss, ThkMem, std.Unsafe } {
+        let base = tb()
+        let dev_obj = base + OFF_DEV_OBJ
+        let dev_ext = base + OFF_DEV_EXT
+        let _ = ThkMem.memset(dev_obj, 0i32, 0x150u64)
+        if dev_ext_sz > 0u32 { let _ = ThkMem.memset(dev_ext, 0i32, dev_ext_sz.to_u64()) }
+        tw16(dev_obj + 0x00u64, 3u16)
+        tw16(dev_obj + 0x02u64, 0x150u16)
+        tw64(dev_obj + 0x08u64, drv_obj)
+        tw64(dev_obj + 0x40u64, if dev_ext_sz > 0u32 { dev_ext } else { 0u64 })
+        tw32(dev_obj + 0x48u64, dev_type)
+        tw8(dev_obj + 0x4Cu64, 1u8)
+        tw64(drv_obj + 0x08u64, dev_obj)
+        tw64(out_dev, dev_obj)
+        tw32(base + T_LAST_DEV_TYPE, dev_type)
+        tw32(base + T_LAST_DEV_NLEN, if dev_name != 0u64 { tr16(dev_name).to_u32() } else { 0u32 })
+        tw64(base + T_CREATE_CNT, tr64(base + T_CREATE_CNT) + 1u64)
+        0i32
+    }
+}
+
+@export("nb_tk_IoDeleteDevice")
+@overflow(wrap)
+pub fn nb_tk_io_delete_device(dev_obj: u64) {
+    if dev_obj == 0u64 { return }
+    provide { ThkBss, std.Unsafe } { let b = tb(); tw64(b + T_DELETE_CNT, tr64(b + T_DELETE_CNT) + 1u64) }
+}
+
+@export("nb_tk_IofCompleteRequest")
+@overflow(wrap)
+pub fn nb_tk_iof_complete_request(irp: u64, boost: i8) {
+    let _ = irp; let _ = boost
+    provide { ThkBss, std.Unsafe } { let b = tb(); tw64(b + T_COMPLETE_CNT, tr64(b + T_COMPLETE_CNT) + 1u64) }
+}
+
+@export("nb_tk_KeInitializeSpinLock")
+@overflow(wrap)
+pub fn nb_tk_ke_init_spinlock(lock: u64) {
+    if lock != 0u64 { provide { std.Unsafe } { tw64(lock, 0u64) } }
+}
+
+@export("nb_tk_KeAcquireSpinLockRaiseToDpc")
+@overflow(wrap)
+pub fn nb_tk_ke_acquire_spinlock(lock: u64) -> u8 {
+    provide { ThkBss, std.Unsafe } {
+        if lock != 0u64 { tw64(lock, 1u64) }
+        let b = tb(); tw64(b + T_SPIN_LOCKS, tr64(b + T_SPIN_LOCKS) + 1u64)
+        0u8
+    }
+}
+
+@export("nb_tk_KeReleaseSpinLock")
+@overflow(wrap)
+pub fn nb_tk_ke_release_spinlock(lock: u64, irql: u8) {
+    let _ = irql
+    if lock != 0u64 { provide { std.Unsafe } { tw64(lock, 0u64) } }
+}
+
+@export("nb_tk_KeInitializeEvent")
+@overflow(wrap)
+pub fn nb_tk_ke_init_event(ev: u64, ty: i32, state: u8) {
+    if ev == 0u64 { return }
+    provide { ThkMem, std.Unsafe } {
+        let _ = ThkMem.memset(ev, 0i32, 24u64)
+        tw8(ev, ty.to_u8())
+        tw32(ev + 4u64, if state != 0u8 { 1u32 } else { 0u32 })
+    }
+}
+
+@export("nb_tk_KeSetEvent")
+@overflow(wrap)
+pub fn nb_tk_ke_set_event(ev: u64, inc: i32, wait: u8) -> i32 {
+    let _ = inc; let _ = wait
+    if ev == 0u64 { return 0i32 }
+    provide { ThkBss, std.Unsafe } {
+        let prev = tr32(ev + 4u64).to_i32()
+        tw32(ev + 4u64, 1u32)
+        let b = tb(); tw64(b + T_EVENT_SETS, tr64(b + T_EVENT_SETS) + 1u64)
+        prev
+    }
+}
+
+@export("nb_tk_ExAcquireFastMutex")
+@overflow(wrap)
+pub fn nb_tk_ex_acquire_fast_mutex(fm: u64) {
+    provide { ThkBss, std.Unsafe } {
+        if fm != 0u64 { tw32(fm, 0u32) }
+        let b = tb(); tw64(b + T_MUTEX_OPS, tr64(b + T_MUTEX_OPS) + 1u64)
+    }
+}
+
+@export("nb_tk_ExReleaseFastMutex")
+@overflow(wrap)
+pub fn nb_tk_ex_release_fast_mutex(fm: u64) {
+    provide { ThkBss, std.Unsafe } {
+        if fm != 0u64 { tw32(fm, 1u32) }
+        let b = tb(); tw64(b + T_MUTEX_OPS, tr64(b + T_MUTEX_OPS) + 1u64)
+    }
+}
+
+@export("nb_tk_ExAllocatePool2")
+@overflow(wrap)
+pub fn nb_tk_ex_allocate_pool2(flags: u64, size: u64, tag: u32) -> u64 {
+    let aligned = (size + 15u64) & 0xFFFFFFFFFFFFFFF0u64
+    if aligned == 0u64 { return 0u64 }
+    provide { ThkBss, ThkMem, std.Unsafe } {
+        let base = tb()
+        let pos = tr64(base + T_POOL_POS)
+        if pos > WDM_POOL_SIZE || (16u64 + aligned) > (WDM_POOL_SIZE - pos) { return 0u64 }
+        let hdr = base + OFF_WDM_POOL + pos
+        tw64(hdr + 0u64, size)
+        tw32(hdr + 8u64, tag)
+        tw32(hdr + 12u64, WDM_POOL_MAGIC)
+        let user = hdr + 16u64
+        tw64(base + T_POOL_POS, pos + 16u64 + aligned)
+        if (flags & 2u64) == 0u64 { let _ = ThkMem.memset(user, 0i32, size) }
+        tw64(base + T_POOL_ALLOC_CNT, tr64(base + T_POOL_ALLOC_CNT) + 1u64)
+        user
+    }
+}
+
+@export("nb_tk_ExFreePoolWithTag")
+@overflow(wrap)
+pub fn nb_tk_ex_free_pool_with_tag(ptr: u64, tag: u32) {
+    if ptr == 0u64 { return }
+    provide { ThkBss, std.Unsafe } {
+        let base = tb()
+        let lo = base + OFF_WDM_POOL + 16u64
+        let hi = base + OFF_WDM_POOL + WDM_POOL_SIZE
+        if ptr < lo || ptr >= hi {
+            tw64(base + T_POOL_BAD_FREE, tr64(base + T_POOL_BAD_FREE) + 1u64)
+            return
+        }
+        let hdr = ptr - 16u64
+        if tr32(hdr + 12u64) != WDM_POOL_MAGIC || (tag != 0u32 && tr32(hdr + 8u64) != tag) {
+            tw64(base + T_POOL_BAD_FREE, tr64(base + T_POOL_BAD_FREE) + 1u64)
+            return
+        }
+        tw32(hdr + 12u64, 0u32)
+        tw64(base + T_POOL_FREE_CNT, tr64(base + T_POOL_FREE_CNT) + 1u64)
+    }
+}
+
+@export("nb_tk_RtlCreateSecurityDescriptor")
+@overflow(wrap)
+pub fn nb_tk_rtl_create_sd(sd: u64, rev: u32) -> i32 {
+    if sd == 0u64 || rev != 1u32 { return -1073741736i32 } // 0xC0000058
+    provide { ThkMem, std.Unsafe } {
+        let _ = ThkMem.memset(sd, 0i32, 40u64)
+        tw8(sd, 1u8)
+        0i32
+    }
+}
+
+@export("nb_tk_MmLockPagableDataSection")
+@overflow(wrap)
+pub fn nb_tk_mm_lock_pagable(addr: u64) -> u64 {
+    let _ = addr
+    provide { ThkBss, std.Unsafe } {
+        let base = tb()
+        tw64(base + T_PAGE_LOCK_DEPTH, tr64(base + T_PAGE_LOCK_DEPTH) + 1u64)
+        tw8(base + T_PAGE_LOCK_TOK, 1u8)
+        base + T_PAGE_LOCK_TOK
+    }
+}
+
+@export("nb_tk_MmUnlockPagableImageSection")
+@overflow(wrap)
+pub fn nb_tk_mm_unlock_pagable(handle: u64) {
+    let _ = handle
+    provide { ThkBss, std.Unsafe } {
+        let base = tb()
+        let d = tr64(base + T_PAGE_LOCK_DEPTH)
+        if d > 0u64 { tw64(base + T_PAGE_LOCK_DEPTH, d - 1u64) }
+    }
+}
+
+@overflow(wrap)
+priv fn tk_len_sid(sid: u64) -> u32 needs { std.Unsafe } {
+    if sid == 0u64 || tr8(sid) != 1u8 || tr8(sid + 1u64) > 15u8 { return 0u32 }
+    8u32 + 4u32 * tr8(sid + 1u64).to_u32()
+}
+
+@export("nb_tk_RtlLengthSid")
+@overflow(wrap)
+pub fn nb_tk_rtl_length_sid(sid: u64) -> u32 {
+    provide { std.Unsafe } { tk_len_sid(sid) }
+}
+
+@export("nb_tk_RtlCreateAcl")
+@overflow(wrap)
+pub fn nb_tk_rtl_create_acl(acl: u64, acl_len: u32, rev: u32) -> i32 {
+    if acl == 0u64 || acl_len < 8u32 || acl_len > 0xFFFFu32 || (rev != 2u32 && rev != 4u32) {
+        return -1073741811i32 // 0xC000000D
+    }
+    provide { ThkMem, std.Unsafe } {
+        let _ = ThkMem.memset(acl, 0i32, acl_len.to_u64())
+        tw8(acl, rev.to_u8())
+        tw16(acl + 2u64, acl_len.to_u16())
+        tw16(acl + 4u64, 0u16)
+        0i32
+    }
+}
+
+@export("nb_tk_RtlAddAccessAllowedAce")
+@overflow(wrap)
+pub fn nb_tk_rtl_add_allowed_ace(acl: u64, ace_rev: u32, mask: u32, sid: u64) -> i32 {
+    if acl == 0u64 || sid == 0u64 || (ace_rev != 2u32 && ace_rev != 4u32) { return -1073741811i32 }
+    provide { ThkMem, std.Unsafe } {
+        let sid_len = tk_len_sid(sid)
+        if sid_len == 0u32 { return -1073741704i32 } // 0xC0000078
+        let acl_sz = tr16(acl + 2u64).to_u32()
+        let ace_cnt = tr16(acl + 4u64)
+        let off: u32 = 8u32
+        let i: u16 = 0u16
+        while i < ace_cnt {
+            if off + 4u32 > acl_sz { return -1073741705i32 } // 0xC0000077
+            let cur_sz = tr16(acl + off.to_u64() + 2u64).to_u32()
+            if cur_sz < 4u32 || off + cur_sz > acl_sz { return -1073741705i32 }
+            off = off + cur_sz
+            i = i + 1u16
+        }
+        let ace_sz = 8u32 + sid_len
+        if ace_sz > 0xFFFFu32 || off + ace_sz > acl_sz { return -1073741671i32 } // 0xC0000099
+        tw8(acl + off.to_u64(), 0u8)
+        tw8(acl + off.to_u64() + 1u64, 0u8)
+        tw16(acl + off.to_u64() + 2u64, ace_sz.to_u16())
+        tw32(acl + off.to_u64() + 4u64, mask)
+        let _ = ThkMem.memcpy(acl + off.to_u64() + 8u64, sid, sid_len.to_u64())
+        tw16(acl + 4u64, ace_cnt + 1u16)
+        0i32
+    }
+}
+
+@export("nb_tk_RtlSetDaclSecurityDescriptor")
+@overflow(wrap)
+pub fn nb_tk_rtl_set_dacl(sd: u64, present: u8, dacl: u64, defaulted: u8) -> i32 {
+    provide { std.Unsafe } {
+        if sd == 0u64 || tr8(sd) != 1u8 { return -1073741736i32 }
+        let ctrl = tr16(sd + 2u64)
+        if present != 0u8 {
+            ctrl = ctrl | 0x0004u16
+            tw64(sd + 32u64, dacl)
+            if defaulted != 0u8 { ctrl = ctrl | 0x0008u16 } else { ctrl = ctrl & 0xFFF7u16 }
+        } else {
+            ctrl = ctrl & 0xFFF3u16
+            tw64(sd + 32u64, 0u64)
+        }
+        tw16(sd + 2u64, ctrl)
+        0i32
+    }
+}
+
+@export("nb_tk_ObSetSecurityObjectByPointer")
+@overflow(wrap)
+pub fn nb_tk_ob_set_security(obj: u64, info: u32, sd: u64) -> i32 {
+    let _ = info
+    if obj == 0u64 || sd == 0u64 { return -1073741811i32 }
+    provide { ThkBss, std.Unsafe } {
+        let b = tb(); tw64(b + T_SEC_APPLIED, tr64(b + T_SEC_APPLIED) + 1u64)
+        0i32
+    }
+}
+
+@export("nb_tk_IoAcquireCancelSpinLock")
+@overflow(wrap)
+pub fn nb_tk_io_acquire_cancel_lock(irql_out: u64) {
+    provide { ThkBss, std.Unsafe } {
+        if irql_out != 0u64 { tw8(irql_out, 0u8) }
+        let b = tb()
+        tw64(b + T_CANCEL_LOCKED, 1u64)
+        tw64(b + T_CANCEL_LOCKS, tr64(b + T_CANCEL_LOCKS) + 1u64)
+    }
+}
+
+@export("nb_tk_IoReleaseCancelSpinLock")
+@overflow(wrap)
+pub fn nb_tk_io_release_cancel_lock(irql: u8) {
+    let _ = irql
+    provide { ThkBss, std.Unsafe } { tw64(tb() + T_CANCEL_LOCKED, 0u64) }
+}
+
+@export("nb_tk_IoGetRequestorSessionId")
+@overflow(wrap)
+pub fn nb_tk_io_get_req_session_id(irp: u64, out_id: u64) -> i32 {
+    if irp == 0u64 || out_id == 0u64 { return -1073741811i32 }
+    provide { std.Unsafe } { tw32(out_id, 0u32); 0i32 }
+}
+
+@export("nb_tk_KeResetEvent")
+@overflow(wrap)
+pub fn nb_tk_ke_reset_event(ev: u64) -> i32 {
+    if ev == 0u64 { return 0i32 }
+    provide { std.Unsafe } {
+        let prev = tr32(ev + 4u64).to_i32()
+        tw32(ev + 4u64, 0u32)
+        prev
+    }
+}
+
+@export("nb_tk_KeReadStateEvent")
+@overflow(wrap)
+pub fn nb_tk_ke_read_state_event(ev: u64) -> i32 {
+    if ev == 0u64 { return 0i32 }
+    provide { std.Unsafe } { tr32(ev + 4u64).to_i32() }
+}
+
+@export("nb_tk_MmPageEntireDriver")
+@overflow(wrap)
+pub fn nb_tk_mm_page_entire_driver(addr: u64) -> u64 {
+    provide { ThkBss, std.Unsafe } {
+        let b = tb(); tw64(b + T_PAGE_ENTIRE_CNT, tr64(b + T_PAGE_ENTIRE_CNT) + 1u64)
+        addr
+    }
+}
+
+@export("nb_tk_ExInitializeFastMutex")
+@overflow(wrap)
+pub fn nb_tk_ex_init_fast_mutex(fm: u64) {
+    if fm == 0u64 { return }
+    provide { ThkMem, std.Unsafe } {
+        let _ = ThkMem.memset(fm, 0i32, 56u64)
+        tw32(fm, 1u32)
+    }
+}
+
+// ---------- O(1) Flex Kernel Export & Ordinal Hash Table ----------
+
+@overflow(wrap)
+priv fn flex_exp_check_sorted() needs { ThkBss, std.Unsafe } {
+    let base = tb()
+    if tr64(base + T_FLEX_SORT_CHK) != 0u64 { return }
+    tw64(base + T_FLEX_SORT_CHK, 1u64)
+    let tbl = tr64(base + T_FLEX_EXP_TBL)
+    let cnt = tr64(base + T_FLEX_EXP_CNT)
+    if tbl == 0u64 || cnt == 0u64 { tw64(base + T_FLEX_SORTED, 0u64); return }
+    let sorted: u64 = 1u64
+    let i: u64 = 0u64
+    while i < cnt {
+        let n = tr64(tbl + i * 24u64)
+        if n == 0u64 { sorted = 0u64; break }
+        if i > 0u64 && ascii_cmp_ci(tr64(tbl + (i - 1u64) * 24u64), n) > 0i32 {
+            sorted = 0u64; break
+        }
+        i = i + 1u64
+    }
+    tw64(base + T_FLEX_SORTED, sorted)
+}
+
+@overflow(wrap)
+priv fn flex_exp_ensure_hash() needs { ThkAtm, ThkBss, std.Unsafe } {
+    let base = tb()
+    if ThkAtm.load_32(base + T_FLEX_HASH_ST) != 0u32 { return }
+    let tbl = tr64(base + T_FLEX_EXP_TBL)
+    let cnt = tr64(base + T_FLEX_EXP_CNT)
+    if tbl == 0u64 || cnt == 0u64 || cnt > FLEX_HASH_MAX_LOAD {
+        ThkAtm.store_32(base + T_FLEX_HASH_ST, 2u32)
+        flex_exp_check_sorted()
+        return
+    }
+    let htbl = base + OFF_FLEX_EXP_HASH
+    let s: u32 = 0u32
+    while s < FLEX_HASH_SLOTS { tw16(htbl + s.to_u64() * 2u64, 0xFFFFu16); s = s + 1u32 }
+    let i: u64 = 0u64
+    while i < cnt {
+        let en = tr64(tbl + i * 24u64)
+        if en != 0u64 {
+            let slot = fnv1a_ci(en) & FLEX_HASH_MASK
+            loop {
+                let cur = tr16(htbl + slot.to_u64() * 2u64)
+                if cur == 0xFFFFu16 {
+                    tw16(htbl + slot.to_u64() * 2u64, i.to_u16())
+                    break
+                }
+                if ascii_eq_ci(tr64(tbl + cur.to_u64() * 24u64), en) { break }
+                slot = (slot + 1u32) & FLEX_HASH_MASK
+            }
+        }
+        i = i + 1u64
+    }
+    ThkAtm.store_32(base + T_FLEX_HASH_ST, 1u32)
+}
+
+@overflow(wrap)
+priv fn find_flex_ordinal_internal(ord: u32) -> u64 needs { ThkBss, std.Unsafe } {
+    let base = tb()
+    let tbl = tr64(base + T_FLEX_ORD_TBL)
+    let cnt = tr64(base + T_FLEX_ORD_CNT)
+    if tbl == 0u64 || cnt == 0u64 { return 0u64 }
+    let lo: u64 = 0u64
+    let hi = cnt
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1u32)
+        let mo = tr32(tbl + mid * 16u64)
+        if mo == ord { return tr64(tbl + mid * 16u64 + 8u64) }
+        if mo < ord { lo = mid + 1u64 } else { hi = mid }
+    }
+    0u64
+}
+
+@overflow(wrap)
+priv fn find_flex_shim_internal(name: u64) -> u64 needs { ThkAtm, ThkBss, std.Unsafe } {
+    if name == 0u64 { return 0u64 }
+    let base = tb()
+    let tbl = tr64(base + T_FLEX_EXP_TBL)
+    let cnt = tr64(base + T_FLEX_EXP_CNT)
+    if tbl == 0u64 || cnt == 0u64 { return 0u64 }
+    flex_exp_ensure_hash()
+    let st = ThkAtm.load_32(base + T_FLEX_HASH_ST)
+    if st == 1u32 {
+        let htbl = base + OFF_FLEX_EXP_HASH
+        let slot = fnv1a_ci(name) & FLEX_HASH_MASK
+        loop {
+            let idx = tr16(htbl + slot.to_u64() * 2u64)
+            if idx == 0xFFFFu16 { return 0u64 }
+            if ascii_eq_ci(tr64(tbl + idx.to_u64() * 24u64), name) {
+                return tr64(tbl + idx.to_u64() * 24u64 + 16u64)
+            }
+            slot = (slot + 1u32) & FLEX_HASH_MASK
+        }
+    }
+    flex_exp_check_sorted()
+    if tr64(base + T_FLEX_SORTED) != 0u64 {
+        let lo: u64 = 0u64
+        let hi = cnt
+        while lo < hi {
+            let mid = lo + ((hi - lo) >> 1u32)
+            let cmp = ascii_cmp_ci(tr64(tbl + mid * 24u64), name)
+            if cmp == 0i32 { return tr64(tbl + mid * 24u64 + 16u64) }
+            if cmp < 0i32 { lo = mid + 1u64 } else { hi = mid }
+        }
+        return 0u64
+    }
+    let i: u64 = 0u64
+    while i < cnt {
+        let en = tr64(tbl + i * 24u64)
+        if en != 0u64 && ascii_eq_ci(en, name) { return tr64(tbl + i * 24u64 + 16u64) }
+        i = i + 1u64
+    }
+    0u64
+}
+
+// ---------- Unified O(1) Runtime Resolver ----------
+
+@overflow(wrap)
+priv fn rt_ci_upsert(name: u64) -> u64 needs { ThkBss, std.Unsafe } {
+    let base = tb()
+    let htbl = base + OFF_CI_HASH
+    let ents = base + OFF_CI_ENTRIES
+    let slot = fnv1a_ci(name) & RT_CI_MASK
+    loop {
+        let idx = tr8(htbl + slot.to_u64())
+        if idx == 0xFFu8 {
+            let cnt = tr32(base + T_CI_CNT)
+            if cnt >= RT_CI_MAX { return 0u64 }
+            tw32(base + T_CI_CNT, cnt + 1u32)
+            let e = ents + cnt.to_u64() * 24u64
+            tw64(e + 0u64, name); tw64(e + 8u64, 0u64); tw64(e + 16u64, 0u64)
+            tw8(htbl + slot.to_u64(), cnt.to_u8())
+            return e
+        }
+        let e = ents + idx.to_u64() * 24u64
+        if ascii_eq_ci(tr64(e), name) { return e }
+        slot = (slot + 1u32) & RT_CI_MASK
+    }
+}
+
+@overflow(wrap)
+priv fn rt_ci_find(name: u64) -> u64 needs { ThkBss, std.Unsafe } {
+    let base = tb()
+    let htbl = base + OFF_CI_HASH
+    let ents = base + OFF_CI_ENTRIES
+    let slot = fnv1a_ci(name) & RT_CI_MASK
+    loop {
+        let idx = tr8(htbl + slot.to_u64())
+        if idx == 0xFFu8 { return 0u64 }
+        let e = ents + idx.to_u64() * 24u64
+        if ascii_eq_ci(tr64(e), name) { return e }
+        slot = (slot + 1u32) & RT_CI_MASK
+    }
+}
+
+@overflow(wrap)
+priv fn rt_shim_insert_unique(name: u64, addr: u64, target: u64, is_gen_only: u8) -> bool needs { ThkBss, std.Unsafe } {
+    if name == 0u64 { return false }
+    let base = tb()
+    let htbl = base + OFF_SHIM_HASH
+    let ents = base + OFF_SHIM_ENTRIES
+    let slot = fnv1a_cs(name) & RT_SHIM_MASK
+    loop {
+        let idx = tr16(htbl + slot.to_u64() * 2u64)
+        if idx == 0xFFFFu16 {
+            let cnt = tr32(base + T_SHIM_CNT)
+            if cnt >= RT_SHIM_MAX { return false }
+            tw32(base + T_SHIM_CNT, cnt + 1u32)
+            let e = ents + cnt.to_u64() * 32u64
+            tw64(e + 0u64, name); tw64(e + 8u64, addr)
+            tw64(e + 16u64, target); tw64(e + 24u64, is_gen_only.to_u64())
+            tw16(htbl + slot.to_u64() * 2u64, cnt.to_u16())
+            return true
+        }
+        let e = ents + idx.to_u64() * 32u64
+        if ascii_eq_cs(tr64(e), name) { return false }
+        slot = (slot + 1u32) & RT_SHIM_MASK
+    }
+}
+
+@overflow(wrap)
+priv fn rt_shim_find(name: u64) -> u64 needs { ThkBss, std.Unsafe } {
+    let base = tb()
+    let htbl = base + OFF_SHIM_HASH
+    let ents = base + OFF_SHIM_ENTRIES
+    let slot = fnv1a_cs(name) & RT_SHIM_MASK
+    loop {
+        let idx = tr16(htbl + slot.to_u64() * 2u64)
+        if idx == 0xFFFFu16 { return 0u64 }
+        let e = ents + idx.to_u64() * 32u64
+        if ascii_eq_cs(tr64(e), name) { return e }
+        slot = (slot + 1u32) & RT_SHIM_MASK
+    }
+}
+
+@overflow(wrap)
+priv fn reg_ci_inline(name: u64, addr: u64) needs { ThkBss, std.Unsafe } {
+    let e = rt_ci_upsert(name)
+    if e != 0u64 { tw64(e + 8u64, addr) }
+}
+
+@overflow(wrap)
+priv fn reg_ci_safe(name: u64, kind: u64) needs { ThkBss, std.Unsafe } {
+    let e = rt_ci_upsert(name)
+    if e != 0u64 && (kind == 1u64 || tr64(e + 16u64) == 0u64) {
+        tw64(e + 16u64, kind)
+    }
+}
+
+@overflow(wrap)
+priv fn reg_as_data(name: u64, idx: u32) -> u64 needs { ThkBss, std.Unsafe } {
+    let addr = tb() + OFF_AS_DATA + as_data_offset(idx)
+    if rt_shim_insert_unique(name, addr, 0u64, 0u8) { 1u64 } else { 0u64 }
+}
+
+@overflow(wrap)
+priv fn reg_as_fn(name: u64, sym_id: u32) -> u64 needs { ThkAsm, ThkBss, std.Unsafe } {
+    if rt_shim_insert_unique(name, ThkAsm.sym_addr(sym_id), 0u64, 0u8) { 1u64 } else { 0u64 }
+}
+
+@overflow(wrap)
+priv fn reg_as_alias(name: u64, target: u64) -> u64 needs { ThkBss, std.Unsafe } {
+    if rt_shim_insert_unique(name, 0u64, target, 0u8) { 1u64 } else { 0u64 }
+}
+
+@overflow(wrap)
+priv fn reg_ft(name: u64, sym_id: u32) -> u64 needs { ThkAsm, ThkBss, std.Unsafe } {
+    if rt_shim_insert_unique(name, ThkAsm.sym_addr(sym_id), 0u64, 0u8) { 1u64 } else { 0u64 }
+}
+
+@overflow(wrap)
+priv fn reg_inline_thunks() needs { ThkAsm, ThkBss, std.Unsafe } {
+    reg_ci_inline(c"RtlInitUnicodeString".as_ptr().to_raw(),         ThkAsm.sym_addr(WSYM_TK_BASE + 0u32))
+    reg_ci_inline(c"IoCreateDevice".as_ptr().to_raw(),               ThkAsm.sym_addr(WSYM_TK_BASE + 1u32))
+    reg_ci_inline(c"IoDeleteDevice".as_ptr().to_raw(),               ThkAsm.sym_addr(WSYM_TK_BASE + 2u32))
+    reg_ci_inline(c"IofCompleteRequest".as_ptr().to_raw(),           ThkAsm.sym_addr(WSYM_TK_BASE + 3u32))
+    reg_ci_inline(c"KeInitializeSpinLock".as_ptr().to_raw(),         ThkAsm.sym_addr(WSYM_TK_BASE + 4u32))
+    reg_ci_inline(c"KeAcquireSpinLockRaiseToDpc".as_ptr().to_raw(),  ThkAsm.sym_addr(WSYM_TK_BASE + 5u32))
+    reg_ci_inline(c"KeReleaseSpinLock".as_ptr().to_raw(),            ThkAsm.sym_addr(WSYM_TK_BASE + 6u32))
+    reg_ci_inline(c"KeInitializeEvent".as_ptr().to_raw(),            ThkAsm.sym_addr(WSYM_TK_BASE + 7u32))
+    reg_ci_inline(c"KeSetEvent".as_ptr().to_raw(),                   ThkAsm.sym_addr(WSYM_TK_BASE + 8u32))
+    reg_ci_inline(c"ExAcquireFastMutex".as_ptr().to_raw(),           ThkAsm.sym_addr(WSYM_TK_BASE + 9u32))
+    reg_ci_inline(c"ExReleaseFastMutex".as_ptr().to_raw(),           ThkAsm.sym_addr(WSYM_TK_BASE + 10u32))
+    reg_ci_inline(c"ExAllocatePool2".as_ptr().to_raw(),              ThkAsm.sym_addr(WSYM_TK_BASE + 11u32))
+    reg_ci_inline(c"ExFreePoolWithTag".as_ptr().to_raw(),            ThkAsm.sym_addr(WSYM_TK_BASE + 12u32))
+    reg_ci_inline(c"RtlCreateSecurityDescriptor".as_ptr().to_raw(),  ThkAsm.sym_addr(WSYM_TK_BASE + 13u32))
+    reg_ci_inline(c"MmLockPagableDataSection".as_ptr().to_raw(),     ThkAsm.sym_addr(WSYM_TK_BASE + 14u32))
+    reg_ci_inline(c"MmUnlockPagableImageSection".as_ptr().to_raw(),  ThkAsm.sym_addr(WSYM_TK_BASE + 15u32))
+    reg_ci_inline(c"RtlLengthSid".as_ptr().to_raw(),                 ThkAsm.sym_addr(WSYM_TK_BASE + 16u32))
+    reg_ci_inline(c"RtlCreateAcl".as_ptr().to_raw(),                 ThkAsm.sym_addr(WSYM_TK_BASE + 17u32))
+    reg_ci_inline(c"RtlAddAccessAllowedAce".as_ptr().to_raw(),       ThkAsm.sym_addr(WSYM_TK_BASE + 18u32))
+    reg_ci_inline(c"RtlSetDaclSecurityDescriptor".as_ptr().to_raw(), ThkAsm.sym_addr(WSYM_TK_BASE + 19u32))
+    reg_ci_inline(c"ObSetSecurityObjectByPointer".as_ptr().to_raw(), ThkAsm.sym_addr(WSYM_TK_BASE + 20u32))
+    reg_ci_inline(c"IoAcquireCancelSpinLock".as_ptr().to_raw(),      ThkAsm.sym_addr(WSYM_TK_BASE + 21u32))
+    reg_ci_inline(c"IoReleaseCancelSpinLock".as_ptr().to_raw(),      ThkAsm.sym_addr(WSYM_TK_BASE + 22u32))
+    reg_ci_inline(c"IoGetRequestorSessionId".as_ptr().to_raw(),      ThkAsm.sym_addr(WSYM_TK_BASE + 23u32))
+    reg_ci_inline(c"KeResetEvent".as_ptr().to_raw(),                 ThkAsm.sym_addr(WSYM_TK_BASE + 24u32))
+    reg_ci_inline(c"KeReadStateEvent".as_ptr().to_raw(),             ThkAsm.sym_addr(WSYM_TK_BASE + 25u32))
+    reg_ci_inline(c"MmPageEntireDriver".as_ptr().to_raw(),           ThkAsm.sym_addr(WSYM_TK_BASE + 26u32))
+    reg_ci_inline(c"ExInitializeFastMutex".as_ptr().to_raw(),        ThkAsm.sym_addr(WSYM_TK_BASE + 27u32))
+    reg_ci_inline(c"__chkstk".as_ptr().to_raw(),                     ThkAsm.sym_addr(WSYM_CHKSTK))
+}
+
+@overflow(wrap)
+priv fn reg_safe_lists() needs { ThkBss, std.Unsafe } {
+    // kind=1: pure / hardware-CR8 / KUSER / KPCR / atomic (safe without NTOSRDAT.BIN)
+    reg_ci_safe(c"RtlInitUnicodeString".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlCopyUnicodeString".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlInitAnsiString".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlInitString".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlUTF8ToUnicodeN".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"strlen".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"wcslen".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"strcmp".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"strncmp".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"wcscmp".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"wcsncmp".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"wcschr".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"strnlen".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"wcsnlen".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlCopyMemory".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlMoveMemory".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlCompareMemory".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"memcpy".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"memmove".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"memcmp".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"memchr".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlInitializeBitMap".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlAreBitsSet".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlAreBitsClear".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlFindClearBits".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlFindSetBits".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlFindMostSignificantBit".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlFindLeastSignificantBit".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"ExpInterlockedPushEntrySList".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"ExpInterlockedPopEntrySList".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"ExpInterlockedFlushSList".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"FirstEntrySList".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"ExQueryDepthSList".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"ExInitializePushLock".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"KeInitializeSpinLock".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"KeReadStateEvent".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlLengthSid".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlCreateSecurityDescriptor".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlSetDaclSecurityDescriptor".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlImageNtHeader".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"RtlImageDirectoryEntryToData".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"KeGetCurrentIrql".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"ExVerifySuite".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"KeGetCurrentThread".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"IoGetCurrentProcess".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"PsGetCurrentProcess".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"PsGetCurrentThreadProcess".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"PsGetCurrentThreadId".as_ptr().to_raw(), 1u64)
+    reg_ci_safe(c"KeGetCurrentProcessorNumberEx".as_ptr().to_raw(), 1u64)
+    // kind=2: data-backed (.rdata/.data/ALMOSTRO/CACHEALI; safe when NTOSRDAT.BIN mapped)
+    reg_ci_safe(c"RtlEqualUnicodeString".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlCompareUnicodeString".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlUpperChar".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"strchr".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlZeroMemory".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlFillMemory".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"memset".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlSetBits".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlClearBits".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlNumberOfSetBits".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlFindClearBitsAndSet".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlFindSetBitsAndClear".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"InitializeSListHead".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlCreateAcl".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlGetSuiteMask".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlGetNtSystemRoot".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlComputeCrc32".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlSecondsSince1970ToTime".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlTimeToSecondsSince1970".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlTimeFieldsToTime".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlTimeToTimeFields".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"KeQueryTimeIncrement".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlAnsiStringToUnicodeSize".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlOemStringToUnicodeSize".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlxAnsiStringToUnicodeSize".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlxOemStringToUnicodeSize".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlHashUnicodeString".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlUpcaseUnicodeChar".as_ptr().to_raw(), 2u64)
+    reg_ci_safe(c"RtlDowncaseUnicodeChar".as_ptr().to_raw(), 2u64)
+}
+
+@overflow(wrap)
+priv fn reg_autospec_bulk() -> u64 needs { ThkAsm, ThkBss, std.Unsafe } {
+    let u: u64 = 0u64
+    // 43 data objects
+    u = u + reg_as_data(c"CcFastMdlReadWait".as_ptr().to_raw(), 0u32)
+    u = u + reg_as_data(c"CmKeyObjectType".as_ptr().to_raw(), 1u32)
+    u = u + reg_as_data(c"ExActivationObjectType".as_ptr().to_raw(), 2u32)
+    u = u + reg_as_data(c"ExCompositionObjectType".as_ptr().to_raw(), 3u32)
+    u = u + reg_as_data(c"ExCoreMessagingObjectType".as_ptr().to_raw(), 4u32)
+    u = u + reg_as_data(c"ExDesktopObjectType".as_ptr().to_raw(), 5u32)
+    u = u + reg_as_data(c"ExRawInputManagerObjectType".as_ptr().to_raw(), 6u32)
+    u = u + reg_as_data(c"ExTimerObjectType".as_ptr().to_raw(), 7u32)
+    u = u + reg_as_data(c"ExWindowStationObjectType".as_ptr().to_raw(), 8u32)
+    u = u + reg_as_data(c"IoAdapterObjectType".as_ptr().to_raw(), 9u32)
+    u = u + reg_as_data(c"IoCompletionObjectType".as_ptr().to_raw(), 10u32)
+    u = u + reg_as_data(c"IoDeviceHandlerObjectSize".as_ptr().to_raw(), 11u32)
+    u = u + reg_as_data(c"IoDeviceHandlerObjectType".as_ptr().to_raw(), 12u32)
+    u = u + reg_as_data(c"IoDriverObjectType".as_ptr().to_raw(), 13u32)
+    u = u + reg_as_data(c"IoReadOperationCount".as_ptr().to_raw(), 14u32)
+    u = u + reg_as_data(c"IoReadTransferCount".as_ptr().to_raw(), 15u32)
+    u = u + reg_as_data(c"IoStatisticsLock".as_ptr().to_raw(), 16u32)
+    u = u + reg_as_data(c"IoWriteOperationCount".as_ptr().to_raw(), 17u32)
+    u = u + reg_as_data(c"IoWriteTransferCount".as_ptr().to_raw(), 18u32)
+    u = u + reg_as_data(c"KdEnteredDebugger".as_ptr().to_raw(), 19u32)
+    u = u + reg_as_data(c"KdEventLoggingEnabled".as_ptr().to_raw(), 20u32)
+    u = u + reg_as_data(c"KeDynamicPartitioningSupported".as_ptr().to_raw(), 21u32)
+    u = u + reg_as_data(c"KeLastBranchMSR".as_ptr().to_raw(), 22u32)
+    u = u + reg_as_data(c"KeLoaderBlock".as_ptr().to_raw(), 23u32)
+    u = u + reg_as_data(c"LpcPortObjectType".as_ptr().to_raw(), 24u32)
+    u = u + reg_as_data(c"NlsAnsiCodePage".as_ptr().to_raw(), 25u32)
+    u = u + reg_as_data(c"NlsLeadByteInfo".as_ptr().to_raw(), 26u32)
+    u = u + reg_as_data(c"NlsOemCodePage".as_ptr().to_raw(), 27u32)
+    u = u + reg_as_data(c"NtBuildGUID".as_ptr().to_raw(), 28u32)
+    u = u + reg_as_data(c"NtBuildLab".as_ptr().to_raw(), 29u32)
+    u = u + reg_as_data(c"NtGlobalFlag".as_ptr().to_raw(), 30u32)
+    u = u + reg_as_data(c"POGOBuffer".as_ptr().to_raw(), 31u32)
+    u = u + reg_as_data(c"PsPartitionType".as_ptr().to_raw(), 32u32)
+    u = u + reg_as_data(c"PsSiloContextNonPagedType".as_ptr().to_raw(), 33u32)
+    u = u + reg_as_data(c"PsSiloContextPagedType".as_ptr().to_raw(), 34u32)
+    u = u + reg_as_data(c"PsUILanguageComitted".as_ptr().to_raw(), 35u32)
+    u = u + reg_as_data(c"SeILSigningPolicyPtr".as_ptr().to_raw(), 36u32)
+    u = u + reg_as_data(c"SeSystemDefaultDacl".as_ptr().to_raw(), 37u32)
+    u = u + reg_as_data(c"SeSystemDefaultSd".as_ptr().to_raw(), 38u32)
+    u = u + reg_as_data(c"TmEnlistmentObjectType".as_ptr().to_raw(), 39u32)
+    u = u + reg_as_data(c"TmResourceManagerObjectType".as_ptr().to_raw(), 40u32)
+    u = u + reg_as_data(c"TmTransactionManagerObjectType".as_ptr().to_raw(), 41u32)
+    u = u + reg_as_data(c"psMUITest".as_ptr().to_raw(), 42u32)
+    // 23 pure-Blood nb_as_* handlers (rt_autospec.blood)
+    u = u + reg_as_fn(c"CsanRead64NoCheck".as_ptr().to_raw(), WSYM_AS_BASE + 0u32)
+    u = u + reg_as_fn(c"CsanRead8NoCheck".as_ptr().to_raw(), WSYM_AS_BASE + 1u32)
+    u = u + reg_as_fn(c"CsanReadNoCheck".as_ptr().to_raw(), WSYM_AS_BASE + 2u32)
+    u = u + reg_as_fn(c"ExAccessByte".as_ptr().to_raw(), WSYM_AS_BASE + 3u32)
+    u = u + reg_as_fn(c"PsGetJobLock".as_ptr().to_raw(), WSYM_AS_BASE + 4u32)
+    u = u + reg_as_fn(c"PsGetJobUIRestrictionsClass".as_ptr().to_raw(), WSYM_AS_BASE + 5u32)
+    u = u + reg_as_fn(c"PsGetProcessActiveThreadCount".as_ptr().to_raw(), WSYM_AS_BASE + 6u32)
+    u = u + reg_as_fn(c"PsGetProcessDebugPort".as_ptr().to_raw(), WSYM_AS_BASE + 7u32)
+    u = u + reg_as_fn(c"PsGetProcessDxgProcess".as_ptr().to_raw(), WSYM_AS_BASE + 8u32)
+    u = u + reg_as_fn(c"PsGetProcessExitStatus".as_ptr().to_raw(), WSYM_AS_BASE + 9u32)
+    u = u + reg_as_fn(c"PsGetProcessJob".as_ptr().to_raw(), WSYM_AS_BASE + 10u32)
+    u = u + reg_as_fn(c"PsGetProcessSectionBaseAddress".as_ptr().to_raw(), WSYM_AS_BASE + 11u32)
+    u = u + reg_as_fn(c"PsGetProcessSecurityPort".as_ptr().to_raw(), WSYM_AS_BASE + 12u32)
+    u = u + reg_as_fn(c"PsGetProcessWin32Process".as_ptr().to_raw(), WSYM_AS_BASE + 13u32)
+    u = u + reg_as_fn(c"PsGetThreadCreateTime".as_ptr().to_raw(), WSYM_AS_BASE + 14u32)
+    u = u + reg_as_fn(c"PsGetThreadWin32Thread".as_ptr().to_raw(), WSYM_AS_BASE + 15u32)
+    u = u + reg_as_fn(c"SeTokenImpersonationLevel".as_ptr().to_raw(), WSYM_AS_BASE + 16u32)
+    u = u + reg_as_fn(c"SeTokenType".as_ptr().to_raw(), WSYM_AS_BASE + 17u32)
+    u = u + reg_as_fn(c"CsanWrite64NoCheck".as_ptr().to_raw(), WSYM_AS_BASE + 18u32)
+    u = u + reg_as_fn(c"CsanWrite8NoCheck".as_ptr().to_raw(), WSYM_AS_BASE + 19u32)
+    u = u + reg_as_fn(c"CsanWriteNoCheck".as_ptr().to_raw(), WSYM_AS_BASE + 20u32)
+    u = u + reg_as_fn(c"PsSetProcessDxgProcess".as_ptr().to_raw(), WSYM_AS_BASE + 21u32)
+    u = u + reg_as_fn(c"PsSetProcessWindowStation".as_ptr().to_raw(), WSYM_AS_BASE + 22u32)
+    // 33 alias forwarders
+    u = u + reg_as_alias(c"CcFastCopyWrite".as_ptr().to_raw(), c"CcCopyWriteEx".as_ptr().to_raw())
+    u = u + reg_as_alias(c"ExEnterCriticalRegionAndAcquireFastMutexUnsafe".as_ptr().to_raw(), c"ExAcquireFastMutexUnsafe".as_ptr().to_raw())
+    u = u + reg_as_alias(c"ExFreeAutoExpandPushLock".as_ptr().to_raw(), c"ExFreePoolWithTag".as_ptr().to_raw())
+    u = u + reg_as_alias(c"ExReleaseFastMutexUnsafeAndLeaveCriticalRegion".as_ptr().to_raw(), c"ExReleaseFastMutexUnsafe".as_ptr().to_raw())
+    u = u + reg_as_alias(c"FsRtlAddMcbEntry".as_ptr().to_raw(), c"FsRtlAddLargeMcbEntry".as_ptr().to_raw())
+    u = u + reg_as_alias(c"FsRtlInitializeMcb".as_ptr().to_raw(), c"FsRtlInitializeLargeMcb".as_ptr().to_raw())
+    u = u + reg_as_alias(c"FsRtlInsertPerFileContext".as_ptr().to_raw(), c"FsRtlInsertPerFileContextWithReserve".as_ptr().to_raw())
+    u = u + reg_as_alias(c"FsRtlNumberOfRunsInMcb".as_ptr().to_raw(), c"FsRtlNumberOfRunsInLargeMcb".as_ptr().to_raw())
+    u = u + reg_as_alias(c"FsRtlRemoveMcbEntry".as_ptr().to_raw(), c"FsRtlRemoveLargeMcbEntry".as_ptr().to_raw())
+    u = u + reg_as_alias(c"FsRtlTruncateMcb".as_ptr().to_raw(), c"FsRtlTruncateLargeMcb".as_ptr().to_raw())
+    u = u + reg_as_alias(c"FsRtlUninitializeMcb".as_ptr().to_raw(), c"FsRtlUninitializeLargeMcb".as_ptr().to_raw())
+    u = u + reg_as_alias(c"IoCompleteRequest".as_ptr().to_raw(), c"IofCompleteRequest".as_ptr().to_raw())
+    u = u + reg_as_alias(c"IoRegisterFsRegistrationChange".as_ptr().to_raw(), c"IoRegisterFsRegistrationChangeMountAware".as_ptr().to_raw())
+    u = u + reg_as_alias(c"IoUnregisterBootDriverCallback".as_ptr().to_raw(), c"ExUnregisterCallback".as_ptr().to_raw())
+    u = u + reg_as_alias(c"KdPowerTransition".as_ptr().to_raw(), c"KdPowerTransitionEx".as_ptr().to_raw())
+    u = u + reg_as_alias(c"KeDeregisterProcessorChangeCallback".as_ptr().to_raw(), c"ExUnregisterCallback".as_ptr().to_raw())
+    u = u + reg_as_alias(c"KeTryToAcquireGuardedMutex".as_ptr().to_raw(), c"ExTryToAcquireFastMutex".as_ptr().to_raw())
+    u = u + reg_as_alias(c"NtQueryInformationByName".as_ptr().to_raw(), c"IoQueryInformationByName".as_ptr().to_raw())
+    u = u + reg_as_alias(c"ObOpenObjectByPointerWithTag".as_ptr().to_raw(), c"ObOpenObjectByPointer".as_ptr().to_raw())
+    u = u + reg_as_alias(c"PoDeleteThermalRequest".as_ptr().to_raw(), c"ExFreePoolWithTag".as_ptr().to_raw())
+    u = u + reg_as_alias(c"PoUserShutdownCancelled".as_ptr().to_raw(), c"PsIsCurrentThreadInServerSilo".as_ptr().to_raw())
+    u = u + reg_as_alias(c"PoUserShutdownInitiated".as_ptr().to_raw(), c"PsIsCurrentThreadInServerSilo".as_ptr().to_raw())
+    u = u + reg_as_alias(c"PsFreeAffinityToken".as_ptr().to_raw(), c"ExFreePoolWithTag".as_ptr().to_raw())
+    u = u + reg_as_alias(c"PsReleaseProcessExitSynchronization".as_ptr().to_raw(), c"ExReleaseRundownProtection".as_ptr().to_raw())
+    u = u + reg_as_alias(c"PsReleaseSiloHardReference".as_ptr().to_raw(), c"ObfDereferenceObjectWithTag".as_ptr().to_raw())
+    u = u + reg_as_alias(c"PsRevertThreadToSelf".as_ptr().to_raw(), c"PsImpersonateClient".as_ptr().to_raw())
+    u = u + reg_as_alias(c"RtlGetConsoleSessionForegroundProcessId".as_ptr().to_raw(), c"PsIsCurrentThreadInServerSilo".as_ptr().to_raw())
+    u = u + reg_as_alias(c"RtlGetCurrentServiceSessionId".as_ptr().to_raw(), c"PsGetCurrentServerSilo".as_ptr().to_raw())
+    u = u + reg_as_alias(c"RtlGetSuiteMask".as_ptr().to_raw(), c"PsIsCurrentThreadInServerSilo".as_ptr().to_raw())
+    u = u + reg_as_alias(c"SeImpersonateClient".as_ptr().to_raw(), c"SeImpersonateClientEx".as_ptr().to_raw())
+    u = u + reg_as_alias(c"SeReportSecurityEvent".as_ptr().to_raw(), c"SeReportSecurityEventWithSubCategory".as_ptr().to_raw())
+    u = u + reg_as_alias(c"SeUnregisterImageVerificationCallback".as_ptr().to_raw(), c"ExUnregisterCallback".as_ptr().to_raw())
+    u = u + reg_as_alias(c"WheaDeferredRecoveryService".as_ptr().to_raw(), c"KeInsertQueueDpc".as_ptr().to_raw())
+    u
+}
+
+@overflow(wrap)
+priv fn reg_flex_tiny_shims() -> u64 needs { ThkAsm, ThkBss, std.Unsafe } {
+    // WSYM_FT_BASE + {0=0x0, 1=0x4, 2=0x5, 3=0x8, 4=0x10, 5=0x100, 6=0xC0000002, 7=0xC000000E, 8=0xC00000BB}
+    let u: u64 = 0u64
+    u = u + reg_ft(c"CcTestControl".as_ptr().to_raw(), WSYM_FT_BASE + 6u32)
+    u = u + reg_ft(c"ExGetFfaInterface".as_ptr().to_raw(), WSYM_FT_BASE + 0u32)
+    u = u + reg_ft(c"ExSizeOfAutoExpandPushLock".as_ptr().to_raw(), WSYM_FT_BASE + 4u32)
+    u = u + reg_ft(c"ExStopSharingAddressSpaceWithDevice".as_ptr().to_raw(), WSYM_FT_BASE + 8u32)
+    u = u + reg_ft(c"ExStopSharingSystemAddressSpaceWithDevice".as_ptr().to_raw(), WSYM_FT_BASE + 8u32)
+    u = u + reg_ft(c"FsRtlSyncVolumes".as_ptr().to_raw(), WSYM_FT_BASE + 0u32)
+    u = u + reg_ft(c"IoGetDriverProxyEndpointWrapper".as_ptr().to_raw(), WSYM_FT_BASE + 0u32)
+    u = u + reg_ft(c"IoRegisterDriverProxyEndpoints".as_ptr().to_raw(), WSYM_FT_BASE + 8u32)
+    u = u + reg_ft(c"IoSizeofGenericIrpExtension".as_ptr().to_raw(), WSYM_FT_BASE + 1u32)
+    u = u + reg_ft(c"IofGetDriverProxyWrapperFromEndpoint".as_ptr().to_raw(), WSYM_FT_BASE + 6u32)
+    u = u + reg_ft(c"KeQueryHeteroCpuPolicyThread".as_ptr().to_raw(), WSYM_FT_BASE + 2u32)
+    u = u + reg_ft(c"KeRestoreFloatingPointState".as_ptr().to_raw(), WSYM_FT_BASE + 0u32)
+    u = u + reg_ft(c"KeSaveFloatingPointState".as_ptr().to_raw(), WSYM_FT_BASE + 0u32)
+    u = u + reg_ft(c"KeSetHeteroCpuPolicyThread".as_ptr().to_raw(), WSYM_FT_BASE + 3u32)
+    u = u + reg_ft(c"LpcReplyWaitReplyPort".as_ptr().to_raw(), WSYM_FT_BASE + 8u32)
+    u = u + reg_ft(c"LpcRequestWaitReplyPort".as_ptr().to_raw(), WSYM_FT_BASE + 8u32)
+    u = u + reg_ft(c"LpcRequestWaitReplyPortEx".as_ptr().to_raw(), WSYM_FT_BASE + 8u32)
+    u = u + reg_ft(c"MmAddVerifierSpecialThunks".as_ptr().to_raw(), WSYM_FT_BASE + 8u32)
+    u = u + reg_ft(c"MmAddVerifierThunks".as_ptr().to_raw(), WSYM_FT_BASE + 8u32)
+    u = u + reg_ft(c"MmConfigureGraphicsPtes".as_ptr().to_raw(), WSYM_FT_BASE + 8u32)
+    u = u + reg_ft(c"MmMapUserAddressesToPage".as_ptr().to_raw(), WSYM_FT_BASE + 8u32)
+    u = u + reg_ft(c"MmSetBankedSection".as_ptr().to_raw(), WSYM_FT_BASE + 8u32)
+    u = u + reg_ft(c"NtVdmControl".as_ptr().to_raw(), WSYM_FT_BASE + 6u32)
+    u = u + reg_ft(c"ObGetFilterVersion".as_ptr().to_raw(), WSYM_FT_BASE + 5u32)
+    u = u + reg_ft(c"PoCancelDeviceNotify".as_ptr().to_raw(), WSYM_FT_BASE + 8u32)
+    u = u + reg_ft(c"PoRegisterDeviceNotify".as_ptr().to_raw(), WSYM_FT_BASE + 8u32)
+    u = u + reg_ft(c"SeAdjustObjectSecurity".as_ptr().to_raw(), WSYM_FT_BASE + 6u32)
+    u = u + reg_ft(c"SeUnRegisterAndFreeAccessCheckDebugContext".as_ptr().to_raw(), WSYM_FT_BASE + 6u32)
+    u = u + reg_ft(c"SkIsSecureKernel".as_ptr().to_raw(), WSYM_FT_BASE + 6u32)
+    u = u + reg_ft(c"XIPDispatch".as_ptr().to_raw(), WSYM_FT_BASE + 7u32)
+    u
+}
+
+@overflow(wrap)
+priv fn rt_resolver_ensure_init() needs { ThkAsm, ThkAtm, ThkBss, ThkMem, std.Unsafe } {
+    let base = tb()
+    if ThkAtm.load_32(base + T_RESOLVER_ST) == 2u32 { return }
+    if ThkAtm.cas_32(base + T_RESOLVER_ST, 0u32, 1u32) != 0u32 {
+        while ThkAtm.load_32(base + T_RESOLVER_ST) != 2u32 { ThkAsm.pause() }
+        return
+    }
+    let _ = ThkMem.memset(base + OFF_CI_HASH, 0xFFi32, RT_CI_SLOTS.to_u64())
+    let s: u32 = 0u32
+    while s < RT_SHIM_SLOTS { tw16(base + OFF_SHIM_HASH + s.to_u64() * 2u64, 0xFFFFu16); s = s + 1u32 }
+    tw32(base + T_CI_CNT, 0u32)
+    tw32(base + T_SHIM_CNT, 0u32)
+
+    reg_inline_thunks()
+    reg_safe_lists()
+
+    let unique_total: u64 = 0u64
+    let ext_cnt = tr32(base + T_EXT_PTR_CNT)
+    let ti: u32 = 0u32
+    while ti < ext_cnt {
+        let tptr = tr64(base + OFF_EXT_PTR_TBLS + ti.to_u64() * 16u64)
+        let tlen = tr64(base + OFF_EXT_PTR_TBLS + ti.to_u64() * 16u64 + 8u64)
+        let ei: u64 = 0u64
+        while ei < tlen {
+            let nm = tr64(tptr + ei * 16u64)
+            let fn_p = tr64(tptr + ei * 16u64 + 8u64)
+            if rt_shim_insert_unique(nm, fn_p, 0u64, 0u8) { unique_total = unique_total + 1u64 }
+            ei = ei + 1u64
+        }
+        ti = ti + 1u32
+    }
+    unique_total = unique_total + reg_autospec_bulk()
+    unique_total = unique_total + reg_flex_tiny_shims()
+
+    let gptr = tr64(base + T_EXT_GEN_PTR)
+    let gcnt = tr64(base + T_EXT_GEN_CNT)
+    if gptr != 0u64 && gcnt > 0u64 {
+        let gi: u64 = 0u64
+        while gi < gcnt {
+            let gn = tr64(gptr + gi * 24u64)
+            let gfn = tr64(gptr + gi * 24u64 + 8u64)
+            if gn != 0u64 {
+                if catalog_find(gn) >= 0i32 && gfn != 0u64 {
+                    if rt_shim_insert_unique(gn, gfn, 0u64, 1u8) { unique_total = unique_total + 1u64 }
+                } else if rt_shim_find(gn) == 0u64 {
+                    unique_total = unique_total + 1u64
+                }
+            }
+            gi = gi + 1u64
+        }
+    }
+
+    // Include the 28 core inline thunks absent from external tables (exact historical parity).
+    let ci_ents = base + OFF_CI_ENTRIES
+    let ci_cnt = tr32(base + T_CI_CNT)
+    let ki: u32 = 0u32
+    while ki < 28u32 && ki < ci_cnt {
+        let nm = tr64(ci_ents + ki.to_u64() * 24u64)
+        if rt_shim_find(nm) == 0u64 { unique_total = unique_total + 1u64 }
+        ki = ki + 1u32
+    }
+    tw64(base + T_TOTAL_C_EXP, unique_total)
+    ThkAtm.store_32(base + T_RESOLVER_ST, 2u32)
+}
+
+@overflow(wrap)
+priv fn resolve_nt_export_depth(name: u64, depth: u32, used_flex_out: u64) -> u64 needs { ThkAsm, ThkAtm, ThkBss, ThkHal, ThkMem, std.Unsafe } {
+    if name == 0u64 || depth > 3u32 { return 0u64 }
+    if used_flex_out != 0u64 { tw32(used_flex_out, 0u32) }
+    rt_resolver_ensure_init()
+    let base = tb()
+    let flex_tbl = tr64(base + T_FLEX_EXP_TBL)
+    let flex_cnt = tr64(base + T_FLEX_EXP_CNT)
+
+    let ci = rt_ci_find(name)
+    if ci != 0u64 && flex_tbl != 0u64 && flex_cnt > 0u64 {
+        let kind = tr64(ci + 16u64)
+        if kind == 1u64 || (kind == 2u64 && ThkHal.flex_data_window_count() > 0u64) {
+            let fkp = find_flex_shim_internal(name)
+            if fkp != 0u64 {
+                if used_flex_out != 0u64 { tw32(used_flex_out, 1u32) }
+                return fkp
+            }
+        }
+    }
+    if ci != 0u64 {
+        let iaddr = tr64(ci + 8u64)
+        if iaddr != 0u64 { return iaddr }
+    }
+    let ent = rt_shim_find(name)
+    if ent != 0u64 && tr64(ent + 24u64) == 0u64 {
+        let eaddr = tr64(ent + 8u64)
+        if eaddr != 0u64 { return eaddr }
+        let tgt = tr64(ent + 16u64)
+        if tgt != 0u64 { return resolve_nt_export_depth(tgt, depth + 1u32, used_flex_out) }
+    }
+    if flex_tbl != 0u64 && flex_cnt > 0u64 {
+        let ffn = find_flex_shim_internal(name)
+        if ffn != 0u64 {
+            if used_flex_out != 0u64 { tw32(used_flex_out, 1u32) }
+            return ffn
+        }
+    }
+    if ent != 0u64 { return tr64(ent + 8u64) }
+    0u64
+}
+
+// ---------- Public Resolver & Registration Exports ----------
+
+@export("hal_sys_raw_buf_ptr")
+@overflow(wrap)
+pub fn hal_sys_raw_buf_ptr_exp() -> u64 { provide { ThkBss } { tb() + OFF_SYS_RAW_BUF } }
+
+@export("hal_sys_raw_buf_size")
+pub fn hal_sys_raw_buf_size_exp() -> u64 { WDM_SYS_RAW_SIZE }
+
+@export("hal_wdm_thunk_count")
+pub fn hal_wdm_thunk_count_exp() -> u64 { 28u64 }
+
+@export("hal_wdm_total_c_exports")
+@overflow(wrap)
+pub fn hal_wdm_total_c_exports_exp() -> u64 {
+    provide { ThkAsm, ThkAtm, ThkBss, ThkMem, std.Unsafe } {
+        if catalog_find(c"IoCreateDevice".as_ptr().to_raw()) < 0i32 { return 0u64 }
+        rt_resolver_ensure_init()
+        tr64(tb() + T_TOTAL_C_EXP)
+    }
+}
+
+@export("hal_wdm_register_ptr_table")
+@overflow(wrap)
+pub fn hal_wdm_register_ptr_table_exp(tbl_ptr: u64, count: u64) {
+    if tbl_ptr == 0u64 || count == 0u64 { return }
+    provide { ThkAtm, ThkBss, std.Unsafe } {
+        let base = tb()
+        let cnt = tr32(base + T_EXT_PTR_CNT)
+        if cnt < EXT_PTR_TBL_MAX {
+            tw64(base + OFF_EXT_PTR_TBLS + cnt.to_u64() * 16u64, tbl_ptr)
+            tw64(base + OFF_EXT_PTR_TBLS + cnt.to_u64() * 16u64 + 8u64, count)
+            tw32(base + T_EXT_PTR_CNT, cnt + 1u32)
+            ThkAtm.store_32(base + T_RESOLVER_ST, 0u32)
+        }
+    }
+}
+
+@export("hal_wdm_register_gen_table")
+@overflow(wrap)
+pub fn hal_wdm_register_gen_table_exp(tbl_ptr: u64, count: u64) {
+    provide { ThkAtm, ThkBss, std.Unsafe } {
+        let base = tb()
+        tw64(base + T_EXT_GEN_PTR, tbl_ptr)
+        tw64(base + T_EXT_GEN_CNT, count)
+        ThkAtm.store_32(base + T_RESOLVER_ST, 0u32)
+    }
+}
+
+@export("hal_wdm_reset_resolver")
+@overflow(wrap)
+pub fn hal_wdm_reset_resolver_exp() {
+    provide { ThkAtm, ThkBss, std.Unsafe } {
+        let base = tb()
+        tw32(base + T_EXT_PTR_CNT, 0u32)
+        tw64(base + T_EXT_GEN_PTR, 0u64)
+        tw64(base + T_EXT_GEN_CNT, 0u64)
+        ThkAtm.store_32(base + T_RESOLVER_ST, 0u32)
+    }
+}
+
+@export("hal_wdm_resolve_export")
+@overflow(wrap)
+pub fn hal_wdm_resolve_export_exp(name_ptr: u64) -> u64 {
+    provide { ThkAsm, ThkAtm, ThkBss, ThkHal, ThkMem, std.Unsafe } {
+        resolve_nt_export_depth(name_ptr, 0u32, 0u64)
+    }
+}
+
+@export("hal_wdm_catalog_find")
+@overflow(wrap)
+pub fn hal_wdm_catalog_find_exp(name_ptr: u64) -> i32 {
+    provide { ThkAtm, ThkBss, ThkMem, std.Unsafe } { catalog_find(name_ptr) }
+}
+
+@export("hal_register_flex_exports")
+@overflow(wrap)
+pub fn hal_register_flex_exports_exp(table: u64, count: u64) {
+    provide { ThkAtm, ThkBss, std.Unsafe } {
+        let base = tb()
+        tw64(base + T_FLEX_EXP_TBL, table)
+        tw64(base + T_FLEX_EXP_CNT, if table != 0u64 { count } else { 0u64 })
+        tw64(base + T_FLEX_SORT_CHK, 0u64)
+        tw64(base + T_FLEX_SORTED, 0u64)
+        ThkAtm.store_32(base + T_FLEX_HASH_ST, 0u32)
+        flex_exp_ensure_hash()
+    }
+}
+
+@export("hal_register_flex_ordinals")
+@overflow(wrap)
+pub fn hal_register_flex_ordinals_exp(table: u64, count: u64) {
+    provide { ThkBss, std.Unsafe } {
+        let base = tb()
+        tw64(base + T_FLEX_ORD_TBL, table)
+        tw64(base + T_FLEX_ORD_CNT, if table != 0u64 { count } else { 0u64 })
+    }
+}
+
+@export("north_flex_kernel_shim_count")
+@overflow(wrap)
+pub fn north_flex_kernel_shim_count_exp() -> u64 {
+    provide { ThkBss, std.Unsafe } {
+        let base = tb()
+        if tr64(base + T_FLEX_EXP_TBL) != 0u64 { tr64(base + T_FLEX_EXP_CNT) } else { 0u64 }
+    }
+}
+
+@export("north_flex_kernel_ordinal_count")
+@overflow(wrap)
+pub fn north_flex_kernel_ordinal_count_exp() -> u64 {
+    provide { ThkBss, std.Unsafe } {
+        let base = tb()
+        if tr64(base + T_FLEX_ORD_TBL) != 0u64 { tr64(base + T_FLEX_ORD_CNT) } else { 0u64 }
+    }
+}
+
+@export("north_find_flex_kernel_ordinal")
+@overflow(wrap)
+pub fn north_find_flex_kernel_ordinal_exp(ordinal: u32) -> u64 {
+    provide { ThkBss, std.Unsafe } { find_flex_ordinal_internal(ordinal) }
+}
+
+@export("north_find_flex_kernel_shim")
+@overflow(wrap)
+pub fn north_find_flex_kernel_shim_exp(name: u64) -> u64 {
+    provide { ThkAtm, ThkBss, std.Unsafe } { find_flex_shim_internal(name) }
+}
+
+@export("north_find_flex_kernel_export_direct")
+@overflow(wrap)
+pub fn north_find_flex_kernel_export_direct_exp(name: u64) -> u64 {
+    provide { ThkAtm, ThkBss, std.Unsafe } { find_flex_shim_internal(name) }
+}
+
+@export("hal_flex_get_driver_bind_count")
+@overflow(wrap)
+pub fn hal_flex_get_driver_bind_count_exp() -> u64 { provide { ThkBss, std.Unsafe } { tr64(tb() + T_FLEX_DRV_BINDS) } }
+
+@export("hal_flex_get_driver_ordinal_bind_count")
+@overflow(wrap)
+pub fn hal_flex_get_driver_ordinal_bind_count_exp() -> u64 { provide { ThkBss, std.Unsafe } { tr64(tb() + T_FLEX_ORD_BINDS) } }
+
+@export("hal_flex_get_driver_total_imports")
+@overflow(wrap)
+pub fn hal_flex_get_driver_total_imports_exp() -> u64 { provide { ThkBss, std.Unsafe } { tr64(tb() + T_FLEX_TOT_IMPS) } }
+
+@export("hal_flex_shim_count")
+@overflow(wrap)
+pub fn hal_flex_shim_count_exp() -> u64 {
+    provide { ThkBss, std.Unsafe } {
+        let base = tb()
+        if tr64(base + T_FLEX_EXP_TBL) != 0u64 { tr64(base + T_FLEX_EXP_CNT) } else { 0u64 }
+    }
+}
+
+// ---------- Shared PE32+ .sys Loader & Driver Execution ----------
+
+@overflow(wrap)
+priv fn load_pe_sys_into_arena(raw: u64, raw_len: u64, arena: u64, arena_sz: u64, out_entry: u64, out_img_sz: u64) -> u32 needs { ThkAsm, ThkAtm, ThkBss, ThkHal, ThkMem, std.Unsafe } {
+    if raw == 0u64 || raw_len < 0x100u64 { return 1u32 }
+    if le_u16(raw) != 0x5A4Du16 { return 2u32 }
+    let e_lfanew = le_u32(raw + 0x3Cu64).to_u64()
+    if e_lfanew + 136u64 > raw_len { return 3u32 }
+    if le_u32(raw + e_lfanew) != 0x00004550u32 { return 4u32 }
+    let coff = raw + e_lfanew + 4u64
+    let machine = le_u16(coff)
+    let nsec = le_u16(coff + 2u64)
+    let opt_sz = le_u16(coff + 16u64).to_u64()
+    if machine != 0x8664u16 || opt_sz < 112u64 { return 5u32 }
+    let opt = coff + 20u64
+    if le_u16(opt) != 0x020Bu16 { return 6u32 }
+    let entry_rva = le_u32(opt + 16u64).to_u64()
+    let img_base = le_u64(opt + 24u64)
+    let sz_img = le_u32(opt + 56u64).to_u64()
+    let sz_hdr = le_u32(opt + 60u64).to_u64()
+    let subsys = le_u16(opt + 68u64)
+    let nrvas = le_u32(opt + 108u64)
+    if subsys != 1u16 { return 7u32 }
+    if sz_img == 0u64 || sz_img > arena_sz || sz_hdr > raw_len { return 8u32 }
+
+    let _ = ThkMem.memset(arena, 0i32, arena_sz)
+    let _ = ThkMem.memcpy(arena, raw, sz_hdr)
+    let sec_tbl = opt + opt_sz
+    if (sec_tbl - raw) + nsec.to_u64() * 40u64 > raw_len { return 9u32 }
+    let si: u16 = 0u16
+    while si < nsec {
+        let s = sec_tbl + si.to_u64() * 40u64
+        let va = le_u32(s + 12u64).to_u64()
+        let rsz = le_u32(s + 16u64).to_u64()
+        let rptr = le_u32(s + 20u64).to_u64()
+        if rsz > 0u64 {
+            if (rptr + rsz) > raw_len || (va + rsz) > sz_img { return 10u32 }
+            let _ = ThkMem.memcpy(arena + va, raw + rptr, rsz)
+        }
+        si = si + 1u16
+    }
+
+    let delta = arena - img_base
+    if delta != 0u64 && nrvas > 5u32 {
+        let reloc_rva = le_u32(opt + 152u64).to_u64()
+        let reloc_sz = le_u32(opt + 156u64).to_u64()
+        let pos = reloc_rva
+        let end = reloc_rva + reloc_sz
+        while reloc_rva != 0u64 && pos + 8u64 <= end && end <= sz_img {
+            let page_rva = le_u32(arena + pos).to_u64()
+            let blk_sz = le_u32(arena + pos + 4u64).to_u64()
+            if blk_sz < 8u64 || pos + blk_sz > end { break }
+            let off: u64 = 8u64
+            while off + 2u64 <= blk_sz {
+                let ent = le_u16(arena + pos + off)
+                let kind = ent >> 12u16
+                let trva = page_rva + (ent & 0x0FFFu16).to_u64()
+                if kind == 10u16 && trva + 8u64 <= sz_img {
+                    tw64(arena + trva, tr64(arena + trva) + delta)
+                } else if kind == 3u16 && trva + 4u64 <= sz_img {
+                    tw32(arena + trva, tr32(arena + trva) + delta.to_u32())
+                }
+                off = off + 2u64
+            }
+            pos = pos + blk_sz
+        }
+    }
+
+    let base = tb()
+    if nrvas > 1u32 {
+        let imp_rva = le_u32(opt + 120u64).to_u64()
+        if imp_rva != 0u64 {
+            let desc_off = imp_rva
+            while desc_off + 20u64 <= sz_img {
+                let d = arena + desc_off
+                let oft = le_u32(d).to_u64()
+                let nrva = le_u32(d + 12u64).to_u64()
+                let ft = le_u32(d + 16u64).to_u64()
+                if oft == 0u64 && nrva == 0u64 && ft == 0u64 { break }
+                let dll = arena + nrva
+                let is_ntos = ascii_eq_ci(dll, c"ntoskrnl.exe".as_ptr().to_raw())
+                if !is_ntos && !ascii_eq_ci(dll, c"hal.dll".as_ptr().to_raw()) { return 11u32 }
+                let lookup = if oft != 0u64 { oft } else { ft }
+                let ti: u64 = 0u64
+                loop {
+                    let tv = le_u64(arena + lookup + ti * 8u64)
+                    if tv == 0u64 { break }
+                    let resolved: u64 = 0u64
+                    let used_flex: u32 = 0u32
+                    if (tv & (1u64 << 63u32)) != 0u64 {
+                        if !is_ntos { return 12u32 }
+                        resolved = find_flex_ordinal_internal((tv & 0xFFFFu64).to_u32())
+                        if resolved == 0u64 { return 12u32 }
+                        used_flex = 1u32
+                        tw64(base + T_FLEX_ORD_BINDS, tr64(base + T_FLEX_ORD_BINDS) + 1u64)
+                    } else {
+                        let uf_slot = base + OFF_THK_SCRATCH + 240u64
+                        let sym = arena + (tv & 0xFFFFFFFFu64) + 2u64
+                        resolved = resolve_nt_export_depth(sym, 0u32, uf_slot)
+                        if resolved == 0u64 { return 13u32 }
+                        used_flex = tr32(uf_slot)
+                    }
+                    tw64(base + T_FLEX_TOT_IMPS, tr64(base + T_FLEX_TOT_IMPS) + 1u64)
+                    if used_flex != 0u32 { tw64(base + T_FLEX_DRV_BINDS, tr64(base + T_FLEX_DRV_BINDS) + 1u64) }
+                    tw64(arena + ft + ti * 8u64, resolved)
+                    ti = ti + 1u64
+                }
+                desc_off = desc_off + 20u64
+            }
+        }
+    }
+
+    // Initialize PE32+ Load Config SecurityCookie before GsDriverEntry.
+    if nrvas > 10u32 {
+        let lc_rva = le_u32(opt + 192u64).to_u64()
+        let lc_sz = le_u32(opt + 196u64).to_u64()
+        if lc_rva != 0u64 && lc_sz >= 0x60u64 && lc_rva + 0x60u64 <= sz_img {
+            if le_u32(arena + lc_rva) >= 0x60u32 {
+                let cva = le_u64(arena + lc_rva + 0x58u64)
+                if cva >= arena && cva + 8u64 <= arena + sz_img {
+                    let cur = tr64(cva)
+                    if cur == 0u64 || cur == 0x00002B992DDFA232u64 {
+                        let c = (ThkAsm.rdtsc() ^ (arena * 0x9E3779B97F4A7C15u64)) & 0x0000FFFFFFFFFFFFu64
+                        if c == 0u64 || c == 0x00002B992DDFA232u64 { c = 0x00005A7E1C39B2D1u64 }
+                        tw64(cva, c)
+                    }
+                }
+            }
+        }
+    }
+    tw64(out_entry, arena + entry_rva)
+    if out_img_sz != 0u64 { tw32(out_img_sz, sz_img.to_u32()) }
+    0u32
+}
+
+@overflow(wrap)
+priv fn reset_wdm_state() needs { ThkBss, ThkMem, std.Unsafe } {
+    let base = tb()
+    tw64(base + T_CREATE_CNT, 0u64); tw64(base + T_DELETE_CNT, 0u64)
+    tw64(base + T_COMPLETE_CNT, 0u64); tw64(base + T_POOL_ALLOC_CNT, 0u64)
+    tw64(base + T_POOL_FREE_CNT, 0u64); tw64(base + T_POOL_BAD_FREE, 0u64)
+    tw64(base + T_SPIN_LOCKS, 0u64); tw64(base + T_EVENT_SETS, 0u64)
+    tw64(base + T_MUTEX_OPS, 0u64); tw64(base + T_PAGE_LOCK_DEPTH, 0u64)
+    tw64(base + T_SEC_APPLIED, 0u64); tw64(base + T_CANCEL_LOCKS, 0u64)
+    tw64(base + T_CANCEL_LOCKED, 0u64); tw64(base + T_PAGE_ENTIRE_CNT, 0u64)
+    tw64(base + T_POOL_POS, 0u64)
+    tw32(base + T_LAST_DEV_TYPE, 0u32); tw32(base + T_LAST_DEV_NLEN, 0u32)
+
+    let drv = base + OFF_DRV_OBJ
+    let ext = base + OFF_DRV_EXT
+    let dev = base + OFF_DEV_OBJ
+    let irp = base + OFF_IRP
+    let reg = base + OFF_REG_PATH
+    let chars = base + OFF_REG_CHARS
+    let _ = ThkMem.memset(drv, 0i32, 0x150u64)
+    let _ = ThkMem.memset(ext, 0i32, 0x60u64)
+    let _ = ThkMem.memset(dev, 0i32, 0x150u64)
+    let _ = ThkMem.memset(irp, 0i32, 0xD0u64)
+
+    tw16(drv + 0x00u64, 4u16)
+    tw16(drv + 0x02u64, 0x150u16)
+    tw64(drv + 0x30u64, ext)
+    tw64(ext + 0x00u64, drv)
+
+    // "\\Registry\\NorthTest\0"
+    let rp: [u16; 20] = [
+        92u16, 82u16, 101u16, 103u16, 105u16, 115u16, 116u16, 114u16, 121u16, 92u16,
+        78u16, 111u16, 114u16, 116u16, 104u16, 84u16, 101u16, 115u16, 116u16, 0u16
+    ]
+    let i: u64 = 0u64
+    while i < 20u64 { tw16(chars + i * 2u64, rp[i]); i = i + 1u64 }
+    tk_init_unicode_string(reg, chars)
+    let _ = ThkMem.memcpy(ext + 0x18u64, reg, 16u64)
+    let _ = ThkMem.memcpy(drv + 0x38u64, reg, 16u64)
+    tw64(drv + 0x48u64, reg)
+}
+
+@overflow(wrap)
+priv fn run_driver_common(raw_ptr: u64, raw_len: u64, arena_off: u64, arena_sz: u64, exp_info: u64, call_unload: bool, out_ptr: u64) needs { ThkAsm, ThkAtm, ThkBss, ThkCall, ThkHal, ThkMem, std.Unsafe } {
+    if out_ptr == 0u64 { return }
+    let _ = ThkMem.memset(out_ptr, 0i32, 56u64)
+    tw32(out_ptr + 0u64, 0xFFFFFFFFu32)
+    tw32(out_ptr + 4u64, 0xFFFFFFFFu32)
+    tw32(out_ptr + 8u64, 0xFFFFFFFFu32)
+
+    let base = tb()
+    let scr = base + OFF_THK_SCRATCH
+    let err = load_pe_sys_into_arena(raw_ptr, raw_len, base + arena_off, arena_sz, scr, 0u64)
+    if err != 0u32 { tw32(out_ptr + 12u64, err); return }
+
+    reset_wdm_state()
+    let drv = base + OFF_DRV_OBJ
+    let dev = base + OFF_DEV_OBJ
+    let irp = base + OFF_IRP
+    let reg = base + OFF_REG_PATH
+    let est = ThkCall.call2(tr64(scr), drv, reg).to_u32()
+    tw32(out_ptr + 0u64, est)
+    tw64(out_ptr + 16u64, tr64(base + T_CREATE_CNT))
+    if est != 0u32 { tw32(out_ptr + 12u64, 14u32); return }
+
+    let ioctl_fn = tr64(drv + 0x70u64 + 14u64 * 8u64)
+    if ioctl_fn == 0u64 { tw32(out_ptr + 12u64, 15u32); return }
+    let dst = ThkCall.call2(ioctl_fn, dev, irp).to_u32()
+    tw32(out_ptr + 4u64, dst)
+    tw64(out_ptr + 24u64, tr64(base + T_COMPLETE_CNT))
+    let irp_st = tr32(irp + 0x30u64)
+    let irp_inf = tr64(irp + 0x38u64)
+    tw32(out_ptr + 8u64, irp_st)
+    tw64(out_ptr + 40u64, irp_inf)
+
+    if call_unload {
+        let unload_fn = tr64(drv + 0x68u64)
+        if unload_fn == 0u64 { tw32(out_ptr + 12u64, 16u32); return }
+        let _ = ThkCall.call1(unload_fn, drv)
+        tw64(out_ptr + 32u64, tr64(base + T_DELETE_CNT))
+    }
+
+    let ok = est == 0u32 && tr64(out_ptr + 16u64) == 1u64 && tr64(out_ptr + 24u64) == 1u64
+        && dst == 0u32 && irp_st == 0u32 && irp_inf == exp_info
+    if call_unload {
+        ok = ok && tr64(out_ptr + 32u64) == 1u64
+            && tr64(base + T_POOL_BAD_FREE) == 0u64
+            && tr64(base + T_POOL_ALLOC_CNT) == tr64(base + T_POOL_FREE_CNT)
+    }
+    tw64(out_ptr + 48u64, if ok { 1u64 } else { 0u64 })
+}
+
+@export("hal_load_and_run_sys_driver")
+@overflow(wrap)
+pub fn hal_load_and_run_sys_driver_exp(raw_ptr: u64, raw_len: u64, out_ptr: u64) {
+    provide { ThkAsm, ThkAtm, ThkBss, ThkCall, ThkHal, ThkMem, std.Unsafe } {
+        run_driver_common(raw_ptr, raw_len, OFF_DRV_ARENA, WDM_DRV_ARENA_SIZE, 0x1337u64, false, out_ptr)
+    }
+}
+
+@export("hal_load_and_run_wdm_full")
+@overflow(wrap)
+pub fn hal_load_and_run_wdm_full_exp(raw_ptr: u64, raw_len: u64, out_ptr: u64) {
+    provide { ThkAsm, ThkAtm, ThkBss, ThkCall, ThkHal, ThkMem, std.Unsafe } {
+        run_driver_common(raw_ptr, raw_len, OFF_DRV_ARENA2, WDM_DRV_ARENA_SIZE, 0xBEEFu64, true, out_ptr)
+    }
+}
+
+@export("hal_load_and_run_part_drv")
+@overflow(wrap)
+pub fn hal_load_and_run_part_drv_exp(raw_ptr: u64, raw_len: u64, out_ptr: u64) {
+    provide { ThkAsm, ThkAtm, ThkBss, ThkCall, ThkHal, ThkMem, std.Unsafe } {
+        run_driver_common(raw_ptr, raw_len, OFF_DRV_ARENA3, WDM_DRV_ARENA_SIZE, 0xCAFEu64, true, out_ptr)
+        if out_ptr != 0u64 && tr64(out_ptr + 48u64) == 1u64 && tr64(tb() + T_CANCEL_LOCKED) != 0u64 {
+            tw64(out_ptr + 48u64, 0u64)
+        }
+    }
+}
+
+@export("hal_exec_real_sys_driver")
+@overflow(wrap)
+pub fn hal_exec_real_sys_driver_exp(raw_ptr: u64, raw_len: u64, out_ptr: u64) {
+    if out_ptr == 0u64 { return }
+    provide { ThkAsm, ThkAtm, ThkBss, ThkCall, ThkHal, ThkMem, std.Unsafe } {
+        let _ = ThkMem.memset(out_ptr, 0i32, 64u64)
+        tw32(out_ptr, 0xFFFFFFFFu32)
+        let base = tb()
+        let scr = base + OFF_THK_SCRATCH
+        let arena = base + OFF_REAL_ARENA
+        let err = load_pe_sys_into_arena(raw_ptr, raw_len, arena, WDM_REAL_DRV_SIZE, scr, scr + 8u64)
+        if err != 0u32 { tw32(out_ptr + 4u64, err); return }
+        let entry_va = tr64(scr)
+        let img_sz = tr32(scr + 8u64)
+        tw64(out_ptr + 16u64, arena)
+        tw64(out_ptr + 24u64, entry_va)
+        tw32(out_ptr + 8u64, img_sz)
+
+        reset_wdm_state()
+        let drv = base + OFF_DRV_OBJ
+        let ext = base + OFF_DRV_EXT
+        tw64(drv + 0x18u64, arena)
+        tw32(drv + 0x20u64, img_sz)
+        tw64(drv + 0x58u64, entry_va)
+
+        ThkHal.serial_write_cstr(c"NORTH: real_sys_map base 0x".as_ptr().to_raw())
+        ThkHal.serial_write_hex64(arena)
+        ThkHal.serial_write_cstr(c" entry 0x".as_ptr().to_raw())
+        ThkHal.serial_write_hex64(entry_va)
+        ThkHal.serial_write_cstr(c" size ".as_ptr().to_raw())
+        ThkHal.serial_write_dec64(img_sz.to_u64())
+        ThkHal.serial_write_cstr(c"\n".as_ptr().to_raw())
+
+        let est = ThkCall.call2(entry_va, drv, base + OFF_REG_PATH).to_u32()
+        tw32(out_ptr + 0u64, est)
+        tw64(out_ptr + 32u64, tr64(ext + 0x08u64))
+        tw64(out_ptr + 40u64, tr64(drv + 0x68u64))
+        tw64(out_ptr + 48u64, tr64(base + T_CREATE_CNT))
+        tw32(out_ptr + 12u64, tr32(base + T_LAST_DEV_TYPE))
+        tw64(out_ptr + 56u64, if est == 0u32 { 1u64 } else { 0u64 })
+    }
+}
+
+@overflow(wrap)
+priv fn pe_rva_to_off(raw_len: u64, sec_tbl: u64, nsec: u16, rva: u32) -> u64 needs { std.Unsafe } {
+    let i: u16 = 0u16
+    while i < nsec {
+        let s = sec_tbl + i.to_u64() * 40u64
+        let vsz = le_u32(s + 8u64)
+        let va = le_u32(s + 12u64)
+        let rsz = le_u32(s + 16u64)
+        let rptr = le_u32(s + 20u64)
+        let span = if vsz > rsz { vsz } else { rsz }
+        if rva >= va && rva < (va + span) {
+            let off = rptr.to_u64() + (rva - va).to_u64()
+            if off < raw_len { return off }
+        }
+        i = i + 1u16
+    }
+    if rva.to_u64() < raw_len { rva.to_u64() } else { raw_len }
+}
+
+@export("hal_verify_pe_sys_imports")
+@overflow(wrap)
+pub fn hal_verify_pe_sys_imports_exp(raw_ptr: u64, raw_len: u64, out_ptr: u64) {
+    if out_ptr == 0u64 { return }
+    provide { ThkAsm, ThkAtm, ThkBss, ThkHal, ThkMem, std.Unsafe } {
+        let _ = ThkMem.memset(out_ptr, 0i32, 24u64)
+        if raw_ptr == 0u64 || raw_len < 0x100u64 || le_u16(raw_ptr) != 0x5A4Du16 {
+            tw32(out_ptr + 12u64, 1u32); return
+        }
+        let e_lfanew = le_u32(raw_ptr + 0x3Cu64).to_u64()
+        if e_lfanew + 136u64 > raw_len || le_u32(raw_ptr + e_lfanew) != 0x00004550u32 {
+            tw32(out_ptr + 12u64, 2u32); return
+        }
+        let coff = raw_ptr + e_lfanew + 4u64
+        let machine = le_u16(coff)
+        let nsec = le_u16(coff + 2u64)
+        let opt_sz = le_u16(coff + 16u64).to_u64()
+        let opt = coff + 20u64
+        if machine != 0x8664u16 || opt_sz < 112u64 || le_u16(opt) != 0x020Bu16 {
+            tw32(out_ptr + 12u64, 3u32); return
+        }
+        let nrvas = le_u32(opt + 108u64)
+        if nrvas <= 1u32 { return }
+        let sec_tbl = opt + opt_sz
+        if (sec_tbl - raw_ptr) + nsec.to_u64() * 40u64 > raw_len {
+            tw32(out_ptr + 12u64, 4u32); return
+        }
+        if nrvas > 3u32 {
+            let pr = le_u32(opt + 136u64)
+            let ps = le_u32(opt + 140u64)
+            if pr != 0u32 && ps >= 12u32 { tw32(out_ptr + 20u64, ps / 12u32) }
+        }
+        if nrvas > 5u32 {
+            let rr = le_u32(opt + 152u64)
+            let rs = le_u32(opt + 156u64)
+            if rr != 0u32 && rs >= 8u32 {
+                let roff = pe_rva_to_off(raw_len, sec_tbl, nsec, rr)
+                let rend = roff + rs.to_u64()
+                if rend > raw_len { rend = raw_len }
+                let d64: u32 = 0u32
+                while roff + 8u64 <= rend {
+                    let bsz = le_u32(raw_ptr + roff + 4u64).to_u64()
+                    if bsz < 8u64 || roff + bsz > rend { break }
+                    let bo: u64 = 8u64
+                    while bo + 2u64 <= bsz {
+                        if (le_u16(raw_ptr + roff + bo) >> 12u16) == 10u16 { d64 = d64 + 1u32 }
+                        bo = bo + 2u64
+                    }
+                    roff = roff + bsz
+                }
+                tw32(out_ptr + 16u64, d64)
+            }
+        }
+        let imp_rva = le_u32(opt + 120u64)
+        if imp_rva == 0u32 { return }
+        let desc_off = pe_rva_to_off(raw_len, sec_tbl, nsec, imp_rva)
+        let total: u32 = 0u32; let resolved: u32 = 0u32; let unresolved: u32 = 0u32
+        while desc_off + 20u64 <= raw_len {
+            let d = raw_ptr + desc_off
+            let oft = le_u32(d)
+            let nrva = le_u32(d + 12u64)
+            let ft = le_u32(d + 16u64)
+            if oft == 0u32 && nrva == 0u32 && ft == 0u32 { break }
+            let doff = pe_rva_to_off(raw_len, sec_tbl, nsec, nrva)
+            if doff < raw_len {
+                let dll = raw_ptr + doff
+                let is_ntos = ascii_eq_ci(dll, c"ntoskrnl.exe".as_ptr().to_raw())
+                if is_ntos || ascii_eq_ci(dll, c"hal.dll".as_ptr().to_raw()) {
+                    let lrva = if oft != 0u32 { oft } else { ft }
+                    let loff = pe_rva_to_off(raw_len, sec_tbl, nsec, lrva)
+                    let ti: u64 = 0u64
+                    while loff + ti * 8u64 + 8u64 <= raw_len {
+                        let tv = le_u64(raw_ptr + loff + ti * 8u64)
+                        if tv == 0u64 { break }
+                        total = total + 1u32
+                        if (tv & (1u64 << 63u32)) != 0u64 {
+                            if is_ntos && find_flex_ordinal_internal((tv & 0xFFFFu64).to_u32()) != 0u64 {
+                                resolved = resolved + 1u32
+                            } else { unresolved = unresolved + 1u32 }
+                        } else {
+                            let soff = pe_rva_to_off(raw_len, sec_tbl, nsec, (tv & 0xFFFFFFFFu64).to_u32() + 2u32)
+                            if soff < raw_len && resolve_nt_export_depth(raw_ptr + soff, 0u32, 0u64) != 0u64 {
+                                resolved = resolved + 1u32
+                            } else { unresolved = unresolved + 1u32 }
+                        }
+                        ti = ti + 1u64
+                    }
+                }
+            }
+            desc_off = desc_off + 20u64
+        }
+        tw32(out_ptr + 0u64, total)
+        tw32(out_ptr + 4u64, resolved)
+        tw32(out_ptr + 8u64, unresolved)
+    }
+}
+
+// ---------- Drop-in Wave 3 KASLR ntoskrnl_blood.exe Helpers & Callbacks ----------
+
+@export("hal_dropin_stage_raw")
+@overflow(wrap)
+pub fn hal_dropin_stage_raw_exp(raw_pa: u64, raw_len: u64) {
+    provide { ThkBss, std.Unsafe } {
+        let base = tb(); tw64(base + T_STAGED_PA, raw_pa); tw64(base + T_STAGED_LEN, raw_len)
+    }
+}
+
+@overflow(wrap)
+priv fn dn_pe_checksum(buf: u64, len: u64, csum_off: u64) -> u32 needs { std.Unsafe } {
+    let acc: u64 = 0u64
+    let off: u64 = 0u64
+    while off < len {
+        if off != csum_off && off != (csum_off + 2u64) {
+            let w = tr8(buf + off).to_u64()
+            if (off + 1u64) < len { w = w | (tr8(buf + off + 1u64).to_u64() << 8u32) }
+            acc = acc + w
+            acc = (acc & 0xFFFFu64) + (acc >> 16u32)
+        }
+        off = off + 2u64
+    }
+    acc = (acc & 0xFFFFu64) + (acc >> 16u32)
+    acc = (acc & 0xFFFFu64) + (acc >> 16u32)
+    ((acc + len) & 0xFFFFFFFFu64).to_u32()
+}
+
+@overflow(wrap)
+priv fn dn_find_export(img_base: u64, img_sz: u32, exp_rva: u32, exp_sz: u32, target: u64, out_names: u64) -> u64 needs { std.Unsafe } {
+    let isz = img_sz.to_u64()
+    if exp_rva == 0u32 || exp_sz < 40u32 || (exp_rva.to_u64() + 40u64) > isz { return 0u64 }
+    let ed = img_base + exp_rva.to_u64()
+    let nf = tr32(ed + 20u64).to_u64()
+    let nn = tr32(ed + 24u64).to_u64()
+    let fr = tr32(ed + 28u64).to_u64()
+    let nr = tr32(ed + 32u64).to_u64()
+    let or = tr32(ed + 36u64).to_u64()
+    if out_names != 0u64 { tw32(out_names, nn.to_u32()) }
+    if target == 0u64 || nn == 0u64 || nf == 0u64 { return 0u64 }
+    if (fr + nf * 4u64) > isz || (nr + nn * 4u64) > isz || (or + nn * 2u64) > isz { return 0u64 }
+    let i: u64 = 0u64
+    while i < nn {
+        let nrva = tr32(img_base + nr + i * 4u64).to_u64()
+        if nrva != 0u64 && nrva < isz && ascii_eq_cs(img_base + nrva, target) {
+            let oi = tr16(img_base + or + i * 2u64).to_u64()
+            if oi >= nf { return 0u64 }
+            let fn_rva = tr32(img_base + fr + oi * 4u64).to_u64()
+            if fn_rva == 0u64 || fn_rva >= isz { return 0u64 }
+            if fn_rva >= exp_rva.to_u64() && fn_rva < (exp_rva.to_u64() + exp_sz.to_u64()) { return 0u64 }
+            return img_base + fn_rva
+        }
+        i = i + 1u64
+    }
+    0u64
+}
+
+@overflow(wrap)
+priv fn dn_is_e9_to_btext(fn_va: u64, lo: u64, hi: u64) -> bool needs { std.Unsafe } {
+    if fn_va == 0u64 || lo == 0u64 || hi <= lo { return false }
+    if fn_va >= lo && fn_va < hi { return true }
+    if tr8(fn_va) != 0xE9u8 { return false }
+    let rel = le_u32(fn_va + 1u64).to_i32().to_i64()
+    let tgt = ((fn_va + 5u64).to_i64() + rel).to_u64()
+    tgt >= lo && tgt < hi
+}
+
+@overflow(wrap)
+priv fn dn_check(name: u64, cond: bool, passed_ptr: u64, total_ptr: u64) needs { ThkHal, std.Unsafe } {
+    tw32(total_ptr, tr32(total_ptr) + 1u32)
+    if cond {
+        tw32(passed_ptr, tr32(passed_ptr) + 1u32)
+    } else {
+        ThkHal.serial_write_cstr(c"NORTH: dropin_ntoskrnl check FAIL: ".as_ptr().to_raw())
+        ThkHal.serial_write_cstr(name)
+        ThkHal.serial_write_cstr(c"\n".as_ptr().to_raw())
+    }
+}
+
+@overflow(wrap)
+priv fn p0_acpi_fix_checksum(addr: u64, len: u64) needs { std.Unsafe } {
+    tw8(addr + 9u64, 0u8)
+    let sum: u8 = 0u8
+    let i: u64 = 0u64
+    while i < len { sum = sum + tr8(addr + i); i = i + 1u64 }
+    tw8(addr + 9u64, 0u8 - sum)
+}
+
+@overflow(wrap)
+priv fn p0_write_oem(hdr: u64) needs { std.Unsafe } {
+    let oem = c"FLEXOSWIN11KRN".as_ptr().to_raw()
+    let i: u64 = 0u64
+    while i < 14u64 { tw8(hdr + 10u64 + i, tr8(oem + i)); i = i + 1u64 }
+    tw32(hdr + 24u64, 1u32)
+    tw8(hdr + 28u64, 70u8); tw8(hdr + 29u64, 76u8); tw8(hdr + 30u64, 69u8); tw8(hdr + 31u64, 88u8)
+    tw32(hdr + 32u64, 1u32)
+}
+
+@overflow(wrap)
+priv fn p0_init_list_head(head: u64) needs { std.Unsafe } {
+    tw64(head, head); tw64(head + 8u64, head)
+}
+
+@overflow(wrap)
+priv fn p0_populate_boot_structures(kaslr_base: u64, sz_img: u32, entry_rva: u32) needs { std.Unsafe } {
+    let lpb       = 0xFFFFF80100400000u64
+    let ext       = lpb + 0x10000u64
+    let memdesc   = lpb + 0x20000u64
+    let cmdline   = lpb + 0x30000u64
+    let ldr_nt    = lpb + 0x40000u64
+    let ldr_str   = lpb + 0x40400u64
+    let acpi_blob = lpb + 0x50000u64
+    let rsdp      = lpb + 0x51000u64
+    let cfg_root  = lpb + 0x60000u64
+    let cfg_ident = lpb + 0x60100u64
+    let cfg_data  = lpb + 0x60200u64
+    let nls_tbl   = lpb + 0x70000u64
+
+    let kpcr      = 0xFFFFF80100500000u64
+    let kprcb     = kpcr + 0x180u64
+    let kproc     = kpcr + 0x20000u64
+    let kthread   = kpcr + 0x30000u64
+    let ktss      = kpcr + 0x40000u64
+    let kstack    = kpcr + 0x78000u64
+    let pxe_va    = 0xFFFFF6FB7DBED000u64
+
+    tw32(lpb + 0x00u64, 10u32); tw32(lpb + 0x04u64, 0u32)
+    tw32(lpb + 0x08u64, 0x170u32); tw32(lpb + 0x0Cu64, 1u32)
+    let loff: u64 = 0x10u64
+    while loff <= 0x70u64 { p0_init_list_head(lpb + loff); loff = loff + 0x10u64 }
+
+    tw64(lpb + 0x10u64, ldr_nt); tw64(lpb + 0x18u64, ldr_nt)
+    tw64(ldr_nt + 0x00u64, lpb + 0x10u64); tw64(ldr_nt + 0x08u64, lpb + 0x10u64)
+    p0_init_list_head(ldr_nt + 0x10u64); p0_init_list_head(ldr_nt + 0x20u64)
+    tw64(ldr_nt + 0x30u64, kaslr_base)
+    tw64(ldr_nt + 0x38u64, kaslr_base + entry_rva.to_u64())
+    tw32(ldr_nt + 0x40u64, sz_img)
+    tw16(ldr_nt + 0x48u64, 24u16); tw16(ldr_nt + 0x4Au64, 26u16); tw64(ldr_nt + 0x50u64, ldr_str)
+    tw16(ldr_nt + 0x58u64, 24u16); tw16(ldr_nt + 0x5Au64, 26u16); tw64(ldr_nt + 0x60u64, ldr_str)
+    let nn = c"ntoskrnl.exe".as_ptr().to_raw()
+    let i: u64 = 0u64
+    while i < 12u64 { tw16(ldr_str + i * 2u64, tr8(nn + i).to_u16()); i = i + 1u64 }
+
+    tw64(lpb + 0x20u64, memdesc); tw64(lpb + 0x28u64, memdesc)
+    tw64(memdesc + 0x00u64, lpb + 0x20u64); tw64(memdesc + 0x08u64, lpb + 0x20u64)
+    tw32(memdesc + 0x10u64, 0u32); tw32(memdesc + 0x18u64, 2u32)
+    tw64(memdesc + 0x20u64, 0x100u64); tw64(memdesc + 0x28u64, 0x10000u64)
+
+    let xsdt = acpi_blob
+    let madt = acpi_blob + 0x34u64
+    let fadt = acpi_blob + 0x74u64
+    tw32(xsdt, 0x54445358u32); tw32(xsdt + 4u64, 52u32); tw8(xsdt + 8u64, 1u8); p0_write_oem(xsdt)
+    tw64(xsdt + 36u64, madt); tw64(xsdt + 44u64, fadt); p0_acpi_fix_checksum(xsdt, 52u64)
+
+    tw32(madt, 0x43495041u32); tw32(madt + 4u64, 64u32); tw8(madt + 8u64, 3u8); p0_write_oem(madt)
+    tw32(madt + 36u64, 0xFEE00000u32); tw32(madt + 40u64, 0u32)
+    tw8(madt + 44u64, 0u8); tw8(madt + 45u64, 8u8); tw32(madt + 48u64, 1u32)
+    tw8(madt + 52u64, 1u8); tw8(madt + 53u64, 12u8); tw8(madt + 54u64, 1u8); tw32(madt + 56u64, 0xFEC00000u32)
+    p0_acpi_fix_checksum(madt, 64u64)
+
+    tw32(fadt, 0x50434146u32); tw32(fadt + 4u64, 276u32); tw8(fadt + 8u64, 6u8); p0_write_oem(fadt)
+    tw16(fadt + 46u64, 9u16); tw32(fadt + 56u64, 0x0400u32); tw32(fadt + 64u64, 0x0404u32); tw32(fadt + 76u64, 0x0408u32)
+    tw8(fadt + 88u64, 4u8); tw8(fadt + 89u64, 2u8); tw8(fadt + 91u64, 4u8); tw32(fadt + 112u64, 0x04A5u32); tw8(fadt + 131u64, 2u8)
+    tw8(fadt + 148u64, 1u8); tw8(fadt + 149u64, 32u8); tw8(fadt + 151u64, 2u8); tw64(fadt + 152u64, 0x0400u64)
+    tw8(fadt + 172u64, 1u8); tw8(fadt + 173u64, 16u8); tw8(fadt + 175u64, 2u8); tw64(fadt + 176u64, 0x0404u64)
+    tw8(fadt + 208u64, 1u8); tw8(fadt + 209u64, 32u8); tw8(fadt + 211u64, 3u8); tw64(fadt + 212u64, 0x0408u64)
+    p0_acpi_fix_checksum(fadt, 276u64)
+
+    tw32(rsdp, 0x20445352u32); tw32(rsdp + 4u64, 0x20525450u32)
+    let roem = c"FLEXOS".as_ptr().to_raw()
+    i = 0u64; while i < 6u64 { tw8(rsdp + 9u64 + i, tr8(roem + i)); i = i + 1u64 }
+    tw8(rsdp + 15u64, 2u8); tw32(rsdp + 20u64, 36u32); tw64(rsdp + 24u64, xsdt)
+    tw8(rsdp + 8u64, 0u8); let s1: u8 = 0u8; i = 0u64
+    while i < 20u64 { s1 = s1 + tr8(rsdp + i); i = i + 1u64 }
+    tw8(rsdp + 8u64, 0u8 - s1)
+    tw8(rsdp + 32u64, 0u8); let s2: u8 = 0u8; i = 0u64
+    while i < 36u64 { s2 = s2 + tr8(rsdp + i); i = i + 1u64 }
+    tw8(rsdp + 32u64, 0u8 - s2)
+
+    let ab = c"ACPI BIOS".as_ptr().to_raw()
+    i = 0u64; while i < 10u64 { tw8(cfg_ident + i, tr8(ab + i)); i = i + 1u64 }
+    tw32(cfg_root + 0x18u64, 3u32); tw32(cfg_root + 0x1Cu64, 12u32); tw32(cfg_root + 0x30u64, 10u32)
+    tw64(cfg_root + 0x38u64, cfg_ident); tw64(cfg_root + 0x40u64, cfg_data)
+    tw32(cfg_data + 0x04u64, 1u32); tw64(cfg_data + 28u64, xsdt); tw64(cfg_data + 36u64, 1u64)
+    tw64(cfg_data + 44u64, 0x100000u64); tw64(cfg_data + 52u64, 0x10000000u64); tw32(cfg_data + 60u64, 1u32)
+
+    tw64(lpb + 0x80u64, kstack); tw64(lpb + 0x88u64, kprcb); tw64(lpb + 0x90u64, kproc); tw64(lpb + 0x98u64, kthread)
+    tw32(lpb + 0xA0u64, 0x6000u32); tw64(lpb + 0xB0u64, cfg_root); tw64(lpb + 0xD8u64, cmdline); tw64(lpb + 0xF0u64, ext)
+
+    tw32(ext + 0x00u64, 0x1130u32); tw64(ext + 0x78u64, acpi_blob); tw32(ext + 0x80u64, 0x188u32)
+    tw64(ext + 0xB90u64, 0xFFFFF80200000000u64); tw64(ext + 0xB98u64, 0x00400000u64)
+    tw32(ext + 0xBA8u64, 0x0A000010u32); tw32(ext + 3500u64, 0x1000u32)
+    p0_init_list_head(ext + 312u64); p0_init_list_head(ext + 2584u64); p0_init_list_head(ext + 3784u64)
+    tw8(ext + 2656u64, 4u8)
+
+    tw64(pxe_va + 0x0F68u64, 0x0000000000700063u64)
+    tw64(pxe_va + 0x0F78u64, 0x0000000000701063u64)
+    tw64(pxe_va + 0x2000u64, 0x0000000000702063u64)
+
+    tw32(kprcb + 0x24u64, 0u32); tw64(kpcr + 0x08u64, ktss); tw64(kpcr + 0x18u64, kpcr)
+    tw64(kpcr + 0x20u64, kprcb); tw64(kpcr + 0x188u64, kthread); tw64(ktss + 0x04u64, kstack)
+
+    i = 0u64
+    while i < 256u64 { tw16(nls_tbl + i * 2u64, i.to_u16()); i = i + 1u64 }
+    tw64(kaslr_base + 0x00FD8740u64, nls_tbl)
+    tw64(kaslr_base + 0x00FCFD68u64, nls_tbl)
+}
+
+@export("nb_wdm_dn_smp_stress_worker")
+@overflow(wrap)
+pub fn nb_wdm_dn_smp_stress_worker_exp(cpu_id: u32) {
+    provide { ThkAsm, ThkAtm, ThkBss, ThkCall, std.Unsafe } {
+        let base = tb()
+        let idx = cpu_id & 3u32
+        let _ = ThkAtm.add_32(base + T_DN_SMP_ARR, 1u32)
+        let exp = tr32(base + T_DN_SMP_EXP)
+        let spin: u32 = 0u32
+        while spin < 50000000u32 {
+            if ThkAtm.load_32(base + T_DN_SMP_ARR) >= exp { break }
+            ThkAsm.pause(); spin = spin + 1u32
+        }
+        let ok: bool = true
+        let f_pn = tr64(base + T_DN_FN_PROCNUM)
+        if f_pn != 0u64 && ThkCall.call6(f_pn, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64).to_u32() != idx { ok = false }
+        let f_su = tr64(base + T_DN_FN_SUITE)
+        if f_su != 0u64 && (ThkCall.call6(f_su, 8u64, 0u64, 0u64, 0u64, 0u64, 0u64) & 0xFFu64) != 1u64 { ok = false }
+        let f_msb = tr64(base + T_DN_FN_MSB)
+        if f_msb != 0u64 && (ThkCall.call6(f_msb, 1u64 << (idx + 20u32), 0u64, 0u64, 0u64, 0u64, 0u64) & 0xFFu64).to_u8().to_i8() != (idx + 20u32).to_i8() {
+            ok = false
+        }
+        let f_crc = tr64(base + T_DN_FN_CRC)
+        if f_crc != 0u64 {
+            let vec = c"123456789".as_ptr().to_raw()
+            let r: u32 = 0u32
+            while r < 16u32 {
+                if ThkCall.call6(f_crc, 0u64, vec, 9u64, 0u64, 0u64, 0u64).to_u32() != 0xCBF43926u32 { ok = false; break }
+                let _ = ThkAtm.add_64(base + T_DN_CRC_OPS, 1u64)
+                r = r + 1u32
+            }
+        }
+        let f_push = tr64(base + T_DN_FN_SPUSH)
+        let f_pop = tr64(base + T_DN_FN_SPOP)
+        if f_push != 0u64 && f_pop != 0u64 {
+            let head = base + OFF_DN_SLIST_HEAD
+            let owned: [u64; 16] = [0u64; 16]
+            let i: u64 = 0u64
+            while i < 16u64 { owned[i] = base + OFF_DN_SLIST_NODES + (idx.to_u64() * 16u64 + i) * 16u64; i = i + 1u64 }
+            let r: u32 = 0u32
+            while r < 8u32 && ok {
+                i = 0u64
+                while i < 16u64 {
+                    let _ = ThkCall.call6(f_push, head, owned[i], 0u64, 0u64, 0u64, 0u64)
+                    let _ = ThkAtm.add_64(base + T_DN_SLIST_OPS, 1u64)
+                    i = i + 1u64
+                }
+                i = 0u64
+                while i < 16u64 {
+                    let popped: u64 = 0u64
+                    let tr: u32 = 0u32
+                    while tr < 100000u32 && popped == 0u64 {
+                        popped = ThkCall.call6(f_pop, head, 0u64, 0u64, 0u64, 0u64, 0u64)
+                        if popped == 0u64 { ThkAsm.pause() }
+                        tr = tr + 1u32
+                    }
+                    if popped == 0u64 { ok = false; break }
+                    owned[i] = popped
+                    let _ = ThkAtm.add_64(base + T_DN_SLIST_OPS, 1u64)
+                    i = i + 1u64
+                }
+                r = r + 1u32
+            }
+            if ok {
+                i = 0u64
+                while i < 16u64 {
+                    tw64(base + OFF_DN_FINAL_IDS + (idx.to_u64() * 16u64 + i) * 8u64, tr64(owned[i] + 8u64))
+                    i = i + 1u64
+                }
+            }
+        }
+        if ok { let _ = ThkAtm.or_32(base + T_DN_SMP_MASK, 1u32 << idx) }
+    }
+}
+
+@export("nb_wdm_dn_native_cmp_cb")
+@overflow(wrap)
+pub fn nb_wdm_dn_native_cmp_cb_exp(a: u64, b: u64) -> i32 {
+    provide { ThkBss, ThkCall, std.Unsafe } {
+        let base = tb()
+        tw32(base + T_DN_CB_CALLS, tr32(base + T_DN_CB_CALLS) + 1u32)
+        let ok: bool = true
+        let f_su = tr64(base + T_DN_CB_SUITE)
+        if f_su != 0u64 && (ThkCall.call6(f_su, 8u64, 0u64, 0u64, 0u64, 0u64, 0u64) & 0xFFu64) != 1u64 { ok = false }
+        let f_msb = tr64(base + T_DN_CB_MSB)
+        if f_msb != 0u64 && (ThkCall.call6(f_msb, 0x8000u64, 0u64, 0u64, 0u64, 0u64, 0u64) & 0xFFu64).to_u8().to_i8() != 15i8 { ok = false }
+        if ok { tw32(base + T_DN_CB_REOK, tr32(base + T_DN_CB_REOK) + 1u32) }
+        let va = tr64(a); let vb = tr64(b)
+        if va < vb { -1i32 } else if va > vb { 1i32 } else { 0i32 }
+    }
+}
+
+@export("nb_wdm_dn_p0_pf_handler")
+@overflow(wrap)
+pub fn nb_wdm_dn_p0_pf_handler_exp(cr2: u64, err: u64, rip: u64) -> u64 {
+    let _ = err; let _ = rip
+    provide { ThkBss, ThkHal, ThkMem, std.Unsafe } {
+        let base = tb()
+        if tr32(base + T_DN_PF_ACT) == 0u32 { return 0u64 }
+        let in_sm = cr2 >= 0xFFFF800000000000u64 && cr2 < 0xFFFFF78000000000u64
+        let in_hv = cr2 >= 0xFFFFF78040000000u64 && cr2 < 0xFFFFF78080000000u64
+        let in_bv = cr2 >= 0xFFFFF80100000000u64 && cr2 < 0xFFFFF80300000000u64
+        let in_ht = cr2 >= 0xFFFFFFFFFFC00000u64
+        if !in_sm && !in_hv && !in_bv && !in_ht { return 0u64 }
+        let pages = tr32(base + T_DN_DP_PAGES)
+        if pages >= 512u32 { return 0u64 }
+        let pa = ThkHal.phys_alloc_contiguous(4096u64)
+        if pa == 0u64 { return 0u64 }
+        let _ = ThkMem.memset(pa, 0i32, 4096u64)
+        if ThkHal.cr3_map_range(cr2 & 0xFFFFFFFFFFFFF000u64, pa, 4096u64, 3u64) == 0u64 { return 0u64 }
+        tw32(base + T_DN_DP_PAGES, pages + 1u32)
+        1u64
+    }
+}
+
+@export("hal_run_flex_kernel_proof")
+pub fn hal_run_flex_kernel_proof_exp() -> u64 {
+    // Returns 0 cleanly in standalone builds without NORTH_ENABLE_FLEX_KERNEL table.
+    // Integrator wires full flex table via hal_register_flex_exports() when enabled.
+    provide { ThkBss, std.Unsafe } {
+        let base = tb()
+        if tr64(base + T_FLEX_EXP_TBL) == 0u64 || tr64(base + T_FLEX_EXP_CNT) == 0u64 { return 0u64 }
+        0u64
+    }
+}
+
+@export("hal_run_dropin_ntoskrnl_proof")
+@overflow(wrap)
+pub fn hal_run_dropin_ntoskrnl_proof_exp(raw_pa: u64, raw_len: u64) -> u64 {
+    if raw_pa == 0u64 || raw_len < 0x1000u64 {
+        provide { ThkHal } { ThkHal.serial_write_cstr(c"NORTH: dropin_ntoskrnl FAIL bad_args\n".as_ptr().to_raw()) }
+        return 0u64
+    }
+    provide { ThkAsm, ThkAtm, ThkBss, ThkCall, ThkHal, ThkMem, std.Unsafe } {
+        if tr8(raw_pa) != 77u8 || tr8(raw_pa + 1u64) != 90u8 {
+            ThkHal.serial_write_cstr(c"NORTH: dropin_ntoskrnl FAIL bad_mz\n".as_ptr().to_raw()); return 0u64
+        }
+        let e_lfanew = tr32(raw_pa + 0x3Cu64).to_u64()
+        if e_lfanew > 0x800u64 || e_lfanew + 0x108u64 > raw_len {
+            ThkHal.serial_write_cstr(c"NORTH: dropin_ntoskrnl FAIL bad_lfanew\n".as_ptr().to_raw()); return 0u64
+        }
+        if tr32(raw_pa + e_lfanew) != 0x00004550u32 {
+            ThkHal.serial_write_cstr(c"NORTH: dropin_ntoskrnl FAIL bad_pe\n".as_ptr().to_raw()); return 0u64
+        }
+        let machine = tr16(raw_pa + e_lfanew + 4u64)
+        let nsec = tr16(raw_pa + e_lfanew + 6u64).to_u32()
+        let opt_sz = tr16(raw_pa + e_lfanew + 20u64).to_u64()
+        let opt_off = e_lfanew + 24u64
+        if machine != 0x8664u16 || opt_sz < 0xF0u64 || opt_off + opt_sz > raw_len {
+            ThkHal.serial_write_cstr(c"NORTH: dropin_ntoskrnl FAIL bad_coff\n".as_ptr().to_raw()); return 0u64
+        }
+        let entry_rva = tr32(raw_pa + opt_off + 16u64)
+        let orig_base = tr64(raw_pa + opt_off + 24u64)
+        let sz_img = tr32(raw_pa + opt_off + 56u64)
+        let sz_hdr = tr32(raw_pa + opt_off + 60u64)
+        let hdr_csum = tr32(raw_pa + opt_off + 64u64)
+        let subsys = tr16(raw_pa + opt_off + 68u64)
+        let nrvas = tr32(raw_pa + opt_off + 108u64)
+        if tr16(raw_pa + opt_off) != 0x020Bu16 || subsys != 1u16 || nrvas <= 5u32 || sz_img < 0x100000u32 || sz_hdr.to_u64() > raw_len {
+            ThkHal.serial_write_cstr(c"NORTH: dropin_ntoskrnl FAIL bad_opt\n".as_ptr().to_raw()); return 0u64
+        }
+        let exp_rva = tr32(raw_pa + opt_off + 112u64)
+        let exp_sz  = tr32(raw_pa + opt_off + 116u64)
+        let imp_rva = tr32(raw_pa + opt_off + 120u64)
+        let imp_sz  = tr32(raw_pa + opt_off + 124u64)
+        let exc_rva = tr32(raw_pa + opt_off + 136u64)
+        let exc_sz  = tr32(raw_pa + opt_off + 140u64)
+        let sec_rva = tr32(raw_pa + opt_off + 144u64)
+        let sec_sz  = tr32(raw_pa + opt_off + 148u64)
+        let rel_rva = tr32(raw_pa + opt_off + 152u64)
+        let rel_sz  = tr32(raw_pa + opt_off + 156u64)
+        let calc_csum = dn_pe_checksum(raw_pa, raw_len, opt_off + 64u64)
+
+        let kaslr: u64 = 0xFFFFF80412340000u64
+        let canon: u64 = 0xFFFFF80000000000u64
+        let img_pa = ThkHal.phys_alloc_contiguous(sz_img.to_u64())
+        if img_pa == 0u64 {
+            ThkHal.serial_write_cstr(c"NORTH: dropin_ntoskrnl FAIL oom size 0x".as_ptr().to_raw())
+            ThkHal.serial_write_hex64(sz_img.to_u64())
+            ThkHal.serial_write_cstr(c" free 0x".as_ptr().to_raw())
+            ThkHal.serial_write_hex64(ThkHal.phys_free_bytes())
+            ThkHal.serial_write_cstr(c"\n".as_ptr().to_raw())
+            return 0u64
+        }
+        if ThkHal.cr3_map_range(kaslr, img_pa, sz_img.to_u64(), 3u64) == 0u64
+            || ThkHal.cr3_map_range(canon, img_pa, 0x1000u64, 3u64) == 0u64 {
+            ThkHal.serial_write_cstr(c"NORTH: dropin_ntoskrnl FAIL cr3_map\n".as_ptr().to_raw()); return 0u64
+        }
+        let pa_kaslr = ThkHal.cr3_virt_to_phys(kaslr)
+        let pa_canon = ThkHal.cr3_virt_to_phys(canon)
+
+        let _ = ThkMem.memset(kaslr, 0i32, sz_img.to_u64())
+        let _ = ThkMem.memcpy(kaslr, raw_pa, sz_hdr.to_u64())
+        let sec_tbl = opt_off + opt_sz
+        let bmeta_rva: u32 = 0u32
+        let bmeta_vsz: u32 = 0u32
+        let si: u32 = 0u32
+        while si < nsec {
+            let soff = sec_tbl + si.to_u64() * 40u64
+            if soff + 40u64 > raw_len { break }
+            let sh = raw_pa + soff
+            let vsz = tr32(sh + 8u64); let va = tr32(sh + 12u64)
+            let rsz = tr32(sh + 16u64); let rptr = tr32(sh + 20u64)
+            if ThkMem.memcmp(sh, c".bmeta".as_ptr().to_raw(), 6u64) == 0i32 && tr8(sh + 6u64) == 0u8 && tr8(sh + 7u64) == 0u8 {
+                bmeta_rva = va; bmeta_vsz = vsz
+            }
+            if rsz > 0u32 && (rptr.to_u64() + rsz.to_u64()) <= raw_len && va < sz_img {
+                let clen = rsz.to_u64()
+                if va.to_u64() + clen > sz_img.to_u64() { clen = sz_img.to_u64() - va.to_u64() }
+                let _ = ThkMem.memcpy(kaslr + va.to_u64(), raw_pa + rptr.to_u64(), clen)
+            }
+            si = si + 1u32
+        }
+
+        let canon_mz = ThkAtm.load_16(canon)
+        let kaslr_mz = ThkAtm.load_16(kaslr)
+        let relocs: u64 = 0u64
+        let delta = kaslr - orig_base
+        if rel_rva != 0u32 && rel_sz >= 8u32 && (rel_rva.to_u64() + rel_sz.to_u64()) <= sz_img.to_u64() {
+            let cur = kaslr + rel_rva.to_u64()
+            let end = cur + rel_sz.to_u64()
+            while cur + 8u64 <= end {
+                let pr = tr32(cur).to_u64()
+                let bs = tr32(cur + 4u64).to_u64()
+                if bs < 8u64 || cur + bs > end { break }
+                let nent = (bs - 8u64) / 2u64
+                let ri: u64 = 0u64
+                while ri < nent {
+                    let ent = tr16(cur + 8u64 + ri * 2u64)
+                    let rt = ent >> 12u16
+                    let rva = pr + (ent & 0x0FFFu16).to_u64()
+                    if rt == 10u16 && rva + 8u64 <= sz_img.to_u64() {
+                        tw64(kaslr + rva, tr64(kaslr + rva) + delta); relocs = relocs + 1u64
+                    } else if rt == 3u16 && rva + 4u64 <= sz_img.to_u64() {
+                        tw32(kaslr + rva, tr32(kaslr + rva) + delta.to_u32()); relocs = relocs + 1u64
+                    }
+                    ri = ri + 1u64
+                }
+                cur = cur + bs
+            }
+        }
+        tw64(kaslr + opt_off + 24u64, kaslr)
+
+        if bmeta_rva == 0u32 || bmeta_vsz < 64u32 || (bmeta_rva.to_u64() + 64u64) > sz_img.to_u64() {
+            ThkHal.serial_write_cstr(c"NORTH: dropin_ntoskrnl FAIL missing_bmeta\n".as_ptr().to_raw()); return 0u64
+        }
+        let bm = kaslr + bmeta_rva.to_u64()
+        let bm_funcs = tr32(bm + 8u64)
+        let rva_img_base = tr32(bm + 12u64)
+        let rva_traps = tr32(bm + 16u64)
+        let rva_p0_hooks = tr32(bm + 24u64)
+        let rva_btext = tr32(bm + 28u64)
+        let btext_sz = tr32(bm + 32u64)
+        let rva_first_bfn = tr32(bm + 36u64)
+        let rva_ki_boot = tr32(bm + 40u64)
+        if tr32(bm) != FLEX_BMETA_MAGIC || tr32(bm + 4u64) != 1u32 || rva_img_base == 0u32 || rva_traps == 0u32 || rva_p0_hooks == 0u32 || rva_btext == 0u32 || btext_sz == 0u32 {
+            ThkHal.serial_write_cstr(c"NORTH: dropin_ntoskrnl FAIL invalid_bmeta\n".as_ptr().to_raw()); return 0u64
+        }
+        let rel_img_base = ThkAtm.load_64(kaslr + rva_img_base.to_u64())
+        let p_traps = kaslr + rva_traps.to_u64()
+        let p_p0_hooks = kaslr + rva_p0_hooks.to_u64()
+        let btext_lo = kaslr + rva_btext.to_u64()
+        let btext_hi = btext_lo + btext_sz.to_u64()
+        let traps_start = ThkAtm.load_64(p_traps)
+
+        let stub_va: u64 = 0xFFFFF80500000000u64
+        let iat_va = stub_va + 0x100u64
+        let stub_pa = ThkHal.phys_alloc_contiguous(4096u64)
+        let stub_mapped = stub_pa != 0u64 && ThkHal.cr3_map_range(stub_va, stub_pa, 4096u64, 3u64) != 0u64
+        if stub_mapped {
+            let _ = ThkMem.memset(stub_va, 0xCCi32, 4096u64)
+            let cb_tgt = ThkAsm.sym_addr(WSYM_DN_CMP_CB)
+            tw8(stub_va, 0x48u8); tw8(stub_va + 1u64, 0xB8u8)
+            tw64(stub_va + 2u64, cb_tgt)
+            tw8(stub_va + 10u64, 0xFFu8); tw8(stub_va + 11u64, 0xE0u8)
+            tw8(iat_va, 0x31u8); tw8(iat_va + 1u64, 0xC0u8); tw8(iat_va + 2u64, 0xC3u8)
+        }
+        if stub_mapped && imp_rva != 0u32 && imp_sz >= 20u32 && (imp_rva.to_u64() + imp_sz.to_u64()) <= sz_img.to_u64() {
+            let ioff: u64 = 0u64
+            while ioff + 20u64 <= imp_sz.to_u64() {
+                let d = kaslr + imp_rva.to_u64() + ioff
+                let nrva = tr32(d + 12u64); let ftr = tr32(d + 16u64)
+                if nrva == 0u32 && ftr == 0u32 { break }
+                if ftr != 0u32 && ftr < sz_img {
+                    let trva = ftr.to_u64()
+                    while trva + 8u64 <= sz_img.to_u64() {
+                        if tr64(kaslr + trva) == 0u64 { break }
+                        tw64(kaslr + trva, iat_va)
+                        trva = trva + 8u64
+                    }
+                }
+                ioff = ioff + 20u64
+            }
+        }
+        let sec_cookie: u64 = 0x0000123456789ABCu64
+        tw64(kaslr + 0x00E0A740u64, sec_cookie)
+        tw64(kaslr + 0x00E0A750u64, sec_cookie ^ 0xFFFFFFFFFFFFFFFFu64)
+        tw32(kaslr + 0x00FC6AE0u64, 156250u32)
+
+        let base = tb()
+        let scr = base + OFF_THK_SCRATCH
+        let p_passed = scr + 0u64
+        let p_total = scr + 4u64
+        let p_ecnt = scr + 8u64
+        tw32(p_passed, 0u32); tw32(p_total, 0u32); tw32(p_ecnt, 0u32)
+
+        let fn_suite = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"ExVerifySuite".as_ptr().to_raw(), p_ecnt)
+        let fn_qti   = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"KeQueryTimeIncrement".as_ptr().to_raw(), 0u64)
+        let fn_iuni  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlInitUnicodeString".as_ptr().to_raw(), 0u64)
+        let fn_cuni  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlCopyUnicodeString".as_ptr().to_raw(), 0u64)
+        let fn_euni  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlEqualUnicodeString".as_ptr().to_raw(), 0u64)
+        let fn_cmuni = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlCompareUnicodeString".as_ptr().to_raw(), 0u64)
+        let fn_utf8  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlUTF8ToUnicodeN".as_ptr().to_raw(), 0u64)
+        let fn_huni  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlHashUnicodeString".as_ptr().to_raw(), 0u64)
+        let fn_cpmem = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlCopyMemory".as_ptr().to_raw(), 0u64)
+        let fn_mvmem = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlMoveMemory".as_ptr().to_raw(), 0u64)
+        let fn_cmmem = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlCompareMemory".as_ptr().to_raw(), 0u64)
+        let fn_flmem = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlFillMemory".as_ptr().to_raw(), 0u64)
+        let fn_zrmem = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlZeroMemory".as_ptr().to_raw(), 0u64)
+        let fn_bmini = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlInitializeBitMap".as_ptr().to_raw(), 0u64)
+        let fn_bmset = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlSetBits".as_ptr().to_raw(), 0u64)
+        let fn_bmclr = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlClearBits".as_ptr().to_raw(), 0u64)
+        let fn_bmcnt = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlNumberOfSetBits".as_ptr().to_raw(), 0u64)
+        let fn_bmcas = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlFindClearBitsAndSet".as_ptr().to_raw(), 0u64)
+        let fn_msb   = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlFindMostSignificantBit".as_ptr().to_raw(), 0u64)
+        let fn_lsb   = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlFindLeastSignificantBit".as_ptr().to_raw(), 0u64)
+        let fn_crc   = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlComputeCrc32".as_ptr().to_raw(), 0u64)
+        let fn_sec2t = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlSecondsSince1970ToTime".as_ptr().to_raw(), 0u64)
+        let fn_t2sec = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlTimeToSecondsSince1970".as_ptr().to_raw(), 0u64)
+        let fn_t2tf  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlTimeToTimeFields".as_ptr().to_raw(), 0u64)
+        let fn_tf2t  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlTimeFieldsToTime".as_ptr().to_raw(), 0u64)
+        let fn_irql  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"KeGetCurrentIrql".as_ptr().to_raw(), 0u64)
+        let fn_cthr  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"KeGetCurrentThread".as_ptr().to_raw(), 0u64)
+        let fn_cprc  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"IoGetCurrentProcess".as_ptr().to_raw(), 0u64)
+        let fn_ctid  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"PsGetCurrentThreadId".as_ptr().to_raw(), 0u64)
+        let fn_pn    = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"KeGetCurrentProcessorNumberEx".as_ptr().to_raw(), 0u64)
+        let fn_plock = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"ExInitializePushLock".as_ptr().to_raw(), 0u64)
+        let fn_sini  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"InitializeSListHead".as_ptr().to_raw(), 0u64)
+        let fn_spush = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"ExpInterlockedPushEntrySList".as_ptr().to_raw(), 0u64)
+        let fn_spop  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"ExpInterlockedPopEntrySList".as_ptr().to_raw(), 0u64)
+        let fn_sflu  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"ExpInterlockedFlushSList".as_ptr().to_raw(), 0u64)
+        let fn_sdep  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"ExQueryDepthSList".as_ptr().to_raw(), 0u64)
+        let fn_qsort = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"qsort".as_ptr().to_raw(), 0u64)
+        let fn_bsrch = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"bsearch".as_ptr().to_raw(), 0u64)
+        let fn_nthdr = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlImageNtHeader".as_ptr().to_raw(), 0u64)
+        let fn_dir   = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlImageDirectoryEntryToData".as_ptr().to_raw(), 0u64)
+        let fn_lkrf  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"RtlLookupFunctionEntry".as_ptr().to_raw(), 0u64)
+        let fn_qaex  = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"KeQueryActiveProcessorCountEx".as_ptr().to_raw(), 0u64)
+        let fn_qa    = dn_find_export(kaslr, sz_img, exp_rva, exp_sz, c"KeQueryActiveProcessorCount".as_ptr().to_raw(), 0u64)
+
+        let e9_ok = dn_is_e9_to_btext(fn_suite, btext_lo, btext_hi)
+            || dn_is_e9_to_btext(fn_qti, btext_lo, btext_hi)
+            || dn_is_e9_to_btext(fn_crc, btext_lo, btext_hi)
+            || dn_is_e9_to_btext(fn_msb, btext_lo, btext_hi)
+            || dn_is_e9_to_btext(fn_spush, btext_lo, btext_hi)
+            || dn_is_e9_to_btext(fn_lkrf, btext_lo, btext_hi)
+        let bfn_ok = rva_first_bfn >= rva_btext && rva_first_bfn < (rva_btext + btext_sz)
+
+        // 1. PE CheckSum, Authenticode strip, Dual-VA CR3, KASLR DIR64 relocation
+        dn_check(c"Dropin_KASLR_CheckSum_Reloc_CR3".as_ptr().to_raw(),
+            calc_csum == hdr_csum && sec_rva == 0u32 && sec_sz == 0u32
+            && pa_kaslr == img_pa && pa_canon == img_pa
+            && canon_mz == 0x5A4Du16 && kaslr_mz == 0x5A4Du16
+            && rel_img_base == kaslr && relocs >= 12000u64 && tr32(p_ecnt) >= 3300u32
+            && bm_funcs > 0u32 && (e9_ok || bfn_ok), p_passed, p_total)
+
+        // 2. KUSER_SHARED_DATA + KASLR ALMOSTRO global mutation
+        let ok2 = fn_suite != 0u64 && fn_qti != 0u64
+        if ok2 {
+            let s8 = ThkCall.call6(fn_suite, 8u64, 0u64, 0u64, 0u64, 0u64, 0u64) & 0xFFu64
+            let s4 = ThkCall.call6(fn_suite, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64) & 0xFFu64
+            let s1 = ThkCall.call6(fn_suite, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64) & 0xFFu64
+            let s19 = ThkCall.call6(fn_suite, 19u64, 0u64, 0u64, 0u64, 0u64, 0u64) & 0xFFu64
+            let t1 = ThkCall.call6(fn_qti, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64).to_u32()
+            tw32(kaslr + 0x00FC6AE0u64, 100000u32)
+            let t2 = ThkCall.call6(fn_qti, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64).to_u32()
+            tw32(kaslr + 0x00FC6AE0u64, 156250u32)
+            ok2 = s8 == 1u64 && s4 == 1u64 && s1 == 0u64 && s19 == 0u64 && t1 == 156250u32 && t2 == 100000u32
+        }
+        dn_check(c"Dropin_ExVerifySuite_KUSER".as_ptr().to_raw(), ok2, p_passed, p_total)
+
+        // 3. Unicode / UTF-8 / Hash roundtrip
+        let tb3 = base + OFF_DN_TEST_BUF
+        let _ = ThkMem.memset(tb3, 0i32, 512u64)
+        let ok3 = fn_iuni != 0u64 && fn_cuni != 0u64 && fn_euni != 0u64 && fn_cmuni != 0u64 && fn_utf8 != 0u64 && fn_huni != 0u64
+        if ok3 {
+            let uh = tb3; let un = tb3 + 16u64; let ud = tb3 + 32u64
+            let buh = tb3 + 64u64; let bun = tb3 + 96u64; let bud = tb3 + 128u64
+            let hs = c"Hello".as_ptr().to_raw(); let ns = c"North".as_ptr().to_raw()
+            let i: u64 = 0u64
+            while i < 5u64 { tw16(buh + i * 2u64, tr8(hs + i).to_u16()); tw16(bun + i * 2u64, tr8(ns + i).to_u16()); i = i + 1u64 }
+            tw16(ud + 2u64, 32u16); tw64(ud + 8u64, bud)
+            let _ = ThkCall.call6(fn_iuni, uh, buh, 0u64, 0u64, 0u64, 0u64)
+            let _ = ThkCall.call6(fn_iuni, un, bun, 0u64, 0u64, 0u64, 0u64)
+            let _ = ThkCall.call6(fn_cuni, ud, un, 0u64, 0u64, 0u64, 0u64)
+            let eq1 = ThkCall.call6(fn_euni, ud, un, 0u64, 0u64, 0u64, 0u64) & 0xFFu64
+            let eq0 = ThkCall.call6(fn_euni, uh, un, 0u64, 0u64, 0u64, 0u64) & 0xFFu64
+            let clt = ThkCall.call6(fn_cmuni, uh, un, 0u64, 0u64, 0u64, 0u64).to_i32()
+            let u8s = tb3 + 192u64; let u16o = tb3 + 224u64; let p_ob = tb3 + 288u64
+            i = 0u64; while i < 5u64 { tw8(u8s + i, tr8(ns + i)); i = i + 1u64 }
+            tw8(u8s + 5u64, 0xC3u8); tw8(u8s + 6u64, 0xA9u8)
+            let stu8 = ThkCall.call6(fn_utf8, u16o, 32u64, p_ob, u8s, 7u64, 0u64).to_u32()
+            let p_h1 = tb3 + 296u64; let p_h2 = tb3 + 304u64
+            let sth1 = ThkCall.call6(fn_huni, un, 0u64, 1u64, p_h1, 0u64, 0u64).to_u32()
+            let sth2 = ThkCall.call6(fn_huni, ud, 0u64, 1u64, p_h2, 0u64, 0u64).to_u32()
+            ok3 = tr16(uh) == 10u16 && tr16(ud) == 10u16 && eq1 == 1u64 && eq0 == 0u64 && clt < 0i32
+                && stu8 == 0u32 && tr32(p_ob) == 12u32 && tr16(u16o + 10u64) == 0x00E9u16
+                && sth1 == 0u32 && sth2 == 0u32 && tr32(p_h1) != 0u32 && tr32(p_h1) == tr32(p_h2)
+        }
+        dn_check(c"Dropin_Unicode_UTF8_Hash".as_ptr().to_raw(), ok3, p_passed, p_total)
+
+        // 4. Memory / BitMap / MSB-LSB / CRC32
+        let ok4 = fn_cpmem != 0u64 && fn_mvmem != 0u64 && fn_cmmem != 0u64 && fn_flmem != 0u64 && fn_zrmem != 0u64
+            && fn_bmini != 0u64 && fn_bmset != 0u64 && fn_bmclr != 0u64 && fn_bmcnt != 0u64 && fn_bmcas != 0u64
+            && fn_msb != 0u64 && fn_lsb != 0u64 && fn_crc != 0u64
+        if ok4 {
+            let src = tb3; let dst = tb3 + 16u64; let mv = tb3 + 32u64
+            let _ = ThkMem.memset(tb3, 0i32, 128u64)
+            let k: u64 = 0u64; while k < 16u64 { tw8(src + k, (k + 1u64).to_u8()); k = k + 1u64 }
+            k = 0u64; while k < 8u64 { tw8(mv + k, (65u64 + k).to_u8()); k = k + 1u64 }
+            let _ = ThkCall.call6(fn_flmem, dst, 16u64, 0x5Au64, 0u64, 0u64, 0u64)
+            let fill_ok = tr8(dst) == 0x5Au8 && tr8(dst + 15u64) == 0x5Au8
+            let _ = ThkCall.call6(fn_zrmem, dst, 16u64, 0u64, 0u64, 0u64, 0u64)
+            let zero_ok = tr8(dst) == 0u8 && tr8(dst + 15u64) == 0u8
+            let _ = ThkCall.call6(fn_cpmem, dst, src, 16u64, 0u64, 0u64, 0u64)
+            let matched = ThkCall.call6(fn_cmmem, dst, src, 16u64, 0u64, 0u64, 0u64)
+            let _ = ThkCall.call6(fn_mvmem, mv + 2u64, mv, 6u64, 0u64, 0u64, 0u64)
+            let bm_s = tb3 + 64u64; let bm_w = tb3 + 80u64
+            let _ = ThkCall.call6(fn_bmini, bm_s, bm_w, 128u64, 0u64, 0u64, 0u64)
+            let _ = ThkCall.call6(fn_bmset, bm_s, 70u64, 5u64, 0u64, 0u64, 0u64)
+            let c1 = ThkCall.call6(fn_bmcnt, bm_s, 0u64, 0u64, 0u64, 0u64, 0u64).to_u32()
+            let ic = ThkCall.call6(fn_bmcas, bm_s, 6u64, 30u64, 0u64, 0u64, 0u64).to_u32()
+            let c2 = ThkCall.call6(fn_bmcnt, bm_s, 0u64, 0u64, 0u64, 0u64, 0u64).to_u32()
+            let _ = ThkCall.call6(fn_bmclr, bm_s, 70u64, 5u64, 0u64, 0u64, 0u64)
+            let _ = ThkCall.call6(fn_bmclr, bm_s, 30u64, 6u64, 0u64, 0u64, 0u64)
+            let c3 = ThkCall.call6(fn_bmcnt, bm_s, 0u64, 0u64, 0u64, 0u64, 0u64).to_u32()
+            let msb = (ThkCall.call6(fn_msb, 0x0080000000000000u64, 0u64, 0u64, 0u64, 0u64, 0u64) & 0xFFu64).to_u8().to_i8()
+            let lsb = (ThkCall.call6(fn_lsb, 0x0000000000010000u64, 0u64, 0u64, 0u64, 0u64, 0u64) & 0xFFu64).to_u8().to_i8()
+            let crc = ThkCall.call6(fn_crc, 0u64, c"123456789".as_ptr().to_raw(), 9u64, 0u64, 0u64, 0u64).to_u32()
+            ok4 = fill_ok && zero_ok && matched == 16u64 && tr8(mv + 2u64) == 65u8 && tr8(mv + 7u64) == 70u8
+                && c1 == 5u32 && ic == 30u32 && c2 == 11u32 && c3 == 0u32
+                && msb == 55i8 && lsb == 16i8 && crc == 0xCBF43926u32
+        }
+        dn_check(c"Dropin_Memory_BitMap_CRC32".as_ptr().to_raw(), ok4, p_passed, p_total)
+
+        // 5. Time conversion roundtrip
+        let ok5 = fn_sec2t != 0u64 && fn_t2sec != 0u64 && fn_t2tf != 0u64 && fn_tf2t != 0u64
+        if ok5 {
+            let p_ft1 = tb3; let p_ft2 = tb3 + 8u64; let p_sec = tb3 + 16u64; let p_tf = tb3 + 32u64
+            let _ = ThkMem.memset(tb3, 0i32, 64u64)
+            let _ = ThkCall.call6(fn_sec2t, 1700000000u64, p_ft1, 0u64, 0u64, 0u64, 0u64)
+            let rt2s = ThkCall.call6(fn_t2sec, p_ft1, p_sec, 0u64, 0u64, 0u64, 0u64) & 0xFFu64
+            let _ = ThkCall.call6(fn_t2tf, p_ft1, p_tf, 0u64, 0u64, 0u64, 0u64)
+            let rtf = ThkCall.call6(fn_tf2t, p_tf, p_ft2, 0u64, 0u64, 0u64, 0u64) & 0xFFu64
+            ok5 = rt2s == 1u64 && tr32(p_sec) == 1700000000u32 && tr16(p_tf) == 2023u16
+                && tr16(p_tf + 2u64) == 11u16 && tr16(p_tf + 4u64) == 14u16
+                && rtf == 1u64 && tr64(p_ft2) == tr64(p_ft1)
+        }
+        dn_check(c"Dropin_Time_Roundtrip".as_ptr().to_raw(), ok5, p_passed, p_total)
+
+        // 6. KPCR / IRQL / PushLock
+        let ok6 = fn_irql != 0u64 && fn_cthr != 0u64 && fn_cprc != 0u64 && fn_ctid != 0u64 && fn_pn != 0u64 && fn_plock != 0u64
+        if ok6 {
+            let irql = ThkCall.call6(fn_irql, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64) & 0xFFu64
+            let thr = ThkCall.call6(fn_cthr, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+            let prc = ThkCall.call6(fn_cprc, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+            let tid = ThkCall.call6(fn_ctid, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+            let pn = ThkCall.call6(fn_pn, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64).to_u32()
+            tw64(tb3, 0xDEADBEEFu64)
+            let _ = ThkCall.call6(fn_plock, tb3, 0u64, 0u64, 0u64, 0u64, 0u64)
+            ok6 = irql == 0u64 && thr == ThkHal.get_boot_thread_addr(0u32)
+                && prc == ThkHal.get_boot_process_addr() && tid == 4u64 && pn == 0u32 && tr64(tb3) == 0u64
+        }
+        dn_check(c"Dropin_KPCR_IRQL_PushLock".as_ptr().to_raw(), ok6, p_passed, p_total)
+
+        // 3. 4-core SMP SList + CRC32 stress
+        let ok7 = fn_sini != 0u64 && fn_spush != 0u64 && fn_spop != 0u64 && fn_sflu != 0u64 && fn_sdep != 0u64
+        if ok7 {
+            let online = ThkHal.smp_get_online_count()
+            if online > 4u64 { online = 4u64 }
+            tw32(base + T_DN_SMP_EXP, online.to_u32())
+            tw32(base + T_DN_SMP_ARR, 0u32)
+            tw32(base + T_DN_SMP_MASK, 0u32)
+            tw64(base + T_DN_CRC_OPS, 0u64)
+            tw64(base + T_DN_SLIST_OPS, 0u64)
+            tw64(base + T_DN_FN_CRC, fn_crc); tw64(base + T_DN_FN_MSB, fn_msb)
+            tw64(base + T_DN_FN_SUITE, fn_suite); tw64(base + T_DN_FN_PROCNUM, fn_pn)
+            tw64(base + T_DN_FN_SPUSH, fn_spush); tw64(base + T_DN_FN_SPOP, fn_spop)
+            let _ = ThkCall.call6(fn_sini, base + OFF_DN_SLIST_HEAD, 0u64, 0u64, 0u64, 0u64, 0u64)
+            let c: u64 = 0u64
+            while c < 4u64 {
+                let i: u64 = 0u64
+                while i < 16u64 {
+                    let n = base + OFF_DN_SLIST_NODES + (c * 16u64 + i) * 16u64
+                    tw64(n, 0u64); tw64(n + 8u64, c * 16u64 + i)
+                    tw64(base + OFF_DN_FINAL_IDS + (c * 16u64 + i) * 8u64, 0xFFFFu64)
+                    i = i + 1u64
+                }
+                c = c + 1u64
+            }
+            ThkAtm.fence()
+            let ran = ThkHal.smp_run_flex_all_cpus(ThkAsm.sym_addr(WSYM_DN_SMP_WORKER))
+            let emask = (1u32 << online.to_u32()) - 1u32
+            let rem = ThkCall.call6(fn_sdep, base + OFF_DN_SLIST_HEAD, 0u64, 0u64, 0u64, 0u64, 0u64) & 0xFFFFu64
+            let id_bits: u64 = 0u64
+            c = 0u64
+            while c < online {
+                let i: u64 = 0u64
+                while i < 16u64 {
+                    let nid = tr64(base + OFF_DN_FINAL_IDS + (c * 16u64 + i) * 8u64)
+                    if nid < 64u64 { id_bits = id_bits | (1u64 << nid.to_u32()) }
+                    i = i + 1u64
+                }
+                c = c + 1u64
+            }
+            let ebits = if online == 4u64 { 0xFFFFFFFFFFFFFFFFu64 } else { (1u64 << (online * 16u64).to_u32()) - 1u64 }
+            let eops = online * 256u64
+            ok7 = ran == online && tr32(base + T_DN_SMP_MASK) == emask && rem == 0u64
+                && id_bits == ebits && tr64(base + T_DN_SLIST_OPS) == eops
+                && (ThkAtm.load_64(p_traps) - traps_start) == 0u64
+        }
+        dn_check(c"Dropin_SList_4Core_SMP_Stress".as_ptr().to_raw(), ok7, p_passed, p_total)
+
+        // 4. Bidirectional qsort/bsearch callback roundtrip
+        let ok8 = stub_mapped && fn_qsort != 0u64 && fn_bsrch != 0u64
+        if ok8 {
+            let arr = scr + 32u64
+            let key = scr + 96u64
+            tw64(arr + 0u64, 77u64); tw64(arr + 8u64, 12u64); tw64(arr + 16u64, 99u64); tw64(arr + 24u64, 3u64)
+            tw64(arr + 32u64, 42u64); tw64(arr + 40u64, 18u64); tw64(arr + 48u64, 64u64); tw64(arr + 56u64, 5u64)
+            tw64(key, 42u64)
+            tw32(base + T_DN_CB_CALLS, 0u32); tw32(base + T_DN_CB_REOK, 0u32)
+            tw64(base + T_DN_CB_SUITE, fn_suite); tw64(base + T_DN_CB_MSB, fn_msb)
+            let _ = ThkCall.call6(fn_qsort, arr, 8u64, 8u64, stub_va, 0u64, 0u64)
+            let found = ThkCall.call6(fn_bsrch, key, arr, 8u64, 8u64, stub_va, 0u64)
+            let sorted = tr64(arr) == 3u64 && tr64(arr + 8u64) == 5u64 && tr64(arr + 16u64) == 12u64
+                && tr64(arr + 24u64) == 18u64 && tr64(arr + 32u64) == 42u64 && tr64(arr + 40u64) == 64u64
+                && tr64(arr + 48u64) == 77u64 && tr64(arr + 56u64) == 99u64
+            ok8 = sorted && found == (arr + 32u64) && tr32(base + T_DN_CB_CALLS) >= 10u32
+                && tr32(base + T_DN_CB_REOK) == tr32(base + T_DN_CB_CALLS)
+        }
+        dn_check(c"Dropin_Bidirectional_Callback_Roundtrip".as_ptr().to_raw(), ok8, p_passed, p_total)
+
+        // 5. Merged sorted .bpdata unwind
+        let ok9 = fn_nthdr != 0u64 && fn_dir != 0u64 && fn_lkrf != 0u64
+        if ok9 {
+            let nt_hdr = ThkCall.call6(fn_nthdr, kaslr, 0u64, 0u64, 0u64, 0u64, 0u64)
+            let p_psz = scr + 104u64; tw32(p_psz, 0u32)
+            let pd_va = ThkCall.call6(fn_dir, kaslr, 1u64, 3u64, p_psz, 0u64, 0u64)
+            let pd_sz = tr32(p_psz)
+            let p_sorted = pd_va == (kaslr + exc_rva.to_u64()) && pd_sz == exc_sz && pd_sz >= 0x60000u32 && (pd_sz % 12u32) == 0u32
+            let bt_cnt: u32 = 0u32; let bt_beg: u32 = 0u32; let bt_end: u32 = 0u32
+            if p_sorted {
+                let nrf = pd_sz / 12u32
+                let prev_e: u32 = 0u32
+                let i: u32 = 0u32
+                while i < nrf {
+                    let rf = pd_va + i.to_u64() * 12u64
+                    let b = tr32(rf); let e = tr32(rf + 4u64)
+                    if e <= b || (i > 0u32 && b < prev_e) { p_sorted = false; break }
+                    prev_e = e
+                    if b >= rva_btext && e <= (rva_btext + btext_sz) {
+                        if bt_cnt == 0u32 { bt_beg = b; bt_end = e }
+                        bt_cnt = bt_cnt + 1u32
+                    }
+                    i = i + 1u32
+                }
+            }
+            tw64(kaslr + 0x01200030u64, pd_va); tw64(kaslr + 0x01200038u64, kaslr)
+            tw32(kaslr + 0x01200040u64, sz_img); tw32(kaslr + 0x01200044u64, pd_sz)
+            let p_b1 = scr + 112u64; let p_b2 = scr + 120u64
+            let pc1 = kaslr + 0x00444DE8u64
+            let pc2 = kaslr + bt_beg.to_u64() + (if bt_end > bt_beg + 1u32 { 1u64 } else { 0u64 })
+            let rf1 = ThkCall.call6(fn_lkrf, pc1, p_b1, 0u64, 0u64, 0u64, 0u64)
+            let rf2 = if bt_cnt > 0u32 { ThkCall.call6(fn_lkrf, pc2, p_b2, 0u64, 0u64, 0u64, 0u64) } else { 0u64 }
+            let rf1_ok = rf1 >= pd_va && (rf1 + 12u64) <= (pd_va + pd_sz.to_u64()) && tr64(p_b1) == kaslr
+            let rf2_ok = rf2 >= pd_va && (rf2 + 12u64) <= (pd_va + pd_sz.to_u64()) && tr64(p_b2) == kaslr
+            ok9 = nt_hdr == (kaslr + e_lfanew) && p_sorted && bt_cnt > 0u32 && rf1_ok && rf2_ok
+        }
+        dn_check(c"Dropin_Merged_Sorted_Pdata_Unwind".as_ptr().to_raw(), ok9, p_passed, p_total)
+
+        // 6. Phase-0 KiInitializeBootStructures at KASLR base (when present in .bmeta)
+        if rva_ki_boot != 0u32 && rva_ki_boot < sz_img {
+            let pa_lpb  = ThkHal.phys_alloc_contiguous(0x80000u64)
+            let pa_kpcr = ThkHal.phys_alloc_contiguous(0x90000u64)
+            let pa_pxe  = ThkHal.phys_alloc_contiguous(0x04000u64)
+            let pa_he   = ThkHal.phys_alloc_contiguous(0x10000u64)
+            let pa_hh   = ThkHal.phys_alloc_contiguous(0x40000u64)
+            let map_ok = pa_lpb != 0u64 && pa_kpcr != 0u64 && pa_pxe != 0u64 && pa_he != 0u64 && pa_hh != 0u64
+            if map_ok {
+                let _ = ThkMem.memset(pa_lpb, 0i32, 0x80000u64)
+                let _ = ThkMem.memset(pa_kpcr, 0i32, 0x90000u64)
+                let _ = ThkMem.memset(pa_pxe, 0i32, 0x04000u64)
+                let _ = ThkMem.memset(pa_he, 0i32, 0x10000u64)
+                let _ = ThkMem.memset(pa_hh, 0i32, 0x40000u64)
+                map_ok = ThkHal.cr3_map_range(0xFFFFF80100400000u64, pa_lpb, 0x80000u64, 3u64) != 0u64
+                    && ThkHal.cr3_map_range(0xFFFFF80100500000u64, pa_kpcr, 0x90000u64, 3u64) != 0u64
+                    && ThkHal.cr3_map_range(0xFFFFF6FB7DBED000u64, pa_pxe, 0x04000u64, 3u64) != 0u64
+                    && ThkHal.cr3_map_range(0xFFFFF78040000000u64, pa_he, 0x10000u64, 3u64) != 0u64
+                    && ThkHal.cr3_map_range(0xFFFFF80200000000u64, pa_hh, 0x40000u64, 3u64) != 0u64
+            }
+            if !map_ok {
+                dn_check(c"Dropin_Phase0_KiInitializeBootStructures_KASLR".as_ptr().to_raw(), false, p_passed, p_total)
+            } else {
+                p0_populate_boot_structures(kaslr, sz_img, entry_rva)
+                let p_pmask = scr + 240u64
+                tw64(p_pmask, 0xDEADBEEFu64)
+                let pre_ex = if fn_qaex != 0u64 { ThkCall.call6(fn_qaex, 0xFFFFu64, 0u64, 0u64, 0u64, 0u64, 0u64).to_u32() } else { 0u32 }
+                let pre_ac = if fn_qa != 0u64 { ThkCall.call6(fn_qa, p_pmask, 0u64, 0u64, 0u64, 0u64, 0u64).to_u32() } else { 0u32 }
+                let pre_mask = tr64(p_pmask)
+
+                let hooks_buf = scr + 128u64 // 104 B
+                ThkHal.flex_phase0_get_native_hooks(hooks_buf)
+                let traps_b = ThkAtm.load_64(p_traps)
+                let gs_b = ThkHal.read_gs_base()
+                let s_star = ThkHal.rdmsr(0xC0000081u32)
+                let s_lstar = ThkHal.rdmsr(0xC0000082u32)
+                let s_fmask = ThkHal.rdmsr(0xC0000084u32)
+                tw64(p_p0_hooks, hooks_buf)
+                tw32(base + T_DN_DP_PAGES, 0u32)
+                tw32(base + T_DN_PF_ACT, 1u32)
+                ThkHal.set_pf_handler(ThkAsm.sym_addr(WSYM_DN_P0_PF))
+                ThkHal.flex_phase0_sandbox_enter(0xFFFFF80100500000u64, 0xFFFFF80100560000u64, 0xFFFFF80100550000u64)
+                let _ = ThkCall.call6(kaslr + rva_ki_boot.to_u64(), 0xFFFFF80100400000u64, 0u64, 0xFFFFF80100540000u64, 0xFFFFF80100560000u64, 0u64, 0u64)
+                ThkHal.flex_phase0_sandbox_leave()
+                tw32(base + T_DN_PF_ACT, 0u32)
+                ThkHal.set_pf_handler(0u64)
+                tw64(p_p0_hooks, 0u64)
+
+                let hw_star = ThkHal.rdmsr(0xC0000081u32)
+                let hw_lstar = ThkHal.rdmsr(0xC0000082u32)
+                let hw_fmask = ThkHal.rdmsr(0xC0000084u32)
+                ThkHal.wrmsr(0xC0000081u32, s_star)
+                ThkHal.wrmsr(0xC0000082u32, s_lstar)
+                ThkHal.wrmsr(0xC0000084u32, s_fmask)
+
+                tw64(p_pmask, 0u64)
+                let post_ex = if fn_qaex != 0u64 { ThkCall.call6(fn_qaex, 0xFFFFu64, 0u64, 0u64, 0u64, 0u64, 0u64).to_u32() } else { 1u32 }
+                let post_ac = if fn_qa != 0u64 { ThkCall.call6(fn_qa, p_pmask, 0u64, 0u64, 0u64, 0u64, 0u64).to_u32() } else { 1u32 }
+                let post_mask = tr64(p_pmask)
+                let closed_ok = (fn_qaex == 0u64 || (pre_ex == 0u32 && post_ex == 1u32))
+                    && (fn_qa == 0u64 || (pre_ac == 0u32 && pre_mask == 0u64 && post_ac == 1u32 && post_mask == 1u64))
+
+                let p_wr = scr + 232u64
+                let p0_star = ThkHal.flex_phase0_get_msr(0xC0000081u32, p_wr)
+                let star_wr = tr32(p_wr)
+                if star_wr == 0u32 && hw_star != s_star { p0_star = hw_star; star_wr = 1u32 }
+                let p0_lstar = ThkHal.flex_phase0_get_msr(0xC0000082u32, p_wr)
+                let lstar_wr = tr32(p_wr)
+                if lstar_wr == 0u32 && hw_lstar != s_lstar { p0_lstar = hw_lstar; lstar_wr = 1u32 }
+                let p0_fmask = ThkHal.flex_phase0_get_msr(0xC0000084u32, p_wr)
+                let fmask_wr = tr32(p_wr)
+                if fmask_wr == 0u32 && hw_fmask != s_fmask { p0_fmask = hw_fmask; fmask_wr = 1u32 }
+
+                let kprcb = 0xFFFFF80100500180u64
+                let p_ok = (ThkAtm.load_64(p_traps) - traps_b) == 0u64
+                    && ThkHal.read_gs_base() == gs_b
+                    && tr64(kaslr + 0x00FC8C80u64) == kprcb
+                    && tr8(kaslr + 0x00FC6C07u64) == 1u8
+                    && tr32(kaslr + 0x00FC6AC0u64) == 1u32
+                    && tr32(kaslr + 0x00FC7160u64) == 0x00200001u32
+                    && tr64(kaslr + 0x00FC7168u64) == 1u64
+                    && tr64(kaslr + 0x00E086E0u64) == (kaslr + 0x01201900u64)
+                    && tr64(kprcb + 0x9400u64) == (kaslr + 0x00FD1EC0u64)
+                    && tr64(kprcb + 0x37E8u64) == (kaslr + 0x00F22840u64)
+                    && tr64(kaslr + 0x00F46BE0u64) == 0u64
+                    && star_wr == 1u32 && p0_star == 0x0023001000000000u64
+                    && lstar_wr == 1u32 && p0_lstar >= kaslr && p0_lstar < (kaslr + sz_img.to_u64())
+                    && fmask_wr == 1u32 && p0_fmask == 0x4700u64
+                    && closed_ok
+                dn_check(c"Dropin_Phase0_KiInitializeBootStructures_KASLR".as_ptr().to_raw(), p_ok, p_passed, p_total)
+            }
+        }
+
+        let passed = tr32(p_passed)
+        let total = tr32(p_total)
+        let total_traps = ThkAtm.load_64(p_traps) - traps_start
+        let all_ok = passed == total && total > 0u32 && total_traps == 0u64
+        ThkHal.serial_write_cstr(c"NORTH: dropin_ntoskrnl kaslr 0x".as_ptr().to_raw())
+        ThkHal.serial_write_hex64(kaslr)
+        ThkHal.serial_write_cstr(c" relocs ".as_ptr().to_raw())
+        ThkHal.serial_write_dec64(relocs)
+        ThkHal.serial_write_cstr(c" blood_funcs ".as_ptr().to_raw())
+        ThkHal.serial_write_dec64(bm_funcs.to_u64())
+        ThkHal.serial_write_cstr(c" checks ".as_ptr().to_raw())
+        ThkHal.serial_write_dec64(passed.to_u64())
+        ThkHal.serial_write_cstr(c"/".as_ptr().to_raw())
+        ThkHal.serial_write_dec64(total.to_u64())
+        ThkHal.serial_write_cstr(c" traps ".as_ptr().to_raw())
+        ThkHal.serial_write_dec64(total_traps)
+        ThkHal.serial_write_cstr(if all_ok { c" ok\n".as_ptr().to_raw() } else { c" FAIL\n".as_ptr().to_raw() })
+        if all_ok { 1u64 } else { 0u64 }
+    }
+}
+
+@export("hal_dropin_run_staged_proof")
+@overflow(wrap)
+pub fn hal_dropin_run_staged_proof_exp() -> u64 {
+    provide { ThkAsm, ThkAtm, ThkBss, ThkCall, ThkHal, ThkMem, std.Unsafe } {
+        let base = tb()
+        let pa = tr64(base + T_STAGED_PA)
+        let len = tr64(base + T_STAGED_LEN)
+        if pa == 0u64 || len < 0x1000u64 { return 0u64 }
+        hal_run_dropin_ntoskrnl_proof_exp(pa, len)
+    }
+}

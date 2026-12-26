@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Unit tests for pure-Blood rt_thunks_pure.blood (verified in scratch harness with
+// north_exports + mock hal_bss_thunks_ptr / hal_atm_* / hal_asm_* / hal_call* stubs).
+
+namespace north_boot
+
+test "rt_thunks_pure arena sizes, counts, and autospec data layout" {
+    assert hal_sys_raw_buf_size_exp() == 524288u64
+    assert hal_wdm_thunk_count_exp() == 28u64
+    assert (hal_sys_raw_buf_ptr_exp() & 4095u64) == 0u64
+
+    let p0 = hal_wdm_as_data_ptr_exp(0u32)
+    let p42 = hal_wdm_as_data_ptr_exp(42u32)
+    assert p0 != 0u64
+    assert p42 > p0
+    assert (p42 - p0) == 0x27C0u64
+    assert hal_wdm_as_data_ptr_exp(43u32) == 0u64
+}
+
+test "rt_thunks_pure north_exports catalog O(1) lookup and resolver parity" {
+    hal_wdm_reset_resolver_exp()
+    assert hal_wdm_catalog_find_exp(c"IoCreateDevice".as_ptr().to_raw()) >= 0i32
+    assert hal_wdm_catalog_find_exp(c"RtlInitUnicodeString".as_ptr().to_raw()) >= 0i32
+    assert hal_wdm_catalog_find_exp(c"DefinitelyNotARealExport999".as_ptr().to_raw()) == -1i32
+    assert hal_wdm_catalog_find_exp(0u64) == -1i32
+
+    let total = hal_wdm_total_c_exports_exp()
+    // 28 inline thunks + 43 data + 23 nb_as_* + 33 aliases + 30 tiny shims (some overlap with inline)
+    assert total >= 120u64
+
+    // Tiny shims & autospec entries resolve through unified O(1) FNV-1a resolver.
+    assert hal_wdm_resolve_export_exp(c"CcTestControl".as_ptr().to_raw()) != 0u64
+    assert hal_wdm_resolve_export_exp(c"CsanRead64NoCheck".as_ptr().to_raw()) != 0u64
+    assert hal_wdm_resolve_export_exp(c"KeLoaderBlock".as_ptr().to_raw()) == hal_wdm_as_data_ptr_exp(23u32)
+    // Alias forwarder IoCompleteRequest -> IofCompleteRequest resolves to inline thunk.
+    assert hal_wdm_resolve_export_exp(c"IoCompleteRequest".as_ptr().to_raw())
+        == hal_wdm_resolve_export_exp(c"IofCompleteRequest".as_ptr().to_raw())
+    assert hal_wdm_resolve_export_exp(c"NonExistentExport_ZZZ".as_ptr().to_raw()) == 0u64
+    assert hal_wdm_resolve_export_exp(0u64) == 0u64
+}
+
+test "rt_thunks_pure inline WDK thunks pool, security, event, and lock semantics" {
+    let p = nb_tk_ex_allocate_pool2(0u64, 32u64, 0x54534554u32)
+    assert p != 0u64
+    assert (p & 15u64) == 0u64
+    nb_tk_ex_free_pool_with_tag(p, 0x54534554u32)
+
+    let sd_buf = hal_sys_raw_buf_ptr_exp()
+    let acl_buf = sd_buf + 64u64
+    let sid_buf = sd_buf + 192u64
+    let ev_buf = sd_buf + 256u64
+    let fm_buf = sd_buf + 320u64
+    let irql_buf = sd_buf + 400u64
+    let sess_buf = sd_buf + 408u64
+
+    assert nb_tk_rtl_create_sd(0u64, 1u32) == -1073741736i32
+    assert nb_tk_rtl_create_sd(sd_buf, 2u32) == -1073741736i32
+    assert nb_tk_rtl_create_sd(sd_buf, 1u32) == 0i32
+    assert nb_tk_rtl_create_acl(acl_buf, 64u32, 2u32) == 0i32
+    assert nb_tk_rtl_create_acl(acl_buf, 4u32, 2u32) == -1073741811i32
+
+    provide { std.Unsafe } {
+        let s0: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(sid_buf)
+        let s1: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(sid_buf + 1u64)
+        s0.write(1u8)
+        s1.write(1u8)
+    }
+    assert nb_tk_rtl_length_sid(sid_buf) == 12u32
+    assert nb_tk_rtl_add_allowed_ace(acl_buf, 2u32, 0x1F01FFu32, sid_buf) == 0i32
+    assert nb_tk_rtl_set_dacl(sd_buf, 1u8, acl_buf, 0u8) == 0i32
+    assert nb_tk_ob_set_security(ev_buf, 4u32, sd_buf) == 0i32
+    assert nb_tk_ob_set_security(0u64, 4u32, sd_buf) == -1073741811i32
+
+    nb_tk_ke_init_event(ev_buf, 0i32, 0u8)
+    assert nb_tk_ke_read_state_event(ev_buf) == 0i32
+    assert nb_tk_ke_set_event(ev_buf, 0i32, 0u8) == 0i32
+    assert nb_tk_ke_read_state_event(ev_buf) == 1i32
+    assert nb_tk_ke_reset_event(ev_buf) == 1i32
+    assert nb_tk_ke_read_state_event(ev_buf) == 0i32
+
+    nb_tk_ex_init_fast_mutex(fm_buf)
+    nb_tk_ex_acquire_fast_mutex(fm_buf)
+    nb_tk_ex_release_fast_mutex(fm_buf)
+
+    nb_tk_io_acquire_cancel_lock(irql_buf)
+    nb_tk_io_release_cancel_lock(0u8)
+    assert nb_tk_io_get_req_session_id(ev_buf, sess_buf) == 0i32
+    assert nb_tk_io_get_req_session_id(0u64, sess_buf) == -1073741811i32
+
+    let lk_h = nb_tk_mm_lock_pagable(sd_buf)
+    assert lk_h != 0u64
+    nb_tk_mm_unlock_pagable(lk_h)
+    assert nb_tk_mm_page_entire_driver(sd_buf) == sd_buf
+}
+
+test "rt_thunks_pure PE validator rejects malformed headers and stages dropin safely" {
+    let raw = hal_sys_raw_buf_ptr_exp()
+    let out = raw + 512u64
+    provide { std.Unsafe } {
+        let p: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(raw)
+        p.write(0x1234u16)
+    }
+    hal_verify_pe_sys_imports_exp(raw, 512u64, out)
+    provide { std.Unsafe } {
+        let st: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(out + 12u64)
+        assert st.read() == 1u32
+    }
+    assert hal_run_flex_kernel_proof_exp() == 0u64
+    hal_dropin_stage_raw_exp(0u64, 0u64)
+    assert hal_dropin_run_staged_proof_exp() == 0u64
+    assert hal_run_dropin_ntoskrnl_proof_exp(0u64, 0u64) == 0u64
+}

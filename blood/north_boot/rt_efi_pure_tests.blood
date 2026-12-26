@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Unit tests for pure-Blood runtime helpers in rt_efi_pure.blood.
+namespace north_boot
+
+test "rt_efi_pure bump allocator aligns, rejects bad align/overflow, and calloc zeroes" {
+    provide { std.Unsafe, RtPool } {
+        let slab: u64 = RtPool.rt_pool_ptr()
+        assert slab != 0u64
+        let pos_mut: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(slab)
+        let saved_pos: u64 = pos_mut.read()
+        pos_mut.write(0u64)
+
+        // Default align (0 -> 16) and non-power-of-two rejection.
+        assert rt_bump_alloc(3u64, 0u64) == slab + 4096u64
+        assert rt_bump_alloc(4u64, 3u64) == 0u64
+        assert rt_bump_alloc(4u64, 6u64) == 0u64
+
+        // Power-of-two alignment rounds cursor up properly.
+        let p64: u64 = rt_bump_alloc(12u64, 64u64)
+        assert p64 == slab + 4096u64 + 64u64
+        let p4k: u64 = rt_bump_alloc(8u64, 4096u64)
+        assert p4k == slab + 4096u64 + 4096u64
+
+        // Overflow and out-of-space checks.
+        assert rt_bump_alloc(0xFFFFFFFFFFFFFFFFu64, 16u64) == 0u64
+        assert rt_bump_alloc(262144u64, 16u64) == 0u64
+        assert rt_calloc(1024u64, 1024u64) == 0u64
+
+        // malloc / calloc / free round-trip with dirty-memory zeroing.
+        let pos_before: u64 = pos_mut.read()
+        let dirty_mut: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(slab + 4096u64 + pos_before + 16u64)
+        dirty_mut.write(0xDEADBEEFCAFEBABEu64)
+        let c: u64 = rt_calloc(2u64, 8u64)
+        assert c != 0u64
+        assert (c & 15u64) == 0u64
+        let c_ptr: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(c)
+        assert c_ptr.read() == 0u64
+        let c_ptr2: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(c + 8u64)
+        assert c_ptr2.read() == 0u64
+        let m: u64 = rt_malloc(32u64)
+        assert m != 0u64
+        assert (m & 15u64) == 0u64
+        rt_free(m)
+
+        // Restore cursor so tests remain isolated.
+        pos_mut.write(saved_pos)
+    }
+}
+
+test "rt_efi_pure arena watermark and trap code round-trip" {
+    provide { std.Unsafe, RtPool } {
+        let wm_p: u64 = RtPool.arena_wm_ptr()
+        let tc_p: u64 = RtPool.trap_code_ptr()
+        assert wm_p != 0u64
+        assert tc_p != 0u64
+
+        let wm_read: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(wm_p)
+        let saved_wm: u64 = wm_read.read()
+        rt_arena_restore(0x123456789ABCDEF0u64)
+        assert wm_read.read() == 0x123456789ABCDEF0u64
+        rt_arena_restore(saved_wm)
+
+        let tc_mut: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(tc_p)
+        let saved_tc: u64 = tc_mut.read()
+        tc_mut.write(0xB0000002u64)
+        assert rt_last_trap_code() == 0xB0000002u32.to_i32()
+        tc_mut.write(saved_tc)
+    }
+}
