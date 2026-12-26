@@ -18,30 +18,9 @@ pub const IMAGE_REL_BASED_DIR64: u16      = 10u16
 
 pub const IO_TYPE_DRIVER: u16             = 4u16
 
-priv fn ldr_u16_le(buf: [u8], off: u64) -> u16 {
-    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
-}
 
-priv fn ldr_u32_le(buf: [u8], off: u64) -> u32 {
-    buf[off].to_u32()
-        | (buf[off + 1u64].to_u32() << 8u32)
-        | (buf[off + 2u64].to_u32() << 16u32)
-        | (buf[off + 3u64].to_u32() << 24u32)
-}
 
-priv fn ldr_u64_le(buf: [u8], off: u64) -> u64 {
-    let out: u64 = 0u64
-    for i in 0u64..8u64 {
-        out = out | (buf[off + i].to_u64() << (i * 8u64))
-    }
-    out
-}
 
-priv fn ldr_put_u64_le(mut buf: [u8], off: u64, val: u64) {
-    for i in 0u64..8u64 {
-        buf[off + i] = ((val >> (i * 8u64)) & 0xFFu64).to_u8()
-    }
-}
 
 priv fn ascii_lower_eq_cstr(buf: [u8], off: u64, target: view str) -> bool {
     let tb: [u8] = target
@@ -160,40 +139,40 @@ pub fn load_driver_image(
     driver_name: UnicodeString,
 ) -> DriverLoadResult {
     // 1. DOS header validation
-    if raw_pe.len() < 64u64 || ldr_u16_le(raw_pe, 0u64) != IMAGE_DOS_SIGNATURE {
+    if raw_pe.len() < 64u64 || read_u16_le(raw_pe, 0u64) != IMAGE_DOS_SIGNATURE {
         return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
     }
-    let pe_off = ldr_u32_le(raw_pe, 60u64).to_u64()
+    let pe_off = read_u32_le(raw_pe, 60u64).to_u64()
     if pe_off < 64u64 || pe_off > raw_pe.len() || raw_pe.len() - pe_off < 24u64 {
         return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
     }
-    if ldr_u32_le(raw_pe, pe_off) != IMAGE_NT_SIGNATURE {
+    if read_u32_le(raw_pe, pe_off) != IMAGE_NT_SIGNATURE {
         return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
     }
 
     // 2. COFF header validation
     let coff_off = pe_off + 4u64
-    let machine = ldr_u16_le(raw_pe, coff_off)
+    let machine = read_u16_le(raw_pe, coff_off)
     if machine != IMAGE_FILE_MACHINE_AMD64 {
         return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
     }
-    let section_count = ldr_u16_le(raw_pe, coff_off + 2u64)
-    let opt_size = ldr_u16_le(raw_pe, coff_off + 16u64).to_u64()
+    let section_count = read_u16_le(raw_pe, coff_off + 2u64)
+    let opt_size = read_u16_le(raw_pe, coff_off + 16u64).to_u64()
     let opt_off = coff_off + 20u64
     if opt_size < 112u64 || opt_off > raw_pe.len() || raw_pe.len() - opt_off < opt_size {
         return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
     }
 
     // 3. Optional header PE32+ validation (must be IMAGE_SUBSYSTEM_NATIVE)
-    if ldr_u16_le(raw_pe, opt_off) != IMAGE_OPT_HDR64_MAGIC {
+    if read_u16_le(raw_pe, opt_off) != IMAGE_OPT_HDR64_MAGIC {
         return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
     }
-    let entry_rva = ldr_u32_le(raw_pe, opt_off + 16u64)
-    let preferred_base = ldr_u64_le(raw_pe, opt_off + 24u64)
-    let size_of_image = ldr_u32_le(raw_pe, opt_off + 56u64)
-    let size_of_headers = ldr_u32_le(raw_pe, opt_off + 60u64)
-    let subsystem = ldr_u16_le(raw_pe, opt_off + 68u64)
-    let num_rva_and_sizes = ldr_u32_le(raw_pe, opt_off + 108u64)
+    let entry_rva = read_u32_le(raw_pe, opt_off + 16u64)
+    let preferred_base = read_u64_le(raw_pe, opt_off + 24u64)
+    let size_of_image = read_u32_le(raw_pe, opt_off + 56u64)
+    let size_of_headers = read_u32_le(raw_pe, opt_off + 60u64)
+    let subsystem = read_u16_le(raw_pe, opt_off + 68u64)
+    let num_rva_and_sizes = read_u32_le(raw_pe, opt_off + 108u64)
 
     if subsystem != IMAGE_SUBSYSTEM_NATIVE {
         return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
@@ -219,10 +198,10 @@ pub fn load_driver_image(
     }
     for s in 0u64..section_count.to_u64() {
         let sh = sec_table_off + s * 40u64
-        let vsize = ldr_u32_le(raw_pe, sh + 8u64).to_u64()
-        let vaddr = ldr_u32_le(raw_pe, sh + 12u64).to_u64()
-        let raw_size = ldr_u32_le(raw_pe, sh + 16u64).to_u64()
-        let raw_ptr = ldr_u32_le(raw_pe, sh + 20u64).to_u64()
+        let vsize = read_u32_le(raw_pe, sh + 8u64).to_u64()
+        let vaddr = read_u32_le(raw_pe, sh + 12u64).to_u64()
+        let raw_size = read_u32_le(raw_pe, sh + 16u64).to_u64()
+        let raw_ptr = read_u32_le(raw_pe, sh + 20u64).to_u64()
         let span = if vsize > raw_size { vsize } else { raw_size }
         if vaddr > img_len || span > img_len - vaddr {
             return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
@@ -242,8 +221,8 @@ pub fn load_driver_image(
     let delta = wrap_sub_u64(load_base, preferred_base)
     if num_rva_and_sizes.to_u64() > IMAGE_DIR_BASERELOC && opt_size >= 112u64 + (IMAGE_DIR_BASERELOC + 1u64) * 8u64 {
         let rel_dir_off = opt_off + 112u64 + IMAGE_DIR_BASERELOC * 8u64
-        let rel_rva = ldr_u32_le(raw_pe, rel_dir_off).to_u64()
-        let rel_size = ldr_u32_le(raw_pe, rel_dir_off + 4u64).to_u64()
+        let rel_rva = read_u32_le(raw_pe, rel_dir_off).to_u64()
+        let rel_size = read_u32_le(raw_pe, rel_dir_off + 4u64).to_u64()
         if rel_rva != 0u64 && rel_size != 0u64 {
             if rel_rva > img_len || rel_size > img_len - rel_rva {
                 return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
@@ -254,14 +233,14 @@ pub fn load_driver_image(
                 if end - cur < 8u64 {
                     return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
                 }
-                let page_rva = ldr_u32_le(image_buf, cur).to_u64()
-                let blk_size = ldr_u32_le(image_buf, cur + 4u64).to_u64()
+                let page_rva = read_u32_le(image_buf, cur).to_u64()
+                let blk_size = read_u32_le(image_buf, cur + 4u64).to_u64()
                 if blk_size < 8u64 || blk_size > end - cur || (blk_size & 1u64) != 0u64 {
                     return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
                 }
                 let entries = (blk_size - 8u64) / 2u64
                 for ei in 0u64..entries {
-                    let item = ldr_u16_le(image_buf, cur + 8u64 + ei * 2u64)
+                    let item = read_u16_le(image_buf, cur + 8u64 + ei * 2u64)
                     let rtype = item >> 12u16
                     let roff = (item & 0x0FFFu16).to_u64()
                     if rtype == IMAGE_REL_BASED_ABSOLUTE {
@@ -271,8 +250,8 @@ pub fn load_driver_image(
                         if target > img_len || img_len - target < 8u64 {
                             return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
                         }
-                        let orig = ldr_u64_le(image_buf, target)
-                        ldr_put_u64_le(mut image_buf, target, wrap_add_u64(orig, delta))
+                        let orig = read_u64_le(image_buf, target)
+                        write_u64_le(mut image_buf, target, wrap_add_u64(orig, delta))
                         reloc_count = reloc_count + 1u16
                     } else {
                         return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
@@ -291,8 +270,8 @@ pub fn load_driver_image(
 
     if num_rva_and_sizes.to_u64() > IMAGE_DIR_IMPORT && opt_size >= 112u64 + (IMAGE_DIR_IMPORT + 1u64) * 8u64 {
         let imp_dir_off = opt_off + 112u64 + IMAGE_DIR_IMPORT * 8u64
-        let imp_rva = ldr_u32_le(raw_pe, imp_dir_off).to_u64()
-        let imp_size = ldr_u32_le(raw_pe, imp_dir_off + 4u64).to_u64()
+        let imp_rva = read_u32_le(raw_pe, imp_dir_off).to_u64()
+        let imp_size = read_u32_le(raw_pe, imp_dir_off + 4u64).to_u64()
         if imp_rva != 0u64 && imp_size != 0u64 {
             if imp_rva > img_len || imp_size > img_len - imp_rva {
                 return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
@@ -300,9 +279,9 @@ pub fn load_driver_image(
             let desc_off = imp_rva
             let imp_end = imp_rva + imp_size
             while desc_off + 20u64 <= imp_end {
-                let oft = ldr_u32_le(image_buf, desc_off).to_u64()
-                let name_rva = ldr_u32_le(image_buf, desc_off + 12u64).to_u64()
-                let ft = ldr_u32_le(image_buf, desc_off + 16u64).to_u64()
+                let oft = read_u32_le(image_buf, desc_off).to_u64()
+                let name_rva = read_u32_le(image_buf, desc_off + 12u64).to_u64()
+                let ft = read_u32_le(image_buf, desc_off + 16u64).to_u64()
                 if oft == 0u64 && name_rva == 0u64 && ft == 0u64 {
                     break
                 }
@@ -320,7 +299,7 @@ pub fn load_driver_image(
                     if int_slot + 8u64 > img_len || iat_slot + 8u64 > img_len {
                         return DriverLoadResult.err(STATUS_INVALID_IMAGE_FORMAT)
                     }
-                    let thunk = ldr_u64_le(image_buf, int_slot)
+                    let thunk = read_u64_le(image_buf, int_slot)
                     if thunk == 0u64 {
                         break
                     }
@@ -352,7 +331,7 @@ pub fn load_driver_image(
                     let sym_slice = image_buf[sym_rva..(sym_rva + sym_len)]
                     match lookup_system_routine(exports, sym_slice) {
                         .Some(exp) => {
-                            ldr_put_u64_le(mut image_buf, iat_slot, exp.address)
+                            write_u64_le(mut image_buf, iat_slot, exp.address)
                             resolved_imports = resolved_imports + 1u32
                         }
                         .None => {

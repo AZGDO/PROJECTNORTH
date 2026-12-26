@@ -241,6 +241,8 @@ pub fn IrqlConstraint.allows(constraint: IrqlConstraint, current_irql: u8) -> bo
 
 pub const MAX_EXPORT_NAME_LEN: u64 = 64u64
 pub const MAX_EXPORTS: u64         = 3584u64
+pub const EXPORT_HASH_CAP: u64     = 8192u64
+pub const EXPORT_HASH_MASK: u64    = 8191u64
 
 // Single kernel export descriptor (pure Copy, fixed-size).
 @derive(Copy, Eq)
@@ -313,16 +315,23 @@ pub fn ExportEntry.name_matches_utf16_le(entry: ExportEntry, utf16_bytes: [u8]) 
     true
 }
 
-// Fixed-capacity kernel export directory supporting MmGetSystemRoutineAddress lookup.
+// Fixed-capacity kernel export directory supporting O(1) MmGetSystemRoutineAddress
+// and routine-ID lookup via open-addressing hash indices (entries + 1; 0 = empty).
 @derive(Copy)
 pub struct ExportTable {
     pub entries: [ExportEntry; 3584]
     pub count: u32
+    pub pad_hash: u32
+    pub name_slots: [u16; 8192]
+    pub id_slots: [u16; 8192]
 }
 
 pub fn ExportTable.empty() -> ExportTable {
     ExportTable {
         entries: [ExportEntry.empty(); 3584]
         count: 0u32
+        pad_hash: 0u32
+        name_slots: [0u16; 8192]
+        id_slots: [0u16; 8192]
     }
 }

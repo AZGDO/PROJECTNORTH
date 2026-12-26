@@ -26,119 +26,111 @@ pub struct AutospecDataDesc {
     pub writable: bool,
 }
 
-priv fn asb_eq(a: [u8], b: view str) -> bool {
-    let bb: [u8] = b
-    if a.len() != bb.len() { return false }
-    for i in 0u64..bb.len() {
-        if a[i] != bb[i] { return false }
-    }
-    true
-}
 
 pub fn autospec_count() -> u32 { AUTOSPEC_TOTAL_COUNT }
 
 /// Safe forward-wrapper target export name (excludes KeBugCheck* panic paths).
 pub fn autospec_forward_target(name: [u8]) -> Option<view str> {
-    if asb_eq(name, "CcFastCopyWrite") { return .Some("CcCopyWriteEx") }
-    if asb_eq(name, "ExEnterCriticalRegionAndAcquireFastMutexUnsafe") { return .Some("ExAcquireFastMutexUnsafe") }
-    if asb_eq(name, "ExFreeAutoExpandPushLock") { return .Some("ExFreePoolWithTag") }
-    if asb_eq(name, "ExReleaseFastMutexUnsafeAndLeaveCriticalRegion") { return .Some("ExReleaseFastMutexUnsafe") }
-    if asb_eq(name, "FsRtlInsertPerFileContext") { return .Some("FsRtlInsertPerFileContextWithReserve") }
-    if asb_eq(name, "FsRtlNumberOfRunsInMcb") { return .Some("FsRtlNumberOfRunsInLargeMcb") }
-    if asb_eq(name, "FsRtlRemoveMcbEntry") { return .Some("FsRtlRemoveLargeMcbEntry") }
-    if asb_eq(name, "FsRtlTruncateMcb") { return .Some("FsRtlTruncateLargeMcb") }
-    if asb_eq(name, "IoCompleteRequest") { return .Some("IofCompleteRequest") }
-    if asb_eq(name, "IoRegisterFsRegistrationChange") { return .Some("IoRegisterFsRegistrationChangeMountAware") }
-    if asb_eq(name, "IoUnregisterBootDriverCallback") { return .Some("ExUnregisterCallback") }
-    if asb_eq(name, "KdPowerTransition") { return .Some("KdPowerTransitionEx") }
-    if asb_eq(name, "KeDeregisterProcessorChangeCallback") { return .Some("ExUnregisterCallback") }
-    if asb_eq(name, "KeTryToAcquireGuardedMutex") { return .Some("ExTryToAcquireFastMutex") }
-    if asb_eq(name, "NtQueryInformationByName") { return .Some("IoQueryInformationByName") }
-    if asb_eq(name, "ObOpenObjectByPointerWithTag") { return .Some("ObOpenObjectByPointer") }
-    if asb_eq(name, "PoDeleteThermalRequest") { return .Some("ExFreePoolWithTag") }
-    if asb_eq(name, "PoUserShutdownCancelled") { return .Some("PsIsCurrentThreadInServerSilo") }
-    if asb_eq(name, "PoUserShutdownInitiated") { return .Some("PsIsCurrentThreadInServerSilo") }
-    if asb_eq(name, "PsFreeAffinityToken") { return .Some("ExFreePoolWithTag") }
-    if asb_eq(name, "PsReleaseSiloHardReference") { return .Some("ObfDereferenceObjectWithTag") }
-    if asb_eq(name, "PsRevertThreadToSelf") { return .Some("PsImpersonateClient") }
-    if asb_eq(name, "RtlGetConsoleSessionForegroundProcessId") { return .Some("PsIsCurrentThreadInServerSilo") }
-    if asb_eq(name, "RtlGetCurrentServiceSessionId") { return .Some("PsGetCurrentServerSilo") }
-    if asb_eq(name, "RtlGetSuiteMask") { return .Some("PsIsCurrentThreadInServerSilo") }
-    if asb_eq(name, "SeImpersonateClient") { return .Some("SeImpersonateClientEx") }
-    if asb_eq(name, "SeReportSecurityEvent") { return .Some("SeReportSecurityEventWithSubCategory") }
-    if asb_eq(name, "SeUnregisterImageVerificationCallback") { return .Some("ExUnregisterCallback") }
-    if asb_eq(name, "WheaDeferredRecoveryService") { return .Some("KeInsertQueueDpc") }
+    if ascii_eq_view(name, "CcFastCopyWrite") { return .Some("CcCopyWriteEx") }
+    if ascii_eq_view(name, "ExEnterCriticalRegionAndAcquireFastMutexUnsafe") { return .Some("ExAcquireFastMutexUnsafe") }
+    if ascii_eq_view(name, "ExFreeAutoExpandPushLock") { return .Some("ExFreePoolWithTag") }
+    if ascii_eq_view(name, "ExReleaseFastMutexUnsafeAndLeaveCriticalRegion") { return .Some("ExReleaseFastMutexUnsafe") }
+    if ascii_eq_view(name, "FsRtlInsertPerFileContext") { return .Some("FsRtlInsertPerFileContextWithReserve") }
+    if ascii_eq_view(name, "FsRtlNumberOfRunsInMcb") { return .Some("FsRtlNumberOfRunsInLargeMcb") }
+    if ascii_eq_view(name, "FsRtlRemoveMcbEntry") { return .Some("FsRtlRemoveLargeMcbEntry") }
+    if ascii_eq_view(name, "FsRtlTruncateMcb") { return .Some("FsRtlTruncateLargeMcb") }
+    if ascii_eq_view(name, "IoCompleteRequest") { return .Some("IofCompleteRequest") }
+    if ascii_eq_view(name, "IoRegisterFsRegistrationChange") { return .Some("IoRegisterFsRegistrationChangeMountAware") }
+    if ascii_eq_view(name, "IoUnregisterBootDriverCallback") { return .Some("ExUnregisterCallback") }
+    if ascii_eq_view(name, "KdPowerTransition") { return .Some("KdPowerTransitionEx") }
+    if ascii_eq_view(name, "KeDeregisterProcessorChangeCallback") { return .Some("ExUnregisterCallback") }
+    if ascii_eq_view(name, "KeTryToAcquireGuardedMutex") { return .Some("ExTryToAcquireFastMutex") }
+    if ascii_eq_view(name, "NtQueryInformationByName") { return .Some("IoQueryInformationByName") }
+    if ascii_eq_view(name, "ObOpenObjectByPointerWithTag") { return .Some("ObOpenObjectByPointer") }
+    if ascii_eq_view(name, "PoDeleteThermalRequest") { return .Some("ExFreePoolWithTag") }
+    if ascii_eq_view(name, "PoUserShutdownCancelled") { return .Some("PsIsCurrentThreadInServerSilo") }
+    if ascii_eq_view(name, "PoUserShutdownInitiated") { return .Some("PsIsCurrentThreadInServerSilo") }
+    if ascii_eq_view(name, "PsFreeAffinityToken") { return .Some("ExFreePoolWithTag") }
+    if ascii_eq_view(name, "PsReleaseSiloHardReference") { return .Some("ObfDereferenceObjectWithTag") }
+    if ascii_eq_view(name, "PsRevertThreadToSelf") { return .Some("PsImpersonateClient") }
+    if ascii_eq_view(name, "RtlGetConsoleSessionForegroundProcessId") { return .Some("PsIsCurrentThreadInServerSilo") }
+    if ascii_eq_view(name, "RtlGetCurrentServiceSessionId") { return .Some("PsGetCurrentServerSilo") }
+    if ascii_eq_view(name, "RtlGetSuiteMask") { return .Some("PsIsCurrentThreadInServerSilo") }
+    if ascii_eq_view(name, "SeImpersonateClient") { return .Some("SeImpersonateClientEx") }
+    if ascii_eq_view(name, "SeReportSecurityEvent") { return .Some("SeReportSecurityEventWithSubCategory") }
+    if ascii_eq_view(name, "SeUnregisterImageVerificationCallback") { return .Some("ExUnregisterCallback") }
+    if ascii_eq_view(name, "WheaDeferredRecoveryService") { return .Some("KeInsertQueueDpc") }
     .None
 }
 
 /// Data-global export descriptor (inferred size and writability).
 pub fn autospec_data_desc(name: [u8]) -> Option<AutospecDataDesc> {
-    if asb_eq(name, "CcFastMdlReadWait") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
-    if asb_eq(name, "CmKeyObjectType") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
-    if asb_eq(name, "ExActivationObjectType") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
-    if asb_eq(name, "ExCompositionObjectType") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
-    if asb_eq(name, "ExCoreMessagingObjectType") { return .Some(AutospecDataDesc { size_bytes: 32u32, writable: true }) }
-    if asb_eq(name, "ExRawInputManagerObjectType") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
-    if asb_eq(name, "ExTimerObjectType") { return .Some(AutospecDataDesc { size_bytes: 264u32, writable: true }) }
-    if asb_eq(name, "ExWindowStationObjectType") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
-    if asb_eq(name, "IoAdapterObjectType") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
-    if asb_eq(name, "IoCompletionObjectType") { return .Some(AutospecDataDesc { size_bytes: 224u32, writable: true }) }
-    if asb_eq(name, "IoDeviceHandlerObjectSize") { return .Some(AutospecDataDesc { size_bytes: 180u32, writable: true }) }
-    if asb_eq(name, "IoDeviceHandlerObjectType") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
-    if asb_eq(name, "IoDriverObjectType") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
-    if asb_eq(name, "IoReadOperationCount") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
-    if asb_eq(name, "IoReadTransferCount") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
-    if asb_eq(name, "IoStatisticsLock") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
-    if asb_eq(name, "IoWriteOperationCount") { return .Some(AutospecDataDesc { size_bytes: 36u32, writable: true }) }
-    if asb_eq(name, "IoWriteTransferCount") { return .Some(AutospecDataDesc { size_bytes: 24u32, writable: true }) }
-    if asb_eq(name, "KdEnteredDebugger") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
-    if asb_eq(name, "KdEventLoggingEnabled") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
-    if asb_eq(name, "KeDynamicPartitioningSupported") { return .Some(AutospecDataDesc { size_bytes: 12u32, writable: true }) }
-    if asb_eq(name, "KeLastBranchMSR") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
-    if asb_eq(name, "KeLoaderBlock") { return .Some(AutospecDataDesc { size_bytes: 2576u32, writable: true }) }
-    if asb_eq(name, "LpcPortObjectType") { return .Some(AutospecDataDesc { size_bytes: 768u32, writable: true }) }
-    if asb_eq(name, "NlsAnsiCodePage") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
-    if asb_eq(name, "NlsLeadByteInfo") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
-    if asb_eq(name, "NlsOemCodePage") { return .Some(AutospecDataDesc { size_bytes: 460u32, writable: true }) }
-    if asb_eq(name, "NtBuildGUID") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: false }) }
-    if asb_eq(name, "NtBuildLab") { return .Some(AutospecDataDesc { size_bytes: 3288u32, writable: true }) }
-    if asb_eq(name, "NtGlobalFlag") { return .Some(AutospecDataDesc { size_bytes: 32u32, writable: true }) }
-    if asb_eq(name, "POGOBuffer") { return .Some(AutospecDataDesc { size_bytes: 44u32, writable: true }) }
-    if asb_eq(name, "PsPartitionType") { return .Some(AutospecDataDesc { size_bytes: 56u32, writable: true }) }
-    if asb_eq(name, "PsSiloContextNonPagedType") { return .Some(AutospecDataDesc { size_bytes: 200u32, writable: true }) }
-    if asb_eq(name, "PsSiloContextPagedType") { return .Some(AutospecDataDesc { size_bytes: 208u32, writable: true }) }
-    if asb_eq(name, "PsUILanguageComitted") { return .Some(AutospecDataDesc { size_bytes: 120u32, writable: true }) }
-    if asb_eq(name, "SeILSigningPolicyPtr") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
-    if asb_eq(name, "SeSystemDefaultDacl") { return .Some(AutospecDataDesc { size_bytes: 16u32, writable: true }) }
-    if asb_eq(name, "SeSystemDefaultSd") { return .Some(AutospecDataDesc { size_bytes: 148u32, writable: true }) }
-    if asb_eq(name, "TmEnlistmentObjectType") { return .Some(AutospecDataDesc { size_bytes: 232u32, writable: true }) }
-    if asb_eq(name, "TmResourceManagerObjectType") { return .Some(AutospecDataDesc { size_bytes: 504u32, writable: true }) }
-    if asb_eq(name, "TmTransactionManagerObjectType") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
-    if asb_eq(name, "psMUITest") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
+    if ascii_eq_view(name, "CcFastMdlReadWait") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
+    if ascii_eq_view(name, "CmKeyObjectType") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
+    if ascii_eq_view(name, "ExActivationObjectType") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
+    if ascii_eq_view(name, "ExCompositionObjectType") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
+    if ascii_eq_view(name, "ExCoreMessagingObjectType") { return .Some(AutospecDataDesc { size_bytes: 32u32, writable: true }) }
+    if ascii_eq_view(name, "ExRawInputManagerObjectType") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
+    if ascii_eq_view(name, "ExTimerObjectType") { return .Some(AutospecDataDesc { size_bytes: 264u32, writable: true }) }
+    if ascii_eq_view(name, "ExWindowStationObjectType") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
+    if ascii_eq_view(name, "IoAdapterObjectType") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
+    if ascii_eq_view(name, "IoCompletionObjectType") { return .Some(AutospecDataDesc { size_bytes: 224u32, writable: true }) }
+    if ascii_eq_view(name, "IoDeviceHandlerObjectSize") { return .Some(AutospecDataDesc { size_bytes: 180u32, writable: true }) }
+    if ascii_eq_view(name, "IoDeviceHandlerObjectType") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
+    if ascii_eq_view(name, "IoDriverObjectType") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
+    if ascii_eq_view(name, "IoReadOperationCount") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
+    if ascii_eq_view(name, "IoReadTransferCount") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
+    if ascii_eq_view(name, "IoStatisticsLock") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
+    if ascii_eq_view(name, "IoWriteOperationCount") { return .Some(AutospecDataDesc { size_bytes: 36u32, writable: true }) }
+    if ascii_eq_view(name, "IoWriteTransferCount") { return .Some(AutospecDataDesc { size_bytes: 24u32, writable: true }) }
+    if ascii_eq_view(name, "KdEnteredDebugger") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
+    if ascii_eq_view(name, "KdEventLoggingEnabled") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
+    if ascii_eq_view(name, "KeDynamicPartitioningSupported") { return .Some(AutospecDataDesc { size_bytes: 12u32, writable: true }) }
+    if ascii_eq_view(name, "KeLastBranchMSR") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
+    if ascii_eq_view(name, "KeLoaderBlock") { return .Some(AutospecDataDesc { size_bytes: 2576u32, writable: true }) }
+    if ascii_eq_view(name, "LpcPortObjectType") { return .Some(AutospecDataDesc { size_bytes: 768u32, writable: true }) }
+    if ascii_eq_view(name, "NlsAnsiCodePage") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
+    if ascii_eq_view(name, "NlsLeadByteInfo") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
+    if ascii_eq_view(name, "NlsOemCodePage") { return .Some(AutospecDataDesc { size_bytes: 460u32, writable: true }) }
+    if ascii_eq_view(name, "NtBuildGUID") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: false }) }
+    if ascii_eq_view(name, "NtBuildLab") { return .Some(AutospecDataDesc { size_bytes: 3288u32, writable: true }) }
+    if ascii_eq_view(name, "NtGlobalFlag") { return .Some(AutospecDataDesc { size_bytes: 32u32, writable: true }) }
+    if ascii_eq_view(name, "POGOBuffer") { return .Some(AutospecDataDesc { size_bytes: 44u32, writable: true }) }
+    if ascii_eq_view(name, "PsPartitionType") { return .Some(AutospecDataDesc { size_bytes: 56u32, writable: true }) }
+    if ascii_eq_view(name, "PsSiloContextNonPagedType") { return .Some(AutospecDataDesc { size_bytes: 200u32, writable: true }) }
+    if ascii_eq_view(name, "PsSiloContextPagedType") { return .Some(AutospecDataDesc { size_bytes: 208u32, writable: true }) }
+    if ascii_eq_view(name, "PsUILanguageComitted") { return .Some(AutospecDataDesc { size_bytes: 120u32, writable: true }) }
+    if ascii_eq_view(name, "SeILSigningPolicyPtr") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
+    if ascii_eq_view(name, "SeSystemDefaultDacl") { return .Some(AutospecDataDesc { size_bytes: 16u32, writable: true }) }
+    if ascii_eq_view(name, "SeSystemDefaultSd") { return .Some(AutospecDataDesc { size_bytes: 148u32, writable: true }) }
+    if ascii_eq_view(name, "TmEnlistmentObjectType") { return .Some(AutospecDataDesc { size_bytes: 232u32, writable: true }) }
+    if ascii_eq_view(name, "TmResourceManagerObjectType") { return .Some(AutospecDataDesc { size_bytes: 504u32, writable: true }) }
+    if ascii_eq_view(name, "TmTransactionManagerObjectType") { return .Some(AutospecDataDesc { size_bytes: 8u32, writable: true }) }
+    if ascii_eq_view(name, "psMUITest") { return .Some(AutospecDataDesc { size_bytes: 64u32, writable: true }) }
     .None
 }
 
 /// Pure struct-field getter/setter descriptor (safe offset/width table; zero raw pointer UB).
 pub fn autospec_field_desc(name: [u8]) -> Option<AutospecFieldDesc> {
-    if asb_eq(name, "CsanRead64NoCheck") { return .Some(AutospecFieldDesc { offset: 0i32, width: 8u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "CsanRead8NoCheck") { return .Some(AutospecFieldDesc { offset: 0i32, width: 1u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "CsanReadNoCheck") { return .Some(AutospecFieldDesc { offset: 0i32, width: 4u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "ExAccessByte") { return .Some(AutospecFieldDesc { offset: 0i32, width: 1u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "PsGetJobLock") { return .Some(AutospecFieldDesc { offset: 56i32, width: 0u8, is_setter: false, is_lea: true, bitmask: 0u8 }) }
-    if asb_eq(name, "PsGetJobUIRestrictionsClass") { return .Some(AutospecFieldDesc { offset: 544i32, width: 4u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "PsGetProcessActiveThreadCount") { return .Some(AutospecFieldDesc { offset: 896i32, width: 4u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "PsGetProcessDebugPort") { return .Some(AutospecFieldDesc { offset: 776i32, width: 8u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "PsGetProcessDxgProcess") { return .Some(AutospecFieldDesc { offset: 1760i32, width: 8u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "PsGetProcessExitStatus") { return .Some(AutospecFieldDesc { offset: 1364i32, width: 4u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "PsGetProcessJob") { return .Some(AutospecFieldDesc { offset: 672i32, width: 8u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "PsGetProcessWin32Process") { return .Some(AutospecFieldDesc { offset: 664i32, width: 8u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "PsGetThreadCreateTime") { return .Some(AutospecFieldDesc { offset: 1216i32, width: 8u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "PsGetThreadWin32Thread") { return .Some(AutospecFieldDesc { offset: 456i32, width: 8u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "CsanWrite64NoCheck") { return .Some(AutospecFieldDesc { offset: 0i32, width: 8u8, is_setter: true, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "CsanWrite8NoCheck") { return .Some(AutospecFieldDesc { offset: 0i32, width: 1u8, is_setter: true, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "CsanWriteNoCheck") { return .Some(AutospecFieldDesc { offset: 0i32, width: 4u8, is_setter: true, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "PsSetProcessDxgProcess") { return .Some(AutospecFieldDesc { offset: 1760i32, width: 8u8, is_setter: true, is_lea: false, bitmask: 0u8 }) }
-    if asb_eq(name, "PsSetProcessWindowStation") { return .Some(AutospecFieldDesc { offset: 712i32, width: 8u8, is_setter: true, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "CsanRead64NoCheck") { return .Some(AutospecFieldDesc { offset: 0i32, width: 8u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "CsanRead8NoCheck") { return .Some(AutospecFieldDesc { offset: 0i32, width: 1u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "CsanReadNoCheck") { return .Some(AutospecFieldDesc { offset: 0i32, width: 4u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "ExAccessByte") { return .Some(AutospecFieldDesc { offset: 0i32, width: 1u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "PsGetJobLock") { return .Some(AutospecFieldDesc { offset: 56i32, width: 0u8, is_setter: false, is_lea: true, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "PsGetJobUIRestrictionsClass") { return .Some(AutospecFieldDesc { offset: 544i32, width: 4u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "PsGetProcessActiveThreadCount") { return .Some(AutospecFieldDesc { offset: 896i32, width: 4u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "PsGetProcessDebugPort") { return .Some(AutospecFieldDesc { offset: 776i32, width: 8u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "PsGetProcessDxgProcess") { return .Some(AutospecFieldDesc { offset: 1760i32, width: 8u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "PsGetProcessExitStatus") { return .Some(AutospecFieldDesc { offset: 1364i32, width: 4u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "PsGetProcessJob") { return .Some(AutospecFieldDesc { offset: 672i32, width: 8u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "PsGetProcessWin32Process") { return .Some(AutospecFieldDesc { offset: 664i32, width: 8u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "PsGetThreadCreateTime") { return .Some(AutospecFieldDesc { offset: 1216i32, width: 8u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "PsGetThreadWin32Thread") { return .Some(AutospecFieldDesc { offset: 456i32, width: 8u8, is_setter: false, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "CsanWrite64NoCheck") { return .Some(AutospecFieldDesc { offset: 0i32, width: 8u8, is_setter: true, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "CsanWrite8NoCheck") { return .Some(AutospecFieldDesc { offset: 0i32, width: 1u8, is_setter: true, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "CsanWriteNoCheck") { return .Some(AutospecFieldDesc { offset: 0i32, width: 4u8, is_setter: true, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "PsSetProcessDxgProcess") { return .Some(AutospecFieldDesc { offset: 1760i32, width: 8u8, is_setter: true, is_lea: false, bitmask: 0u8 }) }
+    if ascii_eq_view(name, "PsSetProcessWindowStation") { return .Some(AutospecFieldDesc { offset: 712i32, width: 8u8, is_setter: true, is_lea: false, bitmask: 0u8 }) }
     .None
 }
 

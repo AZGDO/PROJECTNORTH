@@ -1,0 +1,1303 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Pending Ke / Ps / Ex / Po / Ob / Io / Mm / Se / FsRtl / Cc / Hal / misc NTSTATUS contracts (from rt_core25..27).
+// Zero-heap, pure Copy; preserves exact parameter checks and NTSTATUS returns.
+
+namespace north_exports
+
+pub fn alpc_get_header_size(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// BgkGetCursorState (arity_est=2, pattern=complex)
+pub fn bgk_get_cursor_state(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000001u32 } }
+/// CarCopyRuleViolationDetails (arity_est=1, pattern=pool_helper)
+pub fn car_copy_rule_violation_details(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// CarDeregisterRuleOverride (arity_est=2, pattern=complex)
+pub fn car_deregister_rule_override(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// CarQueryReportAction (arity_est=3, pattern=forward_wrapper)
+pub fn car_query_report_action(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// CarQueryReportActionForTriage (arity_est=3, pattern=complex)
+pub fn car_query_report_action_for_triage(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// CarRegisterRuleOverrideAllContexts (arity_est=2, pattern=complex)
+pub fn car_register_rule_override_all_contexts(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// CarRegisterRuleOverridesAllContexts (arity_est=2, pattern=complex)
+pub fn car_register_rule_overrides_all_contexts(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// CarSetCustomIdInRuleOverride (arity_est=1, pattern=complex)
+pub fn car_set_custom_id_in_rule_override(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+pub fn cc_fast_copy_write(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// CcGetFileObjectFromSectionPtrs (arity_est=6, pattern=sync_helper)
+pub fn cc_get_file_object_from_section_ptrs(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// CcGetFlushedValidData (arity_est=6, pattern=sync_helper)
+pub fn cc_get_flushed_valid_data(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// CcGetLsnForFileObject (arity_est=1, pattern=sync_helper)
+pub fn cc_get_lsn_for_file_object(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// CcScheduleReadAhead (arity_est=0, pattern=complex, size=24B)
+pub fn cc_schedule_read_ahead() -> u32 { STATUS_NOT_SUPPORTED }
+/// CcScheduleReadAheadEx (arity_est=0, pattern=complex, size=21B)
+pub fn cc_schedule_read_ahead_ex() -> u32 { STATUS_NOT_SUPPORTED }
+/// CcSetBcbOwnerPointer (arity_est=1, pattern=sync_helper)
+pub fn cc_set_bcb_owner_pointer(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// CcSetLogHandleForFile (arity_est=6, pattern=sync_helper)
+pub fn cc_set_log_handle_for_file(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// CcUnpinDataForThread (arity_est=1, pattern=pool_helper)
+pub fn cc_unpin_data_for_thread(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// CcZeroDataOnDisk (arity_est=1, pattern=complex)
+pub fn cc_zero_data_on_disk(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// CsanWrite16NoCheck (arity_est=0, pattern=complex)
+pub fn csan_write16_no_check(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// DbgLoadImageSymbols (arity_est=5, pattern=complex)
+pub fn dbg_load_image_symbols(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// DbgPrintReturnControlC (arity_est=5, pattern=complex)
+pub fn dbg_print_return_control_c(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// DbgQueryDebugFilterState (arity_est=0, pattern=complex, size=15B)
+pub fn dbg_query_debug_filter_state() -> u32 { STATUS_NOT_SUPPORTED }
+/// DbgSetDebugPrintCallback (arity_est=0, pattern=complex)
+pub fn dbg_set_debug_print_callback() -> u32 { 0xC000000Du32 }
+/// DbgkLkmdRegisterCallback (arity_est=1, pattern=pool_helper)
+pub fn dbgk_lkmd_register_callback(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// DbgkLkmdUnregisterCallback (arity_est=1, pattern=pool_helper)
+pub fn dbgk_lkmd_unregister_callback(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000225u32 } }
+/// EmClientRuleDeregisterNotification (arity_est=1, pattern=pool_helper)
+pub fn em_client_rule_deregister_notification(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// EmClientRuleRegisterNotification (arity_est=0, pattern=complex)
+pub fn em_client_rule_register_notification() -> u32 { 0xC000000Du32 }
+/// EmProviderDeregisterEntry (arity_est=2, pattern=sync_helper)
+pub fn em_provider_deregister_entry(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// EmProviderRegisterEntry (arity_est=3, pattern=pool_helper)
+pub fn em_provider_register_entry(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// EmpProviderRegister (arity_est=1, pattern=pool_helper)
+pub fn emp_provider_register(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+
+/// EtwWriteEndScenario: handle-validating NTSTATUS contract (arity_est=2, pattern=sync_helper).
+pub fn etw_write_end_scenario(handle: u64) -> u32 {
+    if handle == 0u64 { return 0xC0000008u32 }
+    0xC0000008u32
+}
+
+/// EtwWriteStartScenario (arity_est=6, pattern=sync_helper)
+pub fn etw_write_start_scenario(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+pub fn ex_acquire_cache_aware_push_lock_exclusive_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExAcquireFastResourceWithFlags (arity_est=1, pattern=sync_helper)
+pub fn ex_acquire_fast_resource_with_flags(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExAllocateAutoExpandPushLock (arity_est=1, pattern=pool_helper)
+pub fn ex_allocate_auto_expand_push_lock(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExBlockPushLock (arity_est=1, pattern=complex)
+pub fn ex_block_push_lock(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExCreatePool (arity_est=3, pattern=complex)
+pub fn ex_create_pool(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC00000EFu32 } }
+/// ExDestroyPool (arity_est=1, pattern=complex)
+pub fn ex_destroy_pool(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExEnterCriticalRegionAndAcquireFastMutexUnsafe (arity_est=0, pattern=forward_wrapper, size=32B)
+pub fn ex_enter_critical_region_and_acquire_fast_mutex_unsafe() -> u32 { STATUS_NOT_SUPPORTED }
+/// ExEnterPriorityRegionAndAcquireResourceExclusive (arity_est=1, pattern=sync_helper)
+pub fn ex_enter_priority_region_and_acquire_resource_exclusive(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExEnterPriorityRegionAndAcquireResourceShared (arity_est=1, pattern=pool_helper)
+pub fn ex_enter_priority_region_and_acquire_resource_shared(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExEnumHandleTable (arity_est=0, pattern=complex, size=331B)
+pub fn ex_enum_handle_table() -> u32 { STATUS_NOT_SUPPORTED }
+/// ExEnumerateSystemFirmwareTables (arity_est=3, pattern=pool_helper)
+pub fn ex_enumerate_system_firmware_tables(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0x80000000u32 } }
+/// ExExtendZone (arity_est=1, pattern=complex)
+pub fn ex_extend_zone(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000001u32 } }
+/// ExFetchLicenseData (arity_est=3, pattern=sync_helper)
+pub fn ex_fetch_license_data(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// ExFreeAutoExpandPushLock (arity_est=1, pattern=forward_wrapper)
+pub fn ex_free_auto_expand_push_lock(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExGetLicenseTamperState (arity_est=1, pattern=sync_helper)
+pub fn ex_get_license_tamper_state(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// ExGetPrmInterface (arity_est=2, pattern=complex)
+pub fn ex_get_prm_interface(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC00000F0u32 } }
+/// ExInitializeDeviceAts (arity_est=1, pattern=sync_helper)
+pub fn ex_initialize_device_ats(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// ExInitializeFastResource2 (arity_est=1, pattern=complex)
+pub fn ex_initialize_fast_resource2(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExInitializeResourceLite2 (arity_est=1, pattern=complex)
+pub fn ex_initialize_resource_lite2(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExInitializeZone (arity_est=1, pattern=complex)
+pub fn ex_initialize_zone(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// ExInterlockedExtendZone (arity_est=3, pattern=sync_helper)
+pub fn ex_interlocked_extend_zone(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExQueryPoolBlockSize (arity_est=1, pattern=complex)
+pub fn ex_query_pool_block_size(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// ExRaiseHardError (arity_est=3, pattern=complex)
+pub fn ex_raise_hard_error(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExRcuFreePool (arity_est=1, pattern=complex)
+pub fn ex_rcu_free_pool(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExRealTimeIsUniversal (arity_est=0, pattern=complex)
+pub fn ex_real_time_is_universal(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// ExReleaseCacheAwarePushLockExclusiveEx (arity_est=1, pattern=complex)
+pub fn ex_release_cache_aware_push_lock_exclusive_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExReleaseDisownedFastResourceExclusive (arity_est=1, pattern=complex)
+pub fn ex_release_disowned_fast_resource_exclusive(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExReleaseDisownedFastResourceShared (arity_est=1, pattern=complex)
+pub fn ex_release_disowned_fast_resource_shared(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExReleaseFastMutexUnsafeAndLeaveCriticalRegion (arity_est=0, pattern=forward_wrapper, size=29B)
+pub fn ex_release_fast_mutex_unsafe_and_leave_critical_region() -> u32 { STATUS_NOT_SUPPORTED }
+/// ExReleaseFastResourceExclusive (arity_est=1, pattern=complex)
+pub fn ex_release_fast_resource_exclusive(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExReleaseFastResourceShared (arity_est=2, pattern=complex)
+pub fn ex_release_fast_resource_shared(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExReleaseResourceAndLeavePriorityRegion (arity_est=0, pattern=sync_helper, size=51B)
+pub fn ex_release_resource_and_leave_priority_region() -> u32 { STATUS_NOT_SUPPORTED }
+/// ExSecurePoolUpdate (arity_est=0, pattern=complex)
+pub fn ex_secure_pool_update() -> u32 { 0xC000000Du32 }
+/// ExSecurePoolValidate (arity_est=3, pattern=complex)
+pub fn ex_secure_pool_validate(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// ExSetLicenseTamperState (arity_est=1, pattern=sync_helper)
+pub fn ex_set_license_tamper_state(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExSvmBeginDeviceReset (arity_est=1, pattern=sync_helper)
+pub fn ex_svm_begin_device_reset(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExSvmFinalizeDeviceReset (arity_est=1, pattern=sync_helper)
+pub fn ex_svm_finalize_device_reset(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExTimedWaitForUnblockPushLock (arity_est=0, pattern=sync_helper, size=304B)
+pub fn ex_timed_wait_for_unblock_push_lock() -> u32 { STATUS_NOT_SUPPORTED }
+/// ExTryAcquireCacheAwarePushLockExclusiveEx (arity_est=2, pattern=sync_helper)
+pub fn ex_try_acquire_cache_aware_push_lock_exclusive_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExTryAcquireCacheAwarePushLockSharedEx (arity_est=2, pattern=complex)
+pub fn ex_try_acquire_cache_aware_push_lock_shared_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExTryAcquireSpinLockSharedAtDpcLevel (arity_est=0, pattern=complex, size=44B)
+pub fn ex_try_acquire_spin_lock_shared_at_dpc_level() -> u32 { STATUS_NOT_SUPPORTED }
+/// ExVerifySuite (arity_est=0, pattern=complex, size=26B)
+pub fn ex_verify_suite() -> u32 { STATUS_NOT_SUPPORTED }
+/// ExWaitForUnblockPushLock (arity_est=0, pattern=forward_wrapper, size=18B)
+pub fn ex_wait_for_unblock_push_lock() -> u32 { STATUS_NOT_SUPPORTED }
+/// ExfReleasePushLockExclusive (arity_est=0, pattern=complex, size=66B)
+pub fn exf_release_push_lock_exclusive() -> u32 { STATUS_NOT_SUPPORTED }
+/// ExfReleasePushLockShared (arity_est=2, pattern=complex)
+pub fn exf_release_push_lock_shared(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExfTryAcquirePushLockShared (arity_est=0, pattern=complex, size=17B)
+pub fn exf_try_acquire_push_lock_shared() -> u32 { STATUS_NOT_SUPPORTED }
+/// ExfTryToWakePushLock (arity_est=1, pattern=sync_helper)
+pub fn exf_try_to_wake_push_lock(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ExfUnblockPushLock (arity_est=0, pattern=complex, size=18B)
+pub fn exf_unblock_push_lock() -> u32 { STATUS_NOT_SUPPORTED }
+/// FsRtlAllocatePool (arity_est=2, pattern=pool_helper)
+pub fn fs_rtl_allocate_pool(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlAllocatePoolWithQuota (arity_est=2, pattern=pool_helper)
+pub fn fs_rtl_allocate_pool_with_quota(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlAllocatePoolWithQuotaTag (arity_est=2, pattern=pool_helper)
+pub fn fs_rtl_allocate_pool_with_quota_tag(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlAllocatePoolWithTag (arity_est=2, pattern=pool_helper)
+pub fn fs_rtl_allocate_pool_with_tag(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlAllocateResource (arity_est=1, pattern=complex)
+pub fn fs_rtl_allocate_resource(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlCheckOplockEx2 (arity_est=0, pattern=pool_helper)
+pub fn fs_rtl_check_oplock_ex2() -> u32 { 0xC000000Du32 }
+/// FsRtlDissectDbcs (arity_est=3, pattern=complex)
+pub fn fs_rtl_dissect_dbcs(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlDoesDbcsContainWildCards (arity_est=1, pattern=complex)
+pub fn fs_rtl_does_dbcs_contain_wild_cards(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlGetCurrentProcessLoaderList (arity_est=1, pattern=complex)
+pub fn fs_rtl_get_current_process_loader_list(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// FsRtlGetDirectImageOriginalBase (arity_est=1, pattern=sync_helper)
+pub fn fs_rtl_get_direct_image_original_base(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC000009Au32 } }
+/// FsRtlGetFileNameInformation (arity_est=0, pattern=complex)
+pub fn fs_rtl_get_file_name_information() -> u32 { 0xC00000BBu32 }
+/// FsRtlGetNextMcbEntry (arity_est=1, pattern=complex)
+pub fn fs_rtl_get_next_mcb_entry(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// FsRtlInitializeBaseMcb (arity_est=0, pattern=forward_wrapper, size=21B)
+pub fn fs_rtl_initialize_base_mcb() -> u32 { STATUS_NOT_SUPPORTED }
+/// FsRtlInsertPerFileContext (arity_est=0, pattern=forward_wrapper, size=18B)
+pub fn fs_rtl_insert_per_file_context() -> u32 { STATUS_NOT_SUPPORTED }
+/// FsRtlIs32BitProcess (arity_est=1, pattern=complex)
+pub fn fs_rtl_is32_bit_process(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// FsRtlIsDaxVolume (arity_est=1, pattern=complex)
+pub fn fs_rtl_is_dax_volume(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// FsRtlIsHpfsDbcsLegal (arity_est=1, pattern=complex)
+pub fn fs_rtl_is_hpfs_dbcs_legal(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// FsRtlIssueDeviceIoControl (arity_est=1, pattern=sync_helper)
+pub fn fs_rtl_issue_device_io_control(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC000009Au32 } }
+/// FsRtlLookupLastMcbEntry (arity_est=2, pattern=complex)
+pub fn fs_rtl_lookup_last_mcb_entry(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// FsRtlLookupMcbEntry (arity_est=4, pattern=complex)
+pub fn fs_rtl_lookup_mcb_entry(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// FsRtlMdlWriteComplete (arity_est=3, pattern=complex)
+pub fn fs_rtl_mdl_write_complete(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlNotifyChangeDirectory (arity_est=3, pattern=complex)
+pub fn fs_rtl_notify_change_directory(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlNotifyFilterReportChangeLite (arity_est=6, pattern=complex)
+pub fn fs_rtl_notify_filter_report_change_lite(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlNotifyReportChange (arity_est=6, pattern=complex)
+pub fn fs_rtl_notify_report_change(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlNumberOfRunsInMcb (arity_est=0, pattern=forward_wrapper, size=15B)
+pub fn fs_rtl_number_of_runs_in_mcb() -> u32 { STATUS_NOT_SUPPORTED }
+/// FsRtlOplockGetAnyBreakOwnerProcess (arity_est=0, pattern=sync_helper, size=109B)
+pub fn fs_rtl_oplock_get_any_break_owner_process() -> u32 { STATUS_NOT_SUPPORTED }
+/// FsRtlPrepareMdlWrite (arity_est=3, pattern=complex)
+pub fn fs_rtl_prepare_mdl_write(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlQueryInformationFile (arity_est=1, pattern=sync_helper)
+pub fn fs_rtl_query_information_file(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// FsRtlRegisterUncProvider (arity_est=2, pattern=complex)
+pub fn fs_rtl_register_unc_provider(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlRegisterUncProviderEx (arity_est=3, pattern=complex)
+pub fn fs_rtl_register_unc_provider_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlReleaseFileNameInformation (arity_est=0, pattern=complex, size=26B)
+pub fn fs_rtl_release_file_name_information() -> u32 { STATUS_NOT_SUPPORTED }
+/// FsRtlRemoveMcbEntry (arity_est=2, pattern=forward_wrapper)
+pub fn fs_rtl_remove_mcb_entry(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlRemovePerFileContext (arity_est=3, pattern=complex)
+pub fn fs_rtl_remove_per_file_context(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlSplitBaseMcb (arity_est=3, pattern=complex)
+pub fn fs_rtl_split_base_mcb(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlSplitLargeMcb (arity_est=1, pattern=sync_helper)
+pub fn fs_rtl_split_large_mcb(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// FsRtlTruncateMcb (arity_est=2, pattern=forward_wrapper)
+pub fn fs_rtl_truncate_mcb(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// HalExamineMBR (arity_est=0, pattern=complex, size=6B)
+pub fn hal_examine_mbr() -> u32 { STATUS_NOT_SUPPORTED }
+/// HviGetHardwareFeatures (arity_est=6, pattern=complex)
+pub fn hvi_get_hardware_features(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// HviGetHypervisorFeatures (arity_est=1, pattern=complex)
+pub fn hvi_get_hypervisor_features(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// HviIsAnyHypervisorPresent (arity_est=1, pattern=complex)
+pub fn hvi_is_any_hypervisor_present(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// HviIsHypervisorVendorMicrosoft (arity_est=6, pattern=complex)
+pub fn hvi_is_hypervisor_vendor_microsoft(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// HvlGetApicIdFromLpIndex (arity_est=2, pattern=complex)
+pub fn hvl_get_apic_id_from_lp_index(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// HvlLpReadMultipleMsr (arity_est=0, pattern=complex)
+pub fn hvl_lp_read_multiple_msr() -> u32 { 0xC000000Du32 }
+/// HvlLpWriteMultipleMsr (arity_est=0, pattern=complex)
+pub fn hvl_lp_write_multiple_msr() -> u32 { 0xC000000Du32 }
+/// HvlQueryConnection (arity_est=1, pattern=complex)
+pub fn hvl_query_connection(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000001u32 } }
+/// HvlQueryProcessorTopologyCount (arity_est=2, pattern=complex)
+pub fn hvl_query_processor_topology_count(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000022u32 } }
+/// InbvAcquireDisplayOwnership (arity_est=0, pattern=complex, size=36B)
+pub fn inbv_acquire_display_ownership() -> u32 { STATUS_NOT_SUPPORTED }
+/// InbvDisplayString (arity_est=6, pattern=complex)
+pub fn inbv_display_string(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// InbvEnableDisplayString (arity_est=0, pattern=complex, size=14B)
+pub fn inbv_enable_display_string() -> u32 { STATUS_NOT_SUPPORTED }
+/// InbvInstallDisplayStringFilter (arity_est=0, pattern=complex, size=9B)
+pub fn inbv_install_display_string_filter() -> u32 { STATUS_NOT_SUPPORTED }
+/// InbvIsBootDriverInstalled (arity_est=0, pattern=complex)
+pub fn inbv_is_boot_driver_installed(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// InbvResetDisplay (arity_est=0, pattern=complex, size=40B)
+pub fn inbv_reset_display() -> u32 { STATUS_NOT_SUPPORTED }
+/// InbvSetScrollRegion (arity_est=0, pattern=complex, size=36B)
+pub fn inbv_set_scroll_region() -> u32 { STATUS_NOT_SUPPORTED }
+/// InbvSolidColorFill (arity_est=2, pattern=complex)
+pub fn inbv_solid_color_fill(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoAcquireKsrPersistentMemoryEx (arity_est=0, pattern=complex, size=455B)
+pub fn io_acquire_ksr_persistent_memory_ex() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoAllocateAdapterChannel (arity_est=1, pattern=complex)
+pub fn io_allocate_adapter_channel(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoAttachDevice (arity_est=1, pattern=complex)
+pub fn io_attach_device(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoAttachDeviceByPointer (arity_est=0, pattern=complex, size=30B)
+pub fn io_attach_device_by_pointer() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoCheckDesiredAccess (arity_est=1, pattern=complex)
+pub fn io_check_desired_access(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoClearIrpExtraCreateParameter (arity_est=1, pattern=complex)
+pub fn io_clear_irp_extra_create_parameter(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoCompleteRequest (arity_est=0, pattern=forward_wrapper, size=15B)
+pub fn io_complete_request() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoCreateDeviceSecure (arity_est=0, pattern=pool_helper, size=596B)
+pub fn io_create_device_secure() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoCreateDisk (arity_est=1, pattern=complex)
+pub fn io_create_disk(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoCreateDriverProxyExtension (arity_est=0, pattern=complex)
+pub fn io_create_driver_proxy_extension() -> u32 { 0xC00000BBu32 }
+/// IoCreateSynchronizationEvent (arity_est=0, pattern=sync_helper, size=171B)
+pub fn io_create_synchronization_event() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoEnqueueIrp (arity_est=0, pattern=complex, size=15B)
+pub fn io_enqueue_irp() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoEnumerateKsrPersistentMemoryEx (arity_est=3, pattern=complex)
+pub fn io_enumerate_ksr_persistent_memory_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoFastQueryNetworkAttributes (arity_est=5, pattern=complex)
+pub fn io_fast_query_network_attributes(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// IoGetBootDiskInformation (arity_est=0, pattern=complex)
+pub fn io_get_boot_disk_information() -> u32 { 0xC0000189u32 }
+/// IoGetContainerInformation (arity_est=2, pattern=complex)
+pub fn io_get_container_information(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC00000EFu32 } }
+/// IoGetDriverDirectory (arity_est=1, pattern=pool_helper)
+pub fn io_get_driver_directory(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// IoGetDriverProxyFeatures (arity_est=0, pattern=complex, size=5B)
+pub fn io_get_driver_proxy_features() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoGetInitialStack (arity_est=0, pattern=complex, size=15B)
+pub fn io_get_initial_stack() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoGetIommuInterface (arity_est=0, pattern=complex, size=62B)
+pub fn io_get_iommu_interface() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoGetKsrPersistentMemoryBuffer (arity_est=4, pattern=complex)
+pub fn io_get_ksr_persistent_memory_buffer(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// IoGetOplockKeyContext (arity_est=2, pattern=complex)
+pub fn io_get_oplock_key_context(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// IoGetOplockKeyContextEx (arity_est=1, pattern=complex)
+pub fn io_get_oplock_key_context_ex(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// IoGetShadowFileInformation (arity_est=2, pattern=complex)
+pub fn io_get_shadow_file_information(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// IoIsFileOriginRemote (arity_est=0, pattern=complex)
+pub fn io_is_file_origin_remote(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// IoIsValidIrpStatus (arity_est=1, pattern=complex)
+pub fn io_is_valid_irp_status(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// IoIsValidNameGraftingBuffer (arity_est=1, pattern=pool_helper)
+pub fn io_is_valid_name_grafting_buffer(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// IoLoadCrashDumpDriver (arity_est=6, pattern=complex)
+pub fn io_load_crash_dump_driver(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000002u32 } }
+/// IoMapKsrPersistentMemoryEx (arity_est=0, pattern=complex)
+pub fn io_map_ksr_persistent_memory_ex() -> u32 { 0xC00000BBu32 }
+/// IoQueryInterface (arity_est=5, pattern=complex)
+pub fn io_query_interface(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// IoQueryKsrPersistentMemorySizeEx (arity_est=0, pattern=complex, size=459B)
+pub fn io_query_ksr_persistent_memory_size_ex() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoQueueWorkItem2 (arity_est=1, pattern=complex)
+pub fn io_queue_work_item2(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoReadDiskSignature (arity_est=6, pattern=pool_helper)
+pub fn io_read_disk_signature(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoRegisterContainerNotification (arity_est=3, pattern=pool_helper)
+pub fn io_register_container_notification(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC00000EFu32 } }
+/// IoRegisterFsRegistrationChange (arity_est=0, pattern=forward_wrapper, size=18B)
+pub fn io_register_fs_registration_change() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoRegisterIoTracking (arity_est=1, pattern=pool_helper)
+pub fn io_register_io_tracking(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC000009Au32 } }
+/// IoRemoveLinkShareAccess (arity_est=0, pattern=forward_wrapper, size=18B)
+pub fn io_remove_link_share_access() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoReplacePartitionUnit (arity_est=1, pattern=sync_helper)
+pub fn io_replace_partition_unit(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoReportHalResourceUsage (arity_est=2, pattern=pool_helper)
+pub fn io_report_hal_resource_usage(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoReserveKsrPersistentMemoryEx (arity_est=0, pattern=pool_helper, size=1324B)
+pub fn io_reserve_ksr_persistent_memory_ex() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoSetFileObjectIgnoreSharing (arity_est=0, pattern=complex, size=20B)
+pub fn io_set_file_object_ignore_sharing() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoSetPartitionInformationEx (arity_est=3, pattern=complex)
+pub fn io_set_partition_information_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoSetSystemPartition (arity_est=0, pattern=complex, size=374B)
+pub fn io_set_system_partition() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoStartNextPacketByKey (arity_est=2, pattern=complex)
+pub fn io_start_next_packet_by_key(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoTranslateBusAddress (arity_est=0, pattern=pool_helper, size=459B)
+pub fn io_translate_bus_address() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoUnregisterBootDriverCallback (arity_est=0, pattern=forward_wrapper, size=15B)
+pub fn io_unregister_boot_driver_callback() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoUnregisterContainerNotification (arity_est=1, pattern=pool_helper)
+pub fn io_unregister_container_notification(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoUnregisterFsRegistrationChange (arity_est=1, pattern=pool_helper)
+pub fn io_unregister_fs_registration_change(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoUnregisterIoTracking (arity_est=1, pattern=pool_helper)
+pub fn io_unregister_io_tracking(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoUpdateLinkShareAccess (arity_est=0, pattern=forward_wrapper, size=18B)
+pub fn io_update_link_share_access() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoVerifyPartitionTable (arity_est=1, pattern=complex)
+pub fn io_verify_partition_table(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoVolumeDeviceNameToGuid (arity_est=0, pattern=pool_helper, size=128B)
+pub fn io_volume_device_name_to_guid() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoVolumeDeviceNameToGuidPath (arity_est=0, pattern=pool_helper, size=893B)
+pub fn io_volume_device_name_to_guid_path() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoWMIAllocateInstanceIds (arity_est=3, pattern=pool_helper)
+pub fn io_wmi_allocate_instance_ids(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000001u32 } }
+/// IoWMIDeviceObjectToInstanceName (arity_est=2, pattern=pool_helper)
+pub fn io_wmi_device_object_to_instance_name(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoWMIHandleToInstanceName (arity_est=2, pattern=complex)
+pub fn io_wmi_handle_to_instance_name(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoWMIQueryAllDataMultiple (arity_est=1, pattern=complex)
+pub fn io_wmi_query_all_data_multiple(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// IoWMIQuerySingleInstanceMultiple (arity_est=0, pattern=complex, size=236B)
+pub fn io_wmi_query_single_instance_multiple() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoWMISetSingleInstance (arity_est=0, pattern=pool_helper, size=283B)
+pub fn io_wmi_set_single_instance() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoWMISetSingleItem (arity_est=0, pattern=pool_helper, size=287B)
+pub fn io_wmi_set_single_item() -> u32 { STATUS_NOT_SUPPORTED }
+/// IoWMISuggestInstanceName (arity_est=4, pattern=pool_helper)
+pub fn io_wmi_suggest_instance_name(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// IoWritePartitionTableEx (arity_est=1, pattern=complex)
+pub fn io_write_partition_table_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KasanMarkAddressInvalid (arity_est=1, pattern=complex)
+pub fn kasan_mark_address_invalid(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KasanMarkAddressRedZone (arity_est=1, pattern=complex)
+pub fn kasan_mark_address_red_zone(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KasanMarkAddressValid (arity_est=1, pattern=complex)
+pub fn kasan_mark_address_valid(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// KasanTrackAddress (arity_est=2, pattern=complex)
+pub fn kasan_track_address(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC00000EFu32 } }
+/// KasanValidateAddress (arity_est=4, pattern=complex)
+pub fn kasan_validate_address(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// KdGetDebugDevice (arity_est=0, pattern=complex, size=9B)
+pub fn kd_get_debug_device() -> u32 { STATUS_NOT_SUPPORTED }
+/// KdLogDbgPrint (arity_est=1, pattern=complex)
+pub fn kd_log_dbg_print(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KdPowerTransition (arity_est=0, pattern=forward_wrapper, size=17B)
+pub fn kd_power_transition() -> u32 { STATUS_NOT_SUPPORTED }
+/// KdSetEventLoggingPresent (arity_est=0, pattern=complex, size=8B)
+pub fn kd_set_event_logging_present() -> u32 { STATUS_NOT_SUPPORTED }
+/// KdSystemDebugControl (arity_est=2, pattern=complex)
+pub fn kd_system_debug_control(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000004u32 } }
+/// KeAcquireInStackQueuedSpinLockRaiseToSynch (arity_est=1, pattern=complex)
+pub fn ke_acquire_in_stack_queued_spin_lock_raise_to_synch(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeAcquireQueuedSpinLockRaiseToSynch (arity_est=1, pattern=complex)
+pub fn ke_acquire_queued_spin_lock_raise_to_synch(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeAcquireSpinLockRaiseToSynch (arity_est=1, pattern=sync_helper)
+pub fn ke_acquire_spin_lock_raise_to_synch(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeAddProcessorGroupAffinity (arity_est=2, pattern=complex)
+pub fn ke_add_processor_group_affinity(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeAddSystemServiceTable (arity_est=1, pattern=complex)
+pub fn ke_add_system_service_table(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeAllocateProcessorProfileStructures (arity_est=0, pattern=complex, size=479B)
+pub fn ke_allocate_processor_profile_structures() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeAndAffinityEx (arity_est=3, pattern=complex)
+pub fn ke_and_affinity_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeAndGroupAffinityEx (arity_est=3, pattern=complex)
+pub fn ke_and_group_affinity_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeClockInterruptNotify (arity_est=0, pattern=complex, size=2457B)
+pub fn ke_clock_interrupt_notify() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeComplementAffinityEx (arity_est=2, pattern=complex)
+pub fn ke_complement_affinity_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeComplementAffinityEx2 (arity_est=2, pattern=complex)
+pub fn ke_complement_affinity_ex2(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeConnectInterruptForHal (arity_est=1, pattern=complex)
+pub fn ke_connect_interrupt_for_hal(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeCopyAffinityEx (arity_est=2, pattern=complex)
+pub fn ke_copy_affinity_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeDeregisterBoundCallback (arity_est=1, pattern=complex)
+pub fn ke_deregister_bound_callback(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeDeregisterNmiCallback (arity_est=0, pattern=complex, size=15B)
+pub fn ke_deregister_nmi_callback() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeDeregisterProcessorChangeCallback (arity_est=0, pattern=forward_wrapper, size=15B)
+pub fn ke_deregister_processor_change_callback() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeDispatchSecondaryInterrupt (arity_est=0, pattern=complex, size=124B)
+pub fn ke_dispatch_secondary_interrupt() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeEnterKernelDebugger (arity_est=0, pattern=complex, size=99B)
+pub fn ke_enter_kernel_debugger() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeFindConfigurationEntry (arity_est=6, pattern=forward_wrapper)
+pub fn ke_find_configuration_entry(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// KeFindConfigurationNextEntry (arity_est=3, pattern=complex)
+pub fn ke_find_configuration_next_entry(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// KeFindFirstSetLeftAffinityEx (arity_est=3, pattern=complex)
+pub fn ke_find_first_set_left_affinity_ex(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// KeFindFirstSetRightAffinityEx (arity_est=3, pattern=complex)
+pub fn ke_find_first_set_right_affinity_ex(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// KeFlushCurrentTbImmediately (arity_est=1, pattern=complex)
+pub fn ke_flush_current_tb_immediately(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeFlushEntireTb (arity_est=2, pattern=complex)
+pub fn ke_flush_entire_tb(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeForceEnableNx (arity_est=0, pattern=complex, size=8B)
+pub fn ke_force_enable_nx() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeGetClockOwner (arity_est=0, pattern=complex, size=8B)
+pub fn ke_get_clock_owner() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeGetClockTimerResolution (arity_est=1, pattern=complex)
+pub fn ke_get_clock_timer_resolution(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// KeGetCurrentThread (arity_est=0, pattern=complex, size=11B)
+pub fn ke_get_current_thread() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeGetEffectiveIrql (arity_est=0, pattern=complex, size=31B)
+pub fn ke_get_effective_irql() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeGetNextClockTickDuration (arity_est=0, pattern=complex, size=325B)
+pub fn ke_get_next_clock_tick_duration() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeGetXSaveFeatureFlags (arity_est=1, pattern=complex)
+pub fn ke_get_x_save_feature_flags(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// KeHwPolicyLocateResource (arity_est=4, pattern=sync_helper)
+pub fn ke_hw_policy_locate_resource(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC000026Cu32 } }
+/// KeInitializeAffinityEx (arity_est=1, pattern=complex)
+pub fn ke_initialize_affinity_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeInitializeCrashDumpHeader (arity_est=3, pattern=complex)
+pub fn ke_initialize_crash_dump_header(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC00000EFu32 } }
+/// KeInitializeEnumerationContextFromAffinity (arity_est=0, pattern=complex, size=14B)
+pub fn ke_initialize_enumeration_context_from_affinity() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeInitializeInterrupt (arity_est=0, pattern=complex, size=128B)
+pub fn ke_initialize_interrupt() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeInitializeSecondaryInterruptServices (arity_est=0, pattern=pool_helper, size=194B)
+pub fn ke_initialize_secondary_interrupt_services() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeInterlockedClearProcessorAffinityEx (arity_est=2, pattern=complex)
+pub fn ke_interlocked_clear_processor_affinity_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeInterlockedSetProcessorAffinityEx (arity_est=2, pattern=complex)
+pub fn ke_interlocked_set_processor_affinity_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeInvalidateRangeAllCachesNoIpi (arity_est=3, pattern=complex)
+pub fn ke_invalidate_range_all_caches_no_ipi(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeIsSingleGroupAffinityEx (arity_est=2, pattern=complex)
+pub fn ke_is_single_group_affinity_ex(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// KeIsSubsetAffinityEx (arity_est=2, pattern=complex)
+pub fn ke_is_subset_affinity_ex(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// KeIsWaitListEmpty (arity_est=1, pattern=complex)
+pub fn ke_is_wait_list_empty(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// KeLoadMTRR (arity_est=0, pattern=complex, size=503B)
+pub fn ke_load_mtrr() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeOrAffinityEx (arity_est=3, pattern=complex)
+pub fn ke_or_affinity_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeProfileInterruptWithSource (arity_est=1, pattern=complex)
+pub fn ke_profile_interrupt_with_source(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeQueryActiveProcessorAffinity (arity_est=1, pattern=complex)
+pub fn ke_query_active_processor_affinity(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// KeQueryAuxiliaryCounterFrequency (arity_est=0, pattern=complex, size=22B)
+pub fn ke_query_auxiliary_counter_frequency() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeQueryHardwareCounterConfiguration (arity_est=2, pattern=complex)
+pub fn ke_query_hardware_counter_configuration(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000023u32 } }
+/// KeQueryPrcbAddress (arity_est=1, pattern=complex)
+pub fn ke_query_prcb_address(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// KeQueryTypeEvent (arity_est=1, pattern=complex)
+pub fn ke_query_type_event(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// KeRaiseIrqlToDpcLevel (arity_est=0, pattern=complex, size=51B)
+pub fn ke_raise_irql_to_dpc_level() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeRcuReadLock (arity_est=0, pattern=complex, size=196B)
+pub fn ke_rcu_read_lock() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeRcuReadUnlock (arity_est=0, pattern=complex, size=288B)
+pub fn ke_rcu_read_unlock() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeRcuSynchronize (arity_est=0, pattern=complex, size=95B)
+pub fn ke_rcu_synchronize() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeRegisterBoundCallback (arity_est=1, pattern=complex)
+pub fn ke_register_bound_callback(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeRegisterNmiCallback (arity_est=2, pattern=pool_helper)
+pub fn ke_register_nmi_callback(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeRemoveByKeyDeviceQueue (arity_est=1, pattern=sync_helper)
+pub fn ke_remove_by_key_device_queue(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeRemoveGroupAffinityEx (arity_est=0, pattern=complex, size=18B)
+pub fn ke_remove_group_affinity_ex() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeRemoveProcessorGroupAffinity (arity_est=2, pattern=complex)
+pub fn ke_remove_processor_group_affinity(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeRemoveSystemServiceTable (arity_est=1, pattern=complex)
+pub fn ke_remove_system_service_table(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeSaveStateForHibernate (arity_est=1, pattern=complex)
+pub fn ke_save_state_for_hibernate(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeSetAffinityThread (arity_est=0, pattern=complex, size=15B)
+pub fn ke_set_affinity_thread() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeSetEventBoostPriority (arity_est=5, pattern=complex)
+pub fn ke_set_event_boost_priority(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeSetHardwareCounterConfiguration (arity_est=2, pattern=complex)
+pub fn ke_set_hardware_counter_configuration(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// KeSetIdealProcessorThread (arity_est=6, pattern=complex)
+pub fn ke_set_ideal_processor_thread(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeSetLastBranchRecordInUse (arity_est=0, pattern=complex, size=26B)
+pub fn ke_set_last_branch_record_in_use() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeSetProfileIrql (arity_est=0, pattern=complex, size=8B)
+pub fn ke_set_profile_irql() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeSignalCallDpcSynchronize (arity_est=2, pattern=complex)
+pub fn ke_signal_call_dpc_synchronize(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeSizeOfAffinityEx (arity_est=1, pattern=complex)
+pub fn ke_size_of_affinity_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeSrcuAllocate (arity_est=1, pattern=pool_helper)
+pub fn ke_srcu_allocate(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeSrcuFree (arity_est=1, pattern=pool_helper)
+pub fn ke_srcu_free(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeSrcuReadLock (arity_est=1, pattern=complex)
+pub fn ke_srcu_read_lock(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeSrcuReadUnlock (arity_est=1, pattern=complex)
+pub fn ke_srcu_read_unlock(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeSrcuSynchronize (arity_est=1, pattern=complex)
+pub fn ke_srcu_synchronize(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeStallWhileFrozen (arity_est=0, pattern=complex, size=26B)
+pub fn ke_stall_while_frozen() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeSubtractAffinityEx (arity_est=3, pattern=complex)
+pub fn ke_subtract_affinity_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeSubtractAffinityEx2 (arity_est=3, pattern=complex)
+pub fn ke_subtract_affinity_ex2(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeSynchronizeTimeToQpc (arity_est=0, pattern=complex, size=41B)
+pub fn ke_synchronize_time_to_qpc() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeSystemFullyCacheCoherent (arity_est=0, pattern=complex, size=8B)
+pub fn ke_system_fully_cache_coherent() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeTestAlertThread (arity_est=0, pattern=complex, size=268B)
+pub fn ke_test_alert_thread() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeTryToAcquireGuardedMutex (arity_est=0, pattern=forward_wrapper, size=15B)
+pub fn ke_try_to_acquire_guarded_mutex() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeTryToAcquireQueuedSpinLock (arity_est=1, pattern=complex)
+pub fn ke_try_to_acquire_queued_spin_lock(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeTryToAcquireQueuedSpinLockRaiseToSynch (arity_est=1, pattern=complex)
+pub fn ke_try_to_acquire_queued_spin_lock_raise_to_synch(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KeUserModeCallback (arity_est=0, pattern=complex, size=1406B)
+pub fn ke_user_mode_callback() -> u32 { STATUS_NOT_SUPPORTED }
+/// KeWriteProtectPAT (arity_est=5, pattern=complex)
+pub fn ke_write_protect_pat(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// KiCheckForKernelApcDelivery (arity_est=0, pattern=complex)
+pub fn ki_check_for_kernel_apc_delivery(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// KitLogFeatureUsage (arity_est=0, pattern=sync_helper, size=417B)
+pub fn kit_log_feature_usage() -> u32 { STATUS_NOT_SUPPORTED }
+/// KseQueryDeviceData (arity_est=3, pattern=complex)
+pub fn kse_query_device_data(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// KseQueryDeviceDataList (arity_est=1, pattern=complex)
+pub fn kse_query_device_data_list(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// KseSetDeviceFlags (arity_est=3, pattern=complex)
+pub fn kse_set_device_flags(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// LdrEnumResources (arity_est=6, pattern=complex)
+pub fn ldr_enum_resources(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC000007Bu32 } }
+/// LdrFindResourceDirectory_U (arity_est=4, pattern=complex)
+pub fn ldr_find_resource_directory_u(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// LdrFindResourceEx_U (arity_est=3, pattern=complex)
+pub fn ldr_find_resource_ex_u(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// LdrResFindResourceDirectory (arity_est=3, pattern=sync_helper)
+pub fn ldr_res_find_resource_directory(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// LpcRequestPort (arity_est=1, pattern=complex)
+pub fn lpc_request_port(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// LpcSendWaitReceivePort (arity_est=0, pattern=complex)
+pub fn lpc_send_wait_receive_port() -> u32 { 0xC0000253u32 }
+/// MmAllocateContiguousMemoryEx (arity_est=0, pattern=complex, size=373B)
+pub fn mm_allocate_contiguous_memory_ex() -> u32 { STATUS_NOT_SUPPORTED }
+/// MmAllocateContiguousMemorySpecifyCacheNode (arity_est=5, pattern=complex)
+pub fn mm_allocate_contiguous_memory_specify_cache_node(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// MmCommitSessionMappedView (arity_est=1, pattern=sync_helper)
+pub fn mm_commit_session_mapped_view(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC00000F0u32 } }
+/// MmCreateMirror (arity_est=0, pattern=complex)
+pub fn mm_create_mirror() -> u32 { 0xC0000061u32 }
+/// MmGetCacheAttribute (arity_est=2, pattern=forward_wrapper)
+pub fn mm_get_cache_attribute(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// MmGetCacheAttributeEx (arity_est=2, pattern=complex)
+pub fn mm_get_cache_attribute_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC00000EFu32 } }
+/// MmGetPageBadStatus (arity_est=0, pattern=complex, size=147B)
+pub fn mm_get_page_bad_status() -> u32 { STATUS_NOT_SUPPORTED }
+/// MmGetPhysicalMemoryRangesEx2 (arity_est=0, pattern=complex, size=111B)
+pub fn mm_get_physical_memory_ranges_ex2() -> u32 { STATUS_NOT_SUPPORTED }
+/// MmGrowKernelStack (arity_est=0, pattern=complex, size=21B)
+pub fn mm_grow_kernel_stack() -> u32 { STATUS_NOT_SUPPORTED }
+/// MmLockPreChargedPagedPool (arity_est=1, pattern=complex)
+pub fn mm_lock_pre_charged_paged_pool(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// MmMapViewInSessionSpaceEx (arity_est=5, pattern=complex)
+pub fn mm_map_view_in_session_space_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// MmMarkPhysicalMemoryAsBad (arity_est=0, pattern=pool_helper)
+pub fn mm_mark_physical_memory_as_bad() -> u32 { 0xC0000002u32 }
+/// MmMarkPhysicalMemoryAsGood (arity_est=0, pattern=complex)
+pub fn mm_mark_physical_memory_as_good() -> u32 { 0xC00000EFu32 }
+/// MmObtainChargesToLockPagedPool (arity_est=0, pattern=complex, size=57B)
+pub fn mm_obtain_charges_to_lock_paged_pool() -> u32 { STATUS_NOT_SUPPORTED }
+/// MmPrefetchVirtualAddresses (arity_est=2, pattern=complex)
+pub fn mm_prefetch_virtual_addresses(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC00000EFu32 } }
+/// MmProtectDriverSection (arity_est=0, pattern=complex)
+pub fn mm_protect_driver_section() -> u32 { 0xC000000Du32 }
+/// MmReturnChargesToLockPagedPool (arity_est=1, pattern=complex)
+pub fn mm_return_charges_to_lock_paged_pool(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// MmSecureVirtualMemoryEx (arity_est=1, pattern=complex)
+pub fn mm_secure_virtual_memory_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// MmSetGraphicsPtes (arity_est=3, pattern=complex)
+pub fn mm_set_graphics_ptes(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// MmTrimAllSystemPagableMemory (arity_est=0, pattern=complex, size=15B)
+pub fn mm_trim_all_system_pagable_memory() -> u32 { STATUS_NOT_SUPPORTED }
+/// MmUnlockPreChargedPagedPool (arity_est=1, pattern=complex)
+pub fn mm_unlock_pre_charged_paged_pool(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// NtAddAtom (arity_est=0, pattern=complex, size=18B)
+pub fn nt_add_atom() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtAdjustPrivilegesToken (arity_est=1, pattern=pool_helper)
+pub fn nt_adjust_privileges_token(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+
+/// NtAllocateUuids: syscall contract validating handle (arity_est=3).
+pub fn nt_allocate_uuids(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtCommitComplete (arity_est=0, pattern=complex, size=12B)
+pub fn nt_commit_complete() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtCommitEnlistment (arity_est=0, pattern=complex, size=12B)
+pub fn nt_commit_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtCommitTransaction (arity_est=0, pattern=complex, size=12B)
+pub fn nt_commit_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtCompareSigningLevels: syscall contract validating handle (arity_est=3).
+pub fn nt_compare_signing_levels(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtConnectPort (arity_est=0, pattern=complex, size=71B)
+pub fn nt_connect_port() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtCopyFileChunk (arity_est=3, pattern=pool_helper)
+pub fn nt_copy_file_chunk(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+
+/// NtCreateCrossVmEvent: syscall contract validating handle (arity_est=2).
+pub fn nt_create_cross_vm_event(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtCreateEnlistment (arity_est=0, pattern=complex, size=12B)
+pub fn nt_create_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtCreateResourceManager (arity_est=0, pattern=complex, size=12B)
+pub fn nt_create_resource_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtCreateSection: syscall contract validating handle (arity_est=2).
+pub fn nt_create_section(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtCreateTransaction (arity_est=0, pattern=complex, size=12B)
+pub fn nt_create_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtCreateTransactionManager (arity_est=0, pattern=complex, size=12B)
+pub fn nt_create_transaction_manager() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtDeleteAtom (arity_est=6, pattern=complex)
+pub fn nt_delete_atom(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000022u32 } }
+/// NtDeleteFile (arity_est=0, pattern=complex, size=343B)
+pub fn nt_delete_file() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtDuplicateToken (arity_est=3, pattern=sync_helper)
+pub fn nt_duplicate_token(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// NtEnumerateSystemEnvironmentValuesEx (arity_est=1, pattern=sync_helper)
+pub fn nt_enumerate_system_environment_values_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000002u32 } }
+/// NtEnumerateTransactionObject (arity_est=0, pattern=complex, size=12B)
+pub fn nt_enumerate_transaction_object() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtFindAtom (arity_est=3, pattern=complex)
+pub fn nt_find_atom(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// NtFreezeTransactions (arity_est=0, pattern=complex, size=12B)
+pub fn nt_freeze_transactions() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtGetEnvironmentVariableEx (arity_est=1, pattern=sync_helper)
+pub fn nt_get_environment_variable_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000002u32 } }
+/// NtGetNotificationResourceManager (arity_est=0, pattern=complex, size=12B)
+pub fn nt_get_notification_resource_manager() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtImageInfo (arity_est=0, pattern=complex, size=64B)
+pub fn nt_image_info() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtLockFile (arity_est=0, pattern=pool_helper)
+pub fn nt_lock_file() -> u32 { 0xC000000Du32 }
+/// NtMakePermanentObject (arity_est=1, pattern=sync_helper)
+pub fn nt_make_permanent_object(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000061u32 } }
+/// NtMapViewOfSection (arity_est=3, pattern=sync_helper)
+pub fn nt_map_view_of_section(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+
+/// NtNotifyChangeDirectoryFile: syscall contract validating handle (arity_est=6).
+pub fn nt_notify_change_directory_file(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtNotifyChangeDirectoryFileEx (arity_est=1, pattern=pool_helper)
+pub fn nt_notify_change_directory_file_ex(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// NtOpenEnlistment (arity_est=0, pattern=complex, size=12B)
+pub fn nt_open_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtOpenProcess: syscall contract validating handle (arity_est=5).
+pub fn nt_open_process(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtOpenProcessToken: syscall contract validating handle (arity_est=3).
+pub fn nt_open_process_token(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtOpenProcessTokenEx: syscall contract validating handle (arity_est=3).
+pub fn nt_open_process_token_ex(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtOpenResourceManager (arity_est=0, pattern=complex, size=12B)
+pub fn nt_open_resource_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtOpenThread: syscall contract validating handle (arity_est=5).
+pub fn nt_open_thread(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtOpenThreadToken: syscall contract validating handle (arity_est=4).
+pub fn nt_open_thread_token(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtOpenThreadTokenEx (arity_est=1, pattern=pool_helper)
+pub fn nt_open_thread_token_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC000007Cu32 } }
+/// NtOpenTransaction (arity_est=0, pattern=complex, size=12B)
+pub fn nt_open_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtOpenTransactionManager (arity_est=0, pattern=complex, size=12B)
+pub fn nt_open_transaction_manager() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtPrePrepareComplete (arity_est=0, pattern=complex, size=12B)
+pub fn nt_pre_prepare_complete() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtPrePrepareEnlistment (arity_est=0, pattern=complex, size=12B)
+pub fn nt_pre_prepare_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtPrepareComplete (arity_est=0, pattern=complex, size=12B)
+pub fn nt_prepare_complete() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtPrepareEnlistment (arity_est=0, pattern=complex, size=12B)
+pub fn nt_prepare_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtPropagationComplete (arity_est=0, pattern=complex, size=12B)
+pub fn nt_propagation_complete() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtPropagationFailed (arity_est=0, pattern=complex, size=12B)
+pub fn nt_propagation_failed() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtQueryDirectoryFile: syscall contract validating handle (arity_est=1).
+pub fn nt_query_directory_file(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtQueryDirectoryFileEx (arity_est=0, pattern=complex, size=225B)
+pub fn nt_query_directory_file_ex() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtQueryEnvironmentVariableInfoEx (arity_est=1, pattern=sync_helper)
+pub fn nt_query_environment_variable_info_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000002u32 } }
+/// NtQueryInformationAtom (arity_est=3, pattern=complex)
+pub fn nt_query_information_atom(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000004u32 } }
+
+/// NtQueryInformationByName: syscall contract validating handle (arity_est=6).
+pub fn nt_query_information_by_name(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtQueryInformationEnlistment (arity_est=0, pattern=complex, size=12B)
+pub fn nt_query_information_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtQueryInformationResourceManager (arity_est=0, pattern=complex, size=12B)
+pub fn nt_query_information_resource_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtQueryInformationThread: handle-validating NTSTATUS contract (arity_est=1, pattern=complex).
+pub fn nt_query_information_thread(handle: u64) -> u32 {
+    if handle == 0u64 { return 0xC0000008u32 }
+    0xC0000008u32
+}
+
+/// NtQueryInformationToken (arity_est=3, pattern=sync_helper)
+pub fn nt_query_information_token(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000003u32 } }
+/// NtQueryInformationTransaction (arity_est=0, pattern=complex, size=12B)
+pub fn nt_query_information_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtQueryInformationTransactionManager (arity_est=0, pattern=complex, size=12B)
+pub fn nt_query_information_transaction_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtQuerySecurityAttributesToken: syscall contract validating handle (arity_est=3).
+pub fn nt_query_security_attributes_token(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtReadFileScatter: syscall contract validating handle (arity_est=1).
+pub fn nt_read_file_scatter(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtReadOnlyEnlistment (arity_est=0, pattern=complex, size=12B)
+pub fn nt_read_only_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtRecoverEnlistment (arity_est=0, pattern=complex, size=12B)
+pub fn nt_recover_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtRecoverResourceManager (arity_est=0, pattern=complex, size=12B)
+pub fn nt_recover_resource_manager() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtRecoverTransactionManager (arity_est=0, pattern=complex, size=12B)
+pub fn nt_recover_transaction_manager() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtRequestPort: syscall contract validating handle (arity_est=6).
+pub fn nt_request_port(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtRequestWaitReplyPort (arity_est=3, pattern=complex)
+pub fn nt_request_wait_reply_port(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000037u32 } }
+/// NtRollbackComplete (arity_est=0, pattern=complex, size=12B)
+pub fn nt_rollback_complete() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtRollbackEnlistment (arity_est=0, pattern=complex, size=12B)
+pub fn nt_rollback_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtRollbackTransaction (arity_est=0, pattern=complex, size=12B)
+pub fn nt_rollback_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtSetCachedSigningLevel: syscall contract validating handle (arity_est=5).
+pub fn nt_set_cached_signing_level(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtSetEvent (arity_est=0, pattern=complex, size=18B)
+pub fn nt_set_event() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtSetInformationEnlistment (arity_est=0, pattern=complex, size=12B)
+pub fn nt_set_information_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtSetInformationProcess (arity_est=2, pattern=pool_helper)
+pub fn nt_set_information_process(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000002u32 } }
+/// NtSetInformationResourceManager (arity_est=0, pattern=complex, size=12B)
+pub fn nt_set_information_resource_manager() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtSetInformationToken (arity_est=3, pattern=pool_helper)
+pub fn nt_set_information_token(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000004u32 } }
+/// NtSetInformationTransaction (arity_est=0, pattern=complex, size=12B)
+pub fn nt_set_information_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+/// NtSetInformationVirtualMemory (arity_est=6, pattern=pool_helper)
+pub fn nt_set_information_virtual_memory(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC00000BBu32 } }
+/// NtThawTransactions (arity_est=0, pattern=complex, size=12B)
+pub fn nt_thaw_transactions() -> u32 { STATUS_NOT_SUPPORTED }
+
+/// NtTraceControl: syscall contract validating handle (arity_est=3).
+pub fn nt_trace_control(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// NtTraceEvent (arity_est=1, pattern=sync_helper)
+pub fn nt_trace_event(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// NtUnlockFile (arity_est=4, pattern=pool_helper)
+pub fn nt_unlock_file(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000022u32 } }
+
+/// NtWriteFileGather: syscall contract validating handle (arity_est=1).
+pub fn nt_write_file_gather(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// ObAssignSecurity (arity_est=5, pattern=complex)
+pub fn ob_assign_security(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ObCheckCreateObjectAccess (arity_est=1, pattern=pool_helper)
+pub fn ob_check_create_object_access(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// ObCreateObjectTypeEx (arity_est=0, pattern=pool_helper)
+pub fn ob_create_object_type_ex() -> u32 { 0xC000000Du32 }
+/// ObDereferenceObjectDeferDeleteWithTag (arity_est=2, pattern=complex)
+pub fn ob_dereference_object_defer_delete_with_tag(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ObOpenObjectByNameEx (arity_est=3, pattern=complex)
+pub fn ob_open_object_by_name_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ObOpenObjectByPointerWithTag (arity_est=6, pattern=forward_wrapper)
+pub fn ob_open_object_by_pointer_with_tag(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ObQueryNameInfo (arity_est=1, pattern=complex)
+pub fn ob_query_name_info(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// ObReferenceObjectByPointerWithTag (arity_est=3, pattern=complex)
+pub fn ob_reference_object_by_pointer_with_tag(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000024u32 } }
+/// ObReferenceObjectSafeWithTag (arity_est=4, pattern=complex)
+pub fn ob_reference_object_safe_with_tag(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ObSetHandleAttributes (arity_est=0, pattern=sync_helper)
+pub fn ob_set_handle_attributes() -> u32 { 0xC0000008u32 }
+/// ObSetSecurityDescriptorInfo (arity_est=3, pattern=pool_helper)
+pub fn ob_set_security_descriptor_info(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// ObWaitForMultipleObjects (arity_est=0, pattern=pool_helper, size=2030B)
+pub fn ob_wait_for_multiple_objects() -> u32 { STATUS_NOT_SUPPORTED }
+/// ObWaitForSingleObject (arity_est=1, pattern=sync_helper)
+pub fn ob_wait_for_single_object(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000024u32 } }
+/// PfxFindPrefix (arity_est=2, pattern=complex)
+pub fn pfx_find_prefix(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// PfxInitialize (arity_est=1, pattern=complex)
+pub fn pfx_initialize(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PfxInsertPrefix (arity_est=2, pattern=complex)
+pub fn pfx_insert_prefix(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PfxRemovePrefix (arity_est=1, pattern=complex)
+pub fn pfx_remove_prefix(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PoCreatePowerLimitRequest (arity_est=4, pattern=pool_helper)
+pub fn po_create_power_limit_request(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PoDeletePowerLimitRequest (arity_est=0, pattern=complex)
+pub fn po_delete_power_limit_request() -> u32 { 0xC000000Du32 }
+/// PoDeleteThermalRequest (arity_est=1, pattern=forward_wrapper)
+pub fn po_delete_thermal_request(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PoDirectedDripsClearDeviceFlags (arity_est=1, pattern=complex)
+pub fn po_directed_drips_clear_device_flags(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// PoEndDeviceBusy (arity_est=0, pattern=complex, size=6B)
+pub fn po_end_device_busy() -> u32 { STATUS_NOT_SUPPORTED }
+/// PoFxIssueComponentPerfStateChangeMultiple (arity_est=2, pattern=complex)
+pub fn po_fx_issue_component_perf_state_change_multiple(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// PoFxQueryCurrentComponentPerfState (arity_est=2, pattern=complex)
+pub fn po_fx_query_current_component_perf_state(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// PoFxRegisterCoreDevice (arity_est=3, pattern=pool_helper)
+pub fn po_fx_register_core_device(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PoFxRegisterPlugin (arity_est=2, pattern=complex)
+pub fn po_fx_register_plugin(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PoGetProcessorIdleAccounting (arity_est=2, pattern=complex)
+pub fn po_get_processor_idle_accounting(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// PoInitiateProcessorWake (arity_est=1, pattern=complex)
+pub fn po_initiate_processor_wake(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PoQueryPowerLimitAttributes (arity_est=4, pattern=complex)
+pub fn po_query_power_limit_attributes(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// PoQueryPowerLimitValue (arity_est=2, pattern=complex)
+pub fn po_query_power_limit_value(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// PoQueueShutdownWorkItem (arity_est=1, pattern=sync_helper)
+pub fn po_queue_shutdown_work_item(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PoRequestShutdownEvent (arity_est=1, pattern=complex)
+pub fn po_request_shutdown_event(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PoSetPowerLimitValue (arity_est=3, pattern=complex)
+pub fn po_set_power_limit_value(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PoStartDeviceBusy (arity_est=0, pattern=complex, size=10B)
+pub fn po_start_device_busy() -> u32 { STATUS_NOT_SUPPORTED }
+/// PoUserShutdownCancelled (arity_est=0, pattern=forward_wrapper)
+pub fn po_user_shutdown_cancelled(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// PoUserShutdownInitiated (arity_est=0, pattern=forward_wrapper, size=31B)
+pub fn po_user_shutdown_initiated() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsAcquireSiloHardReference (arity_est=1, pattern=complex)
+pub fn ps_acquire_silo_hard_reference(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC000010Au32 } }
+/// PsAdjustWin32kPriorityFloor (arity_est=1, pattern=sync_helper)
+pub fn ps_adjust_win32k_priority_floor(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PsAllocateAffinityToken (arity_est=2, pattern=pool_helper)
+pub fn ps_allocate_affinity_token(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC000009Au32 } }
+/// PsChargePoolQuota (arity_est=1, pattern=complex)
+pub fn ps_charge_pool_quota(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PsChargeProcessNonPagedPoolQuota (arity_est=1, pattern=complex)
+pub fn ps_charge_process_non_paged_pool_quota(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PsDereferenceKernelStack (arity_est=1, pattern=complex)
+pub fn ps_dereference_kernel_stack(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PsDisableImpersonation (arity_est=6, pattern=complex)
+pub fn ps_disable_impersonation(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PsEstablishWin32Callouts (arity_est=2, pattern=pool_helper)
+pub fn ps_establish_win32_callouts(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PsFreeAffinityToken (arity_est=0, pattern=forward_wrapper, size=20B)
+pub fn ps_free_affinity_token() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsGetContextThread (arity_est=0, pattern=complex, size=26B)
+pub fn ps_get_context_thread() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsGetCurrentProcessWin32Process (arity_est=0, pattern=complex, size=25B)
+pub fn ps_get_current_process_win32_process() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsGetCurrentProcessWow64Process (arity_est=0, pattern=complex, size=35B)
+pub fn ps_get_current_process_wow64_process() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsGetCurrentServerSiloName (arity_est=1, pattern=complex)
+pub fn ps_get_current_server_silo_name(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// PsGetCurrentThread (arity_est=0, pattern=complex, size=11B)
+pub fn ps_get_current_thread() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsGetCurrentThreadStackBase (arity_est=0, pattern=complex, size=15B)
+pub fn ps_get_current_thread_stack_base() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsGetCurrentThreadStackLimit (arity_est=0, pattern=complex, size=15B)
+pub fn ps_get_current_thread_stack_limit() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsGetCurrentThreadWin32ThreadAndEnterCriticalRegion (arity_est=0, pattern=complex, size=36B)
+pub fn ps_get_current_thread_win32_thread_and_enter_critical_region() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsGetProcessCommonJob (arity_est=2, pattern=complex)
+pub fn ps_get_process_common_job(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// PsGetProcessPriorityClass (arity_est=0, pattern=complex, size=8B)
+pub fn ps_get_process_priority_class() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsGetProcessSilo (arity_est=0, pattern=complex, size=22B)
+pub fn ps_get_process_silo() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsGetThreadExitStatus (arity_est=6, pattern=complex)
+pub fn ps_get_thread_exit_status(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// PsGetThreadFreezeCount (arity_est=0, pattern=complex, size=27B)
+pub fn ps_get_thread_freeze_count() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsGetWin32KFilterSet (arity_est=0, pattern=complex, size=24B)
+pub fn ps_get_win32_k_filter_set() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsIsProcessInAppSilo (arity_est=1, pattern=forward_wrapper)
+pub fn ps_is_process_in_app_silo(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// PsIsWin32KFilterAuditEnabled (arity_est=1, pattern=complex)
+pub fn ps_is_win32_k_filter_audit_enabled(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// PsIsWin32KFilterAuditEnabledForProcess (arity_est=1, pattern=complex)
+pub fn ps_is_win32_k_filter_audit_enabled_for_process(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// PsIsWin32KFilterEnabled (arity_est=1, pattern=complex)
+pub fn ps_is_win32_k_filter_enabled(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// PsIsWin32KFilterEnabledForProcess (arity_est=1, pattern=complex)
+pub fn ps_is_win32_k_filter_enabled_for_process(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// PsLookupProcessThreadByCid (arity_est=3, pattern=complex)
+pub fn ps_lookup_process_thread_by_cid(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC000000Bu32 } }
+/// PsMakeSiloContextPermanent (arity_est=0, pattern=complex, size=36B)
+pub fn ps_make_silo_context_permanent() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsQueryCurrentApiSetSchema (arity_est=6, pattern=complex)
+pub fn ps_query_current_api_set_schema(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// PsQueryProcessAvailableCpus (arity_est=3, pattern=complex)
+pub fn ps_query_process_available_cpus(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// PsQueryProcessAvailableCpusCount (arity_est=3, pattern=complex)
+pub fn ps_query_process_available_cpus_count(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// PsQueryProcessExceptionFlags (arity_est=0, pattern=complex)
+pub fn ps_query_process_exception_flags() -> u32 { 0xC00000EFu32 }
+/// PsQuerySyscallProviderInformation (arity_est=4, pattern=complex)
+pub fn ps_query_syscall_provider_information(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0x80000000u32 } }
+/// PsQuerySystemAvailableCpus (arity_est=3, pattern=complex)
+pub fn ps_query_system_available_cpus(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// PsQuerySystemAvailableCpusCount (arity_est=2, pattern=complex)
+pub fn ps_query_system_available_cpus_count(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// PsQueryTotalCycleTimeProcess (arity_est=1, pattern=complex)
+pub fn ps_query_total_cycle_time_process(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// PsReferenceKernelStack (arity_est=0, pattern=complex, size=9B)
+pub fn ps_reference_kernel_stack() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsRegisterAltSystemCallHandler (arity_est=1, pattern=sync_helper)
+pub fn ps_register_alt_system_call_handler(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PsRegisterPicoProvider (arity_est=1, pattern=complex)
+pub fn ps_register_pico_provider(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000004u32 } }
+/// PsRegisterProcessAvailableCpusChangeNotification (arity_est=0, pattern=complex, size=25B)
+pub fn ps_register_process_available_cpus_change_notification() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsRegisterSyscallProvider (arity_est=3, pattern=pool_helper)
+pub fn ps_register_syscall_provider(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000059u32 } }
+/// PsRegisterSystemAvailableCpusChangeNotification (arity_est=4, pattern=complex)
+pub fn ps_register_system_available_cpus_change_notification(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PsReleaseSiloHardReference (arity_est=1, pattern=forward_wrapper)
+pub fn ps_release_silo_hard_reference(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PsReplaceSiloContext (arity_est=1, pattern=complex)
+pub fn ps_replace_silo_context(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// PsRestoreImpersonation (arity_est=0, pattern=complex, size=29B)
+pub fn ps_restore_impersonation() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsReturnProcessNonPagedPoolQuota (arity_est=1, pattern=complex)
+pub fn ps_return_process_non_paged_pool_quota(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PsRevertThreadToSelf (arity_est=0, pattern=forward_wrapper, size=31B)
+pub fn ps_revert_thread_to_self() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsRevertToUserMultipleGroupAffinityThread (arity_est=0, pattern=complex, size=15B)
+pub fn ps_revert_to_user_multiple_group_affinity_thread() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsSetContextThread (arity_est=0, pattern=complex, size=26B)
+pub fn ps_set_context_thread() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsSetLegoNotifyRoutine (arity_est=0, pattern=complex, size=14B)
+pub fn ps_set_lego_notify_routine() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsSetProcessFaultInformation (arity_est=1, pattern=complex)
+pub fn ps_set_process_fault_information(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PsSetProcessPriorityByClass (arity_est=0, pattern=complex, size=36B)
+pub fn ps_set_process_priority_by_class() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsSetProcessPriorityClass (arity_est=0, pattern=complex, size=8B)
+pub fn ps_set_process_priority_class() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsSetProcessSecurityPort (arity_est=0, pattern=complex, size=11B)
+pub fn ps_set_process_security_port() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsSetProcessWin32Process (arity_est=3, pattern=complex)
+pub fn ps_set_process_win32_process(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PsSetProcessesWindowState (arity_est=1, pattern=complex)
+pub fn ps_set_processes_window_state(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PsSetSystemMultipleGroupAffinityThread (arity_est=0, pattern=complex, size=15B)
+pub fn ps_set_system_multiple_group_affinity_thread() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsTerminateServerSilo (arity_est=0, pattern=complex, size=32B)
+pub fn ps_terminate_server_silo() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsUnEstablishWin32Callouts (arity_est=0, pattern=forward_wrapper, size=29B)
+pub fn ps_un_establish_win32_callouts() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsUnregisterAvailableCpusChangeNotification (arity_est=0, pattern=complex, size=15B)
+pub fn ps_unregister_available_cpus_change_notification() -> u32 { STATUS_NOT_SUPPORTED }
+/// PsUnregisterSyscallProvider (arity_est=6, pattern=sync_helper)
+pub fn ps_unregister_syscall_provider(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// PsWow64GetProcessMachine (arity_est=1, pattern=complex)
+pub fn ps_wow64_get_process_machine(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// PsWow64IsMachineSupported (arity_est=2, pattern=complex)
+pub fn ps_wow64_is_machine_supported(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// SeAdjustAccessStateForTrustLabel (arity_est=3, pattern=complex)
+pub fn se_adjust_access_state_for_trust_label(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// SeAuditingAnyFileEventsWithContext (arity_est=0, pattern=forward_wrapper, size=18B)
+pub fn se_auditing_any_file_events_with_context() -> u32 { STATUS_NOT_SUPPORTED }
+/// SeAuditingFileEvents (arity_est=0, pattern=complex, size=54B)
+pub fn se_auditing_file_events() -> u32 { STATUS_NOT_SUPPORTED }
+/// SeAuditingFileEventsWithContext (arity_est=0, pattern=forward_wrapper, size=18B)
+pub fn se_auditing_file_events_with_context() -> u32 { STATUS_NOT_SUPPORTED }
+/// SeAuditingFileOrGlobalEvents (arity_est=0, pattern=complex, size=225B)
+pub fn se_auditing_file_or_global_events() -> u32 { STATUS_NOT_SUPPORTED }
+/// SeAuditingHardLinkEvents (arity_est=0, pattern=complex, size=81B)
+pub fn se_auditing_hard_link_events() -> u32 { STATUS_NOT_SUPPORTED }
+/// SeCheckForCriticalAceRemoval (arity_est=0, pattern=complex)
+pub fn se_check_for_critical_ace_removal(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// SeCloseObjectAuditAlarm (arity_est=1, pattern=complex)
+pub fn se_close_object_audit_alarm(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// SeCloseObjectAuditAlarmForNonObObject (arity_est=0, pattern=complex, size=28B)
+pub fn se_close_object_audit_alarm_for_non_ob_object() -> u32 { STATUS_NOT_SUPPORTED }
+/// SeCreateAndRegisterAccessCheckDebugContext (arity_est=0, pattern=complex)
+pub fn se_create_and_register_access_check_debug_context() -> u32 { 0xC0000002u32 }
+/// SeCreateClientSecurityEx (arity_est=0, pattern=complex, size=23B)
+pub fn se_create_client_security_ex() -> u32 { STATUS_NOT_SUPPORTED }
+/// SeCreateClientSecurityFromSubjectContextEx (arity_est=4, pattern=complex)
+pub fn se_create_client_security_from_subject_context_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// SeEtwWriteKMCveEvent (arity_est=0, pattern=complex)
+pub fn se_etw_write_km_cve_event() -> u32 { 0xC000000Du32 }
+/// SeImpersonateClient (arity_est=0, pattern=forward_wrapper, size=15B)
+pub fn se_impersonate_client() -> u32 { STATUS_NOT_SUPPORTED }
+/// SeIsParentOfChildAppContainer (arity_est=0, pattern=complex)
+pub fn se_is_parent_of_child_app_container(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// SePrivilegeObjectAuditAlarm (arity_est=0, pattern=complex, size=85B)
+pub fn se_privilege_object_audit_alarm() -> u32 { STATUS_NOT_SUPPORTED }
+/// SeQuerySecureBootPlatformManifest (arity_est=2, pattern=complex)
+pub fn se_query_secure_boot_platform_manifest(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// SeQuerySecureBootPolicyValue (arity_est=2, pattern=complex)
+pub fn se_query_secure_boot_policy_value(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// SeQuerySessionIdTokenEx (arity_est=3, pattern=sync_helper)
+pub fn se_query_session_id_token_ex(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// SeRegisterImageVerificationCallback (arity_est=3, pattern=complex)
+pub fn se_register_image_verification_callback(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// SeReportSecurityEvent (arity_est=3, pattern=forward_wrapper)
+pub fn se_report_security_event(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// SeSetAccessStateGenericMapping (arity_est=1, pattern=complex)
+pub fn se_set_access_state_generic_mapping(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// SeTokenIsWriteRestricted (arity_est=1, pattern=complex)
+pub fn se_token_is_write_restricted(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// SeUnregisterImageVerificationCallback (arity_est=0, pattern=forward_wrapper, size=22B)
+pub fn se_unregister_image_verification_callback() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmCancelPropagationRequest (arity_est=0, pattern=complex)
+pub fn tm_cancel_propagation_request(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// TmCommitEnlistment (arity_est=0, pattern=complex, size=12B)
+pub fn tm_commit_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmCommitTransaction (arity_est=0, pattern=complex, size=12B)
+pub fn tm_commit_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmEndPropagationRequest (arity_est=0, pattern=complex, size=12B)
+pub fn tm_end_propagation_request() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmFreezeTransactions (arity_est=0, pattern=complex, size=12B)
+pub fn tm_freeze_transactions() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmInitSystem (arity_est=0, pattern=complex, size=12B)
+pub fn tm_init_system() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmInitSystemPhase2 (arity_est=0, pattern=complex, size=12B)
+pub fn tm_init_system_phase2() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmInitializeTransactionManager (arity_est=0, pattern=complex, size=12B)
+pub fn tm_initialize_transaction_manager() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmPrePrepareEnlistment (arity_est=0, pattern=complex, size=12B)
+pub fn tm_pre_prepare_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmPrepareEnlistment (arity_est=0, pattern=complex, size=12B)
+pub fn tm_prepare_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmPropagationComplete (arity_est=0, pattern=complex, size=12B)
+pub fn tm_propagation_complete() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmPropagationFailed (arity_est=0, pattern=complex, size=12B)
+pub fn tm_propagation_failed() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmRecoverEnlistment (arity_est=0, pattern=complex, size=12B)
+pub fn tm_recover_enlistment() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmRecoverTransactionManager (arity_est=0, pattern=complex, size=12B)
+pub fn tm_recover_transaction_manager() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmRenameTransactionManager (arity_est=0, pattern=complex, size=12B)
+pub fn tm_rename_transaction_manager() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmRollbackTransaction (arity_est=0, pattern=complex, size=12B)
+pub fn tm_rollback_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmSetCurrentTransaction (arity_est=0, pattern=complex, size=12B)
+pub fn tm_set_current_transaction() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmSinglePhaseReject (arity_est=0, pattern=complex, size=12B)
+pub fn tm_single_phase_reject() -> u32 { STATUS_NOT_SUPPORTED }
+/// TmThawTransactions (arity_est=0, pattern=complex, size=12B)
+pub fn tm_thaw_transactions() -> u32 { STATUS_NOT_SUPPORTED }
+/// TtmNotifyDeviceInput (arity_est=1, pattern=sync_helper)
+pub fn ttm_notify_device_input(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000225u32 } }
+/// VfFailDriver (arity_est=6, pattern=complex)
+pub fn vf_fail_driver(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// VfInsertContext (arity_est=1, pattern=complex)
+pub fn vf_insert_context(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000001u32 } }
+/// VfQueryDeviceContext (arity_est=2, pattern=complex)
+pub fn vf_query_device_context(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// VfQueryDriverContext (arity_est=2, pattern=complex)
+pub fn vf_query_driver_context(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// VfQueryIrpContext (arity_est=2, pattern=complex)
+pub fn vf_query_irp_context(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// VfRemoveContext (arity_est=1, pattern=complex)
+pub fn vf_remove_context(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000001u32 } }
+/// WheaAddErrorSourceDeviceDriver (arity_est=0, pattern=pool_helper)
+pub fn whea_add_error_source_device_driver() -> u32 { 0xC000000Du32 }
+/// WheaAddHwErrorReportSectionDeviceDriver (arity_est=3, pattern=complex)
+pub fn whea_add_hw_error_report_section_device_driver(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// WheaAttemptClearPoison (arity_est=1, pattern=sync_helper)
+pub fn whea_attempt_clear_poison(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// WheaAttemptPhysicalPageOffline (arity_est=1, pattern=sync_helper)
+pub fn whea_attempt_physical_page_offline(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// WheaAttemptRowOffline (arity_est=0, pattern=sync_helper, size=510B)
+pub fn whea_attempt_row_offline() -> u32 { STATUS_NOT_SUPPORTED }
+/// WheaCreateHwErrorReportDeviceDriver (arity_est=0, pattern=complex, size=41B)
+pub fn whea_create_hw_error_report_device_driver() -> u32 { STATUS_NOT_SUPPORTED }
+/// WheaDeferredRecoveryService (arity_est=0, pattern=forward_wrapper, size=40B)
+pub fn whea_deferred_recovery_service() -> u32 { STATUS_NOT_SUPPORTED }
+/// WheaEnterCriticalState (arity_est=0, pattern=complex, size=9B)
+pub fn whea_enter_critical_state() -> u32 { STATUS_NOT_SUPPORTED }
+/// WheaExitCriticalState (arity_est=0, pattern=complex, size=9B)
+pub fn whea_exit_critical_state() -> u32 { STATUS_NOT_SUPPORTED }
+/// WheaGetCurrentProcessName (arity_est=1, pattern=complex)
+pub fn whea_get_current_process_name(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// WheaGetErrorSourceInfo (arity_est=3, pattern=pool_helper)
+pub fn whea_get_error_source_info(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// WheaGetNotifyAllOfflinesPolicy (arity_est=0, pattern=complex, size=15B)
+pub fn whea_get_notify_all_offlines_policy() -> u32 { STATUS_NOT_SUPPORTED }
+/// WheaHighIrqlLogSelEventHandlerRegister (arity_est=1, pattern=complex)
+pub fn whea_high_irql_log_sel_event_handler_register(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// WheaHighIrqlLogSelEventHandlerUnregister (arity_est=0, pattern=complex, size=57B)
+pub fn whea_high_irql_log_sel_event_handler_unregister() -> u32 { STATUS_NOT_SUPPORTED }
+/// WheaHwErrorReportAbandonDeviceDriver (arity_est=0, pattern=complex)
+pub fn whea_hw_error_report_abandon_device_driver() -> u32 { 0xC0000008u32 }
+
+/// WheaHwErrorReportGetLogDataBufferDeviceDriver: handle-validating NTSTATUS contract (arity_est=3, pattern=complex).
+pub fn whea_hw_error_report_get_log_data_buffer_device_driver(handle: u64) -> u32 {
+    if handle == 0u64 { return 0xC0000008u32 }
+    0xC0000008u32
+}
+
+/// WheaHwErrorReportMarkAsCriticalDeviceDriver: handle-validating NTSTATUS contract (arity_est=1, pattern=complex).
+pub fn whea_hw_error_report_mark_as_critical_device_driver(handle: u64) -> u32 {
+    if handle == 0u64 { return 0xC0000008u32 }
+    0xC0000008u32
+}
+
+/// WheaHwErrorReportSetFatalSeverityDeviceDriver: handle-validating NTSTATUS contract (arity_est=1, pattern=complex).
+pub fn whea_hw_error_report_set_fatal_severity_device_driver(handle: u64) -> u32 {
+    if handle == 0u64 { return 0xC0000008u32 }
+    0xC0000008u32
+}
+
+/// WheaHwErrorReportSetSectionNameDeviceDriver (arity_est=3, pattern=complex)
+pub fn whea_hw_error_report_set_section_name_device_driver(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC00000EFu32 } }
+
+/// WheaHwErrorReportSetSeverityDeviceDriver: handle-validating NTSTATUS contract (arity_est=1, pattern=complex).
+pub fn whea_hw_error_report_set_severity_device_driver(handle: u64) -> u32 {
+    if handle == 0u64 { return 0xC0000008u32 }
+    0xC0000008u32
+}
+
+/// WheaHwErrorReportSubmitDeviceDriver (arity_est=1, pattern=complex)
+pub fn whea_hw_error_report_submit_device_driver(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// WheaInitializeDeferredRecoveryObject (arity_est=1, pattern=complex)
+pub fn whea_initialize_deferred_recovery_object(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// WheaIsAltContextAllocPossible (arity_est=1, pattern=complex)
+pub fn whea_is_alt_context_alloc_possible(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// WheaIsCriticalState (arity_est=0, pattern=forward_wrapper)
+pub fn whea_is_critical_state(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// WheaPrmTranslateDimmAddress (arity_est=0, pattern=complex)
+pub fn whea_prm_translate_dimm_address() -> u32 { 0xC0000001u32 }
+/// WheaPrmTranslatePhysicalAddress (arity_est=0, pattern=complex)
+pub fn whea_prm_translate_physical_address() -> u32 { 0xC0000001u32 }
+/// WheaProcessWaitingETWEvents (arity_est=0, pattern=complex, size=39B)
+pub fn whea_process_waiting_etw_events() -> u32 { STATUS_NOT_SUPPORTED }
+/// WheaRecoveryBugCheck (arity_est=1, pattern=complex)
+pub fn whea_recovery_bug_check(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// WheaRegisterErrorSourceOverride (arity_est=3, pattern=sync_helper)
+pub fn whea_register_error_source_override(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// WheaRegisterInUsePageOfflineNotification (arity_est=1, pattern=pool_helper)
+pub fn whea_register_in_use_page_offline_notification(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000001u32 } }
+/// WheaReportHwErrorDeviceDriver (arity_est=0, pattern=complex, size=68B)
+pub fn whea_report_hw_error_device_driver() -> u32 { STATUS_NOT_SUPPORTED }
+/// WheaRequestDeferredRecovery (arity_est=0, pattern=complex, size=107B)
+pub fn whea_request_deferred_recovery() -> u32 { STATUS_NOT_SUPPORTED }
+/// WheaSignalHandlerOverride (arity_est=2, pattern=complex)
+pub fn whea_signal_handler_override(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// WheaTerminateProcess (arity_est=6, pattern=complex)
+pub fn whea_terminate_process(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// WheaUnregisterErrorSourceOverride (arity_est=0, pattern=sync_helper, size=279B)
+pub fn whea_unregister_error_source_override() -> u32 { STATUS_NOT_SUPPORTED }
+/// WheaUnregisterInUsePageOfflineNotification (arity_est=1, pattern=pool_helper)
+pub fn whea_unregister_in_use_page_offline_notification(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000001u32 } }

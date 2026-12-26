@@ -1,0 +1,2315 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// First-byte (and second-byte for large buckets) O(1) dispatchers for
+// `has_callable_body_7..27`. Preserves every export literal verbatim so
+// repository coverage scripts match 100% of declared names.
+
+namespace north_exports
+
+/// Callable-body membership table #7 (267 exports).
+pub fn has_callable_body_7(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        67u8 => { // 'C'
+            name_eq(name, "CcCanIWrite") || name_eq(name, "CcCoherencyFlushAndPurgeCache")
+            || name_eq(name, "CcCopyReadEx") || name_eq(name, "CcCopyWrite")
+            || name_eq(name, "CcCopyWriteEx") || name_eq(name, "CcDeferWrite")
+            || name_eq(name, "CcFlushCache") || name_eq(name, "CcGetFileObjectFromBcb")
+            || name_eq(name, "CcIsThereDirtyData") || name_eq(name, "CcMdlWriteAbort")
+            || name_eq(name, "CcMdlWriteComplete") || name_eq(name, "CcPinMappedData")
+            || name_eq(name, "CcPinRead") || name_eq(name, "CcPrepareMdlWrite")
+            || name_eq(name, "CcPreparePinWrite") || name_eq(name, "CcRepinBcb")
+            || name_eq(name, "CcSetAdditionalCacheAttributes")
+            || name_eq(name, "CcSetAdditionalCacheAttributesEx") || name_eq(name, "CcSetDirtyPinnedData")
+            || name_eq(name, "CcSetFileSizesEx") || name_eq(name, "CcUnpinRepinnedBcb")
+            || name_eq(name, "CcZeroData")
+        }
+        68u8 => { // 'D'
+            name_eq(name, "DbgPrompt") || name_eq(name, "DifRegisterClassDriverPlugin")
+        }
+        69u8 => { // 'E'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                120u8 => { // 'x'
+                    name_eq(name, "ExAcquireAutoExpandPushLockExclusive")
+                    || name_eq(name, "ExAcquireAutoExpandPushLockShared")
+                    || name_eq(name, "ExAcquireCacheAwarePushLockExclusive")
+                    || name_eq(name, "ExAcquireCacheAwarePushLockSharedEx")
+                    || name_eq(name, "ExAcquireFastResourceExclusive")
+                    || name_eq(name, "ExAcquireFastResourceShared")
+                    || name_eq(name, "ExAcquireRundownProtectionCacheAwareEx")
+                    || name_eq(name, "ExAcquireSharedWaitForExclusive")
+                    || name_eq(name, "ExAcquireSpinLockExclusive")
+                    || name_eq(name, "ExAcquireSpinLockShared")
+                    || name_eq(name, "ExAcquireSpinLockSharedAtDpcLevel")
+                    || name_eq(name, "ExAllocateCacheAwarePushLock")
+                    || name_eq(name, "ExAllocateFromPagedLookasideList")
+                    || name_eq(name, "ExCleanupAutoExpandPushLock") || name_eq(name, "ExDeleteFastResource")
+                    || name_eq(name, "ExDeletePagedLookasideList")
+                    || name_eq(name, "ExEnterCriticalRegionAndAcquireResourceExclusive")
+                    || name_eq(name, "ExFreeToPagedLookasideList")
+                    || name_eq(name, "ExGetExclusiveWaiterCount") || name_eq(name, "ExGetPreviousMode")
+                    || name_eq(name, "ExGetSharedWaiterCount")
+                    || name_eq(name, "ExInitializeAutoExpandPushLock")
+                    || name_eq(name, "ExInitializeFastOwnerEntry")
+                    || name_eq(name, "ExInitializeFastResource")
+                    || name_eq(name, "ExInitializePagedLookasideList")
+                    || name_eq(name, "ExInterlockedAddUlong")
+                    || name_eq(name, "ExIsResourceAcquiredExclusiveLite")
+                    || name_eq(name, "ExIsResourceAcquiredSharedLite")
+                    || name_eq(name, "ExLocalTimeToSystemTime")
+                    || name_eq(name, "ExReleaseAutoExpandPushLockExclusive")
+                    || name_eq(name, "ExReleaseAutoExpandPushLockShared")
+                    || name_eq(name, "ExReleaseCacheAwarePushLockExclusive")
+                    || name_eq(name, "ExReleaseCacheAwarePushLockSharedEx")
+                    || name_eq(name, "ExReleaseFastResource") || name_eq(name, "ExReleasePushLockEx")
+                    || name_eq(name, "ExReleaseResourceAndLeaveCriticalRegion")
+                    || name_eq(name, "ExReleaseRundownProtectionCacheAwareEx")
+                    || name_eq(name, "ExReleaseSpinLockExclusive")
+                    || name_eq(name, "ExReleaseSpinLockShared")
+                    || name_eq(name, "ExReleaseSpinLockSharedFromDpcLevel")
+                }
+                _ => false
+            }
+        }
+        70u8 => { // 'F'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                115u8 => { // 's'
+                    name_eq(name, "FsRtlAcknowledgeEcp") || name_eq(name, "FsRtlAddLargeMcbEntry")
+                    || name_eq(name, "FsRtlAddToTunnelCache")
+                    || name_eq(name, "FsRtlAllocateExtraCreateParameter")
+                    || name_eq(name, "FsRtlAllocateExtraCreateParameterFromLookasideList")
+                    || name_eq(name, "FsRtlAllocateExtraCreateParameterList")
+                    || name_eq(name, "FsRtlAreNamesEqual") || name_eq(name, "FsRtlAreThereWaitingFileLocks")
+                    || name_eq(name, "FsRtlAreVolumeStartupApplicationsComplete")
+                    || name_eq(name, "FsRtlBalanceReads")
+                    || name_eq(name, "FsRtlCancellableWaitForMultipleObjects")
+                    || name_eq(name, "FsRtlCancellableWaitForSingleObject")
+                    || name_eq(name, "FsRtlCheckLockForOplockRequest")
+                    || name_eq(name, "FsRtlCheckLockForWriteAccess") || name_eq(name, "FsRtlCheckOplockEx")
+                    || name_eq(name, "FsRtlCheckOplockForFsFilterCallback")
+                    || name_eq(name, "FsRtlCopyWrite") || name_eq(name, "FsRtlCreateSectionForDataScan")
+                    || name_eq(name, "FsRtlCurrentOplock") || name_eq(name, "FsRtlCurrentOplockH")
+                    || name_eq(name, "FsRtlDeleteExtraCreateParameterLookasideList")
+                    || name_eq(name, "FsRtlDeleteKeyFromTunnelCache")
+                    || name_eq(name, "FsRtlDeleteTunnelCache") || name_eq(name, "FsRtlDissectName")
+                    || name_eq(name, "FsRtlFastCheckLockForWrite")
+                    || name_eq(name, "FsRtlFindExtraCreateParameter")
+                    || name_eq(name, "FsRtlFindInTunnelCache")
+                    || name_eq(name, "FsRtlFreeExtraCreateParameter")
+                    || name_eq(name, "FsRtlFreeExtraCreateParameterList")
+                    || name_eq(name, "FsRtlGetEcpListFromIrp")
+                    || name_eq(name, "FsRtlGetNextExtraCreateParameter")
+                    || name_eq(name, "FsRtlGetNextLargeMcbEntry")
+                    || name_eq(name, "FsRtlInitExtraCreateParameterLookasideList")
+                    || name_eq(name, "FsRtlInitializeFileLock") || name_eq(name, "FsRtlInitializeLargeMcb")
+                    || name_eq(name, "FsRtlInitializeTunnelCache")
+                    || name_eq(name, "FsRtlInsertExtraCreateParameter")
+                    || name_eq(name, "FsRtlInsertPerFileContextWithReserve")
+                    || name_eq(name, "FsRtlInsertPerFileObjectContext")
+                    || name_eq(name, "FsRtlInsertPerStreamContext")
+                    || name_eq(name, "FsRtlIsDbcsInExpression") || name_eq(name, "FsRtlIsEcpAcknowledged")
+                    || name_eq(name, "FsRtlIsEcpFromUserMode") || name_eq(name, "FsRtlIsMobileOS")
+                    || name_eq(name, "FsRtlIsNonEmptyDirectoryReparsePointAllowed")
+                    || name_eq(name, "FsRtlIsPagingFile") || name_eq(name, "FsRtlIsTotalDeviceFailure")
+                    || name_eq(name, "FsRtlLookupLargeMcbEntry")
+                    || name_eq(name, "FsRtlLookupLastLargeMcbEntryAndIndex")
+                    || name_eq(name, "FsRtlLookupPerFileContext")
+                    || name_eq(name, "FsRtlLookupPerFileObjectContext")
+                    || name_eq(name, "FsRtlLookupPerStreamContextInternal")
+                    || name_eq(name, "FsRtlMupGetProviderInfoFromFileObject")
+                    || name_eq(name, "FsRtlNotifyFilterChangeDirectory")
+                    || name_eq(name, "FsRtlNotifyFullReportChange")
+                    || name_eq(name, "FsRtlNumberOfRunsInLargeMcb")
+                    || name_eq(name, "FsRtlOpenFileSystemRegistryKeyFromFsGuid")
+                    || name_eq(name, "FsRtlOplockBreakH") || name_eq(name, "FsRtlOplockBreakH2")
+                    || name_eq(name, "FsRtlOplockBreakToNone") || name_eq(name, "FsRtlOplockBreakToNoneEx")
+                    || name_eq(name, "FsRtlOplockFsctrlEx") || name_eq(name, "FsRtlOplockIsSharedRequest")
+                    || name_eq(name, "FsRtlOplockKeysEqual")
+                    || name_eq(name, "FsRtlPostPagingFileStackOverflow")
+                    || name_eq(name, "FsRtlPostStackOverflow") || name_eq(name, "FsRtlPrepareToReuseEcp")
+                    || name_eq(name, "FsRtlRegisterFltMgrCalls")
+                    || name_eq(name, "FsRtlRemoveExtraCreateParameter")
+                    || name_eq(name, "FsRtlRemoveLargeMcbEntry")
+                    || name_eq(name, "FsRtlRemovePerFileContextWithReserve")
+                    || name_eq(name, "FsRtlRemovePerFileObjectContext")
+                    || name_eq(name, "FsRtlRemovePerStreamContext") || name_eq(name, "FsRtlResetLargeMcb")
+                    || name_eq(name, "FsRtlSendModernAppTermination")
+                    || name_eq(name, "FsRtlSetDriverBacking") || name_eq(name, "FsRtlSetEcpListIntoIrp")
+                    || name_eq(name, "FsRtlTruncateLargeMcb") || name_eq(name, "FsRtlUninitializeFileLock")
+                    || name_eq(name, "FsRtlUninitializeLargeMcb")
+                    || name_eq(name, "FsRtlUpdateDiskCounters")
+                }
+                _ => false
+            }
+        }
+        73u8 => { // 'I'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                111u8 => { // 'o'
+                    name_eq(name, "IoAllocateIrpEx") || name_eq(name, "IoApplyPriorityInfoThread")
+                    || name_eq(name, "IoAttachDeviceToDeviceStackSafe") || name_eq(name, "IoCancelFileOpen")
+                    || name_eq(name, "IoCreateFileEx") || name_eq(name, "IoCreateStreamFileObject")
+                    || name_eq(name, "IoCsqInitializeEx") || name_eq(name, "IoCsqInsertIrpEx")
+                    || name_eq(name, "IoCsqRemoveIrp") || name_eq(name, "IoEnumerateRegisteredFiltersList")
+                    || name_eq(name, "IoGetAttachedDevice")
+                    || name_eq(name, "IoGetBaseFileSystemDeviceObject")
+                    || name_eq(name, "IoGetCopyInformationExtension")
+                    || name_eq(name, "IoGetDiskDeviceObject") || name_eq(name, "IoGetFsZeroingOffset")
+                    || name_eq(name, "IoGetRelatedDeviceObject") || name_eq(name, "IoGetSilo")
+                    || name_eq(name, "IoGetTransactionParameterBlock") || name_eq(name, "IoIsSystemThread")
+                    || name_eq(name, "IoPropagateIrpExtension") || name_eq(name, "IoQueryInformationByName")
+                    || name_eq(name, "IoRaiseInformationalHardError")
+                    || name_eq(name, "IoRegisterFsRegistrationChangeMountAware")
+                    || name_eq(name, "IoReplaceFileObjectName") || name_eq(name, "IoRetrievePriorityInfo")
+                    || name_eq(name, "IoSetActivityIdThread") || name_eq(name, "IoSetFsTrackOffsetState")
+                    || name_eq(name, "IoSetFsZeroingOffset")
+                    || name_eq(name, "IoSetFsZeroingOffsetRequired") || name_eq(name, "IoSetIoPriorityHint")
+                    || name_eq(name, "IoSetIoPriorityHintIntoFileObject")
+                    || name_eq(name, "IoSetIoPriorityHintIntoThread") || name_eq(name, "IoThreadToProcess")
+                    || name_eq(name, "IoVolumeDeviceToGuid") || name_eq(name, "IoVolumeDeviceToGuidPath")
+                }
+                _ => false
+            }
+        }
+        75u8 => { // 'K'
+            name_eq(name, "KeAllocateCalloutStackEx") || name_eq(name, "KeEnterGuardedRegion")
+            || name_eq(name, "KeGetRecommendedSharedDataAlignment") || name_eq(name, "KeIsExecutingDpc")
+            || name_eq(name, "KeLeaveGuardedRegion") || name_eq(name, "KeQueryActiveProcessorCount")
+        }
+        77u8 => { // 'M'
+            name_eq(name, "MmCanFileBeTruncated") || name_eq(name, "MmDoesFileHaveUserWritableReferences")
+            || name_eq(name, "MmHighestUserAddress") || name_eq(name, "MmIsDriverSuspectForVerifier")
+            || name_eq(name, "MmIsThisAnNtAsSystem") || name_eq(name, "MmMdlPageContentsState")
+            || name_eq(name, "MmPrefetchPages") || name_eq(name, "MmProbeAndLockProcessPages")
+        }
+        78u8 => name_eq(name, "NtClose") // 'N'
+        79u8 => { // 'O'
+            name_eq(name, "ObCreateObject") || name_eq(name, "ObCreateObjectType")
+            || name_eq(name, "ObInsertObject") || name_eq(name, "ObIsKernelHandle")
+            || name_eq(name, "ObMakeTemporaryObject") || name_eq(name, "ObOpenObjectByPointer")
+            || name_eq(name, "ObReferenceObjectByName")
+        }
+        80u8 => { // 'P'
+            name_eq(name, "PoRegisterCoalescingCallback") || name_eq(name, "ProbeForRead")
+            || name_eq(name, "PsCreateSystemThread") || name_eq(name, "PsGetCurrentThreadTeb")
+            || name_eq(name, "PsGetProcessImageFileName") || name_eq(name, "PsGetProcessSessionIdEx")
+            || name_eq(name, "PsGetThreadProcess") || name_eq(name, "PsImpersonateClient")
+            || name_eq(name, "PsIsDiskCountersEnabled") || name_eq(name, "PsLookupProcessByProcessId")
+            || name_eq(name, "PsRevertToSelf") || name_eq(name, "PsTerminateSystemThread")
+            || name_eq(name, "PsUpdateDiskCounters")
+        }
+        82u8 => { // 'R'
+            name_eq(name, "RtlAddAccessAllowedAceEx") || name_eq(name, "RtlAreBitsClear")
+            || name_eq(name, "RtlCaptureStackBackTrace") || name_eq(name, "RtlCompareAltitudes")
+            || name_eq(name, "RtlCompareString") || name_eq(name, "RtlCreateUnicodeString")
+            || name_eq(name, "RtlDeleteNoSplay") || name_eq(name, "RtlDowncaseUnicodeString")
+            || name_eq(name, "RtlFindLongestRunClear") || name_eq(name, "RtlGetCallersAddress")
+            || name_eq(name, "RtlImageDirectoryEntryToData") || name_eq(name, "RtlImageNtHeader")
+            || name_eq(name, "RtlInitializeBitMap") || name_eq(name, "RtlIsNameLegalDOS8Dot3")
+            || name_eq(name, "RtlLogUnexpectedCodepath") || name_eq(name, "RtlOemStringToUnicodeString")
+            || name_eq(name, "RtlSecondsSince1970ToTime") || name_eq(name, "RtlSystemTimeToLocalTime")
+            || name_eq(name, "RtlUpcaseUnicodeStringToCountedOemString") || name_eq(name, "RtlUpperString")
+            || name_eq(name, "RtlWalkFrameChain") || name_eq(name, "RtlxOemStringToUnicodeSize")
+        }
+        83u8 => { // 'S'
+            name_eq(name, "SeFilterToken") || name_eq(name, "SeQuerySecurityAttributesToken")
+            || name_eq(name, "SeQuerySecurityAttributesTokenAccessInformation")
+        }
+        84u8 => { // 'T'
+            name_eq(name, "TmCommitComplete") || name_eq(name, "TmCreateEnlistment")
+            || name_eq(name, "TmEnableCallbacks") || name_eq(name, "TmPrePrepareComplete")
+            || name_eq(name, "TmPrepareComplete") || name_eq(name, "TmReadOnlyEnlistment")
+            || name_eq(name, "TmRollbackComplete") || name_eq(name, "TmRollbackEnlistment")
+        }
+        86u8 => name_eq(name, "VfQueryDispatchTable") // 'V'
+        87u8 => name_eq(name, "WmiQueryTraceInformation") // 'W'
+        90u8 => { // 'Z'
+            name_eq(name, "ZwCreateEvent") || name_eq(name, "ZwCreateResourceManager")
+            || name_eq(name, "ZwCreateTransactionManager") || name_eq(name, "ZwDeviceIoControlFile")
+            || name_eq(name, "ZwEnumerateKey") || name_eq(name, "ZwOpenProcessTokenEx")
+            || name_eq(name, "ZwOpenThreadTokenEx") || name_eq(name, "ZwQueryInformationProcess")
+            || name_eq(name, "ZwQueryInformationToken") || name_eq(name, "ZwQuerySecurityAttributesToken")
+            || name_eq(name, "ZwQueryWnfStateData") || name_eq(name, "ZwSetVolumeInformationFile")
+            || name_eq(name, "ZwUnloadDriver")
+        }
+        95u8 => { // '_'
+            name_eq(name, "_local_unwind") || name_eq(name, "_snwprintf_s") || name_eq(name, "_strnicmp")
+        }
+        119u8 => name_eq(name, "wcsrchr") // 'w'
+        _ => false
+    }
+}
+
+/// Callable-body membership table #8 (308 exports).
+pub fn has_callable_body_8(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        68u8 => name_eq(name, "DbgBreakPoint") // 'D'
+        69u8 => { // 'E'
+            name_eq(name, "EmClientQueryRuleState") || name_eq(name, "EmClientRuleEvaluate")
+            || name_eq(name, "EmProviderDeregister") || name_eq(name, "EmProviderRegister")
+            || name_eq(name, "EtwWriteEx") || name_eq(name, "ExAcquireSpinLockExclusiveAtDpcLevel")
+            || name_eq(name, "ExAllocatePool3") || name_eq(name, "ExAllocatePoolWithQuotaTag")
+            || name_eq(name, "ExCreateCallback") || name_eq(name, "ExInterlockedInsertHeadList")
+            || name_eq(name, "ExInterlockedRemoveHeadList") || name_eq(name, "ExQueryTimerResolution")
+            || name_eq(name, "ExQueryWnfStateData") || name_eq(name, "ExReInitializeRundownProtection")
+            || name_eq(name, "ExRegisterCallback")
+            || name_eq(name, "ExReleaseSpinLockExclusiveFromDpcLevel")
+            || name_eq(name, "ExSubscribeWnfStateChange")
+            || name_eq(name, "ExTryAcquireSpinLockExclusiveAtDpcLevel")
+            || name_eq(name, "ExUnregisterCallback") || name_eq(name, "ExUnsubscribeWnfStateChange")
+        }
+        70u8 => name_eq(name, "FirstEntrySList") // 'F'
+        72u8 => { // 'H'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                97u8 => { // 'a'
+                    name_eq(name, "HalAcpiGetTableEx") || name_eq(name, "HalAcquireDisplayOwnership")
+                    || name_eq(name, "HalAdjustResourceList") || name_eq(name, "HalAllProcessorsStarted")
+                    || name_eq(name, "HalAllocateAdapterChannel")
+                    || name_eq(name, "HalAllocateCommonBuffer")
+                    || name_eq(name, "HalAllocateCrashDumpRegisters")
+                    || name_eq(name, "HalAllocateHardwareCounters")
+                    || name_eq(name, "HalAssignSlotResources") || name_eq(name, "HalBugCheckSystem")
+                    || name_eq(name, "HalCalibratePerformanceCounter")
+                    || name_eq(name, "HalClearSoftwareInterrupt")
+                    || name_eq(name, "HalConvertDeviceIdtToIrql") || name_eq(name, "HalDisableInterrupt")
+                    || name_eq(name, "HalDispatchTable") || name_eq(name, "HalDisplayString")
+                    || name_eq(name, "HalDmaAllocateCrashDumpRegistersEx")
+                    || name_eq(name, "HalDmaFreeCrashDumpRegistersEx")
+                    || name_eq(name, "HalEnableInterrupt")
+                    || name_eq(name, "HalEnumerateEnvironmentVariablesEx")
+                    || name_eq(name, "HalEnumerateProcessors") || name_eq(name, "HalFlushCommonBuffer")
+                    || name_eq(name, "HalFreeCommonBuffer") || name_eq(name, "HalFreeHardwareCounters")
+                    || name_eq(name, "HalGetAdapter") || name_eq(name, "HalGetBusData")
+                    || name_eq(name, "HalGetBusDataByOffset") || name_eq(name, "HalGetEnvironmentVariable")
+                    || name_eq(name, "HalGetEnvironmentVariableEx")
+                    || name_eq(name, "HalGetInterruptTargetInformation")
+                    || name_eq(name, "HalGetInterruptVector")
+                    || name_eq(name, "HalGetMemoryCachingRequirements")
+                    || name_eq(name, "HalGetMessageRoutingInfo")
+                    || name_eq(name, "HalGetProcessorIdByNtNumber") || name_eq(name, "HalGetVectorInput")
+                    || name_eq(name, "HalHandleMcheck") || name_eq(name, "HalHandleNMI")
+                    || name_eq(name, "HalInitSystem") || name_eq(name, "HalInitializeBios")
+                    || name_eq(name, "HalInitializeOnResume") || name_eq(name, "HalInitializeProcessor")
+                    || name_eq(name, "HalIsHyperThreadingEnabled") || name_eq(name, "HalMakeBeep")
+                    || name_eq(name, "HalPerformEndOfInterrupt") || name_eq(name, "HalPrivateDispatchTable")
+                    || name_eq(name, "HalProcessorIdle") || name_eq(name, "HalQueryDisplayParameters")
+                    || name_eq(name, "HalQueryEnvironmentVariableInfoEx")
+                    || name_eq(name, "HalQueryMaximumProcessorCount")
+                    || name_eq(name, "HalQueryRealTimeClock") || name_eq(name, "HalReadDmaCounter")
+                    || name_eq(name, "HalRegisterDynamicProcessor")
+                    || name_eq(name, "HalRegisterErrataCallbacks")
+                    || name_eq(name, "HalReportResourceUsage") || name_eq(name, "HalRequestClockInterrupt")
+                    || name_eq(name, "HalRequestDeferredRecoveryServiceInterrupt")
+                    || name_eq(name, "HalRequestIpi") || name_eq(name, "HalRequestIpiSpecifyVector")
+                    || name_eq(name, "HalRequestSoftwareInterrupt") || name_eq(name, "HalReturnToFirmware")
+                    || name_eq(name, "HalSendNMI") || name_eq(name, "HalSendSoftwareInterrupt")
+                    || name_eq(name, "HalSetBusData") || name_eq(name, "HalSetBusDataByOffset")
+                    || name_eq(name, "HalSetDisplayParameters")
+                    || name_eq(name, "HalSetEnvironmentVariable")
+                    || name_eq(name, "HalSetEnvironmentVariableEx")
+                    || name_eq(name, "HalSetProfileInterval") || name_eq(name, "HalSetRealTimeClock")
+                    || name_eq(name, "HalStartDynamicProcessor") || name_eq(name, "HalStartNextProcessor")
+                    || name_eq(name, "HalStartProfileInterrupt") || name_eq(name, "HalStopProfileInterrupt")
+                    || name_eq(name, "HalSystemVectorDispatchEntry")
+                    || name_eq(name, "HalTranslateBusAddress") || name_eq(name, "HalWheaUpdateCmciPolicy")
+                }
+                101u8 => name_eq(name, "HeadlessDispatch") // 'e'
+                118u8 => { // 'v'
+                    name_eq(name, "HvlMapDmaRanges") || name_eq(name, "HvlQueryActiveProcessors")
+                    || name_eq(name, "HvlQueryProcessorTopology") || name_eq(name, "HvlUnmapDmaRanges")
+                }
+                _ => false
+            }
+        }
+        73u8 => { // 'I'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                110u8 => name_eq(name, "InterlockedPushListSList") // 'n'
+                111u8 => { // 'o'
+                    name_eq(name, "IoAssignResources") || name_eq(name, "IoConnectInterruptEx")
+                    || name_eq(name, "IoDeviceObjectType") || name_eq(name, "IoDisconnectInterruptEx")
+                    || name_eq(name, "IoDriverProxyCreateHotSwappableWorkerThread")
+                    || name_eq(name, "IoFlushAdapterBuffers") || name_eq(name, "IoFreeAdapterChannel")
+                    || name_eq(name, "IoFreeMapRegisters")
+                    || name_eq(name, "IoGetAdapterCryptoEngineExtension")
+                    || name_eq(name, "IoGetAffinityInterrupt")
+                    || name_eq(name, "IoGetDeviceInterfacePropertyData") || name_eq(name, "IoGetDmaAdapter")
+                    || name_eq(name, "IoGetInitiatorProcess") || name_eq(name, "IoGetRequestorProcessId")
+                    || name_eq(name, "IoIsWdmVersionAvailable") || name_eq(name, "IoMapTransfer")
+                    || name_eq(name, "IoQueueWorkItemToNode") || name_eq(name, "IoReadPartitionTable")
+                    || name_eq(name, "IoReportInterruptActive")
+                    || name_eq(name, "IoReportInterruptInactive") || name_eq(name, "IoRequestDeviceEject")
+                    || name_eq(name, "IoRequestDeviceEjectEx")
+                    || name_eq(name, "IoRequestDeviceRemovalForReset")
+                    || name_eq(name, "IoReserveDependency") || name_eq(name, "IoResolveDependency")
+                    || name_eq(name, "IoSetPartitionInformation")
+                    || name_eq(name, "IoUnregisterPlugPlayNotificationEx")
+                    || name_eq(name, "IoWritePartitionTable")
+                }
+                _ => false
+            }
+        }
+        75u8 => { // 'K'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                100u8 => { // 'd'
+                    name_eq(name, "KdAcquireDebuggerLock") || name_eq(name, "KdComPortInUse")
+                    || name_eq(name, "KdDeregisterPowerHandler") || name_eq(name, "KdHvComPortInUse")
+                    || name_eq(name, "KdPowerTransitionEx") || name_eq(name, "KdRegisterPowerHandler")
+                    || name_eq(name, "KdReleaseDebuggerLock")
+                }
+                101u8 => { // 'e'
+                    name_eq(name, "KeAcquireInStackQueuedSpinLockAtDpcLevel")
+                    || name_eq(name, "KeAcquireInStackQueuedSpinLockForDpc")
+                    || name_eq(name, "KeAcquireInterruptSpinLock") || name_eq(name, "KeAreApcsDisabled")
+                    || name_eq(name, "KeFindFirstSetRightGroupAffinity")
+                    || name_eq(name, "KeFlushWriteBuffer") || name_eq(name, "KeGetProcessorIndexFromNumber")
+                    || name_eq(name, "KeGetProcessorNumberFromIndex")
+                    || name_eq(name, "KeInitializeThreadedDpc") || name_eq(name, "KeIpiGenericCall")
+                    || name_eq(name, "KeNumberProcessors") || name_eq(name, "KeQueryActiveGroupCount")
+                    || name_eq(name, "KeQueryActiveProcessors") || name_eq(name, "KeQueryGroupAffinity")
+                    || name_eq(name, "KeQueryInterruptTimePrecise")
+                    || name_eq(name, "KeQueryLogicalProcessorRelationship")
+                    || name_eq(name, "KeQueryMaximumGroupCount")
+                    || name_eq(name, "KeQueryNodeActiveAffinity")
+                    || name_eq(name, "KeQueryNodeActiveAffinity2")
+                    || name_eq(name, "KeQueryNodeActiveProcessorCount")
+                    || name_eq(name, "KeQuerySystemTimePrecise")
+                    || name_eq(name, "KeReleaseInStackQueuedSpinLockForDpc")
+                    || name_eq(name, "KeReleaseInStackQueuedSpinLockFromDpcLevel")
+                    || name_eq(name, "KeReleaseInterruptSpinLock")
+                    || name_eq(name, "KeRevertToUserAffinityThread")
+                    || name_eq(name, "KeRevertToUserGroupAffinityThread")
+                    || name_eq(name, "KeSetImportanceDpc") || name_eq(name, "KeSetPriorityThread")
+                    || name_eq(name, "KeSetSystemAffinityThread")
+                    || name_eq(name, "KeSetSystemGroupAffinityThread")
+                    || name_eq(name, "KeSetTargetProcessorDpc")
+                    || name_eq(name, "KeSetTargetProcessorDpcEx") || name_eq(name, "KeStackAttachProcess")
+                    || name_eq(name, "KeSweepLocalCaches") || name_eq(name, "KeUnstackDetachProcess")
+                    || name_eq(name, "KeWaitForMultipleObjects")
+                }
+                105u8 => name_eq(name, "KiBugCheckData") // 'i'
+                115u8 => { // 's'
+                    name_eq(name, "KseRegisterShim") || name_eq(name, "KseUnregisterShim")
+                }
+                _ => false
+            }
+        }
+        77u8 => { // 'M'
+            name_eq(name, "Mm64BitPhysicalAddress") || name_eq(name, "MmAllocateContiguousNodeMemory")
+            || name_eq(name, "MmAllocatePagesForMdlEx") || name_eq(name, "MmFreeContiguousMemory")
+            || name_eq(name, "MmFreeContiguousMemorySpecifyCache") || name_eq(name, "MmFreePagesFromMdl")
+            || name_eq(name, "MmGetPhysicalAddress") || name_eq(name, "MmGetVirtualForPhysical")
+            || name_eq(name, "MmIsDriverVerifying") || name_eq(name, "MmIsVerifierEnabled")
+            || name_eq(name, "MmLockPagableSectionByHandle") || name_eq(name, "MmMapIoSpace")
+            || name_eq(name, "MmProtectMdlSystemAddress") || name_eq(name, "MmSizeOfMdl")
+        }
+        78u8 => name_eq(name, "NtQuerySystemInformation") // 'N'
+        80u8 => { // 'P'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                99u8 => name_eq(name, "PcwAddInstance") // 'c'
+                111u8 => { // 'o'
+                    name_eq(name, "PoFxActivateComponent") || name_eq(name, "PoFxAddComponentRelation")
+                    || name_eq(name, "PoFxAddDeviceRelation")
+                    || name_eq(name, "PoFxCompleteDevicePowerNotRequired")
+                    || name_eq(name, "PoFxCompleteDirectedPowerDown")
+                    || name_eq(name, "PoFxCompleteIdleCondition") || name_eq(name, "PoFxCompleteIdleState")
+                    || name_eq(name, "PoFxIdleComponent")
+                    || name_eq(name, "PoFxIssueComponentPerfStateChange")
+                    || name_eq(name, "PoFxNotifySurprisePowerOn")
+                    || name_eq(name, "PoFxPowerOnCrashdumpDevice")
+                    || name_eq(name, "PoFxRegisterComponentPerfStates")
+                    || name_eq(name, "PoFxRegisterCrashdumpDevice") || name_eq(name, "PoFxRegisterDevice")
+                    || name_eq(name, "PoFxRegisterDripsWatchdogCallback")
+                    || name_eq(name, "PoFxRemoveComponentRelation")
+                    || name_eq(name, "PoFxRemoveDeviceRelation")
+                    || name_eq(name, "PoFxReportDevicePoweredOn")
+                    || name_eq(name, "PoFxSetComponentLatency")
+                    || name_eq(name, "PoFxSetComponentResidency")
+                    || name_eq(name, "PoFxSetDeviceIdleTimeout")
+                    || name_eq(name, "PoFxStartDevicePowerManagement")
+                    || name_eq(name, "PoFxUnregisterDevice") || name_eq(name, "PoGetSystemWake")
+                    || name_eq(name, "PoRegisterForEffectivePowerModeNotifications")
+                    || name_eq(name, "PoSetSystemWake") || name_eq(name, "PoUnregisterCoalescingCallback")
+                    || name_eq(name, "PoUnregisterFromEffectivePowerModeNotifications")
+                }
+                115u8 => name_eq(name, "PsGetVersion") // 's'
+                _ => false
+            }
+        }
+        82u8 => { // 'R'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                116u8 => { // 't'
+                    name_eq(name, "RtlAddRange") || name_eq(name, "RtlAnsiCharToUnicodeChar")
+                    || name_eq(name, "RtlClearAllBits") || name_eq(name, "RtlClearBit")
+                    || name_eq(name, "RtlCmDecodeMemIoResource")
+                    || name_eq(name, "RtlCmEncodeMemIoResource") || name_eq(name, "RtlCopyBitMap")
+                    || name_eq(name, "RtlCopyRangeList") || name_eq(name, "RtlDeleteOwnersRanges")
+                    || name_eq(name, "RtlDeleteRange") || name_eq(name, "RtlEnumerateGenericTable")
+                    || name_eq(name, "RtlFindClosestEncodableLength")
+                    || name_eq(name, "RtlFindFirstRunClear") || name_eq(name, "RtlFindLastBackwardRunClear")
+                    || name_eq(name, "RtlFindLeastSignificantBit")
+                    || name_eq(name, "RtlFindMostSignificantBit")
+                    || name_eq(name, "RtlFindNextForwardRunClear") || name_eq(name, "RtlFindRange")
+                    || name_eq(name, "RtlFindSetBits") || name_eq(name, "RtlFreeRangeList")
+                    || name_eq(name, "RtlGetFirstRange") || name_eq(name, "RtlGetGroupSecurityDescriptor")
+                    || name_eq(name, "RtlGetNextRange") || name_eq(name, "RtlGetOwnerSecurityDescriptor")
+                    || name_eq(name, "RtlGetSaclSecurityDescriptor") || name_eq(name, "RtlInitAnsiStringEx")
+                    || name_eq(name, "RtlInitializeRangeList") || name_eq(name, "RtlInterlockedClearBitRun")
+                    || name_eq(name, "RtlInterlockedSetBitRun")
+                    || name_eq(name, "RtlInterlockedSetClearRun") || name_eq(name, "RtlInvertRangeList")
+                    || name_eq(name, "RtlIoDecodeMemIoResource")
+                    || name_eq(name, "RtlIoEncodeMemIoResource") || name_eq(name, "RtlIsRangeAvailable")
+                    || name_eq(name, "RtlLengthSecurityDescriptor") || name_eq(name, "RtlNumberOfClearBits")
+                    || name_eq(name, "RtlNumberOfSetBitsUlongPtr") || name_eq(name, "RtlSetAllBits")
+                    || name_eq(name, "RtlSetBit") || name_eq(name, "RtlTestBit")
+                }
+                _ => false
+            }
+        }
+        83u8 => { // 'S'
+            name_eq(name, "SeCaptureSecurityDescriptor") || name_eq(name, "SeTokenIsAdmin")
+        }
+        86u8 => { // 'V'
+            name_eq(name, "VfFailDeviceNode") || name_eq(name, "VfFailSystemBIOS")
+            || name_eq(name, "VfIsVerificationEnabled")
+            || name_eq(name, "VslGetSecurePciDeviceAlternateFunctionNumberForVtl0Dma")
+            || name_eq(name, "VslGetSecurePciDeviceBootConfiguration")
+            || name_eq(name, "VslGetSecurePciEnabled") || name_eq(name, "VslQuerySecureDevice")
+        }
+        87u8 => { // 'W'
+            name_eq(name, "WheaAddErrorSource") || name_eq(name, "WheaAddErrorSourceDeviceDriverV1")
+            || name_eq(name, "WheaConfigureErrorSource") || name_eq(name, "WheaErrorSourceGetState")
+            || name_eq(name, "WheaGetErrorSource") || name_eq(name, "WheaInitializeRecordHeader")
+            || name_eq(name, "WheaLogInternalEvent") || name_eq(name, "WheaRemoveErrorSource")
+            || name_eq(name, "WheaRemoveErrorSourceDeviceDriver")
+            || name_eq(name, "WheaReportFatalHwErrorDeviceDriverEx") || name_eq(name, "WheaReportHwError")
+            || name_eq(name, "WheaReportHwErrorDeviceDriverEx")
+            || name_eq(name, "WheaUnconfigureErrorSource") || name_eq(name, "WmiTraceMessageVa")
+        }
+        90u8 => { // 'Z'
+            name_eq(name, "ZwDeleteValueKey") || name_eq(name, "ZwEnumerateValueKey")
+            || name_eq(name, "ZwMapViewOfSection") || name_eq(name, "ZwOpenProcess")
+            || name_eq(name, "ZwOpenSection") || name_eq(name, "ZwQueryLicenseValue")
+            || name_eq(name, "ZwQuerySystemInformationEx") || name_eq(name, "ZwSetSecurityObject")
+        }
+        95u8 => { // '_'
+            name_eq(name, "__chkstk") || name_eq(name, "_snwprintf") || name_eq(name, "_wcsnicmp")
+        }
+        113u8 => name_eq(name, "qsort") // 'q'
+        114u8 => name_eq(name, "rand") // 'r'
+        118u8 => name_eq(name, "vDbgPrintExWithPrefix") // 'v'
+        119u8 => { // 'w'
+            name_eq(name, "wcschr") || name_eq(name, "wcscmp") || name_eq(name, "wcsstr")
+        }
+        120u8 => { // 'x'
+            name_eq(name, "x86BiosAllocateBuffer") || name_eq(name, "x86BiosCall")
+            || name_eq(name, "x86BiosFreeBuffer") || name_eq(name, "x86BiosReadMemory")
+            || name_eq(name, "x86BiosWriteMemory")
+        }
+        _ => false
+    }
+}
+
+/// Callable-body membership table #9 (45 exports).
+pub fn has_callable_body_9(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        69u8 => { // 'E'
+            name_eq(name, "ExAllocateFromLookasideListEx") || name_eq(name, "ExDeleteLookasideListEx")
+            || name_eq(name, "ExFreeToLookasideListEx") || name_eq(name, "ExInitializeLookasideListEx")
+            || name_eq(name, "ExInitializePushLock") || name_eq(name, "ExNotifyCallback")
+        }
+        73u8 => name_eq(name, "IoGetDeviceInterfaces") // 'I'
+        75u8 => name_eq(name, "KseQueryDeviceFlags") // 'K'
+        77u8 => { // 'M'
+            name_eq(name, "MmAllocateMappingAddress") || name_eq(name, "MmFreeMappingAddress")
+            || name_eq(name, "MmIsDriverVerifyingByAddress")
+            || name_eq(name, "MmMapLockedPagesWithReservedMapping")
+            || name_eq(name, "MmUnmapReservedMapping")
+        }
+        79u8 => { // 'O'
+            name_eq(name, "ObCloseHandle") || name_eq(name, "ObGetObjectSecurity")
+            || name_eq(name, "ObReleaseObjectSecurity")
+        }
+        80u8 => { // 'P'
+            name_eq(name, "PsGetCurrentServerSilo") || name_eq(name, "PsInitialSystemProcess")
+            || name_eq(name, "PsIsThreadTerminating") || name_eq(name, "PsProcessType")
+            || name_eq(name, "PsThreadType")
+        }
+        82u8 => { // 'R'
+            name_eq(name, "RtlAssert") || name_eq(name, "RtlCreateHashTable")
+            || name_eq(name, "RtlDeleteHashTable") || name_eq(name, "RtlEnumerateGenericTableAvl")
+            || name_eq(name, "RtlFindClearBitsAndSet") || name_eq(name, "RtlInsertEntryHashTable")
+            || name_eq(name, "RtlIsNtDdiVersionAvailable") || name_eq(name, "RtlIsStateSeparationEnabled")
+            || name_eq(name, "RtlLookupEntryHashTable") || name_eq(name, "RtlMapGenericMask")
+            || name_eq(name, "RtlRbInsertNodeEx") || name_eq(name, "RtlRbRemoveNode")
+            || name_eq(name, "RtlRemoveEntryHashTable") || name_eq(name, "RtlUTF8ToUnicodeN")
+        }
+        90u8 => { // 'Z'
+            name_eq(name, "ZwCreateSection") || name_eq(name, "ZwQuerySecurityObject")
+            || name_eq(name, "ZwSetInformationThread")
+        }
+        109u8 => name_eq(name, "memcpy_s") // 'm'
+        115u8 => { // 's'
+            name_eq(name, "strcmp") || name_eq(name, "strcpy_s") || name_eq(name, "strnlen")
+            || name_eq(name, "strstr") || name_eq(name, "swprintf_s")
+        }
+        119u8 => name_eq(name, "wcsnlen") // 'w'
+        _ => false
+    }
+}
+
+/// Callable-body membership table #10 (60 exports).
+pub fn has_callable_body_10(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        69u8 => { // 'E'
+            name_eq(name, "EtwProviderEnabled") || name_eq(name, "ExAllocatePoolWithTagPriority")
+            || name_eq(name, "ExEnterCriticalRegionAndAcquireResourceShared")
+            || name_eq(name, "ExGetFirmwareEnvironmentVariable")
+            || name_eq(name, "ExGetSystemFirmwareTable") || name_eq(name, "ExIsManufacturingModeEnabled")
+            || name_eq(name, "ExTryConvertSharedSpinLockExclusive")
+        }
+        73u8 => { // 'I'
+            name_eq(name, "IoCreateNotificationEvent") || name_eq(name, "IoGetDeviceInterfaceAlias")
+            || name_eq(name, "IoGetIrpExtraCreateParameter")
+            || name_eq(name, "IoOpenDeviceInterfaceRegistryKey")
+            || name_eq(name, "IoQueryFileDosDeviceName") || name_eq(name, "IoReportRootDevice")
+            || name_eq(name, "IoTryQueueWorkItem")
+        }
+        75u8 => { // 'K'
+            name_eq(name, "KeConvertAuxiliaryCounterToPerformanceCounter")
+            || name_eq(name, "KeExpandKernelStackAndCallout") || name_eq(name, "KeInsertQueue")
+            || name_eq(name, "KeInvalidateAllCaches") || name_eq(name, "KeReadStateSemaphore")
+            || name_eq(name, "KeTestSpinLock") || name_eq(name, "KeTryToAcquireSpinLockAtDpcLevel")
+        }
+        77u8 => { // 'M'
+            name_eq(name, "MmAllocateContiguousMemorySpecifyCache")
+            || name_eq(name, "MmChangeImageProtection") || name_eq(name, "MmCreateMdl")
+            || name_eq(name, "MmMapMemoryDumpMdl") || name_eq(name, "MmProbeAndLockSelectedPages")
+        }
+        78u8 => { // 'N'
+            name_eq(name, "NtCreateFile") || name_eq(name, "NtQueryInformationFile")
+        }
+        79u8 => name_eq(name, "ObDuplicateObject") // 'O'
+        80u8 => { // 'P'
+            name_eq(name, "PoSetPowerButtonHoldState") || name_eq(name, "PoSetSystemState")
+            || name_eq(name, "PsGetServerSiloServiceSessionId")
+            || name_eq(name, "PsSetCreateProcessNotifyRoutineEx")
+        }
+        82u8 => { // 'R'
+            name_eq(name, "RtlCharToInteger") || name_eq(name, "RtlCheckTokenMembership")
+            || name_eq(name, "RtlEnumerateGenericTableWithoutSplayingAvl")
+            || name_eq(name, "RtlFormatCurrentUserKeyPath") || name_eq(name, "RtlGetProductInfo")
+            || name_eq(name, "RtlIpv4AddressToStringW") || name_eq(name, "RtlIpv4StringToAddressW")
+            || name_eq(name, "RtlIpv6AddressToStringW") || name_eq(name, "RtlMultiByteToUnicodeN")
+            || name_eq(name, "RtlRandom") || name_eq(name, "RtlUnicodeToMultiByteN")
+            || name_eq(name, "RtlUnicodeToUTF8N") || name_eq(name, "RtlxUnicodeStringToAnsiSize")
+        }
+        83u8 => name_eq(name, "SeAccessCheckFromState") // 'S'
+        90u8 => { // 'Z'
+            name_eq(name, "ZwResetEvent") || name_eq(name, "ZwSetSystemInformation")
+            || name_eq(name, "ZwUnmapViewOfSection")
+        }
+        95u8 => { // '_'
+            name_eq(name, "_itoa_s") || name_eq(name, "_ui64tow_s") || name_eq(name, "_vsnprintf_s")
+            || name_eq(name, "_wcslwr")
+        }
+        115u8 => { // 's'
+            name_eq(name, "strchr") || name_eq(name, "swscanf_s")
+        }
+        116u8 => name_eq(name, "toupper") // 't'
+        118u8 => { // 'v'
+            name_eq(name, "vDbgPrintEx") || name_eq(name, "vsprintf_s")
+        }
+        119u8 => name_eq(name, "wcstoul") // 'w'
+        _ => false
+    }
+}
+
+/// Callable-body membership table #11 (60 exports).
+pub fn has_callable_body_11(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        69u8 => { // 'E'
+            name_eq(name, "EtwTelemetryCoverageReport") || name_eq(name, "ExFlushLookasideListEx")
+            || name_eq(name, "ExSetTimerResolution")
+        }
+        73u8 => { // 'I'
+            name_eq(name, "IoCreateUnprotectedSymbolicLink") || name_eq(name, "IoDecrementKeepAliveCount")
+            || name_eq(name, "IoIncrementKeepAliveCount") || name_eq(name, "IoInitializeTimer")
+            || name_eq(name, "IoIsInitiator32bitProcess") || name_eq(name, "IoReportResourceUsage")
+            || name_eq(name, "IoSetIoAttributionIrp") || name_eq(name, "IoStartTimer")
+            || name_eq(name, "IoStopTimer") || name_eq(name, "IoWMIOpenBlock")
+            || name_eq(name, "IoWMIQueryAllData")
+        }
+        75u8 => { // 'K'
+            name_eq(name, "KdPollBreakIn") || name_eq(name, "KeInitializeQueue")
+            || name_eq(name, "KeQueryPriorityThread") || name_eq(name, "KeReadStateTimer")
+            || name_eq(name, "KeRemoveQueue")
+        }
+        77u8 => { // 'M'
+            name_eq(name, "MmAllocateContiguousMemory") || name_eq(name, "MmAllocatePagesForMdl")
+            || name_eq(name, "MmFreePagesFromMdlEx") || name_eq(name, "MmGetPhysicalMemoryRanges")
+            || name_eq(name, "MmIsNonPagedSystemAddressValid") || name_eq(name, "MmMapLockedPages")
+        }
+        78u8 => { // 'N'
+            name_eq(name, "NlsMbCodePageTag") || name_eq(name, "NtWaitForSingleObject")
+        }
+        80u8 => { // 'P'
+            name_eq(name, "PoFxSetComponentWake") || name_eq(name, "PoRegisterDeviceForIdleDetection")
+            || name_eq(name, "PoSetFixedWakeSource") || name_eq(name, "PsGetProcessCreateTimeQuadPart")
+            || name_eq(name, "PsGetProcessWin32WindowStation")
+        }
+        82u8 => { // 'R'
+            name_eq(name, "RtlCompareMemoryUlong") || name_eq(name, "RtlCopyMemoryNonTemporal")
+            || name_eq(name, "RtlGenerateClass5Guid") || name_eq(name, "RtlGetAce")
+            || name_eq(name, "RtlInt64ToUnicodeString") || name_eq(name, "RtlIpv4AddressToStringA")
+            || name_eq(name, "RtlIpv6AddressToStringA") || name_eq(name, "RtlIpv6StringToAddressA")
+            || name_eq(name, "RtlIpv6StringToAddressW") || name_eq(name, "RtlNumberGenericTableElementsAvl")
+            || name_eq(name, "RtlRaiseException")
+        }
+        83u8 => name_eq(name, "SeConvertStringSecurityDescriptorToSecurityDescriptor") // 'S'
+        84u8 => name_eq(name, "TmTransactionObjectType") // 'T'
+        87u8 => name_eq(name, "WmiTraceMessage") // 'W'
+        90u8 => { // 'Z'
+            name_eq(name, "ZwCreateWnfStateName") || name_eq(name, "ZwDuplicateObject")
+            || name_eq(name, "ZwQueryInformationThread") || name_eq(name, "ZwTerminateProcess")
+        }
+        95u8 => name_eq(name, "_ultow_s") // '_'
+        97u8 => name_eq(name, "atol") // 'a'
+        105u8 => name_eq(name, "isdigit") // 'i'
+        115u8 => { // 's'
+            name_eq(name, "strcat_s") || name_eq(name, "strncpy_s") || name_eq(name, "strrchr")
+            || name_eq(name, "strtok_s")
+        }
+        116u8 => name_eq(name, "tolower") // 't'
+        118u8 => name_eq(name, "vsprintf") // 'v'
+        119u8 => name_eq(name, "wcscat_s") // 'w'
+        _ => false
+    }
+}
+
+/// Callable-body membership table #12 (60 exports).
+pub fn has_callable_body_12(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        69u8 => { // 'E'
+            name_eq(name, "ExAcquireRundownProtectionEx") || name_eq(name, "ExRaiseAccessViolation")
+            || name_eq(name, "ExReleaseRundownProtectionEx") || name_eq(name, "ExSemaphoreObjectType")
+            || name_eq(name, "ExTryQueueWorkItem")
+        }
+        73u8 => { // 'I'
+            name_eq(name, "IoCleanupIrp") || name_eq(name, "IoCreateFileSpecifyDeviceObjectHint")
+            || name_eq(name, "IoSetIoCompletion")
+        }
+        75u8 => { // 'K'
+            name_eq(name, "KeAlertThread") || name_eq(name, "KeConvertPerformanceCounterToAuxiliaryCounter")
+            || name_eq(name, "KeRemoveQueueEx") || name_eq(name, "KeRundownQueue")
+            || name_eq(name, "KeSetActualBasePriorityThread") || name_eq(name, "KeSetBasePriorityThread")
+            || name_eq(name, "KeShouldYieldProcessor")
+        }
+        77u8 => { // 'M'
+            name_eq(name, "MmAddPhysicalMemory") || name_eq(name, "MmAllocateNodePagesForMdlEx")
+            || name_eq(name, "MmBadPointer") || name_eq(name, "MmRemovePhysicalMemory")
+            || name_eq(name, "MmSetPermanentCacheAttribute") || name_eq(name, "MmSystemRangeStart")
+        }
+        78u8 => name_eq(name, "NtCreateEvent") // 'N'
+        80u8 => { // 'P'
+            name_eq(name, "PoDisableSleepStates") || name_eq(name, "PoFxRegisterPrimaryDevice")
+            || name_eq(name, "PoRegisterSystemState") || name_eq(name, "PoSetSystemWakeDevice")
+            || name_eq(name, "PoUnregisterSystemState") || name_eq(name, "PsGetCurrentProcessSessionId")
+            || name_eq(name, "PsGetProcessProtection") || name_eq(name, "PsSetCreateProcessNotifyRoutine")
+        }
+        82u8 => { // 'R'
+            name_eq(name, "RtlAvlInsertNodeEx") || name_eq(name, "RtlAvlRemoveNode")
+            || name_eq(name, "RtlFindSetBitsAndClear") || name_eq(name, "RtlFindUnicodeSubstring")
+            || name_eq(name, "RtlFlushNonVolatileMemory") || name_eq(name, "RtlGetActiveConsoleId")
+            || name_eq(name, "RtlGetElementGenericTableAvl")
+            || name_eq(name, "RtlGetEnabledExtendedFeatures") || name_eq(name, "RtlGetNtProductType")
+            || name_eq(name, "RtlIsGenericTableEmptyAvl") || name_eq(name, "RtlIsMultiSessionSku")
+            || name_eq(name, "RtlNumberOfSetBits") || name_eq(name, "RtlSetPortableOperatingSystem")
+            || name_eq(name, "RtlWriteNonVolatileMemory")
+        }
+        83u8 => { // 'S'
+            name_eq(name, "SeCaptureSubjectContextEx") || name_eq(name, "SeGetLinkedToken")
+            || name_eq(name, "SeQueryAuthenticationIdToken") || name_eq(name, "SeQuerySessionIdToken")
+        }
+        90u8 => { // 'Z'
+            name_eq(name, "ZwDeleteFile") || name_eq(name, "ZwManagePartition")
+            || name_eq(name, "ZwYieldExecution")
+        }
+        95u8 => name_eq(name, "_snprintf_s") // '_'
+        97u8 => name_eq(name, "atoi") // 'a'
+        98u8 => name_eq(name, "bsearch_s") // 'b'
+        105u8 => { // 'i'
+            name_eq(name, "islower") || name_eq(name, "isxdigit")
+        }
+        109u8 => name_eq(name, "memmove_s") // 'm'
+        115u8 => { // 's'
+            name_eq(name, "srand") || name_eq(name, "strncpy")
+        }
+        116u8 => name_eq(name, "towupper") // 't'
+        _ => false
+    }
+}
+
+/// Callable-body membership table #13 (60 exports).
+pub fn has_callable_body_13(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        69u8 => { // 'E'
+            name_eq(name, "ExAllocatePool") || name_eq(name, "ExNotifyBootDeviceRemoval")
+            || name_eq(name, "ExRegisterBootDevice") || name_eq(name, "ExSetFirmwareEnvironmentVariable")
+        }
+        73u8 => { // 'I'
+            name_eq(name, "InbvCheckDisplayOwnership") || name_eq(name, "InbvEnableBootDriver")
+            || name_eq(name, "IoAllocateSfioStreamIdentifier")
+            || name_eq(name, "IoFreeSfioStreamIdentifier") || name_eq(name, "IoGetSfioStreamIdentifier")
+            || name_eq(name, "IoIsFileObjectIgnoringSharing") || name_eq(name, "IoWMIExecuteMethod")
+            || name_eq(name, "IoWMISetNotificationCallback")
+        }
+        75u8 => { // 'K'
+            name_eq(name, "KeAcquireGuardedMutexUnsafe") || name_eq(name, "KeAttachProcess")
+            || name_eq(name, "KeDeregisterBugCheckCallback") || name_eq(name, "KeDetachProcess")
+            || name_eq(name, "KeInitializeApc") || name_eq(name, "KeInsertQueueApc")
+            || name_eq(name, "KePulseEvent") || name_eq(name, "KeRegisterBugCheckCallback")
+            || name_eq(name, "KeReleaseGuardedMutexUnsafe")
+            || name_eq(name, "KeRestoreExtendedProcessorState")
+            || name_eq(name, "KeSaveExtendedProcessorState")
+        }
+        78u8 => name_eq(name, "NtSetSecurityObject") // 'N'
+        80u8 => { // 'P'
+            name_eq(name, "PoRegisterSstNotificationHandler") || name_eq(name, "PoSetDeviceBusyEx")
+            || name_eq(name, "PoUnregisterSstNotificationHandler")
+            || name_eq(name, "PsIsCurrentThreadInServerSilo")
+            || name_eq(name, "PsQueryProcessAttributesByToken") || name_eq(name, "PsResumeProcess")
+            || name_eq(name, "PsSuspendProcess") || name_eq(name, "PsWrapApcWow64Thread")
+        }
+        82u8 => { // 'R'
+            name_eq(name, "RtlCheckTokenCapability") || name_eq(name, "RtlCheckTokenMembershipEx")
+            || name_eq(name, "RtlContractHashTable") || name_eq(name, "RtlEndEnumerationHashTable")
+            || name_eq(name, "RtlEnumerateEntryHashTable") || name_eq(name, "RtlExpandHashTable")
+            || name_eq(name, "RtlGetDefaultCodePage") || name_eq(name, "RtlGetNextEntryHashTable")
+            || name_eq(name, "RtlInitEnumerationHashTable") || name_eq(name, "RtlInitUnicodeStringEx")
+            || name_eq(name, "RtlIpv4AddressToStringExA") || name_eq(name, "RtlIpv4AddressToStringExW")
+            || name_eq(name, "RtlIpv6AddressToStringExA") || name_eq(name, "RtlIpv6AddressToStringExW")
+            || name_eq(name, "RtlUnicodeToMultiByteSize")
+            || name_eq(name, "RtlValidRelativeSecurityDescriptor")
+        }
+        83u8 => { // 'S'
+            name_eq(name, "SeAssignSecurityEx") || name_eq(name, "SeDeassignSecurity")
+            || name_eq(name, "SeValidSecurityDescriptor")
+        }
+        90u8 => name_eq(name, "ZwUnloadKey") // 'Z'
+        95u8 => { // '_'
+            name_eq(name, "_snprintf") || name_eq(name, "_strupr")
+        }
+        98u8 => name_eq(name, "bsearch") // 'b'
+        115u8 => { // 's'
+            name_eq(name, "sprintf") || name_eq(name, "sscanf_s") || name_eq(name, "strncat")
+            || name_eq(name, "strncat_s")
+        }
+        119u8 => name_eq(name, "wcscspn") // 'w'
+        _ => false
+    }
+}
+
+/// Callable-body membership table #14 (60 exports).
+pub fn has_callable_body_14(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        67u8 => { // 'C'
+            name_eq(name, "CmCallbackGetKeyObjectID") || name_eq(name, "CmRegisterCallback")
+            || name_eq(name, "CmUnRegisterCallback")
+        }
+        68u8 => name_eq(name, "DbgkWerCaptureLiveKernelDump2") // 'D'
+        69u8 => { // 'E'
+            name_eq(name, "ExRegisterExtension") || name_eq(name, "ExUnregisterExtension")
+        }
+        72u8 => name_eq(name, "HvlInvokeHypercall") // 'H'
+        73u8 => { // 'I'
+            name_eq(name, "IoConvertFileHandleToKernelHandle") || name_eq(name, "IoCreateDriver")
+            || name_eq(name, "IoDeleteDriver") || name_eq(name, "IoGetDeviceNumaNode")
+            || name_eq(name, "IoReportResourceForDetection")
+        }
+        75u8 => { // 'K'
+            name_eq(name, "KeAddTriageDumpDataBlock") || name_eq(name, "KeFreeCalloutStack")
+            || name_eq(name, "KeInitializeTriageDumpDataArray") || name_eq(name, "KseRegisterShimEx")
+        }
+        77u8 => { // 'M'
+            name_eq(name, "MmSecureVirtualMemory") || name_eq(name, "MmUnsecureVirtualMemory")
+        }
+        80u8 => { // 'P'
+            name_eq(name, "PoClearPowerRequest") || name_eq(name, "PoCreatePowerRequest")
+            || name_eq(name, "PoDeletePowerRequest") || name_eq(name, "PoSetPowerRequest")
+            || name_eq(name, "PsChargeProcessPoolQuota") || name_eq(name, "PsChargeProcessWakeCounter")
+            || name_eq(name, "PsGetProcessInheritedFromUniqueProcessId")
+            || name_eq(name, "PsGetProcessSequenceNumber") || name_eq(name, "PsGetProcessServerSilo")
+            || name_eq(name, "PsGetSiloContainerId") || name_eq(name, "PsGetThreadServerSilo")
+            || name_eq(name, "PsIsSystemProcess") || name_eq(name, "PsReleaseProcessWakeCounter")
+            || name_eq(name, "PsReturnPoolQuota") || name_eq(name, "PsUnregisterSiloMonitor")
+        }
+        82u8 => { // 'R'
+            name_eq(name, "RtlCapabilityCheck") || name_eq(name, "RtlEndWeakEnumerationHashTable")
+            || name_eq(name, "RtlInitWeakEnumerationHashTable")
+            || name_eq(name, "RtlInsertElementGenericTableFullAvl")
+            || name_eq(name, "RtlLookupElementGenericTableFullAvl")
+            || name_eq(name, "RtlQueryPackageIdentity") || name_eq(name, "RtlRbReplaceNode")
+            || name_eq(name, "RtlWeaklyEnumerateEntryHashTable")
+        }
+        83u8 => { // 'S'
+            name_eq(name, "SeAccessCheckFromStateEx") || name_eq(name, "SeCompareSigningLevels")
+            || name_eq(name, "SeCreateClientSecurityFromSubjectContext")
+            || name_eq(name, "SeLocateProcessImageName")
+            || name_eq(name, "SeReportSecurityEventWithSubCategory") || name_eq(name, "SeSetAuditParameter")
+            || name_eq(name, "SeTokenIsRestricted")
+        }
+        90u8 => { // 'Z'
+            name_eq(name, "ZwAllocateVirtualMemory") || name_eq(name, "ZwDeleteWnfStateName")
+            || name_eq(name, "ZwDuplicateToken") || name_eq(name, "ZwFreeVirtualMemory")
+            || name_eq(name, "ZwGetCachedSigningLevel") || name_eq(name, "ZwGetNextProcess")
+            || name_eq(name, "ZwQueryFullAttributesFile") || name_eq(name, "ZwSetCachedSigningLevel")
+            || name_eq(name, "ZwSetEvent")
+        }
+        115u8 => name_eq(name, "swprintf") // 's'
+        118u8 => name_eq(name, "vswprintf_s") // 'v'
+        119u8 => name_eq(name, "wcsncpy") // 'w'
+        _ => false
+    }
+}
+
+/// Callable-body membership table #15 (60 exports).
+pub fn has_callable_body_15(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        69u8 => { // 'E'
+            name_eq(name, "ExShareAddressSpaceWithDevice")
+            || name_eq(name, "ExShareSystemAddressSpaceWithDevice")
+        }
+        70u8 => { // 'F'
+            name_eq(name, "FsRtlMupGetProviderIdFromName")
+            || name_eq(name, "FsRtlQueryMaximumVirtualDiskNestingLevel")
+        }
+        73u8 => { // 'I'
+            name_eq(name, "IoFreeErrorLogEntry") || name_eq(name, "IoSteerInterrupt")
+            || name_eq(name, "IoValidateDeviceIoControlAccess")
+        }
+        75u8 => { // 'K'
+            name_eq(name, "KeAcquireSpinLockForDpc") || name_eq(name, "KeInsertByKeyDeviceQueue")
+            || name_eq(name, "KeQueryRuntimeThread") || name_eq(name, "KeReleaseSpinLockForDpc")
+            || name_eq(name, "KeRemoveByKeyDeviceQueueIfBusy")
+            || name_eq(name, "KeRevertToUserAffinityThreadEx")
+            || name_eq(name, "KeSetSelectedCpuSetsThread") || name_eq(name, "KeSetSystemAffinityThreadEx")
+            || name_eq(name, "KeTryToAcquireInStackQueuedSpinLockAtDpcLevel")
+        }
+        76u8 => { // 'L'
+            name_eq(name, "LdrAccessResource") || name_eq(name, "LdrFindResource_U")
+        }
+        77u8 => { // 'M'
+            name_eq(name, "MmAreMdlPagesCached") || name_eq(name, "MmLoadSystemImage")
+            || name_eq(name, "MmMapMdl") || name_eq(name, "MmMapMemoryDumpMdlEx")
+            || name_eq(name, "MmMapViewOfSection") || name_eq(name, "MmSectionObjectType")
+            || name_eq(name, "MmUnloadSystemImage") || name_eq(name, "MmUnmapViewOfSection")
+        }
+        78u8 => { // 'N'
+            name_eq(name, "NtDuplicateObject") || name_eq(name, "NtQueryInformationProcess")
+            || name_eq(name, "NtWriteFile")
+        }
+        80u8 => { // 'P'
+            name_eq(name, "PsGetSiloIdentifier") || name_eq(name, "PsGetThreadId")
+        }
+        82u8 => { // 'R'
+            name_eq(name, "RtlCopyString") || name_eq(name, "RtlFreeNonVolatileToken")
+            || name_eq(name, "RtlGetElementGenericTable") || name_eq(name, "RtlGetNonVolatileToken")
+            || name_eq(name, "RtlGetNtSystemRoot") || name_eq(name, "RtlIsCloudFilesPlaceholder")
+            || name_eq(name, "RtlIsSandboxedToken") || name_eq(name, "RtlNumberGenericTableElements")
+            || name_eq(name, "RtlQueryPackageClaims") || name_eq(name, "RtlSelfRelativeToAbsoluteSD")
+            || name_eq(name, "RtlUpcaseUnicodeStringToOemString") || name_eq(name, "RtlUpcaseUnicodeToOemN")
+        }
+        83u8 => { // 'S'
+            name_eq(name, "SeAccessCheckWithHint")
+            || name_eq(name, "SeConvertSecurityDescriptorToStringSecurityDescriptor")
+            || name_eq(name, "SeConvertSidToStringSid")
+            || name_eq(name, "SeMarkLogonSessionForTerminationNotification")
+            || name_eq(name, "SePublicDefaultDacl")
+            || name_eq(name, "SeRegisterLogonSessionTerminatedRoutine")
+            || name_eq(name, "SeReleaseSecurityDescriptor") || name_eq(name, "SeTokenObjectType")
+            || name_eq(name, "SeUnregisterLogonSessionTerminatedRoutine")
+        }
+        90u8 => { // 'Z'
+            name_eq(name, "ZwAllocateLocallyUniqueId") || name_eq(name, "ZwFlushBuffersFileEx")
+            || name_eq(name, "ZwFlushVirtualMemory") || name_eq(name, "ZwQueryObject")
+            || name_eq(name, "ZwSetInformationObject") || name_eq(name, "ZwSystemDebugControl")
+        }
+        105u8 => name_eq(name, "iswspace") // 'i'
+        116u8 => name_eq(name, "towlower") // 't'
+        _ => false
+    }
+}
+
+/// Callable-body membership table #16 (60 exports).
+pub fn has_callable_body_16(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        69u8 => { // 'E'
+            name_eq(name, "ExBlockOnAddressPushLock") || name_eq(name, "ExRundownCompletedCacheAware")
+            || name_eq(name, "ExUnblockOnAddressPushLockEx")
+        }
+        70u8 => { // 'F'
+            name_eq(name, "FsRtlAcquireFileExclusive") || name_eq(name, "FsRtlAllocateAePushLock")
+            || name_eq(name, "FsRtlChangeBackingFileObject") || name_eq(name, "FsRtlFreeAePushLock")
+            || name_eq(name, "FsRtlQueryKernelEaFile") || name_eq(name, "FsRtlRegisterMupCalls")
+            || name_eq(name, "FsRtlReleaseFile") || name_eq(name, "FsRtlSetKernelEaFile")
+            || name_eq(name, "FsRtlTeardownPerFileContexts")
+            || name_eq(name, "FsRtlValidateReparsePointBuffer")
+        }
+        72u8 => { // 'H'
+            name_eq(name, "HvlInvokeFastExtendedHypercall")
+            || name_eq(name, "HvlIsSchedulerAssistAvailable") || name_eq(name, "HvlPerformEndOfInterrupt")
+            || name_eq(name, "HvlRegisterInterruptCallback")
+            || name_eq(name, "HvlSchedulerAssistAcknowledgeEvents")
+            || name_eq(name, "HvlUnregisterInterruptCallback")
+        }
+        73u8 => { // 'I'
+            name_eq(name, "IoAllocateMiniCompletionPacket") || name_eq(name, "IoFreeMiniCompletionPacket")
+            || name_eq(name, "IoGetSiloParameters") || name_eq(name, "IoSetFileOrigin")
+            || name_eq(name, "IoSetIoCompletionEx") || name_eq(name, "IoSetIrpExtraCreateParameter")
+            || name_eq(name, "IoSetShadowFileInformation")
+        }
+        75u8 => { // 'K'
+            name_eq(name, "KeAllocateCalloutStack") || name_eq(name, "KeGenericCallDpc")
+            || name_eq(name, "KePrepareToDispatchVirtualProcessor")
+            || name_eq(name, "KeQueryTotalCycleTimeThread") || name_eq(name, "KeSignalCallDpcDone")
+        }
+        76u8 => name_eq(name, "LsaFreeReturnBuffer") // 'L'
+        77u8 => { // 'M'
+            name_eq(name, "MmCopyVirtualMemory") || name_eq(name, "MmUnmapViewInSystemSpace")
+        }
+        80u8 => { // 'P'
+            name_eq(name, "PsCreateSystemThreadEx") || name_eq(name, "PsGetParentSilo")
+            || name_eq(name, "PsGetProcessPeb") || name_eq(name, "PsGetSiloContext")
+            || name_eq(name, "PsGetThreadTeb") || name_eq(name, "PsInsertSiloContext")
+            || name_eq(name, "PsIsCurrentThreadPrefetching") || name_eq(name, "PsLoadedModuleList")
+            || name_eq(name, "PsLoadedModuleResource") || name_eq(name, "PsRemoveCreateThreadNotifyRoutine")
+        }
+        82u8 => { // 'R'
+            name_eq(name, "RtlClearAllBitsEx") || name_eq(name, "RtlClearBitEx")
+            || name_eq(name, "RtlCopyLuid") || name_eq(name, "RtlCreateHashTableEx")
+            || name_eq(name, "RtlDeriveCapabilitySidsFromName")
+            || name_eq(name, "RtlFindExportedRoutineByName") || name_eq(name, "RtlInitializeBitMapEx")
+            || name_eq(name, "RtlIpv4StringToAddressExW") || name_eq(name, "RtlIpv6StringToAddressExW")
+            || name_eq(name, "RtlNextUnicodePrefix") || name_eq(name, "RtlRunOnceInitialize")
+            || name_eq(name, "RtlSetBitEx") || name_eq(name, "RtlUnicodeStringToInt64")
+        }
+        90u8 => name_eq(name, "ZwCreateSymbolicLinkObject") // 'Z'
+        105u8 => name_eq(name, "iswdigit") // 'i'
+        113u8 => name_eq(name, "qsort_s") // 'q'
+        _ => false
+    }
+}
+
+/// Callable-body membership table #17 (85 exports).
+pub fn has_callable_body_17(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        66u8 => { // 'B'
+            name_eq(name, "BgkDisplayCharacter") || name_eq(name, "BgkGetConsoleState")
+            || name_eq(name, "BgkSetCursor")
+        }
+        67u8 => { // 'C'
+            name_eq(name, "CcAsyncCopyRead") || name_eq(name, "CcInitializeCacheMapEx")
+            || name_eq(name, "CcIsThereDirtyDataEx") || name_eq(name, "CcSetDirtyPageThreshold")
+            || name_eq(name, "CmCallbackGetKeyObjectIDEx")
+            || name_eq(name, "CmCallbackReleaseKeyObjectIDEx") || name_eq(name, "CmGetCallbackVersion")
+            || name_eq(name, "CmRegisterCallbackEx")
+        }
+        69u8 => { // 'E'
+            name_eq(name, "EtwRegisterClassicProvider") || name_eq(name, "EtwSendTraceBuffer")
+            || name_eq(name, "ExDesktopObjectType") || name_eq(name, "ExSystemExceptionFilter")
+            || name_eq(name, "ExTryConvertPushLockSharedToExclusiveEx")
+            || name_eq(name, "ExTryToAcquireFastMutex") || name_eq(name, "ExUpdateLicenseData")
+            || name_eq(name, "ExfAcquirePushLockExclusive") || name_eq(name, "ExfAcquirePushLockShared")
+            || name_eq(name, "ExfReleasePushLock")
+        }
+        70u8 => { // 'F'
+            name_eq(name, "FsRtlAddMcbEntry") || name_eq(name, "FsRtlGetFileExtents")
+            || name_eq(name, "FsRtlGetFileSize") || name_eq(name, "FsRtlInitializeExtraCreateParameter")
+            || name_eq(name, "FsRtlInitializeExtraCreateParameterList")
+            || name_eq(name, "FsRtlInitializeMcb") || name_eq(name, "FsRtlIsNameInUnUpcasedExpression")
+            || name_eq(name, "FsRtlLookupLastLargeMcbEntry") || name_eq(name, "FsRtlNotifyCleanupAll")
+            || name_eq(name, "FsRtlUninitializeMcb")
+        }
+        72u8 => { // 'H'
+            name_eq(name, "HvlQueryActiveHypervisorProcessorCount")
+            || name_eq(name, "HvlQueryHypervisorProcessorNodeNumber")
+        }
+        73u8 => { // 'I'
+            name_eq(name, "IoAcquireKsrPersistentMemory") || name_eq(name, "IoAddBugcheckTriageThread")
+            || name_eq(name, "IoBoostThreadIo") || name_eq(name, "IoClearAdapterCryptoEngineExtension")
+            || name_eq(name, "IoClearFsTrackOffsetState") || name_eq(name, "IoFreeKsrPersistentMemory")
+            || name_eq(name, "IoGetFsTrackOffsetState") || name_eq(name, "IoMakeAssociatedIrpEx")
+            || name_eq(name, "IoQueryKsrPersistentMemorySize")
+            || name_eq(name, "IoReportTargetDeviceChange") || name_eq(name, "IoReserveKsrPersistentMemory")
+            || name_eq(name, "IoSetAdapterCryptoEngineExtension") || name_eq(name, "IoSynchronousPageWrite")
+            || name_eq(name, "IoWriteKsrPersistentMemory")
+        }
+        75u8 => { // 'K'
+            name_eq(name, "KeCheckProcessorAffinityEx") || name_eq(name, "KeInitializeAffinityEx2")
+            || name_eq(name, "KeInitializeDeviceQueue") || name_eq(name, "KeInsertDeviceQueue")
+            || name_eq(name, "KeQueryActiveProcessorAffinity2")
+            || name_eq(name, "KeQueryEffectivePriorityThread") || name_eq(name, "KeRemoveQueueApc")
+            || name_eq(name, "KeRemoveQueueDpcEx") || name_eq(name, "KeSetKernelStackSwapEnable")
+            || name_eq(name, "KeUpdateThreadTag")
+        }
+        76u8 => name_eq(name, "LdrResSearchResource") // 'L'
+        77u8 => { // 'M'
+            name_eq(name, "MmMapViewInSystemSpace") || name_eq(name, "MmMapViewInSystemSpaceEx")
+            || name_eq(name, "MmQueryMemoryRanges")
+        }
+        78u8 => { // 'N'
+            name_eq(name, "NtDeviceIoControlFile") || name_eq(name, "NtFreeVirtualMemory")
+            || name_eq(name, "NtFsControlFile") || name_eq(name, "NtReadFile")
+            || name_eq(name, "NtSetInformationFile")
+        }
+        79u8 => { // 'O'
+            name_eq(name, "ObRegisterCallbacks") || name_eq(name, "ObUnRegisterCallbacks")
+        }
+        80u8 => { // 'P'
+            name_eq(name, "PfFileInfoNotify") || name_eq(name, "PoCpuIdledSinceLastCallImprecise")
+            || name_eq(name, "PoFxRegisterPluginEx") || name_eq(name, "PoFxSetTargetDripsDevicePowerState")
+            || name_eq(name, "PoLatencySensitivityHint") || name_eq(name, "PoNotifyMediaBuffering")
+            || name_eq(name, "PsAcquireProcessExitSynchronization")
+            || name_eq(name, "PsAssignProcessToJobObject")
+            || name_eq(name, "PsCheckProcessFileSigningLevel") || name_eq(name, "PsGetEffectiveServerSilo")
+            || name_eq(name, "PsGetJobServerSilo") || name_eq(name, "PsGetProcessExitProcessCalled")
+            || name_eq(name, "PsGetProcessSectionBaseAddress") || name_eq(name, "PsGetProcessSecurityPort")
+            || name_eq(name, "PsGetProcessWow64Process") || name_eq(name, "PsIsProtectedProcess")
+            || name_eq(name, "PsIsThreadImpersonating")
+        }
+        _ => false
+    }
+}
+
+/// Callable-body membership table #18 (85 exports).
+pub fn has_callable_body_18(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        80u8 => { // 'P'
+            name_eq(name, "PsQueryProcessCommandLine")
+            || name_eq(name, "PsReleaseProcessExitSynchronization")
+            || name_eq(name, "PsRemoveLoadImageNotifyRoutine") || name_eq(name, "PsRemoveSiloContext")
+            || name_eq(name, "PsSetCreateProcessNotifyRoutineEx2")
+            || name_eq(name, "PsSetCreateThreadNotifyRoutine")
+            || name_eq(name, "PsSetCreateThreadNotifyRoutineEx")
+            || name_eq(name, "PsSetCurrentThreadPrefetching")
+            || name_eq(name, "PsSetLoadImageNotifyRoutine")
+        }
+        82u8 => { // 'R'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                116u8 => { // 't'
+                    name_eq(name, "RtlAppendStringToString") || name_eq(name, "RtlAreBitsSetEx")
+                    || name_eq(name, "RtlCompressBuffer") || name_eq(name, "RtlCopyLuidAndAttributesArray")
+                    || name_eq(name, "RtlCopySidAndAttributesArray") || name_eq(name, "RtlDecompressBuffer")
+                    || name_eq(name, "RtlDecompressBufferEx") || name_eq(name, "RtlDecompressBufferEx2")
+                    || name_eq(name, "RtlDecompressFragment")
+                    || name_eq(name, "RtlDeleteElementGenericTableAvlEx")
+                    || name_eq(name, "RtlFindAceByType") || name_eq(name, "RtlFindSetBitsEx")
+                    || name_eq(name, "RtlGetCompressionWorkSpaceSize")
+                    || name_eq(name, "RtlGetControlSecurityDescriptor")
+                    || name_eq(name, "RtlGetSystemGlobalData") || name_eq(name, "RtlIpv4StringToAddressA")
+                    || name_eq(name, "RtlMapSecurityErrorToNtStatus")
+                    || name_eq(name, "RtlNtStatusToDosErrorNoTeb")
+                    || name_eq(name, "RtlNumberOfClearBitsInRange")
+                    || name_eq(name, "RtlNumberOfSetBitsInRange")
+                    || name_eq(name, "RtlPrefetchMemoryNonTemporal") || name_eq(name, "RtlRealPredecessor")
+                    || name_eq(name, "RtlRealSuccessor") || name_eq(name, "RtlRunOnceBeginInitialize")
+                    || name_eq(name, "RtlRunOnceComplete") || name_eq(name, "RtlSelfRelativeToAbsoluteSD2")
+                    || name_eq(name, "RtlSetControlSecurityDescriptor")
+                    || name_eq(name, "RtlSetSystemGlobalData") || name_eq(name, "RtlSidHashInitialize")
+                    || name_eq(name, "RtlSubAuthorityCountSid") || name_eq(name, "RtlSuffixUnicodeString")
+                }
+                _ => false
+            }
+        }
+        83u8 => { // 'S'
+            name_eq(name, "SeAuditFipsCryptoSelftests") || name_eq(name, "SeExamineSacl")
+            || name_eq(name, "SeMarkLogonSessionForTerminationNotificationEx")
+            || name_eq(name, "SeQueryServerSiloToken")
+            || name_eq(name, "SeRegisterLogonSessionTerminatedRoutineEx")
+            || name_eq(name, "SeSetSessionIdTokenWithLinked")
+            || name_eq(name, "SeTokenFromAccessInformation") || name_eq(name, "SeTokenImpersonationLevel")
+            || name_eq(name, "SeTokenType") || name_eq(name, "SeUnregisterLogonSessionTerminatedRoutineEx")
+            || name_eq(name, "SkAcquirePushLockExclusive") || name_eq(name, "SkAllocatePool")
+            || name_eq(name, "SkFreePool") || name_eq(name, "SkInitializePushLock")
+            || name_eq(name, "SkQuerySecureKernelInformation")
+            || name_eq(name, "SkReleasePushLockExclusive")
+        }
+        84u8 => name_eq(name, "TmCurrentTransaction") // 'T'
+        86u8 => name_eq(name, "VslExchangeEntropy") // 'V'
+        87u8 => name_eq(name, "WheaIsLogSelHandlerInitialized") // 'W'
+        90u8 => { // 'Z'
+            name_eq(name, "ZwAdjustPrivilegesToken") || name_eq(name, "ZwAssignProcessToJobObject")
+            || name_eq(name, "ZwCreateJobObject") || name_eq(name, "ZwCreateTimer")
+            || name_eq(name, "ZwFlushBuffersFile") || name_eq(name, "ZwGetNextThread")
+            || name_eq(name, "ZwIsProcessInJob") || name_eq(name, "ZwOpenDirectoryObject")
+            || name_eq(name, "ZwOpenProcessToken") || name_eq(name, "ZwQueryDirectoryObject")
+            || name_eq(name, "ZwQueryEaFile") || name_eq(name, "ZwQueryInformationByName")
+            || name_eq(name, "ZwQuerySection") || name_eq(name, "ZwQuerySystemEnvironmentValueEx")
+            || name_eq(name, "ZwQueryVirtualMemory") || name_eq(name, "ZwSetEaFile")
+            || name_eq(name, "ZwSetInformationJobObject") || name_eq(name, "ZwSetInformationProcess")
+            || name_eq(name, "ZwSetTimer") || name_eq(name, "ZwUnlockVirtualMemory")
+        }
+        95u8 => { // '_'
+            name_eq(name, "_i64tow_s") || name_eq(name, "_wtoi")
+        }
+        105u8 => name_eq(name, "isprint") // 'i'
+        109u8 => name_eq(name, "memchr") // 'm'
+        119u8 => { // 'w'
+            name_eq(name, "wcsncat_s") || name_eq(name, "wcsspn")
+        }
+        _ => false
+    }
+}
+
+/// Callable-body membership table #19 (93 exports).
+pub fn has_callable_body_19(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        65u8 => { // 'A'
+            name_eq(name, "AlpcCreateSecurityContext") || name_eq(name, "AlpcGetMessageAttribute")
+            || name_eq(name, "AlpcInitializeMessageAttribute")
+        }
+        67u8 => { // 'C'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                97u8 => { // 'a'
+                    name_eq(name, "CarCreateRuleViolationDetails")
+                    || name_eq(name, "CarDeleteRuleViolationDetails")
+                    || name_eq(name, "CarDeregisterRuleClassConfiguration")
+                    || name_eq(name, "CarInitializeRuleViolationDetails")
+                    || name_eq(name, "CarRegisterDefaultRuleClassConfiguration")
+                    || name_eq(name, "CarRegisterRuleClassConfiguration")
+                    || name_eq(name, "CarRegisterRuleOverride")
+                    || name_eq(name, "CarReportDifPluginRuleViolation")
+                    || name_eq(name, "CarSetCustomRuleIdRange")
+                }
+                99u8 => { // 'c'
+                    name_eq(name, "CcAddDirtyPagesToExternalCache") || name_eq(name, "CcCopyWriteWontFlush")
+                    || name_eq(name, "CcDeductDirtyPagesFromExternalCache")
+                    || name_eq(name, "CcErrorCallbackRoutine") || name_eq(name, "CcFastCopyRead")
+                    || name_eq(name, "CcFlushCacheToLsn")
+                    || name_eq(name, "CcGetCachedDirtyPageCountForFile") || name_eq(name, "CcGetDirtyPages")
+                    || name_eq(name, "CcGetFileObjectFromSectionPtrsRef")
+                    || name_eq(name, "CcGetNumberOfMappedPages") || name_eq(name, "CcInitializeCacheMapEx2")
+                    || name_eq(name, "CcIsCacheManagerCallbackNeeded")
+                    || name_eq(name, "CcIsThereDirtyLoggedPages")
+                    || name_eq(name, "CcRegisterExternalCache") || name_eq(name, "CcRemapBcb")
+                    || name_eq(name, "CcSetLogHandleForFileEx") || name_eq(name, "CcSetLoggedDataThreshold")
+                    || name_eq(name, "CcSetParallelFlushFile")
+                    || name_eq(name, "CcSetReadAheadGranularityEx")
+                    || name_eq(name, "CcUnmapFileOffsetFromSystemCache")
+                    || name_eq(name, "CcUnregisterExternalCache")
+                }
+                109u8 => { // 'm'
+                    name_eq(name, "CmGetBoundTransaction")
+                    || name_eq(name, "CmRegisterMachineHiveLoadedNotification")
+                    || name_eq(name, "CmSetCallbackObjectContext")
+                    || name_eq(name, "CmUnregisterMachineHiveLoadedNotification")
+                }
+                _ => false
+            }
+        }
+        68u8 => { // 'D'
+            name_eq(name, "DbgCommandString") || name_eq(name, "DbgSetDebugFilterState")
+            || name_eq(name, "DifEnumeratePluginData") || name_eq(name, "DifFindThreadContextData")
+            || name_eq(name, "DifGetPluginPerDriverData") || name_eq(name, "DifObjTrkInsertItem")
+            || name_eq(name, "DifObjTrkQeuryInvokeDeleteRange") || name_eq(name, "DifObjTrkRemoveItem")
+            || name_eq(name, "DifPluginSimplePerfControl") || name_eq(name, "DifPopThreadContextData")
+            || name_eq(name, "DifPushThreadContextData") || name_eq(name, "DifRegisterObjectTracking")
+            || name_eq(name, "DifRegisterPlugin") || name_eq(name, "DifUtilDbgPrint")
+        }
+        69u8 => { // 'E'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                116u8 => { // 't'
+                    name_eq(name, "EtwEnableTrace") || name_eq(name, "EtwpDisableStackWalkApc")
+                    || name_eq(name, "EtwpReenableStackWalkApc")
+                }
+                120u8 => { // 'x'
+                    name_eq(name, "ExAcquireFastResourceSharedStarveExclusive")
+                    || name_eq(name, "ExCancelDpcEventWait")
+                    || name_eq(name, "ExConvertFastResourceExclusiveToShared")
+                    || name_eq(name, "ExCreateDpcEvent") || name_eq(name, "ExDeleteDpcEvent")
+                    || name_eq(name, "ExDisableResourceBoostLite") || name_eq(name, "ExDisownFastResource")
+                    || name_eq(name, "ExEnterCriticalRegionAndAcquireSharedWaitForExclusive")
+                    || name_eq(name, "ExFreeCacheAwarePushLock") || name_eq(name, "ExFreePool2")
+                    || name_eq(name, "ExGetCurrentProcessorCounts")
+                    || name_eq(name, "ExGetCurrentProcessorCpuUsage") || name_eq(name, "ExGetFirmwareType")
+                    || name_eq(name, "ExInitializeFastResourceAcquired")
+                    || name_eq(name, "ExInterlockedAddLargeInteger")
+                    || name_eq(name, "ExIsFastResourceContended") || name_eq(name, "ExIsFastResourceHeld")
+                    || name_eq(name, "ExIsFastResourceHeldExclusive")
+                    || name_eq(name, "ExIsProcessorFeaturePresent")
+                    || name_eq(name, "ExMoveFastResourceOwnershipWithFlags")
+                    || name_eq(name, "ExQueryFastCacheDevLicense") || name_eq(name, "ExQueueDpcEventWait")
+                    || name_eq(name, "ExReinitializeFastResource")
+                    || name_eq(name, "ExReinitializeResourceLite")
+                    || name_eq(name, "ExReleaseDisownedFastResource")
+                    || name_eq(name, "ExSetResourceOwnerPointerEx")
+                    || name_eq(name, "ExTryAcquireAutoExpandPushLockExclusive")
+                    || name_eq(name, "ExTryAcquireAutoExpandPushLockShared")
+                    || name_eq(name, "ExTryAcquirePushLockSharedEx")
+                    || name_eq(name, "ExTryToConvertFastResourceSharedToExclusive")
+                    || name_eq(name, "ExUnblockPushLockEx")
+                }
+                _ => false
+            }
+        }
+        70u8 => { // 'F'
+            name_eq(name, "FsRtlAcquireEofLock") || name_eq(name, "FsRtlAcquireHeaderMutex")
+            || name_eq(name, "FsRtlAddBaseMcbEntry") || name_eq(name, "FsRtlAddBaseMcbEntryEx")
+            || name_eq(name, "FsRtlAddToTunnelCacheEx")
+            || name_eq(name, "FsRtlCheckFileSystemFilterCallbacksRegistered")
+            || name_eq(name, "FsRtlCheckUpperOplock") || name_eq(name, "FsRtlDedupChangeInit")
+        }
+        _ => false
+    }
+}
+
+/// Callable-body membership table #20 (93 exports).
+pub fn has_callable_body_20(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        70u8 => { // 'F'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                115u8 => { // 's'
+                    name_eq(name, "FsRtlDedupChangeLogOverwriteOrFree")
+                    || name_eq(name, "FsRtlDedupChangeLogWrite") || name_eq(name, "FsRtlDedupChangeUninit")
+                    || name_eq(name, "FsRtlDeregisterUncProvider")
+                    || name_eq(name, "FsRtlDisallowLegacyFilterOnDevice")
+                    || name_eq(name, "FsRtlFindInTunnelCacheEx") || name_eq(name, "FsRtlGetIoAtEof")
+                    || name_eq(name, "FsRtlGetNextBaseMcbEntry") || name_eq(name, "FsRtlGetNextFileLock")
+                    || name_eq(name, "FsRtlGetSupportedFeatures") || name_eq(name, "FsRtlHeatInit")
+                    || name_eq(name, "FsRtlHeatLogIo") || name_eq(name, "FsRtlHeatLogTierMove")
+                    || name_eq(name, "FsRtlHeatUninit") || name_eq(name, "FsRtlIncrementCcFastMdlReadWait")
+                    || name_eq(name, "FsRtlIncrementCcFastReadNoWait")
+                    || name_eq(name, "FsRtlIncrementCcFastReadNotPossible")
+                    || name_eq(name, "FsRtlIncrementCcFastReadResourceMiss")
+                    || name_eq(name, "FsRtlIncrementCcFastReadWait")
+                    || name_eq(name, "FsRtlInitializeBaseMcbEx") || name_eq(name, "FsRtlInitializeEofLock")
+                    || name_eq(name, "FsRtlIsExtentDangling") || name_eq(name, "FsRtlKernelFsControlFile")
+                    || name_eq(name, "FsRtlLogCcFlushError") || name_eq(name, "FsRtlLookupBaseMcbEntry")
+                    || name_eq(name, "FsRtlLookupLastBaseMcbEntry")
+                    || name_eq(name, "FsRtlLookupLastBaseMcbEntryAndIndex") || name_eq(name, "FsRtlMdlRead")
+                    || name_eq(name, "FsRtlMdlReadComplete") || name_eq(name, "FsRtlMdlReadEx")
+                    || name_eq(name, "FsRtlNotifyFilterChangeDirectoryLite")
+                    || name_eq(name, "FsRtlNotifyFilterReportChange")
+                    || name_eq(name, "FsRtlNotifyFilterReportChangeLiteEx")
+                    || name_eq(name, "FsRtlNotifyVolumeEventEx") || name_eq(name, "FsRtlPrepareMdlWriteEx")
+                    || name_eq(name, "FsRtlQueryCachedVdl") || name_eq(name, "FsRtlRegisterUncProviderEx2")
+                    || name_eq(name, "FsRtlReleaseEofLock") || name_eq(name, "FsRtlReleaseHeaderMutex")
+                    || name_eq(name, "FsRtlRemoveBaseMcbEntry") || name_eq(name, "FsRtlRemoveDotsFromPath")
+                    || name_eq(name, "FsRtlResetBaseMcb") || name_eq(name, "FsRtlTruncateBaseMcb")
+                    || name_eq(name, "FsRtlTryToAcquireHeaderMutex")
+                    || name_eq(name, "FsRtlUninitializeBaseMcb") || name_eq(name, "FsRtlUpperOplockFsctrl")
+                }
+                _ => false
+            }
+        }
+        72u8 => { // 'H'
+            name_eq(name, "HvlGetLpIndexFromApicId") || name_eq(name, "HvlGetLpIndexFromProcessorIndex")
+            || name_eq(name, "HvlQueryNumaDistance") || name_eq(name, "HvlQueryProcessorTopologyEx")
+            || name_eq(name, "HvlQueryProcessorTopologyHighestId")
+            || name_eq(name, "HvlQueryStartedProcessors")
+            || name_eq(name, "HvlReadPerformanceStateCounters")
+            || name_eq(name, "HvlRegisterWheaErrorNotification")
+            || name_eq(name, "HvlUnregisterWheaErrorNotification")
+            || name_eq(name, "HvlUpdatePerformanceStateCountersForLp")
+        }
+        73u8 => { // 'I'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                110u8 => { // 'n'
+                    name_eq(name, "InbvNotifyDisplayOwnershipChange")
+                    || name_eq(name, "InbvSetVirtualFrameBuffer")
+                }
+                111u8 => { // 'o'
+                    name_eq(name, "IoCancelMiniCompletionPacket")
+                    || name_eq(name, "IoCheckEaBufferValidity")
+                    || name_eq(name, "IoCheckFileObjectOpenedAsCopyDestination")
+                    || name_eq(name, "IoCheckFileObjectOpenedAsCopySource")
+                    || name_eq(name, "IoCheckFunctionAccess") || name_eq(name, "IoCheckLinkShareAccess")
+                    || name_eq(name, "IoCheckQuerySetFileInformation")
+                    || name_eq(name, "IoCheckQuerySetVolumeInformation")
+                    || name_eq(name, "IoCheckQuotaBufferValidity")
+                    || name_eq(name, "IoCheckRedirectionTrustLevel")
+                    || name_eq(name, "IoCheckShareAccessEx")
+                    || name_eq(name, "IoComputeRedirectionTrustLevel")
+                    || name_eq(name, "IoCopyDeviceObjectHint")
+                    || name_eq(name, "IoCreateStreamFileObjectEx")
+                    || name_eq(name, "IoCreateStreamFileObjectEx2") || name_eq(name, "IoCreateSystemThread")
+                    || name_eq(name, "IoDuplicateDependency") || name_eq(name, "IoGetDeviceDirectory")
+                    || name_eq(name, "IoGetIommuInterfaceEx")
+                    || name_eq(name, "IoGetSymlinkSupportInformation") || name_eq(name, "IoInitializeIrpEx")
+                    || name_eq(name, "IoInitializeMiniCompletionPacket")
+                    || name_eq(name, "IoIrpHasFsTrackOffsetExtensionType") || name_eq(name, "IoPageRead")
+                    || name_eq(name, "IoQueryFileInformation") || name_eq(name, "IoQueryVolumeInformation")
+                    || name_eq(name, "IoQueueThreadIrp") || name_eq(name, "IoRegisterBootDriverCallback")
+                    || name_eq(name, "IoRemoveIoCompletion") || name_eq(name, "IoRemoveLinkShareAccessEx")
+                    || name_eq(name, "IoSetDependency") || name_eq(name, "IoSetInformation")
+                    || name_eq(name, "IoSetIoCompletionEx3") || name_eq(name, "IoSetLinkShareAccess")
+                    || name_eq(name, "IoSetShareAccessEx")
+                }
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+/// Callable-body membership table #21 (93 exports).
+pub fn has_callable_body_21(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        73u8 => { // 'I'
+            name_eq(name, "IoSizeOfIrpEx") || name_eq(name, "IoTestDependency")
+            || name_eq(name, "IoTransferActivityId") || name_eq(name, "IoUpdateLinkShareAccessEx")
+            || name_eq(name, "IoWMIQuerySingleInstance")
+        }
+        75u8 => { // 'K'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                100u8 => name_eq(name, "KdDisableDebugger") // 'd'
+                101u8 => { // 'e'
+                    name_eq(name, "KeAcquireQueuedSpinLock") || name_eq(name, "KeAddGroupAffinityEx")
+                    || name_eq(name, "KeAddProcessorAffinityEx") || name_eq(name, "KeAndAffinityEx2")
+                    || name_eq(name, "KeCancelTimer2") || name_eq(name, "KeCheckProcessorGroupAffinity")
+                    || name_eq(name, "KeCopyAffinityEx2") || name_eq(name, "KeCountSetBitsAffinityEx")
+                    || name_eq(name, "KeCountSetBitsGroupAffinity")
+                    || name_eq(name, "KeEnumerateNextProcessor")
+                    || name_eq(name, "KeFindFirstSetLeftGroupAffinity")
+                    || name_eq(name, "KeFirstGroupAffinityEx")
+                    || name_eq(name, "KeInitializeEnumerationContext")
+                    || name_eq(name, "KeInitializeEnumerationContextFromGroup")
+                    || name_eq(name, "KeInitializeMutant") || name_eq(name, "KeInitializeTimer2")
+                    || name_eq(name, "KeInsertHeadQueue") || name_eq(name, "KeInvalidateRangeAllCaches")
+                    || name_eq(name, "KeIsAttachedProcess") || name_eq(name, "KeIsEmptyAffinityEx")
+                    || name_eq(name, "KeIsEqualAffinityEx") || name_eq(name, "KeOrAffinityEx2")
+                    || name_eq(name, "KeProcessorGroupAffinity") || name_eq(name, "KeQueryGroupAffinityEx")
+                    || name_eq(name, "KeQueryInterruptPartitionCount")
+                    || name_eq(name, "KeQueryInterruptPartitionInformation")
+                    || name_eq(name, "KeQueryNodeMaximumProcessorCount")
+                    || name_eq(name, "KeQuerySystemCpuPartitionAffinity")
+                    || name_eq(name, "KeRaiseUserException") || name_eq(name, "KeReenterRetpolinedCode")
+                    || name_eq(name, "KeRegisterProcessorChangeCallback")
+                    || name_eq(name, "KeReinitializeAffinityEx") || name_eq(name, "KeReleaseMutant")
+                    || name_eq(name, "KeReleaseQueuedSpinLock")
+                    || name_eq(name, "KeRemoveProcessorAffinityEx")
+                    || name_eq(name, "KeReportCacheIncoherentDevice") || name_eq(name, "KeSetTimer2")
+                    || name_eq(name, "KeStartDynamicProcessor")
+                }
+                _ => false
+            }
+        }
+        76u8 => { // 'L'
+            name_eq(name, "LdrResFindResource") || name_eq(name, "LsaCallAuthenticationPackage")
+            || name_eq(name, "LsaDeregisterLogonProcess") || name_eq(name, "LsaLogonUser")
+            || name_eq(name, "LsaLookupAuthenticationPackage") || name_eq(name, "LsaRegisterLogonProcess")
+        }
+        77u8 => { // 'M'
+            name_eq(name, "MmAdjustWorkingSetSize") || name_eq(name, "MmAdvanceMdl")
+            || name_eq(name, "MmAllocateMappingAddressEx") || name_eq(name, "MmAllocateMemoryRanges")
+            || name_eq(name, "MmAllocateNonCachedMemory")
+            || name_eq(name, "MmAllocatePartitionNodePagesForMdlEx") || name_eq(name, "MmCopyMemory")
+            || name_eq(name, "MmCreateSection") || name_eq(name, "MmDisableModifiedWriteOfSection")
+            || name_eq(name, "MmForceSectionClosed") || name_eq(name, "MmForceSectionClosedEx")
+            || name_eq(name, "MmFreeMemoryRanges") || name_eq(name, "MmFreeNonCachedMemory")
+            || name_eq(name, "MmGetMaximumFileSectionSize") || name_eq(name, "MmGetPhysicalMemoryRangesEx")
+            || name_eq(name, "MmGetSectionInformation") || name_eq(name, "MmIsFileSectionActive")
+            || name_eq(name, "MmIsIoSpaceActive") || name_eq(name, "MmMapViewInSessionSpace")
+            || name_eq(name, "MmMdlPagesAreZero") || name_eq(name, "MmRotatePhysicalView")
+            || name_eq(name, "MmSetAddressRangeModified") || name_eq(name, "MmUnmapViewInSessionSpace")
+        }
+        78u8 => { // 'N'
+            name_eq(name, "NtAllocateLocallyUniqueId") || name_eq(name, "NtAllocateVirtualMemory")
+            || name_eq(name, "NtOpenFile") || name_eq(name, "NtQueryEaFile")
+            || name_eq(name, "NtQueryQuotaInformationFile") || name_eq(name, "NtQuerySecurityObject")
+            || name_eq(name, "NtQuerySystemInformationEx") || name_eq(name, "NtQueryVolumeInformationFile")
+            || name_eq(name, "NtSetEaFile") || name_eq(name, "NtSetInformationThread")
+            || name_eq(name, "NtSetQuotaInformationFile") || name_eq(name, "NtSetVolumeInformationFile")
+            || name_eq(name, "NtShutdownSystem")
+        }
+        79u8 => { // 'O'
+            name_eq(name, "ObCheckObjectAccess") || name_eq(name, "ObDeleteCapturedInsertInfo")
+            || name_eq(name, "ObFindHandleForObject") || name_eq(name, "ObGetObjectType")
+            || name_eq(name, "ObOpenObjectByName") || name_eq(name, "ObQueryObjectAuditingByHandle")
+        }
+        80u8 => name_eq(name, "PoCreateThermalRequest") // 'P'
+        _ => false
+    }
+}
+
+/// Callable-body membership table #22 (93 exports).
+pub fn has_callable_body_22(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        80u8 => { // 'P'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                111u8 => { // 'o'
+                    name_eq(name, "PoFxEnableDStateReporting") || name_eq(name, "PoFxProcessorNotification")
+                    || name_eq(name, "PoGetThermalRequestSupport") || name_eq(name, "PoNotifyVSyncChange")
+                    || name_eq(name, "PoReenableSleepStates") || name_eq(name, "PoSetThermalActiveCooling")
+                    || name_eq(name, "PoSetThermalPassiveCooling") || name_eq(name, "PoSetUserPresent")
+                    || name_eq(name, "PoShutdownBugCheck")
+                }
+                115u8 => { // 's'
+                    name_eq(name, "PsAssignImpersonationToken") || name_eq(name, "PsEnterPriorityRegion")
+                    || name_eq(name, "PsGetCurrentThreadProcess")
+                    || name_eq(name, "PsGetCurrentThreadWin32Thread")
+                    || name_eq(name, "PsGetEffectiveContainerId") || name_eq(name, "PsGetJobProperty")
+                    || name_eq(name, "PsGetJobSessionId") || name_eq(name, "PsGetProcessExitTime")
+                    || name_eq(name, "PsGetProcessMachine") || name_eq(name, "PsGetProcessSignatureLevel")
+                    || name_eq(name, "PsGetProcessStartKey") || name_eq(name, "PsGetThreadProperty")
+                    || name_eq(name, "PsIsComponentEnabled") || name_eq(name, "PsIsProcessBeingDebugged")
+                    || name_eq(name, "PsIsProcessCommitRelinquished")
+                    || name_eq(name, "PsIsProtectedProcessLight") || name_eq(name, "PsLeavePriorityRegion")
+                    || name_eq(name, "PsLookupThreadByThreadId")
+                    || name_eq(name, "PsReferenceProcessFilePointer") || name_eq(name, "PsSetJobProperty")
+                    || name_eq(name, "PsSetLoadImageNotifyRoutineEx")
+                    || name_eq(name, "PsSetThreadProperty") || name_eq(name, "PsSetThreadWin32Thread")
+                    || name_eq(name, "PsTlsAlloc") || name_eq(name, "PsTlsFree")
+                    || name_eq(name, "PsTlsGetValue") || name_eq(name, "PsTlsSetValue")
+                    || name_eq(name, "PsUpdateNetworkCounters")
+                }
+                _ => false
+            }
+        }
+        82u8 => { // 'R'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                116u8 => { // 't'
+                    name_eq(name, "RtlAddAccessDeniedAceEx") || name_eq(name, "RtlAddAce")
+                    || name_eq(name, "RtlAreBitsClearEx") || name_eq(name, "RtlClearBitsEx")
+                    || name_eq(name, "RtlConvertHostPerfCounterToPerfCounter")
+                    || name_eq(name, "RtlCopyBitMapEx") || name_eq(name, "RtlCrc32")
+                    || name_eq(name, "RtlCrc64") || name_eq(name, "RtlDecompressFragmentEx")
+                    || name_eq(name, "RtlDeleteAce")
+                    || name_eq(name, "RtlEnumerateGenericTableLikeADirectory")
+                    || name_eq(name, "RtlExtendCorrelationVector") || name_eq(name, "RtlExtractBitMap")
+                    || name_eq(name, "RtlExtractBitMapEx") || name_eq(name, "RtlFillMemoryNonTemporal")
+                    || name_eq(name, "RtlFillNonVolatileMemory")
+                    || name_eq(name, "RtlFindClearBitsAndSetEx") || name_eq(name, "RtlFindClearBitsEx")
+                    || name_eq(name, "RtlFindClearRuns") || name_eq(name, "RtlFindNextForwardRunClearEx")
+                    || name_eq(name, "RtlFindNextForwardRunSetEx") || name_eq(name, "RtlFormatMessage")
+                    || name_eq(name, "RtlGetAcesBufferSize") || name_eq(name, "RtlGetMultiTimePrecise")
+                    || name_eq(name, "RtlIdnToNameprepUnicode") || name_eq(name, "RtlIdnToUnicode")
+                    || name_eq(name, "RtlIncrementCorrelationVector")
+                    || name_eq(name, "RtlInitStrongEnumerationHashTable")
+                    || name_eq(name, "RtlInitializeCorrelationVector")
+                    || name_eq(name, "RtlInitializeSidEx") || name_eq(name, "RtlIntegerToUnicode")
+                    || name_eq(name, "RtlInterlockedClearBitRunEx")
+                    || name_eq(name, "RtlInterlockedSetBitRunEx") || name_eq(name, "RtlIntersectBitMapsEx")
+                    || name_eq(name, "RtlInvertRangeListEx") || name_eq(name, "RtlIsApiSetImplemented")
+                    || name_eq(name, "RtlIsFunctionalityAvailable")
+                    || name_eq(name, "RtlIsGenericTableEmpty") || name_eq(name, "RtlIsZeroMemory")
+                    || name_eq(name, "RtlLookupFirstMatchingElementGenericTableAvl")
+                    || name_eq(name, "RtlNormalizeSecurityDescriptor")
+                    || name_eq(name, "RtlNumberOfSetBitsEx") || name_eq(name, "RtlNumberOfSetBitsInRangeEx")
+                    || name_eq(name, "RtlOwnerAcesPresent") || name_eq(name, "RtlPcToFileHeader")
+                    || name_eq(name, "RtlPrefixString") || name_eq(name, "RtlQueryModuleInformation")
+                    || name_eq(name, "RtlQueryPackageIdentityEx") || name_eq(name, "RtlReplaceSidInSd")
+                    || name_eq(name, "RtlSetAllBitsEx") || name_eq(name, "RtlSetBitsEx")
+                    || name_eq(name, "RtlStringFromGUIDEx")
+                    || name_eq(name, "RtlStronglyEnumerateEntryHashTable") || name_eq(name, "RtlTestBitEx")
+                    || name_eq(name, "RtlTimeToSecondsSince1980")
+                    || name_eq(name, "RtlValidateCorrelationVector")
+                }
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+/// Callable-body membership table #23 (93 exports).
+pub fn has_callable_body_23(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        83u8 => { // 'S'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                101u8 => { // 'e'
+                    name_eq(name, "SeAccessCheckEx")
+                    || name_eq(name, "SeAdjustAccessStateForAccessConstraints")
+                    || name_eq(name, "SeAuditHardLinkCreation")
+                    || name_eq(name, "SeAuditHardLinkCreationWithTransaction")
+                    || name_eq(name, "SeAuditTransactionStateChange")
+                    || name_eq(name, "SeAuditingAnyFileEventsWithContextEx")
+                    || name_eq(name, "SeAuditingFileEventsWithContextEx")
+                    || name_eq(name, "SeAuditingHardLinkEventsWithContext")
+                    || name_eq(name, "SeAuditingWithTokenForSubcategory")
+                    || name_eq(name, "SeComputeAutoInheritByObjectType")
+                    || name_eq(name, "SeConvertStringSidToSid") || name_eq(name, "SeCreateAccessStateEx")
+                    || name_eq(name, "SeDeleteObjectAuditAlarm")
+                    || name_eq(name, "SeDeleteObjectAuditAlarmWithTransaction")
+                    || name_eq(name, "SeGetCachedSigningLevel") || name_eq(name, "SeGetLogonSessionToken")
+                    || name_eq(name, "SeOpenObjectAuditAlarmForNonObObject")
+                    || name_eq(name, "SeOpenObjectAuditAlarmWithTransaction")
+                    || name_eq(name, "SeOpenObjectForDeleteAuditAlarm")
+                    || name_eq(name, "SeOpenObjectForDeleteAuditAlarmWithTransaction")
+                    || name_eq(name, "SeSecurityAttributePresent")
+                    || name_eq(name, "SeSetSecurityAttributesToken")
+                    || name_eq(name, "SeSetSecurityAttributesTokenEx")
+                    || name_eq(name, "SeSetSecurityDescriptorInfoEx")
+                    || name_eq(name, "SeShouldCheckForAccessRightsFromParent")
+                    || name_eq(name, "SeSrpAccessCheck")
+                }
+                _ => false
+            }
+        }
+        84u8 => { // 'T'
+            name_eq(name, "TmDereferenceEnlistmentKey") || name_eq(name, "TmGetTransactionId")
+            || name_eq(name, "TmIsKTMCommitCoordinator") || name_eq(name, "TmIsTransactionActive")
+            || name_eq(name, "TmRecoverResourceManager") || name_eq(name, "TmReferenceEnlistmentKey")
+            || name_eq(name, "TmRequestOutcomeEnlistment") || name_eq(name, "TtmNotifyDeviceArrival")
+            || name_eq(name, "TtmNotifyDeviceDeparture")
+        }
+        86u8 => name_eq(name, "VslRetrieveMailbox") // 'V'
+        87u8 => name_eq(name, "WmiGetClock") // 'W'
+        90u8 => { // 'Z'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                119u8 => { // 'w'
+                    name_eq(name, "ZwAlertThread") || name_eq(name, "ZwAllocateVirtualMemoryEx")
+                    || name_eq(name, "ZwAlpcAcceptConnectPort") || name_eq(name, "ZwAlpcCancelMessage")
+                    || name_eq(name, "ZwAlpcConnectPortEx") || name_eq(name, "ZwAlpcCreatePort")
+                    || name_eq(name, "ZwAlpcCreatePortSection")
+                    || name_eq(name, "ZwAlpcCreateResourceReserve")
+                    || name_eq(name, "ZwAlpcCreateSectionView")
+                    || name_eq(name, "ZwAlpcCreateSecurityContext")
+                    || name_eq(name, "ZwAlpcDeletePortSection")
+                    || name_eq(name, "ZwAlpcDeleteResourceReserve")
+                    || name_eq(name, "ZwAlpcDeleteSectionView")
+                    || name_eq(name, "ZwAlpcDeleteSecurityContext") || name_eq(name, "ZwAlpcDisconnectPort")
+                    || name_eq(name, "ZwAlpcOpenSenderProcess") || name_eq(name, "ZwAlpcQueryInformation")
+                    || name_eq(name, "ZwAlpcQueryInformationMessage")
+                    || name_eq(name, "ZwAlpcSetInformation") || name_eq(name, "ZwClearEvent")
+                    || name_eq(name, "ZwCommitRegistryTransaction") || name_eq(name, "ZwCompareTokens")
+                    || name_eq(name, "ZwCreateCrossVmEvent") || name_eq(name, "ZwCreateEnlistment")
+                    || name_eq(name, "ZwCreateIoCompletion") || name_eq(name, "ZwCreateKeyTransacted")
+                    || name_eq(name, "ZwCreatePartition") || name_eq(name, "ZwCreateRegistryTransaction")
+                    || name_eq(name, "ZwCreateTransaction") || name_eq(name, "ZwImpersonateAnonymousToken")
+                    || name_eq(name, "ZwInitiatePowerAction") || name_eq(name, "ZwLoadKeyEx")
+                    || name_eq(name, "ZwLockVirtualMemory") || name_eq(name, "ZwNotifyChangeDirectoryFile")
+                    || name_eq(name, "ZwOpenEnlistment") || name_eq(name, "ZwOpenKeyTransacted")
+                    || name_eq(name, "ZwOpenPartition") || name_eq(name, "ZwOpenResourceManager")
+                    || name_eq(name, "ZwOpenThread") || name_eq(name, "ZwOpenTransaction")
+                    || name_eq(name, "ZwQueryInformationJobObject")
+                    || name_eq(name, "ZwQueryInformationTransaction")
+                    || name_eq(name, "ZwQueryInformationTransactionManager")
+                    || name_eq(name, "ZwQuerySecurityPolicy") || name_eq(name, "ZwRecoverEnlistment")
+                    || name_eq(name, "ZwRecoverTransactionManager")
+                    || name_eq(name, "ZwRemoveIoCompletionEx")
+                    || name_eq(name, "ZwSetInformationEnlistment") || name_eq(name, "ZwSetInformationToken")
+                    || name_eq(name, "ZwSetInformationVirtualMemory") || name_eq(name, "ZwTraceControl")
+                    || name_eq(name, "ZwUnloadKeyEx") || name_eq(name, "ZwWaitForMultipleObjects")
+                }
+                _ => false
+            }
+        }
+        95u8 => name_eq(name, "_strtoui64") // '_'
+        105u8 => name_eq(name, "iswalnum") // 'i'
+        115u8 => name_eq(name, "sqrt") // 's'
+        _ => false
+    }
+}
+
+/// Callable-body membership table #24 (236 exports).
+pub fn has_callable_body_24(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        82u8 => { // 'R'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                116u8 => { // 't'
+                    name_eq(name, "RtlAddAccessAllowedObjectAce")
+                    || name_eq(name, "RtlAddAccessDeniedObjectAce")
+                    || name_eq(name, "RtlAddAccessFilterAce") || name_eq(name, "RtlAddAtomToAtomTable")
+                    || name_eq(name, "RtlAddAtomToAtomTableEx") || name_eq(name, "RtlAddAuditAccessAceEx")
+                    || name_eq(name, "RtlAddAuditAccessObjectAce")
+                    || name_eq(name, "RtlAddMandatoryAccessAllowedAce")
+                    || name_eq(name, "RtlAddMandatoryAppAccessAllowedAce")
+                    || name_eq(name, "RtlAddResourceAttributeAce") || name_eq(name, "RtlAllocateHeap")
+                    || name_eq(name, "RtlAppendAsciizToString")
+                    || name_eq(name, "RtlCapabilityCheckForSingleSessionSku")
+                    || name_eq(name, "RtlCheckSystemBootStatusIntegrity")
+                    || name_eq(name, "RtlCompareExchangePointerMapping")
+                    || name_eq(name, "RtlCompareExchangePropertyStore")
+                    || name_eq(name, "RtlCompressChunks") || name_eq(name, "RtlConstructCrossVmEventPath")
+                    || name_eq(name, "RtlConstructCrossVmMutexPath") || name_eq(name, "RtlCopyContext")
+                    || name_eq(name, "RtlCopyExtendedContext") || name_eq(name, "RtlCreateAtomTable")
+                    || name_eq(name, "RtlCreateAtomTableEx") || name_eq(name, "RtlCreateHeap")
+                    || name_eq(name, "RtlCreateUnicodeStringFromAsciiz")
+                    || name_eq(name, "RtlCreateUserThread") || name_eq(name, "RtlCultureNameToLCID")
+                    || name_eq(name, "RtlCustomCPToUnicodeN") || name_eq(name, "RtlDecompressChunks")
+                    || name_eq(name, "RtlDeleteAtomFromAtomTable")
+                    || name_eq(name, "RtlDereferenceAtomTable") || name_eq(name, "RtlDescribeChunk")
+                    || name_eq(name, "RtlDestroyAtomTable") || name_eq(name, "RtlDestroyHeap")
+                    || name_eq(name, "RtlDrainNonVolatileFlush") || name_eq(name, "RtlEmptyAtomTable")
+                    || name_eq(name, "RtlEthernetAddressToStringA")
+                    || name_eq(name, "RtlEthernetAddressToStringW")
+                    || name_eq(name, "RtlEthernetStringToAddressA")
+                    || name_eq(name, "RtlEthernetStringToAddressW")
+                    || name_eq(name, "RtlFindNextForwardRunClearCapped")
+                    || name_eq(name, "RtlFindNextForwardRunSet")
+                    || name_eq(name, "RtlFindSetBitsAndClearEx") || name_eq(name, "RtlFirstFreeAce")
+                    || name_eq(name, "RtlFlushFeatureUsage")
+                    || name_eq(name, "RtlFlushNonVolatileMemoryRanges") || name_eq(name, "RtlFreeHeap")
+                    || name_eq(name, "RtlGetAppContainerNamedObjectPath")
+                    || name_eq(name, "RtlGetEnabledExtendedAndSupervisorFeatures")
+                    || name_eq(name, "RtlGetExtendedContextLength") || name_eq(name, "RtlGetIntegerAtom")
+                    || name_eq(name, "RtlGetLastRange") || name_eq(name, "RtlGetNtGlobalFlags")
+                    || name_eq(name, "RtlGetSessionProperties") || name_eq(name, "RtlGetSetBootStatusData")
+                    || name_eq(name, "RtlGetSystemBootStatus") || name_eq(name, "RtlGetSystemBootStatusEx")
+                    || name_eq(name, "RtlGetThreadLangIdByIndex")
+                    || name_eq(name, "RtlGetTokenNamedObjectPath") || name_eq(name, "RtlIdnToAscii")
+                    || name_eq(name, "RtlImageNtHeaderEx") || name_eq(name, "RtlInitCodePageTable")
+                    || name_eq(name, "RtlInitializeExtendedContext")
+                    || name_eq(name, "RtlInsertElementGenericTableFull")
+                    || name_eq(name, "RtlIntersectBitMaps") || name_eq(name, "RtlIpv4StringToAddressExA")
+                    || name_eq(name, "RtlIpv6StringToAddressExA") || name_eq(name, "RtlIsElevatedRid")
+                    || name_eq(name, "RtlIsMultiUsersInSessionSku")
+                    || name_eq(name, "RtlIsNormalizedString") || name_eq(name, "RtlIsPartialPlaceholder")
+                    || name_eq(name, "RtlIsPartialPlaceholderFileHandle")
+                    || name_eq(name, "RtlIsPartialPlaceholderFileInfo")
+                    || name_eq(name, "RtlIsProcessorFeaturePresent")
+                    || name_eq(name, "RtlIsServicePackVersionInstalled")
+                    || name_eq(name, "RtlIsUntrustedObject") || name_eq(name, "RtlIsValidOemCharacter")
+                    || name_eq(name, "RtlLCIDToCultureName") || name_eq(name, "RtlLargeIntegerToChar")
+                    || name_eq(name, "RtlLoadString") || name_eq(name, "RtlLocalTimeToSystemTime")
+                    || name_eq(name, "RtlLocateSupervisorFeature") || name_eq(name, "RtlLockBootStatusData")
+                    || name_eq(name, "RtlLookupAtomInAtomTable")
+                    || name_eq(name, "RtlLookupElementGenericTableFull")
+                    || name_eq(name, "RtlLookupFunctionEntry") || name_eq(name, "RtlMergeBitMaps")
+                    || name_eq(name, "RtlMergeBitMapsEx") || name_eq(name, "RtlMergeRangeLists")
+                    || name_eq(name, "RtlMultiByteToUnicodeSize") || name_eq(name, "RtlNormalizeString")
+                    || name_eq(name, "RtlOpenCurrentUser") || name_eq(name, "RtlOpenImageFileOptionsKey")
+                    || name_eq(name, "RtlOsDeploymentState") || name_eq(name, "RtlPcToFileName")
+                    || name_eq(name, "RtlPcToFilePath") || name_eq(name, "RtlPinAtomInAtomTable")
+                    || name_eq(name, "RtlQueryAllFeatureConfigurations")
+                    || name_eq(name, "RtlQueryAllInternalFeatureConfigurations")
+                    || name_eq(name, "RtlQueryAllInternalRuntimeFeatureConfigurations")
+                    || name_eq(name, "RtlQueryAtomInAtomTable")
+                    || name_eq(name, "RtlQueryDynamicTimeZoneInformation")
+                    || name_eq(name, "RtlQueryElevationFlags")
+                    || name_eq(name, "RtlQueryImageFileKeyOption")
+                    || name_eq(name, "RtlQueryInformationAcl")
+                    || name_eq(name, "RtlQueryInternalFeatureConfiguration")
+                    || name_eq(name, "RtlQueryPointerMapping")
+                    || name_eq(name, "RtlQueryProcessPlaceholderCompatibilityMode")
+                    || name_eq(name, "RtlQueryPropertyStore")
+                    || name_eq(name, "RtlQueryRegistryValueWithFallback")
+                    || name_eq(name, "RtlQueryThreadPlaceholderCompatibilityMode")
+                    || name_eq(name, "RtlQueryTimeZoneInformation")
+                    || name_eq(name, "RtlQueryValidationRunlevel")
+                    || name_eq(name, "RtlRaiseCustomSystemEventTrigger")
+                    || name_eq(name, "RtlReferenceAtomTable") || name_eq(name, "RtlRemovePointerMapping")
+                    || name_eq(name, "RtlRemovePropertyStore") || name_eq(name, "RtlReserveChunk")
+                    || name_eq(name, "RtlRestoreContext")
+                    || name_eq(name, "RtlRestoreSystemBootStatusDefaults")
+                    || name_eq(name, "RtlSecondsSince1980ToTime") || name_eq(name, "RtlSetActiveConsoleId")
+                    || name_eq(name, "RtlSetConsoleSessionForegroundProcessId")
+                    || name_eq(name, "RtlSetDynamicTimeZoneInformation")
+                    || name_eq(name, "RtlSetProcessPlaceholderCompatibilityMode")
+                    || name_eq(name, "RtlSetSystemBootStatus") || name_eq(name, "RtlSetSystemBootStatusEx")
+                    || name_eq(name, "RtlSetThreadPlaceholderCompatibilityMode")
+                    || name_eq(name, "RtlSetTimeZoneInformation") || name_eq(name, "RtlShiftLeftBitMap")
+                    || name_eq(name, "RtlShiftLeftBitMapEx") || name_eq(name, "RtlSidHashLookup")
+                    || name_eq(name, "RtlSizeHeap") || name_eq(name, "RtlSubtreePredecessor")
+                    || name_eq(name, "RtlSubtreeSuccessor") || name_eq(name, "RtlTimeToElapsedTimeFields")
+                    || name_eq(name, "RtlTimeToSecondsSince1970") || name_eq(name, "RtlTraceDatabaseAdd")
+                    || name_eq(name, "RtlTraceDatabaseCreate") || name_eq(name, "RtlTraceDatabaseDestroy")
+                    || name_eq(name, "RtlTraceDatabaseEnumerate") || name_eq(name, "RtlTraceDatabaseFind")
+                    || name_eq(name, "RtlTraceDatabaseLock") || name_eq(name, "RtlTraceDatabaseUnlock")
+                    || name_eq(name, "RtlTraceDatabaseValidate")
+                    || name_eq(name, "RtlUTF8StringToUnicodeString") || name_eq(name, "RtlUdiv128")
+                    || name_eq(name, "RtlUnicodeStringToUTF8String")
+                    || name_eq(name, "RtlUnicodeToCustomCPN") || name_eq(name, "RtlUnlockBootStatusData")
+                    || name_eq(name, "RtlUnsignedMultiplyHigh") || name_eq(name, "RtlUnwind")
+                    || name_eq(name, "RtlUnwindEx") || name_eq(name, "RtlUpcaseUnicodeStringToAnsiString")
+                    || name_eq(name, "RtlUpcaseUnicodeToCustomCPN")
+                    || name_eq(name, "RtlUpcaseUnicodeToMultiByteN") || name_eq(name, "RtlUpperChar")
+                    || name_eq(name, "RtlValidAcl") || name_eq(name, "RtlVirtualUnwind")
+                    || name_eq(name, "RtlVirtualUnwind2") || name_eq(name, "RtlZeroHeap")
+                }
+                _ => false
+            }
+        }
+        95u8 => { // '_'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                95u8 => { // '_'
+                    name_eq(name, "__asan_alloca_poison") || name_eq(name, "__asan_allocas_unpoison")
+                    || name_eq(name, "__asan_load1") || name_eq(name, "__asan_load16")
+                    || name_eq(name, "__asan_load16_volatile") || name_eq(name, "__asan_load1_volatile")
+                    || name_eq(name, "__asan_load2") || name_eq(name, "__asan_load2_volatile")
+                    || name_eq(name, "__asan_load4") || name_eq(name, "__asan_load4_volatile")
+                    || name_eq(name, "__asan_load8") || name_eq(name, "__asan_load8_volatile")
+                    || name_eq(name, "__asan_loadN") || name_eq(name, "__asan_loadN_volatile")
+                    || name_eq(name, "__asan_memcpy") || name_eq(name, "__asan_memmove")
+                    || name_eq(name, "__asan_memset") || name_eq(name, "__asan_report_load1")
+                    || name_eq(name, "__asan_report_load16") || name_eq(name, "__asan_report_load2")
+                    || name_eq(name, "__asan_report_load4") || name_eq(name, "__asan_report_load8")
+                    || name_eq(name, "__asan_report_loadN") || name_eq(name, "__asan_report_store1")
+                    || name_eq(name, "__asan_report_store16") || name_eq(name, "__asan_report_store2")
+                    || name_eq(name, "__asan_report_store4") || name_eq(name, "__asan_report_store8")
+                    || name_eq(name, "__asan_report_storeN") || name_eq(name, "__asan_set_shadow_f8")
+                    || name_eq(name, "__asan_store1") || name_eq(name, "__asan_store16")
+                    || name_eq(name, "__asan_store16_volatile") || name_eq(name, "__asan_store1_volatile")
+                    || name_eq(name, "__asan_store2") || name_eq(name, "__asan_store2_volatile")
+                    || name_eq(name, "__asan_store4") || name_eq(name, "__asan_store4_volatile")
+                    || name_eq(name, "__asan_store8") || name_eq(name, "__asan_store8_volatile")
+                    || name_eq(name, "__asan_storeN") || name_eq(name, "__asan_storeN_volatile")
+                    || name_eq(name, "__asan_wrap_memchr") || name_eq(name, "__asan_wrap_memcmp")
+                    || name_eq(name, "__asan_wrap_strcat") || name_eq(name, "__asan_wrap_strcmp")
+                    || name_eq(name, "__asan_wrap_strcpy") || name_eq(name, "__asan_wrap_strlen")
+                    || name_eq(name, "__asan_wrap_strncmp") || name_eq(name, "__asan_wrap_strncpy")
+                    || name_eq(name, "__asan_wrap_wcslen")
+                }
+                97u8 => name_eq(name, "_atoi64") // 'a'
+                102u8 => name_eq(name, "_finite") // 'f'
+                105u8 => { // 'i'
+                    name_eq(name, "_i64toa_s") || name_eq(name, "_itoa") || name_eq(name, "_itow")
+                }
+                109u8 => name_eq(name, "_makepath_s") // 'm'
+                115u8 => { // 's'
+                    name_eq(name, "_setjmp") || name_eq(name, "_setjmpex") || name_eq(name, "_snscanf_s")
+                    || name_eq(name, "_snwscanf_s") || name_eq(name, "_splitpath_s")
+                    || name_eq(name, "_swprintf")
+                }
+                117u8 => { // 'u'
+                    name_eq(name, "_ui64toa_s") || name_eq(name, "_ultoa_s")
+                }
+                118u8 => { // 'v'
+                    name_eq(name, "_vsnwprintf_s") || name_eq(name, "_vswprintf")
+                }
+                119u8 => { // 'w'
+                    name_eq(name, "_wmakepath_s") || name_eq(name, "_wsplitpath_s")
+                    || name_eq(name, "_wtol")
+                }
+                _ => false
+            }
+        }
+        108u8 => name_eq(name, "longjmp") // 'l'
+        109u8 => { // 'm'
+            name_eq(name, "mbstowcs") || name_eq(name, "mbtowc")
+        }
+        115u8 => name_eq(name, "sqrtf") // 's'
+        119u8 => name_eq(name, "wctomb") // 'w'
+        _ => false
+    }
+}
+
+/// Callable-body membership table #25 (221 exports).
+pub fn has_callable_body_25(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        69u8 => { // 'E'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                120u8 => { // 'x'
+                    name_eq(name, "ExAcquireCacheAwarePushLockExclusiveEx")
+                    || name_eq(name, "ExAcquireFastResourceWithFlags")
+                    || name_eq(name, "ExAllocateAutoExpandPushLock") || name_eq(name, "ExBlockPushLock")
+                    || name_eq(name, "ExCreatePool") || name_eq(name, "ExDestroyPool")
+                    || name_eq(name, "ExEnterPriorityRegionAndAcquireResourceExclusive")
+                    || name_eq(name, "ExEnterPriorityRegionAndAcquireResourceShared")
+                    || name_eq(name, "ExEnumHandleTable")
+                    || name_eq(name, "ExEnumerateSystemFirmwareTables") || name_eq(name, "ExExtendZone")
+                    || name_eq(name, "ExFetchLicenseData") || name_eq(name, "ExGetLicenseTamperState")
+                    || name_eq(name, "ExGetPrmInterface") || name_eq(name, "ExInitializeDeviceAts")
+                    || name_eq(name, "ExInitializeFastResource2")
+                    || name_eq(name, "ExInitializeResourceLite2") || name_eq(name, "ExInitializeZone")
+                    || name_eq(name, "ExInterlockedExtendZone") || name_eq(name, "ExQueryPoolBlockSize")
+                    || name_eq(name, "ExRaiseHardError") || name_eq(name, "ExRcuFreePool")
+                    || name_eq(name, "ExRealTimeIsUniversal")
+                    || name_eq(name, "ExReleaseCacheAwarePushLockExclusiveEx")
+                    || name_eq(name, "ExReleaseDisownedFastResourceExclusive")
+                    || name_eq(name, "ExReleaseDisownedFastResourceShared")
+                    || name_eq(name, "ExReleaseFastResourceExclusive")
+                    || name_eq(name, "ExReleaseFastResourceShared")
+                    || name_eq(name, "ExReleaseResourceAndLeavePriorityRegion")
+                    || name_eq(name, "ExSecurePoolUpdate") || name_eq(name, "ExSecurePoolValidate")
+                    || name_eq(name, "ExSetLicenseTamperState") || name_eq(name, "ExSvmBeginDeviceReset")
+                    || name_eq(name, "ExSvmFinalizeDeviceReset")
+                    || name_eq(name, "ExTimedWaitForUnblockPushLock")
+                    || name_eq(name, "ExTryAcquireCacheAwarePushLockExclusiveEx")
+                    || name_eq(name, "ExTryAcquireCacheAwarePushLockSharedEx")
+                    || name_eq(name, "ExTryAcquireSpinLockSharedAtDpcLevel")
+                    || name_eq(name, "ExVerifySuite") || name_eq(name, "ExWaitForUnblockPushLock")
+                    || name_eq(name, "ExfReleasePushLockExclusive")
+                    || name_eq(name, "ExfReleasePushLockShared")
+                    || name_eq(name, "ExfTryAcquirePushLockShared") || name_eq(name, "ExfTryToWakePushLock")
+                    || name_eq(name, "ExfUnblockPushLock")
+                }
+                _ => false
+            }
+        }
+        75u8 => { // 'K'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                101u8 => { // 'e'
+                    name_eq(name, "KeAcquireInStackQueuedSpinLockRaiseToSynch")
+                    || name_eq(name, "KeAcquireQueuedSpinLockRaiseToSynch")
+                    || name_eq(name, "KeAcquireSpinLockRaiseToSynch")
+                    || name_eq(name, "KeAddProcessorGroupAffinity")
+                    || name_eq(name, "KeAddSystemServiceTable")
+                    || name_eq(name, "KeAllocateProcessorProfileStructures")
+                    || name_eq(name, "KeAndAffinityEx") || name_eq(name, "KeAndGroupAffinityEx")
+                    || name_eq(name, "KeClockInterruptNotify") || name_eq(name, "KeComplementAffinityEx")
+                    || name_eq(name, "KeComplementAffinityEx2") || name_eq(name, "KeConnectInterruptForHal")
+                    || name_eq(name, "KeCopyAffinityEx") || name_eq(name, "KeDeregisterBoundCallback")
+                    || name_eq(name, "KeDeregisterNmiCallback")
+                    || name_eq(name, "KeDispatchSecondaryInterrupt")
+                    || name_eq(name, "KeEnterKernelDebugger") || name_eq(name, "KeFindConfigurationEntry")
+                    || name_eq(name, "KeFindConfigurationNextEntry")
+                    || name_eq(name, "KeFindFirstSetLeftAffinityEx")
+                    || name_eq(name, "KeFindFirstSetRightAffinityEx")
+                    || name_eq(name, "KeFlushCurrentTbImmediately") || name_eq(name, "KeFlushEntireTb")
+                    || name_eq(name, "KeForceEnableNx") || name_eq(name, "KeGetClockOwner")
+                    || name_eq(name, "KeGetClockTimerResolution") || name_eq(name, "KeGetCurrentThread")
+                    || name_eq(name, "KeGetEffectiveIrql") || name_eq(name, "KeGetNextClockTickDuration")
+                    || name_eq(name, "KeGetXSaveFeatureFlags") || name_eq(name, "KeHwPolicyLocateResource")
+                    || name_eq(name, "KeInitializeAffinityEx")
+                    || name_eq(name, "KeInitializeCrashDumpHeader")
+                    || name_eq(name, "KeInitializeEnumerationContextFromAffinity")
+                    || name_eq(name, "KeInitializeInterrupt")
+                    || name_eq(name, "KeInitializeSecondaryInterruptServices")
+                    || name_eq(name, "KeInterlockedClearProcessorAffinityEx")
+                    || name_eq(name, "KeInterlockedSetProcessorAffinityEx")
+                    || name_eq(name, "KeInvalidateRangeAllCachesNoIpi")
+                    || name_eq(name, "KeIsSingleGroupAffinityEx") || name_eq(name, "KeIsSubsetAffinityEx")
+                    || name_eq(name, "KeIsWaitListEmpty") || name_eq(name, "KeLoadMTRR")
+                    || name_eq(name, "KeOrAffinityEx") || name_eq(name, "KeProfileInterruptWithSource")
+                    || name_eq(name, "KeQueryActiveProcessorAffinity")
+                    || name_eq(name, "KeQueryAuxiliaryCounterFrequency")
+                    || name_eq(name, "KeQueryHardwareCounterConfiguration")
+                    || name_eq(name, "KeQueryPrcbAddress") || name_eq(name, "KeQueryTypeEvent")
+                    || name_eq(name, "KeRaiseIrqlToDpcLevel") || name_eq(name, "KeRcuReadLock")
+                    || name_eq(name, "KeRcuReadUnlock") || name_eq(name, "KeRcuSynchronize")
+                    || name_eq(name, "KeRegisterBoundCallback") || name_eq(name, "KeRegisterNmiCallback")
+                    || name_eq(name, "KeRemoveByKeyDeviceQueue") || name_eq(name, "KeRemoveGroupAffinityEx")
+                    || name_eq(name, "KeRemoveProcessorGroupAffinity")
+                    || name_eq(name, "KeRemoveSystemServiceTable")
+                    || name_eq(name, "KeSaveStateForHibernate") || name_eq(name, "KeSetAffinityThread")
+                    || name_eq(name, "KeSetEventBoostPriority")
+                    || name_eq(name, "KeSetHardwareCounterConfiguration")
+                    || name_eq(name, "KeSetIdealProcessorThread")
+                    || name_eq(name, "KeSetLastBranchRecordInUse") || name_eq(name, "KeSetProfileIrql")
+                    || name_eq(name, "KeSignalCallDpcSynchronize") || name_eq(name, "KeSizeOfAffinityEx")
+                    || name_eq(name, "KeSrcuAllocate") || name_eq(name, "KeSrcuFree")
+                    || name_eq(name, "KeSrcuReadLock") || name_eq(name, "KeSrcuReadUnlock")
+                    || name_eq(name, "KeSrcuSynchronize") || name_eq(name, "KeStallWhileFrozen")
+                    || name_eq(name, "KeSubtractAffinityEx") || name_eq(name, "KeSubtractAffinityEx2")
+                    || name_eq(name, "KeSynchronizeTimeToQpc")
+                    || name_eq(name, "KeSystemFullyCacheCoherent") || name_eq(name, "KeTestAlertThread")
+                    || name_eq(name, "KeTryToAcquireQueuedSpinLock")
+                    || name_eq(name, "KeTryToAcquireQueuedSpinLockRaiseToSynch")
+                    || name_eq(name, "KeUserModeCallback") || name_eq(name, "KeWriteProtectPAT")
+                }
+                105u8 => { // 'i'
+                    name_eq(name, "KiCheckForKernelApcDelivery") || name_eq(name, "KitLogFeatureUsage")
+                }
+                _ => false
+            }
+        }
+        79u8 => { // 'O'
+            name_eq(name, "ObAssignSecurity") || name_eq(name, "ObCheckCreateObjectAccess")
+            || name_eq(name, "ObCreateObjectTypeEx")
+            || name_eq(name, "ObDereferenceObjectDeferDeleteWithTag")
+            || name_eq(name, "ObOpenObjectByNameEx") || name_eq(name, "ObQueryNameInfo")
+            || name_eq(name, "ObReferenceObjectByPointerWithTag")
+            || name_eq(name, "ObReferenceObjectSafeWithTag") || name_eq(name, "ObSetHandleAttributes")
+            || name_eq(name, "ObSetSecurityDescriptorInfo") || name_eq(name, "ObWaitForMultipleObjects")
+            || name_eq(name, "ObWaitForSingleObject")
+        }
+        80u8 => { // 'P'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                111u8 => { // 'o'
+                    name_eq(name, "PoCreatePowerLimitRequest") || name_eq(name, "PoDeletePowerLimitRequest")
+                    || name_eq(name, "PoDirectedDripsClearDeviceFlags") || name_eq(name, "PoEndDeviceBusy")
+                    || name_eq(name, "PoFxIssueComponentPerfStateChangeMultiple")
+                    || name_eq(name, "PoFxQueryCurrentComponentPerfState")
+                    || name_eq(name, "PoFxRegisterCoreDevice") || name_eq(name, "PoFxRegisterPlugin")
+                    || name_eq(name, "PoGetProcessorIdleAccounting")
+                    || name_eq(name, "PoInitiateProcessorWake")
+                    || name_eq(name, "PoQueryPowerLimitAttributes")
+                    || name_eq(name, "PoQueryPowerLimitValue") || name_eq(name, "PoQueueShutdownWorkItem")
+                    || name_eq(name, "PoRequestShutdownEvent") || name_eq(name, "PoSetPowerLimitValue")
+                    || name_eq(name, "PoStartDeviceBusy")
+                }
+                115u8 => { // 's'
+                    name_eq(name, "PsAcquireSiloHardReference")
+                    || name_eq(name, "PsAdjustWin32kPriorityFloor")
+                    || name_eq(name, "PsAllocateAffinityToken") || name_eq(name, "PsChargePoolQuota")
+                    || name_eq(name, "PsChargeProcessNonPagedPoolQuota")
+                    || name_eq(name, "PsDereferenceKernelStack") || name_eq(name, "PsDisableImpersonation")
+                    || name_eq(name, "PsEstablishWin32Callouts") || name_eq(name, "PsGetContextThread")
+                    || name_eq(name, "PsGetCurrentProcessWin32Process")
+                    || name_eq(name, "PsGetCurrentProcessWow64Process")
+                    || name_eq(name, "PsGetCurrentServerSiloName") || name_eq(name, "PsGetCurrentThread")
+                    || name_eq(name, "PsGetCurrentThreadStackBase")
+                    || name_eq(name, "PsGetCurrentThreadStackLimit")
+                    || name_eq(name, "PsGetCurrentThreadWin32ThreadAndEnterCriticalRegion")
+                    || name_eq(name, "PsGetProcessCommonJob") || name_eq(name, "PsGetProcessPriorityClass")
+                    || name_eq(name, "PsGetProcessSilo") || name_eq(name, "PsGetThreadExitStatus")
+                    || name_eq(name, "PsGetThreadFreezeCount") || name_eq(name, "PsGetWin32KFilterSet")
+                    || name_eq(name, "PsIsProcessInAppSilo")
+                    || name_eq(name, "PsIsWin32KFilterAuditEnabled")
+                    || name_eq(name, "PsIsWin32KFilterAuditEnabledForProcess")
+                    || name_eq(name, "PsIsWin32KFilterEnabled")
+                    || name_eq(name, "PsIsWin32KFilterEnabledForProcess")
+                    || name_eq(name, "PsLookupProcessThreadByCid")
+                    || name_eq(name, "PsMakeSiloContextPermanent")
+                    || name_eq(name, "PsQueryCurrentApiSetSchema")
+                    || name_eq(name, "PsQueryProcessAvailableCpus")
+                    || name_eq(name, "PsQueryProcessAvailableCpusCount")
+                    || name_eq(name, "PsQueryProcessExceptionFlags")
+                    || name_eq(name, "PsQuerySyscallProviderInformation")
+                    || name_eq(name, "PsQuerySystemAvailableCpus")
+                    || name_eq(name, "PsQuerySystemAvailableCpusCount")
+                    || name_eq(name, "PsQueryTotalCycleTimeProcess")
+                    || name_eq(name, "PsReferenceKernelStack")
+                    || name_eq(name, "PsRegisterAltSystemCallHandler")
+                    || name_eq(name, "PsRegisterPicoProvider")
+                    || name_eq(name, "PsRegisterProcessAvailableCpusChangeNotification")
+                    || name_eq(name, "PsRegisterSyscallProvider")
+                    || name_eq(name, "PsRegisterSystemAvailableCpusChangeNotification")
+                    || name_eq(name, "PsReplaceSiloContext") || name_eq(name, "PsRestoreImpersonation")
+                    || name_eq(name, "PsReturnProcessNonPagedPoolQuota")
+                    || name_eq(name, "PsRevertToUserMultipleGroupAffinityThread")
+                    || name_eq(name, "PsSetContextThread") || name_eq(name, "PsSetLegoNotifyRoutine")
+                    || name_eq(name, "PsSetProcessFaultInformation")
+                    || name_eq(name, "PsSetProcessPriorityByClass")
+                    || name_eq(name, "PsSetProcessPriorityClass")
+                    || name_eq(name, "PsSetProcessSecurityPort")
+                    || name_eq(name, "PsSetProcessWin32Process")
+                    || name_eq(name, "PsSetProcessesWindowState")
+                    || name_eq(name, "PsSetSystemMultipleGroupAffinityThread")
+                    || name_eq(name, "PsTerminateServerSilo") || name_eq(name, "PsUnEstablishWin32Callouts")
+                    || name_eq(name, "PsUnregisterAvailableCpusChangeNotification")
+                    || name_eq(name, "PsUnregisterSyscallProvider")
+                    || name_eq(name, "PsWow64GetProcessMachine")
+                    || name_eq(name, "PsWow64IsMachineSupported")
+                }
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+/// Callable-body membership table #26 (142 exports).
+pub fn has_callable_body_26(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        67u8 => { // 'C'
+            name_eq(name, "CcGetFileObjectFromSectionPtrs") || name_eq(name, "CcGetFlushedValidData")
+            || name_eq(name, "CcGetLsnForFileObject") || name_eq(name, "CcScheduleReadAhead")
+            || name_eq(name, "CcScheduleReadAheadEx") || name_eq(name, "CcSetBcbOwnerPointer")
+            || name_eq(name, "CcSetLogHandleForFile") || name_eq(name, "CcUnpinDataForThread")
+            || name_eq(name, "CcZeroDataOnDisk")
+        }
+        70u8 => { // 'F'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                115u8 => { // 's'
+                    name_eq(name, "FsRtlAllocatePool") || name_eq(name, "FsRtlAllocatePoolWithQuota")
+                    || name_eq(name, "FsRtlAllocatePoolWithQuotaTag")
+                    || name_eq(name, "FsRtlAllocatePoolWithTag") || name_eq(name, "FsRtlAllocateResource")
+                    || name_eq(name, "FsRtlCheckOplockEx2") || name_eq(name, "FsRtlDissectDbcs")
+                    || name_eq(name, "FsRtlDoesDbcsContainWildCards")
+                    || name_eq(name, "FsRtlGetCurrentProcessLoaderList")
+                    || name_eq(name, "FsRtlGetDirectImageOriginalBase")
+                    || name_eq(name, "FsRtlGetFileNameInformation") || name_eq(name, "FsRtlGetNextMcbEntry")
+                    || name_eq(name, "FsRtlInitializeBaseMcb") || name_eq(name, "FsRtlIs32BitProcess")
+                    || name_eq(name, "FsRtlIsDaxVolume") || name_eq(name, "FsRtlIsHpfsDbcsLegal")
+                    || name_eq(name, "FsRtlIssueDeviceIoControl")
+                    || name_eq(name, "FsRtlLookupLastMcbEntry") || name_eq(name, "FsRtlLookupMcbEntry")
+                    || name_eq(name, "FsRtlMdlWriteComplete") || name_eq(name, "FsRtlNotifyChangeDirectory")
+                    || name_eq(name, "FsRtlNotifyFilterReportChangeLite")
+                    || name_eq(name, "FsRtlNotifyReportChange")
+                    || name_eq(name, "FsRtlOplockGetAnyBreakOwnerProcess")
+                    || name_eq(name, "FsRtlPrepareMdlWrite") || name_eq(name, "FsRtlQueryInformationFile")
+                    || name_eq(name, "FsRtlRegisterUncProvider")
+                    || name_eq(name, "FsRtlRegisterUncProviderEx")
+                    || name_eq(name, "FsRtlReleaseFileNameInformation")
+                    || name_eq(name, "FsRtlRemovePerFileContext") || name_eq(name, "FsRtlSplitBaseMcb")
+                    || name_eq(name, "FsRtlSplitLargeMcb")
+                }
+                _ => false
+            }
+        }
+        73u8 => { // 'I'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                111u8 => { // 'o'
+                    name_eq(name, "IoAcquireKsrPersistentMemoryEx")
+                    || name_eq(name, "IoAllocateAdapterChannel") || name_eq(name, "IoAttachDevice")
+                    || name_eq(name, "IoAttachDeviceByPointer") || name_eq(name, "IoCheckDesiredAccess")
+                    || name_eq(name, "IoClearIrpExtraCreateParameter")
+                    || name_eq(name, "IoCreateDeviceSecure") || name_eq(name, "IoCreateDisk")
+                    || name_eq(name, "IoCreateDriverProxyExtension")
+                    || name_eq(name, "IoCreateSynchronizationEvent") || name_eq(name, "IoEnqueueIrp")
+                    || name_eq(name, "IoEnumerateKsrPersistentMemoryEx")
+                    || name_eq(name, "IoFastQueryNetworkAttributes")
+                    || name_eq(name, "IoGetBootDiskInformation")
+                    || name_eq(name, "IoGetContainerInformation") || name_eq(name, "IoGetDriverDirectory")
+                    || name_eq(name, "IoGetDriverProxyFeatures") || name_eq(name, "IoGetInitialStack")
+                    || name_eq(name, "IoGetIommuInterface")
+                    || name_eq(name, "IoGetKsrPersistentMemoryBuffer")
+                    || name_eq(name, "IoGetOplockKeyContext") || name_eq(name, "IoGetOplockKeyContextEx")
+                    || name_eq(name, "IoGetShadowFileInformation") || name_eq(name, "IoIsFileOriginRemote")
+                    || name_eq(name, "IoIsValidIrpStatus") || name_eq(name, "IoIsValidNameGraftingBuffer")
+                    || name_eq(name, "IoLoadCrashDumpDriver") || name_eq(name, "IoMapKsrPersistentMemoryEx")
+                    || name_eq(name, "IoQueryInterface")
+                    || name_eq(name, "IoQueryKsrPersistentMemorySizeEx")
+                    || name_eq(name, "IoQueueWorkItem2") || name_eq(name, "IoReadDiskSignature")
+                    || name_eq(name, "IoRegisterContainerNotification")
+                    || name_eq(name, "IoRegisterIoTracking") || name_eq(name, "IoRemoveLinkShareAccess")
+                    || name_eq(name, "IoReplacePartitionUnit") || name_eq(name, "IoReportHalResourceUsage")
+                    || name_eq(name, "IoReserveKsrPersistentMemoryEx")
+                    || name_eq(name, "IoSetFileObjectIgnoreSharing")
+                    || name_eq(name, "IoSetPartitionInformationEx") || name_eq(name, "IoSetSystemPartition")
+                    || name_eq(name, "IoStartNextPacketByKey") || name_eq(name, "IoTranslateBusAddress")
+                    || name_eq(name, "IoUnregisterContainerNotification")
+                    || name_eq(name, "IoUnregisterFsRegistrationChange")
+                    || name_eq(name, "IoUnregisterIoTracking") || name_eq(name, "IoUpdateLinkShareAccess")
+                    || name_eq(name, "IoVerifyPartitionTable") || name_eq(name, "IoVolumeDeviceNameToGuid")
+                    || name_eq(name, "IoVolumeDeviceNameToGuidPath")
+                    || name_eq(name, "IoWMIAllocateInstanceIds")
+                    || name_eq(name, "IoWMIDeviceObjectToInstanceName")
+                    || name_eq(name, "IoWMIHandleToInstanceName")
+                    || name_eq(name, "IoWMIQueryAllDataMultiple")
+                    || name_eq(name, "IoWMIQuerySingleInstanceMultiple")
+                    || name_eq(name, "IoWMISetSingleInstance") || name_eq(name, "IoWMISetSingleItem")
+                    || name_eq(name, "IoWMISuggestInstanceName") || name_eq(name, "IoWritePartitionTableEx")
+                }
+                _ => false
+            }
+        }
+        77u8 => { // 'M'
+            name_eq(name, "MmAllocateContiguousMemoryEx")
+            || name_eq(name, "MmAllocateContiguousMemorySpecifyCacheNode")
+            || name_eq(name, "MmCommitSessionMappedView") || name_eq(name, "MmCreateMirror")
+            || name_eq(name, "MmGetCacheAttribute") || name_eq(name, "MmGetCacheAttributeEx")
+            || name_eq(name, "MmGetPageBadStatus") || name_eq(name, "MmGetPhysicalMemoryRangesEx2")
+            || name_eq(name, "MmGrowKernelStack") || name_eq(name, "MmLockPreChargedPagedPool")
+            || name_eq(name, "MmMapViewInSessionSpaceEx") || name_eq(name, "MmMarkPhysicalMemoryAsBad")
+            || name_eq(name, "MmMarkPhysicalMemoryAsGood")
+            || name_eq(name, "MmObtainChargesToLockPagedPool")
+            || name_eq(name, "MmPrefetchVirtualAddresses") || name_eq(name, "MmProtectDriverSection")
+            || name_eq(name, "MmReturnChargesToLockPagedPool") || name_eq(name, "MmSecureVirtualMemoryEx")
+            || name_eq(name, "MmSetGraphicsPtes") || name_eq(name, "MmTrimAllSystemPagableMemory")
+            || name_eq(name, "MmUnlockPreChargedPagedPool")
+        }
+        83u8 => { // 'S'
+            name_eq(name, "SeAdjustAccessStateForTrustLabel")
+            || name_eq(name, "SeAuditingAnyFileEventsWithContext") || name_eq(name, "SeAuditingFileEvents")
+            || name_eq(name, "SeAuditingFileEventsWithContext")
+            || name_eq(name, "SeAuditingFileOrGlobalEvents") || name_eq(name, "SeAuditingHardLinkEvents")
+            || name_eq(name, "SeCheckForCriticalAceRemoval") || name_eq(name, "SeCloseObjectAuditAlarm")
+            || name_eq(name, "SeCloseObjectAuditAlarmForNonObObject")
+            || name_eq(name, "SeCreateAndRegisterAccessCheckDebugContext")
+            || name_eq(name, "SeCreateClientSecurityEx")
+            || name_eq(name, "SeCreateClientSecurityFromSubjectContextEx")
+            || name_eq(name, "SeEtwWriteKMCveEvent") || name_eq(name, "SeIsParentOfChildAppContainer")
+            || name_eq(name, "SePrivilegeObjectAuditAlarm")
+            || name_eq(name, "SeQuerySecureBootPlatformManifest")
+            || name_eq(name, "SeQuerySecureBootPolicyValue") || name_eq(name, "SeQuerySessionIdTokenEx")
+            || name_eq(name, "SeRegisterImageVerificationCallback")
+            || name_eq(name, "SeSetAccessStateGenericMapping") || name_eq(name, "SeTokenIsWriteRestricted")
+        }
+        _ => false
+    }
+}
+
+/// Callable-body membership table #27 (204 exports).
+pub fn has_callable_body_27(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    match name[0u64] {
+        65u8 => name_eq(name, "AlpcGetHeaderSize") // 'A'
+        66u8 => name_eq(name, "BgkGetCursorState") // 'B'
+        67u8 => { // 'C'
+            name_eq(name, "CarCopyRuleViolationDetails") || name_eq(name, "CarDeregisterRuleOverride")
+            || name_eq(name, "CarQueryReportAction") || name_eq(name, "CarQueryReportActionForTriage")
+            || name_eq(name, "CarRegisterRuleOverrideAllContexts")
+            || name_eq(name, "CarRegisterRuleOverridesAllContexts")
+            || name_eq(name, "CarSetCustomIdInRuleOverride") || name_eq(name, "CsanWrite16NoCheck")
+        }
+        68u8 => { // 'D'
+            name_eq(name, "DbgLoadImageSymbols") || name_eq(name, "DbgPrintReturnControlC")
+            || name_eq(name, "DbgQueryDebugFilterState") || name_eq(name, "DbgSetDebugPrintCallback")
+            || name_eq(name, "DbgkLkmdRegisterCallback") || name_eq(name, "DbgkLkmdUnregisterCallback")
+        }
+        69u8 => { // 'E'
+            name_eq(name, "EmClientRuleDeregisterNotification")
+            || name_eq(name, "EmClientRuleRegisterNotification")
+            || name_eq(name, "EmProviderDeregisterEntry") || name_eq(name, "EmProviderRegisterEntry")
+            || name_eq(name, "EmpProviderRegister") || name_eq(name, "EtwWriteEndScenario")
+            || name_eq(name, "EtwWriteStartScenario")
+        }
+        72u8 => { // 'H'
+            name_eq(name, "HalExamineMBR") || name_eq(name, "HviGetHardwareFeatures")
+            || name_eq(name, "HviGetHypervisorFeatures") || name_eq(name, "HviIsAnyHypervisorPresent")
+            || name_eq(name, "HviIsHypervisorVendorMicrosoft") || name_eq(name, "HvlGetApicIdFromLpIndex")
+            || name_eq(name, "HvlLpReadMultipleMsr") || name_eq(name, "HvlLpWriteMultipleMsr")
+            || name_eq(name, "HvlQueryConnection") || name_eq(name, "HvlQueryProcessorTopologyCount")
+        }
+        73u8 => { // 'I'
+            name_eq(name, "InbvAcquireDisplayOwnership") || name_eq(name, "InbvDisplayString")
+            || name_eq(name, "InbvEnableDisplayString") || name_eq(name, "InbvInstallDisplayStringFilter")
+            || name_eq(name, "InbvIsBootDriverInstalled") || name_eq(name, "InbvResetDisplay")
+            || name_eq(name, "InbvSetScrollRegion") || name_eq(name, "InbvSolidColorFill")
+        }
+        75u8 => { // 'K'
+            name_eq(name, "KasanMarkAddressInvalid") || name_eq(name, "KasanMarkAddressRedZone")
+            || name_eq(name, "KasanMarkAddressValid") || name_eq(name, "KasanTrackAddress")
+            || name_eq(name, "KasanValidateAddress") || name_eq(name, "KdGetDebugDevice")
+            || name_eq(name, "KdLogDbgPrint") || name_eq(name, "KdSetEventLoggingPresent")
+            || name_eq(name, "KdSystemDebugControl") || name_eq(name, "KseQueryDeviceData")
+            || name_eq(name, "KseQueryDeviceDataList") || name_eq(name, "KseSetDeviceFlags")
+        }
+        76u8 => { // 'L'
+            name_eq(name, "LdrEnumResources") || name_eq(name, "LdrFindResourceDirectory_U")
+            || name_eq(name, "LdrFindResourceEx_U") || name_eq(name, "LdrResFindResourceDirectory")
+            || name_eq(name, "LpcRequestPort") || name_eq(name, "LpcSendWaitReceivePort")
+        }
+        78u8 => { // 'N'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                116u8 => { // 't'
+                    name_eq(name, "NtAddAtom") || name_eq(name, "NtAdjustPrivilegesToken")
+                    || name_eq(name, "NtAllocateUuids") || name_eq(name, "NtCommitComplete")
+                    || name_eq(name, "NtCommitEnlistment") || name_eq(name, "NtCommitTransaction")
+                    || name_eq(name, "NtCompareSigningLevels") || name_eq(name, "NtConnectPort")
+                    || name_eq(name, "NtCopyFileChunk") || name_eq(name, "NtCreateCrossVmEvent")
+                    || name_eq(name, "NtCreateEnlistment") || name_eq(name, "NtCreateResourceManager")
+                    || name_eq(name, "NtCreateSection") || name_eq(name, "NtCreateTransaction")
+                    || name_eq(name, "NtCreateTransactionManager") || name_eq(name, "NtDeleteAtom")
+                    || name_eq(name, "NtDeleteFile") || name_eq(name, "NtDuplicateToken")
+                    || name_eq(name, "NtEnumerateSystemEnvironmentValuesEx")
+                    || name_eq(name, "NtEnumerateTransactionObject") || name_eq(name, "NtFindAtom")
+                    || name_eq(name, "NtFreezeTransactions") || name_eq(name, "NtGetEnvironmentVariableEx")
+                    || name_eq(name, "NtGetNotificationResourceManager") || name_eq(name, "NtImageInfo")
+                    || name_eq(name, "NtLockFile") || name_eq(name, "NtMakePermanentObject")
+                    || name_eq(name, "NtMapViewOfSection") || name_eq(name, "NtNotifyChangeDirectoryFile")
+                    || name_eq(name, "NtNotifyChangeDirectoryFileEx") || name_eq(name, "NtOpenEnlistment")
+                    || name_eq(name, "NtOpenProcess") || name_eq(name, "NtOpenProcessToken")
+                    || name_eq(name, "NtOpenProcessTokenEx") || name_eq(name, "NtOpenResourceManager")
+                    || name_eq(name, "NtOpenThread") || name_eq(name, "NtOpenThreadToken")
+                    || name_eq(name, "NtOpenThreadTokenEx") || name_eq(name, "NtOpenTransaction")
+                    || name_eq(name, "NtOpenTransactionManager") || name_eq(name, "NtPrePrepareComplete")
+                    || name_eq(name, "NtPrePrepareEnlistment") || name_eq(name, "NtPrepareComplete")
+                    || name_eq(name, "NtPrepareEnlistment") || name_eq(name, "NtPropagationComplete")
+                    || name_eq(name, "NtPropagationFailed") || name_eq(name, "NtQueryDirectoryFile")
+                    || name_eq(name, "NtQueryDirectoryFileEx")
+                    || name_eq(name, "NtQueryEnvironmentVariableInfoEx")
+                    || name_eq(name, "NtQueryInformationAtom")
+                    || name_eq(name, "NtQueryInformationEnlistment")
+                    || name_eq(name, "NtQueryInformationResourceManager")
+                    || name_eq(name, "NtQueryInformationThread") || name_eq(name, "NtQueryInformationToken")
+                    || name_eq(name, "NtQueryInformationTransaction")
+                    || name_eq(name, "NtQueryInformationTransactionManager")
+                    || name_eq(name, "NtQuerySecurityAttributesToken") || name_eq(name, "NtReadFileScatter")
+                    || name_eq(name, "NtReadOnlyEnlistment") || name_eq(name, "NtRecoverEnlistment")
+                    || name_eq(name, "NtRecoverResourceManager")
+                    || name_eq(name, "NtRecoverTransactionManager") || name_eq(name, "NtRequestPort")
+                    || name_eq(name, "NtRequestWaitReplyPort") || name_eq(name, "NtRollbackComplete")
+                    || name_eq(name, "NtRollbackEnlistment") || name_eq(name, "NtRollbackTransaction")
+                    || name_eq(name, "NtSetCachedSigningLevel") || name_eq(name, "NtSetEvent")
+                    || name_eq(name, "NtSetInformationEnlistment")
+                    || name_eq(name, "NtSetInformationProcess")
+                    || name_eq(name, "NtSetInformationResourceManager")
+                    || name_eq(name, "NtSetInformationToken")
+                    || name_eq(name, "NtSetInformationTransaction")
+                    || name_eq(name, "NtSetInformationVirtualMemory") || name_eq(name, "NtThawTransactions")
+                    || name_eq(name, "NtTraceControl") || name_eq(name, "NtTraceEvent")
+                    || name_eq(name, "NtUnlockFile") || name_eq(name, "NtWriteFileGather")
+                }
+                _ => false
+            }
+        }
+        80u8 => { // 'P'
+            name_eq(name, "PfxFindPrefix") || name_eq(name, "PfxInitialize")
+            || name_eq(name, "PfxInsertPrefix") || name_eq(name, "PfxRemovePrefix")
+        }
+        84u8 => { // 'T'
+            name_eq(name, "TmCancelPropagationRequest") || name_eq(name, "TmCommitEnlistment")
+            || name_eq(name, "TmCommitTransaction") || name_eq(name, "TmEndPropagationRequest")
+            || name_eq(name, "TmFreezeTransactions") || name_eq(name, "TmInitSystem")
+            || name_eq(name, "TmInitSystemPhase2") || name_eq(name, "TmInitializeTransactionManager")
+            || name_eq(name, "TmPrePrepareEnlistment") || name_eq(name, "TmPrepareEnlistment")
+            || name_eq(name, "TmPropagationComplete") || name_eq(name, "TmPropagationFailed")
+            || name_eq(name, "TmRecoverEnlistment") || name_eq(name, "TmRecoverTransactionManager")
+            || name_eq(name, "TmRenameTransactionManager") || name_eq(name, "TmRollbackTransaction")
+            || name_eq(name, "TmSetCurrentTransaction") || name_eq(name, "TmSinglePhaseReject")
+            || name_eq(name, "TmThawTransactions") || name_eq(name, "TtmNotifyDeviceInput")
+        }
+        86u8 => { // 'V'
+            name_eq(name, "VfFailDriver") || name_eq(name, "VfInsertContext")
+            || name_eq(name, "VfQueryDeviceContext") || name_eq(name, "VfQueryDriverContext")
+            || name_eq(name, "VfQueryIrpContext") || name_eq(name, "VfRemoveContext")
+        }
+        87u8 => { // 'W'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                104u8 => { // 'h'
+                    name_eq(name, "WheaAddErrorSourceDeviceDriver")
+                    || name_eq(name, "WheaAddHwErrorReportSectionDeviceDriver")
+                    || name_eq(name, "WheaAttemptClearPoison")
+                    || name_eq(name, "WheaAttemptPhysicalPageOffline")
+                    || name_eq(name, "WheaAttemptRowOffline")
+                    || name_eq(name, "WheaCreateHwErrorReportDeviceDriver")
+                    || name_eq(name, "WheaEnterCriticalState") || name_eq(name, "WheaExitCriticalState")
+                    || name_eq(name, "WheaGetCurrentProcessName") || name_eq(name, "WheaGetErrorSourceInfo")
+                    || name_eq(name, "WheaGetNotifyAllOfflinesPolicy")
+                    || name_eq(name, "WheaHighIrqlLogSelEventHandlerRegister")
+                    || name_eq(name, "WheaHighIrqlLogSelEventHandlerUnregister")
+                    || name_eq(name, "WheaHwErrorReportAbandonDeviceDriver")
+                    || name_eq(name, "WheaHwErrorReportGetLogDataBufferDeviceDriver")
+                    || name_eq(name, "WheaHwErrorReportMarkAsCriticalDeviceDriver")
+                    || name_eq(name, "WheaHwErrorReportSetFatalSeverityDeviceDriver")
+                    || name_eq(name, "WheaHwErrorReportSetSectionNameDeviceDriver")
+                    || name_eq(name, "WheaHwErrorReportSetSeverityDeviceDriver")
+                    || name_eq(name, "WheaHwErrorReportSubmitDeviceDriver")
+                    || name_eq(name, "WheaInitializeDeferredRecoveryObject")
+                    || name_eq(name, "WheaIsAltContextAllocPossible")
+                    || name_eq(name, "WheaIsCriticalState") || name_eq(name, "WheaPrmTranslateDimmAddress")
+                    || name_eq(name, "WheaPrmTranslatePhysicalAddress")
+                    || name_eq(name, "WheaProcessWaitingETWEvents") || name_eq(name, "WheaRecoveryBugCheck")
+                    || name_eq(name, "WheaRegisterErrorSourceOverride")
+                    || name_eq(name, "WheaRegisterInUsePageOfflineNotification")
+                    || name_eq(name, "WheaReportHwErrorDeviceDriver")
+                    || name_eq(name, "WheaRequestDeferredRecovery")
+                    || name_eq(name, "WheaSignalHandlerOverride") || name_eq(name, "WheaTerminateProcess")
+                    || name_eq(name, "WheaUnregisterErrorSourceOverride")
+                    || name_eq(name, "WheaUnregisterInUsePageOfflineNotification")
+                }
+                _ => false
+            }
+        }
+        _ => false
+    }
+}

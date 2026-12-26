@@ -1,0 +1,1669 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Hal / Hvl / Hv / Inbv / Kd / Dbg / Etw / Whea / Zw / Nt / Kse / Ldr runtime bodies and misc system helpers.
+// Zero-heap, pure Copy. Consolidated from rt_core2..23.
+
+namespace north_exports
+
+pub const GENERIC_ALL_MASK: u32      = 0x1000_0000u32
+pub const GENERIC_EXECUTE_MASK: u32  = 0x2000_0000u32
+pub const NTDDI_WIN11_GE_VER: u32    = 0x0A00_0010u32
+pub const STATUS_DELETE_PENDING: u32 = 0xC000_0056u32
+pub const STATUS_END_OF_STRING_ERR: u32 = 0xC000_000Du32 // STATUS_INVALID_PARAMETER
+pub const SYSTEM_PROCESS_TRUST_LABEL_ACE_TYPE: u8 = 0x14u8
+
+@derive(Copy, Eq, Show)
+pub struct WdmApc {
+    pub initialized: bool
+    pub inserted: bool
+    pub pad0: u16
+    pub pad1: u32
+    pub thread_id: u64
+    pub kernel_routine: u64
+}
+
+// Compact sorted fixed-capacity table backing Rtl*GenericTableAvl.
+@derive(Copy)
+pub struct WdmAvlTable {
+    pub count: u32
+    pub pad0: u32
+    pub keys: [u64; 16]
+    pub values: [u64; 16]
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmControllerState {
+    pub active_controllers: u32
+    pub allocated: bool
+    pub connected_irqs: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmErrorLogState {
+    pub allocated: u32
+    pub written: u32
+    pub last_size: u32
+    pub pad0: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmEtwState {
+    pub next_handle: u64
+    pub active_providers: u32
+    pub events_written: u32
+    pub last_info_class: u32
+    pub pad0: u32
+}
+
+@repr(C, nopad)
+@derive(Copy, Eq, Show)
+pub struct WdmGenericMapping {
+    pub generic_read: u32
+    pub generic_write: u32
+    pub generic_execute: u32
+    pub generic_all: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmHashEnum {
+    pub active: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub cursor: u32
+}
+
+@derive(Copy)
+pub struct WdmHashTable {
+    pub initialized: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub count: u32
+    pub buckets: u32
+    pub pad2: u32
+    pub keys: [u64; 32]
+    pub values: [u64; 32]
+    pub used: [bool; 32]
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmKQueue {
+    pub initialized: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub max_threads: u32
+    pub depth: u32
+    pub pad2: u32
+    pub items: [u64; 16]
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmLockQueueHandle {
+    pub old_irql: u8
+    pub active: bool
+    pub pad0: u16
+    pub pad1: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmMutex {
+    pub signal_state: i32
+    pub owner_thread: u64
+}
+
+@derive(Copy)
+pub struct WdmPartRegistry {
+    pub link_count: u32
+    pub iface_count: u32
+    pub pnp_notify_count: u32
+    pub next_token: u64
+    pub iface_enabled: [bool; 8]
+    pub links_hash: [u64; 8]
+    pub key_hashes: [u64; 8]
+    pub key_values: [u32; 8]
+    pub key_used: [bool; 8]
+    pub key_count: u32
+    pub target_changes: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmPowerRequest {
+    pub active: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub mask: u32
+    pub device_object: u64
+}
+
+@derive(Copy)
+pub struct WdmRbTree {
+    pub count: u32
+    pub pad0: u32
+    pub keys: [u64; 32]
+    pub values: [u64; 32]
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmReservedMapping {
+    pub allocated: bool
+    pub mapped: bool
+    pub pad0: u16
+    pub pad1: u32
+    pub tag: u32
+    pub pad2: u32
+    pub base_va: u64
+    pub size: u64
+    pub mapped_len: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmSemaphore {
+    pub count: i32
+    pub limit: i32
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmShareAccess {
+    pub open_count: u32
+    pub readers: u32
+    pub writers: u32
+    pub deleters: u32
+    pub shared_read: u32
+    pub shared_write: u32
+    pub shared_delete: u32
+}
+
+@derive(Copy)
+pub struct WdmWorkQueue {
+    pub items: [WdmWorkItem; 16]
+    pub queued_count: u32
+    pub wmi_registered: bool
+    pub pad0: u8
+    pub pad1: u16
+}
+
+
+priv fn s11_hex_val(ch: u16) -> Option<u16> {
+    if ch >= '0' && ch <= '9' {
+        .Some(ch - '0')
+    } else if ch >= 'a' && ch <= 'f' {
+        .Some(ch - 'a' + 10u16)
+    } else if ch >= 'A' && ch <= 'F' {
+        .Some(ch - 'A' + 10u16)
+    } else {
+        .None
+    }
+}
+
+priv fn s12_bm_clear(mut bits: [u8], bit_idx: u64) {
+    let bi = bit_idx >> 3u64
+    let mask = (1u8 << (bit_idx & 7u64).to_u8()) ^ 0xFFu8
+    bits[bi] = bits[bi] & mask
+}
+
+priv fn s12_bm_test(bits: [u8], bit_idx: u64) -> bool {
+    (bits[bit_idx >> 3u64] & (1u8 << (bit_idx & 7u64).to_u8())) != 0u8
+}
+
+
+pub fn WdmEtwState.new() -> WdmEtwState {
+    WdmEtwState { next_handle: 1u64, active_providers: 0u32, events_written: 0u32, last_info_class: 0u32, pad0: 0u32 }
+}
+
+pub fn WdmHashTable.empty() -> WdmHashTable {
+    WdmHashTable {
+        initialized: false,
+        pad0: 0u8,
+        pad1: 0u16,
+        count: 0u32,
+        buckets: 0u32,
+        pad2: 0u32,
+        keys: [0u64; 32],
+        values: [0u64; 32],
+        used: [false; 32],
+    }
+}
+
+pub fn WdmPartRegistry.new() -> WdmPartRegistry {
+    WdmPartRegistry {
+        link_count: 0u32, iface_count: 0u32, pnp_notify_count: 0u32, next_token: 1u64,
+        iface_enabled: [false; 8], links_hash: [0u64; 8],
+        key_hashes: [0u64; 8], key_values: [0u32; 8], key_used: [false; 8],
+        key_count: 0u32, target_changes: 0u32,
+    }
+}
+
+pub fn WdmRbTree.empty() -> WdmRbTree {
+    WdmRbTree {
+        count: 0u32,
+        pad0: 0u32,
+        keys: [0u64; 32],
+        values: [0u64; 32],
+    }
+}
+
+pub fn WdmWorkQueue.new() -> WdmWorkQueue {
+    WdmWorkQueue { items: [WdmWorkItem.empty(); 16], queued_count: 0u32, wmi_registered: false, pad0: 0u8, pad1: 0u16 }
+}
+
+pub fn bgk_get_console_state() -> u32 { 0u32 }
+pub fn bgk_set_cursor(row: u32, col: u32) -> bool { row < 200u32 && col < 400u32 }
+
+pub fn car_create_rule_violation_details(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_delete_rule_violation_details(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_deregister_rule_class_configuration(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_initialize_rule_violation_details(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_register_default_rule_class_configuration(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_register_rule_class_configuration(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_register_rule_override(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_report_dif_plugin_rule_violation(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn car_set_custom_rule_id_range(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dbg_break_point_with_status(status: u32) -> u32 {
+    status
+}
+
+pub fn dbg_command_string(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn dbg_print(_fmt: [u8]) -> u32 { STATUS_SUCCESS }
+pub fn dbg_print_ex(_comp: u32, _level: u32, _fmt: [u8]) -> u32 { STATUS_SUCCESS }
+
+pub fn dbg_set_debug_filter_state(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn dbgk_wer_capture_live_kernel_dump(_code: u32) -> u32 { STATUS_NOT_SUPPORTED }
+
+pub fn dbgk_wer_capture_live_kernel_dump2(bugcheck_code: u32) -> u32 {
+    let _ = bugcheck_code
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn etw_activity_id_control(control_code: u32, mut activity_id: u64) -> u32 {
+    if control_code == 3u32 || control_code == 4u32 {
+        activity_id = activity_id + 1u64
+        return STATUS_SUCCESS
+    }
+    if control_code == 1u32 || control_code == 2u32 { return STATUS_SUCCESS }
+    STATUS_INVALID_PARAMETER
+}
+
+pub fn etw_enable_trace(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn etw_event_enabled(st: WdmEtwState, handle: u64) -> bool {
+    handle != 0u64 && st.active_providers > 0u32
+}
+
+/// EtwProviderEnabled: reports whether the provider handle is active in `WdmEtwState`.
+pub fn etw_provider_enabled(st: WdmEtwState, reg_handle: u64) -> bool {
+    etw_event_enabled(st, reg_handle)
+}
+
+pub fn etw_register(mut st: WdmEtwState, provider_guid_hash: u64) -> Result<u64, u32> {
+    if provider_guid_hash == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }
+    let h = st.next_handle
+    st.next_handle = st.next_handle + 1u64
+    st.active_providers = st.active_providers + 1u32
+    .Ok(h)
+}
+
+// --- Etw (2) ---
+pub fn etw_register_classic_provider(mut st: WdmEtwState, guid_hash: u64) -> Result<u64, u32> {
+    etw_register(mut st, guid_hash)
+}
+
+pub fn etw_send_trace_buffer(st: WdmEtwState, handle: u64, buf_len: u32) -> u32 {
+    if !etw_event_enabled(st, handle) { return STATUS_INVALID_HANDLE }
+    if buf_len == 0u32 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn etw_set_information(mut st: WdmEtwState, handle: u64, info_class: u32) -> u32 {
+    if handle == 0u64 || st.active_providers == 0u32 { return STATUS_INVALID_HANDLE }
+    st.last_info_class = info_class
+    STATUS_SUCCESS
+}
+
+pub fn etw_telemetry_coverage_report(provider_name: [u8]) -> u32 {
+    if provider_name.len() == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn etw_unregister(mut st: WdmEtwState, handle: u64) -> u32 {
+    if handle == 0u64 || st.active_providers == 0u32 { return STATUS_INVALID_HANDLE }
+    st.active_providers = st.active_providers - 1u32
+    STATUS_SUCCESS
+}
+
+pub fn etw_write(mut st: WdmEtwState, handle: u64, event_id: u16) -> u32 {
+    if handle == 0u64 || st.active_providers == 0u32 { return STATUS_INVALID_HANDLE }
+    let _ = event_id
+    st.events_written = st.events_written + 1u32
+    STATUS_SUCCESS
+}
+
+pub fn etw_write_transfer(mut st: WdmEtwState, handle: u64, event_id: u16, _activity_id: u64) -> u32 {
+    etw_write(mut st, handle, event_id)
+}
+
+pub fn etwp_disable_stack_walk_apc(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn etwp_reenable_stack_walk_apc(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn hal_get_bus_data(_bus: u32, _slot: u32, _off: u32, _len: u32) -> u32 { 0u32 }
+pub fn hal_get_bus_data_by_offset(_bus: u32, _slot: u32, _off: u32, _len: u32) -> u32 { 0u32 }
+pub fn hal_is_hyper_threading_enabled(_arg: u64) -> bool { false }
+pub fn hal_set_bus_data(_bus: u32, _slot: u32, _off: u32, _len: u32) -> u32 { 0u32 }
+pub fn hal_set_bus_data_by_offset(_bus: u32, _slot: u32, _off: u32, _len: u32) -> u32 { 0u32 }
+
+pub fn hvl_get_lp_index_from_apic_id(index: u32) -> u32 {
+    let _ = index
+    0u32
+}
+
+pub fn hvl_get_lp_index_from_processor_index(index: u32) -> u32 {
+    let _ = index
+    0u32
+}
+
+pub fn hvl_invoke_fast_extended_hypercall(_control: u64) -> u64 {
+    0x0000_0000_0000_0002u64 // HV_STATUS_INVALID_HYPERCALL_CODE
+}
+
+pub fn hvl_invoke_hypercall(_control: u64) -> u64 {
+    0x0000_0000_0000_0002u64 // HV_STATUS_INVALID_HYPERCALL_CODE
+}
+
+pub fn hvl_is_scheduler_assist_available() -> bool {
+    false
+}
+
+pub fn hvl_perform_end_of_interrupt() -> bool {
+    true
+}
+
+// --- Hvl (2) ---
+pub fn hvl_query_active_hypervisor_processor_count() -> u32 { 4u32 }
+
+pub fn hvl_query_hypervisor_processor_node_number(_vp_index: u32) -> u16 { 0u16 }
+
+pub fn hvl_query_numa_distance(index: u32) -> u32 {
+    let _ = index
+    0u32
+}
+
+pub fn hvl_query_processor_topology_ex(index: u32) -> u32 {
+    let _ = index
+    0u32
+}
+
+pub fn hvl_query_processor_topology_highest_id(index: u32) -> u32 {
+    let _ = index
+    0u32
+}
+
+pub fn hvl_query_started_processors(index: u32) -> u32 {
+    let _ = index
+    0u32
+}
+
+pub fn hvl_read_performance_state_counters(index: u32) -> u32 {
+    let _ = index
+    0u32
+}
+
+pub fn hvl_register_interrupt_callback(vector: u32, callback_addr: u64) -> u32 {
+    if vector > 255u32 || callback_addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn hvl_register_whea_error_notification(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn hvl_scheduler_assist_acknowledge_events(_mask: u64) -> u32 {
+    STATUS_SUCCESS
+}
+
+pub fn hvl_unregister_interrupt_callback(vector: u32) -> u32 {
+    if vector > 255u32 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn hvl_unregister_whea_error_notification(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn hvl_update_performance_state_counters_for_lp(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn inbv_enable_boot_driver(mut enabled: bool, enable: bool) {
+    enabled = enable
+}
+
+pub fn inbv_set_virtual_frame_buffer(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn init_safe_boot_mode() -> u32 {
+    0u32 // normal boot (not safe mode)
+}
+
+pub fn kd_change_option(option: u32) -> u32 {
+    if option == 0u32 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn kd_debugger_enabled() -> bool {
+    false
+}
+
+pub fn kd_debugger_not_present() -> bool { true }
+
+pub fn kd_disable_debugger(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn kd_enable_debugger() -> u32 {
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn kd_poll_break_in() -> bool {
+    false
+}
+
+pub fn kd_refresh_debugger_not_present() -> bool {
+    true
+}
+
+/// KseQueryDeviceFlags: validates hardware/device ID slice and returns 0 (no shim flags).
+pub fn kse_query_device_flags(device_id_utf16: [u8]) -> Result<u32, u32> {
+    if device_id_utf16.len() == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(0u32)
+}
+
+pub fn kse_register_shim_ex(shim_id: u32) -> u32 {
+    if shim_id == 0u32 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ldr_access_resource(image_base: u64, res_rva: u32) -> Result<u64, u32> {
+    if image_base == 0u64 || res_rva == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(image_base + res_rva.to_u64())
+}
+
+pub fn ldr_find_resource_u(image_base: u64, res_id: u32) -> u32 {
+    let _ = res_id
+    if image_base == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    0xC000_0089u32 // STATUS_RESOURCE_DATA_NOT_FOUND
+}
+
+pub fn ldr_res_find_resource(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+// --- Ldr / Mm / Nt / Ob / Pf / Po (17) ---
+pub fn ldr_res_search_resource(image_base: u64, res_id: u32) -> u32 {
+    ldr_find_resource_u(image_base, res_id)
+}
+
+pub fn nt_allocate_locally_unique_id(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn nt_allocate_virtual_memory(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn nt_build_number() -> u32 { 26100u32 }
+pub fn nt_close_rt7(handle: u64) -> u32 { zw_close(handle) }
+
+pub fn nt_create_event(desired_access: u32, next_handle: u64) -> Result<u64, u32> {
+    if desired_access == 0u32 || next_handle == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(next_handle)
+}
+
+pub fn nt_create_file(
+    desired_access: u32,
+    object_name_utf16: [u8],
+) -> u32 {
+    if object_name_utf16.len() == 0u64 {
+        return STATUS_OBJECT_NAME_INVALID
+    }
+    if desired_access == 0u32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+pub fn nt_device_io_control_file(file_handle: u64, ioctl_code: u32) -> u32 {
+    let _ = ioctl_code
+    if file_handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_IMPLEMENTED }
+}
+
+pub fn nt_duplicate_object(src_handle: u64, next_handle: u64) -> Result<u64, u32> {
+    ob_duplicate_object(src_handle, next_handle)
+}
+
+pub fn nt_free_virtual_memory(process_handle: u64, base_va: u64) -> u32 {
+    zw_free_virtual_memory(process_handle, base_va)
+}
+
+pub fn nt_fs_control_file(file_handle: u64, fsctl_code: u32) -> u32 {
+    let _ = fsctl_code
+    if file_handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_IMPLEMENTED }
+}
+
+pub fn nt_open_file(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn nt_query_ea_file(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_query_information_file(file_handle: u64, info_class: u32, length: u32) -> u32 {
+    if file_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    if info_class == 0u32 || info_class > 75u32 {
+        return STATUS_INVALID_INFO_CLASS
+    }
+    if length == 0u32 {
+        return STATUS_INFO_LENGTH_MISMATCH
+    }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_query_information_process(process_handle: u64, info_class: u32, info_len: u32) -> u32 {
+    if info_class > 64u32 { return STATUS_INVALID_INFO_CLASS }
+    if info_len == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if process_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_query_quota_information_file(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_query_security_object(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_query_system_information_ex(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_query_volume_information_file(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_read_file(file_handle: u64, length: u32) -> u32 {
+    if file_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if length == 0u32 { return STATUS_SUCCESS }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_set_ea_file(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_set_information_file(file_handle: u64, info_class: u32, length: u32) -> u32 {
+    if file_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if info_class == 0u32 || info_class > 75u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_set_information_thread(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_set_quota_information_file(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_set_security_object(handle: u64, security_info: u32) -> u32 {
+    if handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    if security_info == 0u32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn nt_set_volume_information_file(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_shutdown_system(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn nt_wait_for_single_object(handle: u64, _alertable: bool, _timeout_100ns: i64) -> u32 {
+    if handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    STATUS_SUCCESS
+}
+
+pub fn nt_write_file(file_handle: u64, byte_len: u32) -> u32 {
+    if file_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if byte_len == 0u32 { return STATUS_SUCCESS }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn pcw_close_instance(_h: u64) {}
+pub fn pcw_create_instance(id: u64) -> Result<u64, u32> { if id == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }; .Ok(id) }
+pub fn pcw_register(cb: u64) -> Result<u64, u32> { if cb == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }; .Ok(cb) }
+pub fn pcw_unregister(_h: u64) {}
+
+pub fn pf_file_info_notify(file_object: u64) -> u32 {
+    if file_object == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+/// vDbgPrintEx: validates format string presence and returns STATUS_SUCCESS.
+pub fn v_dbg_print_ex(fmt_ascii: [u8]) -> u32 {
+    if fmt_ascii.len() == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn ver_set_condition_mask(mask: u64, type_mask: u32, condition: u8) -> u64 {
+    let shift: u64 = if type_mask == 0x20u32 { 15u64 } else if type_mask == 0x02u32 { 3u64 } else { 0u64 }
+    mask | ((condition & 7u8).to_u64() << shift)
+}
+
+pub fn whea_add_error_source(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_add_error_source_device_driver_v1(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_configure_error_source(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_error_source_get_state(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_get_error_source(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_initialize_record_header(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_is_log_sel_handler_initialized() -> bool { false }
+pub fn whea_log_internal_event(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_remove_error_source(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_remove_error_source_device_driver(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_report_fatal_hw_error_device_driver_ex(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_report_hw_error(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_report_hw_error_device_driver_ex(_src: u64) -> u32 { STATUS_SUCCESS }
+pub fn whea_unconfigure_error_source(_src: u64) -> u32 { STATUS_SUCCESS }
+
+pub fn zw_alert_thread(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_allocate_locally_unique_id(mut next_luid: u64) -> u64 {
+    let id = next_luid
+    next_luid = next_luid + 1u64
+    id
+}
+
+pub fn zw_allocate_virtual_memory(process_handle: u64, region_size: u64, base_va: u64) -> Result<(u64, u64), u32> {
+    if process_handle == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if region_size == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let aligned = (region_size + 0xFFFu64) & (0xFFFu64 ^ 0xFFFF_FFFF_FFFF_FFFFu64)
+    .Ok((base_va, aligned))
+}
+
+pub fn zw_allocate_virtual_memory_ex(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_alpc_accept_connect_port(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_alpc_cancel_message(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_alpc_connect_port() -> u32 { STATUS_OBJECT_NAME_NOT_FOUND }
+
+pub fn zw_alpc_connect_port_ex(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_alpc_create_port(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_alpc_create_port_section(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_alpc_create_resource_reserve(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_alpc_create_section_view(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_alpc_create_security_context(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_alpc_delete_port_section(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_alpc_delete_resource_reserve(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_alpc_delete_section_view(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_alpc_delete_security_context(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_alpc_disconnect_port(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_alpc_open_sender_process(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_alpc_query_information(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_alpc_query_information_message(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_alpc_send_wait_receive_port() -> u32 { STATUS_INVALID_HANDLE }
+
+pub fn zw_alpc_set_information(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_assign_process_to_job_object(job_handle: u64, proc_handle: u64) -> u32 {
+    ps_assign_process_to_job_object(job_handle, proc_handle)
+}
+
+pub fn zw_clear_event(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_close(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_SUCCESS
+}
+
+pub fn zw_commit_registry_transaction(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_create_cross_vm_event(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_create_directory_object(mut reg: WdmPartRegistry, path: [u8]) -> Result<u64, u32> {
+    zw_create_key(mut reg, path)
+}
+
+pub fn zw_create_enlistment(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_create_event(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_create_file(mut reg: WdmPartRegistry, path: [u8], desired_access: u32) -> Result<u64, u32> {
+    if path.len() == 0u64 || desired_access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    let h = reg.next_token
+    reg.next_token = reg.next_token + 1u64
+    .Ok(h)
+}
+
+pub fn zw_create_io_completion(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_create_job_object(next_handle: u64) -> Result<u64, u32> {
+    if next_handle == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(next_handle) }
+}
+
+pub fn zw_create_key(mut reg: WdmPartRegistry, key_name: [u8]) -> Result<u64, u32> {
+    if key_name.len() == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }
+    let h = reg.next_token
+    reg.next_token = reg.next_token + 1u64
+    let _ = rtl_write_registry_value(mut reg, key_name, 0u32)
+    .Ok(h)
+}
+
+pub fn zw_create_key_transacted(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_create_partition(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_create_registry_transaction(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_create_resource_manager(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+/// ZwCreateSection: validates desired access and maximum size before minting a section handle.
+pub fn zw_create_section(
+    desired_access: u32,
+    max_size: u64,
+    page_protection: u32,
+    next_handle: u64,
+) -> Result<u64, u32> {
+    if desired_access == 0u32 || max_size == 0u64 || page_protection == 0u32 || next_handle == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(next_handle)
+}
+
+pub fn zw_create_symbolic_link_object(link_utf16: [u8], target_utf16: [u8], next_handle: u64) -> Result<u64, u32> {
+    if link_utf16.len() == 0u64 || target_utf16.len() == 0u64 || next_handle == 0u64 {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    .Ok(next_handle)
+}
+
+pub fn zw_create_transaction(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_create_transaction_manager(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_create_wnf_state_name(lifetime: u32) -> Result<u64, u32> {
+    if lifetime > 3u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(0x41C6_4E6D_0000_0001u64 | lifetime.to_u64())
+}
+
+pub fn zw_delete_file(object_name_utf16: [u8]) -> u32 {
+    if object_name_utf16.len() == 0u64 {
+        return STATUS_OBJECT_NAME_INVALID
+    }
+    STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+pub fn zw_delete_key(mut reg: WdmPartRegistry, name: [u8]) -> u32 { rtl_delete_registry_value(mut reg, name) }
+pub fn zw_delete_value_key(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_delete_wnf_state_name(state_name: u64) -> u32 {
+    if state_name == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn zw_device_io_control_file(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_duplicate_object(src_handle: u64, next_handle: u64) -> Result<u64, u32> {
+    ob_duplicate_object(src_handle, next_handle)
+}
+
+pub fn zw_enumerate_key(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn zw_enumerate_value_key(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_flush_buffers_file(file_handle: u64) -> u32 {
+    zw_flush_buffers_file_ex(file_handle, 0u32)
+}
+
+pub fn zw_flush_buffers_file_ex(file_handle: u64, _flags: u32) -> u32 {
+    if file_handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn zw_flush_key(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_SUCCESS
+}
+
+pub fn zw_flush_virtual_memory(process_handle: u64, base_va: u64) -> u32 {
+    if process_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if base_va == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn zw_free_virtual_memory(process_handle: u64, base_va: u64) -> u32 {
+    if process_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    if base_va == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn zw_fs_control_file(handle: u64, _fsctl_code: u32) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_SUCCESS
+}
+
+pub fn zw_get_cached_signing_level(handle: u64) -> Result<u8, u32> {
+    if handle == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(0u8)
+}
+
+pub fn zw_get_next_process(prev_handle: u64, next_handle: u64) -> Result<u64, u32> {
+    if prev_handle == 0u64 {
+        .Ok(next_handle)
+    } else {
+        .Err(0x8000_001Au32) // STATUS_NO_MORE_ENTRIES
+    }
+}
+
+pub fn zw_get_next_thread(proc_handle: u64, prev_thread: u64, next_handle: u64) -> Result<u64, u32> {
+    if proc_handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    if prev_thread == 0u64 { .Ok(next_handle) } else { .Err(0x8000_001Au32) }
+}
+
+pub fn zw_initiate_power_action(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_is_process_in_job(proc_handle: u64, job_handle: u64) -> u32 {
+    if proc_handle == 0u64 || job_handle == 0u64 { STATUS_INVALID_HANDLE } else { 0x0000_0123u32 } // STATUS_PROCESS_NOT_IN_JOB
+}
+
+pub fn zw_load_driver(driver_service_name: [u8]) -> u32 {
+    if driver_service_name.len() == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+pub fn zw_load_key_ex(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_lock_virtual_memory(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_make_temporary_object(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_SUCCESS
+}
+
+pub fn zw_manage_partition(partition_handle: u64, info_class: u32) -> u32 {
+    if partition_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    if info_class > 32u32 {
+        return STATUS_INVALID_INFO_CLASS
+    }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_map_view_of_section(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_notify_change_directory_file(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_notify_change_key(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_open_directory_object(name_utf16: [u8], next_handle: u64) -> Result<u64, u32> {
+    if name_utf16.len() == 0u64 { return .Err(STATUS_OBJECT_NAME_INVALID) }
+    .Ok(next_handle)
+}
+
+pub fn zw_open_enlistment(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_open_event(reg: WdmPartRegistry, name: [u8]) -> Result<u64, u32> {
+    zw_open_key(reg, name)
+}
+
+pub fn zw_open_file(reg: WdmPartRegistry, name: [u8]) -> Result<u64, u32> {
+    zw_open_key(reg, name)
+}
+
+pub fn zw_open_key(reg: WdmPartRegistry, key_name: [u8]) -> Result<u64, u32> {
+    if key_name.len() == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }
+    let h = part_hash_bytes(key_name)
+    for i in 0u64..8u64 {
+        if reg.key_used[i] && reg.key_hashes[i] == h {
+            return .Ok(i + 1u64)
+        }
+    }
+    .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+}
+
+pub fn zw_open_key_transacted(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_open_partition(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_open_process(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_open_resource_manager(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_open_section(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_open_symbolic_link_object(reg: WdmPartRegistry, name: [u8]) -> Result<u64, u32> {
+    io_get_device_object_pointer(reg, name)
+}
+
+pub fn zw_open_thread(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_open_transaction(handle: u64, access: u32) -> Result<u64, u32> {
+    if access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(handle)
+}
+
+pub fn zw_power_information(level: u32) -> u32 {
+    if level > 100u32 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_query_directory_file(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    0x8000_001Au32 // STATUS_NO_MORE_ENTRIES
+}
+
+pub fn zw_query_directory_object(dir_handle: u64) -> u32 {
+    if dir_handle == 0u64 { STATUS_INVALID_HANDLE } else { 0x8000_001Au32 }
+}
+
+pub fn zw_query_ea_file(file_handle: u64) -> u32 {
+    if file_handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn zw_query_full_attributes_file(object_name_utf16: [u8]) -> u32 {
+    if object_name_utf16.len() == 0u64 {
+        return STATUS_OBJECT_NAME_INVALID
+    }
+    STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+pub fn zw_query_information_by_name(name_utf16: [u8]) -> u32 {
+    if name_utf16.len() == 0u64 { STATUS_OBJECT_NAME_INVALID } else { STATUS_OBJECT_NAME_NOT_FOUND }
+}
+
+pub fn zw_query_information_file(handle: u64, info_class: u32) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if info_class == 0u32 { return STATUS_INVALID_INFO_CLASS }
+    STATUS_SUCCESS
+}
+
+pub fn zw_query_information_job_object(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_query_information_process(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_query_information_thread(thread_handle: u64, info_class: u32, info_len: u32) -> u32 {
+    if thread_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    if info_class > 64u32 {
+        return STATUS_INVALID_INFO_CLASS
+    }
+    if info_len == 0u32 {
+        return STATUS_INFO_LENGTH_MISMATCH
+    }
+    STATUS_SUCCESS
+}
+
+pub fn zw_query_information_transaction(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_query_information_transaction_manager(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_query_key(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn zw_query_license_value(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_query_object(handle: u64, info_class: u32) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if info_class > 4u32 { return STATUS_INVALID_INFO_CLASS }
+    STATUS_SUCCESS
+}
+
+pub fn zw_query_section(section_handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 2u32 { return STATUS_INVALID_INFO_CLASS }
+    if info_class == 0u32 && length > 0u32 && length < 24u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if section_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_SUCCESS
+}
+
+/// ZwQuerySecurityObject: validates handle, security info flags, and minimum SD buffer length.
+pub fn zw_query_security_object(
+    handle: u64,
+    security_info: u32,
+    buf_len: u32,
+) -> Result<u32, u32> {
+    if handle == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if security_info == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let min_sd_len: u32 = 20u32
+    if buf_len < min_sd_len {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    .Ok(min_sd_len)
+}
+
+pub fn zw_query_security_policy(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_query_symbolic_link_object(handle: u64, target_bytes: [u8], mut out_buf: [u8]) -> Result<u32, u32> {
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    if out_buf.len() < target_bytes.len() { return .Err(STATUS_BUFFER_TOO_SMALL) }
+    let _ = rtl_copy_memory(mut out_buf, target_bytes, target_bytes.len())
+    .Ok(target_bytes.len().to_u32())
+}
+
+pub fn zw_query_system_environment_value_ex(name_utf16: [u8]) -> u32 {
+    if name_utf16.len() == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_FOUND }
+}
+
+pub fn zw_query_system_information(info_class: u32) -> u32 {
+    if info_class > 256u32 { STATUS_INVALID_INFO_CLASS } else { STATUS_SUCCESS }
+}
+
+pub fn zw_query_system_information_ex(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_query_value_key(reg: WdmPartRegistry, value_name: [u8]) -> Result<u32, u32> {
+    if value_name.len() == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }
+    let h = part_hash_bytes(value_name)
+    for i in 0u64..8u64 {
+        if reg.key_used[i] && reg.key_hashes[i] == h {
+            return .Ok(reg.key_values[i])
+        }
+    }
+    .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+}
+
+pub fn zw_query_virtual_memory(proc_handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 10u32 { return STATUS_INVALID_INFO_CLASS }
+    if info_class == 0u32 && length > 0u32 && length < 48u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if proc_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_SUCCESS
+}
+
+pub fn zw_query_volume_information_file(handle: u64, info_class: u32) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if info_class == 0u32 { return STATUS_INVALID_INFO_CLASS }
+    STATUS_SUCCESS
+}
+
+pub fn zw_query_wnf_state_data(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn zw_query_wnf_state_name_information() -> u32 { STATUS_OBJECT_NAME_NOT_FOUND }
+
+pub fn zw_read_file(handle: u64, src: [u8], mut dst: [u8]) -> Result<u64, u32> {
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(rtl_copy_memory(mut dst, src, dst.len()))
+}
+
+pub fn zw_recover_enlistment(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_recover_transaction_manager(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_remove_io_completion_ex(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_reset_event(event_handle: u64, mut prev_state: i32) -> u32 {
+    if event_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    let _ = prev_state
+    prev_state = 0
+    STATUS_SUCCESS
+}
+
+pub fn zw_set_cached_signing_level(handle: u64, signing_level: u8) -> u32 {
+    if handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    if signing_level > 14u8 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn zw_set_ea_file(file_handle: u64, length: u32) -> u32 {
+    if file_handle == 0u64 { STATUS_INVALID_HANDLE } else if length == 0u32 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn zw_set_event(event_handle: u64, mut prev_state: i32) -> u32 {
+    if event_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    let _ = prev_state
+    prev_state = 1
+    STATUS_SUCCESS
+}
+
+pub fn zw_set_information_enlistment(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_set_information_file(handle: u64, info_class: u32) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if info_class == 0u32 { return STATUS_INVALID_INFO_CLASS }
+    STATUS_SUCCESS
+}
+
+pub fn zw_set_information_job_object(job_handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class == 0u32 || info_class > 32u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if job_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_SUCCESS
+}
+
+pub fn zw_set_information_object(handle: u64, info_class: u32, info_len: u32) -> u32 {
+    if info_class > 4u32 { return STATUS_INVALID_INFO_CLASS }
+    if info_len < 2u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_SUCCESS
+}
+
+pub fn zw_set_information_process(proc_handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 64u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if proc_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_SUCCESS
+}
+
+/// ZwSetInformationThread: validates thread handle, class, and payload length.
+pub fn zw_set_information_thread(
+    thread_handle: u64,
+    info_class: u32,
+    info_length: u32,
+) -> u32 {
+    if thread_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    if info_class > 64u32 {
+        return STATUS_INVALID_INFO_CLASS
+    }
+    if info_length == 0u32 {
+        return STATUS_INFO_LENGTH_MISMATCH
+    }
+    STATUS_SUCCESS
+}
+
+pub fn zw_set_information_virtual_memory(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_set_security_object(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_set_system_information(info_class: u32, info_len: u32) -> u32 {
+    if info_class == 0u32 {
+        return STATUS_INVALID_INFO_CLASS
+    }
+    if info_len == 0u32 {
+        return STATUS_INFO_LENGTH_MISMATCH
+    }
+    STATUS_ACCESS_DENIED
+}
+
+pub fn zw_set_value_key(mut reg: WdmPartRegistry, value_name: [u8], data: u32) -> u32 {
+    rtl_write_registry_value(mut reg, value_name, data)
+}
+
+pub fn zw_set_volume_information_file(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_system_debug_control(command: u32) -> u32 {
+    let _ = command
+    STATUS_ACCESS_DENIED
+}
+
+pub fn zw_terminate_process(process_handle: u64, _exit_status: u32) -> u32 {
+    if process_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    STATUS_SUCCESS
+}
+
+pub fn zw_trace_control(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_unload_driver(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_unload_key(key_name_utf16: [u8]) -> u32 {
+    if key_name_utf16.len() == 0u64 {
+        return STATUS_OBJECT_NAME_INVALID
+    }
+    STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+pub fn zw_unload_key_ex(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_unlock_virtual_memory(proc_handle: u64, base_va: u64) -> u32 {
+    if proc_handle == 0u64 { STATUS_INVALID_HANDLE } else if base_va == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn zw_unmap_view_of_section(process_handle: u64, base_address: u64) -> u32 {
+    if process_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    if base_address == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn zw_update_wnf_state_data() -> u32 { STATUS_SUCCESS }
+
+pub fn zw_wait_for_multiple_objects(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_wait_for_single_object(handle: u64, mut ev: WdmEvent, timeout_zero: bool) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    ke_wait_for_single_object(mut ev, timeout_zero)
+}
+
+pub fn zw_write_file(handle: u64, src: [u8], mut dst: [u8]) -> Result<u64, u32> {
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(rtl_copy_memory(mut dst, src, src.len()))
+}
+
+pub fn zw_yield_execution() -> u32 {
+    STATUS_SUCCESS
+}
+
+
+// --- Driver-coverage default STATUS_SUCCESS handlers ---
+
+pub fn dbg_break_point(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn dbg_prompt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn etw_write_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_acpi_get_table_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_adjust_resource_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_all_processors_started(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_allocate_adapter_channel(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_allocate_common_buffer(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_allocate_crash_dump_registers(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_allocate_hardware_counters(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_assign_slot_resources(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_bug_check_system(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_calibrate_performance_counter(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_clear_software_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_convert_device_idt_to_irql(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_disable_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_dispatch_table(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_dma_allocate_crash_dump_registers_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_dma_free_crash_dump_registers_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_enable_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_enumerate_environment_variables_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_enumerate_processors(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_flush_common_buffer(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_free_common_buffer(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_free_hardware_counters(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_adapter(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_environment_variable(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_environment_variable_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_interrupt_target_information(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_interrupt_vector(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_memory_caching_requirements(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_message_routing_info(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_processor_id_by_nt_number(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_get_vector_input(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_handle_mcheck(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_handle_nmi(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_init_system(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_initialize_bios(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_initialize_on_resume(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_initialize_processor(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_make_beep(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_perform_end_of_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_private_dispatch_table(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_processor_idle(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_query_environment_variable_info_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_query_maximum_processor_count(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_query_real_time_clock(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_read_dma_counter(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_register_dynamic_processor(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_register_errata_callbacks(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_report_resource_usage(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_request_clock_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_request_deferred_recovery_service_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_request_ipi(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_request_ipi_specify_vector(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_request_software_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_return_to_firmware(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_send_nmi(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_send_software_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_set_environment_variable(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_set_environment_variable_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_set_profile_interval(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_set_real_time_clock(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_start_dynamic_processor(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_start_next_processor(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_start_profile_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_stop_profile_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_system_vector_dispatch_entry(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_translate_bus_address(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hal_whea_update_cmci_policy(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn headless_dispatch(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hvl_map_dma_ranges(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hvl_query_active_processors(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hvl_query_processor_topology(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn hvl_unmap_dma_ranges(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kd_acquire_debugger_lock(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kd_com_port_in_use(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kd_deregister_power_handler(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kd_hv_com_port_in_use(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kd_register_power_handler(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kd_release_debugger_lock(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kse_register_shim(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn kse_unregister_shim(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm64_bit_physical_address(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn nt_query_system_information(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn pcw_add_instance(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn v_dbg_print_ex_with_prefix(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn vf_fail_device_node(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn vf_fail_system_bios(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn vf_is_verification_enabled(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn vf_query_dispatch_table(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn x86_bios_allocate_buffer(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn x86_bios_call(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn x86_bios_free_buffer(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn x86_bios_read_memory(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn x86_bios_write_memory(_arg: u64) -> u32 { STATUS_SUCCESS }

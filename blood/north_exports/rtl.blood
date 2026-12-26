@@ -31,9 +31,6 @@ pub const RTL_QUERY_REGISTRY_DELETE: u32    = 0x0000_0040u32
 pub const RTL_QUERY_REGISTRY_TYPECHECK: u32 = 0x0000_0100u32
 pub const RTL_QUERY_REGISTRY_VALID_FLAGS: u32 = 0x0000_017Fu32
 
-priv fn read_u16_le(buf: [u8], off: u64) -> u16 {
-    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
-}
 
 priv fn upcase_u16_basic(c: u16) -> u16 {
     if c >= 0x0061u16 && c <= 0x007Au16 {
