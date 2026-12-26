@@ -48,7 +48,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v5_inline_fear_notls"
+NATIVE_IR_POSTPASS_VERSION = "native_v6_inline_fear_notls_nosmphi"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v4_align2m_merge_xdata"
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -304,6 +304,82 @@ def _inline_native_hal_ops(text: str) -> tuple[str, int]:
             1,
         )
     return out, replaced
+
+
+_IR_DEF_RE = re.compile(r"^define [^\n]*\{.*?\n\}", re.MULTILINE | re.DOTALL)
+_IR_ALLOCA_I64_RE = re.compile(r"^\s*(%\w+)\s*=\s*alloca i64,\s*align 8\s*$", re.MULTILINE)
+_IR_SWITCH_I64_RE = re.compile(r"switch i64 [^\[]+\[(.*?)\]", re.DOTALL)
+_IR_ALLOCA_LINE_RE = re.compile(r"^%\w+\s*=\s*alloca i64,\s*align 8$")
+_IR_LOAD_I64_LINE_RE = re.compile(r"^%\w+\s*=\s*load i64,\s*ptr %\w+,\s*align 8$")
+_IR_STORE_I64_LINE_RE = re.compile(r"^store i64 [^,]+,\s*ptr %\w+,\s*align 8$")
+_IR_TOK_RE = re.compile(r"%\w+")
+_IR_LOAD_I64_SUB_RE = re.compile(r"^(\s*%\w+\s*=\s*)load i64,\s*ptr (%\w+),\s*align 8$", re.MULTILINE)
+_IR_STORE_I64_SUB_RE = re.compile(r"^(\s*)store i64 ([^,]+),\s*ptr (%\w+),\s*align 8$", re.MULTILINE)
+
+
+def _mitigate_sm_phi_explosion(
+    text: str,
+    *,
+    min_allocas: int = 40,
+    min_switch_cases: int = 16,
+) -> tuple[str, int]:
+    """Prevent LLVM mem2reg from creating hundreds of loop-header PHIs on giant
+    `match __pc` state-machine functions (`flex` fallback for irreducible CFGs).
+
+    Without this, `RtlFindSetBits` (294 original x86 insns) balloons to 8,921
+    insns with 8,292 `%rsp` spills (~59 KiB) from parallel PHI-copy shuffling.
+    Only non-escaping `alloca i64, align 8` slots in functions with a large
+    `switch i64` are marked `volatile`.
+    """
+    if "switch i64 " not in text:
+        return text, 0
+    out_parts: list[str] = []
+    pos = 0
+    patched = 0
+    for m in _IR_DEF_RE.finditer(text):
+        out_parts.append(text[pos : m.start()])
+        fn = m.group(0)
+        pos = m.end()
+        if "switch i64 " in fn:
+            allocs = set(_IR_ALLOCA_I64_RE.findall(fn))
+            if len(allocs) >= min_allocas and any(
+                sw.count("label %") >= min_switch_cases for sw in _IR_SWITCH_I64_RE.findall(fn)
+            ):
+                escaped: set[str] = set()
+                for line in fn.splitlines():
+                    ls = line.strip()
+                    if (
+                        _IR_ALLOCA_LINE_RE.match(ls)
+                        or _IR_LOAD_I64_LINE_RE.match(ls)
+                        or _IR_STORE_I64_LINE_RE.match(ls)
+                        or "llvm.lifetime." in ls
+                    ):
+                        continue
+                    for tok in _IR_TOK_RE.findall(ls):
+                        if tok in allocs:
+                            escaped.add(tok)
+                safe_allocs = allocs - escaped
+                if len(safe_allocs) >= min_allocas:
+                    fn = _IR_LOAD_I64_SUB_RE.sub(
+                        lambda x: (
+                            f"{x.group(1)}load volatile i64, ptr {x.group(2)}, align 8"
+                            if x.group(2) in safe_allocs
+                            else x.group(0)
+                        ),
+                        fn,
+                    )
+                    fn = _IR_STORE_I64_SUB_RE.sub(
+                        lambda x: (
+                            f"{x.group(1)}store volatile i64 {x.group(2)}, ptr {x.group(3)}, align 8"
+                            if x.group(3) in safe_allocs
+                            else x.group(0)
+                        ),
+                        fn,
+                    )
+                    patched += 1
+        out_parts.append(fn)
+    out_parts.append(text[pos:])
+    return ("".join(out_parts), patched) if patched else (text, 0)
 
 
 @dataclass
@@ -745,6 +821,7 @@ def _process_native_ll(
     stripped = _neutralize_native_blood_tls(stripped)
     if inline_ops:
         stripped, _ = _inline_native_hal_ops(stripped)
+    stripped, _ = _mitigate_sm_phi_explosion(stripped)
     out_bytes = stripped.encode("utf-8")
     (dst_dir / name).write_bytes(out_bytes)
     return ("keep", name, len(out_bytes), tl_c, hashlib.sha256(out_bytes).hexdigest())
@@ -941,8 +1018,8 @@ def build_payload_dll(
         ir_cflags = [
             str(clang_exe), f"--target={TARGET_TRIPLE}",
             "-ffreestanding", "-fno-stack-protector", "-mno-red-zone",
-            "-march=x86-64", "-mno-avx", "-funwind-tables",
-            f"-O{flex_opt}", "-ffunction-sections", "-fdata-sections",
+            "-march=x86-64", "-mno-avx", "-fno-vectorize", "-fno-slp-vectorize",
+            "-funwind-tables", f"-O{flex_opt}", "-ffunction-sections", "-fdata-sections",
             "-Wno-override-module", "-c",
         ]
         ir_jobs = [(ll, obj_dir / f"nb_{ll.stem}.obj", kept_hashes.get(ll)) for ll in kept_ir]

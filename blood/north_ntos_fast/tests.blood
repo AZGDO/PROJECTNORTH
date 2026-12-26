@@ -74,3 +74,29 @@ test "bitmap set clear are_set find and tail mask" {
     let w2: [u32; 2] = [0xFFFF_FFFFu32, 0xFFFF_FFFFu32]
     assert slice_num_set_bits(w2, 50u32) == 50u32
 }
+
+test "crc32, range_mask64, and epoch time conversions" {
+    // IEEE 802.3 standard vector: CRC-32("123456789") == 0xCBF43926.
+    let v: [u8; 9] = [49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8, 56u8, 57u8]
+    let crc: u32 = 0xFFFF_FFFFu32
+    for b in v {
+        crc = crc32_byte_step(crc, b)
+    }
+    assert (crc ^ 0xFFFF_FFFFu32) == 0xCBF4_3926u32
+
+    assert range_mask64(0u64, 63u64) == 0xFFFF_FFFF_FFFF_FFFFu64
+    assert range_mask64(4u64, 7u64) == 0xF0u64
+    assert range_mask64(63u64, 63u64) == 0x8000_0000_0000_0000u64
+
+    let t70 = seconds_to_epoch_ticks(0u32, EPOCH_1970_TICKS)
+    assert t70 == EPOCH_1970_TICKS
+    assert epoch_ticks_to_seconds(t70, EPOCH_1970_TICKS) == 0u64
+    assert epoch_ticks_to_seconds(EPOCH_1970_TICKS - 1u64, EPOCH_1970_TICKS) > 0xFFFF_FFFFu64
+    let t_2025 = seconds_to_epoch_ticks(1_735_689_600u32, EPOCH_1970_TICKS)
+    assert epoch_ticks_to_seconds(t_2025, EPOCH_1970_TICKS) == 1_735_689_600u64
+
+    let t80 = seconds_to_epoch_ticks(123_456u32, EPOCH_1980_TICKS)
+    assert epoch_ticks_to_seconds(t80, EPOCH_1980_TICKS) == 123_456u64
+    assert epoch_ticks_to_seconds(0x8000_0000_0000_0000u64, EPOCH_1980_TICKS) > 0xFFFF_FFFFu64
+    assert epoch_ticks_to_seconds(EPOCH_1980_TICKS + (0x1_0000_0000u64 * TICKS_PER_SECOND), EPOCH_1980_TICKS) > 0xFFFF_FFFFu64
+}

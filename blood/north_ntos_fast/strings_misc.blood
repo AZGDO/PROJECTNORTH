@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood memory, CRC32, LUID, and counted-string leaves
+// (official WDK ntddk.h / ntifs.h contracts; see analysis/specs/NT-RTL-FAST-0001.md).
+
+namespace north_ntos_fast
+
+pub const STATUS_SUCCESS: u32 = 0u32
+pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000Du32
+pub const STATUS_BUFFER_TOO_SMALL: u32 = 0xC000_0023u32
+
+// ---------------------------------------------------------------------------
+// Memory / Checksum / LUID leaves
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_RtlIsZeroMemory")
+@overflow(wrap)
+pub fn nb_fast_rtl_is_zero_memory(buf: u64, len: u64) -> u8 needs { Hal } {
+    let i: u64 = 0u64
+    while i + 8u64 <= len {
+        if Hal.raw_load_u64(buf + i) != 0u64 {
+            return 0u8
+        }
+        i = i + 8u64
+    }
+    while i < len {
+        if Hal.raw_load_u8(buf + i) != 0u8 {
+            return 0u8
+        }
+        i = i + 1u64
+    }
+    1u8
+}
+
+// IEEE 802.3 CRC-32 (reflected polynomial 0xEDB88320).
+@overflow(wrap)
+pub fn crc32_byte_step(crc_in: u32, byte_val: u8) -> u32 {
+    let c = crc_in ^ byte_val.to_u32()
+    let k: u32 = 0u32
+    while k < 8u32 {
+        let mask: u32 = if (c & 1u32) != 0u32 { 0xEDB8_8320u32 } else { 0u32 }
+        c = (c >> 1u32) ^ mask
+        k = k + 1u32
+    }
+    c
+}
+
+@export("nb_fast_RtlComputeCrc32")
+@overflow(wrap)
+pub fn nb_fast_rtl_compute_crc32(initial: u32, buf: u64, len: u32) -> u32 needs { Hal } {
+    let crc = initial ^ 0xFFFF_FFFFu32
+    let n = len.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        crc = crc32_byte_step(crc, Hal.raw_load_u8(buf + i))
+        i = i + 1u64
+    }
+    crc ^ 0xFFFF_FFFFu32
+}
+
+@export("nb_fast_RtlEqualLuid")
+@overflow(wrap)
+pub fn nb_fast_rtl_equal_luid(l1: u64, l2: u64) -> u8 needs { Hal } {
+    if Hal.raw_load_u64(l1) == Hal.raw_load_u64(l2) { 1u8 } else { 0u8 }
+}
+
+// ---------------------------------------------------------------------------
+// STRING / ANSI_STRING / UNICODE_STRING leaves
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_RtlCopyString")
+@overflow(wrap)
+pub fn nb_fast_rtl_copy_string(dst: u64, src: u64) needs { Hal } {
+    if src == 0u64 {
+        Hal.raw_store_u16(dst, 0u16)
+        return
+    }
+    let src_len = Hal.raw_load_u16(src).to_u64()
+    let dst_max = Hal.raw_load_u16(dst + 2u64).to_u64()
+    let src_buf = Hal.raw_load_u64(src + 8u64)
+    let dst_buf = Hal.raw_load_u64(dst + 8u64)
+    let copy_len = if src_len < dst_max { src_len } else { dst_max }
+    if copy_len > 0u64 {
+        let _ = rtl_copy_memory_impl(dst_buf, src_buf, copy_len)
+    }
+    Hal.raw_store_u16(dst, copy_len.to_u16())
+}
+
+@export("nb_fast_RtlAppendStringToString")
+@overflow(wrap)
+pub fn nb_fast_rtl_append_string_to_string(dst: u64, src: u64) -> u32 needs { Hal } {
+    let src_len = Hal.raw_load_u16(src).to_u64()
+    if src_len == 0u64 { return STATUS_SUCCESS }
+    let dst_len = Hal.raw_load_u16(dst).to_u64()
+    let dst_max = Hal.raw_load_u16(dst + 2u64).to_u64()
+    if src_len + dst_len > dst_max {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    let src_buf = Hal.raw_load_u64(src + 8u64)
+    let dst_buf = Hal.raw_load_u64(dst + 8u64)
+    let _ = rtl_copy_memory_impl(dst_buf + dst_len, src_buf, src_len)
+    Hal.raw_store_u16(dst, (dst_len + src_len).to_u16())
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlAppendAsciizToString")
+@overflow(wrap)
+pub fn nb_fast_rtl_append_asciiz_to_string(dst: u64, src: u64) -> u32 needs { Hal } {
+    if src == 0u64 { return STATUS_SUCCESS }
+    let n: u64 = 0u64
+    while Hal.raw_load_u8(src + n) != 0u8 {
+        n = n + 1u64
+        if n > 0xFFFFu64 {
+            return STATUS_BUFFER_TOO_SMALL
+        }
+    }
+    if n == 0u64 { return STATUS_SUCCESS }
+    let dst_len = Hal.raw_load_u16(dst).to_u64()
+    let dst_max = Hal.raw_load_u16(dst + 2u64).to_u64()
+    if n + dst_len > dst_max {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    let dst_buf = Hal.raw_load_u64(dst + 8u64)
+    let _ = rtl_copy_memory_impl(dst_buf + dst_len, src, n)
+    Hal.raw_store_u16(dst, (dst_len + n).to_u16())
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlAppendUnicodeStringToString")
+@overflow(wrap)
+pub fn nb_fast_rtl_append_unicode_string_to_string(dst: u64, src: u64) -> u32 needs { Hal } {
+    let src_len = Hal.raw_load_u16(src).to_u64()
+    if src_len == 0u64 { return STATUS_SUCCESS }
+    let dst_len = Hal.raw_load_u16(dst).to_u64()
+    let dst_max = Hal.raw_load_u16(dst + 2u64).to_u64()
+    if src_len + dst_len > dst_max {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    let src_buf = Hal.raw_load_u64(src + 8u64)
+    let dst_buf = Hal.raw_load_u64(dst + 8u64)
+    let _ = rtl_copy_memory_impl(dst_buf + dst_len, src_buf, src_len)
+    let new_len = dst_len + src_len
+    Hal.raw_store_u16(dst, new_len.to_u16())
+    if new_len + 2u64 <= dst_max {
+        Hal.raw_store_u16(dst_buf + new_len, 0u16)
+    }
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlAppendUnicodeToString")
+@overflow(wrap)
+pub fn nb_fast_rtl_append_unicode_to_string(dst: u64, src: u64) -> u32 needs { Hal } {
+    if src == 0u64 { return STATUS_SUCCESS }
+    let n: u64 = 0u64
+    while Hal.raw_load_u16(src + n) != 0u16 {
+        n = n + 2u64
+        if n > 0xFFFEu64 {
+            return STATUS_BUFFER_TOO_SMALL
+        }
+    }
+    if n == 0u64 { return STATUS_SUCCESS }
+    let dst_len = Hal.raw_load_u16(dst).to_u64()
+    let dst_max = Hal.raw_load_u16(dst + 2u64).to_u64()
+    if n + dst_len > dst_max {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    let dst_buf = Hal.raw_load_u64(dst + 8u64)
+    let _ = rtl_copy_memory_impl(dst_buf + dst_len, src, n)
+    let new_len = dst_len + n
+    Hal.raw_store_u16(dst, new_len.to_u16())
+    if new_len + 2u64 <= dst_max {
+        Hal.raw_store_u16(dst_buf + new_len, 0u16)
+    }
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlValidateUnicodeString")
+@overflow(wrap)
+pub fn nb_fast_rtl_validate_unicode_string(flags: u32, s: u64) -> u32 needs { Hal } {
+    if flags != 0u32 { return STATUS_INVALID_PARAMETER }
+    if s == 0u64 { return STATUS_SUCCESS }
+    let len = Hal.raw_load_u16(s).to_u64()
+    let max_len = Hal.raw_load_u16(s + 2u64).to_u64()
+    let buf = Hal.raw_load_u64(s + 8u64)
+    if (len & 1u64) != 0u64 || (max_len & 1u64) != 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    if len > max_len || max_len > 0xFFFEu64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    if buf == 0u64 && (len != 0u64 || max_len != 0u64) {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}

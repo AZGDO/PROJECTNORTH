@@ -587,6 +587,41 @@ class TestLinkerSize(unittest.TestCase):
             for flag in flags:
                 self.assertIn(flag, proc.stdout, f"{script} missing CLI flag {flag}")
 
+    def test_mitigate_sm_phi_explosion(self) -> None:
+        allocas = "\n".join(f"  %s{i} = alloca i64, align 8" for i in range(42))
+        cases = "\n".join(f"    i64 {i}, label %b{i}" for i in range(18))
+        ir = (
+            "define internal i64 @sm(ptr %mem) {\n"
+            "entry:\n"
+            f"{allocas}\n"
+            "  store i64 0, ptr %s0, align 8\n"
+            "  store i64 1, ptr %s1, align 8\n"
+            "  call void @escape(ptr %s1)\n"
+            "  %v = load i64, ptr %s0, align 8\n"
+            "  %w = load i64, ptr %s1, align 8\n"
+            "  switch i64 %v, label %def [\n"
+            f"{cases}\n"
+            "  ]\n"
+            "def:\n"
+            "  ret i64 %w\n"
+            "}\n"
+            "define internal i64 @normal(i64 %x) {\n"
+            "  %a = alloca i64, align 8\n"
+            "  store i64 %x, ptr %a, align 8\n"
+            "  %r = load i64, ptr %a, align 8\n"
+            "  ret i64 %r\n"
+            "}\n"
+        )
+        out, n = fpl._mitigate_sm_phi_explosion(ir)
+        self.assertEqual(n, 1)
+        self.assertIn("store volatile i64 0, ptr %s0, align 8", out)
+        self.assertIn("%v = load volatile i64, ptr %s0, align 8", out)
+        # Escaped slot %s1 and @normal must stay non-volatile.
+        self.assertIn("store i64 1, ptr %s1, align 8", out)
+        self.assertIn("%w = load i64, ptr %s1, align 8", out)
+        self.assertIn("store i64 %x, ptr %a, align 8", out)
+        self.assertIn("%r = load i64, ptr %a, align 8", out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

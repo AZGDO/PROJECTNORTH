@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood SID, SECURITY_DESCRIPTOR, epoch-time, and KeInitialize* leaves
+// (official WDK ntifs.h / wdm.h contracts; see analysis/specs/NT-RTL-FAST-0001.md).
+
+namespace north_ntos_fast
+
+pub const STATUS_UNKNOWN_REVISION: u32 = 0xC000_0058u32
+pub const STATUS_INVALID_SECURITY_DESCR: u32 = 0xC000_0079u32
+
+pub const SID_REVISION: u8 = 1u8
+pub const SID_MAX_SUB_AUTHORITIES: u8 = 15u8
+
+pub const SECURITY_DESCRIPTOR_REVISION: u8 = 1u8
+pub const SE_OWNER_DEFAULTED: u16 = 0x0001u16
+pub const SE_GROUP_DEFAULTED: u16 = 0x0002u16
+pub const SE_DACL_PRESENT: u16 = 0x0004u16
+pub const SE_DACL_DEFAULTED: u16 = 0x0008u16
+pub const SE_SACL_PRESENT: u16 = 0x0010u16
+pub const SE_SACL_DEFAULTED: u16 = 0x0020u16
+pub const SE_VALID_CONTROL_SET_MASK: u16 = 0x3FC0u16
+pub const SE_SELF_RELATIVE: u16 = 0x8000u16
+
+// 100-nanosecond ticks from 1601-01-01 UTC to 1970-01-01 / 1980-01-01 UTC.
+pub const TICKS_PER_SECOND: u64 = 10_000_000u64
+pub const EPOCH_1970_TICKS: u64 = 116_444_736_000_000_000u64
+pub const EPOCH_1980_TICKS: u64 = 119_600_064_000_000_000u64
+
+pub const DPC_OBJECT_TYPE: u8 = 19u8
+pub const DPC_MEDIUM_IMPORTANCE: u8 = 1u8
+
+// ---------------------------------------------------------------------------
+// SID leaves (+0 u8 Revision, +1 u8 SubAuthorityCount, +2 [u8;6] Auth, +8 [u32;N])
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_RtlLengthRequiredSid")
+@overflow(wrap)
+pub fn nb_fast_rtl_length_required_sid(sub_auth_count: u32) -> u32 {
+    8u32 + (sub_auth_count << 2u32)
+}
+
+@export("nb_fast_RtlLengthSid")
+@overflow(wrap)
+pub fn nb_fast_rtl_length_sid(sid: u64) -> u32 needs { Hal } {
+    8u32 + (Hal.raw_load_u8(sid + 1u64).to_u32() << 2u32)
+}
+
+@export("nb_fast_RtlSubAuthorityCountSid")
+@overflow(wrap)
+pub fn nb_fast_rtl_sub_authority_count_sid(sid: u64) -> u64 {
+    sid + 1u64
+}
+
+@export("nb_fast_RtlSubAuthoritySid")
+@overflow(wrap)
+pub fn nb_fast_rtl_sub_authority_sid(sid: u64, idx: u32) -> u64 {
+    sid + 8u64 + (idx.to_u64() << 2u64)
+}
+
+@export("nb_fast_RtlValidSid")
+@overflow(wrap)
+pub fn nb_fast_rtl_valid_sid(sid: u64) -> u8 needs { Hal } {
+    if sid == 0u64 { return 0u8 }
+    let rev = Hal.raw_load_u8(sid)
+    let count = Hal.raw_load_u8(sid + 1u64)
+    if (rev & 0x0Fu8) == SID_REVISION && count <= SID_MAX_SUB_AUTHORITIES {
+        1u8
+    } else {
+        0u8
+    }
+}
+
+@export("nb_fast_RtlEqualSid")
+@overflow(wrap)
+pub fn nb_fast_rtl_equal_sid(sid1: u64, sid2: u64) -> u8 needs { Hal } {
+    if Hal.raw_load_u64(sid1) != Hal.raw_load_u64(sid2) {
+        return 0u8
+    }
+    let count = Hal.raw_load_u8(sid1 + 1u64).to_u64()
+    let i: u64 = 0u64
+    while i < count {
+        let off = 8u64 + (i << 2u64)
+        if Hal.raw_load_u32(sid1 + off) != Hal.raw_load_u32(sid2 + off) {
+            return 0u8
+        }
+        i = i + 1u64
+    }
+    1u8
+}
+
+@export("nb_fast_RtlInitializeSid")
+@overflow(wrap)
+pub fn nb_fast_rtl_initialize_sid(sid: u64, id_auth: u64, sub_auth_count: u8) -> u32 needs { Hal } {
+    if sub_auth_count > SID_MAX_SUB_AUTHORITIES {
+        return STATUS_INVALID_PARAMETER
+    }
+    Hal.raw_store_u8(sid, SID_REVISION)
+    Hal.raw_store_u8(sid + 1u64, sub_auth_count)
+    Hal.raw_store_u32(sid + 2u64, Hal.raw_load_u32(id_auth))
+    Hal.raw_store_u16(sid + 6u64, Hal.raw_load_u16(id_auth + 4u64))
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlCopySid")
+@overflow(wrap)
+pub fn nb_fast_rtl_copy_sid(dest_len: u32, dest_sid: u64, src_sid: u64) -> u32 needs { Hal } {
+    let needed = 8u32 + (Hal.raw_load_u8(src_sid + 1u64).to_u32() << 2u32)
+    if needed > dest_len {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    let _ = rtl_copy_memory_impl(dest_sid, src_sid, needed.to_u64())
+    STATUS_SUCCESS
+}
+
+// ---------------------------------------------------------------------------
+// SECURITY_DESCRIPTOR leaves
+// Absolute x64 (40 B): +0 u8 Rev, +1 u8 Sbz1, +2 u16 Control,
+//                      +8 Owner, +16 Group, +24 Sacl, +32 Dacl
+// Self-relative (20 B): +4 u32 Owner, +8 u32 Group, +12 u32 Sacl, +16 u32 Dacl
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_RtlCreateSecurityDescriptor")
+@overflow(wrap)
+pub fn nb_fast_rtl_create_security_descriptor(sd: u64, revision: u32) -> u32 needs { Hal } {
+    if revision != 1u32 {
+        return STATUS_UNKNOWN_REVISION
+    }
+    Hal.raw_store_u64(sd, 0u64)
+    Hal.raw_store_u64(sd + 8u64, 0u64)
+    Hal.raw_store_u64(sd + 16u64, 0u64)
+    Hal.raw_store_u64(sd + 24u64, 0u64)
+    Hal.raw_store_u64(sd + 32u64, 0u64)
+    Hal.raw_store_u8(sd, SECURITY_DESCRIPTOR_REVISION)
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlGetControlSecurityDescriptor")
+@overflow(wrap)
+pub fn nb_fast_rtl_get_control_sd(sd: u64, control_out: u64, rev_out: u64) -> u32 needs { Hal } {
+    let rev = Hal.raw_load_u8(sd)
+    Hal.raw_store_u32(rev_out, rev.to_u32())
+    if rev != SECURITY_DESCRIPTOR_REVISION {
+        return STATUS_UNKNOWN_REVISION
+    }
+    Hal.raw_store_u16(control_out, Hal.raw_load_u16(sd + 2u64))
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlSetControlSecurityDescriptor")
+@overflow(wrap)
+pub fn nb_fast_rtl_set_control_sd(sd: u64, interest: u16, to_set: u16) -> u32 needs { Hal } {
+    let inv_mask = SE_VALID_CONTROL_SET_MASK ^ 0xFFFFu16
+    if (interest & inv_mask) != 0u16 || (to_set & (interest ^ 0xFFFFu16)) != 0u16 {
+        return STATUS_INVALID_PARAMETER
+    }
+    if Hal.raw_load_u8(sd) != SECURITY_DESCRIPTOR_REVISION {
+        return STATUS_UNKNOWN_REVISION
+    }
+    let ctrl = Hal.raw_load_u16(sd + 2u64)
+    ctrl = (ctrl & (interest ^ 0xFFFFu16)) | (to_set & interest)
+    Hal.raw_store_u16(sd + 2u64, ctrl)
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlSetDaclSecurityDescriptor")
+@overflow(wrap)
+pub fn nb_fast_rtl_set_dacl_sd(sd: u64, present: u8, dacl: u64, defaulted: u8) -> u32 needs { Hal } {
+    if Hal.raw_load_u8(sd) != SECURITY_DESCRIPTOR_REVISION {
+        return STATUS_UNKNOWN_REVISION
+    }
+    let ctrl = Hal.raw_load_u16(sd + 2u64)
+    if (ctrl & SE_SELF_RELATIVE) != 0u16 {
+        return STATUS_INVALID_SECURITY_DESCR
+    }
+    if present == 0u8 {
+        ctrl = ctrl & ((SE_DACL_PRESENT | SE_DACL_DEFAULTED) ^ 0xFFFFu16)
+        Hal.raw_store_u16(sd + 2u64, ctrl)
+        return STATUS_SUCCESS
+    }
+    ctrl = (ctrl | SE_DACL_PRESENT) & (SE_DACL_DEFAULTED ^ 0xFFFFu16)
+    if defaulted != 0u8 {
+        ctrl = ctrl | SE_DACL_DEFAULTED
+    }
+    Hal.raw_store_u64(sd + 32u64, dacl)
+    Hal.raw_store_u16(sd + 2u64, ctrl)
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlSetSaclSecurityDescriptor")
+@overflow(wrap)
+pub fn nb_fast_rtl_set_sacl_sd(sd: u64, present: u8, sacl: u64, defaulted: u8) -> u32 needs { Hal } {
+    if Hal.raw_load_u8(sd) != SECURITY_DESCRIPTOR_REVISION {
+        return STATUS_UNKNOWN_REVISION
+    }
+    let ctrl = Hal.raw_load_u16(sd + 2u64)
+    if (ctrl & SE_SELF_RELATIVE) != 0u16 {
+        return STATUS_INVALID_SECURITY_DESCR
+    }
+    if present == 0u8 {
+        ctrl = ctrl & ((SE_SACL_PRESENT | SE_SACL_DEFAULTED) ^ 0xFFFFu16)
+        Hal.raw_store_u16(sd + 2u64, ctrl)
+        return STATUS_SUCCESS
+    }
+    ctrl = (ctrl | SE_SACL_PRESENT) & (SE_SACL_DEFAULTED ^ 0xFFFFu16)
+    if defaulted != 0u8 {
+        ctrl = ctrl | SE_SACL_DEFAULTED
+    }
+    Hal.raw_store_u64(sd + 24u64, sacl)
+    Hal.raw_store_u16(sd + 2u64, ctrl)
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlSetOwnerSecurityDescriptor")
+@overflow(wrap)
+pub fn nb_fast_rtl_set_owner_sd(sd: u64, owner: u64, defaulted: u8) -> u32 needs { Hal } {
+    if Hal.raw_load_u8(sd) != SECURITY_DESCRIPTOR_REVISION {
+        return STATUS_UNKNOWN_REVISION
+    }
+    let ctrl = Hal.raw_load_u16(sd + 2u64)
+    if (ctrl & SE_SELF_RELATIVE) != 0u16 {
+        return STATUS_INVALID_SECURITY_DESCR
+    }
+    ctrl = ctrl & (SE_OWNER_DEFAULTED ^ 0xFFFFu16)
+    if defaulted != 0u8 {
+        ctrl = ctrl | SE_OWNER_DEFAULTED
+    }
+    Hal.raw_store_u64(sd + 8u64, owner)
+    Hal.raw_store_u16(sd + 2u64, ctrl)
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlSetGroupSecurityDescriptor")
+@overflow(wrap)
+pub fn nb_fast_rtl_set_group_sd(sd: u64, group: u64, defaulted: u8) -> u32 needs { Hal } {
+    if Hal.raw_load_u8(sd) != SECURITY_DESCRIPTOR_REVISION {
+        return STATUS_UNKNOWN_REVISION
+    }
+    let ctrl = Hal.raw_load_u16(sd + 2u64)
+    if (ctrl & SE_SELF_RELATIVE) != 0u16 {
+        return STATUS_INVALID_SECURITY_DESCR
+    }
+    ctrl = ctrl & (SE_GROUP_DEFAULTED ^ 0xFFFFu16)
+    if defaulted != 0u8 {
+        ctrl = ctrl | SE_GROUP_DEFAULTED
+    }
+    Hal.raw_store_u64(sd + 16u64, group)
+    Hal.raw_store_u16(sd + 2u64, ctrl)
+    STATUS_SUCCESS
+}
+
+@overflow(wrap)
+priv fn sd_read_ptr(sd: u64, ctrl: u16, abs_off: u64, rel_off: u64) -> u64 needs { Hal } {
+    if (ctrl & SE_SELF_RELATIVE) != 0u16 {
+        let ro = Hal.raw_load_u32(sd + rel_off).to_u64()
+        if ro == 0u64 { 0u64 } else { sd + ro }
+    } else {
+        Hal.raw_load_u64(sd + abs_off)
+    }
+}
+
+@export("nb_fast_RtlGetDaclSecurityDescriptor")
+@overflow(wrap)
+pub fn nb_fast_rtl_get_dacl_sd(sd: u64, present_out: u64, dacl_out: u64, defaulted_out: u64) -> u32 needs { Hal } {
+    if Hal.raw_load_u8(sd) != SECURITY_DESCRIPTOR_REVISION {
+        return STATUS_UNKNOWN_REVISION
+    }
+    let ctrl = Hal.raw_load_u16(sd + 2u64)
+    if (ctrl & SE_DACL_PRESENT) != 0u16 {
+        Hal.raw_store_u8(present_out, 1u8)
+        Hal.raw_store_u64(dacl_out, sd_read_ptr(sd, ctrl, 32u64, 16u64))
+        Hal.raw_store_u8(defaulted_out, if (ctrl & SE_DACL_DEFAULTED) != 0u16 { 1u8 } else { 0u8 })
+    } else {
+        Hal.raw_store_u8(present_out, 0u8)
+    }
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlGetSaclSecurityDescriptor")
+@overflow(wrap)
+pub fn nb_fast_rtl_get_sacl_sd(sd: u64, present_out: u64, sacl_out: u64, defaulted_out: u64) -> u32 needs { Hal } {
+    if Hal.raw_load_u8(sd) != SECURITY_DESCRIPTOR_REVISION {
+        return STATUS_UNKNOWN_REVISION
+    }
+    let ctrl = Hal.raw_load_u16(sd + 2u64)
+    if (ctrl & SE_SACL_PRESENT) != 0u16 {
+        Hal.raw_store_u8(present_out, 1u8)
+        Hal.raw_store_u64(sacl_out, sd_read_ptr(sd, ctrl, 24u64, 12u64))
+        Hal.raw_store_u8(defaulted_out, if (ctrl & SE_SACL_DEFAULTED) != 0u16 { 1u8 } else { 0u8 })
+    } else {
+        Hal.raw_store_u8(present_out, 0u8)
+    }
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlGetOwnerSecurityDescriptor")
+@overflow(wrap)
+pub fn nb_fast_rtl_get_owner_sd(sd: u64, owner_out: u64, defaulted_out: u64) -> u32 needs { Hal } {
+    if Hal.raw_load_u8(sd) != SECURITY_DESCRIPTOR_REVISION {
+        return STATUS_UNKNOWN_REVISION
+    }
+    let ctrl = Hal.raw_load_u16(sd + 2u64)
+    Hal.raw_store_u64(owner_out, sd_read_ptr(sd, ctrl, 8u64, 4u64))
+    Hal.raw_store_u8(defaulted_out, if (ctrl & SE_OWNER_DEFAULTED) != 0u16 { 1u8 } else { 0u8 })
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlGetGroupSecurityDescriptor")
+@overflow(wrap)
+pub fn nb_fast_rtl_get_group_sd(sd: u64, group_out: u64, defaulted_out: u64) -> u32 needs { Hal } {
+    if Hal.raw_load_u8(sd) != SECURITY_DESCRIPTOR_REVISION {
+        return STATUS_UNKNOWN_REVISION
+    }
+    let ctrl = Hal.raw_load_u16(sd + 2u64)
+    Hal.raw_store_u64(group_out, sd_read_ptr(sd, ctrl, 16u64, 8u64))
+    Hal.raw_store_u8(defaulted_out, if (ctrl & SE_GROUP_DEFAULTED) != 0u16 { 1u8 } else { 0u8 })
+    STATUS_SUCCESS
+}
+
+// ---------------------------------------------------------------------------
+// Time epoch conversions (100-ns ticks since 1601-01-01 UTC)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+pub fn seconds_to_epoch_ticks(secs: u32, epoch_ticks: u64) -> u64 {
+    epoch_ticks + (secs.to_u64() * TICKS_PER_SECOND)
+}
+
+@overflow(wrap)
+pub fn epoch_ticks_to_seconds(time_val: u64, epoch_ticks: u64) -> u64 {
+    if (time_val >> 63u64) != 0u64 || time_val < epoch_ticks {
+        return 0x1_0000_0000u64
+    }
+    let secs = (time_val - epoch_ticks) / TICKS_PER_SECOND
+    if secs > 0xFFFF_FFFFu64 { 0x1_0000_0000u64 } else { secs }
+}
+
+@export("nb_fast_RtlSecondsSince1970ToTime")
+@overflow(wrap)
+pub fn nb_fast_rtl_seconds_since_1970_to_time(secs: u32, time_out: u64) needs { Hal } {
+    Hal.raw_store_u64(time_out, seconds_to_epoch_ticks(secs, EPOCH_1970_TICKS))
+}
+
+@export("nb_fast_RtlSecondsSince1980ToTime")
+@overflow(wrap)
+pub fn nb_fast_rtl_seconds_since_1980_to_time(secs: u32, time_out: u64) needs { Hal } {
+    Hal.raw_store_u64(time_out, seconds_to_epoch_ticks(secs, EPOCH_1980_TICKS))
+}
+
+@export("nb_fast_RtlTimeToSecondsSince1970")
+@overflow(wrap)
+pub fn nb_fast_rtl_time_to_seconds_since_1970(time_ptr: u64, secs_out: u64) -> u8 needs { Hal } {
+    let r = epoch_ticks_to_seconds(Hal.raw_load_u64(time_ptr), EPOCH_1970_TICKS)
+    if r > 0xFFFF_FFFFu64 { return 0u8 }
+    Hal.raw_store_u32(secs_out, r.to_u32())
+    1u8
+}
+
+@export("nb_fast_RtlTimeToSecondsSince1980")
+@overflow(wrap)
+pub fn nb_fast_rtl_time_to_seconds_since_1980(time_ptr: u64, secs_out: u64) -> u8 needs { Hal } {
+    let r = epoch_ticks_to_seconds(Hal.raw_load_u64(time_ptr), EPOCH_1980_TICKS)
+    if r > 0xFFFF_FFFFu64 { return 0u8 }
+    Hal.raw_store_u32(secs_out, r.to_u32())
+    1u8
+}
+
+// ---------------------------------------------------------------------------
+// Kernel object initializer leaves
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_KeInitializeSpinLock")
+@overflow(wrap)
+pub fn nb_fast_ke_initialize_spin_lock(lock: u64) needs { Hal } {
+    Hal.raw_store_u64(lock, 0u64)
+}
+
+@export("nb_fast_KeInitializeDpc")
+@overflow(wrap)
+pub fn nb_fast_ke_initialize_dpc(dpc: u64, routine: u64, ctx: u64) needs { Hal } {
+    Hal.raw_store_u8(dpc, DPC_OBJECT_TYPE)
+    Hal.raw_store_u8(dpc + 1u64, DPC_MEDIUM_IMPORTANCE)
+    Hal.raw_store_u16(dpc + 2u64, 0u16)
+    Hal.raw_store_u32(dpc + 4u64, 0u32)
+    Hal.raw_store_u64(dpc + 8u64, 0u64)
+    Hal.raw_store_u64(dpc + 16u64, 0u64)
+    Hal.raw_store_u64(dpc + 24u64, routine)
+    Hal.raw_store_u64(dpc + 32u64, ctx)
+    Hal.raw_store_u64(dpc + 40u64, 0u64)
+    Hal.raw_store_u64(dpc + 48u64, 0u64)
+    Hal.raw_store_u64(dpc + 56u64, 0u64)
+}
