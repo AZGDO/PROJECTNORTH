@@ -48,7 +48,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v11_mno_sse_inline_more_alu"
+NATIVE_IR_POSTPASS_VERSION = "native_v13b_inline_xmm_hi_atomic_gs_rw"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v4_align2m_merge_xdata"
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -245,7 +245,8 @@ _FEAR_INLINE_NAMES = (
     r"|eq|ne|ult|ule|ugt|uge|slt|sle|sgt|sge|select|mask|sext|trunc|zext"
     r"|sar|sar_w|shl_w|shr_w|rol|ror|rol_w|ror_w|add_carry|sub_borrow"
     r"|add_overflow|sub_overflow|mulhi_u|mulhi_s|mulhi_u_w|mulhi_s_w"
-    r"|div_u|rem_u|div_s|rem_s|bswap|popcnt|parity|ctz|clz)"
+    r"|div_u|rem_u|div_s|rem_s|bswap|popcnt|parity|ctz|clz"
+    r"|xmm_hi|set_xmm_hi)"
 )
 _FEAR_INLINE_DECL_RE = re.compile(
     r"^declare\s+hidden\s+fastcc\s+(?:noundef\s+)?(i8|i64)\s+"
@@ -542,6 +543,30 @@ def _fear_inline_body(kind: str, ret_ty: str, sym: str) -> str | None:
             f"  %ev = icmp eq i64 %odd, 0\n"
             f"  %r = zext i1 %ev to i64\n"
             f"  ret i64 %r\n"
+            f"}}"
+        )
+    if kind == "fear_xmm_hi" and ret_ty == "i64":
+        return (
+            f"define available_externally fastcc i64 @{sym}(ptr %mem, i64 %idx) alwaysinline nounwind {{\n"
+            f"  %ok = icmp ult i64 %idx, 16\n"
+            f"  %sidx = select i1 %ok, i64 %idx, i64 0\n"
+            f"  %p = getelementptr inbounds [16 x i64], ptr %mem, i64 0, i64 %sidx\n"
+            f"  %v = load i64, ptr %p, align 8\n"
+            f"  %r = select i1 %ok, i64 %v, i64 0\n"
+            f"  ret i64 %r\n"
+            f"}}"
+        )
+    if kind == "fear_set_xmm_hi" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem, i64 %idx, i64 %val) alwaysinline nounwind {{\n"
+            f"  %ok = icmp ult i64 %idx, 16\n"
+            f"  br i1 %ok, label %wr, label %done\n"
+            f"wr:\n"
+            f"  %p = getelementptr inbounds [16 x i64], ptr %mem, i64 0, i64 %idx\n"
+            f"  store i64 %val, ptr %p, align 8\n"
+            f"  br label %done\n"
+            f"done:\n"
+            f"  ret i8 0\n"
             f"}}"
         )
     if kind == "fear_add_carry" and ret_ty == "i64":
@@ -1292,6 +1317,179 @@ def _neutralize_native_blood_tls(text: str) -> str:
     return text
 
 
+_FEAR_ICALL_DEF_RE = re.compile(
+    r"^define\s+hidden\s+fastcc\s+noundef\s+i64\s+"
+    r"@(blood\$fear_out_fear_out\.fear_indirect_call\$[0-9a-f]+)"
+    r"\(ptr\s+[^,]+%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+),"
+    r"\s*i64\s+(?:noundef\s+)?%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+),"
+    r"\s*i64\s+(?:noundef\s+)?%\w+,\s*i64\s+(?:noundef\s+)?%\w+\)"
+    r"[^\n]*\{.*?\n\}",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def _rewrite_fear_indirect_call(text: str) -> tuple[str, int]:
+    """Forward MS-x64 stack args a4..a14 (instead of only a4..a7) across native calls."""
+    if "fear_indirect_call$" not in text or "define hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_indirect_call$" not in text:
+        return text, 0
+    m = _FEAR_ICALL_DEF_RE.search(text)
+    if not m:
+        return text, 0
+    sym, mem_p, tgt, a0, a1, a2, a3 = m.groups()
+    body = m.group(0)
+    sp_m = re.search(r"getelementptr inbounds i8, ptr %" + re.escape(mem_p) + r", i64 (\d+)\s*\n\s*%\w+\s*=\s*load i64, ptr %\w+, align 8\s*\n\s*%\w+\s*=\s*icmp eq i64", body)
+    sp_off = int(sp_m.group(1)) if sp_m else 136
+    lu_m = re.search(r"getelementptr inbounds i8, ptr %" + re.escape(mem_p) + r", i64 (\d+)\s*\n\s*store i64", body)
+    lu_off = int(lu_m.group(1)) if lu_m else 144
+    repl = (
+        f"define hidden fastcc noundef i64 @{sym}(ptr noalias nonnull align 8 dereferenceable(280) %{mem_p}, "
+        f"i64 noundef %{tgt}, i64 noundef %{a0}, i64 noundef %{a1}, i64 noundef %{a2}, i64 noundef %{a3}, "
+        f"i64 noundef %_a4, i64 noundef %_a5) nounwind {{\n"
+        f"  %z = icmp eq i64 %{tgt}, 0\n"
+        f"  br i1 %z, label %null_tgt, label %call_tgt\n"
+        f"null_tgt:\n"
+        f"  %lu_p = getelementptr inbounds i8, ptr %{mem_p}, i64 {lu_off}\n"
+        f"  store i64 0, ptr %lu_p, align 8\n"
+        f"  ret i64 0\n"
+        f"call_tgt:\n"
+        f"  %sp_p = getelementptr inbounds i8, ptr %{mem_p}, i64 {sp_off}\n"
+        f"  %sp = load i64, ptr %sp_p, align 8\n"
+        f"  %r = call i64 @flex_native_call_x64_sp(i64 %{tgt}, i64 %{a0}, i64 %{a1}, i64 %{a2}, i64 %{a3}, i64 %sp)\n"
+        f"  ret i64 %r\n"
+        f"}}"
+    )
+    out = text[: m.start()] + repl + text[m.end() :]
+    if "declare i64 @flex_native_call_x64_sp(" not in out:
+        out = out.replace(
+            f'target triple = "{TARGET_TRIPLE}"',
+            f'target triple = "{TARGET_TRIPLE}"\ndeclare i64 @flex_native_call_x64_sp(i64, i64, i64, i64, i64, i64) nounwind',
+            1,
+        )
+    return out, 1
+
+
+_GS_LOAD_ASM = {
+    "8": ("i8", 'movb %gs:($1), $0', "=q,r,~{memory}"),
+    "16": ("i16", 'movw %gs:($1), $0', "=r,r,~{memory}"),
+    "32": ("i32", 'movl %gs:($1), $0', "=r,r,~{memory}"),
+    "64": ("i64", 'movq %gs:($1), $0', "=r,r,~{memory}"),
+}
+_GS_STORE_ASM = {
+    "8": ("i8", 'movb $1, %gs:($0)', "r,q,~{memory}"),
+    "16": ("i16", 'movw $1, %gs:($0)', "r,r,~{memory}"),
+    "32": ("i32", 'movl $1, %gs:($0)', "r,r,~{memory}"),
+    "64": ("i64", 'movq $1, %gs:($0)', "r,r,~{memory}"),
+}
+_GS_GEP_RE = re.compile(
+    r"^\s*(%\w+)\s*=\s*getelementptr\s+inbounds\s+i8,\s*ptr\s+%arg_0,\s*i64\s+(\d+)\s*\n"
+    r"\s*(%\w+)\s*=\s*load\s+i64,\s*ptr\s+\1,\s*align\s+8\s*\n"
+    r"\s*store\s+i64\s+\3,\s*ptr\s+(%\w+),\s*align\s+8\s*$",
+    re.MULTILINE,
+)
+
+
+def _rewrite_gs_loads(text: str, gs_off: int = 160) -> tuple[str, int]:
+    """Rewrite `fear_load_u*`/`fear_store_u*` on `mem.gs_base (+ off)` into indivisible `%gs:` ops.
+
+    Prevents SMP preemption between `rdgsbase` (followed by `memset(Mem, 0, 280)`) and the
+    subsequent `gs:[0x188]` `CurrentThread` / KPCR access (which caused BugCheck `0x01`
+    `APC_INDEX_MISMATCH` in `KeLeaveCriticalRegion` and `KeLeaveGuardedRegion`).
+    """
+    if f"i64 {gs_off}" not in text or ("fear_load_u" not in text and "fear_store_u" not in text):
+        return text, 0
+    total = 0
+    out_parts: list[str] = []
+    pos = 0
+    for m in _IR_DEF_RE.finditer(text):
+        out_parts.append(text[pos : m.start()])
+        fn = m.group(0)
+        pos = m.end()
+        if f"i64 {gs_off}" in fn and ("fear_load_u" in fn or "fear_store_u" in fn):
+            gs_slots: set[str] = set()
+            for gm in _GS_GEP_RE.finditer(fn):
+                if int(gm.group(2)) == gs_off:
+                    slot = gm.group(4)
+                    # Only rewrite when `%slot` is assigned exactly once in this function.
+                    if len(re.findall(r"store\s+i64\s+[^,]+,\s*ptr\s+" + re.escape(slot) + r"\b", fn)) == 1:
+                        gs_slots.add(slot)
+            if gs_slots:
+                gs_vals: set[str] = set()
+                for sl in gs_slots:
+                    for lm in re.finditer(r"^\s*(%\w+)\s*=\s*load\s+i64,\s*ptr\s+" + re.escape(sl) + r",\s*align\s+8\s*$", fn, re.MULTILINE):
+                        gs_vals.add(lm.group(1))
+                if gs_vals:
+                    addr_to_off: dict[str, str] = {}
+                    for am in re.finditer(
+                        r"^\s*(%\w+)\s*=\s*call\s+fastcc\s+i64\s+@blood\$fear_out_fear_out\.fear_add\$[0-9a-f]+\(i64\s+(%\w+|\d+),\s*i64\s+(%\w+|\d+)\)\s*$",
+                        fn,
+                        re.MULTILINE,
+                    ):
+                        if am.group(2) in gs_vals:
+                            addr_to_off[am.group(1)] = am.group(3)
+                        elif am.group(3) in gs_vals:
+                            addr_to_off[am.group(1)] = am.group(2)
+
+                    def _emit_gs_load(lhs: str, bits: str, off_tok: str) -> str:
+                        nonlocal total
+                        aty, asm_s, cons = _GS_LOAD_ASM[bits]
+                        total += 1
+                        if bits == "64":
+                            return f'  {lhs} = call i64 asm sideeffect "{asm_s}", "{cons}"(i64 {off_tok})'
+                        tmp = f"{lhs}_gs{bits}"
+                        return (
+                            f'  {tmp} = call {aty} asm sideeffect "{asm_s}", "{cons}"(i64 {off_tok})\n'
+                            f"  {lhs} = zext {aty} {tmp} to i64"
+                        )
+
+                    def _emit_gs_store(lhs: str, bits: str, off_tok: str, val_tok: str) -> str:
+                        nonlocal total
+                        aty, asm_s, cons = _GS_STORE_ASM[bits]
+                        total += 1
+                        if bits == "64":
+                            return (
+                                f'  call void asm sideeffect "{asm_s}", "{cons}"(i64 {off_tok}, i64 {val_tok})\n'
+                                f"  {lhs} = add i8 0, 0"
+                            )
+                        tmp = f"{lhs}_gst{bits}"
+                        return (
+                            f"  {tmp} = trunc i64 {val_tok} to {aty}\n"
+                            f'  call void asm sideeffect "{asm_s}", "{cons}"(i64 {off_tok}, {aty} {tmp})\n'
+                            f"  {lhs} = add i8 0, 0"
+                        )
+
+                    def _sub_ld(lm: re.Match[str]) -> str:
+                        lhs, bits, addr = lm.group(1), lm.group(2), lm.group(3)
+                        if addr in addr_to_off:
+                            return _emit_gs_load(lhs, bits, addr_to_off[addr])
+                        if addr in gs_vals:
+                            return _emit_gs_load(lhs, bits, "0")
+                        return lm.group(0)
+
+                    def _sub_st(sm: re.Match[str]) -> str:
+                        lhs, bits, addr, val_tok = sm.group(1), sm.group(2), sm.group(3), sm.group(4)
+                        if addr in addr_to_off:
+                            return _emit_gs_store(lhs, bits, addr_to_off[addr], val_tok)
+                        if addr in gs_vals:
+                            return _emit_gs_store(lhs, bits, "0", val_tok)
+                        return sm.group(0)
+
+                    fn = re.sub(
+                        r"^\s*(%\w+)\s*=\s*call\s+fastcc\s+i64\s+@blood\$fear_out_fear_out\.fear_load_u(8|16|32|64)\$[0-9a-f]+\(ptr\s+%arg_0,\s*i64\s+(%\w+)\)\s*$",
+                        _sub_ld,
+                        fn,
+                        flags=re.MULTILINE,
+                    )
+                    fn = re.sub(
+                        r"^\s*(%\w+)\s*=\s*call\s+fastcc\s+i8\s+@blood\$fear_out_fear_out\.fear_store_u(8|16|32|64)\$[0-9a-f]+\(ptr\s+%arg_0,\s*i64\s+(%\w+),\s*i64\s+(%\w+|\d+)\)\s*$",
+                        _sub_st,
+                        fn,
+                        flags=re.MULTILINE,
+                    )
+        out_parts.append(fn)
+    out_parts.append(text[pos:])
+    return ("".join(out_parts), total) if total else (text, 0)
+
+
 def _process_native_ll(
     ll: pathlib.Path,
     dst_dir: pathlib.Path,
@@ -1322,6 +1520,14 @@ def _process_native_ll(
     if inline_ops:
         stripped, _ = _inline_native_hal_ops(stripped)
         stripped, _ = _inline_mem_kernel_init(stripped, mem_init_spec)
+    gs_off = 160
+    if mem_init_spec is not None:
+        for off, expr in mem_init_spec[2]:
+            if expr == "%arg_1":
+                gs_off = off
+                break
+    stripped, _ = _rewrite_gs_loads(stripped, gs_off=gs_off)
+    stripped, _ = _rewrite_fear_indirect_call(stripped)
     stripped, _ = _mitigate_sm_phi_explosion(stripped)
     out_bytes = stripped.encode("utf-8")
     (dst_dir / name).write_bytes(out_bytes)

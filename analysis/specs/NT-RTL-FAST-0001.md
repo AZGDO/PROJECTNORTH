@@ -266,12 +266,34 @@
 | `ExStopSharingAddressSpaceWithDevice` (+5 aliases) | `0xa88410` | 6 B | Returns `STATUS_NOT_SUPPORTED` (`0xC00000BB`). |
 | `CcTestControl` (+3 aliases) | `0x4fc0d0` | 6 B | Returns `STATUS_NOT_IMPLEMENTED` (`0xC0000002`). |
 | `NtVdmControl` / `SeAdjustObjectSecurity` | `0x705290` | 6 B | Returns `STATUS_NOT_IMPLEMENTED` (`0xC0000002`). |
+| `SeTokenImpersonationLevel` | `0xa51130` | 7 B | Reads `TOKEN.ImpersonationLevel` (`+0xC4`). Target-build offset (`26100.9457`). |
+| `SeTokenType` | `0xa74d40` | 7 B | Reads `TOKEN.TokenType` (`+0xC0`). Target-build offset (`26100.9457`). |
+| `SeTokenIsRestricted` | `0x43d8d0` | 12 B | Tests bit 4 (`0x10`) of `TOKEN.TokenFlags` (`+0xC8`). Target-build offset (`26100.9457`). |
+| `SeTokenIsWriteRestricted` | `0x462a70` | 12 B | Tests bit 3 (`0x08`) of `TOKEN.TokenFlags` (`+0xC8`). Target-build offset (`26100.9457`). |
+| `SeQueryAuthenticationIdToken` | `0xa0d910` | 10 B | Copies `TOKEN.AuthenticationId` (`+0x18`, 8 B LUID) to `*out`; returns `STATUS_SUCCESS`. |
+| `SeCreateAndRegisterAccessCheckDebugContext` | `0x605730` | 10 B | Writes `*out = NULL`; returns `STATUS_NOT_IMPLEMENTED` (`0xC0000002`). |
+| `RtlIsPartialPlaceholder` | `0xa8ab10` | 10 B | Returns `1` iff `(FileAttributes & 0x00440000) != 0`. |
+| `RtlIsCloudFilesPlaceholder` | `0x4a0010` | 26 B | Returns `1` iff `FILE_ATTRIBUTE_REPARSE_POINT` (`0x400`) and `(ReparseTag & 0xFFFF0FFF) == 0x9000001A`. |
+| `RtlIsServicePackVersionInstalled` | `0x5eb520` | 27 B | Returns `1` iff Win11 `10.0` (`0x0A000000`) and SP byte `0` (`26100.9457`). |
+| `RtlIsNtDdiVersionAvailable` | `0x470650` | 24 B | Returns `1` iff SP/sub-version bytes are `0` and `Version <= 0x0A000010` (`26100.9457`; returns `0` for `0x0A000010` itself due to non-zero sub-version byte, matching stock binary). |
+| `KeInitializeEnumerationContextFromAffinity` | `0x461f40` | 13 B | Initializes `PROCESSOR_GROUP_ENUMERATION_CONTEXT` (`+0=0`, `+8=mask`, `+0x10=group`; `prax=1`). |
+| `KeInitializeEnumerationContextFromGroup` | `0x462340` | 20 B | Same from `GROUP_AFFINITY*` (`+0=mask`, `+8=group`). |
+| `KeInitializeThreadedDpc` | `0x4fb9a0` | 25 B | Initializes `KDPC` with `Type=0x1A, Importance=1` (`u32@0 = 0x11A`), routine (`+0x18`), context (`+0x20`), zeroes `+0x10`/`+0x38`. |
+| `FsRtlInitializeFileLock` | `0x4af2a0` | 20 B | Stores complete (`+0`), unlock (`+8`), zeroes `+0x10`, `+0x18`, `u32@0x58`. |
+| `FsRtlAreThereWaitingFileLocks` | `0x4a2fc0` | 25 B | Returns `1` iff `file_lock != 0`, `LockInformation (+0x18) != 0`, and `*(info + 0x30) != 0`. |
+| `IoInitializeMiniCompletionPacket` | `0xaa5bd0` | 20 B | Sets `PacketType=4` (`+0x10`), routine (`+0x38`), context (`+0x40`), `Allocated=0` (`+0x48`; `prax=1`). |
+| `RtlInitializeUnicodePrefix` | `0xac9d90` | 17 B | Sets `u32@0 = 0x800`, `NextPrefixTree (+8) = table`, `LastNextEntry (+0x10) = 0`. |
+| `RtlSubtreePredecessor` | `0x396f80` | 29 B | Returns rightmost node of left subtree (`+0x08`, then follow `+0x10`). |
+| `IoGetAttachedDevice` | `0x3aa920` | 33 B | Walks `DEVICE_OBJECT.AttachedDevice (+0x18)` to top device. |
+| `PsGetThreadProcess` / `IoThreadToProcess` | `0x4492b0` | 8 B | Reads `KTHREAD.Process` (`+0x220`). Target-build offset (`26100.9457`). |
+| `PsGetProcessId` | `0x440220` | 8 B | Reads `EPROCESS.UniqueProcessId` (`+0x1D0`). Target-build offset (`26100.9457`). |
+| `PsGetThreadId` | `0x451f60` | 8 B | Reads `ETHREAD.Cid.UniqueThread` (`+0x510`). Target-build offset (`26100.9457`). |
 
 ## Explicit Non-Claims & Open Verification
 
-- Aliases sharing covered RVAs (including Batch-9 stub aliases at `0x4e5a70`, `0x4fc0d0`, `0x705290`, `0xa88410`, and `0xb90cc0`, plus earlier groups at `0x6c3640`, `0x4700a0`, `0x5046b0`, `0x5049b0`, `0x5e41f0`, `0x457670`, `0x45f570`, `0x43af60`, and `0x4c0f90`) give **254 unique RVAs covering 283 named Win11 PE exports plus internal `KeZeroPages`**.
+- Aliases sharing covered RVAs (including Batch-10 `IoThreadToProcess` at `0x4492b0`, Batch-9 stub aliases at `0x4e5a70`, `0x4fc0d0`, `0x705290`, `0xa88410`, and `0xb90cc0`, plus earlier groups at `0x6c3640`, `0x4700a0`, `0x5046b0`, `0x5049b0`, `0x5e41f0`, `0x457670`, `0x45f570`, `0x43af60`, and `0x4c0f90`) give **276 unique RVAs covering 306 named Win11 PE exports plus internal `KeZeroPages`**.
 - `KeClearEvent`/`KeResetEvent` (`0x300f60`, 184 B dispatcher-locked op), `RtlGetNtProductType` (silo-aware + `ProductTypeIsValid`), `RtlGetSuiteMask` (silo-aware), and `ExIsProcessorFeaturePresent` (calls internal helper) are intentionally deferred until their locking/silo contracts are specced cleanly.
-- Verified live on Win11 26H2 (`10.0.26100.9457`) KVM desktop boot (`pure254`, SHA-256 `60480f0e70ec7ecfa5f1f765eacc4db1c824c26b75d29a4cc4fbfefc44b20ac5`, `explorer=3880`, `48.2 s`, `WIN11_DESKTOP_READY`, `payload.dll = 42,496 B / 41.5 KiB`, `prax=13`, `0` imports/`gs:0x58`/`xmm`, `.pdata=87`, `246` `E9` + `8` short `.edata` redirects; Batch-9 host harness `11/11 PASS`). This covers only those 283 exports + `KeZeroPages`, not full `ntoskrnl.exe` parity.
+- Verified live on Win11 26H2 (`10.0.26100.9457`) KVM desktop boot (`pure276`, SHA-256 `50c740bd13c23637fbe6cd79f9ddae18f270de98ae4ebd78a478f53986174dd3`, `50,690 ms`, `WIN11_DESKTOP_READY`, `payload.dll = 43,520 B / 42.5 KiB`, `prax=15`, `0` imports/`gs:0x58`/`xmm`, `.pdata=86`, `268` `E9` + `8` short `.edata` redirects; Batch-10 mapped-PE `__attribute__((ms_abi))` harness `22/22 PASS`). Previous checkpoint `pure254` SHA-256 `60480f0e70ec7ecfa5f1f765eacc4db1c824c26b75d29a4cc4fbfefc44b20ac5` (`48.2 s`, `explorer=3880`, Batch-9 `11/11 PASS`). This covers only those 306 exports + `KeZeroPages`, not full `ntoskrnl.exe` parity.
 - `RtlInit*String`, `RtlCopy*String`, `RtlAppend*String`, SID, and SD routines assume valid readable/writable caller buffers matching the WDK contract (no SEH probing).
 - `ExQueryDepthSList` is read-only and matches x64 `SLIST_HEADER.Alignment` low 16 bits.
 - `RtlSetBits` / `RtlClearBits` / `RtlSetBitsEx` / `RtlClearBitsEx` callers must supply valid ranges within `SizeOfBitMap` per WDK contract.

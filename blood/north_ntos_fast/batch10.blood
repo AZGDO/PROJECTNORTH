@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-10 WDK leaf exports (zero global RVAs):
+//   - Security token accessors & stub: SeTokenImpersonationLevel, SeTokenType,
+//     SeTokenIsRestricted, SeTokenIsWriteRestricted, SeQueryAuthenticationIdToken,
+//     SeCreateAndRegisterAccessCheckDebugContext
+//   - Placeholder & version queries: RtlIsPartialPlaceholder,
+//     RtlIsCloudFilesPlaceholder, RtlIsServicePackVersionInstalled,
+//     RtlIsNtDdiVersionAvailable
+//   - Initialization & tree/device walks: KeInitializeEnumerationContextFromAffinity,
+//     KeInitializeEnumerationContextFromGroup, KeInitializeThreadedDpc,
+//     FsRtlInitializeFileLock, FsRtlAreThereWaitingFileLocks,
+//     IoInitializeMiniCompletionPacket, RtlInitializeUnicodePrefix,
+//     RtlSubtreePredecessor, IoGetAttachedDevice
+//   - Win11 26100.9457 object accessors: PsGetThreadProcess (IoThreadToProcess),
+//     PsGetProcessId, PsGetThreadId
+// (Official Microsoft WDK wdm.h / ntddk.h / ntifs.h contracts; build-specific
+//  opaque struct offsets apply to Win11 26H2 10.0.26100.9457.)
+
+namespace north_ntos_fast
+
+pub const TOKEN_AUTH_ID_OFFSET: u64 = 0x18u64
+pub const TOKEN_TYPE_OFFSET: u64 = 0xC0u64
+pub const TOKEN_IMPERSONATION_LEVEL_OFFSET: u64 = 0xC4u64
+pub const TOKEN_FLAGS_OFFSET: u64 = 0xC8u64
+pub const TOKEN_FLAG_WRITE_RESTRICTED: u32 = 0x08u32
+pub const TOKEN_FLAG_RESTRICTED: u32 = 0x10u32
+
+pub const FILE_ATTR_REPARSE_POINT: u32 = 0x0000_0400u32
+pub const FILE_ATTR_PARTIAL_PLACEHOLDER_MASK: u32 = 0x0044_0000u32
+pub const IO_REPARSE_TAG_CLOUD_MASK: u32 = 0xFFFF_0FFFu32
+pub const IO_REPARSE_TAG_CLOUD_BASE: u32 = 0x9000_001Au32
+
+pub const NTDDI_WIN11_BASE: u32 = 0x0A00_0000u32
+pub const NTDDI_WIN11_GE_TARGET: u32 = 0x0A00_0010u32
+
+pub const KTHREAD_PROCESS_OFFSET: u64 = 0x220u64
+pub const KTHREAD_CLIENT_UNIQUE_THREAD_OFFSET: u64 = 0x510u64
+pub const EPROCESS_UNIQUE_PID_OFFSET: u64 = 0x1D0u64
+pub const DEVICE_ATTACHED_OFFSET: u64 = 0x18u64
+
+@export("nb_fast_SeTokenImpersonationLevel")
+@overflow(wrap)
+pub fn nb_fast_se_token_impersonation_level(token: u64) -> u32 needs { Hal } {
+    Hal.raw_load_u32(token + TOKEN_IMPERSONATION_LEVEL_OFFSET)
+}
+
+@export("nb_fast_SeTokenType")
+@overflow(wrap)
+pub fn nb_fast_se_token_type(token: u64) -> u32 needs { Hal } {
+    Hal.raw_load_u32(token + TOKEN_TYPE_OFFSET)
+}
+
+@export("nb_fast_SeTokenIsRestricted")
+@overflow(wrap)
+pub fn nb_fast_se_token_is_restricted(token: u64) -> u8 needs { Hal } {
+    if (Hal.raw_load_u32(token + TOKEN_FLAGS_OFFSET) & TOKEN_FLAG_RESTRICTED) != 0u32 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_SeTokenIsWriteRestricted")
+@overflow(wrap)
+pub fn nb_fast_se_token_is_write_restricted(token: u64) -> u8 needs { Hal } {
+    if (Hal.raw_load_u32(token + TOKEN_FLAGS_OFFSET) & TOKEN_FLAG_WRITE_RESTRICTED) != 0u32 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_SeQueryAuthenticationIdToken")
+@overflow(wrap)
+pub fn nb_fast_se_query_authentication_id_token(token: u64, auth_id_out: u64) -> u32 needs { Hal } {
+    let luid = Hal.raw_load_u64(token + TOKEN_AUTH_ID_OFFSET)
+    Hal.raw_store_u64(auth_id_out, luid)
+    0u32
+}
+
+@export("nb_fast_SeCreateAndRegisterAccessCheckDebugContext")
+@overflow(wrap)
+pub fn nb_fast_se_create_debug_context(unused_arg: u64, context_out: u64) -> u32 needs { Hal } {
+    let _ = unused_arg
+    Hal.raw_store_u64(context_out, 0u64)
+    STATUS_NOT_IMPLEMENTED_U32
+}
+
+@export("nb_fast_RtlIsPartialPlaceholder")
+pub fn nb_fast_rtl_is_partial_placeholder(file_attributes: u32) -> u8 {
+    if (file_attributes & FILE_ATTR_PARTIAL_PLACEHOLDER_MASK) != 0u32 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_RtlIsCloudFilesPlaceholder")
+pub fn nb_fast_rtl_is_cloud_files_placeholder(file_attributes: u32, reparse_tag: u32) -> u8 {
+    if (file_attributes & FILE_ATTR_REPARSE_POINT) != 0u32
+        && (reparse_tag & IO_REPARSE_TAG_CLOUD_MASK) == IO_REPARSE_TAG_CLOUD_BASE
+    {
+        1u8
+    } else {
+        0u8
+    }
+}
+
+@export("nb_fast_RtlIsServicePackVersionInstalled")
+pub fn nb_fast_rtl_is_service_pack_version_installed(version: u32) -> u8 {
+    if (version & 0xFFFF_0000u32) == NTDDI_WIN11_BASE && (version & 0x0000_FF00u32) == 0u32 {
+        1u8
+    } else {
+        0u8
+    }
+}
+
+@export("nb_fast_RtlIsNtDdiVersionAvailable")
+pub fn nb_fast_rtl_is_nt_ddi_version_available(version: u32) -> u8 {
+    // Reject non-zero service-pack or sub-version bytes per WDK contract.
+    if ((version | (version >> 8u32)) & 0xFFu32) == 0u32 && version <= NTDDI_WIN11_GE_TARGET {
+        1u8
+    } else {
+        0u8
+    }
+}
+
+@export("nb_fast_KeInitializeEnumerationContextFromAffinity")
+@overflow(wrap)
+pub fn nb_fast_ke_init_enum_ctx_from_affinity(ctx: u64, group: u16, affinity_mask: u64) needs { Hal } {
+    Hal.raw_store_u64(ctx, 0u64)
+    Hal.raw_store_u64(ctx + 8u64, affinity_mask)
+    Hal.raw_store_u16(ctx + 16u64, group)
+}
+
+@export("nb_fast_KeInitializeEnumerationContextFromGroup")
+@overflow(wrap)
+pub fn nb_fast_ke_init_enum_ctx_from_group(ctx: u64, group_affinity: u64) needs { Hal } {
+    let mask = Hal.raw_load_u64(group_affinity)
+    let group = Hal.raw_load_u16(group_affinity + 8u64)
+    Hal.raw_store_u64(ctx, 0u64)
+    Hal.raw_store_u64(ctx + 8u64, mask)
+    Hal.raw_store_u16(ctx + 16u64, group)
+}
+
+@export("nb_fast_KeInitializeThreadedDpc")
+@overflow(wrap)
+pub fn nb_fast_ke_initialize_threaded_dpc(dpc: u64, deferred_routine: u64, deferred_context: u64) needs { Hal } {
+    // Type = ThreadedDpcObject (0x1A), Importance = Medium (0x01), Number = 0.
+    Hal.raw_store_u32(dpc, 0x0000_011Au32)
+    Hal.raw_store_u64(dpc + 0x10u64, 0u64)
+    Hal.raw_store_u64(dpc + 0x18u64, deferred_routine)
+    Hal.raw_store_u64(dpc + 0x20u64, deferred_context)
+    Hal.raw_store_u64(dpc + 0x38u64, 0u64)
+}
+
+@export("nb_fast_FsRtlInitializeFileLock")
+@overflow(wrap)
+pub fn nb_fast_fsrtl_initialize_file_lock(file_lock: u64, complete_irp: u64, unlock_routine: u64) needs { Hal } {
+    Hal.raw_store_u64(file_lock, complete_irp)
+    Hal.raw_store_u64(file_lock + 0x08u64, unlock_routine)
+    Hal.raw_store_u8(file_lock + 0x10u64, 0u8)
+    Hal.raw_store_u64(file_lock + 0x18u64, 0u64)
+    Hal.raw_store_u32(file_lock + 0x58u64, 0u32)
+}
+
+@export("nb_fast_FsRtlAreThereWaitingFileLocks")
+@overflow(wrap)
+pub fn nb_fast_fsrtl_are_there_waiting_file_locks(file_lock: u64) -> u8 needs { Hal } {
+    if file_lock == 0u64 { return 0u8 }
+    let info = Hal.raw_load_u64(file_lock + 0x18u64)
+    if info == 0u64 { return 0u8 }
+    if Hal.raw_load_u64(info + 0x30u64) != 0u64 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_IoInitializeMiniCompletionPacket")
+@overflow(wrap)
+pub fn nb_fast_io_initialize_mini_completion_packet(packet: u64, routine: u64, context: u64) needs { Hal } {
+    // PacketType = MiniPacket (4), Routine at +0x38, Context at +0x40, Allocated = 0 at +0x48.
+    Hal.raw_store_u32(packet + 0x10u64, 4u32)
+    Hal.raw_store_u64(packet + 0x38u64, routine)
+    Hal.raw_store_u64(packet + 0x40u64, context)
+    Hal.raw_store_u8(packet + 0x48u64, 0u8)
+}
+
+@export("nb_fast_RtlInitializeUnicodePrefix")
+@overflow(wrap)
+pub fn nb_fast_rtl_initialize_unicode_prefix(table: u64) needs { Hal } {
+    // NodeTypeCode = RTL_NTC_UNICODE_PREFIX_TABLE (0x0800), NameLength = 0.
+    Hal.raw_store_u32(table, 0x0000_0800u32)
+    Hal.raw_store_u64(table + 0x08u64, table)
+    Hal.raw_store_u64(table + 0x10u64, 0u64)
+}
+
+@export("nb_fast_RtlSubtreePredecessor")
+@overflow(wrap)
+pub fn nb_fast_rtl_subtree_predecessor(links: u64) -> u64 needs { Hal } {
+    let cur = Hal.raw_load_u64(links + 0x08u64)
+    if cur == 0u64 { return 0u64 }
+    let right = Hal.raw_load_u64(cur + 0x10u64)
+    while right != 0u64 {
+        cur = right
+        right = Hal.raw_load_u64(cur + 0x10u64)
+    }
+    cur
+}
+
+@export("nb_fast_IoGetAttachedDevice")
+@overflow(wrap)
+pub fn nb_fast_io_get_attached_device(device_object: u64) -> u64 needs { Hal } {
+    let cur = device_object
+    let next = Hal.raw_load_u64(cur + DEVICE_ATTACHED_OFFSET)
+    while next != 0u64 {
+        cur = next
+        next = Hal.raw_load_u64(cur + DEVICE_ATTACHED_OFFSET)
+    }
+    cur
+}
+
+@export("nb_fast_PsGetThreadProcess")
+@overflow(wrap)
+pub fn nb_fast_ps_get_thread_process(thread: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(thread + KTHREAD_PROCESS_OFFSET)
+}
+
+@export("nb_fast_PsGetProcessId")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_id(process: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(process + EPROCESS_UNIQUE_PID_OFFSET)
+}
+
+@export("nb_fast_PsGetThreadId")
+@overflow(wrap)
+pub fn nb_fast_ps_get_thread_id(thread: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(thread + KTHREAD_CLIENT_UNIQUE_THREAD_OFFSET)
+}

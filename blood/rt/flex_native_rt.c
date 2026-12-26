@@ -78,6 +78,13 @@ typedef uint64_t (*FlexNativeTargetFn)(
     uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7
 );
 
+typedef uint64_t (*FlexNativeTargetFn15)(
+    uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
+    uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7,
+    uint64_t a8, uint64_t a9, uint64_t a10, uint64_t a11,
+    uint64_t a12, uint64_t a13, uint64_t a14
+);
+
 FLEX_EXPORT uint64_t flex_native_call_x64(
     uint64_t target_va,
     uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
@@ -87,6 +94,29 @@ FLEX_EXPORT uint64_t flex_native_call_x64(
         return 0u;
     }
     return ((FlexNativeTargetFn)(uintptr_t)target_va)(a0, a1, a2, a3, a4, a5, a6, a7);
+}
+
+/* Forward MS-x64 args a0..a14 (11 stack args at [sp+0x28 .. sp+0x78], strictly
+ * inside the 128-byte headroom reserved by flex_native_frame_top).
+ */
+FLEX_EXPORT uint64_t flex_native_call_x64_sp(
+    uint64_t target_va,
+    uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
+    uint64_t sp
+) {
+    if (__builtin_expect(target_va < 0x1000ULL, 0)) {
+        return 0u;
+    }
+    if (__builtin_expect(sp == 0u, 0)) {
+        return ((FlexNativeTargetFn15)(uintptr_t)target_va)(
+            a0, a1, a2, a3, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u
+        );
+    }
+    const volatile uint64_t *s = (const volatile uint64_t *)(uintptr_t)(sp + 40u);
+    return ((FlexNativeTargetFn15)(uintptr_t)target_va)(
+        a0, a1, a2, a3,
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10]
+    );
 }
 
 /* ---------- Direct Hardware SMP Atomics (SEQ_CST / LOCK-prefixed) ---------- */

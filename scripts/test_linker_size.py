@@ -767,6 +767,77 @@ class TestLinkerSize(unittest.TestCase):
             ])
             self.assertTrue(obj_p.stat().st_size > 0)
 
+    def test_inline_xmm_hi_and_rewrite_gs_and_icall_compile(self) -> None:
+        ir = (
+            f'target triple = "{fpl.TARGET_TRIPLE}"\n'
+            "declare hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_xmm_hi$aa01(ptr, i64) #0\n"
+            "declare hidden fastcc i8 @blood$fear_out_fear_out.fear_set_xmm_hi$aa02(ptr, i64, i64) #0\n"
+            "declare fastcc i64 @blood$fear_out_fear_out.fear_add$aa03(i64, i64)\n"
+            "declare fastcc i64 @blood$fear_out_fear_out.fear_load_u64$aa04(ptr, i64)\n"
+            "declare fastcc i64 @blood$fear_out_fear_out.fear_load_u8$aa05(ptr, i64)\n"
+            "declare fastcc i8 @blood$fear_out_fear_out.fear_store_u8$aa06(ptr, i64, i64)\n"
+            "declare fastcc i8 @blood$fear_out_fear_out.fear_store_u64$aa07(ptr, i64, i64)\n"
+            "define hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_indirect_call$aa08("
+            "ptr noalias nonnull align 8 dereferenceable(280) %arg_0, i64 noundef %arg_1, "
+            "i64 noundef %arg_2, i64 noundef %arg_3, i64 noundef %arg_4, i64 noundef %arg_5, "
+            "i64 noundef %arg_6, i64 noundef %arg_7) #0 {\n"
+            "  %sp_p = getelementptr inbounds i8, ptr %arg_0, i64 136\n"
+            "  %sp_v = load i64, ptr %sp_p, align 8\n"
+            "  %z = icmp eq i64 %sp_v, 0\n"
+            "  %lu_p = getelementptr inbounds i8, ptr %arg_0, i64 144\n"
+            "  store i64 0, ptr %lu_p, align 8\n"
+            "  ret i64 0\n"
+            "}\n"
+            "define hidden fastcc i64 @test_gs_rw(ptr %arg_0) {\n"
+            "  %slot_gs = alloca i64, align 8\n"
+            "  %gep_f_0 = getelementptr inbounds i8, ptr %arg_0, i64 160\n"
+            "  %r_0 = load i64, ptr %gep_f_0, align 8\n"
+            "  store i64 %r_0, ptr %slot_gs, align 8\n"
+            "  %r_gs1 = load i64, ptr %slot_gs, align 8\n"
+            "  %r_a1 = call fastcc i64 @blood$fear_out_fear_out.fear_add$aa03(i64 %r_gs1, i64 392)\n"
+            "  %r_v1 = call fastcc i64 @blood$fear_out_fear_out.fear_load_u64$aa04(ptr %arg_0, i64 %r_a1)\n"
+            "  %r_a2 = call fastcc i64 @blood$fear_out_fear_out.fear_add$aa03(i64 2142, i64 %r_gs1)\n"
+            "  %r_v2 = call fastcc i64 @blood$fear_out_fear_out.fear_load_u8$aa05(ptr %arg_0, i64 %r_a2)\n"
+            "  %r_s1 = call fastcc i8 @blood$fear_out_fear_out.fear_store_u8$aa06(ptr %arg_0, i64 %r_a2, i64 %r_v2)\n"
+            "  %r_v3 = call fastcc i64 @blood$fear_out_fear_out.fear_load_u64$aa04(ptr %arg_0, i64 %r_gs1)\n"
+            "  %r_s2 = call fastcc i8 @blood$fear_out_fear_out.fear_store_u64$aa07(ptr %arg_0, i64 %r_gs1, i64 %r_v3)\n"
+            "  %xh = call fastcc i64 @blood$fear_out_fear_out.fear_xmm_hi$aa01(ptr %arg_0, i64 0)\n"
+            "  %xs = call fastcc i8 @blood$fear_out_fear_out.fear_set_xmm_hi$aa02(ptr %arg_0, i64 1, i64 %xh)\n"
+            "  %sum = add i64 %r_v1, %xh\n"
+            "  ret i64 %sum\n"
+            "}\n"
+            "define hidden fastcc i64 @test_gs_bare_only(ptr %arg_0) {\n"
+            "  %slot_gs = alloca i64, align 8\n"
+            "  %gep_f_0 = getelementptr inbounds i8, ptr %arg_0, i64 160\n"
+            "  %r_0 = load i64, ptr %gep_f_0, align 8\n"
+            "  store i64 %r_0, ptr %slot_gs, align 8\n"
+            "  %r_gs1 = load i64, ptr %slot_gs, align 8\n"
+            "  %r_v0 = call fastcc i64 @blood$fear_out_fear_out.fear_load_u64$aa04(ptr %arg_0, i64 %r_gs1)\n"
+            "  ret i64 %r_v0\n"
+            "}\n"
+        )
+        out, n_inl = fpl._inline_native_hal_ops(ir)
+        self.assertEqual(n_inl, 2)
+        out, n_gs = fpl._rewrite_gs_loads(out, gs_off=160)
+        self.assertEqual(n_gs, 6)
+        self.assertIn('movq %gs:($1), $0', out)
+        self.assertIn('movb %gs:($1), $0', out)
+        self.assertIn('movb $1, %gs:($0)', out)
+        self.assertIn('movq $1, %gs:($0)', out)
+        out, n_ic = fpl._rewrite_fear_indirect_call(out)
+        self.assertEqual(n_ic, 1)
+        self.assertIn("@flex_native_call_x64_sp(", out)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "v13.ll"
+            obj_p = pathlib.Path(td) / "v13.obj"
+            ll_p.write_text(out, encoding="utf-8")
+            clang = nt.require_tool("clang", nt.find_clang(), "install clang")
+            subprocess.check_call([
+                str(clang), f"--target={fpl.TARGET_TRIPLE}", "-ffreestanding",
+                "-march=x86-64", "-mno-avx", "-mno-sse", "-mno-sse2", "-O2", "-c", str(ll_p), "-o", str(obj_p),
+            ])
+            self.assertTrue(obj_p.stat().st_size > 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
