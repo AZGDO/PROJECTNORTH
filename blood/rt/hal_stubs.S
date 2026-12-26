@@ -1608,3 +1608,201 @@ hal_bss_flex_p0_dp_ptr:
     xorl %eax, %eax
 #endif
     ret
+
+/* ---------- 9. SMP globals + hal_asm_cpuid_reg + hal_asm_sym_addr ---------- */
+
+.bss
+.p2align 3
+.global g_ipi_ack_count
+g_ipi_ack_count:
+    .space 8
+.global g_tlb_ack_count
+g_tlb_ack_count:
+    .space 8
+.global g_shootdown_va
+g_shootdown_va:
+    .space 8
+.global g_ap_work_arg
+g_ap_work_arg:
+    .space 64
+.global g_ap_work_out
+g_ap_work_out:
+    .space 64
+.global g_ap_work_done
+g_ap_work_done:
+    .space 8
+
+.data
+.p2align 3
+.global g_lapic_base_va
+g_lapic_base_va:
+    .quad 0xFEE00000
+
+.section .rdata,"dr"
+.p2align 3
+/* IDs 0..43 */
+.Lhal_sym_tab_lo:
+    .quad hal_isr_default                    /* 0 */
+    .quad hal_isr_vec0                       /* 1 */
+    .quad hal_isr_vec3                       /* 2 */
+    .quad hal_isr_vec6                       /* 3 */
+    .quad hal_isr_vec8                       /* 4 */
+    .quad hal_isr_vec13                      /* 5 */
+    .quad hal_isr_vec14                      /* 6 */
+    .quad hal_isr_vec32                      /* 7 */
+    .quad hal_isr_vec255                     /* 8 */
+    .quad hal_isr_ap_noop                    /* 9 */
+    .quad hal_isr_ipi_ack                    /* 10 */
+    .quad hal_isr_tlb_shootdown              /* 11 */
+    .quad hal_isr_ap_work                    /* 12 */
+    .quad hal_div0_fault_ip                  /* 13 */
+    .quad hal_div0_resume_ip                 /* 14 */
+    .quad hal_asm_syscall_entry              /* 15 */
+    .quad g_ipi_ack_count                    /* 16 */
+    .quad g_tlb_ack_count                    /* 17 */
+    .quad g_shootdown_va                     /* 18 */
+    .quad g_ap_work_arg                      /* 19 */
+    .quad g_ap_work_out                      /* 20 */
+    .quad g_ap_work_done                     /* 21 */
+    .quad g_lapic_base_va                    /* 22 */
+    .quad nb_hal_ctx_switch_worker_entry     /* 23 */
+    .quad north_boot_exec_fiber_main         /* 24 */
+    .quad north_boot_cont1_proofs            /* 25 */
+    .quad nb_hal_pf_proof_handler            /* 26 */
+    .quad nb_hal_ring3_proof_syscall_handler /* 27 */
+    .quad nb_hal_ring3_batch_syscall_handler /* 28 */
+    .quad nb_hal_ring3_kusd_syscall_handler  /* 29 */
+    .quad hal_ap_entry64                     /* 30 */
+    .quad hal_rdmsr                          /* 31 */
+    .quad hal_wrmsr                          /* 32 */
+    .quad nb_hal_p0_read_cr_idx              /* 33 */
+    .quad nb_hal_p0_write_cr_idx             /* 34 */
+    .quad hal_flex_cpuid_reg                 /* 35 */
+    .quad hal_cli                            /* 36 */
+    .quad hal_sti                            /* 37 */
+    .quad hal_flex_in                        /* 38 */
+    .quad hal_flex_out                       /* 39 */
+    .quad hal_flex_lgdt                      /* 40 */
+    .quad hal_flex_lidt                      /* 41 */
+    .quad hal_flex_invlpg                    /* 42 */
+    .quad hal_flex_swapgs                    /* 43 */
+
+/* IDs 100..166 */
+.Lhal_sym_tab_hi:
+    .quad north_chkstk_probe                         /* 100 */
+    .quad nb_tk_RtlInitUnicodeString                 /* 101 */
+    .quad nb_tk_IoCreateDevice                       /* 102 */
+    .quad nb_tk_IoDeleteDevice                       /* 103 */
+    .quad nb_tk_IofCompleteRequest                   /* 104 */
+    .quad nb_tk_KeInitializeSpinLock                 /* 105 */
+    .quad nb_tk_KeAcquireSpinLockRaiseToDpc          /* 106 */
+    .quad nb_tk_KeReleaseSpinLock                    /* 107 */
+    .quad nb_tk_KeInitializeEvent                    /* 108 */
+    .quad nb_tk_KeSetEvent                           /* 109 */
+    .quad nb_tk_ExAcquireFastMutex                   /* 110 */
+    .quad nb_tk_ExReleaseFastMutex                   /* 111 */
+    .quad nb_tk_ExAllocatePool2                      /* 112 */
+    .quad nb_tk_ExFreePoolWithTag                    /* 113 */
+    .quad nb_tk_RtlCreateSecurityDescriptor          /* 114 */
+    .quad nb_tk_MmLockPagableDataSection             /* 115 */
+    .quad nb_tk_MmUnlockPagableImageSection          /* 116 */
+    .quad nb_tk_RtlLengthSid                         /* 117 */
+    .quad nb_tk_RtlCreateAcl                         /* 118 */
+    .quad nb_tk_RtlAddAccessAllowedAce               /* 119 */
+    .quad nb_tk_RtlSetDaclSecurityDescriptor         /* 120 */
+    .quad nb_tk_ObSetSecurityObjectByPointer         /* 121 */
+    .quad nb_tk_IoAcquireCancelSpinLock              /* 122 */
+    .quad nb_tk_IoReleaseCancelSpinLock              /* 123 */
+    .quad nb_tk_IoGetRequestorSessionId              /* 124 */
+    .quad nb_tk_KeResetEvent                         /* 125 */
+    .quad nb_tk_KeReadStateEvent                     /* 126 */
+    .quad nb_tk_MmPageEntireDriver                   /* 127 */
+    .quad nb_tk_ExInitializeFastMutex                /* 128 */
+    .quad 0                                          /* 129 */
+    .quad nb_ft_ret_0x00000000                       /* 130 */
+    .quad nb_ft_ret_0x00000004                       /* 131 */
+    .quad nb_ft_ret_0x00000005                       /* 132 */
+    .quad nb_ft_ret_0x00000008                       /* 133 */
+    .quad nb_ft_ret_0x00000010                       /* 134 */
+    .quad nb_ft_ret_0x00000100                       /* 135 */
+    .quad nb_ft_ret_0xC0000002                       /* 136 */
+    .quad nb_ft_ret_0xC000000E                       /* 137 */
+    .quad nb_ft_ret_0xC00000BB                       /* 138 */
+    .quad 0                                          /* 139 */
+    .quad nb_as_get_CsanRead64NoCheck                /* 140 */
+    .quad nb_as_get_CsanRead8NoCheck                 /* 141 */
+    .quad nb_as_get_CsanReadNoCheck                  /* 142 */
+    .quad nb_as_get_ExAccessByte                     /* 143 */
+    .quad nb_as_get_PsGetJobLock                     /* 144 */
+    .quad nb_as_get_PsGetJobUIRestrictionsClass      /* 145 */
+    .quad nb_as_get_PsGetProcessActiveThreadCount    /* 146 */
+    .quad nb_as_get_PsGetProcessDebugPort            /* 147 */
+    .quad nb_as_get_PsGetProcessDxgProcess           /* 148 */
+    .quad nb_as_get_PsGetProcessExitStatus           /* 149 */
+    .quad nb_as_get_PsGetProcessJob                  /* 150 */
+    .quad nb_as_get_PsGetProcessSectionBaseAddress   /* 151 */
+    .quad nb_as_get_PsGetProcessSecurityPort         /* 152 */
+    .quad nb_as_get_PsGetProcessWin32Process         /* 153 */
+    .quad nb_as_get_PsGetThreadCreateTime            /* 154 */
+    .quad nb_as_get_PsGetThreadWin32Thread           /* 155 */
+    .quad nb_as_get_SeTokenImpersonationLevel        /* 156 */
+    .quad nb_as_get_SeTokenType                      /* 157 */
+    .quad nb_as_set_CsanWrite64NoCheck               /* 158 */
+    .quad nb_as_set_CsanWrite8NoCheck                /* 159 */
+    .quad nb_as_set_CsanWriteNoCheck                 /* 160 */
+    .quad nb_as_set_PsSetProcessDxgProcess           /* 161 */
+    .quad nb_as_set_PsSetProcessWindowStation        /* 162 */
+    .quad 0                                          /* 163 */
+    .quad nb_wdm_dn_smp_stress_worker                /* 164 */
+    .quad nb_wdm_dn_native_cmp_cb                    /* 165 */
+    .quad nb_wdm_dn_p0_pf_handler                    /* 166 */
+
+.text
+
+/* uint32_t hal_asm_cpuid_reg(uint32_t leaf=%ecx, uint32_t subleaf=%edx, uint32_t reg=%r8d) */
+.global hal_asm_cpuid_reg
+.p2align 4
+hal_asm_cpuid_reg:
+    pushq %rbx
+    movl  %ecx, %eax
+    movl  %edx, %ecx
+    cpuid
+    cmpl  $0, %r8d
+    je    .Lcpuid_reg_ret
+    cmpl  $1, %r8d
+    je    1f
+    cmpl  $2, %r8d
+    je    2f
+    cmpl  $3, %r8d
+    je    3f
+    xorl  %eax, %eax
+    jmp   .Lcpuid_reg_ret
+1:  movl  %ebx, %eax
+    jmp   .Lcpuid_reg_ret
+2:  movl  %ecx, %eax
+    jmp   .Lcpuid_reg_ret
+3:  movl  %edx, %eax
+.Lcpuid_reg_ret:
+    popq  %rbx
+    ret
+
+/* uint64_t hal_asm_sym_addr(uint32_t id=%ecx) -> symbol VA or 0 */
+.global hal_asm_sym_addr
+.p2align 4
+hal_asm_sym_addr:
+    movl %ecx, %ecx         /* zero-extend 32-bit id into rcx */
+    cmpl $44, %ecx
+    jb   1f
+    subl $100, %ecx         /* also zero-extends result into rcx */
+    cmpl $67, %ecx
+    jb   2f
+    xorl %eax, %eax
+    ret
+1:
+    leaq .Lhal_sym_tab_lo(%rip), %rax
+    movq (%rax, %rcx, 8), %rax
+    ret
+2:
+    leaq .Lhal_sym_tab_hi(%rip), %rax
+    movq (%rax, %rcx, 8), %rax
+    ret
