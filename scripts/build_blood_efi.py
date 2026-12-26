@@ -65,6 +65,7 @@ DEDUP_OPEN_BRACE_RE = re.compile(r"\s*\{\s*$")
 DEDUP_LINKAGE_RE = re.compile(r"\b(internal|private|linkonce_odr|weak_odr|weak|available_externally)\s+")
 CSTR_SHIM_RE = re.compile(r'@"([^"]*std\.ffi\.cstr_static\$[0-9a-f]+)"|@(blood\$std\.ffi\.cstr_static\$[0-9a-f]+)')
 DROP_SHIM_RE = re.compile(r'@(__blood_drop_t_Str_[0-9a-f]+)')
+PTR_NONNULL_RE = re.compile(r'@"(blood\$std\.ffi\.ffi_ptr_nonnull\$[0-9a-f]+)"|@(blood\$std\.ffi\.ffi_ptr_nonnull\$[0-9a-f]+)')
 IR_CSTR_LITERAL_RE = re.compile(r'c"(?:[^"\\]|\\.)*"')
 STD_FUNC_PREFIXES = ("blood$std.", "__blood_", "blood_rt_")
 
@@ -194,23 +195,37 @@ def _publish_dir_atomic(tmp_dir: pathlib.Path, final_dir: pathlib.Path, sentinel
             raise
 
 
-def extract_entry_consts_text(text: str, target_triple: str, source_name: str = "entry_consts", skip_globs: set[str] | None = None) -> tuple[str, int]:
+def extract_entry_consts_text(
+    text: str,
+    target_triple: str,
+    source_name: str = "entry_consts",
+    skip_globs: set[str] | None = None,
+    strip_fn_names: bool = False,
+) -> tuple[str, int]:
     """Keep only pure constant metadata globals (e.g. @.fn_*) from *-entry.ll,
     dropping host `main` (SetErrorMode, _setmode, fflush, etc.).
+
+    When `strip_fn_names=True`, fold all @.fn_* reflection strings (~122 KiB in
+    standalone UEFI builds) to a single shared 1-byte NUL constant alias; trap
+    handlers only print the pointer value as hex.
     """
     lines_out: list[str] = [
         f'source_filename = "{source_name}"',
         'target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"',
         f'target triple = "{target_triple}"',
     ]
+    if strip_fn_names:
+        lines_out.append('@.fn_empty = private unnamed_addr constant [1 x i8] zeroinitializer, align 1')
     count = 0
     for line in text.splitlines():
         if line.startswith("@.fn_") and " constant " in line:
-            if skip_globs is not None:
-                gname = line.split("=", 1)[0].strip().lstrip("@").strip('"')
-                if gname in skip_globs:
-                    continue
-            lines_out.append(line)
+            gname = line.split("=", 1)[0].strip().lstrip("@").strip('"')
+            if skip_globs is not None and gname in skip_globs:
+                continue
+            if strip_fn_names:
+                lines_out.append(f'@{gname} = hidden alias i8, ptr @.fn_empty')
+            else:
+                lines_out.append(line)
             count += 1
     return "\n".join(lines_out) + "\n", count
 
@@ -221,15 +236,27 @@ def extract_entry_consts(src: pathlib.Path, dst: pathlib.Path, target_triple: st
     return count
 
 
-def emit_uefi_std_shim_from_syms(needed_cstr: list[str], needed_drop: list[str], dst: pathlib.Path, target_triple: str) -> int:
-    """Emit minimal freestanding LLVM IR shims for pure static CStr helpers."""
-    if not needed_cstr and not needed_drop:
+def emit_uefi_std_shim_from_syms(
+    needed_cstr: list[str],
+    needed_drop: list[str],
+    dst: pathlib.Path,
+    target_triple: str,
+    needed_nonnull: list[str] | None = None,
+    need_blame_caller: bool = False,
+) -> int:
+    """Emit minimal freestanding LLVM IR shims for pure static std.ffi helpers."""
+    nn = needed_nonnull or []
+    if not needed_cstr and not needed_drop and not nn and not need_blame_caller:
         return 0
     lines = [
         'source_filename = "uefi_std_shim"',
         'target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"',
         f'target triple = "{target_triple}"',
     ]
+    if need_blame_caller:
+        lines.append('@.blame_caller = hidden unnamed_addr constant [7 x i8] c"caller\\00", align 1')
+    if nn:
+        lines.append('declare void @__blood_trap_null_pointer(ptr) cold noreturn noinline nounwind')
     for sym in needed_cstr:
         lines.extend([
             f'define hidden fastcc {{ i64, i64 }} @"{sym}"(ptr noalias nonnull readonly align 8 dereferenceable(24) %arg_0) {{',
@@ -247,8 +274,21 @@ def emit_uefi_std_shim_from_syms(needed_cstr: list[str], needed_drop: list[str],
             '  ret void',
             '}',
         ])
+    for sym in nn:
+        lines.extend([
+            f'define hidden fastcc i8 @"{sym}"(i64 noundef %arg_0, ptr nonnull %__blame_fn, i32 %__blame_site) {{',
+            'entry:',
+            '  %ok = icmp ne i64 %arg_0, 0',
+            '  br i1 %ok, label %ret_ok, label %trap',
+            'ret_ok:',
+            '  ret i8 0',
+            'trap:',
+            '  call void @__blood_trap_null_pointer(ptr nonnull %__blame_fn)',
+            '  unreachable',
+            '}',
+        ])
     dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return len(needed_cstr) + len(needed_drop)
+    return len(needed_cstr) + len(needed_drop) + len(nn) + (1 if need_blame_caller else 0)
 
 
 def strip_ir_text(text: str, target_triple: str) -> tuple[str, int, bool]:
@@ -435,29 +475,33 @@ def _process_north_ll(
     ir_stripped_dir: pathlib.Path,
     target_triple: str,
     include_std_shards: bool,
-) -> tuple[str, pathlib.Path | None, str, int, list[str], list[str], bytes | None]:
+    strip_fn_names: bool = False,
+) -> tuple[str, pathlib.Path | None, str, int, list[str], list[str], list[str], bool, bytes | None]:
     """Process one north_boot .ll shard in a worker thread."""
     name = ll.name
     if name.endswith("-rt.ll"):
-        return ("skip", None, name, 0, [], [], None)
+        return ("skip", None, name, 0, [], [], [], False, None)
     if name.endswith("-entry.ll"):
         dst = ir_stripped_dir / f"{ll.stem}_consts.ll"
         text = ll.read_text(encoding="utf-8", errors="strict")
-        out_text, n_consts = extract_entry_consts_text(text, target_triple)
+        out_text, n_consts = extract_entry_consts_text(text, target_triple, strip_fn_names=strip_fn_names)
         if n_consts > 0:
             out_bytes = out_text.encode("utf-8")
             dst.write_bytes(out_bytes)
-            return ("entry", dst, f"{name}(kept {n_consts} .fn_* consts)", 0, [], [], hashlib.sha256(out_bytes).digest())
-        return ("skip", None, f"{name}(kept 0 .fn_* consts)", 0, [], [], None)
+            tag = "folded" if strip_fn_names else "kept"
+            return ("entry", dst, f"{name}({tag} {n_consts} .fn_* consts)", 0, [], [], [], False, hashlib.sha256(out_bytes).digest())
+        return ("skip", None, f"{name}(kept 0 .fn_* consts)", 0, [], [], [], False, None)
     if not include_std_shards and "-glue_shard_" in name:
-        return ("skip", None, name, 0, [], [], None)
+        return ("skip", None, name, 0, [], [], [], False, None)
 
     text = ll.read_text(encoding="utf-8", errors="strict")
     if not include_std_shards and is_std_only_shard(ll, text):
-        return ("skip", None, name, 0, [], [], None)
+        return ("skip", None, name, 0, [], [], [], False, None)
 
     cstr_syms: list[str] = []
     drop_syms: list[str] = []
+    nonnull_syms: list[str] = []
+    need_blame = False
     if not include_std_shards:
         if "cstr_static$" in text:
             for m in CSTR_SHIM_RE.findall(text):
@@ -468,12 +512,19 @@ def _process_north_ll(
             for sym in DROP_SHIM_RE.findall(text):
                 if sym not in drop_syms:
                     drop_syms.append(sym)
+        if "ffi_ptr_nonnull$" in text:
+            for m in PTR_NONNULL_RE.findall(text):
+                sym = m[0] or m[1]
+                if sym and sym not in nonnull_syms:
+                    nonnull_syms.append(sym)
+        if "@.blame_caller" in text:
+            need_blame = True
 
     out_text, tl_count, _ = strip_ir_text(text, target_triple)
     out_bytes = out_text.encode("utf-8")
     dst = ir_stripped_dir / name
     dst.write_bytes(out_bytes)
-    return ("keep", dst, name, tl_count, cstr_syms, drop_syms, hashlib.sha256(out_bytes).digest())
+    return ("keep", dst, name, tl_count, cstr_syms, drop_syms, nonnull_syms, need_blame, hashlib.sha256(out_bytes).digest())
 
 
 def _process_flex_ll(
@@ -641,6 +692,7 @@ def build_efi(
     full_disasm: bool = False,
     workers: int = 0,
     use_flex_ir_cache: bool = True,
+    strip_fn_names: bool = False,
 ) -> None:
     t_total = time.perf_counter()
     workers = workers if workers > 0 else (os.cpu_count() or 8)
@@ -701,7 +753,9 @@ def build_efi(
     with ThreadPoolExecutor(max_workers=min(workers, max(1, len(ll_files)))) as pool:
         north_results = list(
             pool.map(
-                lambda ll: _process_north_ll(ll, ir_stripped_dir, target_triple, include_std_shards),
+                lambda ll: _process_north_ll(
+                    ll, ir_stripped_dir, target_triple, include_std_shards, strip_fn_names=strip_fn_names
+                ),
                 ll_files,
             )
         )
@@ -712,7 +766,9 @@ def build_efi(
     total_tl_stripped = 0
     needed_cstr: list[str] = []
     needed_drop: list[str] = []
-    for status, dst, label, tl_count, cstrs, drops, digest in north_results:
+    needed_nonnull: list[str] = []
+    need_blame_caller = False
+    for status, dst, label, tl_count, cstrs, drops, nonnulls, need_blame, digest in north_results:
         total_tl_stripped += tl_count
         if status == "skip":
             skipped_ir.append(label)
@@ -731,10 +787,22 @@ def build_efi(
             for s in drops:
                 if s not in needed_drop:
                     needed_drop.append(s)
+            for s in nonnulls:
+                if s not in needed_nonnull:
+                    needed_nonnull.append(s)
+            if need_blame:
+                need_blame_caller = True
 
     if not include_std_shards:
         shim_ll = ir_stripped_dir / "9999-uefi_std_shim.ll"
-        n_shims = emit_uefi_std_shim_from_syms(needed_cstr, needed_drop, shim_ll, target_triple)
+        n_shims = emit_uefi_std_shim_from_syms(
+            needed_cstr,
+            needed_drop,
+            shim_ll,
+            target_triple,
+            needed_nonnull=needed_nonnull,
+            need_blame_caller=need_blame_caller,
+        )
         if n_shims > 0:
             kept_ir.append(shim_ll)
             kept_ir_hashes[shim_ll] = hashlib.sha256(shim_ll.read_bytes()).digest()
@@ -802,8 +870,6 @@ def build_efi(
         "wdm_wave11_core20_finish.c",
         "gen_wdm_bulk.c",
         "gen_wdm_bulk2.c",
-        "wdm_autospec_bulk.c",
-        "wdm_flex_tiny.c",
     )
     for opt_c in opt_c_files:
         if (rt_dir / opt_c).is_file():
@@ -815,7 +881,10 @@ def build_efi(
         obj = obj_dir / f"{src.stem}.obj"
         flags = common_cflags
         extra = b"" if src_name in opt_c_files else hdr_digest
-        if src_name == "wdm_thunks.c" and flex_kernel_dir is not None:
+        if src_name == "hal_x64.c" and flex_kernel_dir is not None:
+            flags = common_cflags + ["-DNORTH_WITH_FLEX=1"]
+            extra = hashlib.sha256(hdr_digest + b"\0NORTH_WITH_FLEX=1").digest()
+        elif src_name == "wdm_thunks.c" and flex_kernel_dir is not None:
             flags = common_cflags + ["-DNORTH_ENABLE_FLEX_KERNEL", f"-I{flex_kernel_dir}"]
             extra = wdm_extra_hash
         rt_jobs.append((flags, src, obj, extra))
@@ -1163,7 +1232,8 @@ def main() -> int:
     parser.add_argument("--out", type=pathlib.Path, default=DEFAULT_BUILD_DIR / "BOOTX64.EFI")
     parser.add_argument("--opt", default=None, help="Clang -O level for blood/rt and north_boot (default: 2, or s with --size-opt)")
     parser.add_argument("--fast", action="store_true", help="Shorthand for --opt 0 rapid dev iteration")
-    parser.add_argument("--size-opt", action="store_true", help="Optimize for binary size (--opt s --flex-opt z)")
+    parser.add_argument("--size-opt", action="store_true", help="Optimize for binary size (--opt z --flex-opt z --strip-fn-names)")
+    parser.add_argument("--strip-fn-names", action="store_true", help="Fold @.fn_* reflection strings to a shared 1-byte NUL constant")
     parser.add_argument("--include-std", action="store_true", help="Also compile shard_std_*.ll (dead-stripped by /opt:ref)")
     parser.add_argument("--flex-kernel-dir", type=pathlib.Path, default=None, help="Compile & link a flex --kernel Blood workspace into BOOTX64.EFI")
     parser.add_argument("--flex-opt", default=None, help="Optimization level for flex IR shards (default 1, or z with --size-opt)")
@@ -1172,8 +1242,9 @@ def main() -> int:
     parser.add_argument("--no-flex-ir-cache", action="store_true", help="Bypass cached ir_flex_raw/ir_flex_efi and re-run blood build fear_out.main")
     args = parser.parse_args()
 
-    eff_opt = "0" if args.fast else (args.opt if args.opt is not None else ("s" if args.size_opt else "2"))
+    eff_opt = "0" if args.fast else (args.opt if args.opt is not None else ("z" if args.size_opt else "2"))
     eff_flex_opt = "0" if args.fast else (args.flex_opt if args.flex_opt is not None else ("z" if args.size_opt else "1"))
+    eff_strip_fn = args.strip_fn_names or args.size_opt
     build_efi(
         pkg_dir=args.pkg_dir,
         entry=args.entry,
@@ -1188,6 +1259,7 @@ def main() -> int:
         full_disasm=args.full_disasm,
         workers=args.workers,
         use_flex_ir_cache=not args.no_flex_ir_cache,
+        strip_fn_names=eff_strip_fn,
     )
     return 0
 

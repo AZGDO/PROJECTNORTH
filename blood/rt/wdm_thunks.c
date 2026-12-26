@@ -46,8 +46,227 @@ extern const NorthPtrShimEntry  g_north_wave10_shims[];
 extern const NorthPtrShimEntry  g_north_wave11_shims[];
 extern const NorthPtrShimEntry  g_north_gen_bulk_shims[];
 extern const NorthPtrShimEntry  g_north_gen_bulk2_shims[];
-extern const NorthAutospecEntry g_north_autospec_bulk[];
-extern const NorthFlexTinyShim  g_north_flex_tiny_shims[];
+/* Pure-Blood @export handlers implemented in blood/north_rt/{tiny_shims,autospec}.blood. */
+extern uint32_t nb_ft_ret_0x00000000(void);
+extern uint32_t nb_ft_ret_0x00000004(void);
+extern uint32_t nb_ft_ret_0x00000005(void);
+extern uint32_t nb_ft_ret_0x00000008(void);
+extern uint32_t nb_ft_ret_0x00000010(void);
+extern uint32_t nb_ft_ret_0x00000100(void);
+extern uint32_t nb_ft_ret_0xC0000002(void);
+extern uint32_t nb_ft_ret_0xC000000E(void);
+extern uint32_t nb_ft_ret_0xC00000BB(void);
+
+extern uint64_t nb_as_get_CsanRead64NoCheck(const uint8_t *base);
+extern uint8_t  nb_as_get_CsanRead8NoCheck(const uint8_t *base);
+extern uint32_t nb_as_get_CsanReadNoCheck(const uint8_t *base);
+extern uint8_t  nb_as_get_ExAccessByte(const uint8_t *base);
+extern uint64_t nb_as_get_PsGetJobLock(const uint8_t *base);
+extern uint32_t nb_as_get_PsGetJobUIRestrictionsClass(const uint8_t *base);
+extern uint32_t nb_as_get_PsGetProcessActiveThreadCount(const uint8_t *base);
+extern uint64_t nb_as_get_PsGetProcessDebugPort(const uint8_t *base);
+extern uint64_t nb_as_get_PsGetProcessDxgProcess(const uint8_t *base);
+extern uint32_t nb_as_get_PsGetProcessExitStatus(const uint8_t *base);
+extern uint64_t nb_as_get_PsGetProcessJob(const uint8_t *base);
+extern uint64_t nb_as_get_PsGetProcessSectionBaseAddress(const uint8_t *base);
+extern uint64_t nb_as_get_PsGetProcessSecurityPort(const uint8_t *base);
+extern uint64_t nb_as_get_PsGetProcessWin32Process(const uint8_t *base);
+extern uint64_t nb_as_get_PsGetThreadCreateTime(const uint8_t *base);
+extern uint64_t nb_as_get_PsGetThreadWin32Thread(const uint8_t *base);
+extern uint32_t nb_as_get_SeTokenImpersonationLevel(const uint8_t *base);
+extern uint32_t nb_as_get_SeTokenType(const uint8_t *base);
+extern void nb_as_set_CsanWrite64NoCheck(uint8_t *base, uint64_t val);
+extern void nb_as_set_CsanWrite8NoCheck(uint8_t *base, uint8_t val);
+extern void nb_as_set_CsanWriteNoCheck(uint8_t *base, uint32_t val);
+extern void nb_as_set_PsSetProcessDxgProcess(uint8_t *base, uint64_t val);
+extern void nb_as_set_PsSetProcessWindowStation(uint8_t *base, uint64_t val);
+
+static uint64_t g_as_data_CcFastMdlReadWait[8];
+static uint64_t g_as_data_CmKeyObjectType[1];
+static uint64_t g_as_data_ExActivationObjectType[1];
+static uint64_t g_as_data_ExCompositionObjectType[1];
+static uint64_t g_as_data_ExCoreMessagingObjectType[4];
+static uint64_t g_as_data_ExDesktopObjectType[1];
+static uint64_t g_as_data_ExRawInputManagerObjectType[1];
+static uint64_t g_as_data_ExTimerObjectType[33];
+static uint64_t g_as_data_ExWindowStationObjectType[1];
+static uint64_t g_as_data_IoAdapterObjectType[1];
+static uint64_t g_as_data_IoCompletionObjectType[28];
+static uint64_t g_as_data_IoDeviceHandlerObjectSize[23];
+static uint64_t g_as_data_IoDeviceHandlerObjectType[8];
+static uint64_t g_as_data_IoDriverObjectType[8];
+static uint64_t g_as_data_IoReadOperationCount[1];
+static uint64_t g_as_data_IoReadTransferCount[8];
+static uint64_t g_as_data_IoStatisticsLock[8];
+static uint64_t g_as_data_IoWriteOperationCount[5];
+static uint64_t g_as_data_IoWriteTransferCount[3];
+static uint64_t g_as_data_KdEnteredDebugger[8];
+static uint64_t g_as_data_KdEventLoggingEnabled[8];
+static uint64_t g_as_data_KeDynamicPartitioningSupported[2];
+static uint64_t g_as_data_KeLastBranchMSR[1];
+static uint64_t g_as_data_KeLoaderBlock[322];
+static uint64_t g_as_data_LpcPortObjectType[96];
+static uint64_t g_as_data_NlsAnsiCodePage[1];
+static uint64_t g_as_data_NlsLeadByteInfo[8];
+static uint64_t g_as_data_NlsOemCodePage[58];
+static uint64_t g_as_data_NtBuildGUID[8];
+static uint64_t g_as_data_NtBuildLab[411];
+static uint64_t g_as_data_NtGlobalFlag[4];
+static uint64_t g_as_data_POGOBuffer[6];
+static uint64_t g_as_data_PsPartitionType[7];
+static uint64_t g_as_data_PsSiloContextNonPagedType[25];
+static uint64_t g_as_data_PsSiloContextPagedType[26];
+static uint64_t g_as_data_PsUILanguageComitted[15];
+static uint64_t g_as_data_SeILSigningPolicyPtr[8];
+static uint64_t g_as_data_SeSystemDefaultDacl[2];
+static uint64_t g_as_data_SeSystemDefaultSd[19];
+static uint64_t g_as_data_TmEnlistmentObjectType[29];
+static uint64_t g_as_data_TmResourceManagerObjectType[63];
+static uint64_t g_as_data_TmTransactionManagerObjectType[1];
+static uint64_t g_as_data_psMUITest[8];
+
+const NorthAutospecEntry g_north_autospec_bulk[] = {
+    { "CcFastCopyWrite", 0u, "CcCopyWriteEx", 1u },
+    { "CcFastMdlReadWait", (uint64_t)(uintptr_t)&g_as_data_CcFastMdlReadWait[0], 0, 2u },
+    { "CmKeyObjectType", (uint64_t)(uintptr_t)&g_as_data_CmKeyObjectType[0], 0, 2u },
+    { "CsanRead64NoCheck", (uint64_t)(uintptr_t)&nb_as_get_CsanRead64NoCheck, 0, 3u },
+    { "CsanRead8NoCheck", (uint64_t)(uintptr_t)&nb_as_get_CsanRead8NoCheck, 0, 3u },
+    { "CsanReadNoCheck", (uint64_t)(uintptr_t)&nb_as_get_CsanReadNoCheck, 0, 3u },
+    { "CsanWrite64NoCheck", (uint64_t)(uintptr_t)&nb_as_set_CsanWrite64NoCheck, 0, 4u },
+    { "CsanWrite8NoCheck", (uint64_t)(uintptr_t)&nb_as_set_CsanWrite8NoCheck, 0, 4u },
+    { "CsanWriteNoCheck", (uint64_t)(uintptr_t)&nb_as_set_CsanWriteNoCheck, 0, 4u },
+    { "ExAccessByte", (uint64_t)(uintptr_t)&nb_as_get_ExAccessByte, 0, 3u },
+    { "ExActivationObjectType", (uint64_t)(uintptr_t)&g_as_data_ExActivationObjectType[0], 0, 2u },
+    { "ExCompositionObjectType", (uint64_t)(uintptr_t)&g_as_data_ExCompositionObjectType[0], 0, 2u },
+    { "ExCoreMessagingObjectType", (uint64_t)(uintptr_t)&g_as_data_ExCoreMessagingObjectType[0], 0, 2u },
+    { "ExDesktopObjectType", (uint64_t)(uintptr_t)&g_as_data_ExDesktopObjectType[0], 0, 2u },
+    { "ExEnterCriticalRegionAndAcquireFastMutexUnsafe", 0u, "ExAcquireFastMutexUnsafe", 1u },
+    { "ExFreeAutoExpandPushLock", 0u, "ExFreePoolWithTag", 1u },
+    { "ExRawInputManagerObjectType", (uint64_t)(uintptr_t)&g_as_data_ExRawInputManagerObjectType[0], 0, 2u },
+    { "ExReleaseFastMutexUnsafeAndLeaveCriticalRegion", 0u, "ExReleaseFastMutexUnsafe", 1u },
+    { "ExTimerObjectType", (uint64_t)(uintptr_t)&g_as_data_ExTimerObjectType[0], 0, 2u },
+    { "ExWindowStationObjectType", (uint64_t)(uintptr_t)&g_as_data_ExWindowStationObjectType[0], 0, 2u },
+    { "FsRtlAddMcbEntry", 0u, "FsRtlAddLargeMcbEntry", 1u },
+    { "FsRtlInitializeMcb", 0u, "FsRtlInitializeLargeMcb", 1u },
+    { "FsRtlInsertPerFileContext", 0u, "FsRtlInsertPerFileContextWithReserve", 1u },
+    { "FsRtlNumberOfRunsInMcb", 0u, "FsRtlNumberOfRunsInLargeMcb", 1u },
+    { "FsRtlRemoveMcbEntry", 0u, "FsRtlRemoveLargeMcbEntry", 1u },
+    { "FsRtlTruncateMcb", 0u, "FsRtlTruncateLargeMcb", 1u },
+    { "FsRtlUninitializeMcb", 0u, "FsRtlUninitializeLargeMcb", 1u },
+    { "IoAdapterObjectType", (uint64_t)(uintptr_t)&g_as_data_IoAdapterObjectType[0], 0, 2u },
+    { "IoCompleteRequest", 0u, "IofCompleteRequest", 1u },
+    { "IoCompletionObjectType", (uint64_t)(uintptr_t)&g_as_data_IoCompletionObjectType[0], 0, 2u },
+    { "IoDeviceHandlerObjectSize", (uint64_t)(uintptr_t)&g_as_data_IoDeviceHandlerObjectSize[0], 0, 2u },
+    { "IoDeviceHandlerObjectType", (uint64_t)(uintptr_t)&g_as_data_IoDeviceHandlerObjectType[0], 0, 2u },
+    { "IoDriverObjectType", (uint64_t)(uintptr_t)&g_as_data_IoDriverObjectType[0], 0, 2u },
+    { "IoReadOperationCount", (uint64_t)(uintptr_t)&g_as_data_IoReadOperationCount[0], 0, 2u },
+    { "IoReadTransferCount", (uint64_t)(uintptr_t)&g_as_data_IoReadTransferCount[0], 0, 2u },
+    { "IoRegisterFsRegistrationChange", 0u, "IoRegisterFsRegistrationChangeMountAware", 1u },
+    { "IoStatisticsLock", (uint64_t)(uintptr_t)&g_as_data_IoStatisticsLock[0], 0, 2u },
+    { "IoUnregisterBootDriverCallback", 0u, "ExUnregisterCallback", 1u },
+    { "IoWriteOperationCount", (uint64_t)(uintptr_t)&g_as_data_IoWriteOperationCount[0], 0, 2u },
+    { "IoWriteTransferCount", (uint64_t)(uintptr_t)&g_as_data_IoWriteTransferCount[0], 0, 2u },
+    { "KdEnteredDebugger", (uint64_t)(uintptr_t)&g_as_data_KdEnteredDebugger[0], 0, 2u },
+    { "KdEventLoggingEnabled", (uint64_t)(uintptr_t)&g_as_data_KdEventLoggingEnabled[0], 0, 2u },
+    { "KdPowerTransition", 0u, "KdPowerTransitionEx", 1u },
+    { "KeDeregisterProcessorChangeCallback", 0u, "ExUnregisterCallback", 1u },
+    { "KeDynamicPartitioningSupported", (uint64_t)(uintptr_t)&g_as_data_KeDynamicPartitioningSupported[0], 0, 2u },
+    { "KeLastBranchMSR", (uint64_t)(uintptr_t)&g_as_data_KeLastBranchMSR[0], 0, 2u },
+    { "KeLoaderBlock", (uint64_t)(uintptr_t)&g_as_data_KeLoaderBlock[0], 0, 2u },
+    { "KeTryToAcquireGuardedMutex", 0u, "ExTryToAcquireFastMutex", 1u },
+    { "LpcPortObjectType", (uint64_t)(uintptr_t)&g_as_data_LpcPortObjectType[0], 0, 2u },
+    { "NlsAnsiCodePage", (uint64_t)(uintptr_t)&g_as_data_NlsAnsiCodePage[0], 0, 2u },
+    { "NlsLeadByteInfo", (uint64_t)(uintptr_t)&g_as_data_NlsLeadByteInfo[0], 0, 2u },
+    { "NlsOemCodePage", (uint64_t)(uintptr_t)&g_as_data_NlsOemCodePage[0], 0, 2u },
+    { "NtBuildGUID", (uint64_t)(uintptr_t)&g_as_data_NtBuildGUID[0], 0, 2u },
+    { "NtBuildLab", (uint64_t)(uintptr_t)&g_as_data_NtBuildLab[0], 0, 2u },
+    { "NtGlobalFlag", (uint64_t)(uintptr_t)&g_as_data_NtGlobalFlag[0], 0, 2u },
+    { "NtQueryInformationByName", 0u, "IoQueryInformationByName", 1u },
+    { "ObOpenObjectByPointerWithTag", 0u, "ObOpenObjectByPointer", 1u },
+    { "POGOBuffer", (uint64_t)(uintptr_t)&g_as_data_POGOBuffer[0], 0, 2u },
+    { "PoDeleteThermalRequest", 0u, "ExFreePoolWithTag", 1u },
+    { "PoUserShutdownCancelled", 0u, "PsIsCurrentThreadInServerSilo", 1u },
+    { "PoUserShutdownInitiated", 0u, "PsIsCurrentThreadInServerSilo", 1u },
+    { "PsFreeAffinityToken", 0u, "ExFreePoolWithTag", 1u },
+    { "PsGetJobLock", (uint64_t)(uintptr_t)&nb_as_get_PsGetJobLock, 0, 3u },
+    { "PsGetJobUIRestrictionsClass", (uint64_t)(uintptr_t)&nb_as_get_PsGetJobUIRestrictionsClass, 0, 3u },
+    { "PsGetProcessActiveThreadCount", (uint64_t)(uintptr_t)&nb_as_get_PsGetProcessActiveThreadCount, 0, 3u },
+    { "PsGetProcessDebugPort", (uint64_t)(uintptr_t)&nb_as_get_PsGetProcessDebugPort, 0, 3u },
+    { "PsGetProcessDxgProcess", (uint64_t)(uintptr_t)&nb_as_get_PsGetProcessDxgProcess, 0, 3u },
+    { "PsGetProcessExitStatus", (uint64_t)(uintptr_t)&nb_as_get_PsGetProcessExitStatus, 0, 3u },
+    { "PsGetProcessJob", (uint64_t)(uintptr_t)&nb_as_get_PsGetProcessJob, 0, 3u },
+    { "PsGetProcessSectionBaseAddress", (uint64_t)(uintptr_t)&nb_as_get_PsGetProcessSectionBaseAddress, 0, 3u },
+    { "PsGetProcessSecurityPort", (uint64_t)(uintptr_t)&nb_as_get_PsGetProcessSecurityPort, 0, 3u },
+    { "PsGetProcessWin32Process", (uint64_t)(uintptr_t)&nb_as_get_PsGetProcessWin32Process, 0, 3u },
+    { "PsGetThreadCreateTime", (uint64_t)(uintptr_t)&nb_as_get_PsGetThreadCreateTime, 0, 3u },
+    { "PsGetThreadWin32Thread", (uint64_t)(uintptr_t)&nb_as_get_PsGetThreadWin32Thread, 0, 3u },
+    { "PsPartitionType", (uint64_t)(uintptr_t)&g_as_data_PsPartitionType[0], 0, 2u },
+    { "PsReleaseProcessExitSynchronization", 0u, "ExReleaseRundownProtection", 1u },
+    { "PsReleaseSiloHardReference", 0u, "ObfDereferenceObjectWithTag", 1u },
+    { "PsRevertThreadToSelf", 0u, "PsImpersonateClient", 1u },
+    { "PsSetProcessDxgProcess", (uint64_t)(uintptr_t)&nb_as_set_PsSetProcessDxgProcess, 0, 4u },
+    { "PsSetProcessWindowStation", (uint64_t)(uintptr_t)&nb_as_set_PsSetProcessWindowStation, 0, 4u },
+    { "PsSiloContextNonPagedType", (uint64_t)(uintptr_t)&g_as_data_PsSiloContextNonPagedType[0], 0, 2u },
+    { "PsSiloContextPagedType", (uint64_t)(uintptr_t)&g_as_data_PsSiloContextPagedType[0], 0, 2u },
+    { "PsUILanguageComitted", (uint64_t)(uintptr_t)&g_as_data_PsUILanguageComitted[0], 0, 2u },
+    { "RtlGetConsoleSessionForegroundProcessId", 0u, "PsIsCurrentThreadInServerSilo", 1u },
+    { "RtlGetCurrentServiceSessionId", 0u, "PsGetCurrentServerSilo", 1u },
+    { "RtlGetSuiteMask", 0u, "PsIsCurrentThreadInServerSilo", 1u },
+    { "SeILSigningPolicyPtr", (uint64_t)(uintptr_t)&g_as_data_SeILSigningPolicyPtr[0], 0, 2u },
+    { "SeImpersonateClient", 0u, "SeImpersonateClientEx", 1u },
+    { "SeReportSecurityEvent", 0u, "SeReportSecurityEventWithSubCategory", 1u },
+    { "SeSystemDefaultDacl", (uint64_t)(uintptr_t)&g_as_data_SeSystemDefaultDacl[0], 0, 2u },
+    { "SeSystemDefaultSd", (uint64_t)(uintptr_t)&g_as_data_SeSystemDefaultSd[0], 0, 2u },
+    { "SeTokenImpersonationLevel", (uint64_t)(uintptr_t)&nb_as_get_SeTokenImpersonationLevel, 0, 3u },
+    { "SeTokenType", (uint64_t)(uintptr_t)&nb_as_get_SeTokenType, 0, 3u },
+    { "SeUnregisterImageVerificationCallback", 0u, "ExUnregisterCallback", 1u },
+    { "TmEnlistmentObjectType", (uint64_t)(uintptr_t)&g_as_data_TmEnlistmentObjectType[0], 0, 2u },
+    { "TmResourceManagerObjectType", (uint64_t)(uintptr_t)&g_as_data_TmResourceManagerObjectType[0], 0, 2u },
+    { "TmTransactionManagerObjectType", (uint64_t)(uintptr_t)&g_as_data_TmTransactionManagerObjectType[0], 0, 2u },
+    { "WheaDeferredRecoveryService", 0u, "KeInsertQueueDpc", 1u },
+    { "psMUITest", (uint64_t)(uintptr_t)&g_as_data_psMUITest[0], 0, 2u },
+};
+
+const NorthFlexTinyShim g_north_flex_tiny_shims[] = {
+    { "CcTestControl", (uint64_t)(uintptr_t)&nb_ft_ret_0xC0000002 },
+    { "ExGetFfaInterface", (uint64_t)(uintptr_t)&nb_ft_ret_0x00000000 },
+    { "ExSizeOfAutoExpandPushLock", (uint64_t)(uintptr_t)&nb_ft_ret_0x00000010 },
+    { "ExStopSharingAddressSpaceWithDevice", (uint64_t)(uintptr_t)&nb_ft_ret_0xC00000BB },
+    { "ExStopSharingSystemAddressSpaceWithDevice", (uint64_t)(uintptr_t)&nb_ft_ret_0xC00000BB },
+    { "FsRtlSyncVolumes", (uint64_t)(uintptr_t)&nb_ft_ret_0x00000000 },
+    { "IoGetDriverProxyEndpointWrapper", (uint64_t)(uintptr_t)&nb_ft_ret_0x00000000 },
+    { "IoRegisterDriverProxyEndpoints", (uint64_t)(uintptr_t)&nb_ft_ret_0xC00000BB },
+    { "IoSizeofGenericIrpExtension", (uint64_t)(uintptr_t)&nb_ft_ret_0x00000004 },
+    { "IofGetDriverProxyWrapperFromEndpoint", (uint64_t)(uintptr_t)&nb_ft_ret_0xC0000002 },
+    { "KeQueryHeteroCpuPolicyThread", (uint64_t)(uintptr_t)&nb_ft_ret_0x00000005 },
+    { "KeRestoreFloatingPointState", (uint64_t)(uintptr_t)&nb_ft_ret_0x00000000 },
+    { "KeSaveFloatingPointState", (uint64_t)(uintptr_t)&nb_ft_ret_0x00000000 },
+    { "KeSetHeteroCpuPolicyThread", (uint64_t)(uintptr_t)&nb_ft_ret_0x00000008 },
+    { "LpcReplyWaitReplyPort", (uint64_t)(uintptr_t)&nb_ft_ret_0xC00000BB },
+    { "LpcRequestWaitReplyPort", (uint64_t)(uintptr_t)&nb_ft_ret_0xC00000BB },
+    { "LpcRequestWaitReplyPortEx", (uint64_t)(uintptr_t)&nb_ft_ret_0xC00000BB },
+    { "MmAddVerifierSpecialThunks", (uint64_t)(uintptr_t)&nb_ft_ret_0xC00000BB },
+    { "MmAddVerifierThunks", (uint64_t)(uintptr_t)&nb_ft_ret_0xC00000BB },
+    { "MmConfigureGraphicsPtes", (uint64_t)(uintptr_t)&nb_ft_ret_0xC00000BB },
+    { "MmMapUserAddressesToPage", (uint64_t)(uintptr_t)&nb_ft_ret_0xC00000BB },
+    { "MmSetBankedSection", (uint64_t)(uintptr_t)&nb_ft_ret_0xC00000BB },
+    { "NtVdmControl", (uint64_t)(uintptr_t)&nb_ft_ret_0xC0000002 },
+    { "ObGetFilterVersion", (uint64_t)(uintptr_t)&nb_ft_ret_0x00000100 },
+    { "PoCancelDeviceNotify", (uint64_t)(uintptr_t)&nb_ft_ret_0xC00000BB },
+    { "PoRegisterDeviceNotify", (uint64_t)(uintptr_t)&nb_ft_ret_0xC00000BB },
+    { "SeAdjustObjectSecurity", (uint64_t)(uintptr_t)&nb_ft_ret_0xC0000002 },
+    { "SeUnRegisterAndFreeAccessCheckDebugContext", (uint64_t)(uintptr_t)&nb_ft_ret_0xC0000002 },
+    { "SkIsSecureKernel", (uint64_t)(uintptr_t)&nb_ft_ret_0xC0000002 },
+    { "XIPDispatch", (uint64_t)(uintptr_t)&nb_ft_ret_0xC000000E },
+};
+
+static uint32_t north_autospec_bulk_count(void) {
+    return (uint32_t)(sizeof(g_north_autospec_bulk) / sizeof(g_north_autospec_bulk[0]));
+}
+
+static uint32_t north_flex_tiny_shim_count(void) {
+    return (uint32_t)(sizeof(g_north_flex_tiny_shims) / sizeof(g_north_flex_tiny_shims[0]));
+}
 
 extern size_t   north_gen_shim_count(void);
 extern uint32_t north_core_driver_shim_count(void);
@@ -64,8 +283,6 @@ extern size_t   north_wave10_shim_count(void);
 extern size_t   north_wave11_shim_count(void);
 extern uint32_t north_gen_bulk_shim_count(void);
 extern uint32_t north_gen_bulk2_shim_count(void);
-extern uint32_t north_autospec_bulk_count(void);
-extern uint32_t north_flex_tiny_shim_count(void);
 extern void north_chkstk_probe(void);
 
 static void rt_resolver_ensure_init(void);

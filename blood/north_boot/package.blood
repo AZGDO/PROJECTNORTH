@@ -23,7 +23,12 @@ Package {
             "hal_*",
             "efi_entry",
             "north_boot_exec_fiber_main",
-            "north_boot_cont1_proofs"
+            "north_boot_cont1_proofs",
+            "nb_ft_ret_*",
+            "nb_as_get_*",
+            "nb_as_set_*",
+            "calloc",
+            "free"
         ]
     }
 }

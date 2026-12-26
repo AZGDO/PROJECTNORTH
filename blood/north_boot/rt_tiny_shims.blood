@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Pure-Blood MS-x64-ABI constant/NTSTATUS export shims (replaces blood/rt/wdm_flex_tiny.c).
+// Clean-room target-binary-fact return contracts matching north_exports.flex_tiny_thunk_value.
+
+namespace north_boot
+
+@export("nb_ft_ret_0x00000000")
+pub fn ft_ret_0x00000000() -> u32 { 0x00000000u32 }
+
+@export("nb_ft_ret_0x00000004")
+pub fn ft_ret_0x00000004() -> u32 { 0x00000004u32 }
+
+@export("nb_ft_ret_0x00000005")
+pub fn ft_ret_0x00000005() -> u32 { 0x00000005u32 }
+
+@export("nb_ft_ret_0x00000008")
+pub fn ft_ret_0x00000008() -> u32 { 0x00000008u32 }
+
+@export("nb_ft_ret_0x00000010")
+pub fn ft_ret_0x00000010() -> u32 { 0x00000010u32 }
+
+@export("nb_ft_ret_0x00000100")
+pub fn ft_ret_0x00000100() -> u32 { 0x00000100u32 }
+
+/// STATUS_NOT_IMPLEMENTED
+@export("nb_ft_ret_0xC0000002")
+pub fn ft_ret_0xC0000002() -> u32 { 0xC0000002u32 }
+
+/// STATUS_NO_SUCH_DEVICE
+@export("nb_ft_ret_0xC000000E")
+pub fn ft_ret_0xC000000E() -> u32 { 0xC000000Eu32 }
+
+/// STATUS_NOT_SUPPORTED
+@export("nb_ft_ret_0xC00000BB")
+pub fn ft_ret_0xC00000BB() -> u32 { 0xC00000BBu32 }

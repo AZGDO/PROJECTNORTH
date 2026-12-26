@@ -2344,8 +2344,14 @@ typedef struct FlexMemWindow {
 } FlexMemWindow;
 
 #define FLEX_MAX_WINDOWS 48u
+#ifdef NORTH_WITH_FLEX
 #define FLEX_DATA_BUF_SIZE (14u * 1024u * 1024u)
 #define FLEX_RW_ARENA_SIZE (4u * 1024u * 1024u)
+#else
+/* Standalone pure-Blood EFI reserves minimal placeholder buffers so SizeOfImage stays <10 MiB. */
+#define FLEX_DATA_BUF_SIZE 4096u
+#define FLEX_RW_ARENA_SIZE 4096u
+#endif
 static FlexMemWindow g_flex_windows[FLEX_MAX_WINDOWS];
 static volatile uint32_t g_flex_window_count = 0u;
 /* SMP-safe 1-entry MRU window slot hint (bounds always re-validated on read). */

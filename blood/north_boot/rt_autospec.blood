@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Pure-Blood MS-x64-ABI typed field getters and setters (replaces C handlers in
+// blood/rt/wdm_autospec_bulk.c). Blood scopes `provide { std.Unsafe }` directly
+// to each needs-free local-FFI `@export` boundary; every entry is null-safe.
+
+namespace north_boot
+
+// ---------- Typed getters (18 exports) ----------
+
+@overflow(wrap)
+@export("nb_as_get_CsanRead64NoCheck")
+pub fn as_get_csan_read64_no_check(base: u64) -> u64 {
+    if base == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(base)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_CsanRead8NoCheck")
+pub fn as_get_csan_read8_no_check(base: u64) -> u8 {
+    if base == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(base)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_CsanReadNoCheck")
+pub fn as_get_csan_read_no_check(base: u64) -> u32 {
+    if base == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(base)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_ExAccessByte")
+pub fn as_get_ex_access_byte(base: u64) -> u8 {
+    if base == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(base)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_PsGetJobLock")
+pub fn as_get_ps_get_job_lock(base: u64) -> u64 {
+    if base == 0u64 { return 0u64 }
+    base + 56u64
+}
+
+@overflow(wrap)
+@export("nb_as_get_PsGetJobUIRestrictionsClass")
+pub fn as_get_ps_get_job_ui_restrictions_class(base: u64) -> u32 {
+    if base == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(base + 544u64)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_PsGetProcessActiveThreadCount")
+pub fn as_get_ps_get_process_active_thread_count(base: u64) -> u32 {
+    if base == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(base + 896u64)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_PsGetProcessDebugPort")
+pub fn as_get_ps_get_process_debug_port(base: u64) -> u64 {
+    if base == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(base + 776u64)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_PsGetProcessDxgProcess")
+pub fn as_get_ps_get_process_dxg_process(base: u64) -> u64 {
+    if base == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(base + 1760u64)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_PsGetProcessExitStatus")
+pub fn as_get_ps_get_process_exit_status(base: u64) -> u32 {
+    if base == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(base + 1364u64)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_PsGetProcessJob")
+pub fn as_get_ps_get_process_job(base: u64) -> u64 {
+    if base == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(base + 672u64)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_PsGetProcessSectionBaseAddress")
+pub fn as_get_ps_get_process_section_base_address(base: u64) -> u64 {
+    if base == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(base + 688u64)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_PsGetProcessSecurityPort")
+pub fn as_get_ps_get_process_security_port(base: u64) -> u64 {
+    if base == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(base + 840u64)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_PsGetProcessWin32Process")
+pub fn as_get_ps_get_process_win32_process(base: u64) -> u64 {
+    if base == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(base + 664u64)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_PsGetThreadCreateTime")
+pub fn as_get_ps_get_thread_create_time(base: u64) -> u64 {
+    if base == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(base + 1216u64)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_PsGetThreadWin32Thread")
+pub fn as_get_ps_get_thread_win32_thread(base: u64) -> u64 {
+    if base == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(base + 456u64)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_SeTokenImpersonationLevel")
+pub fn as_get_se_token_impersonation_level(base: u64) -> u32 {
+    if base == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(base + 196u64)
+        p.read()
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_get_SeTokenType")
+pub fn as_get_se_token_type(base: u64) -> u32 {
+    if base == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(base + 192u64)
+        p.read()
+    }
+}
+
+// ---------- Typed setters (5 exports) ----------
+
+@overflow(wrap)
+@export("nb_as_set_CsanWrite64NoCheck")
+pub fn as_set_csan_write64_no_check(base: u64, val: u64) {
+    if base == 0u64 { return }
+    provide { std.Unsafe } {
+        let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(base)
+        p.write(val)
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_set_CsanWrite8NoCheck")
+pub fn as_set_csan_write8_no_check(base: u64, val: u8) {
+    if base == 0u64 { return }
+    provide { std.Unsafe } {
+        let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(base)
+        p.write(val)
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_set_CsanWriteNoCheck")
+pub fn as_set_csan_write_no_check(base: u64, val: u32) {
+    if base == 0u64 { return }
+    provide { std.Unsafe } {
+        let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(base)
+        p.write(val)
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_set_PsSetProcessDxgProcess")
+pub fn as_set_ps_set_process_dxg_process(base: u64, val: u64) {
+    if base == 0u64 { return }
+    provide { std.Unsafe } {
+        let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(base + 1760u64)
+        p.write(val)
+    }
+}
+
+@overflow(wrap)
+@export("nb_as_set_PsSetProcessWindowStation")
+pub fn as_set_ps_set_process_window_station(base: u64, val: u64) {
+    if base == 0u64 { return }
+    provide { std.Unsafe } {
+        let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(base + 712u64)
+        p.write(val)
+    }
+}
