@@ -449,30 +449,59 @@ impl<'a> PeImage64<'a> {
         }))
     }
 
+    /// Resolve an export by ASCII name.
+    ///
+    /// Per the PE/COFF specification, `AddressOfNames` is sorted
+    /// lexicographically, so binary search runs in O(log N) comparisons
+    /// instead of scanning every export entry.
     pub fn find_export(&self, wanted: &[u8]) -> Result<Option<u32>, PeError> {
         let Some(exports) = self.export_directory()? else {
             return Ok(None);
         };
-        for index in 0..exports.name_count {
-            let names_offset = self.rva_to_offset(exports.names_rva + index * 4)?;
+        let mut low = 0u32;
+        let mut high = exports.name_count;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let names_offset = self.rva_to_offset(exports.names_rva + mid * 4)?;
             let name_rva = u32_le(self.data, names_offset)?;
             let mut cursor = self.rva_to_offset(name_rva)?;
-            let mut matched = true;
-            for expected in wanted {
-                if self.data.get(cursor) != Some(expected) {
-                    matched = false;
+            let mut ordering = core::cmp::Ordering::Equal;
+            for &expected in wanted {
+                let Some(&actual) = self.data.get(cursor) else {
+                    return Err(PeError::Truncated);
+                };
+                if actual == 0 {
+                    // Export name ended before `wanted`: export < wanted.
+                    ordering = core::cmp::Ordering::Less;
+                    break;
+                }
+                ordering = actual.cmp(&expected);
+                if ordering != core::cmp::Ordering::Equal {
                     break;
                 }
                 cursor += 1;
             }
-            if matched && self.data.get(cursor) == Some(&0) {
-                let ordinals_offset = self.rva_to_offset(exports.ordinals_rva + index * 2)?;
-                let ordinal = u32::from(u16_le(self.data, ordinals_offset)?);
-                if ordinal >= exports.function_count {
-                    return Err(PeError::InvalidSectionBounds);
+            if ordering == core::cmp::Ordering::Equal {
+                let Some(&term) = self.data.get(cursor) else {
+                    return Err(PeError::Truncated);
+                };
+                if term == 0 {
+                    let ordinals_offset = self.rva_to_offset(exports.ordinals_rva + mid * 2)?;
+                    let ordinal = u32::from(u16_le(self.data, ordinals_offset)?);
+                    if ordinal >= exports.function_count {
+                        return Err(PeError::InvalidSectionBounds);
+                    }
+                    let functions_offset =
+                        self.rva_to_offset(exports.functions_rva + ordinal * 4)?;
+                    return u32_le(self.data, functions_offset).map(Some);
                 }
-                let functions_offset = self.rva_to_offset(exports.functions_rva + ordinal * 4)?;
-                return u32_le(self.data, functions_offset).map(Some);
+                // Export name has trailing bytes beyond `wanted`: export > wanted.
+                ordering = core::cmp::Ordering::Greater;
+            }
+            match ordering {
+                core::cmp::Ordering::Less => low = mid + 1,
+                core::cmp::Ordering::Greater => high = mid,
+                core::cmp::Ordering::Equal => unreachable!(),
             }
         }
         Ok(None)
@@ -536,8 +565,8 @@ mod tests {
         data[0x310..0x318].copy_from_slice(&0x1130u64.to_le_bytes());
         data[0x318..0x320].copy_from_slice(&(IMPORT_ORDINAL_FLAG64 | 5).to_le_bytes());
         data[0x330..0x332].copy_from_slice(&0u16.to_le_bytes());
-        data[0x332..0x33e].copy_from_slice(b"DriverEntry ");
-        data[0x340..0x348].copy_from_slice(b"hal.dll ");
+        data[0x332..0x33e].copy_from_slice(b"DriverEntry\0");
+        data[0x340..0x348].copy_from_slice(b"hal.dll\0");
         data[0x2d0..0x2d4].copy_from_slice(&0x1000u32.to_le_bytes());
         data[0x2d4..0x2d8].copy_from_slice(&12u32.to_le_bytes());
         data[0x2d8..0x2da].copy_from_slice(&0xa040u16.to_le_bytes());
@@ -553,8 +582,8 @@ mod tests {
         data[0x240..0x244].copy_from_slice(&0x1100u32.to_le_bytes());
         data[0x244..0x248].copy_from_slice(&0x105au32.to_le_bytes());
         data[0x248..0x24a].copy_from_slice(&0u16.to_le_bytes());
-        data[0x250..0x25a].copy_from_slice(b"image.dll ");
-        data[0x25a..0x266].copy_from_slice(b"DriverEntry ");
+        data[0x250..0x25a].copy_from_slice(b"image.dll\0");
+        data[0x25a..0x266].copy_from_slice(b"DriverEntry\0");
         let section = 0x188;
         data[section..section + 5].copy_from_slice(b".text");
         data[section + 8..section + 12].copy_from_slice(&0x100u32.to_le_bytes());
@@ -673,5 +702,87 @@ mod tests {
             PeImage64::parse(&data),
             Err(PeError::UnsupportedMachine)
         ));
+    }
+
+    #[test]
+    fn binary_search_find_export_handles_sorted_multi_export_tables_and_prefix_misses() {
+        // Build a synthetic PE with 12 sorted exports including shared prefixes.
+        let names: &[&[u8]] = &[
+            b"Alpha",
+            b"AlphaEx",
+            b"Beta",
+            b"DriverEntry",
+            b"ExAllocatePool",
+            b"ExAllocatePool2",
+            b"ExFreePool",
+            b"IoCreateDevice",
+            b"KeSetEvent",
+            b"NtClose",
+            b"ObReferenceObject",
+            b"ZwClose",
+        ];
+        let mut data = std::vec![0u8; 0x800];
+        data[0..2].copy_from_slice(&DOS_MAGIC.to_le_bytes());
+        data[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        data[0x80..0x84].copy_from_slice(&PE_SIGNATURE.to_le_bytes());
+        data[0x84..0x86].copy_from_slice(&IMAGE_FILE_MACHINE_AMD64.to_le_bytes());
+        data[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+        data[0x94..0x96].copy_from_slice(&0xf0u16.to_le_bytes());
+        data[0x98..0x9a].copy_from_slice(&PE32PLUS_MAGIC.to_le_bytes());
+        data[0xa8..0xac].copy_from_slice(&0x1000u32.to_le_bytes());
+        data[0xb0..0xb8].copy_from_slice(&0x1_4000_0000u64.to_le_bytes());
+        data[0xb8..0xbc].copy_from_slice(&0x1000u32.to_le_bytes());
+        data[0xbc..0xc0].copy_from_slice(&0x200u32.to_le_bytes());
+        data[0xd0..0xd4].copy_from_slice(&0x2000u32.to_le_bytes());
+        data[0xd4..0xd8].copy_from_slice(&0x200u32.to_le_bytes());
+        data[0x98 + 108..0x98 + 112].copy_from_slice(&16u32.to_le_bytes());
+        // Export directory at RVA 0x1000 (file offset 0x200).
+        data[0x108..0x10c].copy_from_slice(&0x1000u32.to_le_bytes());
+        data[0x10c..0x110].copy_from_slice(&40u32.to_le_bytes());
+        let section = 0x188;
+        data[section..section + 5].copy_from_slice(b".text");
+        data[section + 8..section + 12].copy_from_slice(&0x600u32.to_le_bytes());
+        data[section + 12..section + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        data[section + 16..section + 20].copy_from_slice(&0x600u32.to_le_bytes());
+        data[section + 20..section + 24].copy_from_slice(&0x200u32.to_le_bytes());
+
+        let count = names.len() as u32;
+        let funcs_off = 0x240usize;
+        let names_off = 0x280usize;
+        let ords_off = 0x2c0usize;
+        let mut str_off = 0x300usize;
+        data[0x210..0x214].copy_from_slice(&1u32.to_le_bytes());
+        data[0x214..0x218].copy_from_slice(&count.to_le_bytes());
+        data[0x218..0x21c].copy_from_slice(&count.to_le_bytes());
+        data[0x21c..0x220].copy_from_slice(&0x1040u32.to_le_bytes());
+        data[0x220..0x224].copy_from_slice(&0x1080u32.to_le_bytes());
+        data[0x224..0x228].copy_from_slice(&0x10c0u32.to_le_bytes());
+
+        for (i, name) in names.iter().enumerate() {
+            let func_rva = 0x1500u32 + (i as u32) * 4;
+            let name_rva = 0x1000u32 + (str_off - 0x200) as u32;
+            data[funcs_off + i * 4..funcs_off + i * 4 + 4].copy_from_slice(&func_rva.to_le_bytes());
+            data[names_off + i * 4..names_off + i * 4 + 4].copy_from_slice(&name_rva.to_le_bytes());
+            data[ords_off + i * 2..ords_off + i * 2 + 2].copy_from_slice(&(i as u16).to_le_bytes());
+            data[str_off..str_off + name.len()].copy_from_slice(name);
+            data[str_off + name.len()] = 0;
+            str_off += name.len() + 1;
+        }
+
+        let image = PeImage64::parse(&data).unwrap();
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(image.find_export(name), Ok(Some(0x1500 + (i as u32) * 4)));
+        }
+        for miss in [
+            b"".as_slice(),
+            b"AAA",
+            b"Alph",
+            b"AlphaE",
+            b"AlphaEx2",
+            b"ExAllocatePool3",
+            b"ZzMissing",
+        ] {
+            assert_eq!(image.find_export(miss), Ok(None));
+        }
     }
 }

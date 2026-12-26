@@ -46,18 +46,33 @@ pub struct PageMapping {
     pub permissions: PagePermissions,
 }
 
+const EMPTY_MAPPING: PageMapping = PageMapping {
+    virtual_page: 0,
+    physical_frame: 0,
+    permissions: PagePermissions {
+        user_accessible: false,
+        writable: false,
+        executable: false,
+    },
+};
+
 /// Fixed-capacity sparse page-backed address-space model.
+///
+/// `mappings[..mapping_count]` stays sorted by `virtual_page` for O(log PAGES)
+/// lookup and range unmap and O(1) `mapped_page_count`.
 #[derive(Clone, Copy, Debug)]
 pub struct AddressSpace<const RANGES: usize, const PAGES: usize> {
     virtual_space: VirtualSpaceAllocator<RANGES>,
-    mappings: [Option<PageMapping>; PAGES],
+    mappings: [PageMapping; PAGES],
+    mapping_count: usize,
 }
 
 impl<const RANGES: usize, const PAGES: usize> AddressSpace<RANGES, PAGES> {
     pub fn new(base_page: u64, page_count: u64) -> Result<Self, AddressSpaceError> {
         Ok(Self {
             virtual_space: VirtualSpaceAllocator::new(base_page, page_count)?,
-            mappings: [None; PAGES],
+            mappings: [EMPTY_MAPPING; PAGES],
+            mapping_count: 0,
         })
     }
 
@@ -120,24 +135,29 @@ impl<const RANGES: usize, const PAGES: usize> AddressSpace<RANGES, PAGES> {
         if page_count == 0 || !self.virtual_space.is_allocated(base_page, page_count) {
             return Err(AddressSpaceError::NotAllocated);
         }
-        if frames.iter().enumerate().any(|(offset, frame)| {
-            self.mapping_for_page(base_page + offset as u64).is_some() || *frame == 0
-        }) {
-            return Err(AddressSpaceError::AlreadyMapped);
-        }
-        if frames.len() > self.mappings.iter().filter(|slot| slot.is_none()).count() {
+        if frames.len() > PAGES - self.mapping_count {
             return Err(AddressSpaceError::MappingTableFull);
         }
+        // Validate every frame first so a failure leaves metadata unchanged.
+        let end_page = base_page + page_count;
+        if frames.contains(&0) {
+            return Err(AddressSpaceError::AlreadyMapped);
+        }
+        let insert_pos = self.mappings[..self.mapping_count]
+            .partition_point(|mapping| mapping.virtual_page < base_page);
+        if insert_pos < self.mapping_count && self.mappings[insert_pos].virtual_page < end_page {
+            return Err(AddressSpaceError::AlreadyMapped);
+        }
+        self.mappings
+            .copy_within(insert_pos..self.mapping_count, insert_pos + frames.len());
         for (offset, frame) in frames.iter().copied().enumerate() {
-            let Some(slot) = self.mappings.iter_mut().find(|slot| slot.is_none()) else {
-                return Err(AddressSpaceError::MappingTableFull);
-            };
-            *slot = Some(PageMapping {
+            self.mappings[insert_pos + offset] = PageMapping {
                 virtual_page: base_page + offset as u64,
                 physical_frame: frame,
                 permissions: permissions_for(offset),
-            });
+            };
         }
+        self.mapping_count += frames.len();
         Ok(())
     }
 
@@ -277,11 +297,10 @@ impl<const RANGES: usize, const PAGES: usize> AddressSpace<RANGES, PAGES> {
 
     #[must_use]
     pub fn mapping_for_page(&self, virtual_page: u64) -> Option<PageMapping> {
-        self.mappings
-            .iter()
-            .flatten()
-            .copied()
-            .find(|mapping| mapping.virtual_page == virtual_page)
+        let index = self.mappings[..self.mapping_count]
+            .binary_search_by_key(&virtual_page, |mapping| mapping.virtual_page)
+            .ok()?;
+        Some(self.mappings[index])
     }
 
     /// Write bytes through sparse page mappings using a caller-supplied
@@ -405,21 +424,23 @@ impl<const RANGES: usize, const PAGES: usize> AddressSpace<RANGES, PAGES> {
             .checked_add(page_count)
             .ok_or(AddressSpaceError::RangeOverflow)?;
         self.virtual_space.free(base_page, page_count)?;
-        let mut removed = 0usize;
-        for slot in &mut self.mappings {
-            if slot.is_some_and(|mapping| {
-                mapping.virtual_page >= base_page && mapping.virtual_page < end_page
-            }) {
-                *slot = None;
-                removed += 1;
-            }
+        let start = self.mappings[..self.mapping_count]
+            .partition_point(|mapping| mapping.virtual_page < base_page);
+        let end = self.mappings[start..self.mapping_count]
+            .partition_point(|mapping| mapping.virtual_page < end_page)
+            + start;
+        let removed = end - start;
+        if removed != 0 {
+            self.mappings.copy_within(end..self.mapping_count, start);
+            self.mapping_count -= removed;
         }
         Ok(removed)
     }
 
     #[must_use]
-    pub fn mapped_page_count(&self) -> usize {
-        self.mappings.iter().flatten().count()
+    #[inline]
+    pub const fn mapped_page_count(&self) -> usize {
+        self.mapping_count
     }
 
     #[must_use]

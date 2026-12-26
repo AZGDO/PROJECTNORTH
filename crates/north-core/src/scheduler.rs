@@ -43,6 +43,13 @@ pub struct Scheduler<const N: usize> {
     threads: [Option<ThreadControlBlock>; N],
     current: Option<usize>,
     scan_cursor: usize,
+    /// Bit `p` is set iff at least one thread with priority `p` is Ready and unsuspended.
+    ready_mask: u32,
+    prio_counts: [u32; PRIORITY_LEVELS as usize],
+    /// Count of threads with an armed `wake_deadline` (lets `wake_expired` skip in O(1)).
+    deadlines_armed: usize,
+    /// Guaranteed lower bound on the lowest unoccupied slot index.
+    free_hint: usize,
 }
 
 impl<const N: usize> Scheduler<N> {
@@ -52,6 +59,29 @@ impl<const N: usize> Scheduler<N> {
             threads: [None; N],
             current: None,
             scan_cursor: 0,
+            ready_mask: 0,
+            prio_counts: [0; PRIORITY_LEVELS as usize],
+            deadlines_armed: 0,
+            free_hint: 0,
+        }
+    }
+
+    #[inline]
+    fn record_ready_add(&mut self, priority: u8) {
+        let p = usize::from(priority);
+        if self.prio_counts[p] == 0 {
+            self.ready_mask |= 1u32 << p;
+        }
+        self.prio_counts[p] += 1;
+    }
+
+    #[inline]
+    fn record_ready_remove(&mut self, priority: u8) {
+        let p = usize::from(priority);
+        debug_assert!(self.prio_counts[p] > 0);
+        self.prio_counts[p] -= 1;
+        if self.prio_counts[p] == 0 {
+            self.ready_mask &= !(1u32 << p);
         }
     }
 
@@ -81,9 +111,13 @@ impl<const N: usize> Scheduler<N> {
         if quantum_ticks == 0 {
             return Err(SchedulerError::InvalidQuantum);
         }
-        let Some(index) = self.threads.iter().position(Option::is_none) else {
+        let Some(rel) = self.threads[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(SchedulerError::TableFull);
         };
+        let index = self.free_hint + rel;
         self.threads[index] = Some(ThreadControlBlock {
             priority,
             state: ThreadState::Ready,
@@ -93,6 +127,10 @@ impl<const N: usize> Scheduler<N> {
             suspend_count,
             wake_deadline: None,
         });
+        if suspend_count == 0 {
+            self.record_ready_add(priority);
+        }
+        self.free_hint = index + 1;
         Ok(index)
     }
 
@@ -105,21 +143,24 @@ impl<const N: usize> Scheduler<N> {
                 return Ok(current);
             }
         }
-        for priority in (0..PRIORITY_LEVELS).rev() {
-            for offset in 0..N {
-                let index = (self.scan_cursor + offset) % N;
-                let Some(thread) = self.threads[index] else {
-                    continue;
-                };
-                if thread.state == ThreadState::Ready
-                    && thread.priority == priority
-                    && thread.suspend_count == 0
-                {
-                    self.set_thread_state(index, ThreadState::Running)?;
-                    self.current = Some(index);
-                    self.scan_cursor = (index + 1) % N;
-                    return Ok(index);
-                }
+        if self.ready_mask == 0 {
+            return Err(SchedulerError::NoReadyThread);
+        }
+        let priority = (31 - self.ready_mask.leading_zeros()) as u8;
+        for offset in 0..N {
+            let index = self.scan_cursor + offset;
+            let index = if index < N { index } else { index - N };
+            let Some(thread) = self.threads[index] else {
+                continue;
+            };
+            if thread.state == ThreadState::Ready
+                && thread.priority == priority
+                && thread.suspend_count == 0
+            {
+                self.set_thread_state(index, ThreadState::Running)?;
+                self.current = Some(index);
+                self.scan_cursor = if index + 1 < N { index + 1 } else { 0 };
+                return Ok(index);
             }
         }
         Err(SchedulerError::NoReadyThread)
@@ -215,7 +256,12 @@ impl<const N: usize> Scheduler<N> {
         if self.thread(current)?.state != ThreadState::Running {
             return Err(SchedulerError::InvalidState);
         }
-        self.thread_mut(current)?.wake_deadline = Some(deadline_tick);
+        let tcb = self.thread_mut(current)?;
+        let had_deadline = tcb.wake_deadline.is_some();
+        tcb.wake_deadline = Some(deadline_tick);
+        if !had_deadline {
+            self.deadlines_armed += 1;
+        }
         self.set_thread_state(current, ThreadState::Waiting)?;
         self.current = None;
         match self.schedule_next() {
@@ -230,16 +276,28 @@ impl<const N: usize> Scheduler<N> {
     /// woken. Threads woken this way must re-validate the condition they
     /// waited on; timeout expiry does not consume any dispatcher signal.
     pub fn wake_expired(&mut self, current_tick: u64) -> usize {
+        if self.deadlines_armed == 0 {
+            return 0;
+        }
         let mut woken = 0usize;
-        for thread in self.threads.iter_mut().flatten() {
+        for index in 0..N {
+            let Some(thread) = self.threads[index].as_mut() else {
+                continue;
+            };
             let expired = thread.state == ThreadState::Waiting
                 && thread
                     .wake_deadline
                     .is_some_and(|deadline| deadline <= current_tick);
             if expired {
+                let priority = thread.priority;
+                let runnable = thread.suspend_count == 0;
                 thread.wake_deadline = None;
                 thread.state = ThreadState::Ready;
                 thread.quantum_ticks = thread.base_quantum_ticks;
+                self.deadlines_armed -= 1;
+                if runnable {
+                    self.record_ready_add(priority);
+                }
                 woken += 1;
             }
         }
@@ -254,7 +312,12 @@ impl<const N: usize> Scheduler<N> {
         let Some(current) = self.current else {
             return Err(SchedulerError::InvalidState);
         };
-        self.thread_mut(current)?.wake_deadline = Some(deadline_tick);
+        let thread = self.thread_mut(current)?;
+        let had_deadline = thread.wake_deadline.is_some();
+        thread.wake_deadline = Some(deadline_tick);
+        if !had_deadline {
+            self.deadlines_armed += 1;
+        }
         Ok(())
     }
 
@@ -267,7 +330,12 @@ impl<const N: usize> Scheduler<N> {
         let Ok(thread) = self.thread_mut(current) else {
             return false;
         };
-        thread.wake_deadline.take().is_some()
+        if thread.wake_deadline.take().is_some() {
+            self.deadlines_armed -= 1;
+            true
+        } else {
+            false
+        }
     }
 
     /// Report whether the thread is waiting with an unexpired deadline.
@@ -284,7 +352,9 @@ impl<const N: usize> Scheduler<N> {
         if self.thread(index)?.state != ThreadState::Waiting {
             return Err(SchedulerError::InvalidState);
         }
-        self.thread_mut(index)?.wake_deadline = None;
+        if self.thread_mut(index)?.wake_deadline.take().is_some() {
+            self.deadlines_armed -= 1;
+        }
         self.reset_quantum(index)?;
         self.set_thread_state(index, ThreadState::Ready)
     }
@@ -300,7 +370,12 @@ impl<const N: usize> Scheduler<N> {
             return Err(SchedulerError::InvalidState);
         }
         let old = thread.priority;
+        let runnable = thread.state == ThreadState::Ready && thread.suspend_count == 0;
         thread.priority = priority;
+        if runnable && old != priority {
+            self.record_ready_remove(old);
+            self.record_ready_add(priority);
+        }
         Ok(old)
     }
 
@@ -317,11 +392,16 @@ impl<const N: usize> Scheduler<N> {
             .checked_add(1)
             .ok_or(SchedulerError::InvalidState)?;
         let count = thread.suspend_count;
+        let was_ready_runnable = count == 1 && thread.state == ThreadState::Ready;
+        let priority = thread.priority;
         if thread.state == ThreadState::Running {
             thread.state = ThreadState::Ready;
             if self.current == Some(index) {
                 self.current = None;
             }
+        }
+        if was_ready_runnable {
+            self.record_ready_remove(priority);
         }
         Ok(count)
     }
@@ -333,7 +413,13 @@ impl<const N: usize> Scheduler<N> {
             return Err(SchedulerError::InvalidState);
         }
         thread.suspend_count -= 1;
-        Ok(thread.suspend_count)
+        let count = thread.suspend_count;
+        let became_runnable = count == 0 && thread.state == ThreadState::Ready;
+        let priority = thread.priority;
+        if became_runnable {
+            self.record_ready_add(priority);
+        }
+        Ok(count)
     }
 
     /// Remove a never-scheduled ready thread slot. This is creation-rollback
@@ -344,10 +430,20 @@ impl<const N: usize> Scheduler<N> {
         if self.current == Some(index) {
             return Err(SchedulerError::InvalidState);
         }
-        if self.thread(index)?.state != ThreadState::Ready {
+        let thread = self.thread(index)?;
+        if thread.state != ThreadState::Ready {
             return Err(SchedulerError::InvalidState);
         }
         self.threads[index] = None;
+        if thread.suspend_count == 0 {
+            self.record_ready_remove(thread.priority);
+        }
+        if thread.wake_deadline.is_some() {
+            self.deadlines_armed -= 1;
+        }
+        if index < self.free_hint {
+            self.free_hint = index;
+        }
         Ok(())
     }
 
@@ -388,7 +484,16 @@ impl<const N: usize> Scheduler<N> {
     }
 
     fn set_thread_state(&mut self, index: usize, state: ThreadState) -> Result<(), SchedulerError> {
-        self.thread_mut(index)?.state = state;
+        let thread = self.thread_mut(index)?;
+        let was_runnable = thread.state == ThreadState::Ready && thread.suspend_count == 0;
+        let now_runnable = state == ThreadState::Ready && thread.suspend_count == 0;
+        let priority = thread.priority;
+        thread.state = state;
+        if was_runnable && !now_runnable {
+            self.record_ready_remove(priority);
+        } else if !was_runnable && now_runnable {
+            self.record_ready_add(priority);
+        }
         Ok(())
     }
 

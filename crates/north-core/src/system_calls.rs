@@ -9,6 +9,7 @@
 use crate::access as access_rights;
 use crate::dispatcher::{Event, EventKind, WaitOutcome};
 use crate::executive_sync::{AcquireOutcome, Mutant, MutantError, Semaphore, Timer, TimerType};
+use crate::hash_index::{hash_usize, HashIndex};
 use crate::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
 use crate::object_namespace::{NamespaceError, ObjectDirectory};
 use crate::scheduler::Scheduler;
@@ -55,6 +56,9 @@ struct EventObjectEntry<const WAITERS: usize> {
 #[derive(Clone, Copy, Debug)]
 pub struct EventObjectTable<const EVENTS: usize, const WAITERS: usize> {
     entries: [Option<EventObjectEntry<WAITERS>>; EVENTS],
+    index: HashIndex<EVENTS>,
+    len: usize,
+    free_hint: usize,
 }
 
 impl<const EVENTS: usize, const WAITERS: usize> EventObjectTable<EVENTS, WAITERS> {
@@ -62,7 +66,25 @@ impl<const EVENTS: usize, const WAITERS: usize> EventObjectTable<EVENTS, WAITERS
     pub const fn new() -> Self {
         Self {
             entries: [None; EVENTS],
+            index: HashIndex::new(),
+            len: 0,
+            free_hint: 0,
         }
+    }
+
+    #[inline]
+    fn find_slot(&self, object_index: usize) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+        if HashIndex::<EVENTS>::ENABLED {
+            return self.index.find(hash_usize(object_index), |slot| {
+                self.entries[slot].is_some_and(|entry| entry.object_index == object_index)
+            });
+        }
+        self.entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
     }
 
     pub fn create(
@@ -71,36 +93,34 @@ impl<const EVENTS: usize, const WAITERS: usize> EventObjectTable<EVENTS, WAITERS
         kind: EventKind,
         initially_signaled: bool,
     ) -> Result<usize, NtStatus> {
-        if self
-            .entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.object_index == object_index)
-        {
+        if self.find_slot(object_index).is_some() {
             return Err(NtStatus::UNSUCCESSFUL);
         }
-        let Some(index) = self.entries.iter().position(Option::is_none) else {
+        let Some(rel) = self.entries[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(NtStatus::INSUFFICIENT_RESOURCES);
         };
+        let index = self.free_hint + rel;
         self.entries[index] = Some(EventObjectEntry {
             object_index,
             event: Event::new(kind, initially_signaled),
         });
+        self.index.insert(index, hash_usize(object_index));
+        self.len += 1;
+        self.free_hint = index + 1;
         Ok(index)
     }
 
     pub fn event_mut_for_object(&mut self, object_index: usize) -> Option<&mut Event<WAITERS>> {
-        self.entries
-            .iter_mut()
-            .flatten()
-            .find_map(|entry| (entry.object_index == object_index).then_some(&mut entry.event))
+        let slot = self.find_slot(object_index)?;
+        self.entries[slot].as_mut().map(|entry| &mut entry.event)
     }
 
     pub fn event_for_object(&self, object_index: usize) -> Option<&Event<WAITERS>> {
-        self.entries
-            .iter()
-            .flatten()
-            .find_map(|entry| (entry.object_index == object_index).then_some(&entry.event))
+        let slot = self.find_slot(object_index)?;
+        self.entries[slot].as_ref().map(|entry| &entry.event)
     }
 
     /// Remove a waiter thread from every event in the table. Returns whether
@@ -116,14 +136,15 @@ impl<const EVENTS: usize, const WAITERS: usize> EventObjectTable<EVENTS, WAITERS
     }
 
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {
-        let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
-        else {
+        let Some(index) = self.find_slot(object_index) else {
             return false;
         };
         self.entries[index] = None;
+        self.index.remove(index, hash_usize(object_index));
+        self.len -= 1;
+        if index < self.free_hint {
+            self.free_hint = index;
+        }
         true
     }
 
@@ -171,13 +192,15 @@ impl<const EVENTS: usize, const WAITERS: usize> EventObjectTable<EVENTS, WAITERS
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.iter().flatten().count()
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.len
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
     }
 }
 
@@ -251,6 +274,9 @@ struct SymbolicLinkObjectEntry {
 #[derive(Clone, Copy, Debug)]
 pub struct SymbolicLinkObjectTable<const LINKS: usize> {
     entries: [Option<SymbolicLinkObjectEntry>; LINKS],
+    index: HashIndex<LINKS>,
+    len: usize,
+    free_hint: usize,
 }
 
 impl<const LINKS: usize> SymbolicLinkObjectTable<LINKS> {
@@ -258,24 +284,41 @@ impl<const LINKS: usize> SymbolicLinkObjectTable<LINKS> {
     pub const fn new() -> Self {
         Self {
             entries: [None; LINKS],
+            index: HashIndex::new(),
+            len: 0,
+            free_hint: 0,
         }
+    }
+
+    #[inline]
+    fn find_slot(&self, object_index: usize) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+        if HashIndex::<LINKS>::ENABLED {
+            return self.index.find(hash_usize(object_index), |slot| {
+                self.entries[slot].is_some_and(|entry| entry.object_index == object_index)
+            });
+        }
+        self.entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
     }
 
     pub fn create(&mut self, object_index: usize, target: &[u8]) -> Result<(), NtStatus> {
         if target.len() > SYMBOLIC_LINK_TARGET_CAPACITY {
             return Err(NtStatus::INVALID_PARAMETER);
         }
-        if self
-            .entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.object_index == object_index)
-        {
+        if self.find_slot(object_index).is_some() {
             return Err(NtStatus::UNSUCCESSFUL);
         }
-        let Some(index) = self.entries.iter().position(Option::is_none) else {
+        let Some(rel) = self.entries[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(NtStatus::INSUFFICIENT_RESOURCES);
         };
+        let index = self.free_hint + rel;
         let mut storage = [0u8; SYMBOLIC_LINK_TARGET_CAPACITY];
         storage[..target.len()].copy_from_slice(target);
         self.entries[index] = Some(SymbolicLinkObjectEntry {
@@ -283,27 +326,30 @@ impl<const LINKS: usize> SymbolicLinkObjectTable<LINKS> {
             target_len: target.len(),
             target: storage,
         });
+        self.index.insert(index, hash_usize(object_index));
+        self.len += 1;
+        self.free_hint = index + 1;
         Ok(())
     }
 
     #[must_use]
     pub fn target_for_object(&self, object_index: usize) -> Option<(&[u8], usize)> {
-        self.entries
-            .iter()
-            .flatten()
-            .find(|entry| entry.object_index == object_index)
+        let slot = self.find_slot(object_index)?;
+        self.entries[slot]
+            .as_ref()
             .map(|entry| (&entry.target[..entry.target_len], entry.target_len))
     }
 
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {
-        let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
-        else {
+        let Some(index) = self.find_slot(object_index) else {
             return false;
         };
         self.entries[index] = None;
+        self.index.remove(index, hash_usize(object_index));
+        self.len -= 1;
+        if index < self.free_hint {
+            self.free_hint = index;
+        }
         true
     }
 }
@@ -450,6 +496,9 @@ struct SectionObjectEntry {
 #[derive(Clone, Copy, Debug)]
 pub struct SectionObjectTable<const SECTIONS: usize> {
     entries: [Option<SectionObjectEntry>; SECTIONS],
+    index: HashIndex<SECTIONS>,
+    len: usize,
+    free_hint: usize,
 }
 
 impl<const SECTIONS: usize> SectionObjectTable<SECTIONS> {
@@ -457,7 +506,25 @@ impl<const SECTIONS: usize> SectionObjectTable<SECTIONS> {
     pub const fn new() -> Self {
         Self {
             entries: [None; SECTIONS],
+            index: HashIndex::new(),
+            len: 0,
+            free_hint: 0,
         }
+    }
+
+    #[inline]
+    fn find_slot(&self, object_index: usize) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+        if HashIndex::<SECTIONS>::ENABLED {
+            return self.index.find(hash_usize(object_index), |slot| {
+                self.entries[slot].is_some_and(|entry| entry.object_index == object_index)
+            });
+        }
+        self.entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
     }
 
     pub fn create(
@@ -466,43 +533,45 @@ impl<const SECTIONS: usize> SectionObjectTable<SECTIONS> {
         size: u64,
         protection: u32,
     ) -> Result<(), NtStatus> {
-        if self
-            .entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.object_index == object_index)
-        {
+        if self.find_slot(object_index).is_some() {
             return Err(NtStatus::UNSUCCESSFUL);
         }
-        let Some(index) = self.entries.iter().position(Option::is_none) else {
+        let Some(rel) = self.entries[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(NtStatus::INSUFFICIENT_RESOURCES);
         };
+        let index = self.free_hint + rel;
         self.entries[index] = Some(SectionObjectEntry {
             object_index,
             size,
             protection,
         });
+        self.index.insert(index, hash_usize(object_index));
+        self.len += 1;
+        self.free_hint = index + 1;
         Ok(())
     }
 
     #[must_use]
     pub fn state_for_object(&self, object_index: usize) -> Option<(u64, u32)> {
-        self.entries
-            .iter()
-            .flatten()
-            .find(|entry| entry.object_index == object_index)
+        let slot = self.find_slot(object_index)?;
+        self.entries[slot]
+            .as_ref()
             .map(|entry| (entry.size, entry.protection))
     }
 
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {
-        let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
-        else {
+        let Some(index) = self.find_slot(object_index) else {
             return false;
         };
         self.entries[index] = None;
+        self.index.remove(index, hash_usize(object_index));
+        self.len -= 1;
+        if index < self.free_hint {
+            self.free_hint = index;
+        }
         true
     }
 }
@@ -567,41 +636,69 @@ pub const DIRECTORY_ALL_ACCESS: u32 = 0x000f_000f;
 /// and symbolic links remain missing.
 pub struct DirectoryObjectTable<const DIRS: usize, const ENTRIES: usize> {
     slots: [Option<(usize, ObjectDirectory<ENTRIES>)>; DIRS],
+    index: HashIndex<DIRS>,
+    len: usize,
+    free_hint: usize,
 }
 
 impl<const DIRS: usize, const ENTRIES: usize> DirectoryObjectTable<DIRS, ENTRIES> {
     pub const fn new() -> Self {
         Self {
             slots: [None; DIRS],
+            index: HashIndex::new(),
+            len: 0,
+            free_hint: 0,
         }
     }
 
+    #[inline]
+    fn find_slot(&self, object: usize) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+        if HashIndex::<DIRS>::ENABLED {
+            return self.index.find(hash_usize(object), |slot| {
+                self.slots[slot]
+                    .as_ref()
+                    .is_some_and(|entry| entry.0 == object)
+            });
+        }
+        self.slots
+            .iter()
+            .position(|slot| matches!(slot, Some((owner, _)) if *owner == object))
+    }
+
     pub fn create(&mut self, object: usize, case_insensitive: bool) -> Result<(), NtStatus> {
-        if self.slots.iter().flatten().any(|slot| slot.0 == object) {
+        if self.find_slot(object).is_some() {
             return Err(NtStatus::UNSUCCESSFUL);
         }
-        let Some(slot) = self.slots.iter_mut().find(|slot| slot.is_none()) else {
+        let Some(rel) = self.slots[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(NtStatus::INSUFFICIENT_RESOURCES);
         };
-        *slot = Some((object, ObjectDirectory::new(case_insensitive)));
+        let slot = self.free_hint + rel;
+        self.slots[slot] = Some((object, ObjectDirectory::new(case_insensitive)));
+        self.index.insert(slot, hash_usize(object));
+        self.len += 1;
+        self.free_hint = slot + 1;
         Ok(())
     }
 
     pub fn for_object(&mut self, object: usize) -> Option<&mut ObjectDirectory<ENTRIES>> {
-        self.slots
-            .iter_mut()
-            .flatten()
-            .find(|slot| slot.0 == object)
-            .map(|slot| &mut slot.1)
+        let slot = self.find_slot(object)?;
+        self.slots[slot].as_mut().map(|entry| &mut entry.1)
     }
 
     pub fn remove_for_object(&mut self, object: usize) {
-        if let Some(slot) = self
-            .slots
-            .iter_mut()
-            .find(|slot| matches!(slot, Some((owner, _)) if *owner == object))
-        {
-            *slot = None;
+        if let Some(slot) = self.find_slot(object) {
+            self.slots[slot] = None;
+            self.index.remove(slot, hash_usize(object));
+            self.len -= 1;
+            if slot < self.free_hint {
+                self.free_hint = slot;
+            }
         }
     }
 }
@@ -1527,6 +1624,9 @@ struct SemaphoreObjectEntry<const WAITERS: usize> {
 #[derive(Clone, Copy, Debug)]
 pub struct SemaphoreObjectTable<const SEMAPHORES: usize, const WAITERS: usize> {
     entries: [Option<SemaphoreObjectEntry<WAITERS>>; SEMAPHORES],
+    index: HashIndex<SEMAPHORES>,
+    len: usize,
+    free_hint: usize,
 }
 
 impl<const SEMAPHORES: usize, const WAITERS: usize> SemaphoreObjectTable<SEMAPHORES, WAITERS> {
@@ -1534,7 +1634,25 @@ impl<const SEMAPHORES: usize, const WAITERS: usize> SemaphoreObjectTable<SEMAPHO
     pub const fn new() -> Self {
         Self {
             entries: [None; SEMAPHORES],
+            index: HashIndex::new(),
+            len: 0,
+            free_hint: 0,
         }
+    }
+
+    #[inline]
+    fn find_slot(&self, object_index: usize) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+        if HashIndex::<SEMAPHORES>::ENABLED {
+            return self.index.find(hash_usize(object_index), |slot| {
+                self.entries[slot].is_some_and(|entry| entry.object_index == object_index)
+            });
+        }
+        self.entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
     }
 
     pub fn create(
@@ -1543,50 +1661,51 @@ impl<const SEMAPHORES: usize, const WAITERS: usize> SemaphoreObjectTable<SEMAPHO
         count: u32,
         limit: u32,
     ) -> Result<usize, NtStatus> {
-        if self
-            .entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.object_index == object_index)
-        {
+        if self.find_slot(object_index).is_some() {
             return Err(NtStatus::UNSUCCESSFUL);
         }
-        let Some(index) = self.entries.iter().position(Option::is_none) else {
+        let Some(rel) = self.entries[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(NtStatus::INSUFFICIENT_RESOURCES);
         };
+        let index = self.free_hint + rel;
         self.entries[index] = Some(SemaphoreObjectEntry {
             object_index,
             semaphore: Semaphore::new(count, limit),
         });
+        self.index.insert(index, hash_usize(object_index));
+        self.len += 1;
+        self.free_hint = index + 1;
         Ok(index)
     }
 
     pub fn semaphore_for_object(&self, object_index: usize) -> Option<&Semaphore<WAITERS>> {
-        self.entries
-            .iter()
-            .flatten()
-            .find_map(|entry| (entry.object_index == object_index).then_some(&entry.semaphore))
+        let slot = self.find_slot(object_index)?;
+        self.entries[slot].as_ref().map(|entry| &entry.semaphore)
     }
 
     pub fn semaphore_mut_for_object(
         &mut self,
         object_index: usize,
     ) -> Option<&mut Semaphore<WAITERS>> {
-        self.entries
-            .iter_mut()
-            .flatten()
-            .find_map(|entry| (entry.object_index == object_index).then_some(&mut entry.semaphore))
+        let slot = self.find_slot(object_index)?;
+        self.entries[slot]
+            .as_mut()
+            .map(|entry| &mut entry.semaphore)
     }
 
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {
-        let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
-        else {
+        let Some(index) = self.find_slot(object_index) else {
             return false;
         };
         self.entries[index] = None;
+        self.index.remove(index, hash_usize(object_index));
+        self.len -= 1;
+        if index < self.free_hint {
+            self.free_hint = index;
+        }
         true
     }
 
@@ -1632,14 +1751,17 @@ impl<const SEMAPHORES: usize, const WAITERS: usize> SemaphoreObjectTable<SEMAPHO
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.iter().flatten().count()
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.len
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
     }
+
     /// Remove a waiter thread from every semaphore in the table. Returns
     /// whether any queue contained the thread.
     pub fn remove_waiter_from_all(&mut self, thread: usize) -> bool {
@@ -2143,6 +2265,9 @@ struct MutantObjectEntry<const WAITERS: usize> {
 #[derive(Clone, Copy, Debug)]
 pub struct MutantObjectTable<const MUTANTS: usize, const WAITERS: usize> {
     entries: [Option<MutantObjectEntry<WAITERS>>; MUTANTS],
+    index: HashIndex<MUTANTS>,
+    len: usize,
+    free_hint: usize,
 }
 
 impl<const MUTANTS: usize, const WAITERS: usize> MutantObjectTable<MUTANTS, WAITERS> {
@@ -2150,7 +2275,25 @@ impl<const MUTANTS: usize, const WAITERS: usize> MutantObjectTable<MUTANTS, WAIT
     pub const fn new() -> Self {
         Self {
             entries: [None; MUTANTS],
+            index: HashIndex::new(),
+            len: 0,
+            free_hint: 0,
         }
+    }
+
+    #[inline]
+    fn find_slot(&self, object_index: usize) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+        if HashIndex::<MUTANTS>::ENABLED {
+            return self.index.find(hash_usize(object_index), |slot| {
+                self.entries[slot].is_some_and(|entry| entry.object_index == object_index)
+            });
+        }
+        self.entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
     }
 
     pub fn create(
@@ -2158,17 +2301,16 @@ impl<const MUTANTS: usize, const WAITERS: usize> MutantObjectTable<MUTANTS, WAIT
         object_index: usize,
         initial_owner: Option<usize>,
     ) -> Result<usize, NtStatus> {
-        if self
-            .entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.object_index == object_index)
-        {
+        if self.find_slot(object_index).is_some() {
             return Err(NtStatus::UNSUCCESSFUL);
         }
-        let Some(index) = self.entries.iter().position(Option::is_none) else {
+        let Some(rel) = self.entries[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(NtStatus::INSUFFICIENT_RESOURCES);
         };
+        let index = self.free_hint + rel;
         let mutant = match initial_owner {
             Some(thread) => Mutant::with_initial_owner(thread),
             None => Mutant::new(),
@@ -2177,22 +2319,21 @@ impl<const MUTANTS: usize, const WAITERS: usize> MutantObjectTable<MUTANTS, WAIT
             object_index,
             mutant,
         });
+        self.index.insert(index, hash_usize(object_index));
+        self.len += 1;
+        self.free_hint = index + 1;
         Ok(index)
     }
 
     #[must_use]
     pub fn mutant_for_object(&self, object_index: usize) -> Option<&Mutant<WAITERS>> {
-        self.entries
-            .iter()
-            .flatten()
-            .find_map(|entry| (entry.object_index == object_index).then_some(&entry.mutant))
+        let slot = self.find_slot(object_index)?;
+        self.entries[slot].as_ref().map(|entry| &entry.mutant)
     }
 
     pub fn mutant_mut_for_object(&mut self, object_index: usize) -> Option<&mut Mutant<WAITERS>> {
-        self.entries
-            .iter_mut()
-            .flatten()
-            .find_map(|entry| (entry.object_index == object_index).then_some(&mut entry.mutant))
+        let slot = self.find_slot(object_index)?;
+        self.entries[slot].as_mut().map(|entry| &mut entry.mutant)
     }
 
     /// Abandon every mutant currently owned by `thread`, waking one waiter
@@ -2231,14 +2372,15 @@ impl<const MUTANTS: usize, const WAITERS: usize> MutantObjectTable<MUTANTS, WAIT
     }
 
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {
-        let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
-        else {
+        let Some(index) = self.find_slot(object_index) else {
             return false;
         };
         self.entries[index] = None;
+        self.index.remove(index, hash_usize(object_index));
+        self.len -= 1;
+        if index < self.free_hint {
+            self.free_hint = index;
+        }
         true
     }
 
@@ -2829,6 +2971,9 @@ struct TimerObjectEntry<const WAITERS: usize> {
 #[derive(Clone, Copy, Debug)]
 pub struct TimerObjectTable<const TIMERS: usize, const WAITERS: usize> {
     entries: [Option<TimerObjectEntry<WAITERS>>; TIMERS],
+    index: HashIndex<TIMERS>,
+    len: usize,
+    free_hint: usize,
 }
 
 impl<const TIMERS: usize, const WAITERS: usize> TimerObjectTable<TIMERS, WAITERS> {
@@ -2836,7 +2981,25 @@ impl<const TIMERS: usize, const WAITERS: usize> TimerObjectTable<TIMERS, WAITERS
     pub const fn new() -> Self {
         Self {
             entries: [None; TIMERS],
+            index: HashIndex::new(),
+            len: 0,
+            free_hint: 0,
         }
+    }
+
+    #[inline]
+    fn find_slot(&self, object_index: usize) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+        if HashIndex::<TIMERS>::ENABLED {
+            return self.index.find(hash_usize(object_index), |slot| {
+                self.entries[slot].is_some_and(|entry| entry.object_index == object_index)
+            });
+        }
+        self.entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
     }
 
     pub fn create(
@@ -2844,37 +3007,35 @@ impl<const TIMERS: usize, const WAITERS: usize> TimerObjectTable<TIMERS, WAITERS
         object_index: usize,
         timer_type: TimerType,
     ) -> Result<usize, NtStatus> {
-        if self
-            .entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.object_index == object_index)
-        {
+        if self.find_slot(object_index).is_some() {
             return Err(NtStatus::UNSUCCESSFUL);
         }
-        let Some(index) = self.entries.iter().position(Option::is_none) else {
+        let Some(rel) = self.entries[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(NtStatus::INSUFFICIENT_RESOURCES);
         };
+        let index = self.free_hint + rel;
         self.entries[index] = Some(TimerObjectEntry {
             object_index,
             timer: Timer::new(timer_type),
         });
+        self.index.insert(index, hash_usize(object_index));
+        self.len += 1;
+        self.free_hint = index + 1;
         Ok(index)
     }
 
     #[must_use]
     pub fn timer_for_object(&self, object_index: usize) -> Option<&Timer<WAITERS>> {
-        self.entries
-            .iter()
-            .flatten()
-            .find_map(|entry| (entry.object_index == object_index).then_some(&entry.timer))
+        let slot = self.find_slot(object_index)?;
+        self.entries[slot].as_ref().map(|entry| &entry.timer)
     }
 
     pub fn timer_mut_for_object(&mut self, object_index: usize) -> Option<&mut Timer<WAITERS>> {
-        self.entries
-            .iter_mut()
-            .flatten()
-            .find_map(|entry| (entry.object_index == object_index).then_some(&mut entry.timer))
+        let slot = self.find_slot(object_index)?;
+        self.entries[slot].as_mut().map(|entry| &mut entry.timer)
     }
 
     /// Expire every timer due at `now` in deterministic table order and
@@ -2924,14 +3085,15 @@ impl<const TIMERS: usize, const WAITERS: usize> TimerObjectTable<TIMERS, WAITERS
     }
 
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {
-        let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
-        else {
+        let Some(index) = self.find_slot(object_index) else {
             return false;
         };
         self.entries[index] = None;
+        self.index.remove(index, hash_usize(object_index));
+        self.len -= 1;
+        if index < self.free_hint {
+            self.free_hint = index;
+        }
         true
     }
 
@@ -13131,7 +13293,7 @@ mod tests {
         assert_eq!(return_length, 92);
         assert_eq!(u16::from_le_bytes(output[0..2].try_into().unwrap()), 74);
         assert_eq!(u16::from_le_bytes(output[2..4].try_into().unwrap()), 76);
-        assert_eq!(&output[16..18], b"C ");
+        assert_eq!(&output[16..18], b"C\0");
         assert_eq!(output[16 + 37 * 2..16 + 38 * 2], [0, 0]);
         output.fill(0xa5);
         return_length = 0xdead;
@@ -17001,7 +17163,7 @@ mod tests {
         );
         assert_eq!(return_length, 16 + 10 + 2);
         assert_eq!(u16::from_le_bytes(output[0..2].try_into().unwrap()), 10);
-        assert_eq!(&output[16..22], b"p r o ");
+        assert_eq!(&output[16..22], b"p\0r\0o\0");
         let mut small = [0u8; 20];
         let mut small_len = 0usize;
         assert_eq!(
@@ -17100,7 +17262,7 @@ mod tests {
         assert_eq!(context, 1);
         assert!(return_length >= 32 + 6 + 2 + 10 + 2);
         assert_eq!(u16::from_le_bytes(output[0..2].try_into().unwrap()), 6);
-        assert_eq!(&output[32..38], b"e v t ");
+        assert_eq!(&output[32..38], b"e\0v\0t\0");
         let mut scan_len = 0usize;
         let mut scan_context = 0u32;
         let status = nt_query_directory_object_entries(

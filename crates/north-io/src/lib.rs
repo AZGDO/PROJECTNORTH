@@ -88,29 +88,35 @@ pub struct DeviceNode {
 #[derive(Clone, Copy, Debug)]
 pub struct DeviceStack<const N: usize> {
     devices: [Option<DeviceNode>; N],
+    count: usize,
 }
 
 impl<const N: usize> DeviceStack<N> {
     #[must_use]
     pub const fn new() -> Self {
-        Self { devices: [None; N] }
+        Self {
+            devices: [None; N],
+            count: 0,
+        }
     }
 
     /// Attach a device above every existing device. Index zero is the bottom
     /// of the fixed proof stack; the highest occupied index receives new IRPs.
     pub fn attach_top(&mut self, device: DeviceNode) -> Result<usize, IoError> {
-        let Some(index) = self.devices.iter().position(Option::is_none) else {
+        if self.count >= N {
             return Err(IoError::StackFull);
-        };
+        }
+        let index = self.count;
         self.devices[index] = Some(device);
+        self.count = index + 1;
         Ok(index)
     }
 
     pub fn dispatch(&self, irp: &mut Irp) -> Result<NtStatus, IoError> {
-        let Some(top) = self.devices.iter().rposition(Option::is_some) else {
+        if self.count == 0 {
             return Err(IoError::EmptyStack);
-        };
-        irp.current_location = top;
+        }
+        irp.current_location = self.count - 1;
         irp.completed = false;
         loop {
             let device = self.devices[irp.current_location].expect("occupied dispatch slot");
@@ -153,8 +159,9 @@ impl<const N: usize> DeviceStack<N> {
     }
 
     #[must_use]
-    pub fn device_count(&self) -> usize {
-        self.devices.iter().flatten().count()
+    #[inline]
+    pub const fn device_count(&self) -> usize {
+        self.count
     }
 }
 
@@ -235,22 +242,34 @@ impl Default for DriverDispatchTable {
 #[derive(Clone, Copy, Debug)]
 pub struct PendingIoQueue<const N: usize> {
     pending: [Option<Irp>; N],
+    len: usize,
+    free_hint: usize,
 }
 
 impl<const N: usize> PendingIoQueue<N> {
     #[must_use]
     pub const fn new() -> Self {
-        Self { pending: [None; N] }
+        Self {
+            pending: [None; N],
+            len: 0,
+            free_hint: 0,
+        }
     }
 
     pub fn queue(&mut self, irp: Irp) -> Result<usize, IoError> {
         if irp.completed || irp.status != NtStatus::PENDING {
             return Err(IoError::InvalidPendingIrp);
         }
-        let Some(index) = self.pending.iter().position(Option::is_none) else {
+        let Some(rel) = self.pending[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(IoError::QueueFull);
         };
+        let index = self.free_hint + rel;
         self.pending[index] = Some(irp);
+        self.len += 1;
+        self.free_hint = index + 1;
         Ok(index)
     }
 
@@ -263,6 +282,10 @@ impl<const N: usize> PendingIoQueue<N> {
         let Some(mut irp) = self.pending.get_mut(index).and_then(Option::take) else {
             return Err(IoError::InvalidPendingIrp);
         };
+        self.len -= 1;
+        if index < self.free_hint {
+            self.free_hint = index;
+        }
         irp.status = status;
         irp.information = information;
         irp.completed = true;

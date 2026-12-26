@@ -11,6 +11,7 @@ use north_core::NtStatus;
 use north_mm::address_space::PagePermissions;
 use north_mm::section::{FrameSection, SectionError};
 
+use crate::hash_index::{hash_usize, HashIndex};
 use crate::Process;
 
 pub const SECTION_QUERY: u32 = 0x0001;
@@ -31,6 +32,9 @@ struct SectionObjectEntry<const FRAMES: usize> {
 #[derive(Clone, Copy, Debug)]
 pub struct SectionObjectTable<const SECTIONS: usize, const FRAMES: usize> {
     entries: [Option<SectionObjectEntry<FRAMES>>; SECTIONS],
+    index: HashIndex<SECTIONS>,
+    len: usize,
+    free_hint: usize,
 }
 
 impl<const SECTIONS: usize, const FRAMES: usize> SectionObjectTable<SECTIONS, FRAMES> {
@@ -38,7 +42,25 @@ impl<const SECTIONS: usize, const FRAMES: usize> SectionObjectTable<SECTIONS, FR
     pub const fn new() -> Self {
         Self {
             entries: [None; SECTIONS],
+            index: HashIndex::new(),
+            len: 0,
+            free_hint: 0,
         }
+    }
+
+    #[inline]
+    fn find_slot(&self, object_index: usize) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+        if HashIndex::<SECTIONS>::ENABLED {
+            return self.index.find(hash_usize(object_index), |slot| {
+                self.entries[slot].is_some_and(|entry| entry.object_index == object_index)
+            });
+        }
+        self.entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
     }
 
     pub fn create(
@@ -46,52 +68,55 @@ impl<const SECTIONS: usize, const FRAMES: usize> SectionObjectTable<SECTIONS, FR
         object_index: usize,
         section: FrameSection<FRAMES>,
     ) -> Result<usize, NtStatus> {
-        if self
-            .entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.object_index == object_index)
-        {
+        if self.find_slot(object_index).is_some() {
             return Err(NtStatus::UNSUCCESSFUL);
         }
-        let Some(index) = self.entries.iter().position(Option::is_none) else {
+        let Some(rel) = self.entries[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(NtStatus::INSUFFICIENT_RESOURCES);
         };
+        let index = self.free_hint + rel;
         self.entries[index] = Some(SectionObjectEntry {
             object_index,
             section,
         });
+        self.index.insert(index, hash_usize(object_index));
+        self.len += 1;
+        self.free_hint = index + 1;
         Ok(index)
     }
 
     #[must_use]
     pub fn section_for_object(&self, object_index: usize) -> Option<&FrameSection<FRAMES>> {
-        self.entries
-            .iter()
-            .flatten()
-            .find_map(|entry| (entry.object_index == object_index).then_some(&entry.section))
+        let slot = self.find_slot(object_index)?;
+        self.entries[slot].as_ref().map(|entry| &entry.section)
     }
 
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {
-        let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
-        else {
+        let Some(index) = self.find_slot(object_index) else {
             return false;
         };
         self.entries[index] = None;
+        self.index.remove(index, hash_usize(object_index));
+        self.len -= 1;
+        if index < self.free_hint {
+            self.free_hint = index;
+        }
         true
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.iter().flatten().count()
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.len
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
     }
 }
 

@@ -86,12 +86,19 @@ struct ObjectRecord {
 #[derive(Clone, Copy, Debug)]
 pub struct ObjectTable<const N: usize> {
     objects: [Option<ObjectRecord>; N],
+    live_count: usize,
+    /// Guaranteed lower bound on the lowest unoccupied slot index.
+    free_hint: usize,
 }
 
 impl<const N: usize> ObjectTable<N> {
     #[must_use]
     pub const fn new() -> Self {
-        Self { objects: [None; N] }
+        Self {
+            objects: [None; N],
+            live_count: 0,
+            free_hint: 0,
+        }
     }
 
     pub fn create(&mut self, type_tag: ObjectTypeTag) -> Result<usize, ObjectError> {
@@ -106,9 +113,13 @@ impl<const N: usize> ObjectTable<N> {
         let security = security_descriptor
             .map(SecurityDescriptorStorage::new)
             .transpose()?;
-        let Some(index) = self.objects.iter().position(Option::is_none) else {
+        let Some(rel) = self.objects[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(ObjectError::TableFull);
         };
+        let index = self.free_hint + rel;
         self.objects[index] = Some(ObjectRecord {
             type_tag,
             references: 1,
@@ -116,6 +127,8 @@ impl<const N: usize> ObjectTable<N> {
             permanent: false,
             security,
         });
+        self.live_count += 1;
+        self.free_hint = index + 1;
         Ok(index)
     }
 
@@ -210,11 +223,7 @@ impl<const N: usize> ObjectTable<N> {
     }
 
     pub fn metadata(&self, object: usize, type_tag: ObjectTypeTag) -> Result<u64, ObjectError> {
-        let record = self.record(object, type_tag)?;
-        if record.type_tag != type_tag {
-            return Err(ObjectError::TypeMismatch);
-        }
-        Ok(record.metadata)
+        Ok(self.record(object, type_tag)?.metadata)
     }
 
     pub fn set_metadata(
@@ -223,11 +232,7 @@ impl<const N: usize> ObjectTable<N> {
         type_tag: ObjectTypeTag,
         metadata: u64,
     ) -> Result<(), ObjectError> {
-        let record = self.record_mut(object, type_tag)?;
-        if record.type_tag != type_tag {
-            return Err(ObjectError::TypeMismatch);
-        }
-        record.metadata = metadata;
+        self.record_mut(object, type_tag)?.metadata = metadata;
         Ok(())
     }
 
@@ -243,6 +248,10 @@ impl<const N: usize> ObjectTable<N> {
         record.references -= 1;
         if record.references == 0 {
             self.objects[index] = None;
+            self.live_count -= 1;
+            if index < self.free_hint {
+                self.free_hint = index;
+            }
             return Ok(true);
         }
         Ok(false)
@@ -253,8 +262,9 @@ impl<const N: usize> ObjectTable<N> {
     }
 
     #[must_use]
-    pub fn live_object_count(&self) -> usize {
-        self.objects.iter().flatten().count()
+    #[inline]
+    pub const fn live_object_count(&self) -> usize {
+        self.live_count
     }
 
     fn record(&self, index: usize, expected: ObjectTypeTag) -> Result<ObjectRecord, ObjectError> {
@@ -308,6 +318,9 @@ struct HandleEntry {
 pub struct HandleTable<const H: usize> {
     entries: [Option<HandleEntry>; H],
     generations: [u16; H],
+    live_count: usize,
+    /// Guaranteed lower bound on the lowest unoccupied handle slot index.
+    free_hint: usize,
 }
 
 impl<const H: usize> HandleTable<H> {
@@ -316,6 +329,8 @@ impl<const H: usize> HandleTable<H> {
         Self {
             entries: [None; H],
             generations: [1; H],
+            live_count: 0,
+            free_hint: 0,
         }
     }
 
@@ -327,10 +342,14 @@ impl<const H: usize> HandleTable<H> {
         access: u32,
     ) -> Result<HandleValue, ObjectError> {
         objects.reference(object, type_tag)?;
-        let Some(index) = self.entries.iter().position(Option::is_none) else {
+        let Some(rel) = self.entries[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             let _ = objects.dereference(object, type_tag);
             return Err(ObjectError::HandleTableFull);
         };
+        let index = self.free_hint + rel;
         let generation = self.generations[index];
         self.entries[index] = Some(HandleEntry {
             object,
@@ -339,6 +358,8 @@ impl<const H: usize> HandleTable<H> {
             attributes: 0,
             generation,
         });
+        self.live_count += 1;
+        self.free_hint = index + 1;
         Ok(Self::encode(index, generation))
     }
 
@@ -365,16 +386,24 @@ impl<const H: usize> HandleTable<H> {
     }
 
     #[must_use]
-    pub fn live_handle_count(&self) -> usize {
-        self.entries.iter().flatten().count()
+    #[inline]
+    pub const fn live_handle_count(&self) -> usize {
+        self.live_count
     }
 
     pub fn live_handle_values(&self, output: &mut [u32]) -> usize {
+        let limit = output.len().min(self.live_count);
+        if limit == 0 {
+            return 0;
+        }
         let mut count = 0usize;
         for (index, entry) in self.entries.iter().enumerate() {
-            if entry.is_some() && count < output.len() {
+            if entry.is_some() {
                 output[count] = Self::encode(index, self.generations[index]);
                 count += 1;
+                if count == limit {
+                    break;
+                }
             }
         }
         count
@@ -390,16 +419,7 @@ impl<const H: usize> HandleTable<H> {
     }
 
     pub fn attributes(&self, handle: HandleValue) -> Result<u32, ObjectError> {
-        let (index, generation) = Self::decode(handle);
-        let entry = self
-            .entries
-            .get(index)
-            .and_then(Option::as_ref)
-            .ok_or(ObjectError::InvalidHandle)?;
-        if entry.generation != generation {
-            return Err(ObjectError::InvalidHandle);
-        }
-        Ok(entry.attributes)
+        Ok(self.entry(handle)?.attributes)
     }
 
     pub fn set_attributes(
@@ -407,16 +427,7 @@ impl<const H: usize> HandleTable<H> {
         handle: HandleValue,
         attributes: u32,
     ) -> Result<(), ObjectError> {
-        let (index, generation) = Self::decode(handle);
-        let entry = self
-            .entries
-            .get_mut(index)
-            .and_then(Option::as_mut)
-            .ok_or(ObjectError::InvalidHandle)?;
-        if entry.generation != generation {
-            return Err(ObjectError::InvalidHandle);
-        }
-        entry.attributes = attributes;
+        self.entry_mut(handle)?.attributes = attributes;
         Ok(())
     }
 
@@ -429,6 +440,10 @@ impl<const H: usize> HandleTable<H> {
         let destroyed = objects.dereference(entry.object, entry.type_tag)?;
         self.entries[index] = None;
         self.generations[index] = self.generations[index].wrapping_add(1).max(1);
+        self.live_count -= 1;
+        if index < self.free_hint {
+            self.free_hint = index;
+        }
         Ok(destroyed)
     }
 
@@ -456,6 +471,7 @@ impl<const H: usize> HandleTable<H> {
         Ok((entry.object, entry.type_tag, entry.access))
     }
 
+    #[inline]
     fn entry(&self, handle: HandleValue) -> Result<HandleEntry, ObjectError> {
         let (index, generation) = Self::decode(handle);
         let entry = self
@@ -470,18 +486,24 @@ impl<const H: usize> HandleTable<H> {
         Ok(entry)
     }
 
-    fn take_entry(&mut self, handle: HandleValue) -> Result<(usize, HandleEntry), ObjectError> {
+    #[inline]
+    fn entry_mut(&mut self, handle: HandleValue) -> Result<&mut HandleEntry, ObjectError> {
         let (index, generation) = Self::decode(handle);
         let entry = self
             .entries
-            .get(index)
-            .copied()
-            .flatten()
+            .get_mut(index)
+            .and_then(Option::as_mut)
             .ok_or(ObjectError::InvalidHandle)?;
         if entry.generation != generation {
             return Err(ObjectError::InvalidHandle);
         }
-        Ok((index, entry))
+        Ok(entry)
+    }
+
+    #[inline]
+    fn take_entry(&mut self, handle: HandleValue) -> Result<(usize, HandleEntry), ObjectError> {
+        let (index, _) = Self::decode(handle);
+        Ok((index, self.entry(handle)?))
     }
 
     fn encode(index: usize, generation: u16) -> HandleValue {

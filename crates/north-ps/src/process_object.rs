@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Narrow waitable process-object foundation.
 
+use crate::hash_index::{hash_usize, HashIndex};
 use crate::{ProcessState, ProcessTable};
 use north_core::dispatcher::{Event, EventKind, WaitOutcome};
 use north_core::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
@@ -61,6 +62,10 @@ impl<const WAITERS: usize> ProcessObjectEntry<WAITERS> {
 #[derive(Clone, Copy, Debug)]
 pub struct ProcessObjectTable<const PROCESS_OBJECTS: usize, const WAITERS: usize> {
     entries: [Option<ProcessObjectEntry<WAITERS>>; PROCESS_OBJECTS],
+    obj_index: HashIndex<PROCESS_OBJECTS>,
+    proc_index: HashIndex<PROCESS_OBJECTS>,
+    len: usize,
+    free_hint: usize,
 }
 
 impl<const PROCESS_OBJECTS: usize, const WAITERS: usize>
@@ -70,54 +75,84 @@ impl<const PROCESS_OBJECTS: usize, const WAITERS: usize>
     pub const fn new() -> Self {
         Self {
             entries: [None; PROCESS_OBJECTS],
+            obj_index: HashIndex::new(),
+            proc_index: HashIndex::new(),
+            len: 0,
+            free_hint: 0,
         }
     }
 
-    pub fn create(&mut self, object_index: usize, process: usize) -> Result<usize, NtStatus> {
-        if self
-            .entries
+    #[inline]
+    fn find_by_object(&self, object_index: usize) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+        if HashIndex::<PROCESS_OBJECTS>::ENABLED {
+            return self.obj_index.find(hash_usize(object_index), |slot| {
+                self.entries[slot].is_some_and(|entry| entry.object_index == object_index)
+            });
+        }
+        self.entries
             .iter()
-            .flatten()
-            .any(|entry| entry.object_index == object_index || entry.process == process)
-        {
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
+    }
+
+    #[inline]
+    fn find_by_process(&self, process: usize) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+        if HashIndex::<PROCESS_OBJECTS>::ENABLED {
+            return self.proc_index.find(hash_usize(process), |slot| {
+                self.entries[slot].is_some_and(|entry| entry.process == process)
+            });
+        }
+        self.entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.process == process))
+    }
+
+    pub fn create(&mut self, object_index: usize, process: usize) -> Result<usize, NtStatus> {
+        if self.find_by_object(object_index).is_some() || self.find_by_process(process).is_some() {
             return Err(NtStatus::UNSUCCESSFUL);
         }
-        let Some(index) = self.entries.iter().position(Option::is_none) else {
+        let Some(rel) = self.entries[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(NtStatus::INSUFFICIENT_RESOURCES);
         };
+        let index = self.free_hint + rel;
         self.entries[index] = Some(ProcessObjectEntry {
             object_index,
             process,
             completion: Event::new(EventKind::Notification, false),
         });
+        self.obj_index.insert(index, hash_usize(object_index));
+        self.proc_index.insert(index, hash_usize(process));
+        self.len += 1;
+        self.free_hint = index + 1;
         Ok(index)
     }
 
     #[must_use]
     pub fn entry_for_object(&self, object_index: usize) -> Option<&ProcessObjectEntry<WAITERS>> {
-        self.entries
-            .iter()
-            .flatten()
-            .find(|entry| entry.object_index == object_index)
+        let slot = self.find_by_object(object_index)?;
+        self.entries[slot].as_ref()
     }
 
     pub fn entry_mut_for_object(
         &mut self,
         object_index: usize,
     ) -> Option<&mut ProcessObjectEntry<WAITERS>> {
-        self.entries
-            .iter_mut()
-            .flatten()
-            .find(|entry| entry.object_index == object_index)
+        let slot = self.find_by_object(object_index)?;
+        self.entries[slot].as_mut()
     }
 
     #[must_use]
     pub fn object_for_process(&self, process: usize) -> Option<usize> {
-        self.entries
-            .iter()
-            .flatten()
-            .find(|entry| entry.process == process)
-            .map(|entry| entry.object_index)
+        let slot = self.find_by_process(process)?;
+        self.entries[slot].map(|entry| entry.object_index)
     }
 
     #[must_use]
@@ -198,25 +233,29 @@ impl<const PROCESS_OBJECTS: usize, const WAITERS: usize>
     }
 
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {
-        let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
-        else {
+        let Some(index) = self.find_by_object(object_index) else {
             return false;
         };
-        self.entries[index] = None;
+        let entry = self.entries[index].take().expect("indexed process entry");
+        self.obj_index.remove(index, hash_usize(entry.object_index));
+        self.proc_index.remove(index, hash_usize(entry.process));
+        self.len -= 1;
+        if index < self.free_hint {
+            self.free_hint = index;
+        }
         true
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.iter().flatten().count()
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.len
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
     }
 }
 

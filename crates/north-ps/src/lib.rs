@@ -7,6 +7,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub(crate) mod hash_index;
 pub mod image_imports;
 pub mod image_layout;
 pub mod image_loader;
