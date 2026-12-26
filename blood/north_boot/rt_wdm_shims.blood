@@ -61,49 +61,49 @@ priv extern service ShimsHal {
 // ---------- Low-level raw pointer helpers ----------
 
 @overflow(wrap)
-priv fn rd_u8(addr: u64) -> u8 needs { std.Unsafe } {
+priv fn ng_rd_u8(addr: u64) -> u8 needs { std.Unsafe } {
     let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(addr)
     p.read()
 }
 
 @overflow(wrap)
-priv fn wr_u8(addr: u64, v: u8) needs { std.Unsafe } {
+priv fn ng_wr_u8(addr: u64, v: u8) needs { std.Unsafe } {
     let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(addr)
     p.write(v)
 }
 
 @overflow(wrap)
-priv fn rd_u16(addr: u64) -> u16 needs { std.Unsafe } {
+priv fn ng_rd_u16(addr: u64) -> u16 needs { std.Unsafe } {
     let p: std.ffi.Ptr<u16> = std.ffi.Ptr.from_raw(addr)
     p.read()
 }
 
 @overflow(wrap)
-priv fn wr_u16(addr: u64, v: u16) needs { std.Unsafe } {
+priv fn ng_wr_u16(addr: u64, v: u16) needs { std.Unsafe } {
     let p: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(addr)
     p.write(v)
 }
 
 @overflow(wrap)
-priv fn rd_u32(addr: u64) -> u32 needs { std.Unsafe } {
+priv fn ng_rd_u32(addr: u64) -> u32 needs { std.Unsafe } {
     let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(addr)
     p.read()
 }
 
 @overflow(wrap)
-priv fn wr_u32(addr: u64, v: u32) needs { std.Unsafe } {
+priv fn ng_wr_u32(addr: u64, v: u32) needs { std.Unsafe } {
     let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(addr)
     p.write(v)
 }
 
 @overflow(wrap)
-priv fn rd_u64(addr: u64) -> u64 needs { std.Unsafe } {
+priv fn ng_rd_u64(addr: u64) -> u64 needs { std.Unsafe } {
     let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(addr)
     p.read()
 }
 
 @overflow(wrap)
-priv fn wr_u64(addr: u64, v: u64) needs { std.Unsafe } {
+priv fn ng_wr_u64(addr: u64, v: u64) needs { std.Unsafe } {
     let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(addr)
     p.write(v)
 }
@@ -116,13 +116,13 @@ priv fn ng_memcpy_impl(dst: u64, src: u64, n: u64) -> u64 needs { std.Unsafe } {
     let s: u64 = src
     let rem: u64 = n
     while rem >= 8u64 {
-        wr_u64(d, rd_u64(s))
+        ng_wr_u64(d, ng_rd_u64(s))
         d += 8u64
         s += 8u64
         rem -= 8u64
     }
     while rem != 0u64 {
-        wr_u8(d, rd_u8(s))
+        ng_wr_u8(d, ng_rd_u8(s))
         d += 1u64
         s += 1u64
         rem -= 1u64
@@ -137,13 +137,13 @@ priv fn ng_memset_impl(dst: u64, v: u8, n: u64) -> u64 needs { std.Unsafe } {
     if rem >= 8u64 {
         let w: u64 = v.to_u64() * 0x0101_0101_0101_0101u64
         while rem >= 8u64 {
-            wr_u64(d, w)
+            ng_wr_u64(d, w)
             d += 8u64
             rem -= 8u64
         }
     }
     while rem != 0u64 {
-        wr_u8(d, v)
+        ng_wr_u8(d, v)
         d += 1u64
         rem -= 1u64
     }
@@ -161,12 +161,12 @@ priv fn ng_memmove_impl(dst: u64, src: u64, n: u64) -> u64 needs { std.Unsafe } 
         d -= 8u64
         s -= 8u64
         rem -= 8u64
-        wr_u64(d, rd_u64(s))
+        ng_wr_u64(d, ng_rd_u64(s))
     }
     while rem != 0u64 {
         d -= 1u64
         s -= 1u64
-        wr_u8(d, rd_u8(s))
+        ng_wr_u8(d, ng_rd_u8(s))
         rem -= 1u64
     }
     dst
@@ -178,14 +178,14 @@ priv fn ng_memcmp_impl(a: u64, b: u64, n: u64) -> i32 needs { std.Unsafe } {
     let pb: u64 = b
     let rem: u64 = n
     while rem >= 8u64 {
-        if rd_u64(pa) != rd_u64(pb) { break }
+        if ng_rd_u64(pa) != ng_rd_u64(pb) { break }
         pa += 8u64
         pb += 8u64
         rem -= 8u64
     }
     while rem != 0u64 {
-        let ba = rd_u8(pa)
-        let bb = rd_u8(pb)
+        let ba = ng_rd_u8(pa)
+        let bb = ng_rd_u8(pb)
         if ba != bb { return ba.to_i32() - bb.to_i32() }
         pa += 1u64
         pb += 1u64
@@ -243,28 +243,28 @@ priv fn ng_digit_val_rtl_u16(c: u16) -> u32 {
 @overflow(wrap)
 priv fn ng_strlen_impl(s: u64) -> u64 needs { std.Unsafe } {
     let n: u64 = 0u64
-    while rd_u8(s + n) != 0u8 { n += 1u64 }
+    while ng_rd_u8(s + n) != 0u8 { n += 1u64 }
     n
 }
 
 @overflow(wrap)
 priv fn ng_strnlen_impl(s: u64, maxlen: u64) -> u64 needs { std.Unsafe } {
     let n: u64 = 0u64
-    while n < maxlen && rd_u8(s + n) != 0u8 { n += 1u64 }
+    while n < maxlen && ng_rd_u8(s + n) != 0u8 { n += 1u64 }
     n
 }
 
 @overflow(wrap)
 priv fn ng_wcslen_impl(s: u64) -> u64 needs { std.Unsafe } {
     let n: u64 = 0u64
-    while rd_u16(s + n * 2u64) != 0u16 { n += 1u64 }
+    while ng_rd_u16(s + n * 2u64) != 0u16 { n += 1u64 }
     n
 }
 
 @overflow(wrap)
 priv fn ng_wcsnlen_impl(s: u64, maxlen: u64) -> u64 needs { std.Unsafe } {
     let n: u64 = 0u64
-    while n < maxlen && rd_u16(s + n * 2u64) != 0u16 { n += 1u64 }
+    while n < maxlen && ng_rd_u16(s + n * 2u64) != 0u16 { n += 1u64 }
     n
 }
 
@@ -272,30 +272,30 @@ priv fn ng_wcsnlen_impl(s: u64, maxlen: u64) -> u64 needs { std.Unsafe } {
 priv fn ng_ascii_cmp_impl(a: u64, b: u64) -> i32 needs { std.Unsafe } {
     let pa: u64 = a
     let pb: u64 = b
-    while rd_u8(pa) != 0u8 && rd_u8(pa) == rd_u8(pb) {
+    while ng_rd_u8(pa) != 0u8 && ng_rd_u8(pa) == ng_rd_u8(pb) {
         pa += 1u64
         pb += 1u64
     }
-    rd_u8(pa).to_i32() - rd_u8(pb).to_i32()
+    ng_rd_u8(pa).to_i32() - ng_rd_u8(pb).to_i32()
 }
 
 @overflow(wrap)
 priv fn ng_strcpy_s_impl(dst: u64, dst_sz: u64, src: u64) -> i32 needs { std.Unsafe } {
     if dst == 0u64 || dst_sz == 0u64 { return NG_EINVAL }
     if src == 0u64 {
-        wr_u8(dst, 0u8)
+        ng_wr_u8(dst, 0u8)
         return NG_EINVAL
     }
     let i: u64 = 0u64
-    while i + 1u64 < dst_sz && rd_u8(src + i) != 0u8 {
-        wr_u8(dst + i, rd_u8(src + i))
+    while i + 1u64 < dst_sz && ng_rd_u8(src + i) != 0u8 {
+        ng_wr_u8(dst + i, ng_rd_u8(src + i))
         i += 1u64
     }
-    if rd_u8(src + i) != 0u8 {
-        wr_u8(dst, 0u8)
+    if ng_rd_u8(src + i) != 0u8 {
+        ng_wr_u8(dst, 0u8)
         return NG_ERANGE
     }
-    wr_u8(dst + i, 0u8)
+    ng_wr_u8(dst + i, 0u8)
     0i32
 }
 
@@ -303,18 +303,18 @@ priv fn ng_strcpy_s_impl(dst: u64, dst_sz: u64, src: u64) -> i32 needs { std.Uns
 priv fn ng_strncpy_s_impl(dst: u64, dst_sz: u64, src: u64, count: u64) -> i32 needs { std.Unsafe } {
     if dst == 0u64 || dst_sz == 0u64 { return NG_EINVAL }
     if src == 0u64 {
-        wr_u8(dst, 0u8)
+        ng_wr_u8(dst, 0u8)
         return NG_EINVAL
     }
     let cap: u64 = dst_sz - 1u64
     let lim: u64 = if count < cap { count } else { cap }
     let i: u64 = 0u64
-    while i < lim && rd_u8(src + i) != 0u8 {
-        wr_u8(dst + i, rd_u8(src + i))
+    while i < lim && ng_rd_u8(src + i) != 0u8 {
+        ng_wr_u8(dst + i, ng_rd_u8(src + i))
         i += 1u64
     }
-    wr_u8(dst + i, 0u8)
-    if i < count && rd_u8(src + i) != 0u8 { return NG_ERANGE }
+    ng_wr_u8(dst + i, 0u8)
+    if i < count && ng_rd_u8(src + i) != 0u8 { return NG_ERANGE }
     0i32
 }
 
@@ -322,19 +322,19 @@ priv fn ng_strncpy_s_impl(dst: u64, dst_sz: u64, src: u64, count: u64) -> i32 ne
 priv fn ng_wcscpy_s_impl(dst: u64, dst_sz: u64, src: u64) -> i32 needs { std.Unsafe } {
     if dst == 0u64 || dst_sz == 0u64 { return NG_EINVAL }
     if src == 0u64 {
-        wr_u16(dst, 0u16)
+        ng_wr_u16(dst, 0u16)
         return NG_EINVAL
     }
     let i: u64 = 0u64
-    while i + 1u64 < dst_sz && rd_u16(src + i * 2u64) != 0u16 {
-        wr_u16(dst + i * 2u64, rd_u16(src + i * 2u64))
+    while i + 1u64 < dst_sz && ng_rd_u16(src + i * 2u64) != 0u16 {
+        ng_wr_u16(dst + i * 2u64, ng_rd_u16(src + i * 2u64))
         i += 1u64
     }
-    if rd_u16(src + i * 2u64) != 0u16 {
-        wr_u16(dst, 0u16)
+    if ng_rd_u16(src + i * 2u64) != 0u16 {
+        ng_wr_u16(dst, 0u16)
         return NG_ERANGE
     }
-    wr_u16(dst + i * 2u64, 0u16)
+    ng_wr_u16(dst + i * 2u64, 0u16)
     0i32
 }
 
@@ -342,18 +342,18 @@ priv fn ng_wcscpy_s_impl(dst: u64, dst_sz: u64, src: u64) -> i32 needs { std.Uns
 priv fn ng_wcsncpy_s_impl(dst: u64, dst_sz: u64, src: u64, count: u64) -> i32 needs { std.Unsafe } {
     if dst == 0u64 || dst_sz == 0u64 { return NG_EINVAL }
     if src == 0u64 {
-        wr_u16(dst, 0u16)
+        ng_wr_u16(dst, 0u16)
         return NG_EINVAL
     }
     let cap: u64 = dst_sz - 1u64
     let lim: u64 = if count < cap { count } else { cap }
     let i: u64 = 0u64
-    while i < lim && rd_u16(src + i * 2u64) != 0u16 {
-        wr_u16(dst + i * 2u64, rd_u16(src + i * 2u64))
+    while i < lim && ng_rd_u16(src + i * 2u64) != 0u16 {
+        ng_wr_u16(dst + i * 2u64, ng_rd_u16(src + i * 2u64))
         i += 1u64
     }
-    wr_u16(dst + i * 2u64, 0u16)
-    if i < count && rd_u16(src + i * 2u64) != 0u16 { return NG_ERANGE }
+    ng_wr_u16(dst + i * 2u64, 0u16)
+    if i < count && ng_rd_u16(src + i * 2u64) != 0u16 { return NG_ERANGE }
     0i32
 }
 
@@ -361,9 +361,9 @@ priv fn ng_wcsncpy_s_impl(dst: u64, dst_sz: u64, src: u64, count: u64) -> i32 ne
 priv fn ng_atol_impl(s: u64) -> i32 needs { std.Unsafe } {
     if s == 0u64 { return 0i32 }
     let p: u64 = s
-    while ng_is_space_i32(rd_u8(p).to_i32()) { p += 1u64 }
+    while ng_is_space_i32(ng_rd_u8(p).to_i32()) { p += 1u64 }
     let neg: bool = false
-    let c0 = rd_u8(p)
+    let c0 = ng_rd_u8(p)
     if c0 == 45u8 {
         neg = true
         p += 1u64
@@ -371,8 +371,8 @@ priv fn ng_atol_impl(s: u64) -> i32 needs { std.Unsafe } {
         p += 1u64
     }
     let v: u32 = 0u32
-    while ng_is_digit_u8(rd_u8(p)) {
-        v = v * 10u32 + (rd_u8(p) - 48u8).to_u32()
+    while ng_is_digit_u8(ng_rd_u8(p)) {
+        v = v * 10u32 + (ng_rd_u8(p) - 48u8).to_u32()
         p += 1u64
     }
     if neg { (0u32 - v).to_i32() } else { v.to_i32() }
@@ -385,7 +385,7 @@ priv fn fnv1a_cstr(s: u64) -> u64 needs { std.Unsafe } {
     let h: u64 = FNV1A_OFFSET
     let p: u64 = s
     loop {
-        let b = rd_u8(p)
+        let b = ng_rd_u8(p)
         if b == 0u8 { break }
         h = (h ^ b.to_u64()) * FNV1A_PRIME
         p += 1u64
@@ -398,7 +398,7 @@ priv fn fnv1a_utf16_ascii(buf: u64, n: u64) -> (bool, u64) needs { std.Unsafe } 
     let h: u64 = FNV1A_OFFSET
     let i: u64 = 0u64
     while i < n {
-        let ch = rd_u16(buf + i * 2u64)
+        let ch = ng_rd_u16(buf + i * 2u64)
         if ch > 0x7Fu16 { return (false, 0u64) }
         h = (h ^ ch.to_u64()) * FNV1A_PRIME
         i += 1u64
@@ -410,11 +410,11 @@ priv fn fnv1a_utf16_ascii(buf: u64, n: u64) -> (bool, u64) needs { std.Unsafe } 
 priv fn cstr_eq_utf16(cstr: u64, buf: u64, n: u64) -> bool needs { std.Unsafe } {
     let i: u64 = 0u64
     while i < n {
-        let b = rd_u8(cstr + i)
-        if b == 0u8 || b.to_u16() != rd_u16(buf + i * 2u64) { return false }
+        let b = ng_rd_u8(cstr + i)
+        if b == 0u8 || b.to_u16() != ng_rd_u16(buf + i * 2u64) { return false }
         i += 1u64
     }
-    rd_u8(cstr + n) == 0u8
+    ng_rd_u8(cstr + n) == 0u8
 }
 
 @overflow(wrap)
@@ -557,7 +557,7 @@ pub fn gs_memchr(buf: u64, c: i32, n: u64) -> u64 {
     provide { std.Unsafe } {
         let i: u64 = 0u64
         while i < n {
-            if rd_u8(buf + i) == v { return buf + i }
+            if ng_rd_u8(buf + i) == v { return buf + i }
             i += 1u64
         }
         0u64
@@ -628,8 +628,8 @@ pub fn gs_strncmp(a: u64, b: u64, n: u64) -> i32 {
     provide { std.Unsafe } {
         let i: u64 = 0u64
         while i < n {
-            let ca = rd_u8(a + i)
-            let cb = rd_u8(b + i)
+            let ca = ng_rd_u8(a + i)
+            let cb = ng_rd_u8(b + i)
             if ca != cb || ca == 0u8 { return ca.to_i32() - cb.to_i32() }
             i += 1u64
         }
@@ -643,14 +643,14 @@ pub fn gs_stricmp(a: u64, b: u64) -> i32 {
     provide { std.Unsafe } {
         let pa: u64 = a
         let pb: u64 = b
-        while rd_u8(pa) != 0u8 && rd_u8(pb) != 0u8 {
-            let ca = ng_tolower_i32(rd_u8(pa).to_i32())
-            let cb = ng_tolower_i32(rd_u8(pb).to_i32())
+        while ng_rd_u8(pa) != 0u8 && ng_rd_u8(pb) != 0u8 {
+            let ca = ng_tolower_i32(ng_rd_u8(pa).to_i32())
+            let cb = ng_tolower_i32(ng_rd_u8(pb).to_i32())
             if ca != cb { return ca - cb }
             pa += 1u64
             pb += 1u64
         }
-        ng_tolower_i32(rd_u8(pa).to_i32()) - ng_tolower_i32(rd_u8(pb).to_i32())
+        ng_tolower_i32(ng_rd_u8(pa).to_i32()) - ng_tolower_i32(ng_rd_u8(pb).to_i32())
     }
 }
 
@@ -660,9 +660,9 @@ pub fn gs_strnicmp(a: u64, b: u64, n: u64) -> i32 {
     provide { std.Unsafe } {
         let i: u64 = 0u64
         while i < n {
-            let ba = rd_u8(a + i)
+            let ba = ng_rd_u8(a + i)
             let ca = ng_tolower_i32(ba.to_i32())
-            let cb = ng_tolower_i32(rd_u8(b + i).to_i32())
+            let cb = ng_tolower_i32(ng_rd_u8(b + i).to_i32())
             if ca != cb || ba == 0u8 { return ca - cb }
             i += 1u64
         }
@@ -677,8 +677,8 @@ pub fn gs_strcpy(dst: u64, src: u64) -> u64 {
         let d: u64 = dst
         let s: u64 = src
         loop {
-            let ch = rd_u8(s)
-            wr_u8(d, ch)
+            let ch = ng_rd_u8(s)
+            ng_wr_u8(d, ch)
             if ch == 0u8 { break }
             d += 1u64
             s += 1u64
@@ -698,12 +698,12 @@ pub fn gs_strcpy_s(dst: u64, dst_sz: u64, src: u64) -> i32 {
 pub fn gs_strncpy(dst: u64, src: u64, n: u64) -> u64 {
     provide { std.Unsafe } {
         let i: u64 = 0u64
-        while i < n && rd_u8(src + i) != 0u8 {
-            wr_u8(dst + i, rd_u8(src + i))
+        while i < n && ng_rd_u8(src + i) != 0u8 {
+            ng_wr_u8(dst + i, ng_rd_u8(src + i))
             i += 1u64
         }
         while i < n {
-            wr_u8(dst + i, 0u8)
+            ng_wr_u8(dst + i, 0u8)
             i += 1u64
         }
         dst
@@ -723,8 +723,8 @@ pub fn gs_strcat(dst: u64, src: u64) -> u64 {
         let d: u64 = dst + ng_strlen_impl(dst)
         let s: u64 = src
         loop {
-            let ch = rd_u8(s)
-            wr_u8(d, ch)
+            let ch = ng_rd_u8(s)
+            ng_wr_u8(d, ch)
             if ch == 0u8 { break }
             d += 1u64
             s += 1u64
@@ -740,7 +740,7 @@ pub fn gs_strcat_s(dst: u64, dst_sz: u64, src: u64) -> i32 {
     provide { std.Unsafe } {
         let dlen = ng_strnlen_impl(dst, dst_sz)
         if dlen >= dst_sz {
-            wr_u8(dst, 0u8)
+            ng_wr_u8(dst, 0u8)
             return NG_EINVAL
         }
         ng_strcpy_s_impl(dst + dlen, dst_sz - dlen, src)
@@ -753,11 +753,11 @@ pub fn gs_strncat(dst: u64, src: u64, n: u64) -> u64 {
     provide { std.Unsafe } {
         let d: u64 = dst + ng_strlen_impl(dst)
         let i: u64 = 0u64
-        while i < n && rd_u8(src + i) != 0u8 {
-            wr_u8(d + i, rd_u8(src + i))
+        while i < n && ng_rd_u8(src + i) != 0u8 {
+            ng_wr_u8(d + i, ng_rd_u8(src + i))
             i += 1u64
         }
-        wr_u8(d + i, 0u8)
+        ng_wr_u8(d + i, 0u8)
         dst
     }
 }
@@ -769,7 +769,7 @@ pub fn gs_strncat_s(dst: u64, dst_sz: u64, src: u64, count: u64) -> i32 {
     provide { std.Unsafe } {
         let dlen = ng_strnlen_impl(dst, dst_sz)
         if dlen >= dst_sz {
-            wr_u8(dst, 0u8)
+            ng_wr_u8(dst, 0u8)
             return NG_EINVAL
         }
         ng_strncpy_s_impl(dst + dlen, dst_sz - dlen, src, count)
@@ -783,7 +783,7 @@ pub fn gs_strchr(s: u64, c: i32) -> u64 {
     provide { std.Unsafe } {
         let p: u64 = s
         loop {
-            let b = rd_u8(p)
+            let b = ng_rd_u8(p)
             if b == ch { return p }
             if b == 0u8 { return 0u64 }
             p += 1u64
@@ -799,7 +799,7 @@ pub fn gs_strrchr(s: u64, c: i32) -> u64 {
         let p: u64 = s
         let last: u64 = 0u64
         loop {
-            let b = rd_u8(p)
+            let b = ng_rd_u8(p)
             if b == ch { last = p }
             if b == 0u8 { return last }
             p += 1u64
@@ -812,12 +812,12 @@ pub fn gs_strrchr(s: u64, c: i32) -> u64 {
 pub fn gs_strspn(s: u64, accept: u64) -> u64 {
     provide { std.Unsafe } {
         let n: u64 = 0u64
-        while rd_u8(s + n) != 0u8 {
-            let ch = rd_u8(s + n)
+        while ng_rd_u8(s + n) != 0u8 {
+            let ch = ng_rd_u8(s + n)
             let ok: bool = false
             let j: u64 = 0u64
-            while rd_u8(accept + j) != 0u8 {
-                if ch == rd_u8(accept + j) {
+            while ng_rd_u8(accept + j) != 0u8 {
+                if ch == ng_rd_u8(accept + j) {
                     ok = true
                     break
                 }
@@ -834,14 +834,14 @@ pub fn gs_strspn(s: u64, accept: u64) -> u64 {
 @export("nb_gs_strstr")
 pub fn gs_strstr(hay: u64, needle: u64) -> u64 {
     provide { std.Unsafe } {
-        if rd_u8(needle) == 0u8 { return hay }
+        if ng_rd_u8(needle) == 0u8 { return hay }
         let p: u64 = hay
-        while rd_u8(p) != 0u8 {
+        while ng_rd_u8(p) != 0u8 {
             let i: u64 = 0u64
-            while rd_u8(needle + i) != 0u8 && rd_u8(p + i) == rd_u8(needle + i) {
+            while ng_rd_u8(needle + i) != 0u8 && ng_rd_u8(p + i) == ng_rd_u8(needle + i) {
                 i += 1u64
             }
-            if rd_u8(needle + i) == 0u8 { return p }
+            if ng_rd_u8(needle + i) == 0u8 { return p }
             p += 1u64
         }
         0u64
@@ -853,8 +853,8 @@ pub fn gs_strstr(hay: u64, needle: u64) -> u64 {
 pub fn gs_strlwr(s: u64) -> u64 {
     provide { std.Unsafe } {
         let p: u64 = s
-        while rd_u8(p) != 0u8 {
-            wr_u8(p, ng_tolower_i32(rd_u8(p).to_i32()).to_u8())
+        while ng_rd_u8(p) != 0u8 {
+            ng_wr_u8(p, ng_tolower_i32(ng_rd_u8(p).to_i32()).to_u8())
             p += 1u64
         }
         s
@@ -866,8 +866,8 @@ pub fn gs_strlwr(s: u64) -> u64 {
 pub fn gs_strupr(s: u64) -> u64 {
     provide { std.Unsafe } {
         let p: u64 = s
-        while rd_u8(p) != 0u8 {
-            wr_u8(p, ng_toupper_i32(rd_u8(p).to_i32()).to_u8())
+        while ng_rd_u8(p) != 0u8 {
+            ng_wr_u8(p, ng_toupper_i32(ng_rd_u8(p).to_i32()).to_u8())
             p += 1u64
         }
         s
@@ -883,9 +883,9 @@ pub fn gs_strrev(s: u64) -> u64 {
         let half = n / 2u64
         while i < half {
             let j = n - 1u64 - i
-            let t = rd_u8(s + i)
-            wr_u8(s + i, rd_u8(s + j))
-            wr_u8(s + j, t)
+            let t = ng_rd_u8(s + i)
+            ng_wr_u8(s + i, ng_rd_u8(s + j))
+            ng_wr_u8(s + j, t)
             i += 1u64
         }
         s
@@ -898,8 +898,8 @@ pub fn gs_strset(s: u64, c: i32) -> u64 {
     let ch = (c & 0xFFi32).to_u8()
     provide { std.Unsafe } {
         let p: u64 = s
-        while rd_u8(p) != 0u8 {
-            wr_u8(p, ch)
+        while ng_rd_u8(p) != 0u8 {
+            ng_wr_u8(p, ch)
             p += 1u64
         }
         s
@@ -913,12 +913,12 @@ pub fn gs_strset_s(s: u64, sz: u64, c: i32) -> i32 {
     let ch = (c & 0xFFi32).to_u8()
     provide { std.Unsafe } {
         let i: u64 = 0u64
-        while i < sz && rd_u8(s + i) != 0u8 {
-            wr_u8(s + i, ch)
+        while i < sz && ng_rd_u8(s + i) != 0u8 {
+            ng_wr_u8(s + i, ch)
             i += 1u64
         }
         if i == sz {
-            wr_u8(s, 0u8)
+            ng_wr_u8(s, 0u8)
             return NG_EINVAL
         }
         0i32
@@ -931,8 +931,8 @@ pub fn gs_strnset(s: u64, c: i32, n: u64) -> u64 {
     let ch = (c & 0xFFi32).to_u8()
     provide { std.Unsafe } {
         let i: u64 = 0u64
-        while i < n && rd_u8(s + i) != 0u8 {
-            wr_u8(s + i, ch)
+        while i < n && ng_rd_u8(s + i) != 0u8 {
+            ng_wr_u8(s + i, ch)
             i += 1u64
         }
         s
@@ -947,8 +947,8 @@ pub fn gs_strnset_s(s: u64, sz: u64, c: i32, n: u64) -> i32 {
     let lim = if n < sz { n } else { sz }
     provide { std.Unsafe } {
         let i: u64 = 0u64
-        while i < lim && rd_u8(s + i) != 0u8 {
-            wr_u8(s + i, ch)
+        while i < lim && ng_rd_u8(s + i) != 0u8 {
+            ng_wr_u8(s + i, ch)
             i += 1u64
         }
         0i32
@@ -967,35 +967,35 @@ pub fn gs_atol(s: u64) -> i32 {
 pub fn gs_strtoui64(s: u64, endptr: u64, base_in: i32) -> u64 {
     provide { std.Unsafe } {
         if s == 0u64 {
-            if endptr != 0u64 { wr_u64(endptr, 0u64) }
+            if endptr != 0u64 { ng_wr_u64(endptr, 0u64) }
             return 0u64
         }
         let p: u64 = s
-        while ng_is_space_i32(rd_u8(p).to_i32()) { p += 1u64 }
-        if rd_u8(p) == 43u8 { p += 1u64 }
+        while ng_is_space_i32(ng_rd_u8(p).to_i32()) { p += 1u64 }
+        if ng_rd_u8(p) == 43u8 { p += 1u64 }
         let base: i32 = base_in
         if base == 0i32 {
-            if rd_u8(p) == 48u8 && (rd_u8(p + 1u64) == 120u8 || rd_u8(p + 1u64) == 88u8) {
+            if ng_rd_u8(p) == 48u8 && (ng_rd_u8(p + 1u64) == 120u8 || ng_rd_u8(p + 1u64) == 88u8) {
                 base = 16i32
                 p += 2u64
-            } else if rd_u8(p) == 48u8 {
+            } else if ng_rd_u8(p) == 48u8 {
                 base = 8i32
                 p += 1u64
             } else {
                 base = 10i32
             }
-        } else if base == 16i32 && rd_u8(p) == 48u8 && (rd_u8(p + 1u64) == 120u8 || rd_u8(p + 1u64) == 88u8) {
+        } else if base == 16i32 && ng_rd_u8(p) == 48u8 && (ng_rd_u8(p + 1u64) == 120u8 || ng_rd_u8(p + 1u64) == 88u8) {
             p += 2u64
         }
         let v: u64 = 0u64
         let base_u: u32 = base.to_u32()
         loop {
-            let d = ng_digit_val_u8(rd_u8(p))
+            let d = ng_digit_val_u8(ng_rd_u8(p))
             if base <= 0i32 || d >= base_u { break }
             v = v * base_u.to_u64() + d.to_u64()
             p += 1u64
         }
-        if endptr != 0u64 { wr_u64(endptr, p) }
+        if endptr != 0u64 { ng_wr_u64(endptr, p) }
         v
     }
 }
@@ -1018,11 +1018,11 @@ pub fn gs_wcscmp(a: u64, b: u64) -> i32 {
     provide { std.Unsafe } {
         let pa: u64 = a
         let pb: u64 = b
-        while rd_u16(pa) != 0u16 && rd_u16(pa) == rd_u16(pb) {
+        while ng_rd_u16(pa) != 0u16 && ng_rd_u16(pa) == ng_rd_u16(pb) {
             pa += 2u64
             pb += 2u64
         }
-        rd_u16(pa).to_i32() - rd_u16(pb).to_i32()
+        ng_rd_u16(pa).to_i32() - ng_rd_u16(pb).to_i32()
     }
 }
 
@@ -1032,8 +1032,8 @@ pub fn gs_wcsncmp(a: u64, b: u64, n: u64) -> i32 {
     provide { std.Unsafe } {
         let i: u64 = 0u64
         while i < n {
-            let ca = rd_u16(a + i * 2u64)
-            let cb = rd_u16(b + i * 2u64)
+            let ca = ng_rd_u16(a + i * 2u64)
+            let cb = ng_rd_u16(b + i * 2u64)
             if ca != cb || ca == 0u16 { return ca.to_i32() - cb.to_i32() }
             i += 1u64
         }
@@ -1047,14 +1047,14 @@ pub fn gs_wcsicmp(a: u64, b: u64) -> i32 {
     provide { std.Unsafe } {
         let pa: u64 = a
         let pb: u64 = b
-        while rd_u16(pa) != 0u16 && rd_u16(pb) != 0u16 {
-            let ca = ng_towlower_u16(rd_u16(pa))
-            let cb = ng_towlower_u16(rd_u16(pb))
+        while ng_rd_u16(pa) != 0u16 && ng_rd_u16(pb) != 0u16 {
+            let ca = ng_towlower_u16(ng_rd_u16(pa))
+            let cb = ng_towlower_u16(ng_rd_u16(pb))
             if ca != cb { return ca.to_i32() - cb.to_i32() }
             pa += 2u64
             pb += 2u64
         }
-        ng_towlower_u16(rd_u16(pa)).to_i32() - ng_towlower_u16(rd_u16(pb)).to_i32()
+        ng_towlower_u16(ng_rd_u16(pa)).to_i32() - ng_towlower_u16(ng_rd_u16(pb)).to_i32()
     }
 }
 
@@ -1064,9 +1064,9 @@ pub fn gs_wcsnicmp(a: u64, b: u64, n: u64) -> i32 {
     provide { std.Unsafe } {
         let i: u64 = 0u64
         while i < n {
-            let wa = rd_u16(a + i * 2u64)
+            let wa = ng_rd_u16(a + i * 2u64)
             let ca = ng_towlower_u16(wa)
-            let cb = ng_towlower_u16(rd_u16(b + i * 2u64))
+            let cb = ng_towlower_u16(ng_rd_u16(b + i * 2u64))
             if ca != cb || wa == 0u16 { return ca.to_i32() - cb.to_i32() }
             i += 1u64
         }
@@ -1081,8 +1081,8 @@ pub fn gs_wcscpy(dst: u64, src: u64) -> u64 {
         let d: u64 = dst
         let s: u64 = src
         loop {
-            let ch = rd_u16(s)
-            wr_u16(d, ch)
+            let ch = ng_rd_u16(s)
+            ng_wr_u16(d, ch)
             if ch == 0u16 { break }
             d += 2u64
             s += 2u64
@@ -1102,12 +1102,12 @@ pub fn gs_wcscpy_s(dst: u64, dst_sz: u64, src: u64) -> i32 {
 pub fn gs_wcsncpy(dst: u64, src: u64, n: u64) -> u64 {
     provide { std.Unsafe } {
         let i: u64 = 0u64
-        while i < n && rd_u16(src + i * 2u64) != 0u16 {
-            wr_u16(dst + i * 2u64, rd_u16(src + i * 2u64))
+        while i < n && ng_rd_u16(src + i * 2u64) != 0u16 {
+            ng_wr_u16(dst + i * 2u64, ng_rd_u16(src + i * 2u64))
             i += 1u64
         }
         while i < n {
-            wr_u16(dst + i * 2u64, 0u16)
+            ng_wr_u16(dst + i * 2u64, 0u16)
             i += 1u64
         }
         dst
@@ -1127,8 +1127,8 @@ pub fn gs_wcscat(dst: u64, src: u64) -> u64 {
         let d: u64 = dst + ng_wcslen_impl(dst) * 2u64
         let s: u64 = src
         loop {
-            let ch = rd_u16(s)
-            wr_u16(d, ch)
+            let ch = ng_rd_u16(s)
+            ng_wr_u16(d, ch)
             if ch == 0u16 { break }
             d += 2u64
             s += 2u64
@@ -1144,7 +1144,7 @@ pub fn gs_wcscat_s(dst: u64, dst_sz: u64, src: u64) -> i32 {
     provide { std.Unsafe } {
         let dlen = ng_wcsnlen_impl(dst, dst_sz)
         if dlen >= dst_sz {
-            wr_u16(dst, 0u16)
+            ng_wr_u16(dst, 0u16)
             return NG_EINVAL
         }
         ng_wcscpy_s_impl(dst + dlen * 2u64, dst_sz - dlen, src)
@@ -1157,11 +1157,11 @@ pub fn gs_wcsncat(dst: u64, src: u64, n: u64) -> u64 {
     provide { std.Unsafe } {
         let d: u64 = dst + ng_wcslen_impl(dst) * 2u64
         let i: u64 = 0u64
-        while i < n && rd_u16(src + i * 2u64) != 0u16 {
-            wr_u16(d + i * 2u64, rd_u16(src + i * 2u64))
+        while i < n && ng_rd_u16(src + i * 2u64) != 0u16 {
+            ng_wr_u16(d + i * 2u64, ng_rd_u16(src + i * 2u64))
             i += 1u64
         }
-        wr_u16(d + i * 2u64, 0u16)
+        ng_wr_u16(d + i * 2u64, 0u16)
         dst
     }
 }
@@ -1173,7 +1173,7 @@ pub fn gs_wcsncat_s(dst: u64, dst_sz: u64, src: u64, count: u64) -> i32 {
     provide { std.Unsafe } {
         let dlen = ng_wcsnlen_impl(dst, dst_sz)
         if dlen >= dst_sz {
-            wr_u16(dst, 0u16)
+            ng_wr_u16(dst, 0u16)
             return NG_EINVAL
         }
         ng_wcsncpy_s_impl(dst + dlen * 2u64, dst_sz - dlen, src, count)
@@ -1186,7 +1186,7 @@ pub fn gs_wcschr(s: u64, c: u16) -> u64 {
     provide { std.Unsafe } {
         let p: u64 = s
         loop {
-            let w = rd_u16(p)
+            let w = ng_rd_u16(p)
             if w == c { return p }
             if w == 0u16 { return 0u64 }
             p += 2u64
@@ -1201,7 +1201,7 @@ pub fn gs_wcsrchr(s: u64, c: u16) -> u64 {
         let p: u64 = s
         let last: u64 = 0u64
         loop {
-            let w = rd_u16(p)
+            let w = ng_rd_u16(p)
             if w == c { last = p }
             if w == 0u16 { return last }
             p += 2u64
@@ -1214,12 +1214,12 @@ pub fn gs_wcsrchr(s: u64, c: u16) -> u64 {
 pub fn gs_wcsspn(s: u64, accept: u64) -> u64 {
     provide { std.Unsafe } {
         let n: u64 = 0u64
-        while rd_u16(s + n * 2u64) != 0u16 {
-            let ch = rd_u16(s + n * 2u64)
+        while ng_rd_u16(s + n * 2u64) != 0u16 {
+            let ch = ng_rd_u16(s + n * 2u64)
             let ok: bool = false
             let j: u64 = 0u64
-            while rd_u16(accept + j * 2u64) != 0u16 {
-                if ch == rd_u16(accept + j * 2u64) {
+            while ng_rd_u16(accept + j * 2u64) != 0u16 {
+                if ch == ng_rd_u16(accept + j * 2u64) {
                     ok = true
                     break
                 }
@@ -1237,11 +1237,11 @@ pub fn gs_wcsspn(s: u64, accept: u64) -> u64 {
 pub fn gs_wcscspn(s: u64, reject: u64) -> u64 {
     provide { std.Unsafe } {
         let n: u64 = 0u64
-        while rd_u16(s + n * 2u64) != 0u16 {
-            let ch = rd_u16(s + n * 2u64)
+        while ng_rd_u16(s + n * 2u64) != 0u16 {
+            let ch = ng_rd_u16(s + n * 2u64)
             let j: u64 = 0u64
-            while rd_u16(reject + j * 2u64) != 0u16 {
-                if ch == rd_u16(reject + j * 2u64) { return n }
+            while ng_rd_u16(reject + j * 2u64) != 0u16 {
+                if ch == ng_rd_u16(reject + j * 2u64) { return n }
                 j += 1u64
             }
             n += 1u64
@@ -1254,14 +1254,14 @@ pub fn gs_wcscspn(s: u64, reject: u64) -> u64 {
 @export("nb_gs_wcsstr")
 pub fn gs_wcsstr(hay: u64, needle: u64) -> u64 {
     provide { std.Unsafe } {
-        if rd_u16(needle) == 0u16 { return hay }
+        if ng_rd_u16(needle) == 0u16 { return hay }
         let p: u64 = hay
-        while rd_u16(p) != 0u16 {
+        while ng_rd_u16(p) != 0u16 {
             let i: u64 = 0u64
-            while rd_u16(needle + i * 2u64) != 0u16 && rd_u16(p + i * 2u64) == rd_u16(needle + i * 2u64) {
+            while ng_rd_u16(needle + i * 2u64) != 0u16 && ng_rd_u16(p + i * 2u64) == ng_rd_u16(needle + i * 2u64) {
                 i += 1u64
             }
-            if rd_u16(needle + i * 2u64) == 0u16 { return p }
+            if ng_rd_u16(needle + i * 2u64) == 0u16 { return p }
             p += 2u64
         }
         0u64
@@ -1273,8 +1273,8 @@ pub fn gs_wcsstr(hay: u64, needle: u64) -> u64 {
 pub fn gs_wcslwr(s: u64) -> u64 {
     provide { std.Unsafe } {
         let p: u64 = s
-        while rd_u16(p) != 0u16 {
-            wr_u16(p, ng_towlower_u16(rd_u16(p)))
+        while ng_rd_u16(p) != 0u16 {
+            ng_wr_u16(p, ng_towlower_u16(ng_rd_u16(p)))
             p += 2u64
         }
         s
@@ -1287,12 +1287,12 @@ pub fn gs_wcslwr_s(s: u64, sz: u64) -> i32 {
     if s == 0u64 || sz == 0u64 { return NG_EINVAL }
     provide { std.Unsafe } {
         let i: u64 = 0u64
-        while i < sz && rd_u16(s + i * 2u64) != 0u16 {
-            wr_u16(s + i * 2u64, ng_towlower_u16(rd_u16(s + i * 2u64)))
+        while i < sz && ng_rd_u16(s + i * 2u64) != 0u16 {
+            ng_wr_u16(s + i * 2u64, ng_towlower_u16(ng_rd_u16(s + i * 2u64)))
             i += 1u64
         }
         if i == sz {
-            wr_u16(s, 0u16)
+            ng_wr_u16(s, 0u16)
             return NG_EINVAL
         }
         0i32
@@ -1304,8 +1304,8 @@ pub fn gs_wcslwr_s(s: u64, sz: u64) -> i32 {
 pub fn gs_wcsupr(s: u64) -> u64 {
     provide { std.Unsafe } {
         let p: u64 = s
-        while rd_u16(p) != 0u16 {
-            wr_u16(p, ng_towupper_u16(rd_u16(p)))
+        while ng_rd_u16(p) != 0u16 {
+            ng_wr_u16(p, ng_towupper_u16(ng_rd_u16(p)))
             p += 2u64
         }
         s
@@ -1321,9 +1321,9 @@ pub fn gs_wcsrev(s: u64) -> u64 {
         let half = n / 2u64
         while i < half {
             let j = n - 1u64 - i
-            let t = rd_u16(s + i * 2u64)
-            wr_u16(s + i * 2u64, rd_u16(s + j * 2u64))
-            wr_u16(s + j * 2u64, t)
+            let t = ng_rd_u16(s + i * 2u64)
+            ng_wr_u16(s + i * 2u64, ng_rd_u16(s + j * 2u64))
+            ng_wr_u16(s + j * 2u64, t)
             i += 1u64
         }
         s
@@ -1335,8 +1335,8 @@ pub fn gs_wcsrev(s: u64) -> u64 {
 pub fn gs_wcsnset(s: u64, c: u16, n: u64) -> u64 {
     provide { std.Unsafe } {
         let i: u64 = 0u64
-        while i < n && rd_u16(s + i * 2u64) != 0u16 {
-            wr_u16(s + i * 2u64, c)
+        while i < n && ng_rd_u16(s + i * 2u64) != 0u16 {
+            ng_wr_u16(s + i * 2u64, c)
             i += 1u64
         }
         s
@@ -1350,8 +1350,8 @@ pub fn gs_wcsnset_s(s: u64, sz: u64, c: u16, n: u64) -> i32 {
     let lim = if n < sz { n } else { sz }
     provide { std.Unsafe } {
         let i: u64 = 0u64
-        while i < lim && rd_u16(s + i * 2u64) != 0u16 {
-            wr_u16(s + i * 2u64, c)
+        while i < lim && ng_rd_u16(s + i * 2u64) != 0u16 {
+            ng_wr_u16(s + i * 2u64, c)
             i += 1u64
         }
         0i32
@@ -1364,12 +1364,12 @@ pub fn gs_wcsset_s(s: u64, sz: u64, c: u16) -> i32 {
     if s == 0u64 || sz == 0u64 { return NG_EINVAL }
     provide { std.Unsafe } {
         let i: u64 = 0u64
-        while i < sz && rd_u16(s + i * 2u64) != 0u16 {
-            wr_u16(s + i * 2u64, c)
+        while i < sz && ng_rd_u16(s + i * 2u64) != 0u16 {
+            ng_wr_u16(s + i * 2u64, c)
             i += 1u64
         }
         if i == sz {
-            wr_u16(s, 0u16)
+            ng_wr_u16(s, 0u16)
             return NG_EINVAL
         }
         0i32
@@ -1382,13 +1382,13 @@ pub fn gs_wcstombs(dst: u64, src: u64, n: u64) -> u64 {
     if src == 0u64 { return 0xFFFF_FFFF_FFFF_FFFFu64 }
     provide { std.Unsafe } {
         let i: u64 = 0u64
-        while i < n && rd_u16(src + i * 2u64) != 0u16 {
-            let w = rd_u16(src + i * 2u64)
+        while i < n && ng_rd_u16(src + i * 2u64) != 0u16 {
+            let w = ng_rd_u16(src + i * 2u64)
             if w > 0x7Fu16 { return 0xFFFF_FFFF_FFFF_FFFFu64 }
-            if dst != 0u64 { wr_u8(dst + i, (w & 0x7Fu16).to_u8()) }
+            if dst != 0u64 { ng_wr_u8(dst + i, (w & 0x7Fu16).to_u8()) }
             i += 1u64
         }
-        if dst != 0u64 && i < n { wr_u8(dst + i, 0u8) }
+        if dst != 0u64 && i < n { ng_wr_u8(dst + i, 0u8) }
         i
     }
 }
@@ -1399,32 +1399,32 @@ pub fn gs_wcstombs(dst: u64, src: u64, n: u64) -> u64 {
 pub fn gs_wcstoul(s: u64, endptr: u64, base_in: i32) -> u32 {
     provide { std.Unsafe } {
         if s == 0u64 {
-            if endptr != 0u64 { wr_u64(endptr, 0u64) }
+            if endptr != 0u64 { ng_wr_u64(endptr, 0u64) }
             return 0u32
         }
         let p: u64 = s
-        while rd_u16(p) == 32u16 || rd_u16(p) == 9u16 || rd_u16(p) == 10u16 || rd_u16(p) == 13u16 {
+        while ng_rd_u16(p) == 32u16 || ng_rd_u16(p) == 9u16 || ng_rd_u16(p) == 10u16 || ng_rd_u16(p) == 13u16 {
             p += 2u64
         }
-        if rd_u16(p) == 43u16 { p += 2u64 }
+        if ng_rd_u16(p) == 43u16 { p += 2u64 }
         let base: i32 = base_in
         if base == 0i32 {
-            if rd_u16(p) == 48u16 && (rd_u16(p + 2u64) == 120u16 || rd_u16(p + 2u64) == 88u16) {
+            if ng_rd_u16(p) == 48u16 && (ng_rd_u16(p + 2u64) == 120u16 || ng_rd_u16(p + 2u64) == 88u16) {
                 base = 16i32
                 p += 4u64
-            } else if rd_u16(p) == 48u16 {
+            } else if ng_rd_u16(p) == 48u16 {
                 base = 8i32
                 p += 2u64
             } else {
                 base = 10i32
             }
-        } else if base == 16i32 && rd_u16(p) == 48u16 && (rd_u16(p + 2u64) == 120u16 || rd_u16(p + 2u64) == 88u16) {
+        } else if base == 16i32 && ng_rd_u16(p) == 48u16 && (ng_rd_u16(p + 2u64) == 120u16 || ng_rd_u16(p + 2u64) == 88u16) {
             p += 4u64
         }
         let v: u32 = 0u32
         let base_u: u32 = base.to_u32()
         loop {
-            let w = rd_u16(p)
+            let w = ng_rd_u16(p)
             let d: u32 = 99u32
             if w >= 48u16 && w <= 57u16 { d = (w - 48u16).to_u32() }
             else if w >= 97u16 && w <= 122u16 { d = (w - 97u16).to_u32() + 10u32 }
@@ -1433,7 +1433,7 @@ pub fn gs_wcstoul(s: u64, endptr: u64, base_in: i32) -> u32 {
             v = v * base_u + d
             p += 2u64
         }
-        if endptr != 0u64 { wr_u64(endptr, p) }
+        if endptr != 0u64 { ng_wr_u64(endptr, p) }
         v
     }
 }
@@ -1466,10 +1466,10 @@ pub fn gs_rtl_fill_memory(dst: u64, n: u64, fill: u8) {
 pub fn gs_rtl_compare_memory(a: u64, b: u64, n: u64) -> u64 {
     provide { std.Unsafe } {
         let i: u64 = 0u64
-        while n - i >= 8u64 && rd_u64(a + i) == rd_u64(b + i) {
+        while n - i >= 8u64 && ng_rd_u64(a + i) == ng_rd_u64(b + i) {
             i += 8u64
         }
-        while i < n && rd_u8(a + i) == rd_u8(b + i) {
+        while i < n && ng_rd_u8(a + i) == ng_rd_u8(b + i) {
             i += 1u64
         }
         i
@@ -1482,7 +1482,7 @@ pub fn gs_rtl_compare_memory_ulong(src: u64, len: u64, pattern: u32) -> u64 {
     let count = len / 4u64
     provide { std.Unsafe } {
         let i: u64 = 0u64
-        while i < count && rd_u32(src + i * 4u64) == pattern {
+        while i < count && ng_rd_u32(src + i * 4u64) == pattern {
             i += 1u64
         }
         i * 4u64
@@ -1495,18 +1495,18 @@ pub fn gs_rtl_init_ansi_string(dst: u64, src: u64) {
     if dst == 0u64 { return }
     provide { std.Unsafe } {
         if src == 0u64 {
-            wr_u16(dst, 0u16)
-            wr_u16(dst + 2u64, 0u16)
-            wr_u32(dst + 4u64, 0u32)
-            wr_u64(dst + 8u64, 0u64)
+            ng_wr_u16(dst, 0u16)
+            ng_wr_u16(dst + 2u64, 0u16)
+            ng_wr_u32(dst + 4u64, 0u32)
+            ng_wr_u64(dst + 8u64, 0u64)
             return
         }
         let n = ng_strlen_impl(src)
         let capped = if n > 0xFFFEu64 { 0xFFFEu64 } else { n }
-        wr_u16(dst, capped.to_u16())
-        wr_u16(dst + 2u64, (capped + 1u64).to_u16())
-        wr_u32(dst + 4u64, 0u32)
-        wr_u64(dst + 8u64, src)
+        ng_wr_u16(dst, capped.to_u16())
+        ng_wr_u16(dst + 2u64, (capped + 1u64).to_u16())
+        ng_wr_u32(dst + 4u64, 0u32)
+        ng_wr_u64(dst + 8u64, src)
     }
 }
 
@@ -1516,18 +1516,18 @@ pub fn gs_rtl_init_ansi_string_ex(dst: u64, src: u64) -> i32 {
     if dst == 0u64 { return NG_STATUS_INVALID_PARAMETER }
     provide { std.Unsafe } {
         if src == 0u64 {
-            wr_u16(dst, 0u16)
-            wr_u16(dst + 2u64, 0u16)
-            wr_u32(dst + 4u64, 0u32)
-            wr_u64(dst + 8u64, 0u64)
+            ng_wr_u16(dst, 0u16)
+            ng_wr_u16(dst + 2u64, 0u16)
+            ng_wr_u32(dst + 4u64, 0u32)
+            ng_wr_u64(dst + 8u64, 0u64)
             return 0i32
         }
         let n = ng_strnlen_impl(src, 0xFFFFu64)
         if n >= 0xFFFFu64 { return NG_STATUS_NAME_TOO_LONG }
-        wr_u16(dst, n.to_u16())
-        wr_u16(dst + 2u64, (n + 1u64).to_u16())
-        wr_u32(dst + 4u64, 0u32)
-        wr_u64(dst + 8u64, src)
+        ng_wr_u16(dst, n.to_u16())
+        ng_wr_u16(dst + 2u64, (n + 1u64).to_u16())
+        ng_wr_u32(dst + 4u64, 0u32)
+        ng_wr_u64(dst + 8u64, src)
         0i32
     }
 }
@@ -1538,18 +1538,18 @@ pub fn gs_rtl_init_unicode_string(dst: u64, src: u64) {
     if dst == 0u64 { return }
     provide { std.Unsafe } {
         if src == 0u64 {
-            wr_u16(dst, 0u16)
-            wr_u16(dst + 2u64, 0u16)
-            wr_u32(dst + 4u64, 0u32)
-            wr_u64(dst + 8u64, 0u64)
+            ng_wr_u16(dst, 0u16)
+            ng_wr_u16(dst + 2u64, 0u16)
+            ng_wr_u32(dst + 4u64, 0u32)
+            ng_wr_u64(dst + 8u64, 0u64)
             return
         }
         let n = ng_wcslen_impl(src)
         let capped = if n > 0x7FFEu64 { 0x7FFEu64 } else { n }
-        wr_u16(dst, (capped * 2u64).to_u16())
-        wr_u16(dst + 2u64, ((capped + 1u64) * 2u64).to_u16())
-        wr_u32(dst + 4u64, 0u32)
-        wr_u64(dst + 8u64, src)
+        ng_wr_u16(dst, (capped * 2u64).to_u16())
+        ng_wr_u16(dst + 2u64, ((capped + 1u64) * 2u64).to_u16())
+        ng_wr_u32(dst + 4u64, 0u32)
+        ng_wr_u64(dst + 8u64, src)
     }
 }
 
@@ -1559,18 +1559,18 @@ pub fn gs_rtl_init_unicode_string_ex(dst: u64, src: u64) -> i32 {
     if dst == 0u64 { return NG_STATUS_INVALID_PARAMETER }
     provide { std.Unsafe } {
         if src == 0u64 {
-            wr_u16(dst, 0u16)
-            wr_u16(dst + 2u64, 0u16)
-            wr_u32(dst + 4u64, 0u32)
-            wr_u64(dst + 8u64, 0u64)
+            ng_wr_u16(dst, 0u16)
+            ng_wr_u16(dst + 2u64, 0u16)
+            ng_wr_u32(dst + 4u64, 0u32)
+            ng_wr_u64(dst + 8u64, 0u64)
             return 0i32
         }
         let n = ng_wcsnlen_impl(src, 0x7FFFu64)
         if n >= 0x7FFFu64 { return NG_STATUS_NAME_TOO_LONG }
-        wr_u16(dst, (n * 2u64).to_u16())
-        wr_u16(dst + 2u64, ((n + 1u64) * 2u64).to_u16())
-        wr_u32(dst + 4u64, 0u32)
-        wr_u64(dst + 8u64, src)
+        ng_wr_u16(dst, (n * 2u64).to_u16())
+        ng_wr_u16(dst + 2u64, ((n + 1u64) * 2u64).to_u16())
+        ng_wr_u32(dst + 4u64, 0u32)
+        ng_wr_u64(dst + 8u64, src)
         0i32
     }
 }
@@ -1580,16 +1580,16 @@ pub fn gs_rtl_init_unicode_string_ex(dst: u64, src: u64) -> i32 {
 pub fn gs_rtl_copy_string(dst: u64, src: u64) {
     if dst == 0u64 { return }
     provide { std.Unsafe } {
-        let dbuf = rd_u64(dst + 8u64)
-        if src == 0u64 || rd_u64(src + 8u64) == 0u64 || dbuf == 0u64 {
-            wr_u16(dst, 0u16)
+        let dbuf = ng_rd_u64(dst + 8u64)
+        if src == 0u64 || ng_rd_u64(src + 8u64) == 0u64 || dbuf == 0u64 {
+            ng_wr_u16(dst, 0u16)
             return
         }
-        let slen = rd_u16(src)
-        let dmax = rd_u16(dst + 2u64)
+        let slen = ng_rd_u16(src)
+        let dmax = ng_rd_u16(dst + 2u64)
         let n = if slen < dmax { slen } else { dmax }
-        let _ = ng_memcpy_impl(dbuf, rd_u64(src + 8u64), n.to_u64())
-        wr_u16(dst, n)
+        let _ = ng_memcpy_impl(dbuf, ng_rd_u64(src + 8u64), n.to_u64())
+        ng_wr_u16(dst, n)
     }
 }
 
@@ -1598,30 +1598,30 @@ pub fn gs_rtl_copy_string(dst: u64, src: u64) {
 pub fn gs_rtl_copy_unicode_string(dst: u64, src: u64) {
     if dst == 0u64 { return }
     provide { std.Unsafe } {
-        let dbuf = rd_u64(dst + 8u64)
-        if src == 0u64 || rd_u64(src + 8u64) == 0u64 || dbuf == 0u64 {
-            wr_u16(dst, 0u16)
+        let dbuf = ng_rd_u64(dst + 8u64)
+        if src == 0u64 || ng_rd_u64(src + 8u64) == 0u64 || dbuf == 0u64 {
+            ng_wr_u16(dst, 0u16)
             return
         }
-        let slen = rd_u16(src)
-        let dmax = rd_u16(dst + 2u64)
+        let slen = ng_rd_u16(src)
+        let dmax = ng_rd_u16(dst + 2u64)
         let n = (if slen < dmax { slen } else { dmax }) & 0xFFFEu16
-        let _ = ng_memcpy_impl(dbuf, rd_u64(src + 8u64), n.to_u64())
-        wr_u16(dst, n)
+        let _ = ng_memcpy_impl(dbuf, ng_rd_u64(src + 8u64), n.to_u64())
+        ng_wr_u16(dst, n)
     }
 }
 
 @overflow(wrap)
 priv fn rtl_cmp_string_impl(a: u64, b: u64, ci: u8) -> i32 needs { std.Unsafe } {
-    let la: u16 = if a != 0u64 { rd_u16(a) } else { 0u16 }
-    let lb: u16 = if b != 0u64 { rd_u16(b) } else { 0u16 }
+    let la: u16 = if a != 0u64 { ng_rd_u16(a) } else { 0u16 }
+    let lb: u16 = if b != 0u64 { ng_rd_u16(b) } else { 0u16 }
     let n: u16 = if la < lb { la } else { lb }
-    let abuf: u64 = if a != 0u64 { rd_u64(a + 8u64) } else { 0u64 }
-    let bbuf: u64 = if b != 0u64 { rd_u64(b + 8u64) } else { 0u64 }
+    let abuf: u64 = if a != 0u64 { ng_rd_u64(a + 8u64) } else { 0u64 }
+    let bbuf: u64 = if b != 0u64 { ng_rd_u64(b + 8u64) } else { 0u64 }
     let i: u16 = 0u16
     while i < n {
-        let ba = rd_u8(abuf + i.to_u64()).to_i32()
-        let bb = rd_u8(bbuf + i.to_u64()).to_i32()
+        let ba = ng_rd_u8(abuf + i.to_u64()).to_i32()
+        let bb = ng_rd_u8(bbuf + i.to_u64()).to_i32()
         let ca = if ci != 0u8 { ng_toupper_i32(ba) } else { ba }
         let cb = if ci != 0u8 { ng_toupper_i32(bb) } else { bb }
         if ca != cb { return ca - cb }
@@ -1640,22 +1640,22 @@ pub fn gs_rtl_compare_string(a: u64, b: u64, ci: u8) -> i32 {
 @export("nb_gs_RtlEqualString")
 pub fn gs_rtl_equal_string(a: u64, b: u64, ci: u8) -> u8 {
     provide { std.Unsafe } {
-        if a == 0u64 || b == 0u64 || rd_u16(a) != rd_u16(b) { return 0u8 }
+        if a == 0u64 || b == 0u64 || ng_rd_u16(a) != ng_rd_u16(b) { return 0u8 }
         if rtl_cmp_string_impl(a, b, ci) == 0i32 { 1u8 } else { 0u8 }
     }
 }
 
 @overflow(wrap)
 priv fn rtl_cmp_unicode_string_impl(a: u64, b: u64, ci: u8) -> i32 needs { std.Unsafe } {
-    let la: u16 = if a != 0u64 { rd_u16(a) / 2u16 } else { 0u16 }
-    let lb: u16 = if b != 0u64 { rd_u16(b) / 2u16 } else { 0u16 }
+    let la: u16 = if a != 0u64 { ng_rd_u16(a) / 2u16 } else { 0u16 }
+    let lb: u16 = if b != 0u64 { ng_rd_u16(b) / 2u16 } else { 0u16 }
     let n: u16 = if la < lb { la } else { lb }
-    let abuf: u64 = if a != 0u64 { rd_u64(a + 8u64) } else { 0u64 }
-    let bbuf: u64 = if b != 0u64 { rd_u64(b + 8u64) } else { 0u64 }
+    let abuf: u64 = if a != 0u64 { ng_rd_u64(a + 8u64) } else { 0u64 }
+    let bbuf: u64 = if b != 0u64 { ng_rd_u64(b + 8u64) } else { 0u64 }
     let i: u16 = 0u16
     while i < n {
-        let wa = rd_u16(abuf + i.to_u64() * 2u64)
-        let wb = rd_u16(bbuf + i.to_u64() * 2u64)
+        let wa = ng_rd_u16(abuf + i.to_u64() * 2u64)
+        let wb = ng_rd_u16(bbuf + i.to_u64() * 2u64)
         let ca = if ci != 0u8 { ng_towupper_u16(wa) } else { wa }
         let cb = if ci != 0u8 { ng_towupper_u16(wb) } else { wb }
         if ca != cb { return ca.to_i32() - cb.to_i32() }
@@ -1677,8 +1677,8 @@ pub fn gs_rtl_compare_unicode_strings(s1: u64, l1: u64, s2: u64, l2: u64, ci: u8
     provide { std.Unsafe } {
         let i: u64 = 0u64
         while i < n {
-            let wa = rd_u16(s1 + i * 2u64)
-            let wb = rd_u16(s2 + i * 2u64)
+            let wa = ng_rd_u16(s1 + i * 2u64)
+            let wb = ng_rd_u16(s2 + i * 2u64)
             let ca = if ci != 0u8 { ng_towupper_u16(wa) } else { wa }
             let cb = if ci != 0u8 { ng_towupper_u16(wb) } else { wb }
             if ca != cb { return ca.to_i32() - cb.to_i32() }
@@ -1692,7 +1692,7 @@ pub fn gs_rtl_compare_unicode_strings(s1: u64, l1: u64, s2: u64, l2: u64, ci: u8
 @export("nb_gs_RtlEqualUnicodeString")
 pub fn gs_rtl_equal_unicode_string(a: u64, b: u64, ci: u8) -> u8 {
     provide { std.Unsafe } {
-        if a == 0u64 || b == 0u64 || rd_u16(a) != rd_u16(b) { return 0u8 }
+        if a == 0u64 || b == 0u64 || ng_rd_u16(a) != ng_rd_u16(b) { return 0u8 }
         if rtl_cmp_unicode_string_impl(a, b, ci) == 0i32 { 1u8 } else { 0u8 }
     }
 }
@@ -1702,16 +1702,16 @@ pub fn gs_rtl_equal_unicode_string(a: u64, b: u64, ci: u8) -> u8 {
 pub fn gs_rtl_prefix_unicode_string(prefix: u64, str_p: u64, ci: u8) -> u8 {
     if prefix == 0u64 || str_p == 0u64 { return 0u8 }
     provide { std.Unsafe } {
-        let plen = rd_u16(prefix)
-        let slen = rd_u16(str_p)
+        let plen = ng_rd_u16(prefix)
+        let slen = ng_rd_u16(str_p)
         if plen > slen { return 0u8 }
-        let pbuf = rd_u64(prefix + 8u64)
-        let sbuf = rd_u64(str_p + 8u64)
+        let pbuf = ng_rd_u64(prefix + 8u64)
+        let sbuf = ng_rd_u64(str_p + 8u64)
         let n = plen / 2u16
         let i: u16 = 0u16
         while i < n {
-            let wa = rd_u16(pbuf + i.to_u64() * 2u64)
-            let wb = rd_u16(sbuf + i.to_u64() * 2u64)
+            let wa = ng_rd_u16(pbuf + i.to_u64() * 2u64)
+            let wb = ng_rd_u16(sbuf + i.to_u64() * 2u64)
             let ca = if ci != 0u8 { ng_towupper_u16(wa) } else { wa }
             let cb = if ci != 0u8 { ng_towupper_u16(wb) } else { wb }
             if ca != cb { return 0u8 }
@@ -1728,15 +1728,15 @@ pub fn gs_rtl_append_unicode_to_string(dst: u64, src: u64) -> i32 {
     if src == 0u64 { return 0i32 }
     provide { std.Unsafe } {
         let slen = ng_wcslen_impl(src) * 2u64
-        let dlen = rd_u16(dst)
-        let dmax = rd_u16(dst + 2u64)
+        let dlen = ng_rd_u16(dst)
+        let dmax = ng_rd_u16(dst + 2u64)
         if dlen > dmax || slen > (dmax - dlen).to_u64() { return NG_STATUS_BUFFER_TOO_SMALL }
-        let dbuf = rd_u64(dst + 8u64)
+        let dbuf = ng_rd_u64(dst + 8u64)
         let _ = ng_memcpy_impl(dbuf + dlen.to_u64(), src, slen)
         let new_len = (dlen.to_u64() + slen).to_u16()
-        wr_u16(dst, new_len)
+        ng_wr_u16(dst, new_len)
         if new_len.to_u32() + 2u32 <= dmax.to_u32() {
-            wr_u16(dbuf + new_len.to_u64(), 0u16)
+            ng_wr_u16(dbuf + new_len.to_u64(), 0u16)
         }
         0i32
     }
@@ -1747,17 +1747,17 @@ pub fn gs_rtl_append_unicode_to_string(dst: u64, src: u64) -> i32 {
 pub fn gs_rtl_append_unicode_string_to_string(dst: u64, src: u64) -> i32 {
     if dst == 0u64 || src == 0u64 { return NG_STATUS_INVALID_PARAMETER }
     provide { std.Unsafe } {
-        let slen = rd_u16(src)
+        let slen = ng_rd_u16(src)
         if slen == 0u16 { return 0i32 }
-        let dlen = rd_u16(dst)
-        let dmax = rd_u16(dst + 2u64)
+        let dlen = ng_rd_u16(dst)
+        let dmax = ng_rd_u16(dst + 2u64)
         if dlen > dmax || slen > dmax - dlen { return NG_STATUS_BUFFER_TOO_SMALL }
-        let dbuf = rd_u64(dst + 8u64)
-        let _ = ng_memcpy_impl(dbuf + dlen.to_u64(), rd_u64(src + 8u64), slen.to_u64())
+        let dbuf = ng_rd_u64(dst + 8u64)
+        let _ = ng_memcpy_impl(dbuf + dlen.to_u64(), ng_rd_u64(src + 8u64), slen.to_u64())
         let new_len = dlen + slen
-        wr_u16(dst, new_len)
+        ng_wr_u16(dst, new_len)
         if new_len.to_u32() + 2u32 <= dmax.to_u32() {
-            wr_u16(dbuf + new_len.to_u64(), 0u16)
+            ng_wr_u16(dbuf + new_len.to_u64(), 0u16)
         }
         0i32
     }
@@ -1770,16 +1770,16 @@ pub fn gs_rtl_hash_unicode_string(s: u64, ci: u8, algo: u32, out_p: u64) -> i32 
     if algo != 0u32 && algo != 1u32 { return NG_STATUS_INVALID_PARAMETER }
     provide { std.Unsafe } {
         let h: u32 = 0u32
-        let n = rd_u16(s) / 2u16
-        let buf = rd_u64(s + 8u64)
+        let n = ng_rd_u16(s) / 2u16
+        let buf = ng_rd_u64(s + 8u64)
         let i: u16 = 0u16
         while i < n {
-            let w = rd_u16(buf + i.to_u64() * 2u64)
+            let w = ng_rd_u16(buf + i.to_u64() * 2u64)
             let ch = if ci != 0u8 { ng_towupper_u16(w) } else { w }
             h = h * 65599u32 + ch.to_u32()
             i += 1u16
         }
-        wr_u32(out_p, h)
+        ng_wr_u32(out_p, h)
         0i32
     }
 }
@@ -1790,17 +1790,17 @@ pub fn gs_rtl_char_to_integer(s: u64, base_in: u32, out_p: u64) -> i32 {
     if s == 0u64 || out_p == 0u64 { return NG_STATUS_INVALID_PARAMETER }
     provide { std.Unsafe } {
         let p: u64 = s
-        while ng_is_space_i32(rd_u8(p).to_i32()) { p += 1u64 }
+        while ng_is_space_i32(ng_rd_u8(p).to_i32()) { p += 1u64 }
         let neg: bool = false
-        let c0 = rd_u8(p)
+        let c0 = ng_rd_u8(p)
         if c0 == 45u8 { neg = true; p += 1u64 }
         else if c0 == 43u8 { p += 1u64 }
         let base: u32 = base_in
         if base == 0u32 {
-            let c1 = rd_u8(p + 1u64)
-            if rd_u8(p) == 48u8 && (c1 == 120u8 || c1 == 88u8) { base = 16u32; p += 2u64 }
-            else if rd_u8(p) == 48u8 && (c1 == 98u8 || c1 == 66u8) { base = 2u32; p += 2u64 }
-            else if rd_u8(p) == 48u8 && (c1 == 111u8 || c1 == 79u8) { base = 8u32; p += 2u64 }
+            let c1 = ng_rd_u8(p + 1u64)
+            if ng_rd_u8(p) == 48u8 && (c1 == 120u8 || c1 == 88u8) { base = 16u32; p += 2u64 }
+            else if ng_rd_u8(p) == 48u8 && (c1 == 98u8 || c1 == 66u8) { base = 2u32; p += 2u64 }
+            else if ng_rd_u8(p) == 48u8 && (c1 == 111u8 || c1 == 79u8) { base = 8u32; p += 2u64 }
             else { base = 10u32 }
         }
         if base != 2u32 && base != 8u32 && base != 10u32 && base != 16u32 {
@@ -1808,12 +1808,12 @@ pub fn gs_rtl_char_to_integer(s: u64, base_in: u32, out_p: u64) -> i32 {
         }
         let v: u32 = 0u32
         loop {
-            let d = ng_digit_val_rtl_u16(rd_u8(p).to_u16())
+            let d = ng_digit_val_rtl_u16(ng_rd_u8(p).to_u16())
             if d >= base { break }
             v = v * base + d
             p += 1u64
         }
-        wr_u32(out_p, if neg { 0u32 - v } else { v })
+        ng_wr_u32(out_p, if neg { 0u32 - v } else { v })
         0i32
     }
 }
@@ -1823,25 +1823,25 @@ pub fn gs_rtl_char_to_integer(s: u64, base_in: u32, out_p: u64) -> i32 {
 pub fn gs_rtl_unicode_string_to_integer(s: u64, base_in: u32, out_p: u64) -> i32 {
     if s == 0u64 || out_p == 0u64 { return NG_STATUS_INVALID_PARAMETER }
     provide { std.Unsafe } {
-        let len = rd_u16(s)
-        let buf = rd_u64(s + 8u64)
+        let len = ng_rd_u16(s)
+        let buf = ng_rd_u64(s + 8u64)
         if buf == 0u64 && len != 0u16 { return NG_STATUS_INVALID_PARAMETER }
         let n = len / 2u16
         let i: u16 = 0u16
-        while i < n && (rd_u16(buf + i.to_u64() * 2u64) == 32u16 || rd_u16(buf + i.to_u64() * 2u64) == 9u16) {
+        while i < n && (ng_rd_u16(buf + i.to_u64() * 2u64) == 32u16 || ng_rd_u16(buf + i.to_u64() * 2u64) == 9u16) {
             i += 1u16
         }
         let neg: bool = false
-        if i < n && rd_u16(buf + i.to_u64() * 2u64) == 45u16 {
+        if i < n && ng_rd_u16(buf + i.to_u64() * 2u64) == 45u16 {
             neg = true
             i += 1u16
-        } else if i < n && rd_u16(buf + i.to_u64() * 2u64) == 43u16 {
+        } else if i < n && ng_rd_u16(buf + i.to_u64() * 2u64) == 43u16 {
             i += 1u16
         }
         let base: u32 = base_in
         if base == 0u32 {
-            if i + 1u16 < n && rd_u16(buf + i.to_u64() * 2u64) == 48u16 {
-                let c1 = rd_u16(buf + (i + 1u16).to_u64() * 2u64)
+            if i + 1u16 < n && ng_rd_u16(buf + i.to_u64() * 2u64) == 48u16 {
+                let c1 = ng_rd_u16(buf + (i + 1u16).to_u64() * 2u64)
                 if c1 == 120u16 || c1 == 88u16 { base = 16u32; i += 2u16 }
                 else if c1 == 98u16 || c1 == 66u16 { base = 2u32; i += 2u16 }
                 else if c1 == 111u16 || c1 == 79u16 { base = 8u32; i += 2u16 }
@@ -1855,12 +1855,12 @@ pub fn gs_rtl_unicode_string_to_integer(s: u64, base_in: u32, out_p: u64) -> i32
         }
         let v: u32 = 0u32
         while i < n {
-            let d = ng_digit_val_rtl_u16(rd_u16(buf + i.to_u64() * 2u64))
+            let d = ng_digit_val_rtl_u16(ng_rd_u16(buf + i.to_u64() * 2u64))
             if d >= base { break }
             v = v * base + d
             i += 1u16
         }
-        wr_u32(out_p, if neg { 0u32 - v } else { v })
+        ng_wr_u32(out_p, if neg { 0u32 - v } else { v })
         0i32
     }
 }
@@ -1870,17 +1870,17 @@ pub fn gs_rtl_unicode_string_to_integer(s: u64, base_in: u32, out_p: u64) -> i32
 pub fn gs_rtl_unicode_string_to_int64(s: u64, base_in: u32, out_p: u64, endptr: u64) -> i32 {
     if s == 0u64 || out_p == 0u64 { return NG_STATUS_INVALID_PARAMETER }
     provide { std.Unsafe } {
-        let n = rd_u16(s) / 2u16
-        let buf = rd_u64(s + 8u64)
+        let n = ng_rd_u16(s) / 2u16
+        let buf = ng_rd_u64(s + 8u64)
         let i: u16 = 0u16
-        while i < n && (rd_u16(buf + i.to_u64() * 2u64) == 32u16 || rd_u16(buf + i.to_u64() * 2u64) == 9u16) {
+        while i < n && (ng_rd_u16(buf + i.to_u64() * 2u64) == 32u16 || ng_rd_u16(buf + i.to_u64() * 2u64) == 9u16) {
             i += 1u16
         }
         let neg: bool = false
-        if i < n && rd_u16(buf + i.to_u64() * 2u64) == 45u16 {
+        if i < n && ng_rd_u16(buf + i.to_u64() * 2u64) == 45u16 {
             neg = true
             i += 1u16
-        } else if i < n && rd_u16(buf + i.to_u64() * 2u64) == 43u16 {
+        } else if i < n && ng_rd_u16(buf + i.to_u64() * 2u64) == 43u16 {
             i += 1u16
         }
         let base: u32 = if base_in == 0u32 { 10u32 } else { base_in }
@@ -1889,15 +1889,15 @@ pub fn gs_rtl_unicode_string_to_int64(s: u64, base_in: u32, out_p: u64, endptr: 
         }
         let v: u64 = 0u64
         while i < n {
-            let d = ng_digit_val_rtl_u16(rd_u16(buf + i.to_u64() * 2u64))
+            let d = ng_digit_val_rtl_u16(ng_rd_u16(buf + i.to_u64() * 2u64))
             if d >= base { break }
             v = v * base.to_u64() + d.to_u64()
             i += 1u16
         }
         if endptr != 0u64 {
-            wr_u64(endptr, if buf != 0u64 { buf + i.to_u64() * 2u64 } else { 0u64 })
+            ng_wr_u64(endptr, if buf != 0u64 { buf + i.to_u64() * 2u64 } else { 0u64 })
         }
-        wr_u64(out_p, if neg { 0u64 - v } else { v })
+        ng_wr_u64(out_p, if neg { 0u64 - v } else { v })
         0i32
     }
 }
@@ -1928,21 +1928,21 @@ pub fn gs_rtl_integer_to_unicode_string(value: u32, base_in: u32, out_p: u64) ->
         return NG_STATUS_INVALID_PARAMETER
     }
     provide { std.Unsafe } {
-        let buf = rd_u64(out_p + 8u64)
+        let buf = ng_rd_u64(out_p + 8u64)
         if buf == 0u64 { return NG_STATUS_INVALID_PARAMETER }
         let tmp: [u8; 34] = [0u8; 34]
         let n = format_u32_rev(value, base, mut tmp)
-        let max_len = rd_u16(out_p + 2u64)
+        let max_len = ng_rd_u16(out_p + 2u64)
         if (n * 2u32).to_u16() > max_len { return NG_STATUS_BUFFER_TOO_SMALL }
         let i: u32 = 0u32
         while i < n {
-            wr_u16(buf + i.to_u64() * 2u64, tmp[(n - 1u32 - i).to_u64()].to_u16())
+            ng_wr_u16(buf + i.to_u64() * 2u64, tmp[(n - 1u32 - i).to_u64()].to_u16())
             i += 1u32
         }
         let byte_len = (n * 2u32).to_u16()
-        wr_u16(out_p, byte_len)
+        ng_wr_u16(out_p, byte_len)
         if byte_len.to_u32() + 2u32 <= max_len.to_u32() {
-            wr_u16(buf + n.to_u64() * 2u64, 0u16)
+            ng_wr_u16(buf + n.to_u64() * 2u64, 0u16)
         }
         0i32
     }
@@ -1962,10 +1962,10 @@ pub fn gs_rtl_integer_to_char(value: u32, base_in: u32, len: i32, out_p: u64) ->
     provide { std.Unsafe } {
         let i: u32 = 0u32
         while i < n {
-            wr_u8(out_p + i.to_u64(), tmp[(n - 1u32 - i).to_u64()])
+            ng_wr_u8(out_p + i.to_u64(), tmp[(n - 1u32 - i).to_u64()])
             i += 1u32
         }
-        if n.to_i32() < len { wr_u8(out_p + n.to_u64(), 0u8) }
+        if n.to_i32() < len { ng_wr_u8(out_p + n.to_u64(), 0u8) }
         0i32
     }
 }
@@ -1984,11 +1984,11 @@ pub fn gs_rtl_integer_to_unicode(value: u32, base_in: u32, len: i32, out_p: u64)
     provide { std.Unsafe } {
         let i: u32 = 0u32
         while i < n {
-            wr_u16(out_p + i.to_u64() * 2u64, tmp[(n - 1u32 - i).to_u64()].to_u16())
+            ng_wr_u16(out_p + i.to_u64() * 2u64, tmp[(n - 1u32 - i).to_u64()].to_u16())
             i += 1u32
         }
         if (n.to_i32() + 1i32) * 2i32 <= len {
-            wr_u16(out_p + n.to_u64() * 2u64, 0u16)
+            ng_wr_u16(out_p + n.to_u64() * 2u64, 0u16)
         }
         0i32
     }
@@ -1998,7 +1998,7 @@ pub fn gs_rtl_integer_to_unicode(value: u32, base_in: u32, len: i32, out_p: u64)
 @export("nb_gs_RtlAnsiStringToUnicodeSize")
 pub fn gs_rtl_ansi_string_to_unicode_size(s: u64) -> u32 {
     if s == 0u64 { return 2u32 }
-    provide { std.Unsafe } { (rd_u16(s).to_u32() + 1u32) * 2u32 }
+    provide { std.Unsafe } { (ng_rd_u16(s).to_u32() + 1u32) * 2u32 }
 }
 
 /// Shared by `RtlUnicodeStringToAnsiSize` and `RtlUnicodeStringToOemSize`.
@@ -2006,34 +2006,34 @@ pub fn gs_rtl_ansi_string_to_unicode_size(s: u64) -> u32 {
 @export("nb_gs_RtlUnicodeStringToAnsiSize")
 pub fn gs_rtl_unicode_string_to_ansi_size(s: u64) -> u32 {
     if s == 0u64 { return 1u32 }
-    provide { std.Unsafe } { (rd_u16(s).to_u32() / 2u32) + 1u32 }
+    provide { std.Unsafe } { (ng_rd_u16(s).to_u32() / 2u32) + 1u32 }
 }
 
 // ---------- SID, LUID & WNF helpers (10 exports) ----------
 
 @overflow(wrap)
 priv fn sid_valid_impl(sid: u64) -> bool needs { std.Unsafe } {
-    sid != 0u64 && rd_u8(sid) == 1u8 && rd_u8(sid + 1u64) <= 15u8
+    sid != 0u64 && ng_rd_u8(sid) == 1u8 && ng_rd_u8(sid + 1u64) <= 15u8
 }
 
 @overflow(wrap)
 priv fn sid_len_impl(sid: u64) -> u32 needs { std.Unsafe } {
     if sid == 0u64 { return 0u32 }
-    8u32 + rd_u8(sid + 1u64).to_u32() * 4u32
+    8u32 + ng_rd_u8(sid + 1u64).to_u32() * 4u32
 }
 
 @overflow(wrap)
 @export("nb_gs_RtlCopyLuid")
 pub fn gs_rtl_copy_luid(dst: u64, src: u64) {
     if dst == 0u64 || src == 0u64 { return }
-    provide { std.Unsafe } { wr_u64(dst, rd_u64(src)) }
+    provide { std.Unsafe } { ng_wr_u64(dst, ng_rd_u64(src)) }
 }
 
 @overflow(wrap)
 @export("nb_gs_RtlEqualLuid")
 pub fn gs_rtl_equal_luid(a: u64, b: u64) -> u8 {
     if a == 0u64 || b == 0u64 { return 0u8 }
-    provide { std.Unsafe } { if rd_u64(a) == rd_u64(b) { 1u8 } else { 0u8 } }
+    provide { std.Unsafe } { if ng_rd_u64(a) == ng_rd_u64(b) { 1u8 } else { 0u8 } }
 }
 
 @export("nb_gs_RtlEqualWnfChangeStamps")
@@ -2096,8 +2096,8 @@ pub fn gs_rtl_initialize_sid(sid: u64, ident_auth: u64, sub_count: u8) -> i32 {
         return NG_STATUS_INVALID_PARAMETER
     }
     provide { std.Unsafe } {
-        wr_u8(sid, 1u8)
-        wr_u8(sid + 1u64, sub_count)
+        ng_wr_u8(sid, 1u8)
+        ng_wr_u8(sid + 1u64, sub_count)
         let _ = ng_memcpy_impl(sid + 2u64, ident_auth, 6u64)
         let _ = ng_memset_impl(sid + 8u64, 0u8, sub_count.to_u64() * 4u64)
         0i32
@@ -2111,54 +2111,54 @@ pub fn gs_rtl_initialize_sid(sid: u64, ident_auth: u64, sub_count: u8) -> i32 {
 @overflow(wrap)
 priv fn bm_set_bit(bm: u64, bit: u32) needs { std.Unsafe } {
     if bm == 0u64 { return }
-    let buf = rd_u64(bm + 8u64)
-    if buf == 0u64 || bit >= rd_u32(bm) { return }
+    let buf = ng_rd_u64(bm + 8u64)
+    if buf == 0u64 || bit >= ng_rd_u32(bm) { return }
     let wa = buf + (bit >> 5u32).to_u64() * 4u64
-    wr_u32(wa, rd_u32(wa) | (1u32 << (bit & 31u32)))
+    ng_wr_u32(wa, ng_rd_u32(wa) | (1u32 << (bit & 31u32)))
 }
 
 @overflow(wrap)
 priv fn bm_set_bit_ex(bm: u64, bit: u64) needs { std.Unsafe } {
     if bm == 0u64 { return }
-    let buf = rd_u64(bm + 8u64)
-    if buf == 0u64 || bit >= rd_u64(bm) { return }
+    let buf = ng_rd_u64(bm + 8u64)
+    if buf == 0u64 || bit >= ng_rd_u64(bm) { return }
     let wa = buf + (bit >> 6u64) * 8u64
-    wr_u64(wa, rd_u64(wa) | (1u64 << (bit & 63u64)))
+    ng_wr_u64(wa, ng_rd_u64(wa) | (1u64 << (bit & 63u64)))
 }
 
 @overflow(wrap)
 priv fn bm_clear_bit(bm: u64, bit: u32) needs { std.Unsafe } {
     if bm == 0u64 { return }
-    let buf = rd_u64(bm + 8u64)
-    if buf == 0u64 || bit >= rd_u32(bm) { return }
+    let buf = ng_rd_u64(bm + 8u64)
+    if buf == 0u64 || bit >= ng_rd_u32(bm) { return }
     let wa = buf + (bit >> 5u32).to_u64() * 4u64
-    wr_u32(wa, rd_u32(wa) & ((1u32 << (bit & 31u32)) ^ 0xFFFF_FFFFu32))
+    ng_wr_u32(wa, ng_rd_u32(wa) & ((1u32 << (bit & 31u32)) ^ 0xFFFF_FFFFu32))
 }
 
 @overflow(wrap)
 priv fn bm_clear_bit_ex(bm: u64, bit: u64) needs { std.Unsafe } {
     if bm == 0u64 { return }
-    let buf = rd_u64(bm + 8u64)
-    if buf == 0u64 || bit >= rd_u64(bm) { return }
+    let buf = ng_rd_u64(bm + 8u64)
+    if buf == 0u64 || bit >= ng_rd_u64(bm) { return }
     let wa = buf + (bit >> 6u64) * 8u64
-    wr_u64(wa, rd_u64(wa) & ((1u64 << (bit & 63u64)) ^ 0xFFFF_FFFF_FFFF_FFFFu64))
+    ng_wr_u64(wa, ng_rd_u64(wa) & ((1u64 << (bit & 63u64)) ^ 0xFFFF_FFFF_FFFF_FFFFu64))
 }
 
 @overflow(wrap)
 priv fn bm_test_bit(bm: u64, bit: u32) -> u8 needs { std.Unsafe } {
     if bm == 0u64 { return 0u8 }
-    let buf = rd_u64(bm + 8u64)
-    if buf == 0u64 || bit >= rd_u32(bm) { return 0u8 }
-    let w = rd_u32(buf + (bit >> 5u32).to_u64() * 4u64)
+    let buf = ng_rd_u64(bm + 8u64)
+    if buf == 0u64 || bit >= ng_rd_u32(bm) { return 0u8 }
+    let w = ng_rd_u32(buf + (bit >> 5u32).to_u64() * 4u64)
     ((w >> (bit & 31u32)) & 1u32).to_u8()
 }
 
 @overflow(wrap)
 priv fn bm_test_bit_ex(bm: u64, bit: u64) -> u8 needs { std.Unsafe } {
     if bm == 0u64 { return 0u8 }
-    let buf = rd_u64(bm + 8u64)
-    if buf == 0u64 || bit >= rd_u64(bm) { return 0u8 }
-    let w = rd_u64(buf + (bit >> 6u64) * 8u64)
+    let buf = ng_rd_u64(bm + 8u64)
+    if buf == 0u64 || bit >= ng_rd_u64(bm) { return 0u8 }
+    let w = ng_rd_u64(buf + (bit >> 6u64) * 8u64)
     ((w >> (bit & 63u64)) & 1u64).to_u8()
 }
 
@@ -2200,8 +2200,8 @@ priv fn bm_clear_bits_ex(bm: u64, start: u64, count: u64) needs { std.Unsafe } {
 
 @overflow(wrap)
 priv fn bm_are_set(bm: u64, start: u32, count: u32) -> u8 needs { std.Unsafe } {
-    if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0u8 }
-    let lim = rd_u32(bm)
+    if bm == 0u64 || ng_rd_u64(bm + 8u64) == 0u64 { return 0u8 }
+    let lim = ng_rd_u32(bm)
     if start > lim || count > lim - start { return 0u8 }
     let i: u32 = 0u32
     while i < count {
@@ -2213,8 +2213,8 @@ priv fn bm_are_set(bm: u64, start: u32, count: u32) -> u8 needs { std.Unsafe } {
 
 @overflow(wrap)
 priv fn bm_are_clear(bm: u64, start: u32, count: u32) -> u8 needs { std.Unsafe } {
-    if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0u8 }
-    let lim = rd_u32(bm)
+    if bm == 0u64 || ng_rd_u64(bm + 8u64) == 0u64 { return 0u8 }
+    let lim = ng_rd_u32(bm)
     if start > lim || count > lim - start { return 0u8 }
     let i: u32 = 0u32
     while i < count {
@@ -2237,10 +2237,10 @@ priv fn popcount_u64(x_in: u64) -> u64 {
 
 @overflow(wrap)
 priv fn bm_count_set(bm: u64, start: u32, count: u32) -> u32 needs { std.Unsafe } {
-    if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0u32 }
-    let lim = rd_u32(bm)
+    if bm == 0u64 || ng_rd_u64(bm + 8u64) == 0u64 { return 0u32 }
+    let lim = ng_rd_u32(bm)
     if start > lim || count > lim - start { return 0u32 }
-    let buf = rd_u64(bm + 8u64)
+    let buf = ng_rd_u64(bm + 8u64)
     let total: u32 = 0u32
     let i: u32 = 0u32
     while i < count && ((start + i) & 31u32) != 0u32 {
@@ -2248,7 +2248,7 @@ priv fn bm_count_set(bm: u64, start: u32, count: u32) -> u32 needs { std.Unsafe 
         i += 1u32
     }
     while count - i >= 32u32 {
-        let w = rd_u32(buf + ((start + i) >> 5u32).to_u64() * 4u64)
+        let w = ng_rd_u32(buf + ((start + i) >> 5u32).to_u64() * 4u64)
         total += popcount_u64(w.to_u64()).to_u32()
         i += 32u32
     }
@@ -2261,10 +2261,10 @@ priv fn bm_count_set(bm: u64, start: u32, count: u32) -> u32 needs { std.Unsafe 
 
 @overflow(wrap)
 priv fn bm_count_set_ex(bm: u64, start: u64, count: u64) -> u64 needs { std.Unsafe } {
-    if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0u64 }
-    let lim = rd_u64(bm)
+    if bm == 0u64 || ng_rd_u64(bm + 8u64) == 0u64 { return 0u64 }
+    let lim = ng_rd_u64(bm)
     if start > lim || count > lim - start { return 0u64 }
-    let buf = rd_u64(bm + 8u64)
+    let buf = ng_rd_u64(bm + 8u64)
     let total: u64 = 0u64
     let i: u64 = 0u64
     while i < count && ((start + i) & 63u64) != 0u64 {
@@ -2272,7 +2272,7 @@ priv fn bm_count_set_ex(bm: u64, start: u64, count: u64) -> u64 needs { std.Unsa
         i += 1u64
     }
     while count - i >= 64u64 {
-        let w = rd_u64(buf + ((start + i) >> 6u64) * 8u64)
+        let w = ng_rd_u64(buf + ((start + i) >> 6u64) * 8u64)
         total += popcount_u64(w)
         i += 64u64
     }
@@ -2285,8 +2285,8 @@ priv fn bm_count_set_ex(bm: u64, start: u64, count: u64) -> u64 needs { std.Unsa
 
 @overflow(wrap)
 priv fn bm_find_set(bm: u64, need: u32, hint: u32) -> u32 needs { std.Unsafe } {
-    if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0xFFFF_FFFFu32 }
-    let lim = rd_u32(bm)
+    if bm == 0u64 || ng_rd_u64(bm + 8u64) == 0u64 { return 0xFFFF_FFFFu32 }
+    let lim = ng_rd_u32(bm)
     if need == 0u32 || need > lim { return 0xFFFF_FFFFu32 }
     let start = if hint < lim { hint } else { 0u32 }
     let max_step = lim - need
@@ -2302,8 +2302,8 @@ priv fn bm_find_set(bm: u64, need: u32, hint: u32) -> u32 needs { std.Unsafe } {
 
 @overflow(wrap)
 priv fn bm_find_clear(bm: u64, need: u32, hint: u32) -> u32 needs { std.Unsafe } {
-    if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0xFFFF_FFFFu32 }
-    let lim = rd_u32(bm)
+    if bm == 0u64 || ng_rd_u64(bm + 8u64) == 0u64 { return 0xFFFF_FFFFu32 }
+    let lim = ng_rd_u32(bm)
     if need == 0u32 || need > lim { return 0xFFFF_FFFFu32 }
     let start = if hint < lim { hint } else { 0u32 }
     let max_step = lim - need
@@ -2322,8 +2322,8 @@ priv fn bm_find_clear(bm: u64, need: u32, hint: u32) -> u32 needs { std.Unsafe }
 pub fn gs_rtl_init_bitmap(bm: u64, buf: u64, size_bits: u32) {
     if bm == 0u64 { return }
     provide { std.Unsafe } {
-        wr_u32(bm, size_bits)
-        wr_u64(bm + 8u64, buf)
+        ng_wr_u32(bm, size_bits)
+        ng_wr_u64(bm + 8u64, buf)
     }
 }
 
@@ -2332,8 +2332,8 @@ pub fn gs_rtl_init_bitmap(bm: u64, buf: u64, size_bits: u32) {
 pub fn gs_rtl_init_bitmap_ex(bm: u64, buf: u64, size_bits: u64) {
     if bm == 0u64 { return }
     provide { std.Unsafe } {
-        wr_u64(bm, size_bits)
-        wr_u64(bm + 8u64, buf)
+        ng_wr_u64(bm, size_bits)
+        ng_wr_u64(bm + 8u64, buf)
     }
 }
 
@@ -2381,8 +2381,8 @@ pub fn gs_rtl_clear_bits_ex(bm: u64, start: u64, count: u64) { provide { std.Uns
 @export("nb_gs_RtlSetAllBits")
 pub fn gs_rtl_set_all_bits(bm: u64) {
     provide { std.Unsafe } {
-        if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return }
-        bm_set_bits(bm, 0u32, rd_u32(bm))
+        if bm == 0u64 || ng_rd_u64(bm + 8u64) == 0u64 { return }
+        bm_set_bits(bm, 0u32, ng_rd_u32(bm))
     }
 }
 
@@ -2390,8 +2390,8 @@ pub fn gs_rtl_set_all_bits(bm: u64) {
 @export("nb_gs_RtlSetAllBitsEx")
 pub fn gs_rtl_set_all_bits_ex(bm: u64) {
     provide { std.Unsafe } {
-        if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return }
-        bm_set_bits_ex(bm, 0u64, rd_u64(bm))
+        if bm == 0u64 || ng_rd_u64(bm + 8u64) == 0u64 { return }
+        bm_set_bits_ex(bm, 0u64, ng_rd_u64(bm))
     }
 }
 
@@ -2399,8 +2399,8 @@ pub fn gs_rtl_set_all_bits_ex(bm: u64) {
 @export("nb_gs_RtlClearAllBits")
 pub fn gs_rtl_clear_all_bits(bm: u64) {
     provide { std.Unsafe } {
-        if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return }
-        bm_clear_bits(bm, 0u32, rd_u32(bm))
+        if bm == 0u64 || ng_rd_u64(bm + 8u64) == 0u64 { return }
+        bm_clear_bits(bm, 0u32, ng_rd_u32(bm))
     }
 }
 
@@ -2408,8 +2408,8 @@ pub fn gs_rtl_clear_all_bits(bm: u64) {
 @export("nb_gs_RtlClearAllBitsEx")
 pub fn gs_rtl_clear_all_bits_ex(bm: u64) {
     provide { std.Unsafe } {
-        if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return }
-        bm_clear_bits_ex(bm, 0u64, rd_u64(bm))
+        if bm == 0u64 || ng_rd_u64(bm + 8u64) == 0u64 { return }
+        bm_clear_bits_ex(bm, 0u64, ng_rd_u64(bm))
     }
 }
 
@@ -2423,8 +2423,8 @@ pub fn gs_rtl_are_bits_set(bm: u64, start: u32, count: u32) -> u8 {
 @export("nb_gs_RtlAreBitsSetEx")
 pub fn gs_rtl_are_bits_set_ex(bm: u64, start: u64, count: u64) -> u8 {
     provide { std.Unsafe } {
-        if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0u8 }
-        let lim = rd_u64(bm)
+        if bm == 0u64 || ng_rd_u64(bm + 8u64) == 0u64 { return 0u8 }
+        let lim = ng_rd_u64(bm)
         if start > lim || count > lim - start { return 0u8 }
         let i: u64 = 0u64
         while i < count {
@@ -2445,8 +2445,8 @@ pub fn gs_rtl_are_bits_clear(bm: u64, start: u32, count: u32) -> u8 {
 @export("nb_gs_RtlAreBitsClearEx")
 pub fn gs_rtl_are_bits_clear_ex(bm: u64, start: u64, count: u64) -> u8 {
     provide { std.Unsafe } {
-        if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0u8 }
-        let lim = rd_u64(bm)
+        if bm == 0u64 || ng_rd_u64(bm + 8u64) == 0u64 { return 0u8 }
+        let lim = ng_rd_u64(bm)
         if start > lim || count > lim - start { return 0u8 }
         let i: u64 = 0u64
         while i < count {
@@ -2472,21 +2472,21 @@ pub fn gs_rtl_num_set_in_range_ex(bm: u64, start: u64, count: u64) -> u64 {
 @overflow(wrap)
 @export("nb_gs_RtlNumberOfSetBits")
 pub fn gs_rtl_num_set(bm: u64) -> u32 {
-    provide { std.Unsafe } { if bm != 0u64 { bm_count_set(bm, 0u32, rd_u32(bm)) } else { 0u32 } }
+    provide { std.Unsafe } { if bm != 0u64 { bm_count_set(bm, 0u32, ng_rd_u32(bm)) } else { 0u32 } }
 }
 
 @overflow(wrap)
 @export("nb_gs_RtlNumberOfSetBitsEx")
 pub fn gs_rtl_num_set_ex(bm: u64) -> u64 {
-    provide { std.Unsafe } { if bm != 0u64 { bm_count_set_ex(bm, 0u64, rd_u64(bm)) } else { 0u64 } }
+    provide { std.Unsafe } { if bm != 0u64 { bm_count_set_ex(bm, 0u64, ng_rd_u64(bm)) } else { 0u64 } }
 }
 
 @overflow(wrap)
 @export("nb_gs_RtlNumberOfClearBitsInRange")
 pub fn gs_rtl_num_clear_in_range(bm: u64, start: u32, count: u32) -> u32 {
     provide { std.Unsafe } {
-        if bm == 0u64 || rd_u64(bm + 8u64) == 0u64 { return 0u32 }
-        let lim = rd_u32(bm)
+        if bm == 0u64 || ng_rd_u64(bm + 8u64) == 0u64 { return 0u32 }
+        let lim = ng_rd_u32(bm)
         if start > lim || count > lim - start { return 0u32 }
         count - bm_count_set(bm, start, count)
     }
@@ -2496,7 +2496,7 @@ pub fn gs_rtl_num_clear_in_range(bm: u64, start: u32, count: u32) -> u32 {
 @export("nb_gs_RtlNumberOfClearBits")
 pub fn gs_rtl_num_clear(bm: u64) -> u32 {
     provide { std.Unsafe } {
-        if bm != 0u64 { rd_u32(bm) - bm_count_set(bm, 0u32, rd_u32(bm)) } else { 0u32 }
+        if bm != 0u64 { ng_rd_u32(bm) - bm_count_set(bm, 0u32, ng_rd_u32(bm)) } else { 0u32 }
     }
 }
 
@@ -2504,7 +2504,7 @@ pub fn gs_rtl_num_clear(bm: u64) -> u32 {
 @export("nb_gs_RtlNumberOfClearBitsEx")
 pub fn gs_rtl_num_clear_ex(bm: u64) -> u64 {
     provide { std.Unsafe } {
-        if bm != 0u64 { rd_u64(bm) - bm_count_set_ex(bm, 0u64, rd_u64(bm)) } else { 0u64 }
+        if bm != 0u64 { ng_rd_u64(bm) - bm_count_set_ex(bm, 0u64, ng_rd_u64(bm)) } else { 0u64 }
     }
 }
 
@@ -2550,10 +2550,10 @@ pub fn gs_rtl_find_set_bits_and_clear(bm: u64, need: u32, hint: u32) -> u32 {
 @export("nb_gs_RtlCopyBitMap")
 pub fn gs_rtl_copy_bitmap(src: u64, dst: u64, target_bit: u32) {
     provide { std.Unsafe } {
-        if src == 0u64 || dst == 0u64 || rd_u64(src + 8u64) == 0u64 || rd_u64(dst + 8u64) == 0u64 {
+        if src == 0u64 || dst == 0u64 || ng_rd_u64(src + 8u64) == 0u64 || ng_rd_u64(dst + 8u64) == 0u64 {
             return
         }
-        let lim = rd_u32(src)
+        let lim = ng_rd_u32(src)
         let i: u32 = 0u32
         while i < lim {
             if bm_test_bit(src, i) != 0u8 { bm_set_bit(dst, target_bit + i) }
@@ -2567,10 +2567,10 @@ pub fn gs_rtl_copy_bitmap(src: u64, dst: u64, target_bit: u32) {
 @export("nb_gs_RtlCopyBitMapEx")
 pub fn gs_rtl_copy_bitmap_ex(src: u64, dst: u64, target_bit: u64) {
     provide { std.Unsafe } {
-        if src == 0u64 || dst == 0u64 || rd_u64(src + 8u64) == 0u64 || rd_u64(dst + 8u64) == 0u64 {
+        if src == 0u64 || dst == 0u64 || ng_rd_u64(src + 8u64) == 0u64 || ng_rd_u64(dst + 8u64) == 0u64 {
             return
         }
-        let lim = rd_u64(src)
+        let lim = ng_rd_u64(src)
         let i: u64 = 0u64
         while i < lim {
             if bm_test_bit_ex(src, i) != 0u8 { bm_set_bit_ex(dst, target_bit + i) }
@@ -2587,8 +2587,8 @@ pub fn gs_rtl_copy_bitmap_ex(src: u64, dst: u64, target_bit: u64) {
 pub fn gs_init_slist_head(head: u64) {
     if head == 0u64 { return }
     provide { std.Unsafe } {
-        wr_u64(head, 0u64)
-        wr_u64(head + 8u64, 0u64)
+        ng_wr_u64(head, 0u64)
+        ng_wr_u64(head + 8u64, 0u64)
     }
 }
 
@@ -2599,7 +2599,7 @@ pub fn gs_exp_interlocked_push_slist(head: u64, entry: u64) -> u64 {
     provide { std.Unsafe } {
         provide { ShimsAtm } {
             loop (old: u64 = ShimsAtm.load_64(head + 8u64)) {
-                wr_u64(entry, old)
+                ng_wr_u64(entry, old)
                 let got = ShimsAtm.cas_64(head + 8u64, old, entry)
                 if got == old {
                     let _ = ShimsAtm.add_64(head, 1u64)
@@ -2619,7 +2619,7 @@ pub fn gs_exp_interlocked_pop_slist(head: u64) -> u64 {
         provide { ShimsAtm } {
             loop (old: u64 = ShimsAtm.load_64(head + 8u64)) {
                 if old == 0u64 { return 0u64 }
-                let next = rd_u64(old)
+                let next = ng_rd_u64(old)
                 let got = ShimsAtm.cas_64(head + 8u64, old, next)
                 if got == old {
                     let _ = ShimsAtm.sub_64(head, 1u64)
@@ -2660,11 +2660,11 @@ pub fn gs_ex_interlocked_insert_head_list(head: u64, entry: u64, lock: u64) -> u
     provide { std.Unsafe } {
         provide { ShimsAtm } {
             while ShimsAtm.xchg_64(lock, 1u64) != 0u64 {}
-            let old_flink = rd_u64(head)
-            wr_u64(entry, old_flink)
-            wr_u64(entry + 8u64, head)
-            wr_u64(old_flink + 8u64, entry)
-            wr_u64(head, entry)
+            let old_flink = ng_rd_u64(head)
+            ng_wr_u64(entry, old_flink)
+            ng_wr_u64(entry + 8u64, head)
+            ng_wr_u64(old_flink + 8u64, entry)
+            ng_wr_u64(head, entry)
             ShimsAtm.store_64(lock, 0u64)
             if old_flink == head { 0u64 } else { old_flink }
         }
@@ -2677,11 +2677,11 @@ pub fn gs_ex_interlocked_insert_tail_list(head: u64, entry: u64, lock: u64) -> u
     provide { std.Unsafe } {
         provide { ShimsAtm } {
             while ShimsAtm.xchg_64(lock, 1u64) != 0u64 {}
-            let old_blink = rd_u64(head + 8u64)
-            wr_u64(entry, head)
-            wr_u64(entry + 8u64, old_blink)
-            wr_u64(old_blink, entry)
-            wr_u64(head + 8u64, entry)
+            let old_blink = ng_rd_u64(head + 8u64)
+            ng_wr_u64(entry, head)
+            ng_wr_u64(entry + 8u64, old_blink)
+            ng_wr_u64(old_blink, entry)
+            ng_wr_u64(head + 8u64, entry)
             ShimsAtm.store_64(lock, 0u64)
             if old_blink == head { 0u64 } else { old_blink }
         }
@@ -2694,12 +2694,12 @@ pub fn gs_ex_interlocked_remove_head_list(head: u64, lock: u64) -> u64 {
     provide { std.Unsafe } {
         provide { ShimsAtm } {
             while ShimsAtm.xchg_64(lock, 1u64) != 0u64 {}
-            let first = rd_u64(head)
+            let first = ng_rd_u64(head)
             let res: u64 = 0u64
             if first != head {
-                let next = rd_u64(first)
-                wr_u64(head, next)
-                wr_u64(next + 8u64, head)
+                let next = ng_rd_u64(first)
+                ng_wr_u64(head, next)
+                ng_wr_u64(next + 8u64, head)
                 res = first
             }
             ShimsAtm.store_64(lock, 0u64)
@@ -2714,9 +2714,9 @@ pub fn gs_ex_interlocked_push_entry_list(head: u64, entry: u64, lock: u64) -> u6
     provide { std.Unsafe } {
         provide { ShimsAtm } {
             while ShimsAtm.xchg_64(lock, 1u64) != 0u64 {}
-            let old = rd_u64(head)
-            wr_u64(entry, old)
-            wr_u64(head, entry)
+            let old = ng_rd_u64(head)
+            ng_wr_u64(entry, old)
+            ng_wr_u64(head, entry)
             ShimsAtm.store_64(lock, 0u64)
             old
         }
@@ -2729,8 +2729,8 @@ pub fn gs_ex_interlocked_pop_entry_list(head: u64, lock: u64) -> u64 {
     provide { std.Unsafe } {
         provide { ShimsAtm } {
             while ShimsAtm.xchg_64(lock, 1u64) != 0u64 {}
-            let old = rd_u64(head)
-            if old != 0u64 { wr_u64(head, rd_u64(old)) }
+            let old = ng_rd_u64(head)
+            if old != 0u64 { ng_wr_u64(head, ng_rd_u64(old)) }
             ShimsAtm.store_64(lock, 0u64)
             old
         }
@@ -2752,7 +2752,7 @@ pub fn gs_ret_u16_1() -> u16 { 1u16 }
 @export("nb_gs_KeQueryActiveProcessorCount")
 pub fn gs_ke_query_active_proc_count(affinity: u64) -> u32 {
     if affinity != 0u64 {
-        provide { std.Unsafe } { wr_u64(affinity, 1u64) }
+        provide { std.Unsafe } { ng_wr_u64(affinity, 1u64) }
     }
     1u32
 }
@@ -2780,7 +2780,7 @@ pub fn gs_ke_query_time_increment() -> u32 { 156250u32 }
 @export("nb_gs_KeGetCurrentProcessorNumberEx")
 pub fn gs_ke_get_curr_proc_num_ex(proc_num: u64) -> u32 {
     if proc_num != 0u64 {
-        provide { std.Unsafe } { wr_u32(proc_num, 0u32) }
+        provide { std.Unsafe } { ng_wr_u32(proc_num, 0u32) }
     }
     0u32
 }
@@ -2828,13 +2828,13 @@ pub fn gs_probe_for_write(addr: u64, len: u64, align: u32) {
 pub fn gs_rtl_get_version(info: u64) -> i32 {
     if info == 0u64 { return NG_STATUS_INVALID_PARAMETER }
     provide { std.Unsafe } {
-        let sz = rd_u32(info)
+        let sz = ng_rd_u32(info)
         if sz < 276u32 { return NG_STATUS_INVALID_PARAMETER }
         let _ = ng_memset_impl(info + 4u64, 0u8, (sz - 4u32).to_u64())
-        wr_u32(info + 4u64, 10u32)    // dwMajorVersion
-        wr_u32(info + 8u64, 0u32)     // dwMinorVersion
-        wr_u32(info + 12u64, 26100u32) // dwBuildNumber (Win11 24H2)
-        wr_u32(info + 16u64, 2u32)    // VER_PLATFORM_WIN32_NT
+        ng_wr_u32(info + 4u64, 10u32)    // dwMajorVersion
+        ng_wr_u32(info + 8u64, 0u32)     // dwMinorVersion
+        ng_wr_u32(info + 12u64, 26100u32) // dwBuildNumber (Win11 24H2)
+        ng_wr_u32(info + 16u64, 2u32)    // VER_PLATFORM_WIN32_NT
         0i32
     }
 }
@@ -2846,8 +2846,8 @@ pub fn gs_mm_get_system_routine_address(name: u64) -> u64 {
     provide { std.Unsafe } {
         provide { ShimsAtm } {
             provide { ShimsHal } {
-                let buf = rd_u64(name + 8u64)
-                let len = rd_u16(name)
+                let buf = ng_rd_u64(name + 8u64)
+                let len = ng_rd_u16(name)
                 if buf == 0u64 || len == 0u16 { return 0u64 }
                 let n = (len / 2u16).to_u64()
                 if n >= 127u64 { return 0u64 }
