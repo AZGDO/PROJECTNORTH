@@ -1,0 +1,4280 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Pure-Blood MS-x64-ABI bulk WDM/NT export library.
+// Clean-room port of all non-varargs exports from:
+//   - blood/rt/gen_wdm_bulk.c  (251 entries: 180 fn + 55 stub + 13 data + 3 varargs)
+//   - blood/rt/gen_wdm_bulk2.c (236 entries: 164 fn + 59 stub + 5 data + 8 varargs)
+// Total: 487 entries (476 covered here via deduplicated @export("nb_blk_*"),
+// 11 variadic/va_list exports deferred to blood/rt/rt_varargs.c).
+//
+// Blood 0.0.19 invariants:
+//   - Zero static mut: all mutable state lives in hal_bss_bulk_ptr() (512 KiB, 4096-aligned, zero-init).
+//   - `provide { ... }` appears ONLY directly inside needs-free `@export` roots (never in `priv fn`).
+//   - `@overflow(wrap)` on all pointer/offset/bitwise/integer math matching C wrap semantics.
+//   - Data exports expose `@export("nb_blk_data_<Name>") -> u64` returning the slab address
+//     after idempotent atomic lazy initialization (call `nb_blk_data_init()` once at boot or lazily).
+//   - For IoCsqInsertIrpEx, integrator calls `nb_blk_set_csq_cancel_cb(&nb_blk_csq_cancel_cb)` once.
+//   - Indirect C callbacks reuse `hal_call2`, `hal_call3`, `hal_call4` from hal_stubs.S.
+
+namespace north_boot
+
+// ---------- NTSTATUS & CRT constants (official) ----------
+const BLK_STATUS_SUCCESS: i32                = 0i32
+const BLK_STATUS_INVALID_HANDLE: i32         = -1073741816i32  // 0xC0000008
+const BLK_STATUS_INVALID_PARAMETER: i32      = -1073741811i32  // 0xC000000D
+const BLK_STATUS_NO_MEMORY: i32              = -1073741801i32  // 0xC0000017
+const BLK_STATUS_BUFFER_TOO_SMALL: i32       = -1073741789i32  // 0xC0000023
+const BLK_STATUS_OBJECT_NAME_NOT_FOUND: i32  = -1073741772i32  // 0xC0000034
+const BLK_STATUS_INVALID_ACL: i32            = -1073741705i32  // 0xC0000077
+const BLK_STATUS_INSUFFICIENT_RESOURCES: i32 = -1073741670i32  // 0xC000009A
+const BLK_STATUS_NOT_SUPPORTED: i32          = -1073741637i32  // 0xC00000BB
+const BLK_STATUS_NOT_FOUND: i32              = -1073741275i32  // 0xC0000225
+
+const BLK_EINVAL: i32 = 22i32
+const BLK_ERANGE: i32 = 34i32
+
+// ---------- 512 KiB hal_bss_bulk_ptr() slab layout (0x00000..0x80000) ----------
+const BLK_NB_POOL_SIZE: u64    = 0x20000u64  // 131,072 B
+const BLK_NB_STR_SIZE: u64     = 0x08000u64  //  32,768 B
+const BLK_B2_POOL_SIZE: u64    = 0x10000u64  //  65,536 B
+const BLK_B2_STR_SIZE: u64     = 0x04000u64  //  16,384 B
+
+const BLK_OFF_NB_POOL: u64          = 0x00000u64  // 0x20000 B (16B-aligned bump pool)
+const BLK_OFF_NB_STR_POOL: u64      = 0x20000u64  // 0x08000 B (16B-aligned UTF-16 pool)
+const BLK_OFF_B2_POOL: u64          = 0x28000u64  // 0x10000 B (16B-aligned bump pool)
+const BLK_OFF_B2_STR_POOL: u64      = 0x38000u64  // 0x04000 B (16B-aligned UTF-16 pool)
+const BLK_OFF_B2_HASH_BUCKETS: u64  = 0x3C000u64  // 0x04000 B (16 tables x 64 x 16B)
+const BLK_OFF_NB_MDLS: u64          = 0x40000u64  // 0x00C00 B (64 x 48B NbMdl)
+const BLK_OFF_NB_MDL_USED: u64      = 0x40C00u64  // 0x00040 B (64 x u8)
+const BLK_OFF_NB_TIMERS: u64        = 0x40C40u64  // 0x00400 B (32 x 32B NbTimerEntry)
+const BLK_OFF_NB_BUGCHECK_CBS: u64  = 0x41040u64  // 0x00100 B (32 x u64)
+const BLK_OFF_NB_PROC_NOTIFS: u64   = 0x41140u64  // 0x00100 B (32 x u64)
+const BLK_OFF_NB_EXT_REGS: u64      = 0x41240u64  // 0x00100 B (32 x u64)
+const BLK_OFF_NB_WMI_BLOCKS: u64    = 0x41340u64  // 0x00100 B (32 x u64)
+const BLK_OFF_NB_PCW_REGS: u64      = 0x41440u64  // 0x00100 B (32 x u64)
+const BLK_OFF_NB_PWR_REQS: u64      = 0x41540u64  // 0x00100 B (32 x u64)
+const BLK_OFF_NB_SYS_STATES: u64    = 0x41640u64  // 0x00100 B (32 x u64)
+const BLK_OFF_B2_REG_OBJS: u64      = 0x41740u64  // 0x00200 B (64 x u64)
+
+// Exported data symbols (addresses returned by nb_blk_data_*)
+const BLK_OFF_HAL_PRIV_DISP: u64    = 0x41940u64  // 32 x u64 ([0] = 4)
+const BLK_OFF_IO_READ_OPS: u64      = 0x41A40u64  // u32
+const BLK_OFF_IO_READ_XFER: u64     = 0x41A48u64  // i64
+const BLK_OFF_IO_WRITE_OPS: u64     = 0x41A50u64  // u32
+const BLK_OFF_IO_WRITE_XFER: u64    = 0x41A58u64  // i64
+const BLK_OFF_KD_COM_PORT: u64      = 0x41A60u64  // u64 ptr
+const BLK_OFF_KD_DBG_ENABLED: u64   = 0x41A68u64  // u8
+const BLK_OFF_KI_BUGCHECK_DATA: u64 = 0x41A70u64  // 5 x u64
+const BLK_OFF_NLS_MB_CP: u64        = 0x41A98u64  // u8
+const BLK_OFF_NLS_MB_OEM_CP: u64    = 0x41A99u64  // u8
+const BLK_OFF_NLS_OEM_LEAD: u64     = 0x41AA0u64  // 128 x u16 (0x100 B)
+const BLK_OFF_NT_BUILD_NUM: u64     = 0x41BA0u64  // u32 (0x000065F4)
+const BLK_OFF_THR_TAG: u64          = 0x41BA8u64  // u32 (0x44524854)
+const BLK_OFF_PS_THREAD_TYPE: u64   = 0x41BB0u64  // u64 (&THR_TAG)
+const BLK_OFF_SEM_TAG: u64          = 0x41BB8u64  // u32 (0x544D4553)
+const BLK_OFF_EX_SEM_OBJ_TYPE: u64  = 0x41BC0u64  // u64 (&SEM_TAG)
+const BLK_OFF_MM_64BIT_PA: u64      = 0x41BC8u64  // u8  (1)
+const BLK_OFF_SEC_TAG: u64          = 0x41BCCu64  // u32 (0x54434553)
+const BLK_OFF_MM_SEC_OBJ_TYPE: u64  = 0x41BD0u64  // u64 (&SEC_TAG)
+const BLK_OFF_MOD_LIST_HEAD: u64    = 0x41BD8u64  // 16B ListEntry { self, self }
+const BLK_OFF_PS_LOADED_MODS: u64   = 0x41BE8u64  // u64 (&MOD_LIST_HEAD)
+const BLK_OFF_PUB_DACL_BYTES: u64   = 0x41BF0u64  // 8B {2,0,8,0,0,0,0,0}
+const BLK_OFF_SE_PUB_DACL: u64      = 0x41BF8u64  // u64 (&PUB_DACL_BYTES)
+
+// Constant/template data initialized in slab
+const BLK_OFF_PHYS_RANGES: u64      = 0x41C00u64  // 2 x 16B NbPhysMemRange
+const BLK_OFF_NT_SYS_ROOT: u64      = 0x41C20u64  // UTF-16 "C:\Windows\0" (22 B)
+const BLK_OFF_USER_KEY_PATH: u64    = 0x41C40u64  // UTF-16 "\Registry\User\S-1-5-18\0" (48 B)
+const BLK_OFF_STR_SYSTEM: u64       = 0x41C80u64  // ASCII "System\0"
+const BLK_OFF_STR_EMPTY: u64        = 0x41C90u64  // ASCII "\0"
+
+// Scalar state & counters
+const BLK_OFF_INIT_STATE: u64       = 0x41CA0u64  // u32 (0=uninit, 1=init, 2=ready)
+const BLK_OFF_NB_POOL_POS: u64      = 0x41CA8u64  // u64
+const BLK_OFF_NB_STR_POS: u64       = 0x41CB0u64  // u64
+const BLK_OFF_B2_POOL_POS: u64      = 0x41CB8u64  // u64
+const BLK_OFF_B2_STR_POS: u64       = 0x41CC0u64  // u64
+const BLK_OFF_B2_HASH_USED: u64     = 0x41CC8u64  // u32
+const BLK_OFF_NB_BC_CNT: u64        = 0x41CCCu64  // u32
+const BLK_OFF_NB_PROC_CNT: u64      = 0x41CD0u64  // u32
+const BLK_OFF_NB_EXT_CNT: u64       = 0x41CD4u64  // u32
+const BLK_OFF_NB_WMI_CNT: u64       = 0x41CD8u64  // u32
+const BLK_OFF_NB_PCW_CNT: u64       = 0x41CDCu64  // u32
+const BLK_OFF_NB_PWR_CNT: u64       = 0x41CE0u64  // u32
+const BLK_OFF_NB_SYS_CNT: u64       = 0x41CE4u64  // u32
+const BLK_OFF_B2_REG_CNT: u64       = 0x41CE8u64  // u32
+const BLK_OFF_NB_RES_BYTES: u64     = 0x41CECu64  // u32 (156250)
+const BLK_OFF_NB_INBV_OWNED: u64    = 0x41CF0u64  // u32 (1)
+const BLK_OFF_NB_INBV_COLOR: u64    = 0x41CF4u64  // u32 (0)
+const BLK_OFF_NB_KEEPALIVE: u64     = 0x41CF8u64  // u32 (0)
+const BLK_OFF_NB_PAGE_LOCK_CNT: u64 = 0x41CFCu64  // u32 (0)
+const BLK_OFF_NB_LAST_RAISED: u64   = 0x41D00u64  // u64 (0)
+const BLK_OFF_NB_AFF_MASK: u64      = 0x41D08u64  // u64 (1)
+const BLK_OFF_NB_AFF_GRP: u64       = 0x41D10u64  // u16 (0)
+const BLK_OFF_B2_CRT_RAND: u64      = 0x41D14u64  // u32 (1)
+const BLK_OFF_B2_RTL_RAND: u64      = 0x41D18u64  // u32 (0x13579BDF)
+const BLK_OFF_B2_GUARDED_DEPTH: u64 = 0x41D1Cu64  // u32 (0)
+const BLK_OFF_B2_POFX_CNT: u64      = 0x41D20u64  // u32 (0)
+const BLK_OFF_B2_LAST_STATUS: u64   = 0x41D28u64  // u64 (0)
+const BLK_OFF_B2_AFF_MASK: u64      = 0x41D30u64  // u64 (1)
+const BLK_OFF_CSQ_CANCEL_CB: u64    = 0x41D38u64  // u64 (set via nb_blk_set_csq_cancel_cb)
+// Per-call scratch slots for &irql passed to CSQ acquire_lock callbacks
+const BLK_OFF_IRQL_SCRATCH: u64     = 0x41DA0u64  // 64 x 8B
+const BLK_OFF_IRQL_USED: u64        = 0x41FA0u64  // 64 x u8 (end: 0x41FE0)
+
+// ---------- Frozen HAL atomics, slab getter, and indirect call ABI ----------
+priv extern service BulkAtm {
+    fn fence() = "hal_atm_fence";
+    fn load_8(addr: u64) -> u8 = "hal_atm_load_8";
+    fn load_16(addr: u64) -> u16 = "hal_atm_load_16";
+    fn load_32(addr: u64) -> u32 = "hal_atm_load_32";
+    fn load_64(addr: u64) -> u64 = "hal_atm_load_64";
+    fn store_8(addr: u64, val: u8) = "hal_atm_store_8";
+    fn store_16(addr: u64, val: u16) = "hal_atm_store_16";
+    fn store_32(addr: u64, val: u32) = "hal_atm_store_32";
+    fn store_64(addr: u64, val: u64) = "hal_atm_store_64";
+    fn xchg_8(addr: u64, val: u8) -> u8 = "hal_atm_xchg_8";
+    fn xchg_16(addr: u64, val: u16) -> u16 = "hal_atm_xchg_16";
+    fn xchg_32(addr: u64, val: u32) -> u32 = "hal_atm_xchg_32";
+    fn xchg_64(addr: u64, val: u64) -> u64 = "hal_atm_xchg_64";
+    fn cas_8(addr: u64, expected: u8, desired: u8) -> u8 = "hal_atm_cas_8";
+    fn cas_16(addr: u64, expected: u16, desired: u16) -> u16 = "hal_atm_cas_16";
+    fn cas_32(addr: u64, expected: u32, desired: u32) -> u32 = "hal_atm_cas_32";
+    fn cas_64(addr: u64, expected: u64, desired: u64) -> u64 = "hal_atm_cas_64";
+    fn add_32(addr: u64, val: u32) -> u32 = "hal_atm_add_32";
+    fn add_64(addr: u64, val: u64) -> u64 = "hal_atm_add_64";
+    fn sub_32(addr: u64, val: u32) -> u32 = "hal_atm_sub_32";
+    fn sub_64(addr: u64, val: u64) -> u64 = "hal_atm_sub_64";
+    fn and_32(addr: u64, val: u32) -> u32 = "hal_atm_and_32";
+    fn and_64(addr: u64, val: u64) -> u64 = "hal_atm_and_64";
+    fn or_32(addr: u64, val: u32) -> u32 = "hal_atm_or_32";
+    fn or_64(addr: u64, val: u64) -> u64 = "hal_atm_or_64";
+    fn xor_32(addr: u64, val: u32) -> u32 = "hal_atm_xor_32";
+    fn xor_64(addr: u64, val: u64) -> u64 = "hal_atm_xor_64";
+    fn bss_ptr() -> u64 = "hal_bss_bulk_ptr";
+    fn call2(fn_ptr: u64, a0: u64, a1: u64) -> u64 = "hal_call2";
+    fn call3(fn_ptr: u64, a0: u64, a1: u64, a2: u64) -> u64 = "hal_call3";
+    fn call4(fn_ptr: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 = "hal_call4";
+}
+
+// ---------- Low-level raw memory helpers (alignment-safe) ----------
+@overflow(wrap)
+priv fn blk_r8(addr: u64) -> u8 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn blk_w8(addr: u64, val: u8) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(addr)
+    p.write(val)
+}
+
+@overflow(wrap)
+priv fn blk_r16(addr: u64) -> u16 needs { std.Unsafe } {
+    if (addr & 1u64) == 0u64 {
+        let p: std.ffi.Ptr<u16> = std.ffi.Ptr.from_raw(addr)
+        return p.read()
+    }
+    blk_r8(addr).to_u16() | (blk_r8(addr + 1u64).to_u16() << 8u16)
+}
+
+@overflow(wrap)
+priv fn blk_w16(addr: u64, val: u16) needs { std.Unsafe } {
+    if (addr & 1u64) == 0u64 {
+        let p: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(addr)
+        p.write(val)
+        return
+    }
+    blk_w8(addr, val.to_u8())
+    blk_w8(addr + 1u64, (val >> 8u16).to_u8())
+}
+
+@overflow(wrap)
+priv fn blk_r32(addr: u64) -> u32 needs { std.Unsafe } {
+    if (addr & 3u64) == 0u64 {
+        let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(addr)
+        return p.read()
+    }
+    blk_r16(addr).to_u32() | (blk_r16(addr + 2u64).to_u32() << 16u32)
+}
+
+@overflow(wrap)
+priv fn blk_w32(addr: u64, val: u32) needs { std.Unsafe } {
+    if (addr & 3u64) == 0u64 {
+        let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(addr)
+        p.write(val)
+        return
+    }
+    blk_w16(addr, val.to_u16())
+    blk_w16(addr + 2u64, (val >> 16u32).to_u16())
+}
+
+@overflow(wrap)
+priv fn blk_r64(addr: u64) -> u64 needs { std.Unsafe } {
+    if (addr & 7u64) == 0u64 {
+        let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(addr)
+        return p.read()
+    }
+    blk_r32(addr).to_u64() | (blk_r32(addr + 4u64).to_u64() << 32u64)
+}
+
+@overflow(wrap)
+priv fn blk_w64(addr: u64, val: u64) needs { std.Unsafe } {
+    if (addr & 7u64) == 0u64 {
+        let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(addr)
+        p.write(val)
+        return
+    }
+    blk_w32(addr, val.to_u32())
+    blk_w32(addr + 4u64, (val >> 32u64).to_u32())
+}
+
+@overflow(wrap)
+priv fn blk_zero(dst: u64, n: u64) needs { std.Unsafe } {
+    let d = dst
+    let rem = n
+    if (d & 7u64) == 0u64 {
+        while rem >= 8u64 {
+            let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(d)
+            p.write(0u64)
+            d = d + 8u64
+            rem = rem - 8u64
+        }
+    }
+    while rem != 0u64 {
+        blk_w8(d, 0u8)
+        d = d + 1u64
+        rem = rem - 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn blk_copy(dst: u64, src: u64, n: u64) needs { std.Unsafe } {
+    let d = dst
+    let s = src
+    let rem = n
+    if ((d | s) & 7u64) == 0u64 {
+        while rem >= 8u64 {
+            let sp: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(s)
+            let dp: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(d)
+            dp.write(sp.read())
+            d = d + 8u64
+            s = s + 8u64
+            rem = rem - 8u64
+        }
+    }
+    while rem != 0u64 {
+        blk_w8(d, blk_r8(s))
+        d = d + 1u64
+        s = s + 1u64
+        rem = rem - 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn blk_write_utf16_ascii(dst: u64, s: [u8]) needs { std.Unsafe } {
+    let i = 0u64
+    while i < s.len() {
+        blk_w16(dst + i * 2u64, s[i].to_u16())
+        i = i + 1u64
+    }
+    blk_w16(dst + s.len() * 2u64, 0u16)
+}
+
+@overflow(wrap)
+priv fn blk_ensure_init(base: u64) needs { std.Unsafe, BulkAtm } {
+    if base == 0u64 { return }
+    if BulkAtm.load_32(base + BLK_OFF_INIT_STATE) == 2u32 { return }
+    if BulkAtm.cas_32(base + BLK_OFF_INIT_STATE, 0u32, 1u32) == 0u32 {
+        blk_w64(base + BLK_OFF_HAL_PRIV_DISP, 4u64)
+        blk_w32(base + BLK_OFF_NT_BUILD_NUM, 0x000065F4u32)
+        blk_w32(base + BLK_OFF_THR_TAG, 0x44524854u32)
+        blk_w64(base + BLK_OFF_PS_THREAD_TYPE, base + BLK_OFF_THR_TAG)
+        blk_w32(base + BLK_OFF_SEM_TAG, 0x544D4553u32)
+        blk_w64(base + BLK_OFF_EX_SEM_OBJ_TYPE, base + BLK_OFF_SEM_TAG)
+        blk_w8(base + BLK_OFF_MM_64BIT_PA, 1u8)
+        blk_w32(base + BLK_OFF_SEC_TAG, 0x54434553u32)
+        blk_w64(base + BLK_OFF_MM_SEC_OBJ_TYPE, base + BLK_OFF_SEC_TAG)
+        let ml = base + BLK_OFF_MOD_LIST_HEAD
+        blk_w64(ml, ml)
+        blk_w64(ml + 8u64, ml)
+        blk_w64(base + BLK_OFF_PS_LOADED_MODS, ml)
+        let dacl = base + BLK_OFF_PUB_DACL_BYTES
+        blk_w8(dacl, 2u8)
+        blk_w8(dacl + 1u64, 0u8)
+        blk_w8(dacl + 2u64, 8u8)
+        blk_w8(dacl + 3u64, 0u8)
+        blk_w32(dacl + 4u64, 0u32)
+        blk_w64(base + BLK_OFF_SE_PUB_DACL, dacl)
+
+        blk_w64(base + BLK_OFF_PHYS_RANGES, 0x100000u64)
+        blk_w64(base + BLK_OFF_PHYS_RANGES + 8u64, 0x0FF00000u64)
+        blk_w64(base + BLK_OFF_PHYS_RANGES + 16u64, 0u64)
+        blk_w64(base + BLK_OFF_PHYS_RANGES + 24u64, 0u64)
+
+        blk_write_utf16_ascii(base + BLK_OFF_NT_SYS_ROOT, b"C:\\Windows")
+        blk_write_utf16_ascii(base + BLK_OFF_USER_KEY_PATH, b"\\Registry\\User\\S-1-5-18")
+        // ASCII "System\0"
+        let sys_p = base + BLK_OFF_STR_SYSTEM
+        blk_w8(sys_p, 83u8)
+        blk_w8(sys_p + 1u64, 121u8)
+        blk_w8(sys_p + 2u64, 115u8)
+        blk_w8(sys_p + 3u64, 116u8)
+        blk_w8(sys_p + 4u64, 101u8)
+        blk_w8(sys_p + 5u64, 109u8)
+        blk_w8(sys_p + 6u64, 0u8)
+        blk_w8(base + BLK_OFF_STR_EMPTY, 0u8)
+
+        blk_w32(base + BLK_OFF_NB_RES_BYTES, 156250u32)
+        blk_w32(base + BLK_OFF_NB_INBV_OWNED, 1u32)
+        blk_w64(base + BLK_OFF_NB_AFF_MASK, 1u64)
+        blk_w32(base + BLK_OFF_B2_CRT_RAND, 1u32)
+        blk_w32(base + BLK_OFF_B2_RTL_RAND, 0x13579BDFu32)
+        blk_w64(base + BLK_OFF_B2_AFF_MASK, 1u64)
+
+        BulkAtm.fence()
+        BulkAtm.store_32(base + BLK_OFF_INIT_STATE, 2u32)
+    } else {
+        while BulkAtm.load_32(base + BLK_OFF_INIT_STATE) != 2u32 {
+            // Wait for initializing thread
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn blk_base() -> u64 needs { std.Unsafe, BulkAtm } {
+    let b = BulkAtm.bss_ptr()
+    blk_ensure_init(b)
+    b
+}
+
+@overflow(wrap)
+priv fn blk_bump_alloc(pool_off: u64, pool_size: u64, pos_off: u64, min_bytes: u64, bytes: u64) -> u64 needs { std.Unsafe, BulkAtm } {
+    let b = blk_base()
+    if b == 0u64 { return 0u64 }
+    let req = if bytes == 0u64 { min_bytes } else { bytes }
+    let al = (req + 15u64) & 0xFFFFFFFFFFFFFFF0u64
+    let pos_addr = b + pos_off
+    loop {
+        let cur = BulkAtm.load_64(pos_addr)
+        if al > pool_size - cur { return 0u64 }
+        let next = cur + al
+        if BulkAtm.cas_64(pos_addr, cur, next) == cur {
+            let p = b + pool_off + cur
+            blk_zero(p, al)
+            return p
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn nb_pool_alloc(bytes: u64) -> u64 needs { std.Unsafe, BulkAtm } {
+    blk_bump_alloc(BLK_OFF_NB_POOL, BLK_NB_POOL_SIZE, BLK_OFF_NB_POOL_POS, 16u64, bytes)
+}
+
+@overflow(wrap)
+priv fn nb_str_alloc(bytes: u64) -> u64 needs { std.Unsafe, BulkAtm } {
+    blk_bump_alloc(BLK_OFF_NB_STR_POOL, BLK_NB_STR_SIZE, BLK_OFF_NB_STR_POS, 2u64, bytes)
+}
+
+@overflow(wrap)
+priv fn b2_pool_alloc(bytes: u64) -> u64 needs { std.Unsafe, BulkAtm } {
+    blk_bump_alloc(BLK_OFF_B2_POOL, BLK_B2_POOL_SIZE, BLK_OFF_B2_POOL_POS, 16u64, bytes)
+}
+
+@overflow(wrap)
+priv fn b2_str_alloc(bytes: u64) -> u64 needs { std.Unsafe, BulkAtm } {
+    blk_bump_alloc(BLK_OFF_B2_STR_POOL, BLK_B2_STR_SIZE, BLK_OFF_B2_STR_POS, 2u64, bytes)
+}
+
+@overflow(wrap)
+priv fn blk_reg_slot(arr_off: u64, cnt_off: u64, cap: u32, val: u64) -> u64 needs { std.Unsafe, BulkAtm } {
+    let b = blk_base()
+    if b == 0u64 { return 0u64 }
+    let idx = BulkAtm.load_32(b + cnt_off)
+    loop {
+        if idx >= cap { return 0u64 }
+        let old = BulkAtm.cas_32(b + cnt_off, idx, idx + 1u32)
+        if old == idx {
+            let slot = b + arr_off + idx.to_u64() * 8u64
+            blk_w64(slot, val)
+            return slot
+        }
+        idx = old
+    }
+}
+
+@overflow(wrap)
+priv fn b2_reg_alloc(tag: u64) -> u64 needs { std.Unsafe, BulkAtm } {
+    blk_reg_slot(BLK_OFF_B2_REG_OBJS, BLK_OFF_B2_REG_CNT, 64u32, tag)
+}
+
+@overflow(wrap)
+priv fn blk_irql_slot_acquire(b: u64) -> (u32, u64) needs { std.Unsafe, BulkAtm } {
+    let i = 0u32
+    while i < 64u32 {
+        let uaddr = b + BLK_OFF_IRQL_USED + i.to_u64()
+        if BulkAtm.cas_8(uaddr, 0u8, 1u8) == 0u8 {
+            return (i, b + BLK_OFF_IRQL_SCRATCH + i.to_u64() * 8u64)
+        }
+        i = i + 1u32
+    }
+    (0u32, b + BLK_OFF_IRQL_SCRATCH)
+}
+
+@overflow(wrap)
+priv fn blk_irql_slot_release(b: u64, idx: u32) needs { std.Unsafe, BulkAtm } {
+    BulkAtm.store_8(b + BLK_OFF_IRQL_USED + idx.to_u64(), 0u8)
+}
+
+@overflow(wrap)
+priv fn blk_atomic_dec_saturating_32(addr: u64) needs { std.Unsafe, BulkAtm } {
+    loop {
+        let cur = BulkAtm.load_32(addr)
+        if cur == 0u32 { return }
+        if BulkAtm.cas_32(addr, cur, cur - 1u32) == cur { return }
+    }
+}
+
+@overflow(wrap)
+priv fn blk_rundown_acquire(run: u64, count: u32) -> u8 needs { std.Unsafe, BulkAtm } {
+    if run == 0u64 { return 0u8 }
+    let delta = count.to_u64() * 2u64
+    loop {
+        let c = BulkAtm.load_64(run)
+        if (c & 1u64) != 0u64 { return 0u8 }
+        if BulkAtm.cas_64(run, c, c + delta) == c { return 1u8 }
+    }
+}
+
+@overflow(wrap)
+priv fn blk_rundown_release(run: u64, count: u32) needs { std.Unsafe, BulkAtm } {
+    if run == 0u64 { return }
+    let _ = BulkAtm.sub_64(run, count.to_u64() * 2u64)
+}
+
+// ---------- Init & CSQ cancel callback registration ----------
+@overflow(wrap)
+@export("nb_blk_data_init")
+pub fn blk_data_init() -> u64 {
+    provide { std.Unsafe, BulkAtm } { blk_base() }
+}
+
+@overflow(wrap)
+@export("nb_blk_set_csq_cancel_cb")
+pub fn blk_set_csq_cancel_cb(fn_ptr: u64) {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        if b != 0u64 { BulkAtm.store_64(b + BLK_OFF_CSQ_CANCEL_CB, fn_ptr) }
+    }
+}
+
+// ---------- 18 Data-export address getters ----------
+@overflow(wrap) @export("nb_blk_data_HalPrivateDispatchTable")
+pub fn blk_data_hal_priv_dispatch_table() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_HAL_PRIV_DISP } }
+@overflow(wrap) @export("nb_blk_data_IoReadOperationCount")
+pub fn blk_data_io_read_operation_count() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_IO_READ_OPS } }
+@overflow(wrap) @export("nb_blk_data_IoReadTransferCount")
+pub fn blk_data_io_read_transfer_count() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_IO_READ_XFER } }
+@overflow(wrap) @export("nb_blk_data_IoWriteOperationCount")
+pub fn blk_data_io_write_operation_count() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_IO_WRITE_OPS } }
+@overflow(wrap) @export("nb_blk_data_IoWriteTransferCount")
+pub fn blk_data_io_write_transfer_count() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_IO_WRITE_XFER } }
+@overflow(wrap) @export("nb_blk_data_KdComPortInUse")
+pub fn blk_data_kd_com_port_in_use() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_KD_COM_PORT } }
+@overflow(wrap) @export("nb_blk_data_KdDebuggerEnabled")
+pub fn blk_data_kd_debugger_enabled() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_KD_DBG_ENABLED } }
+@overflow(wrap) @export("nb_blk_data_KiBugCheckData")
+pub fn blk_data_ki_bugcheck_data() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_KI_BUGCHECK_DATA } }
+@overflow(wrap) @export("nb_blk_data_NlsMbCodePageTag")
+pub fn blk_data_nls_mb_code_page_tag() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_NLS_MB_CP } }
+@overflow(wrap) @export("nb_blk_data_NlsMbOemCodePageTag")
+pub fn blk_data_nls_mb_oem_code_page_tag() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_NLS_MB_OEM_CP } }
+@overflow(wrap) @export("nb_blk_data_NlsOemLeadByteInfo")
+pub fn blk_data_nls_oem_lead_byte_info() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_NLS_OEM_LEAD } }
+@overflow(wrap) @export("nb_blk_data_NtBuildNumber")
+pub fn blk_data_nt_build_number() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_NT_BUILD_NUM } }
+@overflow(wrap) @export("nb_blk_data_PsThreadType")
+pub fn blk_data_ps_thread_type() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_PS_THREAD_TYPE } }
+@overflow(wrap) @export("nb_blk_data_ExSemaphoreObjectType")
+pub fn blk_data_ex_semaphore_object_type() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_EX_SEM_OBJ_TYPE } }
+@overflow(wrap) @export("nb_blk_data_Mm64BitPhysicalAddress")
+pub fn blk_data_mm_64bit_physical_address() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_MM_64BIT_PA } }
+@overflow(wrap) @export("nb_blk_data_MmSectionObjectType")
+pub fn blk_data_mm_section_object_type() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_MM_SEC_OBJ_TYPE } }
+@overflow(wrap) @export("nb_blk_data_PsLoadedModuleList")
+pub fn blk_data_ps_loaded_module_list() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_PS_LOADED_MODS } }
+@overflow(wrap) @export("nb_blk_data_SePublicDefaultDacl")
+pub fn blk_data_se_public_default_dacl() -> u64 { provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_SE_PUB_DACL } }
+
+// ---------- Shared deduplicated stubs (MS-x64 caller cleans stack) ----------
+@export("nb_blk_stub_noop")
+pub fn blk_stub_noop() {}
+
+@export("nb_blk_stub_ret_0")
+pub fn blk_stub_ret_0() -> u64 { 0u64 }
+
+@export("nb_blk_stub_ret_1")
+pub fn blk_stub_ret_1() -> u64 { 1u64 }
+
+@export("nb_blk_stub_ret_2")
+pub fn blk_stub_ret_2() -> u32 { 2u32 }
+
+@export("nb_blk_stub_ret_4")
+pub fn blk_stub_ret_4() -> u64 { 4u64 }
+
+@export("nb_blk_stub_ret_invalid_handle")
+pub fn blk_stub_ret_invalid_handle() -> i32 { BLK_STATUS_INVALID_HANDLE }
+
+@export("nb_blk_stub_ret_not_supported")
+pub fn blk_stub_ret_not_supported() -> i32 { BLK_STATUS_NOT_SUPPORTED }
+
+@export("nb_blk_stub_nz_ok_inv_param")
+pub fn blk_stub_nz_ok_inv_param(a0: u64) -> i32 {
+    if a0 != 0u64 { BLK_STATUS_SUCCESS } else { BLK_STATUS_INVALID_PARAMETER }
+}
+
+@export("nb_blk_stub_nz_ok_inv_handle")
+pub fn blk_stub_nz_ok_inv_handle(a0: u64) -> i32 {
+    if a0 != 0u64 { BLK_STATUS_SUCCESS } else { BLK_STATUS_INVALID_HANDLE }
+}
+
+@export("nb_blk_stub_nz_ns_inv_param")
+pub fn blk_stub_nz_ns_inv_param(a0: u64) -> i32 {
+    if a0 != 0u64 { BLK_STATUS_NOT_SUPPORTED } else { BLK_STATUS_INVALID_PARAMETER }
+}
+
+@export("nb_blk_stub_nz_u8")
+pub fn blk_stub_nz_u8(a0: u64) -> u8 {
+    if a0 != 0u64 { 1u8 } else { 0u8 }
+}
+
+@export("nb_blk_stub_ret_a0")
+pub fn blk_stub_ret_a0(a0: u64) -> u64 { a0 }
+
+@export("nb_blk_stub_ret_win_create_time")
+pub fn blk_stub_ret_win_create_time() -> i64 { 134116992000000000i64 }
+
+// ---------- Executive / Pool / Rundown / Resources / Firmware / Timers ----------
+@overflow(wrap)
+@export("nb_blk_ExAcquireRundownProtectionEx")
+pub fn blk_ex_acquire_rundown_protection_ex(run: u64, count: u32) -> u8 {
+    provide { std.Unsafe, BulkAtm } { blk_rundown_acquire(run, count) }
+}
+
+@overflow(wrap)
+@export("nb_blk_ExReleaseRundownProtectionEx")
+pub fn blk_ex_release_rundown_protection_ex(run: u64, count: u32) {
+    provide { std.Unsafe, BulkAtm } { blk_rundown_release(run, count) }
+}
+
+@overflow(wrap)
+@export("nb_blk_ExRundownCompletedCacheAware")
+pub fn blk_ex_rundown_completed_cache_aware(run: u64) {
+    if run == 0u64 { return }
+    provide { std.Unsafe, BulkAtm } { BulkAtm.store_64(run, 1u64) }
+}
+
+@overflow(wrap)
+@export("nb_blk_ExAcquireSharedStarveExclusive")
+pub fn blk_ex_acquire_shared_starve_exclusive(res: u64, wait: u8) -> u8 {
+    let _ = wait
+    if res == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        let p = res + 0x18u64
+        blk_w32(p, blk_r32(p) + 1u32)
+        1u8
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_ExEnterCriticalRegionAndAcquireResource")
+pub fn blk_ex_enter_crit_acquire_res(res: u64) -> u64 {
+    if res == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let p = res + 0x18u64
+        blk_w32(p, blk_r32(p) + 1u32)
+        res
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_ExAllocatePool")
+pub fn blk_ex_allocate_pool(pt: u32, n: u64) -> u64 {
+    let _ = pt
+    provide { std.Unsafe, BulkAtm } { nb_pool_alloc(n) }
+}
+
+@overflow(wrap)
+@export("nb_blk_ExGetSystemFirmwareTable")
+pub fn blk_ex_get_system_firmware_table(sig: u32, id: u32, buf: u64, len: u32, ret_len: u64) -> i32 {
+    let _ = (sig, id, buf, len)
+    if ret_len != 0u64 { provide { std.Unsafe } { blk_w32(ret_len, 0u32) } }
+    BLK_STATUS_NOT_FOUND
+}
+
+@overflow(wrap)
+@export("nb_blk_ExQueryTimerResolution")
+pub fn blk_ex_query_timer_resolution(max_r: u64, min_r: u64, cur_r: u64) {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        if max_r != 0u64 { blk_w32(max_r, 156250u32) }
+        if min_r != 0u64 { blk_w32(min_r, 5000u32) }
+        if cur_r != 0u64 { blk_w32(cur_r, blk_r32(b + BLK_OFF_NB_RES_BYTES)) }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_ExSetTimerResolution")
+pub fn blk_ex_set_timer_resolution(desired: u32, set: u8) -> u32 {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        let p = b + BLK_OFF_NB_RES_BYTES
+        if set != 0u8 && desired >= 5000u32 && desired <= 156250u32 {
+            blk_w32(p, desired)
+        }
+        blk_r32(p)
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_ExRaiseStatus")
+pub fn blk_ex_raise_status(status: i32) {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        BulkAtm.store_64(b + BLK_OFF_NB_LAST_RAISED, status.to_u32().to_u64())
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_ExRaiseAccessViolation")
+pub fn blk_ex_raise_access_violation() {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        BulkAtm.store_64(b + BLK_OFF_NB_LAST_RAISED, 0xC0000005u64)
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_ExRaiseDatatypeMisalignment")
+pub fn blk_ex_raise_datatype_misalignment() {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        BulkAtm.store_64(b + BLK_OFF_NB_LAST_RAISED, 0x80000002u64)
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_ExRegisterExtension")
+pub fn blk_ex_register_extension(handle: u64, flags: u32, info: u64) -> i32 {
+    let _ = flags
+    if handle == 0u64 || info == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } {
+        let slot = blk_reg_slot(BLK_OFF_NB_EXT_REGS, BLK_OFF_NB_EXT_CNT, 32u32, info)
+        if slot == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+        blk_w64(handle, slot)
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_ExRegisterBootDevice")
+pub fn blk_ex_register_boot_device(info: u64, h: u64) -> i32 {
+    if info == 0u64 || h == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } {
+        let slot = b2_reg_alloc(info)
+        blk_w64(h, slot)
+        if slot != 0u64 { BLK_STATUS_SUCCESS } else { BLK_STATUS_INSUFFICIENT_RESOURCES }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_ExSetFirmwareEnvironmentVariable")
+pub fn blk_ex_set_firmware_env_var(n: u64, g: u64, v: u64, l: u32, a: u32) -> i32 {
+    let _ = (v, l, a)
+    if n == 0u64 || g == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        if blk_r64(n + 8u64) == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+        BLK_STATUS_NOT_SUPPORTED
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_EmClientQueryRuleState")
+pub fn blk_em_client_query_rule_state(id: u64, state: u64) -> i32 {
+    if id == 0u64 || state == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w32(state, 0u32) }
+    BLK_STATUS_NOT_FOUND
+}
+
+// ---------- ETW / Inbv / HAL / FsRtl / WHEA / PCW / VSL / Dbg / Kse / Dif ----------
+@export("nb_blk_EtwWriteEx")
+pub fn blk_etw_write_ex(h: u64, ed: u64, kw: u64, lvl: u8, act: u64, rel: u64, cnt: u32, ud: u64) -> i32 {
+    let _ = (kw, lvl, act, rel, cnt, ud)
+    if h == 0u64 { return BLK_STATUS_INVALID_HANDLE }
+    if ed != 0u64 { BLK_STATUS_SUCCESS } else { BLK_STATUS_INVALID_PARAMETER }
+}
+
+@export("nb_blk_FsRtlValidateReparsePointBuffer")
+pub fn blk_fsrtl_validate_reparse_point_buffer(len: u32, buf: u64) -> i32 {
+    if buf == 0u64 || len < 8u32 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let dlen = blk_r16(buf + 4u64).to_u32()
+        if 8u32 + dlen <= len { BLK_STATUS_SUCCESS } else { BLK_STATUS_INVALID_PARAMETER }
+    }
+}
+
+@export("nb_blk_FsRtlIsNameInUnUpcasedExpression")
+pub fn blk_fsrtl_is_name_in_unupcased_expr(e: u64, n: u64, ic: u8, ut: u64) -> u8 {
+    let _ = (ic, ut)
+    if e == 0u64 || n == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        if blk_r16(e) == blk_r16(n) { 1u8 } else { 0u8 }
+    }
+}
+
+@export("nb_blk_HalTranslateBusAddress")
+pub fn blk_hal_translate_bus_address(it: u32, bn: u32, ba: i64, addr_sp: u64, ta: u64) -> u8 {
+    let _ = (it, bn, addr_sp)
+    if ta == 0u64 { return 0u8 }
+    provide { std.Unsafe } { blk_w64(ta, ba.to_u64()) }
+    1u8
+}
+
+@overflow(wrap)
+@export("nb_blk_InbvCheckDisplayOwnership")
+pub fn blk_inbv_check_display_ownership() -> u8 {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        BulkAtm.load_32(b + BLK_OFF_NB_INBV_OWNED).to_u8()
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_InbvEnableBootDriver")
+pub fn blk_inbv_enable_boot_driver(en: u8) {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        BulkAtm.store_32(b + BLK_OFF_NB_INBV_OWNED, if en != 0u8 { 1u32 } else { 0u32 })
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_InbvNotifyDisplayOwnershipLost")
+pub fn blk_inbv_notify_display_ownership_lost(cb: u64) {
+    let _ = cb
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        BulkAtm.store_32(b + BLK_OFF_NB_INBV_OWNED, 0u32)
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_InbvSetTextColor")
+pub fn blk_inbv_set_text_color(c: u32) -> u32 {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        BulkAtm.xchg_32(b + BLK_OFF_NB_INBV_COLOR, c)
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_DbgBreakPointWithStatus")
+pub fn blk_dbg_break_point_with_status(st: u32) {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        BulkAtm.store_64(b + BLK_OFF_B2_LAST_STATUS, st.to_u64())
+    }
+}
+
+@export("nb_blk_DbgPrompt")
+pub fn blk_dbg_prompt(p: u64, r: u64, sz: u32) -> u32 {
+    let _ = p
+    if r != 0u64 && sz != 0u32 { provide { std.Unsafe } { blk_w8(r, 0u8) } }
+    0u32
+}
+
+@overflow(wrap)
+@export("nb_blk_PcwCreateInstance")
+pub fn blk_pcw_create_instance(inst: u64, reg: u64, n: u64, c: u32, d: u64) -> i32 {
+    let _ = (c, d)
+    if inst == 0u64 || reg == 0u64 || n == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(inst, reg) }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_PcwRegister")
+pub fn blk_pcw_register(reg: u64, info: u64) -> i32 {
+    if reg == 0u64 || info == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } {
+        let slot = blk_reg_slot(BLK_OFF_NB_PCW_REGS, BLK_OFF_NB_PCW_CNT, 32u32, info)
+        if slot == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+        blk_w64(reg, slot)
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_KseRegisterShimEx")
+pub fn blk_kse_register_shim_ex(s: u64, d: u64, f: u32, h: u64) -> i32 {
+    let _ = (d, f)
+    if s == 0u64 || h == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } { blk_w64(h, b2_reg_alloc(s)) }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_VslCreateSecureSection")
+pub fn blk_vsl_create_secure_section(h: u64, sz: u64, f: u32) -> i32 {
+    let _ = (sz, f)
+    if h != 0u64 { provide { std.Unsafe } { blk_w64(h, 0u64) } }
+    BLK_STATUS_NOT_SUPPORTED
+}
+
+@export("nb_blk_WmiQueryTraceInformation")
+pub fn blk_wmi_query_trace_information(cls: u32, info: u64, len: u32, req: u64, buf: u64) -> i32 {
+    let _ = (cls, info, len, buf)
+    if req != 0u64 { provide { std.Unsafe } { blk_w32(req, 0u32) } }
+    BLK_STATUS_NOT_SUPPORTED
+}
+
+@export("nb_blk_AlpcInitializeMessageAttribute")
+pub fn blk_alpc_init_msg_attr(mask: u32, buf: u64, sz: u64, req: u64) -> i32 {
+    let _ = (mask, buf, sz)
+    if req != 0u64 { provide { std.Unsafe } { blk_w64(req, 16u64) } }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_CmCallbackGetKeyObjectID")
+pub fn blk_cm_callback_get_key_obj_id(c: u64, obj: u64, id: u64, name: u64) -> i32 {
+    let _ = c
+    if obj == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        if id != 0u64 { blk_w64(id, obj) }
+        if name != 0u64 { blk_w64(name, 0u64) }
+    }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_LdrAccessResource")
+pub fn blk_ldr_access_resource(base: u64, ent: u64, data: u64, sz: u64) -> i32 {
+    let _ = (base, ent)
+    provide { std.Unsafe } {
+        if data != 0u64 { blk_w64(data, 0u64) }
+        if sz != 0u64 { blk_w32(sz, 0u32) }
+    }
+    BLK_STATUS_NOT_FOUND
+}
+
+@export("nb_blk_LdrFindResource_U")
+pub fn blk_ldr_find_resource_u(base: u64, path: u64, lvl: u32, ent: u64) -> i32 {
+    let _ = (base, path, lvl)
+    if ent != 0u64 { provide { std.Unsafe } { blk_w64(ent, 0u64) } }
+    BLK_STATUS_NOT_FOUND
+}
+
+@export("nb_blk_LdrResSearchResource")
+pub fn blk_ldr_res_search_resource(base: u64, path: u64, lvl: u32, f: u32, data: u64, sz: u64, a: u64, b: u64) -> i32 {
+    let _ = (base, path, lvl, f, a, b)
+    provide { std.Unsafe } {
+        if data != 0u64 { blk_w64(data, 0u64) }
+        if sz != 0u64 { blk_w64(sz, 0u64) }
+    }
+    BLK_STATUS_NOT_FOUND
+}
+
+// ---------- Power / PoFx ----------
+@overflow(wrap)
+@export("nb_blk_PoCreatePowerRequest")
+pub fn blk_po_create_power_request(req: u64, dev: u64, ctx: u64) -> i32 {
+    let _ = ctx
+    if req == 0u64 || dev == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } {
+        let slot = blk_reg_slot(BLK_OFF_NB_PWR_REQS, BLK_OFF_NB_PWR_CNT, 32u32, dev)
+        if slot == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+        blk_w64(req, slot)
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_PoRegisterDeviceForIdleDetection")
+pub fn blk_po_reg_dev_idle_detection(dev: u64, cons: u32, perf: u32, state: u32) -> u64 {
+    let _ = (cons, perf, state)
+    if dev == 0u64 { return 0u64 }
+    provide { std.Unsafe, BulkAtm } { nb_pool_alloc(16u64) }
+}
+
+@overflow(wrap)
+@export("nb_blk_PoRegisterSystemState")
+pub fn blk_po_register_system_state(h: u64, flags: u32) -> u64 {
+    let _ = flags
+    if h != 0u64 { return h }
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        let idx = BulkAtm.load_32(b + BLK_OFF_NB_SYS_CNT)
+        loop {
+            if idx >= 32u32 { return 0u64 }
+            let old = BulkAtm.cas_32(b + BLK_OFF_NB_SYS_CNT, idx, idx + 1u32)
+            if old == idx {
+                let slot = b + BLK_OFF_NB_SYS_STATES + idx.to_u64() * 8u64
+                blk_w64(slot, idx.to_u64() + 1u64)
+                return slot
+            }
+            idx = old
+        }
+    }
+}
+
+@export("nb_blk_PoSetDeviceBusyEx")
+pub fn blk_po_set_device_busy_ex(idle: u64) {
+    if idle != 0u64 { provide { std.Unsafe } { blk_w32(idle, 0u32) } }
+}
+
+@overflow(wrap)
+@export("nb_blk_PoDisableSleepStates")
+pub fn blk_po_disable_sleep_states(mask: u32, f: u32, h: u64) -> i32 {
+    let _ = f
+    if h == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } { blk_w64(h, b2_reg_alloc(mask.to_u64())) }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_PoFxRegisterDevice")
+pub fn blk_po_fx_register_device(pdo: u64, info: u64, handle: u64) -> i32 {
+    if pdo == 0u64 || info == 0u64 || handle == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } {
+        let slot = b2_reg_alloc(pdo)
+        blk_w64(handle, slot)
+        if slot != 0u64 { BLK_STATUS_SUCCESS } else { BLK_STATUS_INSUFFICIENT_RESOURCES }
+    }
+}
+
+@export("nb_blk_PoFxRegisterDripsWatchdogCallback")
+pub fn blk_po_fx_reg_drips_watchdog(h: u64, t: u32, cb: u64, ctx: u64) -> i32 {
+    let _ = (t, ctx)
+    if h != 0u64 && cb != 0u64 { BLK_STATUS_SUCCESS } else { BLK_STATUS_INVALID_PARAMETER }
+}
+
+@overflow(wrap)
+@export("nb_blk_PoFxRegisterPrimaryDevice")
+pub fn blk_po_fx_register_primary_device(pdo: u64, f: u32, h: u64) -> i32 {
+    let _ = f
+    if pdo == 0u64 || h == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } {
+        let slot = b2_reg_alloc(pdo)
+        blk_w64(h, slot)
+        if slot != 0u64 { BLK_STATUS_SUCCESS } else { BLK_STATUS_INSUFFICIENT_RESOURCES }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_PoFxStartDevicePowerManagement")
+pub fn blk_po_fx_start_device_pm(h: u64) {
+    if h == 0u64 { return }
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        let _ = BulkAtm.add_32(b + BLK_OFF_B2_POFX_CNT, 1u32)
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_PoRegisterCoalescingCallback")
+pub fn blk_po_reg_coalescing_cb(cb: u64, f: u32, h: u64, ctx: u64) -> i32 {
+    let _ = (f, ctx)
+    if cb == 0u64 || h == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } { blk_w64(h, b2_reg_alloc(cb)) }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_PoRegisterSstNotificationHandler")
+pub fn blk_po_reg_sst_notif(cb: u64, ctx: u64, h: u64) -> i32 {
+    let _ = ctx
+    if cb == 0u64 || h == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } { blk_w64(h, b2_reg_alloc(cb)) }
+    BLK_STATUS_SUCCESS
+}
+
+// ---------- I/O / CSQ / Timers / ShareAccess / WMI ----------
+@overflow(wrap)
+priv fn blk_csq_cancel_impl(irp: u64) needs { std.Unsafe, BulkAtm } {
+    if irp == 0u64 { return }
+    let ctx = blk_r64(irp + 0x90u64)
+    if ctx == 0u64 || blk_r32(ctx) != 2u32 { return }
+    let csq = blk_r64(ctx + 16u64)
+    if csq == 0u64 { return }
+    let b = blk_base()
+    let (sidx, irql_ptr) = blk_irql_slot_acquire(b)
+    blk_w8(irql_ptr, blk_r8(irp + 0x45u64))
+    let _ = BulkAtm.call2(blk_r64(csq + 32u64), csq, irql_ptr)
+    let _ = BulkAtm.call2(blk_r64(csq + 16u64), csq, irp)
+    blk_w64(irp + 0x90u64, 0u64)
+    blk_w64(ctx + 8u64, 0u64)
+    let irql_out = blk_r8(irql_ptr)
+    blk_irql_slot_release(b, sidx)
+    let _ = BulkAtm.call2(blk_r64(csq + 40u64), csq, irql_out.to_u64())
+    let _ = BulkAtm.call2(blk_r64(csq + 48u64), csq, irp)
+}
+
+@overflow(wrap)
+@export("nb_blk_csq_cancel_cb")
+pub fn blk_csq_cancel_cb(dev: u64, irp: u64) {
+    let _ = dev
+    provide { std.Unsafe, BulkAtm } { blk_csq_cancel_impl(irp) }
+}
+
+@export("nb_blk_IoConnectInterrupt")
+pub fn blk_io_connect_interrupt(out: u64, sr: u64, ctx: u64, lock: u64, vec: u32, irql: u8, sirql: u8, mode: u32, share: u8, aff: u64, fp: u8) -> i32 {
+    let _ = (ctx, lock, vec, irql, sirql, mode, share, aff, fp)
+    if out == 0u64 || sr == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(out, 0u64) }
+    BLK_STATUS_NOT_SUPPORTED
+}
+
+@export("nb_blk_IoCreateUnprotectedSymbolicLink")
+pub fn blk_io_create_unprotected_symlink(lnk: u64, tgt: u64) -> i32 {
+    if lnk == 0u64 || tgt == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        if blk_r64(lnk + 8u64) == 0u64 || blk_r64(tgt + 8u64) == 0u64 {
+            return BLK_STATUS_INVALID_PARAMETER
+        }
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_IoCsqInitializeEx")
+pub fn blk_io_csq_init_ex(csq: u64, ins: u64, rem: u64, peek: u64, acq: u64, rel: u64, done: u64) -> i32 {
+    if csq == 0u64 || ins == 0u64 || rem == 0u64 || peek == 0u64 || acq == 0u64 || rel == 0u64 || done == 0u64 {
+        return BLK_STATUS_INVALID_PARAMETER
+    }
+    provide { std.Unsafe } {
+        blk_w32(csq, 3u32)
+        blk_w32(csq + 4u64, 0u32)
+        blk_w64(csq + 8u64, ins)
+        blk_w64(csq + 16u64, rem)
+        blk_w64(csq + 24u64, peek)
+        blk_w64(csq + 32u64, acq)
+        blk_w64(csq + 40u64, rel)
+        blk_w64(csq + 48u64, done)
+        blk_w64(csq + 56u64, 0u64)
+    }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_IoCsqInsertIrpEx")
+pub fn blk_io_csq_insert_irp_ex(csq: u64, irp: u64, ctx: u64, insert_ctx: u64) -> i32 {
+    if csq == 0u64 || irp == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        let (sidx, irql_ptr) = blk_irql_slot_acquire(b)
+        blk_w8(irql_ptr, 0u8)
+        let _ = BulkAtm.call2(blk_r64(csq + 32u64), csq, irql_ptr)
+        if ctx != 0u64 {
+            blk_w32(ctx, 2u32)
+            blk_w32(ctx + 4u64, 0u32)
+            blk_w64(ctx + 8u64, irp)
+            blk_w64(ctx + 16u64, csq)
+            blk_w64(irp + 0x90u64, ctx)
+        }
+        let st = BulkAtm.call3(blk_r64(csq + 8u64), csq, irp, insert_ctx).to_i32()
+        if st < 0i32 {
+            let irql_err = blk_r8(irql_ptr)
+            blk_irql_slot_release(b, sidx)
+            let _ = BulkAtm.call2(blk_r64(csq + 40u64), csq, irql_err.to_u64())
+            return st
+        }
+        let slot = irp + 0x68u64
+        let cancel_cb = BulkAtm.load_64(b + BLK_OFF_CSQ_CANCEL_CB)
+        BulkAtm.store_64(slot, cancel_cb)
+        if blk_r8(irp + 0x44u64) != 0u8 {
+            if BulkAtm.xchg_64(slot, 0u64) != 0u64 {
+                let _ = BulkAtm.call2(blk_r64(csq + 16u64), csq, irp)
+                if ctx != 0u64 { blk_w64(ctx + 8u64, 0u64) }
+                blk_w64(irp + 0x90u64, 0u64)
+                let irql_c = blk_r8(irql_ptr)
+                blk_irql_slot_release(b, sidx)
+                let _ = BulkAtm.call2(blk_r64(csq + 40u64), csq, irql_c.to_u64())
+                let _ = BulkAtm.call2(blk_r64(csq + 48u64), csq, irp)
+                return BLK_STATUS_SUCCESS
+            }
+        }
+        let irql_ok = blk_r8(irql_ptr)
+        blk_irql_slot_release(b, sidx)
+        let _ = BulkAtm.call2(blk_r64(csq + 40u64), csq, irql_ok.to_u64())
+        st
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_IoIncrementKeepAliveCount")
+pub fn blk_io_inc_keepalive(p: u64, fo: u64) -> i32 {
+    let _ = (p, fo)
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        let _ = BulkAtm.add_32(b + BLK_OFF_NB_KEEPALIVE, 1u32)
+    }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_IoDecrementKeepAliveCount")
+pub fn blk_io_dec_keepalive(p: u64, fo: u64) -> i32 {
+    let _ = (p, fo)
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        blk_atomic_dec_saturating_32(b + BLK_OFF_NB_KEEPALIVE)
+    }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_IoEnumerateDeviceObjectList")
+pub fn blk_io_enum_dev_obj_list(drv: u64, list: u64, sz: u32, actual: u64) -> i32 {
+    if drv == 0u64 || actual == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let cnt = 0u32
+        let cur = blk_r64(drv + 0x08u64)
+        while cur != 0u64 && cnt < 64u32 {
+            if list != 0u64 && (cnt + 1u32) * 8u32 <= sz {
+                blk_w64(list + cnt.to_u64() * 8u64, cur)
+            }
+            cnt = cnt + 1u32
+            cur = blk_r64(cur + 0x10u64)
+        }
+        blk_w32(actual, cnt)
+        if cnt * 8u32 <= sz { BLK_STATUS_SUCCESS } else { BLK_STATUS_BUFFER_TOO_SMALL }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_IoGetAffinityInterrupt")
+pub fn blk_io_get_affinity_interrupt(intr: u64, aff: u64) -> i32 {
+    if intr == 0u64 || aff == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        blk_w64(aff, 1u64)
+        blk_w16(aff + 8u64, 0u16)
+        blk_w16(aff + 10u64, 0u16)
+        blk_w16(aff + 12u64, 0u16)
+        blk_w16(aff + 14u64, 0u16)
+    }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_IoGetAttachedDevice")
+pub fn blk_io_get_attached_device(dev: u64) -> u64 {
+    if dev == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let cur = dev
+        let i = 0u32
+        while i < 64u32 {
+            let n = blk_r64(cur + 0x18u64)
+            if n == 0u64 { break }
+            cur = n
+            i = i + 1u32
+        }
+        cur
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_IoInitializeTimer")
+pub fn blk_io_initialize_timer(dev: u64, rtn: u64, ctx: u64) -> i32 {
+    if dev == 0u64 || rtn == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        let i = 0u32
+        while i < 32u32 {
+            let e = b + BLK_OFF_NB_TIMERS + i.to_u64() * 32u64
+            if BulkAtm.cas_8(e + 25u64, 0u8, 1u8) == 0u8 {
+                blk_w64(e, dev)
+                blk_w64(e + 8u64, rtn)
+                blk_w64(e + 16u64, ctx)
+                blk_w8(e + 24u64, 0u8)
+                return BLK_STATUS_SUCCESS
+            }
+            i = i + 1u32
+        }
+        BLK_STATUS_INSUFFICIENT_RESOURCES
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_IoStartTimer")
+pub fn blk_io_start_timer(dev: u64) {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        let i = 0u32
+        while i < 32u32 {
+            let e = b + BLK_OFF_NB_TIMERS + i.to_u64() * 32u64
+            if blk_r8(e + 25u64) != 0u8 && blk_r64(e) == dev { blk_w8(e + 24u64, 1u8) }
+            i = i + 1u32
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_IoStopTimer")
+pub fn blk_io_stop_timer(dev: u64) {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        let i = 0u32
+        while i < 32u32 {
+            let e = b + BLK_OFF_NB_TIMERS + i.to_u64() * 32u64
+            if blk_r8(e + 25u64) != 0u8 && blk_r64(e) == dev { blk_w8(e + 24u64, 0u8) }
+            i = i + 1u32
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_IoIsOperationSynchronous")
+pub fn blk_io_is_operation_sync(irp: u64) -> u8 {
+    if irp == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        if (blk_r32(irp + 0x10u64) & 0x04u32) != 0u32 { 1u8 } else { 0u8 }
+    }
+}
+
+@export("nb_blk_IoQueryDeviceDescription")
+pub fn blk_io_query_dev_desc(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64) -> i32 {
+    let _ = (a, b, c, d, e, f, g, h)
+    BLK_STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+@export("nb_blk_IoReportResourceUsage")
+pub fn blk_io_report_res_usage(cls: u64, drv: u64, dl: u64, dsz: u32, dev: u64, rl: u64, rsz: u32, ovr: u8, conflict: u64) -> i32 {
+    let _ = (cls, drv, dl, dsz, dev, rl, rsz, ovr)
+    if conflict != 0u64 { provide { std.Unsafe } { blk_w8(conflict, 0u8) } }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_IoReportResourceForDetection")
+pub fn blk_io_report_res_detection(drv: u64, dl: u64, dsz: u32, dev: u64, rl: u64, rsz: u32, conflict: u64) -> i32 {
+    let _ = (drv, dl, dsz, dev, rl, rsz)
+    if conflict != 0u64 { provide { std.Unsafe } { blk_w8(conflict, 0u8) } }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_IoSteerInterrupt")
+pub fn blk_io_steer_interrupt(intr: u64, aff: u64, flags: u32) -> i32 {
+    let _ = flags
+    if intr != 0u64 && aff != 0u64 { BLK_STATUS_SUCCESS } else { BLK_STATUS_INVALID_PARAMETER }
+}
+
+@overflow(wrap)
+@export("nb_blk_IoThreadToProcess")
+pub fn blk_io_thread_to_process(thread: u64) -> u64 {
+    if thread == 0u64 { return 0u64 }
+    provide { std.Unsafe } { blk_r64(thread + 0xB8u64) }
+}
+
+@export("nb_blk_IoWMIExecuteMethod")
+pub fn blk_io_wmi_execute_method(blk: u64, inst: u64, mid: u32, in_s: u32, out_s: u64, buf: u64) -> i32 {
+    let _ = (inst, mid, in_s, buf)
+    if blk == 0u64 || out_s == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w32(out_s, 0u32) }
+    BLK_STATUS_NOT_SUPPORTED
+}
+
+@overflow(wrap)
+@export("nb_blk_IoWMIOpenBlock")
+pub fn blk_io_wmi_open_block(guid: u64, access: u32, obj: u64) -> i32 {
+    let _ = access
+    if guid == 0u64 || obj == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } {
+        let slot = blk_reg_slot(BLK_OFF_NB_WMI_BLOCKS, BLK_OFF_NB_WMI_CNT, 32u32, guid)
+        if slot == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+        blk_w64(obj, slot)
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@export("nb_blk_IoWMIQueryAllData")
+pub fn blk_io_wmi_query_all_data(blk: u64, buf_size: u64, buf: u64) -> i32 {
+    let _ = buf
+    if blk == 0u64 || buf_size == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w32(buf_size, 0u32) }
+    BLK_STATUS_BUFFER_TOO_SMALL
+}
+
+@export("nb_blk_IoWMISetNotificationCallback")
+pub fn blk_io_wmi_set_notif_cb(blk: u64, cb: u64, ctx: u64) -> i32 {
+    let _ = ctx
+    if blk != 0u64 && cb != 0u64 { BLK_STATUS_SUCCESS } else { BLK_STATUS_INVALID_PARAMETER }
+}
+
+@export("nb_blk_IoWithinStackLimits")
+pub fn blk_io_within_stack_limits(lo: u64, hi: u64) -> u8 {
+    if lo <= hi { 1u8 } else { 0u8 }
+}
+
+@overflow(wrap)
+@export("nb_blk_IoAllocateController")
+pub fn blk_io_allocate_controller(c: u64, d: u64, r: u64, ctx: u64) {
+    let _ = c
+    if r != 0u64 {
+        provide { std.Unsafe, BulkAtm } {
+            let _ = BulkAtm.call4(r, d, 0u64, 0u64, ctx)
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_IoAllocateIrpEx")
+pub fn blk_io_allocate_irp_ex(pdo: u64, sc: i8, q: u8) -> u64 {
+    let _ = (pdo, q)
+    if sc <= 0i8 { return 0u64 }
+    let sc_u = sc.to_u64()
+    let extra = sc_u * 0x48u64
+    provide { std.Unsafe, BulkAtm } {
+        let p = b2_pool_alloc(0xD0u64 + extra)
+        if p == 0u64 { return 0u64 }
+        blk_w16(p, 6u16)
+        blk_w8(p + 0x42u64, sc.to_u8())
+        blk_w8(p + 0x43u64, (sc + 1i8).to_u8())
+        blk_w64(p + 0xB8u64, p + 0xD0u64 + extra)
+        p
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_IoAllocateSfioStreamIdentifier")
+pub fn blk_io_alloc_sfio_stream_id(fo: u64, len: u32, sig: u64, out: u64) -> u64 {
+    let _ = (fo, sig)
+    if out == 0u64 { return 0u64 }
+    provide { std.Unsafe, BulkAtm } {
+        let p = b2_pool_alloc(len.to_u64())
+        blk_w64(out, p)
+        p
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_IoCheckShareAccess")
+pub fn blk_io_check_share_access(acc: u32, share: u32, fo: u64, sa: u64, upd: u8) -> i32 {
+    let _ = (acc, share, fo)
+    if sa == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    if upd != 0u8 { provide { std.Unsafe } { blk_w32(sa, blk_r32(sa) + 1u32) } }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_IoCleanupIrp")
+pub fn blk_io_cleanup_irp(irp: u64) {
+    if irp != 0u64 { provide { std.Unsafe } { blk_zero(irp, 0xD0u64) } }
+}
+
+@export("nb_blk_IoConvertFileHandleToKernelHandle")
+pub fn blk_io_convert_fh_to_kh(fh: u64, pm: i8, acc: u32, f: u32, kh: u64) -> i32 {
+    let _ = (fh, pm, acc, f)
+    if kh == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(kh, 0u64) }
+    BLK_STATUS_INVALID_HANDLE
+}
+
+@overflow(wrap)
+@export("nb_blk_IoCreateController")
+pub fn blk_io_create_controller(sz: u32) -> u64 {
+    provide { std.Unsafe, BulkAtm } { b2_pool_alloc(32u64 + sz.to_u64()) }
+}
+
+@export("nb_blk_IoCreateFileEx")
+pub fn blk_io_create_file_ex(h: u64, acc: u32, oa: u64, iosb: u64) -> i32 {
+    let _ = (acc, iosb)
+    if h == 0u64 || oa == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(h, 0u64) }
+    BLK_STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+@export("nb_blk_IoGetDeviceDirectory")
+pub fn blk_io_get_device_directory(pdo: u64, dt: u32, f: u32, a: u32, h: u64) -> i32 {
+    let _ = (dt, f, a)
+    if pdo == 0u64 || h == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(h, 0u64) }
+    BLK_STATUS_NOT_FOUND
+}
+
+@export("nb_blk_IoGetDeviceNumaNode")
+pub fn blk_io_get_device_numa_node(pdo: u64, node: u64) -> i32 {
+    if pdo == 0u64 || node == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w16(node, 0u16) }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_IoGetIrpExtraCreateParameter")
+pub fn blk_io_get_irp_ecp(irp: u64, ecp: u64) -> i32 {
+    if irp == 0u64 || ecp == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(ecp, 0u64) }
+    BLK_STATUS_NOT_FOUND
+}
+
+@export("nb_blk_IoPropagateIrpExtension")
+pub fn blk_io_propagate_irp_ext(dst: u64, src: u64, f: u32) -> i32 {
+    let _ = f
+    if dst != 0u64 && src != 0u64 { BLK_STATUS_SUCCESS } else { BLK_STATUS_INVALID_PARAMETER }
+}
+
+@export("nb_blk_IoQueryFileDosDeviceName")
+pub fn blk_io_query_file_dos_dev_name(fo: u64, out: u64) -> i32 {
+    let _ = fo
+    if out == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(out, 0u64) }
+    BLK_STATUS_NOT_FOUND
+}
+
+@overflow(wrap)
+@export("nb_blk_IoRemoveShareAccess")
+pub fn blk_io_remove_share_access(fo: u64, sa: u64) {
+    let _ = fo
+    if sa == 0u64 { return }
+    provide { std.Unsafe } {
+        let c = blk_r32(sa)
+        if c > 0u32 { blk_w32(sa, c - 1u32) }
+    }
+}
+
+@export("nb_blk_IoResolveDependency")
+pub fn blk_io_resolve_dependency(d: u64, f: u32) -> i32 {
+    let _ = f
+    if d != 0u64 { BLK_STATUS_NOT_FOUND } else { BLK_STATUS_INVALID_PARAMETER }
+}
+
+@export("nb_blk_IoSetShareAccess")
+pub fn blk_io_set_share_access(acc: u32, share: u32, fo: u64, sa: u64) {
+    let _ = (acc, share, fo)
+    if sa == 0u64 { return }
+    provide { std.Unsafe } {
+        blk_zero(sa, 28u64)
+        blk_w32(sa, 1u32)
+    }
+}
+
+@export("nb_blk_IoTryQueueWorkItem")
+pub fn blk_io_try_queue_work_item(wi: u64, rtn: u64, qt: u32, ctx: u64) -> u8 {
+    let _ = (qt, ctx)
+    if wi != 0u64 && rtn != 0u64 { 1u8 } else { 0u8 }
+}
+
+// ---------- Kernel (Ke) ----------
+@export("nb_blk_KeAcquireGuardedMutexUnsafe")
+pub fn blk_ke_acq_guarded_mutex_unsafe(m: u64) {
+    if m != 0u64 { provide { std.Unsafe, BulkAtm } { BulkAtm.store_32(m, 0u32) } }
+}
+
+@export("nb_blk_KeReleaseGuardedMutexUnsafe")
+pub fn blk_ke_rel_guarded_mutex_unsafe(m: u64) {
+    if m != 0u64 { provide { std.Unsafe, BulkAtm } { BulkAtm.store_32(m, 1u32) } }
+}
+
+@export("nb_blk_KeConvertCounter")
+pub fn blk_ke_convert_counter(src: u64, dst: u64, err: u64) -> i32 {
+    if dst == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        blk_w64(dst, src)
+        if err != 0u64 { blk_w64(err, 0u64) }
+    }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+priv fn blk_ke_dereg_bc_reason(rec: u64) -> u8 needs { std.Unsafe, BulkAtm } {
+    if rec == 0u64 { return 0u8 }
+    let b = blk_base()
+    let cnt = BulkAtm.load_32(b + BLK_OFF_NB_BC_CNT)
+    let i = 0u32
+    while i < cnt {
+        let slot = b + BLK_OFF_NB_BUGCHECK_CBS + i.to_u64() * 8u64
+        if blk_r64(slot) == rec {
+            let last = cnt - 1u32
+            blk_w64(slot, blk_r64(b + BLK_OFF_NB_BUGCHECK_CBS + last.to_u64() * 8u64))
+            BulkAtm.store_32(b + BLK_OFF_NB_BC_CNT, last)
+            return 1u8
+        }
+        i = i + 1u32
+    }
+    0u8
+}
+
+@overflow(wrap)
+@export("nb_blk_KeDeregisterBugCheckReasonCallback")
+pub fn blk_ke_dereg_bc_reason_cb(rec: u64) -> u8 {
+    provide { std.Unsafe, BulkAtm } { blk_ke_dereg_bc_reason(rec) }
+}
+
+@overflow(wrap)
+@export("nb_blk_KeRegisterBugCheckReasonCallback")
+pub fn blk_ke_reg_bc_reason_cb(rec: u64, routine: u64, reason: u32, comp: u64) -> u8 {
+    let _ = (reason, comp)
+    if rec == 0u64 || routine == 0u64 { return 0u8 }
+    provide { std.Unsafe, BulkAtm } {
+        let slot = blk_reg_slot(BLK_OFF_NB_BUGCHECK_CBS, BLK_OFF_NB_BC_CNT, 32u32, rec)
+        if slot != 0u64 { 1u8 } else { 0u8 }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_KeInitializeApc")
+pub fn blk_ke_initialize_apc(apc: u64, thr: u64, env: u32, kr: u64, rr: u64, nr: u64, mode: i8, ctx: u64) {
+    let _ = env
+    if apc == 0u64 { return }
+    provide { std.Unsafe } {
+        blk_zero(apc, 88u64)
+        blk_w64(apc + 8u64, thr)
+        blk_w64(apc + 32u64, kr)
+        blk_w64(apc + 40u64, rr)
+        blk_w64(apc + 48u64, nr)
+        blk_w64(apc + 56u64, ctx)
+        blk_w8(apc + 81u64, mode.to_u8())
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_KeInsertQueueApc")
+pub fn blk_ke_insert_queue_apc(apc: u64, a1: u64, a2: u64, inc: i32) -> u8 {
+    let _ = inc
+    if apc == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        blk_w64(apc + 64u64, a1)
+        blk_w64(apc + 72u64, a2)
+        blk_w8(apc + 82u64, 1u8)
+    }
+    1u8
+}
+
+@overflow(wrap)
+@export("nb_blk_KePulseEvent")
+pub fn blk_ke_pulse_event(ev: u64, inc: i32, wait: u8) -> i32 {
+    let _ = (inc, wait)
+    if ev == 0u64 { return 0i32 }
+    provide { std.Unsafe } {
+        let p = blk_r32(ev + 4u64).to_i32()
+        blk_w32(ev + 4u64, 0u32)
+        p
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_KeQueryDpcWatchdogInformation")
+pub fn blk_ke_query_dpc_watchdog(info: u64) -> i32 {
+    if info == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        blk_w32(info, 10000u32)
+        blk_w32(info + 4u64, 10000u32)
+        blk_w32(info + 8u64, 60000u32)
+        blk_w32(info + 12u64, 60000u32)
+        blk_w32(info + 16u64, 0u32)
+        blk_w32(info + 20u64, 0u32)
+    }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_KeQueryGroupAffinity")
+pub fn blk_ke_query_group_affinity(grp: u16) -> u64 {
+    if grp == 0u16 { 0xFu64 } else { 0u64 }
+}
+
+@overflow(wrap)
+@export("nb_blk_KeQueryNodeActiveAffinity")
+pub fn blk_ke_query_node_active_affinity(node: u16, aff: u64, cnt: u64) {
+    provide { std.Unsafe } {
+        if aff != 0u64 {
+            blk_w64(aff, if node == 0u16 { 0xFu64 } else { 0u64 })
+            blk_w16(aff + 8u64, 0u16)
+            blk_w16(aff + 10u64, 0u16)
+            blk_w16(aff + 12u64, 0u16)
+            blk_w16(aff + 14u64, 0u16)
+        }
+        if cnt != 0u64 {
+            blk_w16(cnt, if node == 0u16 { 4u16 } else { 0u16 })
+        }
+    }
+}
+
+@export("nb_blk_KeQueryPriorityThread")
+pub fn blk_ke_query_priority_thread(thread: u64) -> i32 {
+    if thread != 0u64 { 8i32 } else { 0i32 }
+}
+
+@export("nb_blk_KeQueryRuntimeThread")
+pub fn blk_ke_query_runtime_thread(t: u64, user_time: u64) -> u32 {
+    let _ = t
+    if user_time != 0u64 { provide { std.Unsafe } { blk_w32(user_time, 0u32) } }
+    0u32
+}
+
+@export("nb_blk_KeQueryTotalCycleTimeThread")
+pub fn blk_ke_query_total_cycle_time_thread(t: u64, cycle: u64) -> u64 {
+    let _ = t
+    if cycle != 0u64 { provide { std.Unsafe } { blk_w64(cycle, 0u64) } }
+    0u64
+}
+
+@overflow(wrap)
+@export("nb_blk_KeRevertToUserAffinityThreadEx")
+pub fn blk_ke_revert_user_affinity_ex(aff: u64) {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        BulkAtm.store_64(b + BLK_OFF_NB_AFF_MASK, if aff != 0u64 { aff } else { 1u64 })
+    }
+}
+
+@export("nb_blk_KeSaveExtendedProcessorState")
+pub fn blk_ke_save_ext_proc_state(mask: u64, save: u64) -> i32 {
+    let _ = mask
+    if save == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_zero(save, 16u64) }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_KeSetActualBasePriorityThread")
+pub fn blk_ke_set_actual_base_prio_thread(thread: u64, prio: i32) -> i32 {
+    let _ = (thread, prio)
+    8i32
+}
+
+@overflow(wrap)
+@export("nb_blk_KeSetBasePriorityThread")
+pub fn blk_ke_set_base_prio_thread(thread: u64, inc: i32) -> i32 {
+    let _ = thread
+    8i32 + inc
+}
+
+@overflow(wrap)
+@export("nb_blk_KeSetSystemAffinityThreadEx")
+pub fn blk_ke_set_sys_affinity_ex(aff: u64) -> u64 {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        let p = b + BLK_OFF_NB_AFF_MASK
+        let old = BulkAtm.load_64(p)
+        if aff != 0u64 { BulkAtm.store_64(p, aff) }
+        old
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_KeSetSystemGroupAffinityThread")
+pub fn blk_ke_set_sys_group_affinity(aff: u64, prev: u64) {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        if prev != 0u64 {
+            blk_w64(prev, BulkAtm.load_64(b + BLK_OFF_NB_AFF_MASK))
+            blk_w16(prev + 8u64, BulkAtm.load_16(b + BLK_OFF_NB_AFF_GRP))
+            blk_w16(prev + 10u64, 0u16)
+            blk_w16(prev + 12u64, 0u16)
+            blk_w16(prev + 14u64, 0u16)
+        }
+        if aff != 0u64 {
+            let m = blk_r64(aff)
+            if m != 0u64 {
+                BulkAtm.store_64(b + BLK_OFF_NB_AFF_MASK, m)
+                BulkAtm.store_16(b + BLK_OFF_NB_AFF_GRP, blk_r16(aff + 8u64))
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_KeSetTargetProcessorDpcEx")
+pub fn blk_ke_set_target_proc_dpc_ex(dpc: u64, pn: u64) -> i32 {
+    if dpc == 0u64 || pn == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let grp = blk_r16(pn)
+        let num = blk_r8(pn + 2u64)
+        if grp != 0u16 || num >= 64u8 { return BLK_STATUS_INVALID_PARAMETER }
+        let old = blk_r32(dpc)
+        blk_w32(dpc, (old & 0xFFFFu32) | (num.to_u32() << 16u32))
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@export("nb_blk_KeTryToAcquireSpinLockAtDpcLevel")
+pub fn blk_ke_try_acq_spinlock_dpc(lock: u64) -> u8 {
+    if lock == 0u64 { return 0u8 }
+    provide { std.Unsafe, BulkAtm } {
+        if BulkAtm.cas_64(lock, 0u64, 1u64) == 0u64 { 1u8 } else { 0u8 }
+    }
+}
+
+@export("nb_blk_KeAcquireSpinLockForDpc")
+pub fn blk_ke_acq_spinlock_dpc(lock: u64) -> u8 {
+    if lock != 0u64 {
+        provide { std.Unsafe, BulkAtm } {
+            while BulkAtm.xchg_64(lock, 1u64) != 0u64 {}
+        }
+    }
+    2u8
+}
+
+@export("nb_blk_KeAddTriageDumpDataBlock")
+pub fn blk_ke_add_triage_dump_block(arr: u64, addr: u64, sz: u64) -> i32 {
+    if arr != 0u64 && addr != 0u64 && sz > 0u64 { BLK_STATUS_SUCCESS } else { BLK_STATUS_INVALID_PARAMETER }
+}
+
+@overflow(wrap)
+@export("nb_blk_KeAllocateCalloutStackEx")
+pub fn blk_ke_alloc_callout_stack_ex(t: u32, n: u32, f: u32, r: u64) -> u64 {
+    let _ = (t, n, f, r)
+    provide { std.Unsafe, BulkAtm } { b2_pool_alloc(4096u64) }
+}
+
+@export("nb_blk_KeCapturePersistentThreadState")
+pub fn blk_ke_capture_persistent_thread_state(ctx: u64, thr: u64, c: u32, p1: u64, p2: u64, p3: u64, p4: u64, buf: u64) {
+    let _ = (ctx, thr, c, p1, p2, p3, p4)
+    if buf != 0u64 { provide { std.Unsafe } { blk_zero(buf, 64u64) } }
+}
+
+@overflow(wrap)
+@export("nb_blk_KeEnterGuardedRegion")
+pub fn blk_ke_enter_guarded_region() {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        let _ = BulkAtm.add_32(b + BLK_OFF_B2_GUARDED_DEPTH, 1u32)
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_KeLeaveGuardedRegion")
+pub fn blk_ke_leave_guarded_region() {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        blk_atomic_dec_saturating_32(b + BLK_OFF_B2_GUARDED_DEPTH)
+    }
+}
+
+@export("nb_blk_KeInitializeTriageDumpDataArray")
+pub fn blk_ke_init_triage_dump_array(arr: u64, sz: u32) -> i32 {
+    if arr == 0u64 || sz < 32u32 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        blk_zero(arr, 32u64)
+        blk_w32(arr, sz)
+    }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_KeQueryLogicalProcessorRelationship")
+pub fn blk_ke_query_logical_proc_rel(pn: u64, rel: u32, buf: u64, len: u64) -> i32 {
+    let _ = (pn, rel, buf)
+    if len == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w32(len, 0u32) }
+    BLK_STATUS_NOT_SUPPORTED
+}
+
+@overflow(wrap)
+@export("nb_blk_KeRevertToUserAffinityThread")
+pub fn blk_ke_revert_user_affinity() {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        BulkAtm.store_64(b + BLK_OFF_B2_AFF_MASK, 1u64)
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_KeSetSystemAffinityThread")
+pub fn blk_ke_set_sys_affinity(m: u64) {
+    if m == 0u64 { return }
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        BulkAtm.store_64(b + BLK_OFF_B2_AFF_MASK, m)
+    }
+}
+
+@export("nb_blk_KeSweepLocalCaches")
+pub fn blk_ke_sweep_local_caches() {
+    provide { BulkAtm } { BulkAtm.fence() }
+}
+
+// ---------- Memory Manager / MDL (Mm) ----------
+@overflow(wrap)
+priv fn blk_mm_create_mdl(buf: u64, base_va: u64, len: u64) -> u64 needs { std.Unsafe, BulkAtm } {
+    let off = (base_va & 0xFFFu64).to_u32()
+    let pages = (off.to_u64() + len + 0xFFFu64) >> 12u64
+    let m = buf
+    if m == 0u64 {
+        let b = blk_base()
+        let i = 0u32
+        while i < 64u32 {
+            if BulkAtm.cas_8(b + BLK_OFF_NB_MDL_USED + i.to_u64(), 0u8, 1u8) == 0u8 {
+                m = b + BLK_OFF_NB_MDLS + i.to_u64() * 48u64
+                break
+            }
+            i = i + 1u32
+        }
+    }
+    if m == 0u64 { return 0u64 }
+    blk_zero(m, 48u64)
+    blk_w16(m + 8u64, (48u64 + pages * 8u64).to_u16())
+    blk_w64(m + 32u64, base_va & 0xFFFFFFFFFFFFF000u64)
+    blk_w32(m + 40u64, len.to_u32())
+    blk_w32(m + 44u64, off)
+    m
+}
+
+@overflow(wrap)
+@export("nb_blk_MmAllocateContiguousMemory")
+pub fn blk_mm_alloc_contig(n: u64) -> u64 {
+    provide { std.Unsafe, BulkAtm } { nb_pool_alloc(n) }
+}
+
+@overflow(wrap)
+@export("nb_blk_MmAllocatePagesForMdl")
+pub fn blk_mm_alloc_pages_for_mdl(lo: i64, hi: i64, skip: i64, total: u64) -> u64 {
+    let _ = (lo, hi, skip)
+    provide { std.Unsafe, BulkAtm } {
+        let mem = nb_pool_alloc(total)
+        if mem == 0u64 { return 0u64 }
+        blk_mm_create_mdl(0u64, mem, total)
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_MmCreateMdl")
+pub fn blk_mm_create_mdl_exp(buf: u64, base_va: u64, len: u64) -> u64 {
+    provide { std.Unsafe, BulkAtm } { blk_mm_create_mdl(buf, base_va, len) }
+}
+
+@overflow(wrap)
+@export("nb_blk_MmFreePagesFromMdl")
+pub fn blk_mm_free_pages_from_mdl(mdl: u64) {
+    if mdl != 0u64 { provide { std.Unsafe } { blk_w16(mdl + 10u64, 0u16) } }
+}
+
+@overflow(wrap)
+@export("nb_blk_MmGetPhysicalMemoryRanges")
+pub fn blk_mm_get_phys_mem_ranges() -> u64 {
+    provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_PHYS_RANGES }
+}
+
+@overflow(wrap)
+@export("nb_blk_MmLockPagableSectionByHandle")
+pub fn blk_mm_lock_pagable_section(h: u64) {
+    let _ = h
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        let _ = BulkAtm.add_32(b + BLK_OFF_NB_PAGE_LOCK_CNT, 1u32)
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_MmMapLockedPagesWithReservedMapping")
+pub fn blk_mm_map_locked_reserved(tag: u64, ptag: u32, mdl: u64, ct: u32) -> u64 {
+    let _ = (ptag, ct)
+    if tag == 0u64 || mdl == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let va = blk_r64(mdl + 32u64) + blk_r32(mdl + 44u64).to_u64()
+        blk_w64(mdl + 24u64, va)
+        blk_w16(mdl + 10u64, blk_r16(mdl + 10u64) | 1u16)
+        va
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_MmMapMdl")
+pub fn blk_mm_map_mdl(mdl: u64, prot: u32, cb: u64, ctx: u64) -> i32 {
+    let _ = (prot, cb, ctx)
+    if mdl == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let va = blk_r64(mdl + 32u64) + blk_r32(mdl + 44u64).to_u64()
+        blk_w64(mdl + 24u64, va)
+        blk_w16(mdl + 10u64, blk_r16(mdl + 10u64) | 1u16)
+    }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_MmMapMemoryDumpMdl")
+pub fn blk_mm_map_mem_dump_mdl(mdl: u64) -> u64 {
+    if mdl == 0u64 { return 0u64 }
+    provide { std.Unsafe } { blk_r64(mdl + 32u64) + blk_r32(mdl + 44u64).to_u64() }
+}
+
+@export("nb_blk_MmAllocateMdlForIoSpace")
+pub fn blk_mm_alloc_mdl_io_space(rng: u64, cnt: u32, mdl: u64) -> i32 {
+    let _ = (rng, cnt)
+    if mdl == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(mdl, 0u64) }
+    BLK_STATUS_NOT_SUPPORTED
+}
+
+@export("nb_blk_MmLoadSystemImage")
+pub fn blk_mm_load_sys_image(fn_p: u64, p: u64, bn: u64, f: u32, sec: u64, base_p: u64) -> i32 {
+    let _ = (fn_p, p, bn, f)
+    provide { std.Unsafe } {
+        if sec != 0u64 { blk_w64(sec, 0u64) }
+        if base_p != 0u64 { blk_w64(base_p, 0u64) }
+    }
+    BLK_STATUS_NOT_SUPPORTED
+}
+
+@export("nb_blk_MmMapViewOfSection")
+pub fn blk_mm_map_view_of_section(sec: u64, p: u64, base_p: u64, zb: u64, cs: u64, off: u64, vs: u64, inh: u32, at: u32, prot: u32) -> i32 {
+    let _ = (sec, p, zb, cs, off, vs, inh, at, prot)
+    if base_p != 0u64 { provide { std.Unsafe } { blk_w64(base_p, 0u64) } }
+    BLK_STATUS_NOT_SUPPORTED
+}
+
+@export("nb_blk_MmUnmapViewOfSection")
+pub fn blk_mm_unmap_view_of_section(p: u64, base_p: u64) -> i32 {
+    let _ = p
+    if base_p != 0u64 { BLK_STATUS_SUCCESS } else { BLK_STATUS_INVALID_PARAMETER }
+}
+
+// ---------- Nt / Ob / Ps / Se ----------
+@export("nb_blk_NtCreateEvent")
+pub fn blk_nt_create_event(h: u64, a: u32, oa: u64, et: u32, init: u8) -> i32 {
+    let _ = (a, oa, et, init)
+    if h == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(h, 0u64) }
+    BLK_STATUS_NOT_SUPPORTED
+}
+
+@export("nb_blk_NtQueryInformationProcess")
+pub fn blk_nt_query_info_process(h: u64, cls: u32, buf: u64, len: u32, ret: u64) -> i32 {
+    let _ = (h, cls, buf, len)
+    if ret != 0u64 { provide { std.Unsafe } { blk_w32(ret, 0u32) } }
+    BLK_STATUS_INVALID_HANDLE
+}
+
+@export("nb_blk_NtQuerySystemInformation")
+pub fn blk_nt_query_sys_info(cls: u32, buf: u64, len: u32, ret: u64) -> i32 {
+    let _ = (cls, buf, len)
+    if ret != 0u64 { provide { std.Unsafe } { blk_w32(ret, 0u32) } }
+    BLK_STATUS_NOT_SUPPORTED
+}
+
+@export("nb_blk_NtSetSecurityObject")
+pub fn blk_nt_set_security_object(h: u64, si: u32, sd: u64) -> i32 {
+    let _ = si
+    if h == 0u64 { return BLK_STATUS_INVALID_HANDLE }
+    if sd != 0u64 { BLK_STATUS_INVALID_HANDLE } else { BLK_STATUS_INVALID_PARAMETER }
+}
+
+@export("nb_blk_ObDuplicateObject")
+pub fn blk_ob_duplicate_object(sp: u64, sh: u64, tp: u64, th: u64, acc: u32, ha: u32, opts: u32, pm: i8) -> i32 {
+    let _ = (sp, sh, tp, acc, ha, opts, pm)
+    if th == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(th, 0u64) }
+    BLK_STATUS_INVALID_HANDLE
+}
+
+@overflow(wrap)
+@export("nb_blk_ObRegisterCallbacks")
+pub fn blk_ob_register_callbacks(reg: u64, h: u64) -> i32 {
+    if reg == 0u64 || h == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } { blk_w64(h, b2_reg_alloc(reg)) }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_PsGetProcessImageFileName")
+pub fn blk_ps_get_proc_image_name(p: u64) -> u64 {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        if p != 0u64 { b + BLK_OFF_STR_SYSTEM } else { b + BLK_OFF_STR_EMPTY }
+    }
+}
+
+@export("nb_blk_PsGetSiloContainerId")
+pub fn blk_ps_get_silo_container_id(s: u64, g: u64) -> i32 {
+    let _ = s
+    if g == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_zero(g, 16u64) }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_PsLookupById")
+pub fn blk_ps_lookup_by_id(id: u64, out: u64) -> i32 {
+    let _ = id
+    if out == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(out, 0u64) }
+    BLK_STATUS_NOT_FOUND
+}
+
+@export("nb_blk_PsReferenceImpersonationToken")
+pub fn blk_ps_ref_impersonation_token(t: u64, cp: u64, eff: u64, lvl: u64) -> u64 {
+    let _ = t
+    provide { std.Unsafe } {
+        if cp != 0u64 { blk_w8(cp, 0u8) }
+        if eff != 0u64 { blk_w8(eff, 0u8) }
+        if lvl != 0u64 { blk_w32(lvl, 0u32) }
+    }
+    0u64
+}
+
+@overflow(wrap)
+@export("nb_blk_PsSetCreateProcessNotifyRoutine")
+pub fn blk_ps_set_create_proc_notify(rtn: u64, remove: u8) -> i32 {
+    if rtn == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        if remove != 0u8 {
+            let cnt = BulkAtm.load_32(b + BLK_OFF_NB_PROC_CNT)
+            let i = 0u32
+            while i < cnt {
+                let slot = b + BLK_OFF_NB_PROC_NOTIFS + i.to_u64() * 8u64
+                if blk_r64(slot) == rtn {
+                    let last = cnt - 1u32
+                    blk_w64(slot, blk_r64(b + BLK_OFF_NB_PROC_NOTIFS + last.to_u64() * 8u64))
+                    BulkAtm.store_32(b + BLK_OFF_NB_PROC_CNT, last)
+                    return BLK_STATUS_SUCCESS
+                }
+                i = i + 1u32
+            }
+            return BLK_STATUS_INVALID_PARAMETER
+        }
+        let slot = blk_reg_slot(BLK_OFF_NB_PROC_NOTIFS, BLK_OFF_NB_PROC_CNT, 32u32, rtn)
+        if slot != 0u64 { BLK_STATUS_SUCCESS } else { BLK_STATUS_INSUFFICIENT_RESOURCES }
+    }
+}
+
+@export("nb_blk_PsQueryProcessAttributesByToken")
+pub fn blk_ps_query_proc_attrs_by_token(tok: u64, a: u64, b: u64) -> i32 {
+    let _ = tok
+    provide { std.Unsafe } {
+        if a != 0u64 { blk_w8(a, 0u8) }
+        if b != 0u64 { blk_w8(b, 0u8) }
+    }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_SeCaptureSubjectContextEx")
+pub fn blk_se_capture_subject_ctx_ex(t: u64, p: u64, sc: u64) {
+    let _ = (t, p)
+    if sc != 0u64 { provide { std.Unsafe } { blk_zero(sc, 32u64) } }
+}
+
+@export("nb_blk_SeConvertStringSDToSD")
+pub fn blk_se_convert_str_sd_to_sd(s: u64, rev: u32, sd: u64, sz: u64) -> i32 {
+    let _ = (s, rev)
+    if sd == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        blk_w64(sd, 0u64)
+        if sz != 0u64 { blk_w32(sz, 0u32) }
+    }
+    BLK_STATUS_NOT_SUPPORTED
+}
+
+@export("nb_blk_SeDeassignSecurity")
+pub fn blk_se_deassign_security(sd: u64) -> i32 {
+    if sd != 0u64 { provide { std.Unsafe } { blk_w64(sd, 0u64) } }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_SeQuerySessionIdToken")
+pub fn blk_se_query_session_id_token(tok: u64, sid: u64) -> i32 {
+    let _ = tok
+    if sid == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w32(sid, 0u32) }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_SeValidSecurityDescriptor")
+pub fn blk_se_valid_sd(len: u32, sd: u64) -> u8 {
+    if sd == 0u64 || len < 20u32 { return 0u8 }
+    provide { std.Unsafe } {
+        if blk_r8(sd) == 1u8 { 1u8 } else { 0u8 }
+    }
+}
+
+@export("nb_blk_SeAccessCheckFromStateEx")
+pub fn blk_se_access_check_state_ex(sd: u64, as_p: u64, sc: u64, da: u32, pa: u32, priv_p: u64, gm: u64, pm: i8, ga: u64, st: u64) -> u8 {
+    let _ = (sd, as_p, sc, pa, priv_p, gm, pm)
+    provide { std.Unsafe } {
+        if ga != 0u64 { blk_w32(ga, da) }
+        if st != 0u64 { blk_w32(st, 0u32) }
+    }
+    1u8
+}
+
+@export("nb_blk_SeAccessCheckWithHint")
+pub fn blk_se_access_check_hint(sd: u64, f: u32, sc: u64, sl: u8, da: u32, pa: u32, gm: u64, pm: i8, ga: u64, st: u64) -> u8 {
+    let _ = (sd, f, sc, sl, pa, gm, pm)
+    provide { std.Unsafe } {
+        if ga != 0u64 { blk_w32(ga, da) }
+        if st != 0u64 { blk_w32(st, 0u32) }
+    }
+    1u8
+}
+
+@export("nb_blk_SeAssignSecurityEx")
+pub fn blk_se_assign_security_ex(p: u64, c: u64, n: u64, ot: u64, d: u8, a: u32, sc: u64, gm: u64, pt: u32) -> i32 {
+    let _ = (p, ot, d, a, sc, gm, pt)
+    if n == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(n, c) }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_SeCompareSigningLevels")
+pub fn blk_se_compare_signing_levels(a: u8, b: u8) -> u8 {
+    if a >= b { 1u8 } else { 0u8 }
+}
+
+@export("nb_blk_SeCreateClientSecurityFromSubjectContext")
+pub fn blk_se_create_client_sec_from_sc(sc: u64, sq: u64, r: u8, cs: u64) -> i32 {
+    let _ = r
+    if sc == 0u64 || sq == 0u64 || cs == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_zero(cs, 32u64) }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_SeGetLinkedToken")
+pub fn blk_se_get_linked_token(t: u64, out: u64) -> i32 {
+    let _ = t
+    if out == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(out, 0u64) }
+    BLK_STATUS_NOT_FOUND
+}
+
+@export("nb_blk_SeLocateProcessImageName")
+pub fn blk_se_locate_proc_image_name(p: u64, out: u64) -> i32 {
+    let _ = p
+    if out == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(out, 0u64) }
+    BLK_STATUS_NOT_FOUND
+}
+
+@export("nb_blk_SeQuerySecurityAttributesToken")
+pub fn blk_se_query_sec_attrs_token(t: u64, n: u64, c: u32, buf: u64, l: u32, r: u64) -> i32 {
+    let _ = (t, n, c, buf, l)
+    if r != 0u64 { provide { std.Unsafe } { blk_w32(r, 0u32) } }
+    BLK_STATUS_NOT_FOUND
+}
+
+// ---------- RTL: Access / ACL / Security Descriptors ----------
+@overflow(wrap)
+priv fn blk_rtl_add_allowed_ace_ex(acl: u64, rev: u32, flags: u32, mask: u32, sid: u64) -> i32 needs { std.Unsafe } {
+    if acl == 0u64 || sid == 0u64 || (rev != 2u32 && rev != 4u32) {
+        return BLK_STATUS_INVALID_PARAMETER
+    }
+    let sid_rev = blk_r8(sid)
+    let sub_cnt = blk_r8(sid + 1u64)
+    if sid_rev != 1u8 || sub_cnt > 15u8 { return BLK_STATUS_INVALID_PARAMETER }
+    let slen = 8u32 + 4u32 * sub_cnt.to_u32()
+    let asz = blk_r16(acl + 2u64).to_u32()
+    let cnt = blk_r16(acl + 4u64)
+    let off = 8u32
+    let i = 0u16
+    while i < cnt {
+        let esz = blk_r16(acl + off.to_u64() + 2u64).to_u32()
+        if esz < 4u32 || off + esz > asz { return BLK_STATUS_INVALID_ACL }
+        off = off + esz
+        i = i + 1u16
+    }
+    let ace_sz = 8u32 + slen
+    if off + ace_sz > asz { return BLK_STATUS_BUFFER_TOO_SMALL }
+    let dst = acl + off.to_u64()
+    blk_w8(dst, 0u8)
+    blk_w8(dst + 1u64, flags.to_u8())
+    blk_w16(dst + 2u64, ace_sz.to_u16())
+    blk_w32(dst + 4u64, mask)
+    blk_copy(dst + 8u64, sid, slen.to_u64())
+    blk_w16(acl + 4u64, cnt + 1u16)
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlAddAccessAllowedAceEx")
+pub fn blk_rtl_add_access_allowed_ace_ex(acl: u64, rev: u32, flags: u32, mask: u32, sid: u64) -> i32 {
+    provide { std.Unsafe } { blk_rtl_add_allowed_ace_ex(acl, rev, flags, mask, sid) }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlAddMandatoryAce")
+pub fn blk_rtl_add_mandatory_ace(acl: u64, rev: u32, flags: u32, pol: u32, ace_type: u32, sid: u64) -> i32 {
+    let _ = ace_type
+    provide { std.Unsafe } {
+        let st = blk_rtl_add_allowed_ace_ex(acl, rev, flags, pol, sid)
+        if st == 0i32 {
+            let cnt = blk_r16(acl + 4u64)
+            let off = 8u32
+            let i = 0u16
+            while i + 1u16 < cnt {
+                off = off + blk_r16(acl + off.to_u64() + 2u64).to_u32()
+                i = i + 1u16
+            }
+            blk_w8(acl + off.to_u64(), 0x11u8)  // SYSTEM_MANDATORY_LABEL_ACE_TYPE
+        }
+        st
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlAddAce")
+pub fn blk_rtl_add_ace(acl: u64, rev: u32, start: u32, list: u64, len: u32) -> i32 {
+    let _ = (rev, start)
+    if acl == 0u64 || list == 0u64 || len == 0u32 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let asz = blk_r16(acl + 2u64).to_u32()
+        if 8u32 + len > asz { return BLK_STATUS_BUFFER_TOO_SMALL }
+        blk_copy(acl + 8u64, list, len.to_u64())
+        blk_w16(acl + 4u64, blk_r16(acl + 4u64) + 1u16)
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlGetAce")
+pub fn blk_rtl_get_ace(acl: u64, idx: u32, ace: u64) -> i32 {
+    if acl == 0u64 || ace == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        if idx >= blk_r16(acl + 4u64).to_u32() { return BLK_STATUS_INVALID_PARAMETER }
+        let off = 8u32
+        let asz = blk_r16(acl + 2u64).to_u32()
+        let i = 0u32
+        while i < idx {
+            let sz = blk_r16(acl + off.to_u64() + 2u64).to_u32()
+            if sz < 4u32 || off + sz > asz { return BLK_STATUS_INVALID_PARAMETER }
+            off = off + sz
+            i = i + 1u32
+        }
+        blk_w64(ace, acl + off.to_u64())
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@export("nb_blk_RtlGetAcesBufferSize")
+pub fn blk_rtl_get_aces_buf_size(acl: u64, sz: u64) -> i32 {
+    if acl == 0u64 || sz == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w32(sz, blk_r16(acl + 2u64).to_u32()) }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_RtlAreAllAccessesGranted")
+pub fn blk_rtl_are_all_accesses_granted(g: u32, d: u32) -> u8 {
+    if (g & d) == d { 1u8 } else { 0u8 }
+}
+
+@export("nb_blk_RtlAreAnyAccessesGranted")
+pub fn blk_rtl_are_any_accesses_granted(g: u32, d: u32) -> u8 {
+    if (g & d) != 0u32 { 1u8 } else { 0u8 }
+}
+
+@export("nb_blk_RtlGetControlSecurityDescriptor")
+pub fn blk_rtl_get_control_sd(sd: u64, ctrl: u64, rev: u64) -> i32 {
+    if sd == 0u64 || ctrl == 0u64 || rev == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        blk_w32(rev, blk_r8(sd).to_u32())
+        blk_w16(ctrl, blk_r16(sd + 2u64))
+    }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_RtlValidRelativeSecurityDescriptor")
+pub fn blk_rtl_valid_relative_sd(sd: u64, len: u32, info: u32) -> u8 {
+    let _ = info
+    if sd == 0u64 || len < 20u32 { return 0u8 }
+    provide { std.Unsafe } {
+        if blk_r8(sd) == 1u8 && (blk_r16(sd + 2u64) & 0x8000u16) != 0u16 { 1u8 } else { 0u8 }
+    }
+}
+
+@export("nb_blk_RtlSelfRelativeToAbsoluteSD")
+pub fn blk_rtl_self_rel_to_abs_sd(r: u64, a: u64, a_sz: u64, d: u64, ds: u64, sc: u64, ss: u64, ow: u64, os: u64, gr: u64, gs: u64) -> i32 {
+    let _ = (d, sc, ow, gr)
+    if r == 0u64 || a_sz == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        if blk_r8(r) != 1u8 { return BLK_STATUS_INVALID_PARAMETER }
+        if blk_r32(a_sz) < 40u32 || a == 0u64 {
+            blk_w32(a_sz, 40u32)
+            return BLK_STATUS_BUFFER_TOO_SMALL
+        }
+        blk_zero(a, 40u64)
+        blk_w8(a, 1u8)
+        blk_w32(a_sz, 40u32)
+        if ds != 0u64 { blk_w32(ds, 0u32) }
+        if ss != 0u64 { blk_w32(ss, 0u32) }
+        if os != 0u64 { blk_w32(os, 0u32) }
+        if gs != 0u64 { blk_w32(gs, 0u32) }
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@export("nb_blk_RtlCapabilityCheck")
+pub fn blk_rtl_capability_check(t: u64, c: u64, has: u64) -> i32 {
+    let _ = t
+    if c == 0u64 || has == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w8(has, 0u8) }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_RtlCheckTokenMembershipEx")
+pub fn blk_rtl_check_token_membership_ex(t: u64, s: u64, f: u32, m: u64) -> i32 {
+    let _ = (t, f)
+    if s == 0u64 || m == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w8(m, 0u8) }
+    BLK_STATUS_SUCCESS
+}
+
+// ---------- RTL: Trees (AVL / RB / Splay / GenericTable) ----------
+@overflow(wrap)
+@export("nb_blk_RtlAvlInsertNodeEx")
+pub fn blk_rtl_avl_insert_node_ex(root: u64, parent: u64, right: u8, node: u64) {
+    if root == 0u64 || node == 0u64 { return }
+    provide { std.Unsafe } {
+        blk_w64(node, parent)
+        blk_w64(node + 8u64, 0u64)
+        blk_w64(node + 16u64, 0u64)
+        blk_w64(node + 24u64, 0u64)
+        if parent == 0u64 {
+            blk_w64(root, node)
+            return
+        }
+        if right != 0u8 { blk_w64(parent + 16u64, node) } else { blk_w64(parent + 8u64, node) }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlAvlRemoveNode")
+pub fn blk_rtl_avl_remove_node(root: u64, node: u64) {
+    if root == 0u64 || node == 0u64 { return }
+    provide { std.Unsafe } {
+        let left = blk_r64(node + 8u64)
+        let repl = if left != 0u64 { left } else { blk_r64(node + 16u64) }
+        let par = blk_r64(node)
+        if par == 0u64 {
+            blk_w64(root, repl)
+            if repl != 0u64 { blk_w64(repl, 0u64) }
+            return
+        }
+        if blk_r64(par + 8u64) == node { blk_w64(par + 8u64, repl) } else { blk_w64(par + 16u64, repl) }
+        if repl != 0u64 { blk_w64(repl, par) }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlRbInsertNodeEx")
+pub fn blk_rtl_rb_insert_node_ex(root: u64, parent: u64, right: u8, node: u64) {
+    if root == 0u64 || node == 0u64 { return }
+    provide { std.Unsafe } {
+        blk_w64(node, 0u64)
+        blk_w64(node + 8u64, 0u64)
+        blk_w64(node + 16u64, parent)
+        if parent == 0u64 {
+            blk_w64(root, node)
+            return
+        }
+        if right != 0u8 { blk_w64(parent + 8u64, node) } else { blk_w64(parent, node) }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlRbRemoveNode")
+pub fn blk_rtl_rb_remove_node(root: u64, node: u64) {
+    if root == 0u64 || node == 0u64 { return }
+    provide { std.Unsafe } {
+        let p = blk_r64(node + 16u64) & 0xFFFFFFFFFFFFFFFEu64
+        let left = blk_r64(node)
+        let repl = if left != 0u64 { left } else { blk_r64(node + 8u64) }
+        if p == 0u64 {
+            blk_w64(root, repl)
+            if repl != 0u64 { blk_w64(repl + 16u64, 0u64) }
+            return
+        }
+        if blk_r64(p) == node { blk_w64(p, repl) } else { blk_w64(p + 8u64, repl) }
+        if repl != 0u64 { blk_w64(repl + 16u64, p) }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlRbReplaceNode")
+pub fn blk_rtl_rb_replace_node(root: u64, old_n: u64, new_n: u64) {
+    if root == 0u64 || old_n == 0u64 || new_n == 0u64 { return }
+    provide { std.Unsafe } {
+        let n_left = blk_r64(old_n)
+        let n_right = blk_r64(old_n + 8u64)
+        let n_pv = blk_r64(old_n + 16u64)
+        blk_w64(new_n, n_left)
+        blk_w64(new_n + 8u64, n_right)
+        blk_w64(new_n + 16u64, n_pv)
+        let p = n_pv & 0xFFFFFFFFFFFFFFFEu64
+        if p == 0u64 {
+            blk_w64(root, new_n)
+        } else if blk_r64(p) == old_n {
+            blk_w64(p, new_n)
+        } else {
+            blk_w64(p + 8u64, new_n)
+        }
+        if n_left != 0u64 { blk_w64(n_left + 16u64, new_n) }
+        if n_right != 0u64 { blk_w64(n_right + 16u64, new_n) }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlDelete")
+pub fn blk_rtl_delete(l: u64) -> u64 {
+    if l == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let left = blk_r64(l + 8u64)
+        if left != 0u64 { left } else { blk_r64(l + 16u64) }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlInitializeGenericTable")
+pub fn blk_rtl_init_generic_table(t: u64, cmp: u64, alloc: u64, free_fn: u64, ctx: u64) {
+    if t == 0u64 { return }
+    provide { std.Unsafe } {
+        blk_zero(t, 48u64)
+        blk_w64(t + 8u64, cmp)
+        blk_w64(t + 16u64, alloc)
+        blk_w64(t + 24u64, free_fn)
+        blk_w64(t + 32u64, ctx)
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlInsertElementGenericTable")
+pub fn blk_rtl_insert_elem_generic_table(t: u64, buf: u64, sz: u32, new_e: u64) -> u64 {
+    if t == 0u64 || buf == 0u64 { return 0u64 }
+    provide { std.Unsafe, BulkAtm } {
+        let alloc_fn = blk_r64(t + 16u64)
+        if alloc_fn == 0u64 { return 0u64 }
+        let m = BulkAtm.call2(alloc_fn, t, sz.to_u64())
+        if m == 0u64 { return 0u64 }
+        blk_copy(m, buf, sz.to_u64())
+        blk_w32(t + 40u64, blk_r32(t + 40u64) + 1u32)
+        if new_e != 0u64 { blk_w8(new_e, 1u8) }
+        m
+    }
+}
+
+@export("nb_blk_RtlIsGenericTableEmptyAvl")
+pub fn blk_rtl_is_generic_table_empty_avl(t: u64) -> u8 {
+    if t == 0u64 { return 1u8 }
+    provide { std.Unsafe } {
+        if blk_r32(t + 40u64) == 0u32 { 1u8 } else { 0u8 }
+    }
+}
+
+@export("nb_blk_RtlLookupElementGenericTableFullAvl")
+pub fn blk_rtl_lookup_elem_generic_full_avl(t: u64, buf: u64, np: u64, res: u64) -> u64 {
+    let _ = (t, buf)
+    provide { std.Unsafe } {
+        if np != 0u64 { blk_w64(np, 0u64) }
+        if res != 0u64 { blk_w32(res, 0u32) }
+    }
+    0u64
+}
+
+@export("nb_blk_RtlNumberGenericTableElementsAvl")
+pub fn blk_rtl_num_generic_table_elems_avl(t: u64) -> u32 {
+    if t == 0u64 { return 0u32 }
+    provide { std.Unsafe } { blk_r32(t + 40u64) }
+}
+
+// ---------- RTL: HashTable ----------
+@overflow(wrap)
+@export("nb_blk_RtlCreateHashTable")
+pub fn blk_rtl_create_hash_table(ht_out: u64, shift: u32, flags: u32) -> u8 {
+    let _ = shift
+    if ht_out == 0u64 { return 0u8 }
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        let idx = BulkAtm.load_32(b + BLK_OFF_B2_HASH_USED)
+        loop {
+            if idx >= 16u32 { return 0u8 }
+            let old = BulkAtm.cas_32(b + BLK_OFF_B2_HASH_USED, idx, idx + 1u32)
+            if old == idx {
+                let t = b2_pool_alloc(32u64)
+                if t == 0u64 { return 0u8 }
+                let dir = b + BLK_OFF_B2_HASH_BUCKETS + idx.to_u64() * 1024u64
+                let i = 0u64
+                while i < 64u64 {
+                    let h = dir + i * 16u64
+                    blk_w64(h, h)
+                    blk_w64(h + 8u64, h)
+                    i = i + 1u64
+                }
+                blk_w32(t, flags)
+                blk_w32(t + 4u64, 64u32)
+                blk_w64(t + 24u64, dir)
+                blk_w64(ht_out, t)
+                return 1u8
+            }
+            idx = old
+        }
+    }
+}
+
+@export("nb_blk_RtlDeleteHashTable")
+pub fn blk_rtl_delete_hash_table(ht: u64) {
+    if ht == 0u64 { return }
+    provide { std.Unsafe } {
+        blk_w32(ht + 8u64, 0u32)
+        blk_w64(ht + 24u64, 0u64)
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlInitEnumerationHashTable")
+pub fn blk_rtl_init_enum_hash_table(ht: u64, ctx: u64) -> u8 {
+    if ht == 0u64 || ctx == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        let dir = blk_r64(ht + 24u64)
+        if dir == 0u64 { return 0u8 }
+        blk_zero(ctx, 24u64)
+        blk_w64(ctx, dir)
+        blk_w64(ctx + 8u64, dir)
+        blk_w32(ctx + 16u64, 0u32)
+        1u8
+    }
+}
+
+@export("nb_blk_RtlEndEnumerationHashTable")
+pub fn blk_rtl_end_enum_hash_table(ht: u64, ctx: u64) {
+    let _ = ht
+    if ctx != 0u64 { provide { std.Unsafe } { blk_zero(ctx, 24u64) } }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlEnumerateEntryHashTable")
+pub fn blk_rtl_enum_entry_hash_table(ht: u64, ctx: u64) -> u64 {
+    if ht == 0u64 || ctx == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let dir = blk_r64(ht + 24u64)
+        if dir == 0u64 { return 0u64 }
+        let tsz = blk_r32(ht + 4u64)
+        let bidx = blk_r32(ctx + 16u64)
+        while bidx < tsz {
+            let h = dir + bidx.to_u64() * 16u64
+            let n = blk_r64(blk_r64(ctx + 8u64))
+            if n != 0u64 && n != h {
+                blk_w64(ctx + 8u64, n)
+                blk_w32(ctx + 16u64, bidx)
+                return n
+            }
+            bidx = bidx + 1u32
+            blk_w32(ctx + 16u64, bidx)
+            if bidx < tsz {
+                let nh = dir + bidx.to_u64() * 16u64
+                blk_w64(ctx, nh)
+                blk_w64(ctx + 8u64, nh)
+            }
+        }
+        0u64
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlGetNextEntryHashTable")
+pub fn blk_rtl_get_next_entry_hash_table(ht: u64, ctx: u64) -> u64 {
+    if ht == 0u64 || ctx == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let ch = blk_r64(ctx)
+        let pe = blk_r64(ctx + 8u64)
+        if ch == 0u64 || pe == 0u64 { return 0u64 }
+        let c = blk_r64(pe)
+        if c == 0u64 || c == ch { return 0u64 }
+        let sig = blk_r64(c + 16u64)
+        c = blk_r64(c)
+        while c != 0u64 && c != ch {
+            if blk_r64(c + 16u64) == sig {
+                blk_w64(ctx + 8u64, blk_r64(c + 8u64))
+                return c
+            }
+            c = blk_r64(c)
+        }
+        0u64
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlInsertEntryHashTable")
+pub fn blk_rtl_insert_entry_hash_table(ht: u64, e: u64, sig: u64, ctx: u64) -> u8 {
+    let _ = ctx
+    if ht == 0u64 || e == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        let dir = blk_r64(ht + 24u64)
+        let tsz = blk_r32(ht + 4u64)
+        if dir == 0u64 || tsz == 0u32 { return 0u8 }
+        let bi = sig % tsz.to_u64()
+        let h = dir + bi * 16u64
+        let old_f = blk_r64(h)
+        blk_w64(e + 16u64, sig)
+        blk_w64(e, old_f)
+        blk_w64(e + 8u64, h)
+        blk_w64(old_f + 8u64, e)
+        blk_w64(h, e)
+        blk_w32(ht + 8u64, blk_r32(ht + 8u64) + 1u32)
+        1u8
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlLookupEntryHashTable")
+pub fn blk_rtl_lookup_entry_hash_table(ht: u64, sig: u64, ctx: u64) -> u64 {
+    if ht == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let dir = blk_r64(ht + 24u64)
+        let tsz = blk_r32(ht + 4u64)
+        if dir == 0u64 || tsz == 0u32 { return 0u64 }
+        let bi = sig % tsz.to_u64()
+        let h = dir + bi * 16u64
+        if ctx != 0u64 {
+            blk_w64(ctx, h)
+            blk_w64(ctx + 8u64, h)
+            blk_w32(ctx + 16u64, bi.to_u32())
+        }
+        let c = blk_r64(h)
+        while c != 0u64 && c != h {
+            if blk_r64(c + 16u64) == sig {
+                if ctx != 0u64 { blk_w64(ctx + 8u64, blk_r64(c + 8u64)) }
+                return c
+            }
+            c = blk_r64(c)
+        }
+        0u64
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlRemoveEntryHashTable")
+pub fn blk_rtl_remove_entry_hash_table(ht: u64, e: u64, ctx: u64) -> u8 {
+    let _ = ctx
+    if ht == 0u64 || e == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        let flink = blk_r64(e)
+        let blink = blk_r64(e + 8u64)
+        if flink == 0u64 || blink == 0u64 { return 0u8 }
+        blk_w64(blink, flink)
+        blk_w64(flink + 8u64, blink)
+        let cnt = blk_r32(ht + 8u64)
+        if cnt > 0u32 { blk_w32(ht + 8u64, cnt - 1u32) }
+        1u8
+    }
+}
+
+// ---------- RTL: Misc / Bitmap / CmRes / NVMem / PE / GUID / Strings ----------
+@overflow(wrap)
+@export("nb_blk_RtlCopyLuidAndAttributesArray")
+pub fn blk_rtl_copy_luid_attrs(cnt: u32, src: u64, dst: u64) {
+    if src != 0u64 && dst != 0u64 && cnt != 0u32 {
+        provide { std.Unsafe } { blk_copy(dst, src, cnt.to_u64() * 12u64) }
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlFormatCurrentUserKeyPath")
+pub fn blk_rtl_format_cur_user_key_path(out: u64) -> i32 {
+    if out == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        let len = 46u64  // 23 UTF-16 chars * 2
+        let dst = nb_str_alloc(len + 2u64)
+        if dst == 0u64 { return BLK_STATUS_NO_MEMORY }
+        blk_copy(dst, b + BLK_OFF_USER_KEY_PATH, len + 2u64)
+        blk_w16(out, len.to_u16())
+        blk_w16(out + 2u64, (len + 2u64).to_u16())
+        blk_w32(out + 4u64, 0u32)
+        blk_w64(out + 8u64, dst)
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@export("nb_blk_RtlFreeOemString")
+pub fn blk_rtl_free_oem_string(s: u64) {
+    if s == 0u64 { return }
+    provide { std.Unsafe } {
+        blk_w16(s, 0u16)
+        blk_w16(s + 2u64, 0u16)
+        blk_w64(s + 8u64, 0u64)
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlGenerateClass5Guid")
+pub fn blk_rtl_gen_class5_guid(ns: u64, data: u64, len: u32, out: u64) -> i32 {
+    if ns == 0u64 || out == 0u64 || (len > 0u32 && data == 0u64) {
+        return BLK_STATUS_INVALID_PARAMETER
+    }
+    provide { std.Unsafe } {
+        let h1 = 0xCBF29CE484222325u64
+        let h2 = 0x84222325CBF29CE4u64
+        let prime = 0x100000001B3u64
+        let i = 0u64
+        while i < 16u64 {
+            let nb = blk_r8(ns + i)
+            h1 = (h1 ^ nb.to_u64()) * prime
+            h2 = (h2 ^ (nb + 17u8).to_u64()) * prime
+            i = i + 1u64
+        }
+        let j = 0u32
+        while j < len {
+            let db = blk_r8(data + j.to_u64()).to_u64()
+            h1 = (h1 ^ db) * prime
+            h2 = (h2 ^ db) * prime
+            j = j + 1u32
+        }
+        let k = 0u64
+        while k < 8u64 {
+            let sh = k * 8u64
+            blk_w8(out + k, (h1 >> sh).to_u8())
+            blk_w8(out + 8u64 + k, (h2 >> sh).to_u8())
+            k = k + 1u64
+        }
+        blk_w8(out + 7u64, (blk_r8(out + 7u64) & 0x0Fu8) | 0x50u8)
+        blk_w8(out + 8u64, (blk_r8(out + 8u64) & 0x3Fu8) | 0x80u8)
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@export("nb_blk_RtlGetCallersAddress")
+pub fn blk_rtl_get_callers_addr(a: u64, b: u64) {
+    provide { std.Unsafe } {
+        if a != 0u64 { blk_w64(a, 0u64) }
+        if b != 0u64 { blk_w64(b, 0u64) }
+    }
+}
+
+@export("nb_blk_RtlGetDefaultCodePage")
+pub fn blk_rtl_get_default_code_page(ansi: u64, oem: u64) {
+    provide { std.Unsafe } {
+        if ansi != 0u64 { blk_w16(ansi, 1252u16) }
+        if oem != 0u64 { blk_w16(oem, 437u16) }
+    }
+}
+
+@export("nb_blk_RtlGetEnabledExtendedFeatures")
+pub fn blk_rtl_get_enabled_ext_features(mask: u64) -> u64 {
+    mask & 0x03u64
+}
+
+@export("nb_blk_RtlGetNtProductType")
+pub fn blk_rtl_get_nt_product_type(pt: u64) -> u8 {
+    if pt != 0u64 { provide { std.Unsafe } { blk_w32(pt, 1u32) } }
+    1u8
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlGetNtSystemRoot")
+pub fn blk_rtl_get_nt_sys_root() -> u64 {
+    provide { std.Unsafe, BulkAtm } { blk_base() + BLK_OFF_NT_SYS_ROOT }
+}
+
+@overflow(wrap)
+priv fn blk_image_nt_header(base_p: u64) -> u64 needs { std.Unsafe } {
+    if base_p == 0u64 || blk_r16(base_p) != 0x5A4Du16 { return 0u64 }
+    let lfa = blk_r32(base_p + 0x3Cu64).to_u64()
+    if blk_r32(base_p + lfa) != 0x00004550u32 { return 0u64 }
+    base_p + lfa
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlImageNtHeader")
+pub fn blk_rtl_image_nt_header(base_p: u64) -> u64 {
+    provide { std.Unsafe } { blk_image_nt_header(base_p) }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlImageDirectoryEntryToData")
+pub fn blk_rtl_image_dir_entry_to_data(base_p: u64, mapped: u8, idx: u16, size: u64) -> u64 {
+    let _ = mapped
+    provide { std.Unsafe } {
+        let nt = blk_image_nt_header(base_p)
+        if nt == 0u64 { return 0u64 }
+        let opt = nt + 24u64
+        if blk_r16(opt) != 0x020Bu16 { return 0u64 }
+        let n = blk_r32(opt + 108u64)
+        if idx.to_u32() >= n { return 0u64 }
+        let off = 112u64 + idx.to_u64() * 8u64
+        let rva = blk_r32(opt + off)
+        let sz = blk_r32(opt + off + 4u64)
+        if size != 0u64 { blk_w32(size, sz) }
+        if rva != 0u32 { base_p + rva.to_u64() } else { 0u64 }
+    }
+}
+
+@overflow(wrap)
+priv fn blk_fmt_u64_to_utf16(val: u64, radix: u32, upper: bool, buf: u64, cnt: u64) -> (i32, u64) needs { std.Unsafe } {
+    if buf == 0u64 || cnt == 0u64 || radix < 2u32 || radix > 36u32 {
+        return (BLK_EINVAL, 0u64)
+    }
+    let tmp: [u8; 68] = [0u8; 68]
+    let n = 0u64
+    let v = val
+    let r = radix.to_u64()
+    if v == 0u64 {
+        tmp[0] = 48u8
+        n = 1u64
+    } else {
+        while v != 0u64 && n < 68u64 {
+            let d = (v % r).to_u8()
+            tmp[n] = if d < 10u8 { 48u8 + d } else if upper { 55u8 + d } else { 87u8 + d }
+            v = v / r
+            n = n + 1u64
+        }
+    }
+    if n + 1u64 > cnt {
+        blk_w16(buf, 0u16)
+        return (BLK_ERANGE, 0u64)
+    }
+    let i = 0u64
+    while i < n {
+        blk_w16(buf + i * 2u64, tmp[n - 1u64 - i].to_u16())
+        i = i + 1u64
+    }
+    blk_w16(buf + n * 2u64, 0u16)
+    (0i32, n)
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlInt64ToUnicodeString")
+pub fn blk_rtl_int64_to_unicode_str(val: u64, base_in: u32, s: u64) -> i32 {
+    if s == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let dst = blk_r64(s + 8u64)
+        if dst == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+        let radix = if base_in == 0u32 { 10u32 } else { base_in }
+        if radix != 2u32 && radix != 8u32 && radix != 10u32 && radix != 16u32 {
+            return BLK_STATUS_INVALID_PARAMETER
+        }
+        let max_len = blk_r16(s + 2u64).to_u64()
+        let (rc, n) = blk_fmt_u64_to_utf16(val, radix, true, dst, max_len / 2u64)
+        if rc != 0i32 { return BLK_STATUS_BUFFER_TOO_SMALL }
+        blk_w16(s, (n * 2u64).to_u16())
+        BLK_STATUS_SUCCESS
+    }
+}
+
+// ---------- RTL: IPv4 / IPv6 format & parse helpers ----------
+@overflow(wrap)
+priv fn blk_ipv4_fmt(addr: u64, out: [u8; 24]) -> (u64, [u8; 24]) needs { std.Unsafe } {
+    let b = out
+    let pos = 0u64
+    let i = 0u64
+    while i < 4u64 {
+        let v = blk_r8(addr + i)
+        if v >= 100u8 {
+            b[pos] = 48u8 + v / 100u8
+            let r = v % 100u8
+            b[pos + 1u64] = 48u8 + r / 10u8
+            b[pos + 2u64] = 48u8 + r % 10u8
+            pos = pos + 3u64
+        } else if v >= 10u8 {
+            b[pos] = 48u8 + v / 10u8
+            b[pos + 1u64] = 48u8 + v % 10u8
+            pos = pos + 2u64
+        } else {
+            b[pos] = 48u8 + v
+            pos = pos + 1u64
+        }
+        if i < 3u64 {
+            b[pos] = 46u8  // '.'
+            pos = pos + 1u64
+        }
+        i = i + 1u64
+    }
+    b[pos] = 0u8
+    (pos, b)
+}
+
+@overflow(wrap)
+priv fn blk_ipv6_fmt(addr: u64, out: [u8; 48]) -> (u64, [u8; 48]) needs { std.Unsafe } {
+    let b = out
+    let pos = 0u64
+    let i = 0u64
+    while i < 8u64 {
+        let w = (blk_r8(addr + i * 2u64).to_u32() << 8u32) | blk_r8(addr + i * 2u64 + 1u64).to_u32()
+        let started = false
+        let sh = 12i32
+        while sh >= 0i32 {
+            let d = ((w >> sh.to_u32()) & 0xFu32).to_u8()
+            if d != 0u8 || started || sh == 0i32 {
+                b[pos] = if d < 10u8 { 48u8 + d } else { 87u8 + d }
+                pos = pos + 1u64
+                started = true
+            }
+            sh = sh - 4i32
+        }
+        if i < 7u64 {
+            b[pos] = 58u8  // ':'
+            pos = pos + 1u64
+        }
+        i = i + 1u64
+    }
+    b[pos] = 0u8
+    (pos, b)
+}
+
+@overflow(wrap)
+priv fn blk_hex_digit(c: u32) -> i32 {
+    if c >= 48u32 && c <= 57u32 { return (c - 48u32).to_i32() }
+    if c >= 97u32 && c <= 102u32 { return (c - 87u32).to_i32() }
+    if c >= 65u32 && c <= 70u32 { return (c - 55u32).to_i32() }
+    -1i32
+}
+
+@overflow(wrap)
+priv fn blk_parse_u32_octet(p: u64, stride: u64) -> (bool, u32, u64) needs { std.Unsafe } {
+    let cur = p
+    let v = 0u32
+    let digs = 0u32
+    loop {
+        let ch = if stride == 2u64 { blk_r16(cur).to_u32() } else { blk_r8(cur).to_u32() }
+        if ch < 48u32 || ch > 57u32 { break }
+        v = v * 10u32 + (ch - 48u32)
+        if v > 255u32 { return (false, 0u32, cur) }
+        cur = cur + stride
+        digs = digs + 1u32
+    }
+    if digs == 0u32 { return (false, 0u32, cur) }
+    (true, v, cur)
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlIpv4AddressToStringA")
+pub fn blk_rtl_ipv4_to_str_a(addr: u64, s: u64) -> u64 {
+    if addr == 0u64 || s == 0u64 { return s }
+    provide { std.Unsafe } {
+        let tmp: [u8; 24] = [0u8; 24]
+        let (n, buf) = blk_ipv4_fmt(addr, tmp)
+        let i = 0u64
+        while i <= n { blk_w8(s + i, buf[i]); i = i + 1u64 }
+        s + n
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlIpv4AddressToStringW")
+pub fn blk_rtl_ipv4_to_str_w(addr: u64, s: u64) -> u64 {
+    if addr == 0u64 || s == 0u64 { return s }
+    provide { std.Unsafe } {
+        let tmp: [u8; 24] = [0u8; 24]
+        let (n, buf) = blk_ipv4_fmt(addr, tmp)
+        let i = 0u64
+        while i <= n { blk_w16(s + i * 2u64, buf[i].to_u16()); i = i + 1u64 }
+        s + n * 2u64
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlIpv4AddressToStringExA")
+pub fn blk_rtl_ipv4_to_str_ex_a(addr: u64, port: u16, s: u64, len: u64) -> i32 {
+    let _ = port
+    if addr == 0u64 || s == 0u64 || len == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        if blk_r32(len) < 16u32 { return BLK_STATUS_INVALID_PARAMETER }
+        let tmp: [u8; 24] = [0u8; 24]
+        let (n, buf) = blk_ipv4_fmt(addr, tmp)
+        let i = 0u64
+        while i <= n { blk_w8(s + i, buf[i]); i = i + 1u64 }
+        blk_w32(len, (n + 1u64).to_u32())
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlIpv4AddressToStringExW")
+pub fn blk_rtl_ipv4_to_str_ex_w(addr: u64, port: u16, s: u64, len: u64) -> i32 {
+    let _ = port
+    if addr == 0u64 || s == 0u64 || len == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        if blk_r32(len) < 16u32 { return BLK_STATUS_INVALID_PARAMETER }
+        let tmp: [u8; 24] = [0u8; 24]
+        let (n, buf) = blk_ipv4_fmt(addr, tmp)
+        let i = 0u64
+        while i <= n { blk_w16(s + i * 2u64, buf[i].to_u16()); i = i + 1u64 }
+        blk_w32(len, (n + 1u64).to_u32())
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+priv fn blk_ipv4_str_to_addr(s: u64, stride: u64, term: u64, addr: u64) -> i32 needs { std.Unsafe } {
+    if s == 0u64 || addr == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    let p = s
+    let i = 0u64
+    while i < 4u64 {
+        let (ok, val, next_p) = blk_parse_u32_octet(p, stride)
+        p = next_p
+        if !ok {
+            if term != 0u64 { blk_w64(term, p) }
+            return BLK_STATUS_INVALID_PARAMETER
+        }
+        blk_w8(addr + i, val.to_u8())
+        if i < 3u64 {
+            let ch = if stride == 2u64 { blk_r16(p).to_u32() } else { blk_r8(p).to_u32() }
+            if ch != 46u32 {
+                if term != 0u64 { blk_w64(term, p) }
+                return BLK_STATUS_INVALID_PARAMETER
+            }
+            p = p + stride
+        }
+        i = i + 1u64
+    }
+    if term != 0u64 { blk_w64(term, p) }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlIpv4StringToAddressA")
+pub fn blk_rtl_ipv4_str_to_addr_a(s: u64, strict: u8, term: u64, addr: u64) -> i32 {
+    let _ = strict
+    provide { std.Unsafe } { blk_ipv4_str_to_addr(s, 1u64, term, addr) }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlIpv4StringToAddressW")
+pub fn blk_rtl_ipv4_str_to_addr_w(s: u64, strict: u8, term: u64, addr: u64) -> i32 {
+    let _ = strict
+    provide { std.Unsafe } { blk_ipv4_str_to_addr(s, 2u64, term, addr) }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlIpv6AddressToStringA")
+pub fn blk_rtl_ipv6_to_str_a(a: u64, s: u64) -> u64 {
+    if a == 0u64 || s == 0u64 { return s }
+    provide { std.Unsafe } {
+        let tmp: [u8; 48] = [0u8; 48]
+        let (n, buf) = blk_ipv6_fmt(a, tmp)
+        let i = 0u64
+        while i <= n { blk_w8(s + i, buf[i]); i = i + 1u64 }
+        s + n
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlIpv6AddressToStringW")
+pub fn blk_rtl_ipv6_to_str_w(a: u64, s: u64) -> u64 {
+    if a == 0u64 || s == 0u64 { return s }
+    provide { std.Unsafe } {
+        let tmp: [u8; 48] = [0u8; 48]
+        let (n, buf) = blk_ipv6_fmt(a, tmp)
+        let i = 0u64
+        while i <= n { blk_w16(s + i * 2u64, buf[i].to_u16()); i = i + 1u64 }
+        s + n * 2u64
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlIpv6AddressToStringExA")
+pub fn blk_rtl_ipv6_to_str_ex_a(a: u64, sid: u32, port: u16, s: u64, len: u64) -> i32 {
+    let _ = (sid, port)
+    if a == 0u64 || s == 0u64 || len == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        if blk_r32(len) < 40u32 { return BLK_STATUS_INVALID_PARAMETER }
+        let tmp: [u8; 48] = [0u8; 48]
+        let (n, buf) = blk_ipv6_fmt(a, tmp)
+        let i = 0u64
+        while i <= n { blk_w8(s + i, buf[i]); i = i + 1u64 }
+        blk_w32(len, (n + 1u64).to_u32())
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlIpv6AddressToStringExW")
+pub fn blk_rtl_ipv6_to_str_ex_w(a: u64, sid: u32, port: u16, s: u64, len: u64) -> i32 {
+    let _ = (sid, port)
+    if a == 0u64 || s == 0u64 || len == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        if blk_r32(len) < 40u32 { return BLK_STATUS_INVALID_PARAMETER }
+        let tmp: [u8; 48] = [0u8; 48]
+        let (n, buf) = blk_ipv6_fmt(a, tmp)
+        let i = 0u64
+        while i <= n { blk_w16(s + i * 2u64, buf[i].to_u16()); i = i + 1u64 }
+        blk_w32(len, (n + 1u64).to_u32())
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+priv fn blk_ipv6_parse_ascii(s: u64, term: u64, out: u64) -> i32 needs { std.Unsafe } {
+    if s == 0u64 || out == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    let words: [u16; 8] = [0u16; 8]
+    let nw = 0i32
+    let dbl = -1i32
+    let p = s
+    if blk_r8(p) == 58u8 && blk_r8(p + 1u64) == 58u8 {
+        dbl = 0i32
+        p = p + 2u64
+    }
+    while nw < 8i32 && blk_r8(p) != 0u8 {
+        let ch = blk_r8(p)
+        if ch == 58u8 {
+            if dbl >= 0i32 { break }
+            dbl = nw
+            p = p + 1u64
+            continue
+        }
+        if blk_hex_digit(ch.to_u32()) < 0i32 { break }
+        let v = 0u32
+        loop {
+            let d = blk_hex_digit(blk_r8(p).to_u32())
+            if d < 0i32 { break }
+            v = (v << 4u32) | d.to_u32()
+            p = p + 1u64
+            if v > 0xFFFFu32 { return BLK_STATUS_INVALID_PARAMETER }
+        }
+        words[nw.to_u64()] = v.to_u16()
+        nw = nw + 1i32
+        if blk_r8(p) == 58u8 {
+            p = p + 1u64
+            if blk_r8(p) == 58u8 {
+                if dbl >= 0i32 { return BLK_STATUS_INVALID_PARAMETER }
+                dbl = nw
+                p = p + 1u64
+            }
+        } else {
+            break
+        }
+    }
+    if dbl >= 0i32 {
+        let tail = nw - dbl
+        let dst = 8i32 - tail
+        let i = tail - 1i32
+        while i >= 0i32 {
+            words[(dst + i).to_u64()] = words[(dbl + i).to_u64()]
+            i = i - 1i32
+        }
+        let j = dbl
+        while j < dst {
+            words[j.to_u64()] = 0u16
+            j = j + 1i32
+        }
+    } else if nw != 8i32 {
+        if term != 0u64 { blk_w64(term, p) }
+        return BLK_STATUS_INVALID_PARAMETER
+    }
+    let k = 0u64
+    while k < 8u64 {
+        let w = words[k]
+        blk_w8(out + k * 2u64, (w >> 8u16).to_u8())
+        blk_w8(out + k * 2u64 + 1u64, (w & 0xFFu16).to_u8())
+        k = k + 1u64
+    }
+    if term != 0u64 { blk_w64(term, p) }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlIpv6StringToAddressA")
+pub fn blk_rtl_ipv6_str_to_addr_a(s: u64, term: u64, out: u64) -> i32 {
+    provide { std.Unsafe } { blk_ipv6_parse_ascii(s, term, out) }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlIpv6StringToAddressW")
+pub fn blk_rtl_ipv6_str_to_addr_w(s: u64, term: u64, out: u64) -> i32 {
+    if s == 0u64 || out == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let words: [u16; 8] = [0u16; 8]
+        let nw = 0i32
+        let dbl = -1i32
+        let p = s
+        let limit = s + 63u64 * 2u64
+        if blk_r16(p) == 58u16 && blk_r16(p + 2u64) == 58u16 {
+            dbl = 0i32
+            p = p + 4u64
+        }
+        while nw < 8i32 && p < limit {
+            let ch = blk_r16(p)
+            if ch == 0u16 || ch >= 128u16 { break }
+            if ch == 58u16 {
+                if dbl >= 0i32 { break }
+                dbl = nw
+                p = p + 2u64
+                continue
+            }
+            if blk_hex_digit(ch.to_u32()) < 0i32 { break }
+            let v = 0u32
+            while p < limit {
+                let c2 = blk_r16(p)
+                if c2 >= 128u16 { break }
+                let d = blk_hex_digit(c2.to_u32())
+                if d < 0i32 { break }
+                v = (v << 4u32) | d.to_u32()
+                p = p + 2u64
+                if v > 0xFFFFu32 { return BLK_STATUS_INVALID_PARAMETER }
+            }
+            words[nw.to_u64()] = v.to_u16()
+            nw = nw + 1i32
+            if p < limit && blk_r16(p) == 58u16 {
+                p = p + 2u64
+                if p < limit && blk_r16(p) == 58u16 {
+                    if dbl >= 0i32 { return BLK_STATUS_INVALID_PARAMETER }
+                    dbl = nw
+                    p = p + 2u64
+                }
+            } else {
+                break
+            }
+        }
+        if dbl >= 0i32 {
+            let tail = nw - dbl
+            let dst = 8i32 - tail
+            let i = tail - 1i32
+            while i >= 0i32 {
+                words[(dst + i).to_u64()] = words[(dbl + i).to_u64()]
+                i = i - 1i32
+            }
+            let j = dbl
+            while j < dst {
+                words[j.to_u64()] = 0u16
+                j = j + 1i32
+            }
+        } else if nw != 8i32 {
+            if term != 0u64 { blk_w64(term, p) }
+            return BLK_STATUS_INVALID_PARAMETER
+        }
+        let k = 0u64
+        while k < 8u64 {
+            let w = words[k]
+            blk_w8(out + k * 2u64, (w >> 8u16).to_u8())
+            blk_w8(out + k * 2u64 + 1u64, (w & 0xFFu16).to_u8())
+            k = k + 1u64
+        }
+        if term != 0u64 { blk_w64(term, p) }
+        BLK_STATUS_SUCCESS
+    }
+}
+
+// ---------- RTL: String / Unicode / OEM / Codepage ----------
+@overflow(wrap)
+@export("nb_blk_RtlMultiByteToUnicodeN")
+pub fn blk_rtl_mb_to_unicode_n(uni: u64, max_b: u32, out_b: u64, mb: u64, mb_b: u32) -> i32 {
+    if uni == 0u64 || mb == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let max_c = max_b / 2u32
+        let n = if mb_b < max_c { mb_b } else { max_c }
+        let i = 0u32
+        while i < n {
+            blk_w16(uni + i.to_u64() * 2u64, blk_r8(mb + i.to_u64()).to_u16())
+            i = i + 1u32
+        }
+        if out_b != 0u64 { blk_w32(out_b, n * 2u32) }
+    }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_RtlUnicodeToMultiByteSize")
+pub fn blk_rtl_unicode_to_mb_size(out_b: u64, u: u64, ub: u32) -> i32 {
+    let _ = u
+    if out_b == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w32(out_b, ub / 2u32) }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlUnicodeToOemN")
+pub fn blk_rtl_unicode_to_oem_n(o: u64, max_b: u32, ob: u64, u: u64, ub: u32) -> i32 {
+    if o == 0u64 || u == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let c = ub / 2u32
+        let n = if c < max_b { c } else { max_b }
+        let i = 0u32
+        while i < n {
+            let ch = blk_r16(u + i.to_u64() * 2u64)
+            blk_w8(o + i.to_u64(), if ch <= 0xFFu16 { ch.to_u8() } else { 63u8 })
+            i = i + 1u32
+        }
+        if ob != 0u64 { blk_w32(ob, n) }
+    }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlAppendStringToString")
+pub fn blk_rtl_append_str_to_str(d: u64, s: u64) -> i32 {
+    if d == 0u64 || s == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let dl = blk_r16(d).to_u32()
+        let dm = blk_r16(d + 2u64).to_u32()
+        let sl = blk_r16(s).to_u32()
+        if dl + sl > dm { return BLK_STATUS_BUFFER_TOO_SMALL }
+        blk_copy(blk_r64(d + 8u64) + dl.to_u64(), blk_r64(s + 8u64), sl.to_u64())
+        blk_w16(d, (dl + sl).to_u16())
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlDowncaseUnicodeString")
+pub fn blk_rtl_downcase_unicode_str(d: u64, s: u64, alloc: u8) -> i32 {
+    if d == 0u64 || s == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } {
+        let slen = blk_r16(s)
+        let c = (slen / 2u16).to_u64()
+        let dst = if alloc != 0u8 { b2_str_alloc(slen.to_u64() + 2u64) } else { blk_r64(d + 8u64) }
+        if dst == 0u64 || (alloc == 0u8 && blk_r16(d + 2u64) < slen) {
+            return BLK_STATUS_BUFFER_TOO_SMALL
+        }
+        let src = blk_r64(s + 8u64)
+        let i = 0u64
+        while i < c {
+            let ch = blk_r16(src + i * 2u64)
+            let lo = if ch >= 65u16 && ch <= 90u16 { ch + 32u16 } else { ch }
+            blk_w16(dst + i * 2u64, lo)
+            i = i + 1u64
+        }
+        blk_w64(d + 8u64, dst)
+        blk_w16(d, slen)
+        if alloc != 0u8 { blk_w16(d + 2u64, slen + 2u16) }
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlOemStringToUnicodeString")
+pub fn blk_rtl_oem_str_to_unicode_str(d: u64, s: u64, alloc: u8) -> i32 {
+    if d == 0u64 || s == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } {
+        let n = blk_r16(s)
+        let dst = if alloc != 0u8 { b2_str_alloc((n.to_u64() + 1u64) * 2u64) } else { blk_r64(d + 8u64) }
+        if dst == 0u64 || (alloc == 0u8 && blk_r16(d + 2u64) < n * 2u16) {
+            return BLK_STATUS_BUFFER_TOO_SMALL
+        }
+        let src = blk_r64(s + 8u64)
+        let i = 0u64
+        while i < n.to_u64() {
+            blk_w16(dst + i * 2u64, blk_r8(src + i).to_u16())
+            i = i + 1u64
+        }
+        blk_w64(d + 8u64, dst)
+        blk_w16(d, n * 2u16)
+        if alloc != 0u8 { blk_w16(d + 2u64, (n + 1u16) * 2u16) }
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlUpcaseUnicodeStringToOemString")
+pub fn blk_rtl_upcase_unicode_to_oem_str(d: u64, s: u64, alloc: u8) -> i32 {
+    if d == 0u64 || s == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, BulkAtm } {
+        let c = blk_r16(s) / 2u16
+        let dst = if alloc != 0u8 { b2_str_alloc(c.to_u64() + 1u64) } else { blk_r64(d + 8u64) }
+        if dst == 0u64 || (alloc == 0u8 && blk_r16(d + 2u64) < c) {
+            return BLK_STATUS_BUFFER_TOO_SMALL
+        }
+        let src = blk_r64(s + 8u64)
+        let i = 0u64
+        while i < c.to_u64() {
+            let ch = blk_r16(src + i * 2u64)
+            let up = if ch >= 97u16 && ch <= 122u16 { ch - 32u16 } else { ch }
+            blk_w8(dst + i, if up <= 0xFFu16 { up.to_u8() } else { 63u8 })
+            i = i + 1u64
+        }
+        blk_w64(d + 8u64, dst)
+        blk_w16(d, c)
+        if alloc != 0u8 { blk_w16(d + 2u64, c + 1u16) }
+        BLK_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlFindUnicodeSubstring")
+pub fn blk_rtl_find_unicode_substr(hay: u64, nd: u64, ci: u8) -> u64 {
+    if hay == 0u64 || nd == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let hb = blk_r64(hay + 8u64)
+        let nb = blk_r64(nd + 8u64)
+        if hb == 0u64 || nb == 0u64 { return 0u64 }
+        let hl = (blk_r16(hay) / 2u16).to_u64()
+        let nl = (blk_r16(nd) / 2u16).to_u64()
+        if nl == 0u64 { return hb }
+        if nl > hl { return 0u64 }
+        let i = 0u64
+        while i + nl <= hl {
+            let j = 0u64
+            while j < nl {
+                let a = blk_r16(hb + (i + j) * 2u64)
+                let b = blk_r16(nb + j * 2u64)
+                if ci != 0u8 {
+                    if a >= 65u16 && a <= 90u16 { a = a + 32u16 }
+                    if b >= 65u16 && b <= 90u16 { b = b + 32u16 }
+                }
+                if a != b { break }
+                j = j + 1u64
+            }
+            if j == nl { return hb + i * 2u64 }
+            i = i + 1u64
+        }
+        0u64
+    }
+}
+
+@export("nb_blk_RtlIsNameLegalDOS8Dot3")
+pub fn blk_rtl_is_name_legal_dos83(n: u64, o: u64, sp: u64) -> u8 {
+    let _ = o
+    if sp != 0u64 { provide { std.Unsafe } { blk_w8(sp, 0u8) } }
+    if n == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        let len = blk_r16(n)
+        if len == 0u16 || len > 24u16 { 0u8 } else { 1u8 }
+    }
+}
+
+// ---------- RTL: NTSTATUS / Bitmap / CmRes / NVMem / Random / Misc ----------
+@export("nb_blk_RtlNtStatusToDosError")
+pub fn blk_rtl_ntstatus_to_dos_error(st: i32) -> u32 {
+    match st.to_u32() {
+        0x00000000u32 => 0u32,
+        0xC0000008u32 => 6u32,     // ERROR_INVALID_HANDLE
+        0xC000000Du32 => 87u32,    // ERROR_INVALID_PARAMETER
+        0xC0000017u32 => 8u32,     // ERROR_NOT_ENOUGH_MEMORY
+        0xC0000022u32 => 5u32,     // ERROR_ACCESS_DENIED
+        0xC0000023u32 => 122u32,   // ERROR_INSUFFICIENT_BUFFER
+        0xC0000034u32 => 2u32,     // ERROR_FILE_NOT_FOUND
+        0xC0000035u32 => 183u32,   // ERROR_ALREADY_EXISTS
+        0xC000009Au32 => 1450u32,  // ERROR_NO_SYSTEM_RESOURCES
+        0xC00000BBu32 => 50u32,    // ERROR_NOT_SUPPORTED
+        0xC0000225u32 => 1168u32,  // ERROR_NOT_FOUND
+        _             => 317u32,   // ERROR_MR_MID_NOT_FOUND
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlRaiseException")
+pub fn blk_rtl_raise_exception(er: u64) {
+    if er == 0u64 { return }
+    provide { std.Unsafe, BulkAtm } {
+        let st = blk_r32(er).to_u64()
+        let b = blk_base()
+        BulkAtm.store_64(b + BLK_OFF_NB_LAST_RAISED, st)
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlRaiseStatus")
+pub fn blk_rtl_raise_status(st: i32) {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        BulkAtm.store_64(b + BLK_OFF_B2_LAST_STATUS, st.to_u32().to_u64())
+    }
+}
+
+@export("nb_blk_RtlRunOnceInitialize")
+pub fn blk_rtl_run_once_init(ro: u64) {
+    if ro != 0u64 { provide { std.Unsafe } { blk_w64(ro, 0u64) } }
+}
+
+@export("nb_blk_RtlCaptureContext")
+pub fn blk_rtl_capture_context(ctx: u64) {
+    if ctx != 0u64 { provide { std.Unsafe } { blk_zero(ctx, 1232u64) } }
+}
+
+@export("nb_blk_RtlCmDecodeMemIoResource")
+pub fn blk_rtl_cm_decode_mem_io(d: u64, start: u64) -> u64 {
+    if d == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        if start != 0u64 { blk_w64(start, blk_r64(d + 8u64)) }
+        blk_r64(d + 16u64)
+    }
+}
+
+@export("nb_blk_RtlCmEncodeMemIoResource")
+pub fn blk_rtl_cm_encode_mem_io(d: u64, t: u8, len: u64, st: u64) -> i32 {
+    if d == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        blk_w8(d, t)
+        blk_w64(d + 8u64, st)
+        blk_w64(d + 16u64, len)
+    }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_RtlIoEncodeMemIoResource")
+pub fn blk_rtl_io_encode_mem_io(d: u64, t: u8, len: u64, al: u64, mn: u64, mx: u64) -> i32 {
+    let _ = (al, mx)
+    if d == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        blk_w8(d, t)
+        blk_w64(d + 8u64, mn)
+        blk_w64(d + 16u64, len)
+    }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlFindNextForwardRunClear")
+pub fn blk_rtl_find_next_fwd_run_clear(bm: u64, from: u32, idx_out: u64) -> u32 {
+    provide { std.Unsafe } {
+        if bm == 0u64 {
+            if idx_out != 0u64 { blk_w32(idx_out, 0u32) }
+            return 0u32
+        }
+        let sz = blk_r32(bm)
+        let bp = blk_r64(bm + 8u64)
+        if bp == 0u64 || from >= sz {
+            if idx_out != 0u64 { blk_w32(idx_out, sz) }
+            return 0u32
+        }
+        let i = from
+        while i < sz {
+            let word = blk_r32(bp + (i >> 5u32).to_u64() * 4u64)
+            if ((word >> (i & 31u32)) & 1u32) == 0u32 { break }
+            i = i + 1u32
+        }
+        if idx_out != 0u64 { blk_w32(idx_out, i) }
+        let len = 0u32
+        while i + len < sz {
+            let j = i + len
+            let word = blk_r32(bp + (j >> 5u32).to_u64() * 4u64)
+            if ((word >> (j & 31u32)) & 1u32) != 0u32 { break }
+            len = len + 1u32
+        }
+        len
+    }
+}
+
+@export("nb_blk_RtlFlushNonVolatileMemory")
+pub fn blk_rtl_flush_nv_mem(tok: u64, p: u64, n: u64, f: u32) -> i32 {
+    let _ = (tok, p, n, f)
+    provide { BulkAtm } { BulkAtm.fence() }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_RtlGetNonVolatileToken")
+pub fn blk_rtl_get_nv_token(b: u64, l: u64, tok: u64) -> i32 {
+    let _ = l
+    if b == 0u64 || tok == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(tok, b) }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_RtlWriteNonVolatileMemory")
+pub fn blk_rtl_write_nv_mem(tok: u64, dst: u64, src: u64, n: u64, f: u32) -> i32 {
+    let _ = (tok, f)
+    if dst == 0u64 || src == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_copy(dst, src, n) }
+    BLK_STATUS_SUCCESS
+}
+
+@export("nb_blk_RtlQueryPackageClaims")
+pub fn blk_rtl_query_pkg_claims(tok: u64, fn_p: u64, fl: u64, rn: u64, rl: u64, g: u64, gl: u64, p: u64) -> i32 {
+    let _ = (tok, fn_p, rn, g, p)
+    provide { std.Unsafe } {
+        if fl != 0u64 { blk_w64(fl, 0u64) }
+        if rl != 0u64 { blk_w64(rl, 0u64) }
+        if gl != 0u64 { blk_w32(gl, 0u32) }
+    }
+    BLK_STATUS_NOT_FOUND
+}
+
+@export("nb_blk_RtlQueryPackageIdentity")
+pub fn blk_rtl_query_pkg_identity(tok: u64, fn_p: u64, fl: u64, rn: u64, rl: u64, pk: u64) -> i32 {
+    let _ = (tok, fn_p, rn)
+    provide { std.Unsafe } {
+        if fl != 0u64 { blk_w64(fl, 0u64) }
+        if rl != 0u64 { blk_w64(rl, 0u64) }
+        if pk != 0u64 { blk_w8(pk, 0u8) }
+    }
+    BLK_STATUS_NOT_FOUND
+}
+
+@overflow(wrap)
+@export("nb_blk_RtlRandom")
+pub fn blk_rtl_random(seed: u64) -> u32 {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        let sp = if seed != 0u64 { seed } else { b + BLK_OFF_B2_RTL_RAND }
+        let s = (blk_r32(sp) * 2147483629u32 + 2147483587u32) & 0x7FFFFFFFu32
+        blk_w32(sp, s)
+        s
+    }
+}
+
+@export("nb_blk_RtlSystemTimeToLocalTime")
+pub fn blk_rtl_sys_time_to_local(st: u64, lt: u64) -> i32 {
+    if st == 0u64 || lt == 0u64 { return BLK_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { blk_w64(lt, blk_r64(st)) }
+    BLK_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+@export("nb_blk_FirstEntrySList")
+pub fn blk_first_entry_slist(lh: u64) -> u64 {
+    if lh == 0u64 { return 0u64 }
+    provide { std.Unsafe } { blk_r64(lh + 8u64) & 0xFFFFFFFFFFFFFFF0u64 }
+}
+
+// ---------- CRT helpers ----------
+@overflow(wrap)
+@export("nb_blk__ui64tow_s")
+pub fn blk_ui64tow_s(val: u64, buf: u64, cnt: u64, radix: i32) -> i32 {
+    if radix < 2i32 || radix > 36i32 { return BLK_EINVAL }
+    provide { std.Unsafe } {
+        let (rc, _) = blk_fmt_u64_to_utf16(val, radix.to_u32(), false, buf, cnt)
+        rc
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk__i64tow_s")
+pub fn blk_i64tow_s(val: i64, buf: u64, cnt: u64, radix: i32) -> i32 {
+    if buf == 0u64 || cnt == 0u64 || radix < 2i32 || radix > 36i32 { return BLK_EINVAL }
+    provide { std.Unsafe } {
+        if radix == 10i32 && val < 0i64 {
+            blk_w16(buf, 45u16)  // '-'
+            let mag = (-(val + 1i64)).to_u64() + 1u64
+            let (rc, _) = blk_fmt_u64_to_utf16(mag, 10u32, false, buf + 2u64, cnt - 1u64)
+            return rc
+        }
+        let (rc, _) = blk_fmt_u64_to_utf16(val.to_u64(), radix.to_u32(), false, buf, cnt)
+        rc
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk__ultow_s")
+pub fn blk_ultow_s(val: u32, buf: u64, cnt: u64, radix: i32) -> i32 {
+    if radix < 2i32 || radix > 36i32 { return BLK_EINVAL }
+    provide { std.Unsafe } {
+        let (rc, _) = blk_fmt_u64_to_utf16(val.to_u64(), radix.to_u32(), false, buf, cnt)
+        rc
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_bsearch")
+pub fn blk_bsearch(key: u64, base_p: u64, num: u64, width: u64, cmp: u64) -> u64 {
+    if key == 0u64 || base_p == 0u64 || cmp == 0u64 || width == 0u64 { return 0u64 }
+    provide { std.Unsafe, BulkAtm } {
+        let lo = 0u64
+        let hi = num
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2u64
+            let elem = base_p + mid * width
+            let c = BulkAtm.call2(cmp, key, elem).to_i32()
+            if c == 0i32 { return elem }
+            if c < 0i32 { hi = mid } else { lo = mid + 1u64 }
+        }
+        0u64
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_bsearch_s")
+pub fn blk_bsearch_s(key: u64, base_p: u64, num: u64, width: u64, cmp: u64, ctx: u64) -> u64 {
+    if key == 0u64 || base_p == 0u64 || cmp == 0u64 || width == 0u64 { return 0u64 }
+    provide { std.Unsafe, BulkAtm } {
+        let lo = 0u64
+        let hi = num
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2u64
+            let elem = base_p + mid * width
+            let c = BulkAtm.call3(cmp, ctx, key, elem).to_i32()
+            if c == 0i32 { return elem }
+            if c < 0i32 { hi = mid } else { lo = mid + 1u64 }
+        }
+        0u64
+    }
+}
+
+@export("nb_blk_iswdigit")
+pub fn blk_iswdigit(c: u16) -> i32 {
+    if c >= 48u16 && c <= 57u16 { 1i32 } else { 0i32 }
+}
+
+@export("nb_blk_iswspace")
+pub fn blk_iswspace(c: u16) -> i32 {
+    if c == 32u16 || c == 9u16 || c == 10u16 || c == 13u16 || c == 11u16 || c == 12u16 { 1i32 } else { 0i32 }
+}
+
+@overflow(wrap)
+@export("nb_blk_qsort_s")
+pub fn blk_qsort_s(base_p: u64, num: u64, width: u64, cmp: u64, ctx: u64) {
+    if base_p == 0u64 || num < 2u64 || width == 0u64 || cmp == 0u64 { return }
+    provide { std.Unsafe, BulkAtm } {
+        let gap = num / 2u64
+        while gap > 0u64 {
+            let i = gap
+            while i < num {
+                let j = i
+                while j >= gap {
+                    let p1 = base_p + (j - gap) * width
+                    let p2 = base_p + j * width
+                    if BulkAtm.call3(cmp, ctx, p1, p2).to_i32() <= 0i32 { break }
+                    let k = 0u64
+                    while k < width {
+                        let t = blk_r8(p1 + k)
+                        blk_w8(p1 + k, blk_r8(p2 + k))
+                        blk_w8(p2 + k, t)
+                        k = k + 1u64
+                    }
+                    j = j - gap
+                }
+                i = i + 1u64
+            }
+            gap = gap / 2u64
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn blk_is_delim(ch: u8, delim: u64) -> bool needs { std.Unsafe } {
+    let d = delim
+    loop {
+        let dc = blk_r8(d)
+        if dc == 0u8 { return false }
+        if dc == ch { return true }
+        d = d + 1u64
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_strtok_s")
+pub fn blk_strtok_s(s_in: u64, delim: u64, ctx: u64) -> u64 {
+    if delim == 0u64 || ctx == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let s = if s_in != 0u64 { s_in } else { blk_r64(ctx) }
+        if s == 0u64 { return 0u64 }
+        loop {
+            let ch = blk_r8(s)
+            if ch == 0u8 || !blk_is_delim(ch, delim) { break }
+            s = s + 1u64
+        }
+        if blk_r8(s) == 0u8 {
+            blk_w64(ctx, s)
+            return 0u64
+        }
+        let tok = s
+        loop {
+            let ch = blk_r8(s)
+            if ch == 0u8 { break }
+            if blk_is_delim(ch, delim) {
+                blk_w8(s, 0u8)
+                blk_w64(ctx, s + 1u64)
+                return tok
+            }
+            s = s + 1u64
+        }
+        blk_w64(ctx, s)
+        tok
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_rand")
+pub fn blk_rand() -> i32 {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        let p = b + BLK_OFF_B2_CRT_RAND
+        let s = blk_r32(p) * 214013u32 + 2531011u32
+        blk_w32(p, s)
+        ((s >> 16u32) & 0x7FFFu32).to_i32()
+    }
+}
+
+@overflow(wrap)
+@export("nb_blk_srand")
+pub fn blk_srand(s: u32) {
+    provide { std.Unsafe, BulkAtm } {
+        let b = blk_base()
+        blk_w32(b + BLK_OFF_B2_CRT_RAND, s)
+    }
+}
+
+// ---------- Single-parameter thin aliases for exact C param-position safety ----------
+// ExAllocatePoolWithTagPriority(pt, n, tag, prio) -> n is arg2 (same as ExAllocatePool!)
+// MmAllocateContiguousMemory*(n, ...) -> n is arg1 (same as MmAllocateContiguousMemory!)
+// MmFreePagesFromMdlEx(mdl, flags) -> mdl is arg1 (same as MmFreePagesFromMdl!)
+// RtlOemToUnicodeN -> same signature as RtlMultiByteToUnicodeN!
+// RtlNtStatusToDosErrorNoTeb -> same signature as RtlNtStatusToDosError!
+// RtlWeaklyEnumerateEntryHashTable -> same signature as RtlEnumerateEntryHashTable!
+// RtlInitWeakEnumerationHashTable -> same signature as RtlInitEnumerationHashTable!
+// RtlEndWeakEnumerationHashTable -> same signature as RtlEndEnumerationHashTable!
+// KeDeregisterBugCheckCallback -> same signature as KeDeregisterBugCheckReasonCallback!
+// KeRegisterBugCheckCallback(rec, rtn, buf, len, comp) -> rec=a0, rtn=a1 (same check as Reason!)
+// KeTryToAcquireInStackQueuedSpinLockAtDpcLevel(lock, qh) -> lock=a0 (same as SpinLockAtDpcLevel!)
+// RtlCheckTokenCapability(t, s, has) -> shares nb_blk_RtlCapabilityCheck (same (u64, u64, u64) -> i32).
+// RtlInsertElementGenericTableFullAvl(t, buf, sz, ne, np, sr) -> same first 4 args as InsertElement!
+// IoSetIoCompletion(ioc, kc, ap, st, info, q) -> ioc=a0 (nz_ok_inv_handle!)
+// IoSetIoCompletionEx(ioc, kc, ap, st, info, q, mp) -> ioc=a0 (nz_ok_inv_handle!)
+
+// ---------- Export Mapping Table (487/487 exact parity) ----------
+// Format: "<ExportName>" -> "<nb_blk_symbol>" [tag]
+// Unique @export symbols defined above: 285 (incl. 3 init/cb helpers)
+// --- gen_wdm_bulk.c (251 entries) ---
+// "EmClientQueryRuleState" -> "nb_blk_EmClientQueryRuleState"
+// "EtwEventEnabled" -> "nb_blk_stub_ret_0"
+// "EtwTelemetryCoverageReport" -> "nb_blk_stub_nz_ok_inv_param"
+// "EtwWriteEx" -> "nb_blk_EtwWriteEx"
+// "EtwWriteString" -> "nb_blk_stub_nz_ok_inv_handle"
+// "ExAcquireRundownProtectionEx" -> "nb_blk_ExAcquireRundownProtectionEx"
+// "ExAcquireSharedStarveExclusive" -> "nb_blk_ExAcquireSharedStarveExclusive"
+// "ExAcquireSharedWaitForExclusive" -> "nb_blk_ExAcquireSharedStarveExclusive"
+// "ExAllocatePool" -> "nb_blk_ExAllocatePool"
+// "ExAllocatePoolWithQuota" -> "nb_blk_ExAllocatePool"
+// "ExAllocatePoolWithTagPriority" -> "nb_blk_ExAllocatePool"
+// "ExDisableResourceBoostLite" -> "nb_blk_stub_noop"
+// "ExEnterCriticalRegionAndAcquireResourceExclusive" -> "nb_blk_ExEnterCriticalRegionAndAcquireResource"
+// "ExEnterCriticalRegionAndAcquireResourceShared" -> "nb_blk_ExEnterCriticalRegionAndAcquireResource"
+// "ExFlushLookasideListEx" -> "nb_blk_stub_noop"
+// "ExGetExclusiveWaiterCount" -> "nb_blk_stub_ret_0"
+// "ExGetSharedWaiterCount" -> "nb_blk_stub_ret_0"
+// "ExGetSystemFirmwareTable" -> "nb_blk_ExGetSystemFirmwareTable"
+// "ExQueryTimerResolution" -> "nb_blk_ExQueryTimerResolution"
+// "ExRaiseAccessViolation" -> "nb_blk_ExRaiseAccessViolation"
+// "ExRaiseDatatypeMisalignment" -> "nb_blk_ExRaiseDatatypeMisalignment"
+// "ExRaiseStatus" -> "nb_blk_ExRaiseStatus"
+// "ExRegisterExtension" -> "nb_blk_ExRegisterExtension"
+// "ExReleaseRundownProtectionEx" -> "nb_blk_ExReleaseRundownProtectionEx"
+// "ExRundownCompletedCacheAware" -> "nb_blk_ExRundownCompletedCacheAware"
+// "ExSetFirmwareEnvironmentVariable" -> "nb_blk_ExSetFirmwareEnvironmentVariable"
+// "ExSetResourceOwnerPointer" -> "nb_blk_stub_noop"
+// "ExSetResourceOwnerPointerEx" -> "nb_blk_stub_noop"
+// "ExSetTimerResolution" -> "nb_blk_ExSetTimerResolution"
+// "ExTryQueueWorkItem" -> "nb_blk_stub_nz_u8"
+// "ExUnregisterExtension" -> "nb_blk_stub_noop"
+// "FsRtlQueryMaximumVirtualDiskNestingLevel" -> "nb_blk_stub_ret_2"
+// "FsRtlValidateReparsePointBuffer" -> "nb_blk_FsRtlValidateReparsePointBuffer"
+// "HalPrivateDispatchTable" -> "nb_blk_data_HalPrivateDispatchTable" [data-ptr-getter]
+// "HalSetBusDataByOffset" -> "nb_blk_stub_ret_0"
+// "HalTranslateBusAddress" -> "nb_blk_HalTranslateBusAddress"
+// "InbvCheckDisplayOwnership" -> "nb_blk_InbvCheckDisplayOwnership"
+// "InbvEnableBootDriver" -> "nb_blk_InbvEnableBootDriver"
+// "InbvNotifyDisplayOwnershipLost" -> "nb_blk_InbvNotifyDisplayOwnershipLost"
+// "InbvSetTextColor" -> "nb_blk_InbvSetTextColor"
+// "IoClearActivityIdThread" -> "nb_blk_stub_noop"
+// "IoConnectInterrupt" -> "nb_blk_IoConnectInterrupt"
+// "IoCreateUnprotectedSymbolicLink" -> "nb_blk_IoCreateUnprotectedSymbolicLink"
+// "IoCsqInitializeEx" -> "nb_blk_IoCsqInitializeEx"
+// "IoCsqInsertIrpEx" -> "nb_blk_IoCsqInsertIrpEx"
+// "IoDecrementKeepAliveCount" -> "nb_blk_IoDecrementKeepAliveCount"
+// "IoDisconnectInterrupt" -> "nb_blk_stub_noop"
+// "IoEnumerateDeviceObjectList" -> "nb_blk_IoEnumerateDeviceObjectList"
+// "IoFreeErrorLogEntry" -> "nb_blk_stub_noop"
+// "IoGetActivityIdThread" -> "nb_blk_stub_ret_0"
+// "IoGetAffinityInterrupt" -> "nb_blk_IoGetAffinityInterrupt"
+// "IoGetAttachedDevice" -> "nb_blk_IoGetAttachedDevice"
+// "IoGetDeviceToVerify" -> "nb_blk_stub_ret_0"
+// "IoGetInitiatorProcess" -> "nb_blk_stub_ret_0"
+// "IoGetPagingIoPriority" -> "nb_blk_stub_ret_0"
+// "IoIncrementKeepAliveCount" -> "nb_blk_IoIncrementKeepAliveCount"
+// "IoInitializeTimer" -> "nb_blk_IoInitializeTimer"
+// "IoIsFileObjectIgnoringSharing" -> "nb_blk_stub_ret_0"
+// "IoIsInitiator32bitProcess" -> "nb_blk_stub_ret_0"
+// "IoIsOperationSynchronous" -> "nb_blk_IoIsOperationSynchronous"
+// "IoIsSystemThread" -> "nb_blk_stub_ret_1"
+// "IoQueryDeviceDescription" -> "nb_blk_IoQueryDeviceDescription"
+// "IoRaiseInformationalHardError" -> "nb_blk_stub_ret_0"
+// "IoReadOperationCount" -> "nb_blk_data_IoReadOperationCount" [data-ptr-getter]
+// "IoReadTransferCount" -> "nb_blk_data_IoReadTransferCount" [data-ptr-getter]
+// "IoReportResourceUsage" -> "nb_blk_IoReportResourceUsage"
+// "IoSetActivityIdThread" -> "nb_blk_stub_ret_0"
+// "IoSetDeviceToVerify" -> "nb_blk_stub_noop"
+// "IoStartTimer" -> "nb_blk_IoStartTimer"
+// "IoSteerInterrupt" -> "nb_blk_IoSteerInterrupt"
+// "IoStopTimer" -> "nb_blk_IoStopTimer"
+// "IoThreadToProcess" -> "nb_blk_IoThreadToProcess"
+// "IoValidateDeviceIoControlAccess" -> "nb_blk_stub_nz_ok_inv_param"
+// "IoWMIExecuteMethod" -> "nb_blk_IoWMIExecuteMethod"
+// "IoWMIOpenBlock" -> "nb_blk_IoWMIOpenBlock"
+// "IoWMIQueryAllData" -> "nb_blk_IoWMIQueryAllData"
+// "IoWMISetNotificationCallback" -> "nb_blk_IoWMISetNotificationCallback"
+// "IoWithinStackLimits" -> "nb_blk_IoWithinStackLimits"
+// "IoWriteOperationCount" -> "nb_blk_data_IoWriteOperationCount" [data-ptr-getter]
+// "IoWriteTransferCount" -> "nb_blk_data_IoWriteTransferCount" [data-ptr-getter]
+// "KdComPortInUse" -> "nb_blk_data_KdComPortInUse" [data-ptr-getter]
+// "KdDebuggerEnabled" -> "nb_blk_data_KdDebuggerEnabled" [data-ptr-getter]
+// "KdPollBreakIn" -> "nb_blk_stub_ret_0"
+// "KeAcquireGuardedMutexUnsafe" -> "nb_blk_KeAcquireGuardedMutexUnsafe"
+// "KeAlertThread" -> "nb_blk_stub_ret_0"
+// "KeAreApcsDisabled" -> "nb_blk_stub_ret_0"
+// "KeConvertAuxiliaryCounterToPerformanceCounter" -> "nb_blk_KeConvertCounter"
+// "KeConvertPerformanceCounterToAuxiliaryCounter" -> "nb_blk_KeConvertCounter"
+// "KeDeregisterBugCheckCallback" -> "nb_blk_KeDeregisterBugCheckReasonCallback"
+// "KeDeregisterBugCheckReasonCallback" -> "nb_blk_KeDeregisterBugCheckReasonCallback"
+// "KeFreeCalloutStack" -> "nb_blk_stub_noop"
+// "KeInitializeApc" -> "nb_blk_KeInitializeApc"
+// "KeInsertQueueApc" -> "nb_blk_KeInsertQueueApc"
+// "KePulseEvent" -> "nb_blk_KePulseEvent"
+// "KeQueryDpcWatchdogInformation" -> "nb_blk_KeQueryDpcWatchdogInformation"
+// "KeQueryGroupAffinity" -> "nb_blk_KeQueryGroupAffinity"
+// "KeQueryNodeActiveAffinity" -> "nb_blk_KeQueryNodeActiveAffinity"
+// "KeQueryPriorityThread" -> "nb_blk_KeQueryPriorityThread"
+// "KeQueryRuntimeThread" -> "nb_blk_KeQueryRuntimeThread"
+// "KeQueryTotalCycleTimeThread" -> "nb_blk_KeQueryTotalCycleTimeThread"
+// "KeRegisterBugCheckCallback" -> "nb_blk_KeRegisterBugCheckReasonCallback"
+// "KeRegisterBugCheckReasonCallback" -> "nb_blk_KeRegisterBugCheckReasonCallback"
+// "KeReleaseGuardedMutexUnsafe" -> "nb_blk_KeReleaseGuardedMutexUnsafe"
+// "KeRestoreExtendedProcessorState" -> "nb_blk_stub_noop"
+// "KeRevertToUserAffinityThreadEx" -> "nb_blk_KeRevertToUserAffinityThreadEx"
+// "KeSaveExtendedProcessorState" -> "nb_blk_KeSaveExtendedProcessorState"
+// "KeSetActualBasePriorityThread" -> "nb_blk_KeSetActualBasePriorityThread"
+// "KeSetBasePriorityThread" -> "nb_blk_KeSetBasePriorityThread"
+// "KeSetSystemAffinityThreadEx" -> "nb_blk_KeSetSystemAffinityThreadEx"
+// "KeSetSystemGroupAffinityThread" -> "nb_blk_KeSetSystemGroupAffinityThread"
+// "KeSetTargetProcessorDpcEx" -> "nb_blk_KeSetTargetProcessorDpcEx"
+// "KeShouldYieldProcessor" -> "nb_blk_stub_ret_0"
+// "KeTryToAcquireInStackQueuedSpinLockAtDpcLevel" -> "nb_blk_KeTryToAcquireSpinLockAtDpcLevel"
+// "KeTryToAcquireSpinLockAtDpcLevel" -> "nb_blk_KeTryToAcquireSpinLockAtDpcLevel"
+// "KiBugCheckData" -> "nb_blk_data_KiBugCheckData" [data-ptr-getter]
+// "MmAddPhysicalMemory" -> "nb_blk_stub_ret_not_supported"
+// "MmAllocateContiguousMemory" -> "nb_blk_MmAllocateContiguousMemory"
+// "MmAllocateContiguousMemorySpecifyCache" -> "nb_blk_MmAllocateContiguousMemory"
+// "MmAllocateContiguousNodeMemory" -> "nb_blk_MmAllocateContiguousMemory"
+// "MmAllocateNodePagesForMdlEx" -> "nb_blk_MmAllocatePagesForMdl"
+// "MmAllocateNonCachedMemory" -> "nb_blk_MmAllocateContiguousMemory"
+// "MmAllocatePagesForMdl" -> "nb_blk_MmAllocatePagesForMdl"
+// "MmAllocatePagesForMdlEx" -> "nb_blk_MmAllocatePagesForMdl"
+// "MmAreMdlPagesCached" -> "nb_blk_stub_nz_u8"
+// "MmCreateMdl" -> "nb_blk_MmCreateMdl"
+// "MmFlushImageSection" -> "nb_blk_stub_ret_1"
+// "MmFreeContiguousMemory" -> "nb_blk_stub_noop"
+// "MmFreeContiguousMemorySpecifyCache" -> "nb_blk_stub_noop"
+// "MmFreeNonCachedMemory" -> "nb_blk_stub_noop"
+// "MmFreePagesFromMdl" -> "nb_blk_MmFreePagesFromMdl"
+// "MmFreePagesFromMdlEx" -> "nb_blk_MmFreePagesFromMdl"
+// "MmGetPhysicalMemoryRanges" -> "nb_blk_MmGetPhysicalMemoryRanges"
+// "MmGetVirtualForPhysical" -> "nb_blk_stub_ret_a0"
+// "MmIsRecursiveIoFault" -> "nb_blk_stub_ret_0"
+// "MmLockPagableSectionByHandle" -> "nb_blk_MmLockPagableSectionByHandle"
+// "MmMapLockedPagesWithReservedMapping" -> "nb_blk_MmMapLockedPagesWithReservedMapping"
+// "MmMapMdl" -> "nb_blk_MmMapMdl"
+// "MmMapMemoryDumpMdl" -> "nb_blk_MmMapMemoryDumpMdl"
+// "MmProtectMdlSystemAddress" -> "nb_blk_stub_nz_ok_inv_param"
+// "MmRemovePhysicalMemory" -> "nb_blk_stub_ret_not_supported"
+// "MmUnmapReservedMapping" -> "nb_blk_stub_noop"
+// "NlsMbCodePageTag" -> "nb_blk_data_NlsMbCodePageTag" [data-ptr-getter]
+// "NlsMbOemCodePageTag" -> "nb_blk_data_NlsMbOemCodePageTag" [data-ptr-getter]
+// "NlsOemLeadByteInfo" -> "nb_blk_data_NlsOemLeadByteInfo" [data-ptr-getter]
+// "NtBuildNumber" -> "nb_blk_data_NtBuildNumber" [data-ptr-getter]
+// "NtClose" -> "nb_blk_stub_ret_invalid_handle"
+// "NtCreateFile" -> "nb_blk_IoCreateFileEx"
+// "NtQueryInformationFile" -> "nb_blk_stub_ret_invalid_handle"
+// "NtWaitForSingleObject" -> "nb_blk_stub_ret_invalid_handle"
+// "ObDereferenceSecurityDescriptor" -> "nb_blk_stub_noop"
+// "ObDuplicateObject" -> "nb_blk_ObDuplicateObject"
+// "ObReferenceSecurityDescriptor" -> "nb_blk_stub_noop"
+// "ObReleaseObjectSecurity" -> "nb_blk_stub_noop"
+// "PcwCloseInstance" -> "nb_blk_stub_noop"
+// "PcwCreateInstance" -> "nb_blk_PcwCreateInstance"
+// "PcwRegister" -> "nb_blk_PcwRegister"
+// "PcwUnregister" -> "nb_blk_stub_noop"
+// "PoClearPowerRequest" -> "nb_blk_stub_nz_ok_inv_param"
+// "PoCreatePowerRequest" -> "nb_blk_PoCreatePowerRequest"
+// "PoDeletePowerRequest" -> "nb_blk_stub_noop"
+// "PoFxNotifySurprisePowerOn" -> "nb_blk_stub_noop"
+// "PoRegisterDeviceForIdleDetection" -> "nb_blk_PoRegisterDeviceForIdleDetection"
+// "PoRegisterSystemState" -> "nb_blk_PoRegisterSystemState"
+// "PoSetDeviceBusyEx" -> "nb_blk_PoSetDeviceBusyEx"
+// "PoSetPowerRequest" -> "nb_blk_stub_nz_ok_inv_param"
+// "PoSetSystemWakeDevice" -> "nb_blk_stub_noop"
+// "PoUnregisterSystemState" -> "nb_blk_stub_noop"
+// "PsChargeProcessPoolQuota" -> "nb_blk_stub_ret_0"
+// "PsGetCurrentProcessSessionId" -> "nb_blk_stub_ret_0"
+// "PsGetCurrentSilo" -> "nb_blk_stub_ret_0"
+// "PsGetProcessCreateTimeQuadPart" -> "nb_blk_stub_ret_win_create_time"
+// "PsGetProcessImageFileName" -> "nb_blk_PsGetProcessImageFileName"
+// "PsGetProcessInheritedFromUniqueProcessId" -> "nb_blk_stub_ret_0"
+// "PsGetProcessSequenceNumber" -> "nb_blk_stub_ret_1"
+// "PsGetProcessWin32WindowStation" -> "nb_blk_stub_ret_0"
+// "PsGetSiloContainerId" -> "nb_blk_PsGetSiloContainerId"
+// "PsGetSiloIdentifier" -> "nb_blk_stub_ret_0"
+// "PsGetThreadId" -> "nb_blk_stub_ret_4"
+// "PsGetThreadProcessId" -> "nb_blk_stub_ret_4"
+// "PsGetThreadSessionId" -> "nb_blk_stub_ret_0"
+// "PsIsProtectedProcess" -> "nb_blk_stub_ret_0"
+// "PsIsSystemProcess" -> "nb_blk_stub_nz_u8"
+// "PsLookupProcessByProcessId" -> "nb_blk_PsLookupById"
+// "PsLookupThreadByThreadId" -> "nb_blk_PsLookupById"
+// "PsReferenceImpersonationToken" -> "nb_blk_PsReferenceImpersonationToken"
+// "PsReturnPoolQuota" -> "nb_blk_stub_noop"
+// "PsSetCreateProcessNotifyRoutine" -> "nb_blk_PsSetCreateProcessNotifyRoutine"
+// "PsThreadType" -> "nb_blk_data_PsThreadType" [data-ptr-getter]
+// "RtlAddAccessAllowedAceEx" -> "nb_blk_RtlAddAccessAllowedAceEx"
+// "RtlAddMandatoryAce" -> "nb_blk_RtlAddMandatoryAce"
+// "RtlAreAllAccessesGranted" -> "nb_blk_RtlAreAllAccessesGranted"
+// "RtlAreAnyAccessesGranted" -> "nb_blk_RtlAreAnyAccessesGranted"
+// "RtlAvlInsertNodeEx" -> "nb_blk_RtlAvlInsertNodeEx"
+// "RtlAvlRemoveNode" -> "nb_blk_RtlAvlRemoveNode"
+// "RtlCopyLuidAndAttributesArray" -> "nb_blk_RtlCopyLuidAndAttributesArray"
+// "RtlFormatCurrentUserKeyPath" -> "nb_blk_RtlFormatCurrentUserKeyPath"
+// "RtlFreeOemString" -> "nb_blk_RtlFreeOemString"
+// "RtlGenerateClass5Guid" -> "nb_blk_RtlGenerateClass5Guid"
+// "RtlGetActiveConsoleId" -> "nb_blk_stub_ret_1"
+// "RtlGetCallersAddress" -> "nb_blk_RtlGetCallersAddress"
+// "RtlGetControlSecurityDescriptor" -> "nb_blk_RtlGetControlSecurityDescriptor"
+// "RtlGetDefaultCodePage" -> "nb_blk_RtlGetDefaultCodePage"
+// "RtlGetEnabledExtendedFeatures" -> "nb_blk_RtlGetEnabledExtendedFeatures"
+// "RtlGetNtProductType" -> "nb_blk_RtlGetNtProductType"
+// "RtlGetNtSystemRoot" -> "nb_blk_RtlGetNtSystemRoot"
+// "RtlImageDirectoryEntryToData" -> "nb_blk_RtlImageDirectoryEntryToData"
+// "RtlImageNtHeader" -> "nb_blk_RtlImageNtHeader"
+// "RtlInt64ToUnicodeString" -> "nb_blk_RtlInt64ToUnicodeString"
+// "RtlIpv4AddressToStringA" -> "nb_blk_RtlIpv4AddressToStringA"
+// "RtlIpv4AddressToStringW" -> "nb_blk_RtlIpv4AddressToStringW"
+// "RtlIpv4StringToAddressA" -> "nb_blk_RtlIpv4StringToAddressA"
+// "RtlIpv4StringToAddressW" -> "nb_blk_RtlIpv4StringToAddressW"
+// "RtlIpv6AddressToStringA" -> "nb_blk_RtlIpv6AddressToStringA"
+// "RtlIpv6AddressToStringW" -> "nb_blk_RtlIpv6AddressToStringW"
+// "RtlIpv6StringToAddressA" -> "nb_blk_RtlIpv6StringToAddressA"
+// "RtlIpv6StringToAddressW" -> "nb_blk_RtlIpv6StringToAddressW"
+// "RtlIsMultiSessionSku" -> "nb_blk_stub_ret_0"
+// "RtlMultiByteToUnicodeN" -> "nb_blk_RtlMultiByteToUnicodeN"
+// "RtlNtStatusToDosError" -> "nb_blk_RtlNtStatusToDosError"
+// "RtlNtStatusToDosErrorNoTeb" -> "nb_blk_RtlNtStatusToDosError"
+// "RtlOemToUnicodeN" -> "nb_blk_RtlMultiByteToUnicodeN"
+// "RtlRaiseException" -> "nb_blk_RtlRaiseException"
+// "RtlRbInsertNodeEx" -> "nb_blk_RtlRbInsertNodeEx"
+// "RtlRbRemoveNode" -> "nb_blk_RtlRbRemoveNode"
+// "RtlRbReplaceNode" -> "nb_blk_RtlRbReplaceNode"
+// "RtlRunOnceInitialize" -> "nb_blk_RtlRunOnceInitialize"
+// "RtlSetPortableOperatingSystem" -> "nb_blk_stub_ret_0"
+// "RtlUnicodeToMultiByteSize" -> "nb_blk_RtlUnicodeToMultiByteSize"
+// "RtlUnicodeToOemN" -> "nb_blk_RtlUnicodeToOemN"
+// "RtlValidRelativeSecurityDescriptor" -> "nb_blk_RtlValidRelativeSecurityDescriptor"
+// "SeCaptureSubjectContextEx" -> "nb_blk_SeCaptureSubjectContextEx"
+// "SeConvertStringSecurityDescriptorToSecurityDescriptor" -> "nb_blk_SeConvertStringSDToSD"
+// "SeDeassignSecurity" -> "nb_blk_SeDeassignSecurity"
+// "SeQuerySessionIdToken" -> "nb_blk_SeQuerySessionIdToken"
+// "SeReleaseSecurityDescriptor" -> "nb_blk_stub_noop"
+// "SeTokenIsRestricted" -> "nb_blk_stub_ret_0"
+// "SeValidSecurityDescriptor" -> "nb_blk_SeValidSecurityDescriptor"
+// "WheaConfigureErrorSource" -> "nb_blk_stub_ret_not_supported"
+// "WheaReportHwError" -> "nb_blk_stub_nz_ns_inv_param"
+// "WmiTraceMessage" -> <varargs: blood/rt/rt_varargs.c>
+// "WmiTraceMessageVa" -> <varargs: blood/rt/rt_varargs.c>
+// "_i64tow_s" -> "nb_blk__i64tow_s"
+// "_local_unwind" -> "nb_blk_stub_noop"
+// "_ui64tow_s" -> "nb_blk__ui64tow_s"
+// "_ultow_s" -> "nb_blk__ultow_s"
+// "bsearch" -> "nb_blk_bsearch"
+// "iswdigit" -> "nb_blk_iswdigit"
+// "iswspace" -> "nb_blk_iswspace"
+// "qsort_s" -> "nb_blk_qsort_s"
+// "strtok_s" -> "nb_blk_strtok_s"
+// "swscanf_s" -> <varargs: blood/rt/rt_varargs.c>
+// --- gen_wdm_bulk2.c (236 entries) ---
+// "AlpcCreateSecurityContext" -> "nb_blk_stub_ret_not_supported"
+// "AlpcGetMessageAttribute" -> "nb_blk_stub_ret_0"
+// "AlpcInitializeMessageAttribute" -> "nb_blk_AlpcInitializeMessageAttribute"
+// "CmCallbackGetKeyObjectID" -> "nb_blk_CmCallbackGetKeyObjectID"
+// "DbgBreakPointWithStatus" -> "nb_blk_DbgBreakPointWithStatus"
+// "DbgPrompt" -> "nb_blk_DbgPrompt"
+// "DifRegisterClassDriverPlugin" -> "nb_blk_stub_nz_ns_inv_param"
+// "ExAcquireRundownProtectionCacheAwareEx" -> "nb_blk_ExAcquireRundownProtectionEx"
+// "ExNotifyBootDeviceRemoval" -> "nb_blk_stub_noop"
+// "ExRegisterBootDevice" -> "nb_blk_ExRegisterBootDevice"
+// "ExReleaseRundownProtectionCacheAwareEx" -> "nb_blk_ExReleaseRundownProtectionEx"
+// "ExSemaphoreObjectType" -> "nb_blk_data_ExSemaphoreObjectType" [data-ptr-getter]
+// "ExShareAddressSpaceWithDevice" -> "nb_blk_stub_ret_not_supported"
+// "ExShareSystemAddressSpaceWithDevice" -> "nb_blk_stub_ret_not_supported"
+// "FirstEntrySList" -> "nb_blk_FirstEntrySList"
+// "FsRtlIsNameInUnUpcasedExpression" -> "nb_blk_FsRtlIsNameInUnUpcasedExpression"
+// "HalDisableInterrupt" -> "nb_blk_stub_noop"
+// "HalDmaAllocateCrashDumpRegistersEx" -> "nb_blk_stub_ret_not_supported"
+// "HalDmaFreeCrashDumpRegistersEx" -> "nb_blk_stub_ret_0"
+// "HalEnableInterrupt" -> "nb_blk_stub_ret_0"
+// "HvlInvokeHypercall" -> "nb_blk_stub_ret_1"
+// "IoAllocateController" -> "nb_blk_IoAllocateController"
+// "IoAllocateIrpEx" -> "nb_blk_IoAllocateIrpEx"
+// "IoAllocateSfioStreamIdentifier" -> "nb_blk_IoAllocateSfioStreamIdentifier"
+// "IoCheckShareAccess" -> "nb_blk_IoCheckShareAccess"
+// "IoCleanupIrp" -> "nb_blk_IoCleanupIrp"
+// "IoConnectInterruptEx" -> "nb_blk_stub_nz_ns_inv_param"
+// "IoConvertFileHandleToKernelHandle" -> "nb_blk_IoConvertFileHandleToKernelHandle"
+// "IoCreateController" -> "nb_blk_IoCreateController"
+// "IoCreateDriver" -> "nb_blk_stub_ret_not_supported"
+// "IoCreateFileEx" -> "nb_blk_IoCreateFileEx"
+// "IoDeleteController" -> "nb_blk_stub_noop"
+// "IoDeleteDriver" -> "nb_blk_stub_noop"
+// "IoDisconnectInterruptEx" -> "nb_blk_stub_noop"
+// "IoFreeController" -> "nb_blk_stub_noop"
+// "IoFreeSfioStreamIdentifier" -> "nb_blk_stub_ret_0"
+// "IoGetDeviceDirectory" -> "nb_blk_IoGetDeviceDirectory"
+// "IoGetDeviceNumaNode" -> "nb_blk_IoGetDeviceNumaNode"
+// "IoGetIrpExtraCreateParameter" -> "nb_blk_IoGetIrpExtraCreateParameter"
+// "IoGetSfioStreamIdentifier" -> "nb_blk_stub_ret_0"
+// "IoPropagateIrpExtension" -> "nb_blk_IoPropagateIrpExtension"
+// "IoQueryFileDosDeviceName" -> "nb_blk_IoQueryFileDosDeviceName"
+// "IoQueueWorkItemToNode" -> "nb_blk_stub_noop"
+// "IoRemoveShareAccess" -> "nb_blk_IoRemoveShareAccess"
+// "IoReportInterruptActive" -> "nb_blk_stub_noop"
+// "IoReportInterruptInactive" -> "nb_blk_stub_noop"
+// "IoReportResourceForDetection" -> "nb_blk_IoReportResourceForDetection"
+// "IoRequestDeviceEject" -> "nb_blk_stub_noop"
+// "IoRequestDeviceRemovalForReset" -> "nb_blk_stub_nz_ok_inv_param"
+// "IoReserveDependency" -> "nb_blk_stub_nz_ok_inv_param"
+// "IoResolveDependency" -> "nb_blk_IoResolveDependency"
+// "IoSetIoAttributionIrp" -> "nb_blk_stub_nz_ok_inv_param"
+// "IoSetIoCompletion" -> "nb_blk_stub_nz_ok_inv_handle"
+// "IoSetIoCompletionEx" -> "nb_blk_stub_nz_ok_inv_handle"
+// "IoSetIoPriorityHint" -> "nb_blk_stub_nz_ok_inv_param"
+// "IoSetShareAccess" -> "nb_blk_IoSetShareAccess"
+// "IoTryQueueWorkItem" -> "nb_blk_IoTryQueueWorkItem"
+// "KeAcquireInterruptSpinLock" -> "nb_blk_stub_ret_2"
+// "KeAcquireSpinLockForDpc" -> "nb_blk_KeAcquireSpinLockForDpc"
+// "KeAddTriageDumpDataBlock" -> "nb_blk_KeAddTriageDumpDataBlock"
+// "KeAllocateCalloutStackEx" -> "nb_blk_KeAllocateCalloutStackEx"
+// "KeAttachProcess" -> "nb_blk_stub_noop"
+// "KeCapturePersistentThreadState" -> "nb_blk_KeCapturePersistentThreadState"
+// "KeDetachProcess" -> "nb_blk_stub_noop"
+// "KeEnterGuardedRegion" -> "nb_blk_KeEnterGuardedRegion"
+// "KeInitializeTriageDumpDataArray" -> "nb_blk_KeInitializeTriageDumpDataArray"
+// "KeLeaveGuardedRegion" -> "nb_blk_KeLeaveGuardedRegion"
+// "KeQueryLogicalProcessorRelationship" -> "nb_blk_KeQueryLogicalProcessorRelationship"
+// "KeReleaseInterruptSpinLock" -> "nb_blk_stub_noop"
+// "KeRemoveByKeyDeviceQueueIfBusy" -> "nb_blk_stub_ret_0"
+// "KeRemoveQueueEx" -> "nb_blk_stub_ret_0"
+// "KeRevertToUserAffinityThread" -> "nb_blk_KeRevertToUserAffinityThread"
+// "KeSetSelectedCpuSetsThread" -> "nb_blk_stub_ret_0"
+// "KeSetSystemAffinityThread" -> "nb_blk_KeSetSystemAffinityThread"
+// "KeSweepLocalCaches" -> "nb_blk_KeSweepLocalCaches"
+// "KseRegisterShimEx" -> "nb_blk_KseRegisterShimEx"
+// "KseUnregisterShim" -> "nb_blk_stub_nz_ok_inv_param"
+// "LdrAccessResource" -> "nb_blk_LdrAccessResource"
+// "LdrFindResource_U" -> "nb_blk_LdrFindResource_U"
+// "LdrResSearchResource" -> "nb_blk_LdrResSearchResource"
+// "Mm64BitPhysicalAddress" -> "nb_blk_data_Mm64BitPhysicalAddress" [data-ptr-getter]
+// "MmAllocateMdlForIoSpace" -> "nb_blk_MmAllocateMdlForIoSpace"
+// "MmIsDriverSuspectForVerifier" -> "nb_blk_stub_ret_0"
+// "MmLoadSystemImage" -> "nb_blk_MmLoadSystemImage"
+// "MmMapMemoryDumpMdlEx" -> "nb_blk_stub_ret_a0"
+// "MmMapViewOfSection" -> "nb_blk_MmMapViewOfSection"
+// "MmMdlPageContentsState" -> "nb_blk_stub_nz_ok_inv_param"
+// "MmProbeAndLockSelectedPages" -> "nb_blk_stub_noop"
+// "MmSectionObjectType" -> "nb_blk_data_MmSectionObjectType" [data-ptr-getter]
+// "MmSecureVirtualMemory" -> "nb_blk_stub_ret_a0"
+// "MmUnloadSystemImage" -> "nb_blk_stub_nz_ok_inv_param"
+// "MmUnmapViewOfSection" -> "nb_blk_MmUnmapViewOfSection"
+// "MmUnsecureVirtualMemory" -> "nb_blk_stub_noop"
+// "NtCreateEvent" -> "nb_blk_NtCreateEvent"
+// "NtQueryInformationProcess" -> "nb_blk_NtQueryInformationProcess"
+// "NtQuerySystemInformation" -> "nb_blk_NtQuerySystemInformation"
+// "NtSetSecurityObject" -> "nb_blk_NtSetSecurityObject"
+// "ObRegisterCallbacks" -> "nb_blk_ObRegisterCallbacks"
+// "ObUnRegisterCallbacks" -> "nb_blk_stub_noop"
+// "PoDisableSleepStates" -> "nb_blk_PoDisableSleepStates"
+// "PoFxActivateComponent" -> "nb_blk_stub_noop"
+// "PoFxAddComponentRelation" -> "nb_blk_stub_noop"
+// "PoFxCompleteDevicePowerNotRequired" -> "nb_blk_stub_noop"
+// "PoFxCompleteDirectedPowerDown" -> "nb_blk_stub_noop"
+// "PoFxCompleteIdleCondition" -> "nb_blk_stub_noop"
+// "PoFxCompleteIdleState" -> "nb_blk_stub_noop"
+// "PoFxIdleComponent" -> "nb_blk_stub_noop"
+// "PoFxPowerOnCrashdumpDevice" -> "nb_blk_stub_nz_ok_inv_param"
+// "PoFxRegisterCrashdumpDevice" -> "nb_blk_stub_nz_ok_inv_param"
+// "PoFxRegisterDevice" -> "nb_blk_PoFxRegisterDevice"
+// "PoFxRegisterDripsWatchdogCallback" -> "nb_blk_PoFxRegisterDripsWatchdogCallback"
+// "PoFxRegisterPrimaryDevice" -> "nb_blk_PoFxRegisterPrimaryDevice"
+// "PoFxRemoveComponentRelation" -> "nb_blk_stub_noop"
+// "PoFxReportDevicePoweredOn" -> "nb_blk_stub_noop"
+// "PoFxSetComponentLatency" -> "nb_blk_stub_noop"
+// "PoFxSetComponentResidency" -> "nb_blk_stub_noop"
+// "PoFxSetComponentWake" -> "nb_blk_stub_noop"
+// "PoFxSetDeviceIdleTimeout" -> "nb_blk_stub_noop"
+// "PoFxStartDevicePowerManagement" -> "nb_blk_PoFxStartDevicePowerManagement"
+// "PoFxUnregisterDevice" -> "nb_blk_stub_noop"
+// "PoGetSystemWake" -> "nb_blk_stub_ret_0"
+// "PoRegisterCoalescingCallback" -> "nb_blk_PoRegisterCoalescingCallback"
+// "PoRegisterSstNotificationHandler" -> "nb_blk_PoRegisterSstNotificationHandler"
+// "PoSetHiberRange" -> "nb_blk_stub_noop"
+// "PoSetSystemWake" -> "nb_blk_stub_noop"
+// "PoUnregisterCoalescingCallback" -> "nb_blk_stub_noop"
+// "PoUnregisterSstNotificationHandler" -> "nb_blk_stub_noop"
+// "PsChargeProcessWakeCounter" -> "nb_blk_stub_ret_0"
+// "PsGetCurrentServerSilo" -> "nb_blk_stub_ret_0"
+// "PsGetCurrentThreadTeb" -> "nb_blk_stub_ret_0"
+// "PsGetProcessPeb" -> "nb_blk_stub_ret_0"
+// "PsGetProcessProtection" -> "nb_blk_stub_ret_0"
+// "PsGetProcessServerSilo" -> "nb_blk_stub_ret_0"
+// "PsGetProcessWow64Process" -> "nb_blk_stub_ret_0"
+// "PsGetServerSiloServiceSessionId" -> "nb_blk_stub_ret_0"
+// "PsGetThreadServerSilo" -> "nb_blk_stub_ret_0"
+// "PsImpersonateClient" -> "nb_blk_stub_ret_0"
+// "PsIsCurrentThreadInServerSilo" -> "nb_blk_stub_ret_0"
+// "PsIsSystemThread" -> "nb_blk_stub_ret_1"
+// "PsLoadedModuleList" -> "nb_blk_data_PsLoadedModuleList" [data-ptr-getter]
+// "PsQueryProcessAttributesByToken" -> "nb_blk_PsQueryProcessAttributesByToken"
+// "PsReleaseProcessWakeCounter" -> "nb_blk_stub_noop"
+// "PsRemoveLoadImageNotifyRoutine" -> "nb_blk_stub_nz_ok_inv_param"
+// "PsResumeProcess" -> "nb_blk_stub_nz_ok_inv_param"
+// "PsRevertToSelf" -> "nb_blk_stub_noop"
+// "PsSetLoadImageNotifyRoutine" -> "nb_blk_stub_nz_ok_inv_param"
+// "PsSuspendProcess" -> "nb_blk_stub_nz_ok_inv_param"
+// "PsWrapApcWow64Thread" -> "nb_blk_stub_ret_0"
+// "RtlAddAce" -> "nb_blk_RtlAddAce"
+// "RtlAppendStringToString" -> "nb_blk_RtlAppendStringToString"
+// "RtlCapabilityCheck" -> "nb_blk_RtlCapabilityCheck"
+// "RtlCaptureContext" -> "nb_blk_RtlCaptureContext"
+// "RtlCheckTokenCapability" -> "nb_blk_RtlCapabilityCheck"
+// "RtlCheckTokenMembershipEx" -> "nb_blk_RtlCheckTokenMembershipEx"
+// "RtlCmDecodeMemIoResource" -> "nb_blk_RtlCmDecodeMemIoResource"
+// "RtlCmEncodeMemIoResource" -> "nb_blk_RtlCmEncodeMemIoResource"
+// "RtlContractHashTable" -> "nb_blk_stub_nz_u8"
+// "RtlCreateHashTable" -> "nb_blk_RtlCreateHashTable"
+// "RtlDelete" -> "nb_blk_RtlDelete"
+// "RtlDeleteElementGenericTable" -> "nb_blk_stub_ret_0"
+// "RtlDeleteHashTable" -> "nb_blk_RtlDeleteHashTable"
+// "RtlDowncaseUnicodeString" -> "nb_blk_RtlDowncaseUnicodeString"
+// "RtlEndEnumerationHashTable" -> "nb_blk_RtlEndEnumerationHashTable"
+// "RtlEndWeakEnumerationHashTable" -> "nb_blk_RtlEndEnumerationHashTable"
+// "RtlEnumerateEntryHashTable" -> "nb_blk_RtlEnumerateEntryHashTable"
+// "RtlEnumerateGenericTableAvl" -> "nb_blk_stub_ret_0"
+// "RtlEnumerateGenericTableWithoutSplayingAvl" -> "nb_blk_stub_ret_0"
+// "RtlExpandHashTable" -> "nb_blk_stub_nz_u8"
+// "RtlFindExportedRoutineByName" -> "nb_blk_stub_ret_0"
+// "RtlFindNextForwardRunClear" -> "nb_blk_RtlFindNextForwardRunClear"
+// "RtlFindUnicodeSubstring" -> "nb_blk_RtlFindUnicodeSubstring"
+// "RtlFlushNonVolatileMemory" -> "nb_blk_RtlFlushNonVolatileMemory"
+// "RtlFreeNonVolatileToken" -> "nb_blk_stub_nz_ok_inv_param"
+// "RtlGetAce" -> "nb_blk_RtlGetAce"
+// "RtlGetAcesBufferSize" -> "nb_blk_RtlGetAcesBufferSize"
+// "RtlGetElementGenericTableAvl" -> "nb_blk_stub_ret_0"
+// "RtlGetNextEntryHashTable" -> "nb_blk_RtlGetNextEntryHashTable"
+// "RtlGetNonVolatileToken" -> "nb_blk_RtlGetNonVolatileToken"
+// "RtlInitEnumerationHashTable" -> "nb_blk_RtlInitEnumerationHashTable"
+// "RtlInitWeakEnumerationHashTable" -> "nb_blk_RtlInitEnumerationHashTable"
+// "RtlInitializeGenericTable" -> "nb_blk_RtlInitializeGenericTable"
+// "RtlInsertElementGenericTable" -> "nb_blk_RtlInsertElementGenericTable"
+// "RtlInsertElementGenericTableFullAvl" -> "nb_blk_RtlInsertElementGenericTable"
+// "RtlInsertEntryHashTable" -> "nb_blk_RtlInsertEntryHashTable"
+// "RtlIoEncodeMemIoResource" -> "nb_blk_RtlIoEncodeMemIoResource"
+// "RtlIpv4AddressToStringExA" -> "nb_blk_RtlIpv4AddressToStringExA"
+// "RtlIpv4AddressToStringExW" -> "nb_blk_RtlIpv4AddressToStringExW"
+// "RtlIpv6AddressToStringExA" -> "nb_blk_RtlIpv6AddressToStringExA"
+// "RtlIpv6AddressToStringExW" -> "nb_blk_RtlIpv6AddressToStringExW"
+// "RtlIsGenericTableEmptyAvl" -> "nb_blk_RtlIsGenericTableEmptyAvl"
+// "RtlIsNameLegalDOS8Dot3" -> "nb_blk_RtlIsNameLegalDOS8Dot3"
+// "RtlLookupElementGenericTable" -> "nb_blk_stub_ret_0"
+// "RtlLookupElementGenericTableFullAvl" -> "nb_blk_RtlLookupElementGenericTableFullAvl"
+// "RtlLookupEntryHashTable" -> "nb_blk_RtlLookupEntryHashTable"
+// "RtlNumberGenericTableElementsAvl" -> "nb_blk_RtlNumberGenericTableElementsAvl"
+// "RtlOemStringToUnicodeString" -> "nb_blk_RtlOemStringToUnicodeString"
+// "RtlQueryPackageClaims" -> "nb_blk_RtlQueryPackageClaims"
+// "RtlQueryPackageIdentity" -> "nb_blk_RtlQueryPackageIdentity"
+// "RtlRaiseStatus" -> "nb_blk_RtlRaiseStatus"
+// "RtlRandom" -> "nb_blk_RtlRandom"
+// "RtlRemoveEntryHashTable" -> "nb_blk_RtlRemoveEntryHashTable"
+// "RtlSelfRelativeToAbsoluteSD" -> "nb_blk_RtlSelfRelativeToAbsoluteSD"
+// "RtlSplay" -> "nb_blk_stub_ret_a0"
+// "RtlSystemTimeToLocalTime" -> "nb_blk_RtlSystemTimeToLocalTime"
+// "RtlUpcaseUnicodeStringToOemString" -> "nb_blk_RtlUpcaseUnicodeStringToOemString"
+// "RtlWalkFrameChain" -> "nb_blk_stub_ret_0"
+// "RtlWeaklyEnumerateEntryHashTable" -> "nb_blk_RtlEnumerateEntryHashTable"
+// "RtlWriteNonVolatileMemory" -> "nb_blk_RtlWriteNonVolatileMemory"
+// "SeAccessCheckFromStateEx" -> "nb_blk_SeAccessCheckFromStateEx"
+// "SeAccessCheckWithHint" -> "nb_blk_SeAccessCheckWithHint"
+// "SeAssignSecurityEx" -> "nb_blk_SeAssignSecurityEx"
+// "SeCompareSigningLevels" -> "nb_blk_SeCompareSigningLevels"
+// "SeCreateClientSecurityFromSubjectContext" -> "nb_blk_SeCreateClientSecurityFromSubjectContext"
+// "SeGetLinkedToken" -> "nb_blk_SeGetLinkedToken"
+// "SeImpersonateClientEx" -> "nb_blk_stub_nz_ok_inv_param"
+// "SeLocateProcessImageName" -> "nb_blk_SeLocateProcessImageName"
+// "SePublicDefaultDacl" -> "nb_blk_data_SePublicDefaultDacl" [data-ptr-getter]
+// "SeQuerySecurityAttributesToken" -> "nb_blk_SeQuerySecurityAttributesToken"
+// "SeReportSecurityEventWithSubCategory" -> "nb_blk_stub_ret_0"
+// "SeSetAuditParameter" -> "nb_blk_stub_nz_ok_inv_param"
+// "VfQueryDispatchTable" -> "nb_blk_stub_ret_0"
+// "VslCreateSecureSection" -> "nb_blk_VslCreateSecureSection"
+// "VslDeleteSecureSection" -> "nb_blk_stub_nz_ok_inv_param"
+// "VslQuerySecureDevice" -> "nb_blk_stub_ret_not_supported"
+// "WmiQueryTraceInformation" -> "nb_blk_WmiQueryTraceInformation"
+// "_snprintf" -> <varargs: blood/rt/rt_varargs.c>
+// "_snprintf_s" -> <varargs: blood/rt/rt_varargs.c>
+// "_snwprintf_s" -> <varargs: blood/rt/rt_varargs.c>
+// "bsearch_s" -> "nb_blk_bsearch_s"
+// "rand" -> "nb_blk_rand"
+// "sprintf" -> <varargs: blood/rt/rt_varargs.c>
+// "srand" -> "nb_blk_srand"
+// "sscanf_s" -> <varargs: blood/rt/rt_varargs.c>
+// "swprintf" -> <varargs: blood/rt/rt_varargs.c>
+// "vDbgPrintExWithPrefix" -> <varargs: blood/rt/rt_varargs.c>
+// "vswprintf_s" -> <varargs: blood/rt/rt_varargs.c>
