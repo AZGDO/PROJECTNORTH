@@ -78,11 +78,14 @@ typedef uint64_t (*FlexNativeTargetFn)(
     uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7
 );
 
-typedef uint64_t (*FlexNativeTargetFn15)(
+typedef uint64_t (*FlexNativeTargetFn28)(
     uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
     uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7,
     uint64_t a8, uint64_t a9, uint64_t a10, uint64_t a11,
-    uint64_t a12, uint64_t a13, uint64_t a14
+    uint64_t a12, uint64_t a13, uint64_t a14, uint64_t a15,
+    uint64_t a16, uint64_t a17, uint64_t a18, uint64_t a19,
+    uint64_t a20, uint64_t a21, uint64_t a22, uint64_t a23,
+    uint64_t a24, uint64_t a25, uint64_t a26, uint64_t a27
 );
 
 FLEX_EXPORT uint64_t flex_native_call_x64(
@@ -96,8 +99,10 @@ FLEX_EXPORT uint64_t flex_native_call_x64(
     return ((FlexNativeTargetFn)(uintptr_t)target_va)(a0, a1, a2, a3, a4, a5, a6, a7);
 }
 
-/* Forward MS-x64 args a0..a14 (11 stack args at [sp+0x28 .. sp+0x78], strictly
- * inside the 128-byte headroom reserved by flex_native_frame_top).
+/* Forward MS-x64 args a0..a27 (24 stack args at [sp+0x28 .. sp+0xe0]).
+ * Covers every safe-caller -> bridge call in Win11 26H2 ntoskrnl.exe
+ * (including sub_14037bccc -> sub_14037bd50 a15/a16, sub_1408050f0 a15,
+ * EtwEnableTrace a17, sub_140b71fa8 a25, and sub_140c63194 a27).
  */
 FLEX_EXPORT uint64_t flex_native_call_x64_sp(
     uint64_t target_va,
@@ -108,14 +113,18 @@ FLEX_EXPORT uint64_t flex_native_call_x64_sp(
         return 0u;
     }
     if (__builtin_expect(sp == 0u, 0)) {
-        return ((FlexNativeTargetFn15)(uintptr_t)target_va)(
-            a0, a1, a2, a3, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u
+        return ((FlexNativeTargetFn28)(uintptr_t)target_va)(
+            a0, a1, a2, a3,
+            0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+            0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u
         );
     }
     const volatile uint64_t *s = (const volatile uint64_t *)(uintptr_t)(sp + 40u);
-    return ((FlexNativeTargetFn15)(uintptr_t)target_va)(
+    return ((FlexNativeTargetFn28)(uintptr_t)target_va)(
         a0, a1, a2, a3,
-        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10]
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+        s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15],
+        s[16], s[17], s[18], s[19], s[20], s[21], s[22], s[23]
     );
 }
 
