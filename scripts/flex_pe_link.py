@@ -48,7 +48,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v6_inline_fear_notls_nosmphi"
+NATIVE_IR_POSTPASS_VERSION = "native_v9_atomic_align_meminit_nosmphi_deadcs_cr8"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v4_align2m_merge_xdata"
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -138,7 +138,18 @@ _BLOOD_TLS_STORE_RE = re.compile(
     re.MULTILINE,
 )
 _BLOOD_EXPORT_HOOK_RE = re.compile(
-    r"^\s*call\s+void\s+@__blood_export_(?:enter|leave)\([^)]*\)\s*$",
+    r"^\s*call\s+void\s+@__blood_export_(?:enter|leave)\(.+\)\s*$",
+    re.MULTILINE,
+)
+# Once `%css_fl` / `%csr_fl*` loads from `@__blood_rt_tls` are folded to 0 above,
+# `%cs_save` is completely dead; dropping `volatile` lets LLVM eliminate the 9-byte
+# `push %rax; movq $0, (%rsp); pop %rcx` slot on every `@export` entrypoint.
+_BLOOD_DEAD_CS_SAVE_STORE_RE = re.compile(
+    r"^(\s*)store\s+volatile\s+(i64\s+(?:0|%css_cur(?:_[0-9a-zA-Z]+)?),\s*ptr\s+%cs_save(?:_[0-9a-zA-Z]+)?,\s*align\s+\d+)\s*$",
+    re.MULTILINE,
+)
+_BLOOD_DEAD_CS_SAVE_LOAD_RE = re.compile(
+    r"^(\s*%csr_sv(?:_[0-9a-zA-Z]+)?\s*=\s*)load\s+volatile\s+(i64,\s*ptr\s+%cs_save(?:_[0-9a-zA-Z]+)?,\s*align\s+\d+)\s*$",
     re.MULTILINE,
 )
 
@@ -190,28 +201,36 @@ for _bits in (8, 16, 32, 64):
             f"  ret void\n"
             f"}}"
         )
+    _at_align = _bits // 8
     _NATIVE_INLINE_DEFS[f"hal_flex_xadd_u{_bits}"] = (
         f"define available_externally {_ty} @hal_flex_xadd_u{_bits}(i64 %addr, {_ty} %val) alwaysinline nounwind {{\n"
         f"  %p = inttoptr i64 %addr to ptr\n"
-        f"  %old = atomicrmw volatile add ptr %p, {_ty} %val seq_cst, align 1\n"
+        f"  %old = atomicrmw volatile add ptr %p, {_ty} %val seq_cst, align {_at_align}\n"
         f"  ret {_ty} %old\n"
         f"}}"
     )
     _NATIVE_INLINE_DEFS[f"hal_flex_xchg_u{_bits}"] = (
         f"define available_externally {_ty} @hal_flex_xchg_u{_bits}(i64 %addr, {_ty} %val) alwaysinline nounwind {{\n"
         f"  %p = inttoptr i64 %addr to ptr\n"
-        f"  %old = atomicrmw volatile xchg ptr %p, {_ty} %val seq_cst, align 1\n"
+        f"  %old = atomicrmw volatile xchg ptr %p, {_ty} %val seq_cst, align {_at_align}\n"
         f"  ret {_ty} %old\n"
         f"}}"
     )
     _NATIVE_INLINE_DEFS[f"hal_flex_cmpxchg_u{_bits}"] = (
         f"define available_externally {_ty} @hal_flex_cmpxchg_u{_bits}(i64 %addr, {_ty} %exp, {_ty} %des) alwaysinline nounwind {{\n"
         f"  %p = inttoptr i64 %addr to ptr\n"
-        f"  %r = cmpxchg volatile ptr %p, {_ty} %exp, {_ty} %des seq_cst seq_cst, align 1\n"
+        f"  %r = cmpxchg volatile ptr %p, {_ty} %exp, {_ty} %des seq_cst seq_cst, align {_at_align}\n"
         f"  %old = extractvalue {{ {_ty}, i1 }} %r, 0\n"
         f"  ret {_ty} %old\n"
         f"}}"
     )
+
+_NATIVE_INLINE_DEFS["hal_flex_read_cr8"] = (
+    "define available_externally i64 @hal_flex_read_cr8() alwaysinline nounwind {\n"
+    "  %v = call i64 asm sideeffect \"mov %cr8, $0\", \"=r\"()\n"
+    "  ret i64 %v\n"
+    "}"
+)
 
 _NATIVE_INLINE_DECL_RE = re.compile(
     r"^declare\s+(?:\w+\s+)*\S+\s+@(" + "|".join(re.escape(k) for k in sorted(_NATIVE_INLINE_DEFS)) + r")\([^)]*\)\s*(?:nounwind)?\s*$",
@@ -269,6 +288,105 @@ def _fear_inline_body(kind: str, ret_ty: str, sym: str) -> str | None:
             f"}}"
         )
     return None
+
+
+_MEM_INIT_DEF_RE = re.compile(
+    r"^define\s+(?:internal|hidden)\s+fastcc\s+void\s+"
+    r"@(blood\$fear_out_fear_out\.Mem\.kernel_init\$[0-9a-f]+)"
+    r"\(ptr\s+[^,]*dereferenceable\((\d+)\)\s+%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+)\)"
+    r"[^\n]*\{.*?\n\}",
+    re.MULTILINE | re.DOTALL,
+)
+_MEM_INIT_DECL_RE = re.compile(
+    r"^declare\s+hidden\s+fastcc\s+void\s+"
+    r"@(blood\$fear_out_fear_out\.Mem\.kernel_init\$[0-9a-f]+)"
+    r"\((.+)\)(?:\s+#\d+)?\s*$",
+    re.MULTILINE,
+)
+
+
+def _extract_mem_kernel_init_spec(text: str) -> tuple[str, int, list[tuple[int, str]]] | None:
+    """Parse exact `(sym, struct_size, [(byte_off, value_expr)])` from `Mem.kernel_init`'s IR body."""
+    m = _MEM_INIT_DEF_RE.search(text)
+    if not m:
+        return None
+    sym, sz_s, _sret, a0, a1, a2 = m.groups()
+    body = m.group(0)
+    slot_to_arg: dict[str, str] = {}
+    for sm in re.finditer(r"store\s+i64\s+(%\w+),\s*ptr\s+(%\w+)", body):
+        src, dst = sm.group(1), sm.group(2)
+        if src == f"%{a0}":
+            slot_to_arg[dst] = "%arg_0"
+        elif src == f"%{a1}":
+            slot_to_arg[dst] = "%arg_1"
+        elif src == f"%{a2}":
+            slot_to_arg[dst] = "%arg_2"
+    val_to_arg: dict[str, str] = {f"%{a0}": "%arg_0", f"%{a1}": "%arg_1", f"%{a2}": "%arg_2"}
+    for lm in re.finditer(r"(%\w+)\s*=\s*load\s+i64,\s*ptr\s+(%\w+)", body):
+        if lm.group(2) in slot_to_arg:
+            val_to_arg[lm.group(1)] = slot_to_arg[lm.group(2)]
+    ptr_to_off: dict[str, int] = {}
+    for gm in re.finditer(r"(%\w+)\s*=\s*getelementptr\s+inbounds\s+i8,\s*ptr\s+%\w+,\s*i64\s+(\d+)", body):
+        ptr_to_off[gm.group(1)] = int(gm.group(2))
+    stores: list[tuple[int, str]] = []
+    for stm in re.finditer(r"store\s+i64\s+(%\w+|-?\d+),\s*ptr\s+(%\w+)", body):
+        val, ptr = stm.group(1), stm.group(2)
+        if ptr not in ptr_to_off:
+            continue
+        off = ptr_to_off[ptr]
+        if val in val_to_arg:
+            stores.append((off, val_to_arg[val]))
+        elif val.lstrip("-").isdigit() and int(val) != 0:
+            stores.append((off, val))
+    if len(stores) < 3:
+        return None
+    stores.sort()
+    return (sym, int(sz_s), stores)
+
+
+def _format_mem_kernel_init(linkage: str, spec: tuple[str, int, list[tuple[int, str]]]) -> str:
+    sym, sz, stores = spec
+    lines = [
+        f"define {linkage} fastcc void @{sym}(ptr noalias nonnull align 8 dereferenceable({sz}) %__sret, i64 %arg_0, i64 %arg_1, i64 %arg_2) alwaysinline nounwind {{",
+        f"  call void @llvm.memset.p0.i64(ptr align 8 %__sret, i8 0, i64 {sz}, i1 false)",
+    ]
+    for idx, (off, val) in enumerate(stores):
+        lines.append(f"  %p{idx} = getelementptr inbounds i8, ptr %__sret, i64 {off}")
+        lines.append(f"  store i64 {val}, ptr %p{idx}, align 8")
+    lines.append("  ret void")
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def _inline_mem_kernel_init(
+    text: str,
+    spec: tuple[str, int, list[tuple[int, str]]] | None = None,
+) -> tuple[str, int]:
+    """Replace `Mem.kernel_init`'s 16-iter loop + 18 stores with `llvm.memset` + non-zero stores (`alwaysinline`)."""
+    local_spec = _extract_mem_kernel_init_spec(text)
+    eff = local_spec or spec
+    if eff is None:
+        return text, 0
+    replaced = 0
+    out = text
+    if local_spec is not None:
+        out, n = _MEM_INIT_DEF_RE.subn(_format_mem_kernel_init("internal", local_spec), out, count=1)
+        replaced += n
+    else:
+        def _sub_decl(m: re.Match[str]) -> str:
+            nonlocal replaced
+            if m.group(1) != eff[0]:
+                return m.group(0)
+            replaced += 1
+            return _format_mem_kernel_init("available_externally", eff)
+        out = _MEM_INIT_DECL_RE.sub(_sub_decl, out)
+    if replaced and "declare void @llvm.memset.p0.i64(" not in out:
+        out = out.replace(
+            f'target triple = "{TARGET_TRIPLE}"',
+            f'target triple = "{TARGET_TRIPLE}"\ndeclare void @llvm.memset.p0.i64(ptr nocapture writeonly, i8, i64, i1 immarg)',
+            1,
+        )
+    return out, replaced
 
 
 def _inline_native_hal_ops(text: str) -> tuple[str, int]:
@@ -790,6 +908,8 @@ def _neutralize_native_blood_tls(text: str) -> str:
     text = _BLOOD_TLS_I64_ZERO_RE.sub(r"\1add i64 0, 0", text)
     text = _BLOOD_TLS_STORE_RE.sub("  ; neutralized stripped Blood TLS store", text)
     text = _BLOOD_EXPORT_HOOK_RE.sub("  ; neutralized Blood export enter/leave hook", text)
+    text = _BLOOD_DEAD_CS_SAVE_STORE_RE.sub(r"\1store \2", text)
+    text = _BLOOD_DEAD_CS_SAVE_LOAD_RE.sub(r"\1load \2", text)
     return text
 
 
@@ -799,6 +919,7 @@ def _process_native_ll(
     *,
     strip_fn_names: bool = False,
     inline_ops: bool = True,
+    mem_init_spec: tuple[str, int, list[tuple[int, str]]] | None = None,
 ) -> tuple[str, str | None, int, int, str]:
     name = ll.name
     if name.endswith("-rt.ll") or "-glue_shard_" in name:
@@ -821,6 +942,7 @@ def _process_native_ll(
     stripped = _neutralize_native_blood_tls(stripped)
     if inline_ops:
         stripped, _ = _inline_native_hal_ops(stripped)
+        stripped, _ = _inline_mem_kernel_init(stripped, mem_init_spec)
     stripped, _ = _mitigate_sm_phi_explosion(stripped)
     out_bytes = stripped.encode("utf-8")
     (dst_dir / name).write_bytes(out_bytes)
@@ -984,6 +1106,15 @@ def build_payload_dll(
 
             t_p = time.perf_counter()
             ll_files = sorted(raw_dir.glob("*.ll"))
+            mem_init_spec: tuple[str, int, list[tuple[int, str]]] | None = None
+            if inline_ops:
+                for ll in ll_files:
+                    if "-shard_" in ll.name:
+                        txt_scan = ll.read_text(encoding="utf-8", errors="ignore")
+                        if "Mem.kernel_init$" in txt_scan:
+                            mem_init_spec = _extract_mem_kernel_init_spec(txt_scan)
+                            if mem_init_spec is not None:
+                                break
             pe_tmp = ir_pe_root / f".{pe_key}.{os.getpid()}.{threading.get_ident()}.tmp"
             if pe_tmp.exists():
                 shutil.rmtree(pe_tmp)
@@ -991,7 +1122,10 @@ def build_payload_dll(
             with ThreadPoolExecutor(max_workers=min(workers, max(1, len(ll_files)))) as pool:
                 post_res = list(
                     pool.map(
-                        lambda ll: _process_native_ll(ll, pe_tmp, strip_fn_names=strip_fn_names, inline_ops=inline_ops),
+                        lambda ll: _process_native_ll(
+                            ll, pe_tmp, strip_fn_names=strip_fn_names,
+                            inline_ops=inline_ops, mem_init_spec=mem_init_spec,
+                        ),
                         ll_files,
                     )
                 )

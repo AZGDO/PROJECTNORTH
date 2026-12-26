@@ -1,0 +1,608 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood C/MSVC runtime memory, ctype, and narrow-string exports
+// for Win11 ntoskrnl.exe (ISO C / Microsoft CRT documented contracts; zero XMM).
+
+namespace north_ntos_fast
+
+pub const CRT_EINVAL: u32 = 22u32
+pub const CRT_ERANGE: u32 = 34u32
+pub const CRT_STRUNCATE: u32 = 80u32
+pub const CRT_TRUNCATE_SENTINEL: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
+@overflow(wrap)
+pub fn ascii_to_lower_u8(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+}
+
+@overflow(wrap)
+pub fn ascii_to_upper_u8(c: u8) -> u8 {
+    if c >= 97u8 && c <= 122u8 { c - 32u8 } else { c }
+}
+
+@overflow(wrap)
+pub fn ascii_to_lower_u16(c: u16) -> u16 {
+    if c >= 65u16 && c <= 90u16 { c + 32u16 } else { c }
+}
+
+@overflow(wrap)
+pub fn ascii_to_upper_u16(c: u16) -> u16 {
+    if c >= 97u16 && c <= 122u16 { c - 32u16 } else { c }
+}
+
+// ---------------------------------------------------------------------------
+// Memory routines (memcpy/memmove alias RtlCopyMemory @ 0x6c3640)
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_memchr")
+@overflow(wrap)
+pub fn nb_fast_memchr(buf: u64, c: i32, count: u64) -> u64 needs { Hal } {
+    let needle = (c & 0xFFi32).to_u8()
+    let i: u64 = 0u64
+    while i < count {
+        if Hal.raw_load_u8(buf + i) == needle {
+            return buf + i
+        }
+        i = i + 1u64
+    }
+    0u64
+}
+
+@export("nb_fast_memcmp")
+@overflow(wrap)
+pub fn nb_fast_memcmp(a: u64, b: u64, count: u64) -> i32 needs { Hal } {
+    let i: u64 = 0u64
+    while i + 8u64 <= count {
+        if Hal.raw_load_u64(a + i) != Hal.raw_load_u64(b + i) { break }
+        i = i + 8u64
+    }
+    while i < count {
+        let ba = Hal.raw_load_u8(a + i)
+        let bb = Hal.raw_load_u8(b + i)
+        if ba != bb {
+            return if ba < bb { -1i32 } else { 1i32 }
+        }
+        i = i + 1u64
+    }
+    0i32
+}
+
+@overflow(wrap)
+priv fn zero_bytes_impl(dst: u64, n: u64) needs { Hal } {
+    let i: u64 = 0u64
+    while i + 8u64 <= n {
+        Hal.raw_store_u64(dst + i, 0u64)
+        i = i + 8u64
+    }
+    while i < n {
+        Hal.raw_store_u8(dst + i, 0u8)
+        i = i + 1u64
+    }
+}
+
+@export("nb_fast_memcpy_s")
+@overflow(wrap)
+pub fn nb_fast_memcpy_s(dst: u64, dst_sz: u64, src: u64, count: u64) -> u32 needs { Hal } {
+    if count == 0u64 { return 0u32 }
+    if dst == 0u64 { return CRT_EINVAL }
+    if src == 0u64 {
+        zero_bytes_impl(dst, dst_sz)
+        return CRT_EINVAL
+    }
+    if count > dst_sz {
+        zero_bytes_impl(dst, dst_sz)
+        return CRT_ERANGE
+    }
+    let _ = rtl_copy_memory_impl(dst, src, count)
+    0u32
+}
+
+@export("nb_fast_memmove_s")
+@overflow(wrap)
+pub fn nb_fast_memmove_s(dst: u64, dst_sz: u64, src: u64, count: u64) -> u32 needs { Hal } {
+    if count == 0u64 { return 0u32 }
+    if dst == 0u64 || src == 0u64 { return CRT_EINVAL }
+    if count > dst_sz { return CRT_ERANGE }
+    let _ = rtl_copy_memory_impl(dst, src, count)
+    0u32
+}
+
+// ---------------------------------------------------------------------------
+// C-locale character classification (isdigit..iswspace)
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_isdigit")
+pub fn nb_fast_isdigit(c: i32) -> i32 {
+    if c >= 48i32 && c <= 57i32 { 4i32 } else { 0i32 }
+}
+
+@export("nb_fast_islower")
+pub fn nb_fast_islower(c: i32) -> i32 {
+    if c >= 97i32 && c <= 122i32 { 2i32 } else { 0i32 }
+}
+
+@export("nb_fast_isupper")
+pub fn nb_fast_isupper(c: i32) -> i32 {
+    if c >= 65i32 && c <= 90i32 { 1i32 } else { 0i32 }
+}
+
+@export("nb_fast_isprint")
+pub fn nb_fast_isprint(c: i32) -> i32 {
+    if c >= 32i32 && c <= 126i32 { 0x40i32 } else { 0i32 }
+}
+
+@export("nb_fast_isspace")
+pub fn nb_fast_isspace(c: i32) -> i32 {
+    if c == 32i32 || (c >= 9i32 && c <= 13i32) { 8i32 } else { 0i32 }
+}
+
+@export("nb_fast_isxdigit")
+pub fn nb_fast_isxdigit(c: i32) -> i32 {
+    if (c >= 48i32 && c <= 57i32) || (c >= 65i32 && c <= 70i32) || (c >= 97i32 && c <= 102i32) {
+        0x80i32
+    } else {
+        0i32
+    }
+}
+
+@export("nb_fast_iswdigit")
+pub fn nb_fast_iswdigit(c: u16) -> i32 {
+    if c >= 48u16 && c <= 57u16 { 4i32 } else { 0i32 }
+}
+
+@export("nb_fast_iswspace")
+pub fn nb_fast_iswspace(c: u16) -> i32 {
+    if c == 32u16 || (c >= 9u16 && c <= 13u16) { 8i32 } else { 0i32 }
+}
+
+@export("nb_fast_iswalnum")
+pub fn nb_fast_iswalnum(c: u16) -> i32 {
+    if (c >= 48u16 && c <= 57u16) || (c >= 65u16 && c <= 90u16) || (c >= 97u16 && c <= 122u16) {
+        1i32
+    } else {
+        0i32
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Narrow string routines
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+pub fn strlen_impl(s: u64) -> u64 needs { Hal } {
+    let n: u64 = 0u64
+    while Hal.raw_load_u8(s + n) != 0u8 {
+        n = n + 1u64
+    }
+    n
+}
+
+@export("nb_fast_strlen")
+@overflow(wrap)
+pub fn nb_fast_strlen(s: u64) -> u64 needs { Hal } {
+    strlen_impl(s)
+}
+
+@export("nb_fast_strnlen")
+@overflow(wrap)
+pub fn nb_fast_strnlen(s: u64, max_len: u64) -> u64 needs { Hal } {
+    let n: u64 = 0u64
+    while n < max_len && Hal.raw_load_u8(s + n) != 0u8 {
+        n = n + 1u64
+    }
+    n
+}
+
+@export("nb_fast_strcmp")
+@overflow(wrap)
+pub fn nb_fast_strcmp(a: u64, b: u64) -> i32 needs { Hal } {
+    let i: u64 = 0u64
+    while true {
+        let ca = Hal.raw_load_u8(a + i)
+        let cb = Hal.raw_load_u8(b + i)
+        if ca != cb { return ca.to_i32() - cb.to_i32() }
+        if ca == 0u8 { return 0i32 }
+        i = i + 1u64
+    }
+    0i32
+}
+
+@export("nb_fast_strncmp")
+@overflow(wrap)
+pub fn nb_fast_strncmp(a: u64, b: u64, max_len: u64) -> i32 needs { Hal } {
+    let i: u64 = 0u64
+    while i < max_len {
+        let ca = Hal.raw_load_u8(a + i)
+        let cb = Hal.raw_load_u8(b + i)
+        if ca != cb { return ca.to_i32() - cb.to_i32() }
+        if ca == 0u8 { return 0i32 }
+        i = i + 1u64
+    }
+    0i32
+}
+
+@export("nb_fast__stricmp")
+@overflow(wrap)
+pub fn nb_fast_stricmp(a: u64, b: u64) -> i32 needs { Hal } {
+    let i: u64 = 0u64
+    while true {
+        let ca = ascii_to_lower_u8(Hal.raw_load_u8(a + i))
+        let cb = ascii_to_lower_u8(Hal.raw_load_u8(b + i))
+        if ca != cb { return ca.to_i32() - cb.to_i32() }
+        if ca == 0u8 { return 0i32 }
+        i = i + 1u64
+    }
+    0i32
+}
+
+@export("nb_fast__strnicmp")
+@overflow(wrap)
+pub fn nb_fast_strnicmp(a: u64, b: u64, max_len: u64) -> i32 needs { Hal } {
+    let i: u64 = 0u64
+    while i < max_len {
+        let ca = ascii_to_lower_u8(Hal.raw_load_u8(a + i))
+        let cb = ascii_to_lower_u8(Hal.raw_load_u8(b + i))
+        if ca != cb { return ca.to_i32() - cb.to_i32() }
+        if ca == 0u8 { return 0i32 }
+        i = i + 1u64
+    }
+    0i32
+}
+
+@export("nb_fast_strcpy")
+@overflow(wrap)
+pub fn nb_fast_strcpy(dst: u64, src: u64) -> u64 needs { Hal } {
+    let i: u64 = 0u64
+    while true {
+        let c = Hal.raw_load_u8(src + i)
+        Hal.raw_store_u8(dst + i, c)
+        if c == 0u8 { break }
+        i = i + 1u64
+    }
+    dst
+}
+
+@export("nb_fast_strcpy_s")
+@overflow(wrap)
+pub fn nb_fast_strcpy_s(dst: u64, dst_sz: u64, src: u64) -> u32 needs { Hal } {
+    if dst == 0u64 || dst_sz == 0u64 { return CRT_EINVAL }
+    if src == 0u64 {
+        Hal.raw_store_u8(dst, 0u8)
+        return CRT_EINVAL
+    }
+    let i: u64 = 0u64
+    while i < dst_sz {
+        let c = Hal.raw_load_u8(src + i)
+        Hal.raw_store_u8(dst + i, c)
+        if c == 0u8 { return 0u32 }
+        i = i + 1u64
+    }
+    Hal.raw_store_u8(dst, 0u8)
+    CRT_ERANGE
+}
+
+@export("nb_fast_strncpy")
+@overflow(wrap)
+pub fn nb_fast_strncpy(dst: u64, src: u64, count: u64) -> u64 needs { Hal } {
+    let i: u64 = 0u64
+    while i < count {
+        let c = Hal.raw_load_u8(src + i)
+        Hal.raw_store_u8(dst + i, c)
+        i = i + 1u64
+        if c == 0u8 { break }
+    }
+    while i < count {
+        Hal.raw_store_u8(dst + i, 0u8)
+        i = i + 1u64
+    }
+    dst
+}
+
+@export("nb_fast_strncpy_s")
+@overflow(wrap)
+pub fn nb_fast_strncpy_s(dst: u64, dst_sz: u64, src: u64, count: u64) -> u32 needs { Hal } {
+    if count == 0u64 && dst == 0u64 && dst_sz == 0u64 { return 0u32 }
+    if dst == 0u64 || dst_sz == 0u64 { return CRT_EINVAL }
+    if count == 0u64 {
+        Hal.raw_store_u8(dst, 0u8)
+        return 0u32
+    }
+    if src == 0u64 {
+        Hal.raw_store_u8(dst, 0u8)
+        return CRT_EINVAL
+    }
+    let trunc = count == CRT_TRUNCATE_SENTINEL
+    let lim = if trunc || count >= dst_sz { dst_sz - 1u64 } else { count }
+    let i: u64 = 0u64
+    while i < lim {
+        let c = Hal.raw_load_u8(src + i)
+        Hal.raw_store_u8(dst + i, c)
+        if c == 0u8 { return 0u32 }
+        i = i + 1u64
+    }
+    if i < count && Hal.raw_load_u8(src + i) == 0u8 {
+        Hal.raw_store_u8(dst + i, 0u8)
+        return 0u32
+    }
+    if trunc {
+        Hal.raw_store_u8(dst + dst_sz - 1u64, 0u8)
+        return CRT_STRUNCATE
+    }
+    if count < dst_sz {
+        Hal.raw_store_u8(dst + count, 0u8)
+        return 0u32
+    }
+    Hal.raw_store_u8(dst, 0u8)
+    CRT_ERANGE
+}
+
+@export("nb_fast_strcat")
+@overflow(wrap)
+pub fn nb_fast_strcat(dst: u64, src: u64) -> u64 needs { Hal } {
+    let base = dst + strlen_impl(dst)
+    let i: u64 = 0u64
+    while true {
+        let c = Hal.raw_load_u8(src + i)
+        Hal.raw_store_u8(base + i, c)
+        if c == 0u8 { break }
+        i = i + 1u64
+    }
+    dst
+}
+
+@export("nb_fast_strcat_s")
+@overflow(wrap)
+pub fn nb_fast_strcat_s(dst: u64, dst_sz: u64, src: u64) -> u32 needs { Hal } {
+    if dst == 0u64 || dst_sz == 0u64 { return CRT_EINVAL }
+    if src == 0u64 {
+        Hal.raw_store_u8(dst, 0u8)
+        return CRT_EINVAL
+    }
+    let d: u64 = 0u64
+    while d < dst_sz && Hal.raw_load_u8(dst + d) != 0u8 {
+        d = d + 1u64
+    }
+    if d == dst_sz {
+        Hal.raw_store_u8(dst, 0u8)
+        return CRT_EINVAL
+    }
+    let i: u64 = 0u64
+    while d + i < dst_sz {
+        let c = Hal.raw_load_u8(src + i)
+        Hal.raw_store_u8(dst + d + i, c)
+        if c == 0u8 { return 0u32 }
+        i = i + 1u64
+    }
+    Hal.raw_store_u8(dst, 0u8)
+    CRT_ERANGE
+}
+
+@export("nb_fast_strncat")
+@overflow(wrap)
+pub fn nb_fast_strncat(dst: u64, src: u64, count: u64) -> u64 needs { Hal } {
+    let base = dst + strlen_impl(dst)
+    let i: u64 = 0u64
+    while i < count {
+        let c = Hal.raw_load_u8(src + i)
+        if c == 0u8 { break }
+        Hal.raw_store_u8(base + i, c)
+        i = i + 1u64
+    }
+    Hal.raw_store_u8(base + i, 0u8)
+    dst
+}
+
+@export("nb_fast_strncat_s")
+@overflow(wrap)
+pub fn nb_fast_strncat_s(dst: u64, dst_sz: u64, src: u64, count: u64) -> u32 needs { Hal } {
+    if count == 0u64 && dst == 0u64 && dst_sz == 0u64 { return 0u32 }
+    if dst == 0u64 || dst_sz == 0u64 { return CRT_EINVAL }
+    if count != 0u64 && src == 0u64 {
+        Hal.raw_store_u8(dst, 0u8)
+        return CRT_EINVAL
+    }
+    let d: u64 = 0u64
+    while d < dst_sz && Hal.raw_load_u8(dst + d) != 0u8 {
+        d = d + 1u64
+    }
+    if d == dst_sz {
+        Hal.raw_store_u8(dst, 0u8)
+        return CRT_EINVAL
+    }
+    if count == 0u64 { return 0u32 }
+    let trunc = count == CRT_TRUNCATE_SENTINEL
+    let avail = dst_sz - d
+    let i: u64 = 0u64
+    while i < avail {
+        if !trunc && i == count {
+            Hal.raw_store_u8(dst + d + i, 0u8)
+            return 0u32
+        }
+        let c = Hal.raw_load_u8(src + i)
+        Hal.raw_store_u8(dst + d + i, c)
+        if c == 0u8 { return 0u32 }
+        i = i + 1u64
+    }
+    if trunc {
+        Hal.raw_store_u8(dst + dst_sz - 1u64, 0u8)
+        return CRT_STRUNCATE
+    }
+    Hal.raw_store_u8(dst, 0u8)
+    CRT_ERANGE
+}
+
+@export("nb_fast_strchr")
+@overflow(wrap)
+pub fn nb_fast_strchr(s: u64, c: i32) -> u64 needs { Hal } {
+    let ch = (c & 0xFFi32).to_u8()
+    let i: u64 = 0u64
+    while true {
+        let cur = Hal.raw_load_u8(s + i)
+        if cur == ch { return s + i }
+        if cur == 0u8 { return 0u64 }
+        i = i + 1u64
+    }
+    0u64
+}
+
+@export("nb_fast_strrchr")
+@overflow(wrap)
+pub fn nb_fast_strrchr(s: u64, c: i32) -> u64 needs { Hal } {
+    let ch = (c & 0xFFi32).to_u8()
+    let last: u64 = 0u64
+    let i: u64 = 0u64
+    while true {
+        let cur = Hal.raw_load_u8(s + i)
+        if cur == ch { last = s + i }
+        if cur == 0u8 { return last }
+        i = i + 1u64
+    }
+    last
+}
+
+@export("nb_fast_strspn")
+@overflow(wrap)
+pub fn nb_fast_strspn(s: u64, accept: u64) -> u64 needs { Hal } {
+    let i: u64 = 0u64
+    while true {
+        let c = Hal.raw_load_u8(s + i)
+        if c == 0u8 { return i }
+        let found = false
+        let j: u64 = 0u64
+        while true {
+            let a = Hal.raw_load_u8(accept + j)
+            if a == 0u8 { break }
+            if a == c { found = true; break }
+            j = j + 1u64
+        }
+        if !found { return i }
+        i = i + 1u64
+    }
+    i
+}
+
+@export("nb_fast_strstr")
+@overflow(wrap)
+pub fn nb_fast_strstr(hay: u64, needle: u64) -> u64 needs { Hal } {
+    let n0 = Hal.raw_load_u8(needle)
+    if n0 == 0u8 { return hay }
+    let i: u64 = 0u64
+    while true {
+        let h = Hal.raw_load_u8(hay + i)
+        if h == 0u8 { return 0u64 }
+        if h == n0 {
+            let j: u64 = 1u64
+            while true {
+                let nc = Hal.raw_load_u8(needle + j)
+                if nc == 0u8 { return hay + i }
+                let hc = Hal.raw_load_u8(hay + i + j)
+                if hc != nc { break }
+                j = j + 1u64
+            }
+        }
+        i = i + 1u64
+    }
+    0u64
+}
+
+@export("nb_fast__strlwr")
+@overflow(wrap)
+pub fn nb_fast_strlwr(s: u64) -> u64 needs { Hal } {
+    let i: u64 = 0u64
+    while true {
+        let c = Hal.raw_load_u8(s + i)
+        if c == 0u8 { break }
+        Hal.raw_store_u8(s + i, ascii_to_lower_u8(c))
+        i = i + 1u64
+    }
+    s
+}
+
+@export("nb_fast__strupr")
+@overflow(wrap)
+pub fn nb_fast_strupr(s: u64) -> u64 needs { Hal } {
+    let i: u64 = 0u64
+    while true {
+        let c = Hal.raw_load_u8(s + i)
+        if c == 0u8 { break }
+        Hal.raw_store_u8(s + i, ascii_to_upper_u8(c))
+        i = i + 1u64
+    }
+    s
+}
+
+@export("nb_fast__strrev")
+@overflow(wrap)
+pub fn nb_fast_strrev(s: u64) -> u64 needs { Hal } {
+    let n = strlen_impl(s)
+    if n < 2u64 { return s }
+    let lo: u64 = 0u64
+    let hi = n - 1u64
+    while lo < hi {
+        let a = Hal.raw_load_u8(s + lo)
+        let b = Hal.raw_load_u8(s + hi)
+        Hal.raw_store_u8(s + lo, b)
+        Hal.raw_store_u8(s + hi, a)
+        lo = lo + 1u64
+        hi = hi - 1u64
+    }
+    s
+}
+
+@export("nb_fast__strset")
+@overflow(wrap)
+pub fn nb_fast_strset(s: u64, c: i32) -> u64 needs { Hal } {
+    let ch = (c & 0xFFi32).to_u8()
+    let i: u64 = 0u64
+    while Hal.raw_load_u8(s + i) != 0u8 {
+        Hal.raw_store_u8(s + i, ch)
+        i = i + 1u64
+    }
+    s
+}
+
+@export("nb_fast__strset_s")
+@overflow(wrap)
+pub fn nb_fast_strset_s(s: u64, sz: u64, c: i32) -> u32 needs { Hal } {
+    if s == 0u64 || sz == 0u64 { return CRT_EINVAL }
+    let ch = (c & 0xFFi32).to_u8()
+    let i: u64 = 0u64
+    while i < sz && Hal.raw_load_u8(s + i) != 0u8 {
+        Hal.raw_store_u8(s + i, ch)
+        i = i + 1u64
+    }
+    if i == sz {
+        Hal.raw_store_u8(s, 0u8)
+        return CRT_EINVAL
+    }
+    0u32
+}
+
+@export("nb_fast__strnset")
+@overflow(wrap)
+pub fn nb_fast_strnset(s: u64, c: i32, count: u64) -> u64 needs { Hal } {
+    let ch = (c & 0xFFi32).to_u8()
+    let i: u64 = 0u64
+    while i < count && Hal.raw_load_u8(s + i) != 0u8 {
+        Hal.raw_store_u8(s + i, ch)
+        i = i + 1u64
+    }
+    s
+}
+
+@export("nb_fast__strnset_s")
+@overflow(wrap)
+pub fn nb_fast_strnset_s(s: u64, sz: u64, c: i32, count: u64) -> u32 needs { Hal } {
+    if count == 0u64 && s == 0u64 && sz == 0u64 { return 0u32 }
+    if s == 0u64 || sz == 0u64 { return CRT_EINVAL }
+    let ch = (c & 0xFFi32).to_u8()
+    let i: u64 = 0u64
+    while i < sz && i < count && Hal.raw_load_u8(s + i) != 0u8 {
+        Hal.raw_store_u8(s + i, ch)
+        i = i + 1u64
+    }
+    if i == sz {
+        Hal.raw_store_u8(s, 0u8)
+        return CRT_EINVAL
+    }
+    0u32
+}

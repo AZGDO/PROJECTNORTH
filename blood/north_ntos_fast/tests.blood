@@ -100,3 +100,30 @@ test "crc32, range_mask64, and epoch time conversions" {
     assert epoch_ticks_to_seconds(0x8000_0000_0000_0000u64, EPOCH_1980_TICKS) > 0xFFFF_FFFFu64
     assert epoch_ticks_to_seconds(EPOCH_1980_TICKS + (0x1_0000_0000u64 * TICKS_PER_SECOND), EPOCH_1980_TICKS) > 0xFFFF_FFFFu64
 }
+
+test "ascii case helpers and gregorian days_since_1601" {
+    assert ascii_to_lower_u8(65u8) == 97u8
+    assert ascii_to_lower_u8(90u8) == 122u8
+    assert ascii_to_lower_u8(48u8) == 48u8
+    assert ascii_to_upper_u8(97u8) == 65u8
+    assert ascii_to_upper_u16(122u16) == 90u16
+    assert ascii_to_lower_u16(66u16) == 98u16
+    assert days_since_1601(1601i64, 1i64, 1i64) == 0i64
+    assert days_since_1601(1970i64, 1i64, 1i64) * 86_400i64 * 10_000_000i64 == EPOCH_1970_TICKS.to_i64()
+    assert days_since_1601(1980i64, 1i64, 1i64) * 86_400i64 * 10_000_000i64 == EPOCH_1980_TICKS.to_i64()
+}
+
+test "closest_encodable_length boundaries" {
+    assert closest_encodable_length(0x1234u64) == 0x1234u64
+    assert closest_encodable_length(0xFFFF_FFFFu64) == 0xFFFF_FFFFu64
+    assert closest_encodable_length(0x1_0000_0001u64) == 0x1_0000_0100u64
+    assert closest_encodable_length(0x100_0000_0001u64) == 0x100_0001_0000u64
+    assert closest_encodable_length(0x1_0000_0000_0001u64) == 0x1_0001_0000_0000u64
+}
+
+test "mulhu64 exact high product" {
+    assert mulhu64(0u64, 0xFFFF_FFFF_FFFF_FFFFu64) == 0u64
+    assert mulhu64(0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64) == 0xFFFF_FFFF_FFFF_FFFEu64
+    assert mulhu64(0x8000_0000_0000_0000u64, 2u64) == 1u64
+    assert mulhu64(0x1_0000_0000u64, 0x1_0000_0000u64) == 1u64
+}

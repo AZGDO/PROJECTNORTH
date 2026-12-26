@@ -1,0 +1,454 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood C/MSVC runtime UTF-16 wide-string exports
+// for Win11 ntoskrnl.exe (ISO C / Microsoft CRT documented contracts).
+
+namespace north_ntos_fast
+
+@overflow(wrap)
+pub fn wcslen_impl(s: u64) -> u64 needs { Hal } {
+    let n: u64 = 0u64
+    while Hal.raw_load_u16(s + (n << 1u64)) != 0u16 {
+        n = n + 1u64
+    }
+    n
+}
+
+@export("nb_fast_wcslen")
+@overflow(wrap)
+pub fn nb_fast_wcslen(s: u64) -> u64 needs { Hal } {
+    wcslen_impl(s)
+}
+
+@export("nb_fast_wcsnlen")
+@overflow(wrap)
+pub fn nb_fast_wcsnlen(s: u64, max_len: u64) -> u64 needs { Hal } {
+    let n: u64 = 0u64
+    while n < max_len && Hal.raw_load_u16(s + (n << 1u64)) != 0u16 {
+        n = n + 1u64
+    }
+    n
+}
+
+@export("nb_fast_wcscmp")
+@overflow(wrap)
+pub fn nb_fast_wcscmp(a: u64, b: u64) -> i32 needs { Hal } {
+    let i: u64 = 0u64
+    while true {
+        let ca = Hal.raw_load_u16(a + (i << 1u64))
+        let cb = Hal.raw_load_u16(b + (i << 1u64))
+        if ca != cb { return ca.to_i32() - cb.to_i32() }
+        if ca == 0u16 { return 0i32 }
+        i = i + 1u64
+    }
+    0i32
+}
+
+@export("nb_fast_wcsncmp")
+@overflow(wrap)
+pub fn nb_fast_wcsncmp(a: u64, b: u64, max_len: u64) -> i32 needs { Hal } {
+    let i: u64 = 0u64
+    while i < max_len {
+        let ca = Hal.raw_load_u16(a + (i << 1u64))
+        let cb = Hal.raw_load_u16(b + (i << 1u64))
+        if ca != cb { return ca.to_i32() - cb.to_i32() }
+        if ca == 0u16 { return 0i32 }
+        i = i + 1u64
+    }
+    0i32
+}
+
+@export("nb_fast__wcsicmp")
+@overflow(wrap)
+pub fn nb_fast_wcsicmp(a: u64, b: u64) -> i32 needs { Hal } {
+    let i: u64 = 0u64
+    while true {
+        let ca = ascii_to_lower_u16(Hal.raw_load_u16(a + (i << 1u64)))
+        let cb = ascii_to_lower_u16(Hal.raw_load_u16(b + (i << 1u64)))
+        if ca != cb { return ca.to_i32() - cb.to_i32() }
+        if ca == 0u16 { return 0i32 }
+        i = i + 1u64
+    }
+    0i32
+}
+
+@export("nb_fast__wcsnicmp")
+@overflow(wrap)
+pub fn nb_fast_wcsnicmp(a: u64, b: u64, max_len: u64) -> i32 needs { Hal } {
+    let i: u64 = 0u64
+    while i < max_len {
+        let ca = ascii_to_lower_u16(Hal.raw_load_u16(a + (i << 1u64)))
+        let cb = ascii_to_lower_u16(Hal.raw_load_u16(b + (i << 1u64)))
+        if ca != cb { return ca.to_i32() - cb.to_i32() }
+        if ca == 0u16 { return 0i32 }
+        i = i + 1u64
+    }
+    0i32
+}
+
+@export("nb_fast_wcscpy")
+@overflow(wrap)
+pub fn nb_fast_wcscpy(dst: u64, src: u64) -> u64 needs { Hal } {
+    let i: u64 = 0u64
+    while true {
+        let c = Hal.raw_load_u16(src + (i << 1u64))
+        Hal.raw_store_u16(dst + (i << 1u64), c)
+        if c == 0u16 { break }
+        i = i + 1u64
+    }
+    dst
+}
+
+@export("nb_fast_wcscpy_s")
+@overflow(wrap)
+pub fn nb_fast_wcscpy_s(dst: u64, dst_elems: u64, src: u64) -> u32 needs { Hal } {
+    if dst == 0u64 || dst_elems == 0u64 { return CRT_EINVAL }
+    if src == 0u64 {
+        Hal.raw_store_u16(dst, 0u16)
+        return CRT_EINVAL
+    }
+    let i: u64 = 0u64
+    while i < dst_elems {
+        let c = Hal.raw_load_u16(src + (i << 1u64))
+        Hal.raw_store_u16(dst + (i << 1u64), c)
+        if c == 0u16 { return 0u32 }
+        i = i + 1u64
+    }
+    Hal.raw_store_u16(dst, 0u16)
+    CRT_ERANGE
+}
+
+@export("nb_fast_wcsncpy")
+@overflow(wrap)
+pub fn nb_fast_wcsncpy(dst: u64, src: u64, count: u64) -> u64 needs { Hal } {
+    let i: u64 = 0u64
+    while i < count {
+        let c = Hal.raw_load_u16(src + (i << 1u64))
+        Hal.raw_store_u16(dst + (i << 1u64), c)
+        i = i + 1u64
+        if c == 0u16 { break }
+    }
+    while i < count {
+        Hal.raw_store_u16(dst + (i << 1u64), 0u16)
+        i = i + 1u64
+    }
+    dst
+}
+
+@export("nb_fast_wcsncpy_s")
+@overflow(wrap)
+pub fn nb_fast_wcsncpy_s(dst: u64, dst_elems: u64, src: u64, count: u64) -> u32 needs { Hal } {
+    if count == 0u64 && dst == 0u64 && dst_elems == 0u64 { return 0u32 }
+    if dst == 0u64 || dst_elems == 0u64 { return CRT_EINVAL }
+    if count == 0u64 {
+        Hal.raw_store_u16(dst, 0u16)
+        return 0u32
+    }
+    if src == 0u64 {
+        Hal.raw_store_u16(dst, 0u16)
+        return CRT_EINVAL
+    }
+    let trunc = count == CRT_TRUNCATE_SENTINEL
+    let lim = if trunc || count >= dst_elems { dst_elems - 1u64 } else { count }
+    let i: u64 = 0u64
+    while i < lim {
+        let c = Hal.raw_load_u16(src + (i << 1u64))
+        Hal.raw_store_u16(dst + (i << 1u64), c)
+        if c == 0u16 { return 0u32 }
+        i = i + 1u64
+    }
+    if i < count && Hal.raw_load_u16(src + (i << 1u64)) == 0u16 {
+        Hal.raw_store_u16(dst + (i << 1u64), 0u16)
+        return 0u32
+    }
+    if trunc {
+        Hal.raw_store_u16(dst + ((dst_elems - 1u64) << 1u64), 0u16)
+        return CRT_STRUNCATE
+    }
+    if count < dst_elems {
+        Hal.raw_store_u16(dst + (count << 1u64), 0u16)
+        return 0u32
+    }
+    Hal.raw_store_u16(dst, 0u16)
+    CRT_ERANGE
+}
+
+@export("nb_fast_wcscat")
+@overflow(wrap)
+pub fn nb_fast_wcscat(dst: u64, src: u64) -> u64 needs { Hal } {
+    let base = dst + (wcslen_impl(dst) << 1u64)
+    let i: u64 = 0u64
+    while true {
+        let c = Hal.raw_load_u16(src + (i << 1u64))
+        Hal.raw_store_u16(base + (i << 1u64), c)
+        if c == 0u16 { break }
+        i = i + 1u64
+    }
+    dst
+}
+
+@export("nb_fast_wcscat_s")
+@overflow(wrap)
+pub fn nb_fast_wcscat_s(dst: u64, dst_elems: u64, src: u64) -> u32 needs { Hal } {
+    if dst == 0u64 || dst_elems == 0u64 { return CRT_EINVAL }
+    if src == 0u64 {
+        Hal.raw_store_u16(dst, 0u16)
+        return CRT_EINVAL
+    }
+    let d: u64 = 0u64
+    while d < dst_elems && Hal.raw_load_u16(dst + (d << 1u64)) != 0u16 {
+        d = d + 1u64
+    }
+    if d == dst_elems {
+        Hal.raw_store_u16(dst, 0u16)
+        return CRT_EINVAL
+    }
+    let i: u64 = 0u64
+    while d + i < dst_elems {
+        let c = Hal.raw_load_u16(src + (i << 1u64))
+        Hal.raw_store_u16(dst + ((d + i) << 1u64), c)
+        if c == 0u16 { return 0u32 }
+        i = i + 1u64
+    }
+    Hal.raw_store_u16(dst, 0u16)
+    CRT_ERANGE
+}
+
+@export("nb_fast_wcsncat")
+@overflow(wrap)
+pub fn nb_fast_wcsncat(dst: u64, src: u64, count: u64) -> u64 needs { Hal } {
+    let base = dst + (wcslen_impl(dst) << 1u64)
+    let i: u64 = 0u64
+    while i < count {
+        let c = Hal.raw_load_u16(src + (i << 1u64))
+        if c == 0u16 { break }
+        Hal.raw_store_u16(base + (i << 1u64), c)
+        i = i + 1u64
+    }
+    Hal.raw_store_u16(base + (i << 1u64), 0u16)
+    dst
+}
+
+@export("nb_fast_wcsncat_s")
+@overflow(wrap)
+pub fn nb_fast_wcsncat_s(dst: u64, dst_elems: u64, src: u64, count: u64) -> u32 needs { Hal } {
+    if count == 0u64 && dst == 0u64 && dst_elems == 0u64 { return 0u32 }
+    if dst == 0u64 || dst_elems == 0u64 { return CRT_EINVAL }
+    if count != 0u64 && src == 0u64 {
+        Hal.raw_store_u16(dst, 0u16)
+        return CRT_EINVAL
+    }
+    let d: u64 = 0u64
+    while d < dst_elems && Hal.raw_load_u16(dst + (d << 1u64)) != 0u16 {
+        d = d + 1u64
+    }
+    if d == dst_elems {
+        Hal.raw_store_u16(dst, 0u16)
+        return CRT_EINVAL
+    }
+    if count == 0u64 { return 0u32 }
+    let trunc = count == CRT_TRUNCATE_SENTINEL
+    let avail = dst_elems - d
+    let i: u64 = 0u64
+    while i < avail {
+        if !trunc && i == count {
+            Hal.raw_store_u16(dst + ((d + i) << 1u64), 0u16)
+            return 0u32
+        }
+        let c = Hal.raw_load_u16(src + (i << 1u64))
+        Hal.raw_store_u16(dst + ((d + i) << 1u64), c)
+        if c == 0u16 { return 0u32 }
+        i = i + 1u64
+    }
+    if trunc {
+        Hal.raw_store_u16(dst + ((dst_elems - 1u64) << 1u64), 0u16)
+        return CRT_STRUNCATE
+    }
+    Hal.raw_store_u16(dst, 0u16)
+    CRT_ERANGE
+}
+
+@export("nb_fast_wcschr")
+@overflow(wrap)
+pub fn nb_fast_wcschr(s: u64, c: u16) -> u64 needs { Hal } {
+    let i: u64 = 0u64
+    while true {
+        let p = s + (i << 1u64)
+        let cur = Hal.raw_load_u16(p)
+        if cur == c { return p }
+        if cur == 0u16 { return 0u64 }
+        i = i + 1u64
+    }
+    0u64
+}
+
+@export("nb_fast_wcsrchr")
+@overflow(wrap)
+pub fn nb_fast_wcsrchr(s: u64, c: u16) -> u64 needs { Hal } {
+    let last: u64 = 0u64
+    let i: u64 = 0u64
+    while true {
+        let p = s + (i << 1u64)
+        let cur = Hal.raw_load_u16(p)
+        if cur == c { last = p }
+        if cur == 0u16 { return last }
+        i = i + 1u64
+    }
+    last
+}
+
+@export("nb_fast_wcsspn")
+@overflow(wrap)
+pub fn nb_fast_wcsspn(s: u64, accept: u64) -> u64 needs { Hal } {
+    let i: u64 = 0u64
+    while true {
+        let c = Hal.raw_load_u16(s + (i << 1u64))
+        if c == 0u16 { return i }
+        let found = false
+        let j: u64 = 0u64
+        while true {
+            let a = Hal.raw_load_u16(accept + (j << 1u64))
+            if a == 0u16 { break }
+            if a == c { found = true; break }
+            j = j + 1u64
+        }
+        if !found { return i }
+        i = i + 1u64
+    }
+    i
+}
+
+@export("nb_fast_wcscspn")
+@overflow(wrap)
+pub fn nb_fast_wcscspn(s: u64, reject: u64) -> u64 needs { Hal } {
+    let i: u64 = 0u64
+    while true {
+        let c = Hal.raw_load_u16(s + (i << 1u64))
+        if c == 0u16 { return i }
+        let j: u64 = 0u64
+        while true {
+            let r = Hal.raw_load_u16(reject + (j << 1u64))
+            if r == 0u16 { break }
+            if r == c { return i }
+            j = j + 1u64
+        }
+        i = i + 1u64
+    }
+    i
+}
+
+@export("nb_fast_wcsstr")
+@overflow(wrap)
+pub fn nb_fast_wcsstr(hay: u64, needle: u64) -> u64 needs { Hal } {
+    let n0 = Hal.raw_load_u16(needle)
+    if n0 == 0u16 { return hay }
+    let i: u64 = 0u64
+    while true {
+        let p = hay + (i << 1u64)
+        let h = Hal.raw_load_u16(p)
+        if h == 0u16 { return 0u64 }
+        if h == n0 {
+            let j: u64 = 1u64
+            while true {
+                let nc = Hal.raw_load_u16(needle + (j << 1u64))
+                if nc == 0u16 { return p }
+                let hc = Hal.raw_load_u16(p + (j << 1u64))
+                if hc != nc { break }
+                j = j + 1u64
+            }
+        }
+        i = i + 1u64
+    }
+    0u64
+}
+
+@export("nb_fast__wcslwr")
+@overflow(wrap)
+pub fn nb_fast_wcslwr(s: u64) -> u64 needs { Hal } {
+    let i: u64 = 0u64
+    while true {
+        let p = s + (i << 1u64)
+        let c = Hal.raw_load_u16(p)
+        if c == 0u16 { break }
+        Hal.raw_store_u16(p, ascii_to_lower_u16(c))
+        i = i + 1u64
+    }
+    s
+}
+
+@export("nb_fast__wcsupr")
+@overflow(wrap)
+pub fn nb_fast_wcsupr(s: u64) -> u64 needs { Hal } {
+    let i: u64 = 0u64
+    while true {
+        let p = s + (i << 1u64)
+        let c = Hal.raw_load_u16(p)
+        if c == 0u16 { break }
+        Hal.raw_store_u16(p, ascii_to_upper_u16(c))
+        i = i + 1u64
+    }
+    s
+}
+
+@export("nb_fast__wcsrev")
+@overflow(wrap)
+pub fn nb_fast_wcsrev(s: u64) -> u64 needs { Hal } {
+    let n = wcslen_impl(s)
+    if n < 2u64 { return s }
+    let lo: u64 = 0u64
+    let hi = n - 1u64
+    while lo < hi {
+        let pa = s + (lo << 1u64)
+        let pb = s + (hi << 1u64)
+        let a = Hal.raw_load_u16(pa)
+        let b = Hal.raw_load_u16(pb)
+        Hal.raw_store_u16(pa, b)
+        Hal.raw_store_u16(pb, a)
+        lo = lo + 1u64
+        hi = hi - 1u64
+    }
+    s
+}
+
+@export("nb_fast__wcsset_s")
+@overflow(wrap)
+pub fn nb_fast_wcsset_s(s: u64, elems: u64, c: u16) -> u32 needs { Hal } {
+    if s == 0u64 || elems == 0u64 { return CRT_EINVAL }
+    let i: u64 = 0u64
+    while i < elems && Hal.raw_load_u16(s + (i << 1u64)) != 0u16 {
+        Hal.raw_store_u16(s + (i << 1u64), c)
+        i = i + 1u64
+    }
+    if i == elems {
+        Hal.raw_store_u16(s, 0u16)
+        return CRT_EINVAL
+    }
+    0u32
+}
+
+@export("nb_fast__wcsnset")
+@overflow(wrap)
+pub fn nb_fast_wcsnset(s: u64, c: u16, count: u64) -> u64 needs { Hal } {
+    let i: u64 = 0u64
+    while i < count && Hal.raw_load_u16(s + (i << 1u64)) != 0u16 {
+        Hal.raw_store_u16(s + (i << 1u64), c)
+        i = i + 1u64
+    }
+    s
+}
+
+@export("nb_fast__wcsnset_s")
+@overflow(wrap)
+pub fn nb_fast_wcsnset_s(s: u64, elems: u64, c: u16, count: u64) -> u32 needs { Hal } {
+    if count == 0u64 && s == 0u64 && elems == 0u64 { return 0u32 }
+    if s == 0u64 || elems == 0u64 { return CRT_EINVAL }
+    let i: u64 = 0u64
+    while i < elems && i < count && Hal.raw_load_u16(s + (i << 1u64)) != 0u16 {
+        Hal.raw_store_u16(s + (i << 1u64), c)
+        i = i + 1u64
+    }
+    if i == elems {
+        Hal.raw_store_u16(s, 0u16)
+        return CRT_EINVAL
+    }
+    0u32
+}

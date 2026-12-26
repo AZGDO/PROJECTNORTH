@@ -622,6 +622,72 @@ class TestLinkerSize(unittest.TestCase):
         self.assertIn("store i64 %x, ptr %a, align 8", out)
         self.assertIn("%r = load i64, ptr %a, align 8", out)
 
+    def test_inline_mem_kernel_init(self) -> None:
+        ir_def = (
+            'target triple = "x86_64-pc-windows-msvc"\n'
+            "define internal fastcc void @blood$fear_out_fear_out.Mem.kernel_init$deadbeef("
+            "ptr noalias nonnull sret(%S) align 8 dereferenceable(280) %__sret, "
+            "i64 noundef %arg_0, i64 noundef %arg_1, i64 noundef %arg_2) inlinehint #0 {\n"
+            "  %slot_0 = alloca i64, align 8\n"
+            "  %slot_1 = alloca i64, align 8\n"
+            "  %slot_2 = alloca i64, align 8\n"
+            "  %areg_22 = getelementptr inbounds i8, ptr %__sret, i64 0\n"
+            "  store i64 %arg_0, ptr %slot_0, align 8\n"
+            "  store i64 %arg_1, ptr %slot_1, align 8\n"
+            "  store i64 %arg_2, ptr %slot_2, align 8\n"
+            "  %r_19 = load i64, ptr %slot_0, align 8\n"
+            "  %r_20 = load i64, ptr %slot_2, align 8\n"
+            "  %r_21 = load i64, ptr %slot_1, align 8\n"
+            "  %msf_2 = getelementptr inbounds i8, ptr %areg_22, i64 136\n"
+            "  store i64 %r_19, ptr %msf_2, align 8\n"
+            "  %msf_6 = getelementptr inbounds i8, ptr %areg_22, i64 152\n"
+            "  store i64 %r_20, ptr %msf_6, align 8\n"
+            "  %msf_7 = getelementptr inbounds i8, ptr %areg_22, i64 160\n"
+            "  store i64 %r_21, ptr %msf_7, align 8\n"
+            "  %msf_16 = getelementptr inbounds i8, ptr %areg_22, i64 232\n"
+            "  store i64 8064, ptr %msf_16, align 8\n"
+            "  ret void\n"
+            "}\n"
+        )
+        spec = fpl._extract_mem_kernel_init_spec(ir_def)
+        self.assertIsNotNone(spec)
+        assert spec is not None
+        self.assertEqual(spec[1], 280)
+        out_def, n_def = fpl._inline_mem_kernel_init(ir_def, spec)
+        self.assertEqual(n_def, 1)
+        self.assertIn("alwaysinline nounwind", out_def)
+        self.assertIn("llvm.memset.p0.i64(ptr align 8 %__sret, i8 0, i64 280, i1 false)", out_def)
+        self.assertIn("store i64 8064, ptr %p3, align 8", out_def)
+
+        ir_decl = (
+            'target triple = "x86_64-pc-windows-msvc"\n'
+            "declare hidden fastcc void @blood$fear_out_fear_out.Mem.kernel_init$deadbeef("
+            "ptr noalias nonnull sret(%S) align 8 dereferenceable(280), i64, i64, i64) #0\n"
+        )
+        out_decl, n_decl = fpl._inline_mem_kernel_init(ir_decl, spec)
+        self.assertEqual(n_decl, 1)
+        self.assertIn("define available_externally fastcc void", out_decl)
+        self.assertIn("alwaysinline nounwind", out_decl)
+
+    def test_neutralize_dead_cs_save_and_cr8(self) -> None:
+        ir = (
+            "  call void @__blood_export_enter(ptr %xframe, ptr inttoptr (i64 2 to ptr), i64 0)\n"
+            "  store volatile i64 0, ptr %cs_save, align 8\n"
+            "  store volatile i64 %css_cur, ptr %cs_save, align 8\n"
+            "  %csr_sv_n = load volatile i64, ptr %cs_save, align 8\n"
+            "declare i64 @hal_flex_read_cr8() nounwind\n"
+        )
+        out = fpl._neutralize_native_blood_tls(ir)
+        self.assertNotIn("__blood_export_enter", out)
+        self.assertNotIn("store volatile", out)
+        self.assertNotIn("load volatile", out)
+        self.assertIn("store i64 0, ptr %cs_save, align 8", out)
+        self.assertIn("store i64 %css_cur, ptr %cs_save, align 8", out)
+        self.assertIn("%csr_sv_n = load i64, ptr %cs_save, align 8", out)
+        out_inl, cnt = fpl._inline_native_hal_ops(out)
+        self.assertEqual(cnt, 1)
+        self.assertIn("mov %cr8, $0", out_inl)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

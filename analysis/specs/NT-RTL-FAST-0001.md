@@ -3,10 +3,10 @@
 - **Primary evidence class:** `official` (Microsoft WDK / Learn kernel-mode runtime library contracts)
 - **Secondary mapping class:** `target-binary-fact` ([ntoskrnl_26100_inventory.json](../evidence/ntoskrnl_26100_inventory.json), Win11 26H2 `10.0.26100.9457`, SHA-256 `d90c69cfa925d42037ef1cdba3ff5b3f13cc14e16060938073b97e396fdde2f2`)
 - **Clean-room status:** Derived exclusively from official WDK documentation and exported RVA metadata. Zero decompiler pseudocode consulted or copied into implementation files.
-- **Implementation:** `blood/north_ntos_fast/{core,exports,bitmap_ex,strings_misc,sec_time_ke}.blood`
+- **Implementation:** `blood/north_ntos_fast/{core,exports,bitmap_ex,strings_misc,sec_time_ke,crt_str,crt_wcs,crt_conv,rtl_more,ke_more,batch5,batch6,batch7}.blood`
 - **ABI contract:** Freestanding MS-x64 Ring-0, zero `Mem` shadow struct, zero stack-local `kframe`, zero `rdmsr`/`rdgsbase`/`rdfsbase`, zero heap, zero SSE/AVX requirement, zero TLS (`gs:[0x58]`).
 
-## Scope & Target RVAs (`10.0.26100.9457`) — 80 Unique RVAs (81 Named PE Exports + `KeZeroPages`)
+## Scope & Target RVAs (`10.0.26100.9457`) — 233 Unique RVAs (248 Named PE Exports + `KeZeroPages`)
 
 | Routine | RVA | `.pdata` size | Contract Summary |
 |---|---|---|---|
@@ -91,9 +91,165 @@
 | `KeInitializeSpinLock` | `0x45f570` | 6 B | Zeroes `KSPIN_LOCK` (`u64`) at `lock`. |
 | `KeInitializeDpc` | `0x45c010` | 26 B | Initializes x64 `KDPC` (`64 B`): `Type = 0x13`, `Importance = 1`, `Number = 0`, `DeferredRoutine` (`+24`), `DeferredContext` (`+32`), clears list/history/args/`DpcData`. |
 
+| `ObIsKernelHandle` | `0x4a93b0` | 32 B | Exact x64 `KERNEL_HANDLE_MASK` (`0xFFFF_FFFF_8000_0000`) check excluding `-1`/`-2` (`blood/north_ntos_fast/batch5.blood`). |
+| `ObGetFilterVersion` | `0x74ea20` | 7 B | Returns `OB_FLT_REGISTRATION_VERSION` (`0x0100`) (`blood/north_ntos_fast/batch5.blood`). |
+| `ExReInitializeRundownProtection` | `0x4740c0` | 7 B | Atomic `xchg` clearing `EX_RUNDOWN_REF` to `0` (`blood/north_ntos_fast/batch5.blood`). |
+| `ExAcquireRundownProtection` | `0x3cd600` | 29 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/batch5.blood`). |
+| `ExAcquireRundownProtectionEx` | `0x402b20` | 32 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/batch5.blood`). |
+| `RtlCopyLuidAndAttributesArray` | `0x9ba440` | 42 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/batch5.blood`). |
+| `RtlNumberOfSetBitsInRange` | `0x4c93a0` | 422 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/batch5.blood`). |
+| `RtlNumberOfClearBitsInRange` | `0x5e4ed0` | 33 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/batch5.blood`). |
+| `RtlFindClosestEncodableLength` | `0x5e67a0` | 164 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/batch5.blood`). |
+| `RtlCmDecodeMemIoResource` | `0x4a2f70` | 74 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/batch5.blood`). |
+| `RtlCmEncodeMemIoResource` | `0x5e66c0` | 216 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/batch5.blood`). |
+| `RtlGetAcesBufferSize` | `0x78c4f0` | 60 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/batch5.blood`). |
+| `RtlFindAceByType` | `0x416d40` | 78 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/batch5.blood`). |
+| `RtlDeleteAce` | `0xa79a70` | 194 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/batch5.blood`). |
+| `RtlValidSecurityDescriptor` | `0x966890` | 299 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/batch5.blood`). |
+| `RtlValidRelativeSecurityDescriptor` | `0x881810` | 348 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/batch5.blood`). |
+| `RtlLengthSecurityDescriptor` | `0x880ae0` | 205 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/batch5.blood`). |
+| `RtlImageDirectoryEntryToData` | `0x3c1b10` | 388 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/batch5.blood`). |
+| `_atoi64` | `0x4ff350` | 30 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_conv.blood`). |
+| `_wtoi` | `0x4ffeb0` | 15 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_conv.blood`). |
+| `_wtol` | `0x4ffed0` | 34 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_conv.blood`). |
+| `_strtoui64` | `0x4ff120` | 39 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_conv.blood`). |
+| `wcstoul` | `0x501f70` | 44 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_conv.blood`). |
+| `_itoa` | `0x4ff470` | 41 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_conv.blood`). |
+| `_itoa_s` | `0x5046b0` | 35 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_conv.blood`). |
+| `_ultoa_s` | `0x504700` | 20 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_conv.blood`). |
+| `_i64toa_s` | `0x504680` | 36 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_conv.blood`). |
+| `_ui64toa_s` | `0x5046e0` | 20 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_conv.blood`). |
+| `_itow` | `0x4ff520` | 41 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_conv.blood`). |
+| `_itow_s` | `0x5049b0` | 35 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_conv.blood`). |
+| `_ultow_s` | `0x504a00` | 20 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_conv.blood`). |
+| `_i64tow_s` | `0x504980` | 36 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_conv.blood`). |
+| `_ui64tow_s` | `0x5049e0` | 20 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_conv.blood`). |
+| `memchr` | `0x500420` | 144 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `memcmp` | `0x6c3910` | 199 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `memcpy_s` | `0x505810` | 140 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `memmove_s` | `0x5058b0` | 88 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `isdigit` | `0x500150` | 30 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `islower` | `0x500180` | 30 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `isupper` | `0x500210` | 30 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `isprint` | `0x5001b0` | 32 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `isspace` | `0x5001e0` | 30 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `isxdigit` | `0x500240` | 32 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `iswdigit` | `0x5002b0` | 20 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `iswspace` | `0x5002d0` | 20 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `iswalnum` | `0x500270` | 20 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strlen` | `0x6c3ed0` | 168 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strnlen` | `0x501060` | 158 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strcmp` | `0x6c3e00` | 176 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strncmp` | `0x6c3520` | 181 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `_stricmp` | `0x4ff850` | 15 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `_strnicmp` | `0x4ff900` | 15 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strcpy` | `0x6c3d20` | 183 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strcpy_s` | `0x505a80` | 127 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strncpy` | `0x6c4160` | 362 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strncpy_s` | `0x505c10` | 235 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strcat` | `0x6c3c60` | 179 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strcat_s` | `0x5059f0` | 137 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strncat` | `0x6c3fa0` | 413 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strncat_s` | `0x505b10` | 245 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strchr` | `0x500fc0` | 131 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strrchr` | `0x501110` | 324 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strspn` | `0x501260` | 139 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `strstr` | `0x4ff150` | 494 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `_strlwr` | `0x4ff870` | 35 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `_strupr` | `0x4fe9b0` | 71 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `_strrev` | `0x4ff940` | 56 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `_strset` | `0x4ff980` | 17 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `_strset_s` | `0x505360` | 82 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `_strnset` | `0x4ff920` | 25 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `_strnset_s` | `0x5052d0` | 131 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_str.blood`). |
+| `wcslen` | `0x501670` | 134 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcsnlen` | `0x501830` | 227 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcscmp` | `0x5015c0` | 54 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcsncmp` | `0x501770` | 46 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `_wcsicmp` | `0x4ffb50` | 77 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `_wcsnicmp` | `0x4ffc90` | 106 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcscpy` | `0x5014f0` | 58 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcscpy_s` | `0x505f80` | 132 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcsncpy` | `0x5017b0` | 120 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcsncpy_s` | `0x506120` | 254 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcscat` | `0x5014b0` | 48 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcscat_s` | `0x505ee0` | 144 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcsncat` | `0x501700` | 100 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcsncat_s` | `0x506010` | 264 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcschr` | `0x501530` | 125 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcsrchr` | `0x501920` | 183 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcsspn` | `0x5019e0` | 95 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcscspn` | `0x501600` | 95 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `wcsstr` | `0x501a50` | 537 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `_wcslwr` | `0x4ffbb0` | 79 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `_wcsupr` | `0x4ffe70` | 43 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `_wcsrev` | `0x4ffdc0` | 65 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `_wcsset_s` | `0x4ffe10` | 87 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `_wcsnset` | `0x4ffd00` | 31 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `_wcsnset_s` | `0x4ffd30` | 138 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/crt_wcs.blood`). |
+| `KeInitializeEvent` | `0x413860` | 28 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/ke_more.blood`). |
+| `KeInitializeSemaphore` | `0x466500` | 27 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/ke_more.blood`). |
+| `KeReadStateEvent` | `0x457670` | 5 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/ke_more.blood`). |
+| `KeReadStateTimer` | `0x469330` | 5 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/ke_more.blood`). |
+| `RtlInitAnsiStringEx` | `0x4b5a80` | 66 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlInitStringEx` | `0x5e41f0` | 15 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlInitUTF8String` | `0x4700f0` | 15 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlInitUnicodeStringEx` | `0x463050` | 68 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlCopyLuid` | `0xa47b20` | 8 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlEqualWnfChangeStamps` | `0x7905b0` | 7 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlAreAllAccessesGranted` | `0xa22d20` | 9 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlAreAnyAccessesGranted` | `0xa4fa90` | 7 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlMapGenericMask` | `0x9b9560` | 44 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlCrc32` | `0x45a750` | 81 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlCopyMemoryNonTemporal` | `0x6b7440` | 270 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlFillMemoryNonTemporal` | `0x6b7580` | 233 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlCharToInteger` | `0xa6fc70` | 308 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlIntegerToUnicodeString` | `0x8a4740` | 134 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlInt64ToUnicodeString` | `0x881980` | 158 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlCopyBitMap` | `0x46a190` | 521 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlExtractBitMap` | `0x5e4bd0` | 411 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlCopyBitMapEx` | `0x42d4b0` | 84 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlExtractBitMapEx` | `0x4a7fa0` | 190 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlFindNextForwardRunClearCapped` | `0x3dd7f0` | 36 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlFindClearRuns` | `0x3f0bc0` | 744 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlFindNextForwardRunClearEx` | `0x43f6e0` | 249 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlFindNextForwardRunSetEx` | `0x47ce40` | 249 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlFindSetBitsEx` | `0x4113d0` | 45 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlFindClearBitsEx` | `0x402270` | 45 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlFindSetBitsAndClearEx` | `0x2ac5d0` | 962 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlFindClearBitsAndSetEx` | `0x3e4050` | 915 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlCreateAcl` | `0x8d5260` | 32 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlGetAce` | `0x415fa0` | 74 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlFirstFreeAce` | `0x9ba780` | 71 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlImageNtHeaderEx` | `0x42ec90` | 175 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlImageNtHeader` | `0x444de0` | 83 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlTimeToTimeFields` | `0x433c50` | 15 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+| `RtlTimeFieldsToTime` | `0x434210` | 15 B | Clean-room pure-Blood ISO C / WDK contract (`blood/north_ntos_fast/rtl_more.blood`). |
+
+| `RtlRunOnceInitialize` | `0xadc150` | 6 B | Zeroes `RTL_RUN_ONCE` (`u64`). |
+| `RtlUnsignedMultiplyHigh` | `0x423e40` | 11 B | Exact 64×64 -> high-64 unsigned product (`mulhu64`). |
+| `RtlPrefetchMemoryNonTemporal` | `0x6b7560` | 14 B | Non-temporal prefetch hint (no-op). |
+| `ExRundownCompleted` | `0x4740f0` | 10 B | Marks `EX_RUNDOWN_REF` with `EX_RUNDOWN_ACTIVE` (`1`). |
+| `KeSetImportanceDpc` | `0x4a68d0` | 5 B | Stores `KDPC.Importance` at offset `+1`. |
+| `RtlNumberGenericTableElements` | `0x485d10` | 5 B | Reads `RTL_GENERIC_TABLE.NumberGenericTableElements` (`+0x24`). |
+| `RtlNumberGenericTableElementsAvl` | `0x465c10` | 5 B | Reads `RTL_AVL_TABLE.NumberGenericTableElements` (`+0x2C`). |
+| `RtlIsGenericTableEmpty` | `0x450a80` | 9 B | Returns `1` iff `RTL_GENERIC_TABLE.TableRoot == 0`. |
+| `RtlIsGenericTableEmptyAvl` | `0x457ca0` | 9 B | Returns `1` iff `RTL_AVL_TABLE.NumberGenericTableElements == 0`. |
+| `RtlInitializeRangeList` | `0x789660` | 18 B | Initializes `RTL_RANGE_LIST` (`ListHead`, `Flags`, `Count`, `Stamp`). |
+| `RtlFreeNonVolatileToken` | `0x5eb1f0` | 16 B | Returns `STATUS_SUCCESS` when opaque token bit 0 is set, else `STATUS_INVALID_PARAMETER`. |
+| `KeGetCurrentIrql` | `0x42c0c0` | 6 B | Reads `CR8` via `hal_flex_read_cr8` (`mov %cr8, %rax; ret`). |
+| `KeSignalCallDpcDone` | `0x4a5d50` | 5 B | Atomic `lock decl (%rcx)` barrier decrement. |
+| `KeCountSetBitsGroupAffinity` | `0x478430` | 7 B | Returns popcount of `GROUP_AFFINITY.Mask`. |
+| `KeQueryTypeEvent` | `0x44bcb0` | 8 B | Returns `DISPATCHER_HEADER.Type & 0x7F`. |
+| `ExSizeOfAutoExpandPushLock` | `0x655c50` | 7 B | Returns `16` bytes (`sizeof(EX_AUTO_EXPAND_PUSH_LOCK)`). |
+| `FsRtlResetBaseMcb` | `0x4b6720` | 6 B | Zeroes `BASE_MCB.PairCount` (`+4`). |
+| `MmQuerySystemSize` | `0x66c1e0` | 7 B | Returns `MmLargeSystem` (`2`). |
+| `MmGetMaximumFileSectionSize` | `0x7fa620` | 12 B | Returns `0x0040_0000_0000_0000` (16 PiB). |
+
 ## Explicit Non-Claims & Open Verification
 
-- `RtlCopyMemory` shares RVA `0x6c3640` with `RtlMoveMemory`, and `RtlInitAnsiString` shares RVA `0x4700a0` with `RtlInitString` (80 unique RVAs covering 81 named Win11 PE exports plus internal `KeZeroPages`).
+- Aliases sharing covered RVAs (`RtlCopyMemory`/`RtlMoveMemory`/`memcpy`/`memmove` @ `0x6c3640`, `RtlInitAnsiString`/`RtlInitString` @ `0x4700a0`, `_itoa_s`/`_ltoa_s` @ `0x5046b0`, `_itow_s`/`_ltow_s` @ `0x5049b0`, `RtlInitStringEx`/`RtlInitUTF8StringEx` @ `0x5e41f0`, `KeReadStateEvent`/`KeReadStateSemaphore`/`KeReadStateMutant`/`KeReadStateMutex`/`KeReadStateQueue`/`FsRtlNumberOfRunsInBaseMcb` @ `0x457670`, `KeInitializeSpinLock`/`ExInitializePushLock`/`ExInitializeRundownProtection` @ `0x45f570`, `CsanRead16NoCheck`/`ExQueryDepthSList` @ `0x43af60`, `RtlZeroMemory`/`__asan_set_shadow_00` @ `0x4c0f90`) give **233 unique RVAs covering 248 named Win11 PE exports plus internal `KeZeroPages`**.
+- `KeClearEvent`/`KeResetEvent` (`0x300f60`, 184 B dispatcher-locked op), `RtlGetNtProductType` (silo-aware + `ProductTypeIsValid`), `RtlGetSuiteMask` (silo-aware), and `ExIsProcessorFeaturePresent` (calls internal helper) are intentionally deferred until their locking/silo contracts are specced cleanly.
 - Not yet booted live inside Win11 26H2 KVM (`vellum-ubuntu`); verification on this host covers Blood unit tests, host execution of all 80 `@export("nb_fast_*")` routines, `flex_pe_link.py` PE32+ linking, and `MiInitNucleus` structural checks.
 - `RtlInit*String`, `RtlCopy*String`, `RtlAppend*String`, SID, and SD routines assume valid readable/writable caller buffers matching the WDK contract (no SEH probing).
 - `ExQueryDepthSList` is read-only and matches x64 `SLIST_HEADER.Alignment` low 16 bits.

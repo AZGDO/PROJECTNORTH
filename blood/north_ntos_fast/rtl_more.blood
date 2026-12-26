@@ -1,0 +1,772 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-4 WDK Rtl exports:
+//   - *StringEx / UTF8 / LUID / WNF / Access / GenericMask / CRC32
+//   - Char/Integer/Int64 <-> string conversions
+//   - RTL_BITMAP / RTL_BITMAP_EX copy, extract, runs, and 64-bit find
+//   - ACL / PE header helpers & exact Gregorian TIME_FIELDS conversions
+// (Official Microsoft WDK wdm.h / ntddk.h / ntifs.h / winnt.h contracts.)
+
+namespace north_ntos_fast
+
+pub const STATUS_NAME_TOO_LONG: u32 = 0xC000_0106u32
+pub const STATUS_BUFFER_OVERFLOW: u32 = 0x8000_0005u32
+pub const STATUS_INVALID_IMAGE_FORMAT: u32 = 0xC000_007Bu32
+pub const RTL_BITMAP_EX_NOT_FOUND: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
+pub const GENERIC_READ: u32 = 0x8000_0000u32
+pub const GENERIC_WRITE: u32 = 0x4000_0000u32
+pub const GENERIC_EXECUTE: u32 = 0x2000_0000u32
+pub const GENERIC_ALL: u32 = 0x1000_0000u32
+pub const GENERIC_ANY_MASK: u32 = 0xF000_0000u32
+
+// ---------------------------------------------------------------------------
+// Extended String Init, LUID, WNF, Access, CRC32, NonTemporal Memory
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_RtlInitAnsiStringEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_init_ansi_string_ex(dst: u64, src: u64) -> u32 needs { Hal } {
+    if src == 0u64 {
+        Hal.raw_store_u32(dst, 0u32)
+        Hal.raw_store_u64(dst + 8u64, 0u64)
+        return STATUS_SUCCESS
+    }
+    let n: u64 = 0u64
+    while Hal.raw_load_u8(src + n) != 0u8 {
+        n = n + 1u64
+        if n >= 0xFFFFu64 {
+            return STATUS_NAME_TOO_LONG
+        }
+    }
+    Hal.raw_store_u16(dst, n.to_u16())
+    Hal.raw_store_u16(dst + 2u64, (n + 1u64).to_u16())
+    Hal.raw_store_u64(dst + 8u64, src)
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlInitStringEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_init_string_ex(dst: u64, src: u64) -> u32 needs { Hal } {
+    if src == 0u64 {
+        Hal.raw_store_u32(dst, 0u32)
+        Hal.raw_store_u64(dst + 8u64, 0u64)
+        return STATUS_SUCCESS
+    }
+    let n: u64 = 0u64
+    while Hal.raw_load_u8(src + n) != 0u8 {
+        n = n + 1u64
+        if n >= 0xFFFFu64 {
+            return STATUS_NAME_TOO_LONG
+        }
+    }
+    Hal.raw_store_u16(dst, n.to_u16())
+    Hal.raw_store_u16(dst + 2u64, (n + 1u64).to_u16())
+    Hal.raw_store_u64(dst + 8u64, src)
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlInitUTF8String")
+@overflow(wrap)
+pub fn nb_fast_rtl_init_utf8_string(dst: u64, src: u64) needs { Hal } {
+    Hal.raw_store_u64(dst + 8u64, src)
+    if src == 0u64 {
+        Hal.raw_store_u32(dst, 0u32)
+        return
+    }
+    let n: u64 = 0u64
+    while n < ANSI_STRING_MAX_BYTES && Hal.raw_load_u8(src + n) != 0u8 {
+        n = n + 1u64
+    }
+    Hal.raw_store_u16(dst, n.to_u16())
+    Hal.raw_store_u16(dst + 2u64, (n + 1u64).to_u16())
+}
+
+@export("nb_fast_RtlInitUnicodeStringEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_init_unicode_string_ex(dst: u64, src: u64) -> u32 needs { Hal } {
+    if src == 0u64 {
+        Hal.raw_store_u32(dst, 0u32)
+        Hal.raw_store_u64(dst + 8u64, 0u64)
+        return STATUS_SUCCESS
+    }
+    let n: u64 = 0u64
+    while Hal.raw_load_u16(src + n) != 0u16 {
+        n = n + 2u64
+        if n >= 0xFFFEu64 {
+            return STATUS_NAME_TOO_LONG
+        }
+    }
+    Hal.raw_store_u16(dst, n.to_u16())
+    Hal.raw_store_u16(dst + 2u64, (n + 2u64).to_u16())
+    Hal.raw_store_u64(dst + 8u64, src)
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlCopyLuid")
+@overflow(wrap)
+pub fn nb_fast_rtl_copy_luid(dst: u64, src: u64) needs { Hal } {
+    Hal.raw_store_u64(dst, Hal.raw_load_u64(src))
+}
+
+@export("nb_fast_RtlEqualWnfChangeStamps")
+pub fn nb_fast_rtl_equal_wnf_change_stamps(s1: u32, s2: u32) -> u8 {
+    if s1 == s2 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_RtlAreAllAccessesGranted")
+pub fn nb_fast_rtl_are_all_accesses_granted(granted: u32, desired: u32) -> u8 {
+    if (granted & desired) == desired { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_RtlAreAnyAccessesGranted")
+pub fn nb_fast_rtl_are_any_accesses_granted(granted: u32, desired: u32) -> u8 {
+    if (granted & desired) != 0u32 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_RtlMapGenericMask")
+@overflow(wrap)
+pub fn nb_fast_rtl_map_generic_mask(mask_ptr: u64, gm_ptr: u64) needs { Hal } {
+    let m = Hal.raw_load_u32(mask_ptr)
+    if (m & GENERIC_READ) != 0u32 { m = m | Hal.raw_load_u32(gm_ptr) }
+    if (m & GENERIC_WRITE) != 0u32 { m = m | Hal.raw_load_u32(gm_ptr + 4u64) }
+    if (m & GENERIC_EXECUTE) != 0u32 { m = m | Hal.raw_load_u32(gm_ptr + 8u64) }
+    if (m & GENERIC_ALL) != 0u32 { m = m | Hal.raw_load_u32(gm_ptr + 12u64) }
+    Hal.raw_store_u32(mask_ptr, m & (GENERIC_ANY_MASK ^ 0xFFFF_FFFFu32))
+}
+
+// Note: WDK RtlCrc32(Buffer, Size, InitialCrc) differs in argument order from
+// RtlComputeCrc32(InitialCrc, Buffer, Length).
+@export("nb_fast_RtlCrc32")
+@overflow(wrap)
+pub fn nb_fast_rtl_crc32(buf: u64, size: u64, initial: u32) -> u32 needs { Hal } {
+    let crc = initial ^ 0xFFFF_FFFFu32
+    let i: u64 = 0u64
+    while i < size {
+        crc = crc32_byte_step(crc, Hal.raw_load_u8(buf + i))
+        i = i + 1u64
+    }
+    crc ^ 0xFFFF_FFFFu32
+}
+
+@export("nb_fast_RtlCopyMemoryNonTemporal")
+@overflow(wrap)
+pub fn nb_fast_rtl_copy_memory_nt(dst: u64, src: u64, len: u64) needs { Hal } {
+    let _ = rtl_copy_memory_impl(dst, src, len)
+}
+
+@export("nb_fast_RtlFillMemoryNonTemporal")
+@overflow(wrap)
+pub fn nb_fast_rtl_fill_memory_nt(dst: u64, len: u64, fill: u8) needs { Hal } {
+    let w = broadcast_byte_u64(fill)
+    let i: u64 = 0u64
+    while i + 32u64 <= len {
+        Hal.raw_store_u64(dst + i, w)
+        Hal.raw_store_u64(dst + i + 8u64, w)
+        Hal.raw_store_u64(dst + i + 16u64, w)
+        Hal.raw_store_u64(dst + i + 24u64, w)
+        i = i + 32u64
+    }
+    while i + 8u64 <= len {
+        Hal.raw_store_u64(dst + i, w)
+        i = i + 8u64
+    }
+    while i < len {
+        Hal.raw_store_u8(dst + i, fill)
+        i = i + 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RtlCharToInteger / RtlIntegerToUnicodeString / RtlInt64ToUnicodeString
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_RtlCharToInteger")
+@overflow(wrap)
+pub fn nb_fast_rtl_char_to_integer(s: u64, base_in: u32, val_out: u64) -> u32 needs { Hal } {
+    let i: u64 = 0u64
+    while Hal.raw_load_u8(s + i) <= 32u8 && Hal.raw_load_u8(s + i) != 0u8 {
+        i = i + 1u64
+    }
+    let neg = false
+    let c0 = Hal.raw_load_u8(s + i)
+    if c0 == 45u8 { neg = true; i = i + 1u64 }
+    else if c0 == 43u8 { i = i + 1u64 }
+    let base = base_in
+    if base == 0u32 {
+        base = 10u32
+        if Hal.raw_load_u8(s + i) == 48u8 {
+            let c1 = Hal.raw_load_u8(s + i + 1u64)
+            if c1 == 120u8 || c1 == 88u8 { base = 16u32; i = i + 2u64 }
+            else if c1 == 111u8 || c1 == 79u8 { base = 8u32; i = i + 2u64 }
+            else if c1 == 98u8 || c1 == 66u8 { base = 2u32; i = i + 2u64 }
+        }
+    } else if base != 2u32 && base != 8u32 && base != 10u32 && base != 16u32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    let acc: u32 = 0u32
+    while true {
+        let ch = Hal.raw_load_u8(s + i)
+        let d: u32 = if ch >= 48u8 && ch <= 57u8 { (ch - 48u8).to_u32() }
+            else if ch >= 65u8 && ch <= 70u8 { (ch - 55u8).to_u32() }
+            else if ch >= 97u8 && ch <= 102u8 { (ch - 87u8).to_u32() }
+            else { 99u32 }
+        if d >= base { break }
+        acc = acc * base + d
+        i = i + 1u64
+    }
+    Hal.raw_store_u32(val_out, if neg { 0u32 - acc } else { acc })
+    STATUS_SUCCESS
+}
+
+@overflow(wrap)
+priv fn u64_to_unicode_string_impl(val: u64, base_in: u32, dst_us: u64) -> u32 needs { Hal } {
+    let base = if base_in == 0u32 { 10u32 } else { base_in }
+    if base != 2u32 && base != 8u32 && base != 10u32 && base != 16u32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    let tmp: [u8; 66] = [0u8; 66]
+    let len: u64 = 0u64
+    let b = base.to_u64()
+    let x = val
+    if x == 0u64 {
+        tmp[0u64] = 48u8
+        len = 1u64
+    } else {
+        while x != 0u64 {
+            let d = x % b
+            tmp[len] = if d < 10u64 { (48u64 + d).to_u8() } else { (55u64 + d).to_u8() }
+            x = x / b
+            len = len + 1u64
+        }
+    }
+    let byte_len = len << 1u64
+    let max_bytes = Hal.raw_load_u16(dst_us + 2u64).to_u64()
+    if byte_len > max_bytes {
+        return STATUS_BUFFER_OVERFLOW
+    }
+    let buf = Hal.raw_load_u64(dst_us + 8u64)
+    let i: u64 = 0u64
+    while i < len {
+        Hal.raw_store_u16(buf + (i << 1u64), tmp[len - 1u64 - i].to_u16())
+        i = i + 1u64
+    }
+    Hal.raw_store_u16(dst_us, byte_len.to_u16())
+    if byte_len + 2u64 <= max_bytes {
+        Hal.raw_store_u16(buf + byte_len, 0u16)
+    }
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlIntegerToUnicodeString")
+@overflow(wrap)
+pub fn nb_fast_rtl_integer_to_unicode_string(val: u32, base: u32, dst_us: u64) -> u32 needs { Hal } {
+    u64_to_unicode_string_impl(val.to_u64(), base, dst_us)
+}
+
+@export("nb_fast_RtlInt64ToUnicodeString")
+@overflow(wrap)
+pub fn nb_fast_rtl_int64_to_unicode_string(val: u64, base: u32, dst_us: u64) -> u32 needs { Hal } {
+    u64_to_unicode_string_impl(val, base, dst_us)
+}
+
+// ---------------------------------------------------------------------------
+// RTL_BITMAP / RTL_BITMAP_EX copy, extract, runs, and 64-bit search
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+priv fn copy_bits_32(src_buf: u64, src_off: u32, dst_buf: u64, dst_off: u32, count: u32) needs { Hal } {
+    let i: u32 = 0u32
+    while i < count {
+        let sb = src_off + i
+        let db = dst_off + i
+        let sw = Hal.raw_load_u32(src_buf + ((sb >> 5u32).to_u64() << 2u64))
+        let bit = (sw >> (sb & 31u32)) & 1u32
+        let da = dst_buf + ((db >> 5u32).to_u64() << 2u64)
+        let dmask = 1u32 << (db & 31u32)
+        let dw = Hal.raw_load_u32(da)
+        Hal.raw_store_u32(da, if bit != 0u32 { dw | dmask } else { dw & (dmask ^ 0xFFFF_FFFFu32) })
+        i = i + 1u32
+    }
+}
+
+@overflow(wrap)
+priv fn copy_bits_64(src_buf: u64, src_off: u64, dst_buf: u64, dst_off: u64, count: u64) needs { Hal } {
+    let i: u64 = 0u64
+    while i < count {
+        let sb = src_off + i
+        let db = dst_off + i
+        let sq = Hal.raw_load_u64(src_buf + ((sb >> 6u64) << 3u64))
+        let bit = (sq >> (sb & 63u64)) & 1u64
+        let da = dst_buf + ((db >> 6u64) << 3u64)
+        let dmask = 1u64 << (db & 63u64)
+        let dq = Hal.raw_load_u64(da)
+        Hal.raw_store_u64(da, if bit != 0u64 { dq | dmask } else { dq & (dmask ^ 0xFFFF_FFFF_FFFF_FFFFu64) })
+        i = i + 1u64
+    }
+}
+
+@export("nb_fast_RtlCopyBitMap")
+@overflow(wrap)
+pub fn nb_fast_rtl_copy_bitmap(src_hdr: u64, dst_hdr: u64, dst_start: u32) needs { Hal } {
+    let src_sz = Hal.raw_load_u32(src_hdr)
+    let dst_sz = Hal.raw_load_u32(dst_hdr)
+    if dst_start >= dst_sz || src_sz == 0u32 { return }
+    let avail = dst_sz - dst_start
+    let n = if src_sz < avail { src_sz } else { avail }
+    copy_bits_32(Hal.raw_load_u64(src_hdr + 8u64), 0u32, Hal.raw_load_u64(dst_hdr + 8u64), dst_start, n)
+}
+
+@export("nb_fast_RtlExtractBitMap")
+@overflow(wrap)
+pub fn nb_fast_rtl_extract_bitmap(src_hdr: u64, dst_hdr: u64, src_start: u32) needs { Hal } {
+    let src_sz = Hal.raw_load_u32(src_hdr)
+    let dst_sz = Hal.raw_load_u32(dst_hdr)
+    if src_start >= src_sz || dst_sz == 0u32 { return }
+    let avail = src_sz - src_start
+    let n = if dst_sz < avail { dst_sz } else { avail }
+    copy_bits_32(Hal.raw_load_u64(src_hdr + 8u64), src_start, Hal.raw_load_u64(dst_hdr + 8u64), 0u32, n)
+}
+
+@export("nb_fast_RtlCopyBitMapEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_copy_bitmap_ex(src_hdr: u64, dst_hdr: u64, dst_start: u64) needs { Hal } {
+    let src_sz = Hal.raw_load_u64(src_hdr)
+    let dst_sz = Hal.raw_load_u64(dst_hdr)
+    if dst_start >= dst_sz || src_sz == 0u64 { return }
+    let avail = dst_sz - dst_start
+    let n = if src_sz < avail { src_sz } else { avail }
+    copy_bits_64(Hal.raw_load_u64(src_hdr + 8u64), 0u64, Hal.raw_load_u64(dst_hdr + 8u64), dst_start, n)
+}
+
+@export("nb_fast_RtlExtractBitMapEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_extract_bitmap_ex(src_hdr: u64, dst_hdr: u64, src_start: u64) needs { Hal } {
+    let src_sz = Hal.raw_load_u64(src_hdr)
+    let dst_sz = Hal.raw_load_u64(dst_hdr)
+    if src_start >= src_sz || dst_sz == 0u64 { return }
+    let avail = src_sz - src_start
+    let n = if dst_sz < avail { dst_sz } else { avail }
+    copy_bits_64(Hal.raw_load_u64(src_hdr + 8u64), src_start, Hal.raw_load_u64(dst_hdr + 8u64), 0u64, n)
+}
+
+@export("nb_fast_RtlFindNextForwardRunClearCapped")
+@overflow(wrap)
+pub fn nb_fast_rtl_find_next_forward_run_clear_capped(hdr: u64, from_index: u32, max_index: u32, out_start: u64) -> u32 needs { Hal } {
+    let size = Hal.raw_load_u32(hdr)
+    let cap = if max_index < size { max_index } else { size }
+    if from_index >= cap {
+        Hal.raw_store_u32(out_start, cap)
+        return 0u32
+    }
+    let buf = Hal.raw_load_u64(hdr + 8u64)
+    let pos = from_index
+    while pos < cap {
+        let w = Hal.raw_load_u32(buf + ((pos >> 5u32).to_u64() << 2u64))
+        if ((w >> (pos & 31u32)) & 1u32) == 0u32 { break }
+        pos = pos + 1u32
+    }
+    if pos >= cap {
+        Hal.raw_store_u32(out_start, cap)
+        return 0u32
+    }
+    let run_start = pos
+    while pos < cap {
+        let w = Hal.raw_load_u32(buf + ((pos >> 5u32).to_u64() << 2u64))
+        if ((w >> (pos & 31u32)) & 1u32) != 0u32 { break }
+        pos = pos + 1u32
+    }
+    Hal.raw_store_u32(out_start, run_start)
+    pos - run_start
+}
+
+@export("nb_fast_RtlFindClearRuns")
+@overflow(wrap)
+pub fn nb_fast_rtl_find_clear_runs(hdr: u64, run_arr: u64, arr_len: u32, locate_longest: u8) -> u32 needs { Hal } {
+    if arr_len == 0u32 { return 0u32 }
+    let size = Hal.raw_load_u32(hdr)
+    let buf = Hal.raw_load_u64(hdr + 8u64)
+    let count: u32 = 0u32
+    let pos: u32 = 0u32
+    while pos < size {
+        let w = Hal.raw_load_u32(buf + ((pos >> 5u32).to_u64() << 2u64))
+        if ((w >> (pos & 31u32)) & 1u32) != 0u32 {
+            pos = pos + 1u32
+            continue
+        }
+        let rs = pos
+        while pos < size {
+            let w2 = Hal.raw_load_u32(buf + ((pos >> 5u32).to_u64() << 2u64))
+            if ((w2 >> (pos & 31u32)) & 1u32) != 0u32 { break }
+            pos = pos + 1u32
+        }
+        let rlen = pos - rs
+        if locate_longest == 0u8 {
+            let off = run_arr + (count.to_u64() << 3u64)
+            Hal.raw_store_u32(off, rs)
+            Hal.raw_store_u32(off + 4u64, rlen)
+            count = count + 1u32
+            if count == arr_len { return count }
+        } else {
+            // Insert sorted descending by NumberOfBits.
+            let ins = if count < arr_len { count } else { arr_len - 1u32 }
+            if count == arr_len && rlen <= Hal.raw_load_u32(run_arr + (ins.to_u64() << 3u64) + 4u64) {
+                continue
+            }
+            if count < arr_len { count = count + 1u32 }
+            let k = ins
+            while k > 0u32 {
+                let prev_len = Hal.raw_load_u32(run_arr + ((k - 1u32).to_u64() << 3u64) + 4u64)
+                if prev_len >= rlen { break }
+                let prev_off = run_arr + ((k - 1u32).to_u64() << 3u64)
+                Hal.raw_store_u64(run_arr + (k.to_u64() << 3u64), Hal.raw_load_u64(prev_off))
+                k = k - 1u32
+            }
+            let dst_off = run_arr + (k.to_u64() << 3u64)
+            Hal.raw_store_u32(dst_off, rs)
+            Hal.raw_store_u32(dst_off + 4u64, rlen)
+        }
+    }
+    count
+}
+
+@overflow(wrap)
+priv fn rtl_find_next_forward_run_ex_val(hdr: u64, from_index: u64, out_start: u64, want_set: bool) -> u64 needs { Hal } {
+    let size = Hal.raw_load_u64(hdr)
+    if from_index >= size {
+        Hal.raw_store_u64(out_start, size)
+        return 0u64
+    }
+    let buf = Hal.raw_load_u64(hdr + 8u64)
+    let pos = from_index
+    while pos < size {
+        let q = Hal.raw_load_u64(buf + ((pos >> 6u64) << 3u64))
+        let bit = pos & 63u64
+        if bit == 0u64 && ((want_set && q == 0u64) || (!want_set && q == 0xFFFF_FFFF_FFFF_FFFFu64)) {
+            pos = pos + 64u64
+            continue
+        }
+        if (((q >> bit) & 1u64) != 0u64) == want_set { break }
+        pos = pos + 1u64
+    }
+    if pos >= size {
+        Hal.raw_store_u64(out_start, size)
+        return 0u64
+    }
+    let rs = pos
+    while pos < size {
+        let q = Hal.raw_load_u64(buf + ((pos >> 6u64) << 3u64))
+        let bit = pos & 63u64
+        if bit == 0u64 && ((want_set && q == 0xFFFF_FFFF_FFFF_FFFFu64) || (!want_set && q == 0u64)) {
+            pos = pos + 64u64
+            if pos > size { pos = size }
+            continue
+        }
+        if (((q >> bit) & 1u64) != 0u64) != want_set { break }
+        pos = pos + 1u64
+    }
+    Hal.raw_store_u64(out_start, rs)
+    pos - rs
+}
+
+@export("nb_fast_RtlFindNextForwardRunClearEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_find_next_forward_run_clear_ex(hdr: u64, from_index: u64, out_start: u64) -> u64 needs { Hal } {
+    rtl_find_next_forward_run_ex_val(hdr, from_index, out_start, false)
+}
+
+@export("nb_fast_RtlFindNextForwardRunSetEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_find_next_forward_run_set_ex(hdr: u64, from_index: u64, out_start: u64) -> u64 needs { Hal } {
+    rtl_find_next_forward_run_ex_val(hdr, from_index, out_start, true)
+}
+
+@overflow(wrap)
+priv fn rtl_find_bits_ex_val(hdr: u64, count: u64, hint: u64, want_set: bool) -> u64 needs { Hal } {
+    let size = Hal.raw_load_u64(hdr)
+    if count == 0u64 { return if hint < size { hint } else { 0u64 } }
+    if count > size { return RTL_BITMAP_EX_NOT_FOUND }
+    let buf = Hal.raw_load_u64(hdr + 8u64)
+    let start_pos = if hint < size { hint } else { 0u64 }
+    let pass: u32 = 0u32
+    while pass < 2u32 {
+        let lo = if pass == 0u32 { start_pos } else { 0u64 }
+        let limit = if pass == 0u32 { size } else {
+            let we = start_pos + count - 1u64
+            if we < start_pos || we > size { size } else { we }
+        }
+        let pos = lo
+        let run: u64 = 0u64
+        let run_start = pos
+        while pos < limit {
+            let q = Hal.raw_load_u64(buf + ((pos >> 6u64) << 3u64))
+            let bit = pos & 63u64
+            if (((q >> bit) & 1u64) != 0u64) == want_set {
+                if run == 0u64 { run_start = pos }
+                run = run + 1u64
+                if run == count { return run_start }
+                pos = pos + 1u64
+            } else {
+                run = 0u64
+                pos = if bit == 0u64 && ((want_set && q == 0u64) || (!want_set && q == 0xFFFF_FFFF_FFFF_FFFFu64)) {
+                    pos + 64u64
+                } else {
+                    pos + 1u64
+                }
+            }
+        }
+        if start_pos == 0u64 { break }
+        pass = pass + 1u32
+    }
+    RTL_BITMAP_EX_NOT_FOUND
+}
+
+@export("nb_fast_RtlFindSetBitsEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_find_set_bits_ex(hdr: u64, count: u64, hint: u64) -> u64 needs { Hal } {
+    rtl_find_bits_ex_val(hdr, count, hint, true)
+}
+
+@export("nb_fast_RtlFindClearBitsEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_find_clear_bits_ex(hdr: u64, count: u64, hint: u64) -> u64 needs { Hal } {
+    rtl_find_bits_ex_val(hdr, count, hint, false)
+}
+
+@overflow(wrap)
+priv fn set_clear_bits_ex_impl(hdr: u64, start: u64, count: u64, do_set: bool) needs { Hal } {
+    if count == 0u64 { return }
+    let buf = Hal.raw_load_u64(hdr + 8u64)
+    let fq = start >> 6u64
+    let lb = start + count - 1u64
+    let lq = lb >> 6u64
+    let lo = start & 63u64
+    let hi = lb & 63u64
+    if fq == lq {
+        let a = buf + (fq << 3u64)
+        let m = range_mask64(lo, hi)
+        let cur = Hal.raw_load_u64(a)
+        Hal.raw_store_u64(a, if do_set { cur | m } else { cur & (m ^ 0xFFFF_FFFF_FFFF_FFFFu64) })
+        return
+    }
+    let a0 = buf + (fq << 3u64)
+    let m0 = range_mask64(lo, 63u64)
+    let c0 = Hal.raw_load_u64(a0)
+    Hal.raw_store_u64(a0, if do_set { c0 | m0 } else { c0 & (m0 ^ 0xFFFF_FFFF_FFFF_FFFFu64) })
+    let q = fq + 1u64
+    let fill = if do_set { 0xFFFF_FFFF_FFFF_FFFFu64 } else { 0u64 }
+    while q < lq {
+        Hal.raw_store_u64(buf + (q << 3u64), fill)
+        q = q + 1u64
+    }
+    let al = buf + (lq << 3u64)
+    let ml = range_mask64(0u64, hi)
+    let cl = Hal.raw_load_u64(al)
+    Hal.raw_store_u64(al, if do_set { cl | ml } else { cl & (ml ^ 0xFFFF_FFFF_FFFF_FFFFu64) })
+}
+
+@export("nb_fast_RtlFindSetBitsAndClearEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_find_set_bits_and_clear_ex(hdr: u64, count: u64, hint: u64) -> u64 needs { Hal } {
+    let idx = rtl_find_bits_ex_val(hdr, count, hint, true)
+    if idx != RTL_BITMAP_EX_NOT_FOUND && count > 0u64 {
+        set_clear_bits_ex_impl(hdr, idx, count, false)
+    }
+    idx
+}
+
+@export("nb_fast_RtlFindClearBitsAndSetEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_find_clear_bits_and_set_ex(hdr: u64, count: u64, hint: u64) -> u64 needs { Hal } {
+    let idx = rtl_find_bits_ex_val(hdr, count, hint, false)
+    if idx != RTL_BITMAP_EX_NOT_FOUND && count > 0u64 {
+        set_clear_bits_ex_impl(hdr, idx, count, true)
+    }
+    idx
+}
+
+// ---------------------------------------------------------------------------
+// ACL & PE header helpers
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_RtlCreateAcl")
+@overflow(wrap)
+pub fn nb_fast_rtl_create_acl(acl: u64, acl_len: u32, rev: u32) -> u32 needs { Hal } {
+    if acl_len < 8u32 { return STATUS_BUFFER_TOO_SMALL }
+    if rev != 2u32 && rev != 4u32 { return STATUS_INVALID_PARAMETER }
+    if acl_len > 0xFFFFu32 { return STATUS_INVALID_PARAMETER }
+    Hal.raw_store_u8(acl, rev.to_u8())
+    Hal.raw_store_u8(acl + 1u64, 0u8)
+    Hal.raw_store_u16(acl + 2u64, (acl_len & 0xFFFCu32).to_u16())
+    Hal.raw_store_u32(acl + 4u64, 0u32)
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlGetAce")
+@overflow(wrap)
+pub fn nb_fast_rtl_get_ace(acl: u64, ace_idx: u32, ace_out: u64) -> u32 needs { Hal } {
+    let rev = Hal.raw_load_u8(acl)
+    if rev != 2u8 && rev != 4u8 { return STATUS_INVALID_PARAMETER }
+    let acl_sz = Hal.raw_load_u16(acl + 2u64).to_u64()
+    let count = Hal.raw_load_u16(acl + 4u64).to_u32()
+    if ace_idx >= count { return STATUS_INVALID_PARAMETER }
+    let off: u64 = 8u64
+    let i: u32 = 0u32
+    while i < ace_idx {
+        if off + 4u64 > acl_sz { return STATUS_INVALID_PARAMETER }
+        let sz = Hal.raw_load_u16(acl + off + 2u64).to_u64()
+        if sz < 4u64 || off + sz > acl_sz { return STATUS_INVALID_PARAMETER }
+        off = off + sz
+        i = i + 1u32
+    }
+    if off + 4u64 > acl_sz { return STATUS_INVALID_PARAMETER }
+    Hal.raw_store_u64(ace_out, acl + off)
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlFirstFreeAce")
+@overflow(wrap)
+pub fn nb_fast_rtl_first_free_ace(acl: u64, ace_out: u64) -> u8 needs { Hal } {
+    Hal.raw_store_u64(ace_out, 0u64)
+    let rev = Hal.raw_load_u8(acl)
+    if rev != 2u8 && rev != 4u8 { return 0u8 }
+    let acl_sz = Hal.raw_load_u16(acl + 2u64).to_u64()
+    if acl_sz < 8u64 { return 0u8 }
+    let count = Hal.raw_load_u16(acl + 4u64).to_u32()
+    let off: u64 = 8u64
+    let i: u32 = 0u32
+    while i < count {
+        if off + 4u64 > acl_sz { return 0u8 }
+        let sz = Hal.raw_load_u16(acl + off + 2u64).to_u64()
+        if sz < 4u64 || off + sz > acl_sz { return 0u8 }
+        off = off + sz
+        i = i + 1u32
+    }
+    if off <= acl_sz {
+        Hal.raw_store_u64(ace_out, acl + off)
+    }
+    1u8
+}
+
+@export("nb_fast_RtlImageNtHeaderEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_image_nt_header_ex(flags: u32, base: u64, size: u64, out_hdr: u64) -> u32 needs { Hal } {
+    Hal.raw_store_u64(out_hdr, 0u64)
+    if (flags & 0xFFFF_FFFEu32) != 0u32 || base == 0u64 || base == 0xFFFF_FFFF_FFFF_FFFFu64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    let no_range = (flags & 1u32) != 0u32
+    if !no_range && size < 64u64 { return STATUS_INVALID_IMAGE_FORMAT }
+    if Hal.raw_load_u16(base) != 0x5A4Du16 { return STATUS_INVALID_IMAGE_FORMAT }
+    let lfanew = Hal.raw_load_u32(base + 60u64).to_u64()
+    if lfanew >= 0x1000_0000u64 { return STATUS_INVALID_IMAGE_FORMAT }
+    if !no_range && (lfanew + 264u64 > size || lfanew + 264u64 < lfanew) {
+        return STATUS_INVALID_IMAGE_FORMAT
+    }
+    let nt = base + lfanew
+    if Hal.raw_load_u32(nt) != 0x0000_4550u32 { return STATUS_INVALID_IMAGE_FORMAT }
+    Hal.raw_store_u64(out_hdr, nt)
+    STATUS_SUCCESS
+}
+
+@export("nb_fast_RtlImageNtHeader")
+@overflow(wrap)
+pub fn nb_fast_rtl_image_nt_header(base: u64) -> u64 needs { Hal } {
+    if base == 0u64 || base == 0xFFFF_FFFF_FFFF_FFFFu64 { return 0u64 }
+    if Hal.raw_load_u16(base) != 0x5A4Du16 { return 0u64 }
+    let lfanew = Hal.raw_load_u32(base + 60u64).to_u64()
+    if lfanew >= 0x1000_0000u64 { return 0u64 }
+    let nt = base + lfanew
+    if Hal.raw_load_u32(nt) != 0x0000_4550u32 { return 0u64 }
+    nt
+}
+
+// ---------------------------------------------------------------------------
+// Exact Gregorian TIME_FIELDS <-> NT 100-ns ticks since 1601-01-01
+// (TIME_FIELDS: +0 i16 Year, +2 Month, +4 Day, +6 Hour, +8 Min, +10 Sec, +12 Ms, +14 Weekday)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+priv fn is_leap_year(y: i64) -> bool {
+    ((y % 4i64) == 0i64 && (y % 100i64) != 0i64) || (y % 400i64) == 0i64
+}
+
+@overflow(wrap)
+priv fn days_in_month(y: i64, m: i64) -> i64 {
+    if m == 2i64 { if is_leap_year(y) { 29i64 } else { 28i64 } }
+    else if m == 4i64 || m == 6i64 || m == 9i64 || m == 11i64 { 30i64 }
+    else { 31i64 }
+}
+
+// Howard Hinnant days_from_civil adjusted so 1601-01-01 == day 0.
+@overflow(wrap)
+pub fn days_since_1601(y_in: i64, m_in: i64, d_in: i64) -> i64 {
+    let y = if m_in <= 2i64 { y_in - 1i64 } else { y_in }
+    let era = if y >= 0i64 { y / 400i64 } else { (y - 399i64) / 400i64 }
+    let yoe = y - era * 400i64
+    let mp = if m_in > 2i64 { m_in - 3i64 } else { m_in + 9i64 }
+    let doy = (153i64 * mp + 2i64) / 5i64 + d_in - 1i64
+    let doe = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    era * 146097i64 + doe - 584694i64
+}
+
+@export("nb_fast_RtlTimeToTimeFields")
+@overflow(wrap)
+pub fn nb_fast_rtl_time_to_time_fields(time_ptr: u64, out_tf: u64) needs { Hal } {
+    let t = Hal.raw_load_u64(time_ptr)
+    let ticks_per_day: u64 = 864_000_000_000u64
+    let days = (t / ticks_per_day).to_i64()
+    let rem = t % ticks_per_day
+    let ms_total = rem / 10_000u64
+    let ms = (ms_total % 1000u64).to_u16()
+    let sec_total = ms_total / 1000u64
+    let sec = (sec_total % 60u64).to_u16()
+    let min_total = sec_total / 60u64
+    let minute = (min_total % 60u64).to_u16()
+    let hour = (min_total / 60u64).to_u16()
+
+    // 1601-01-01 was Monday (1); WDK Weekday: 0=Sun, 1=Mon, ..., 6=Sat.
+    let weekday = ((days + 1i64) % 7i64).to_u16()
+    let z = days + 584694i64
+    let era = if z >= 0i64 { z / 146097i64 } else { (z - 146096i64) / 146097i64 }
+    let doe = z - era * 146097i64
+    let yoe = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let y = yoe + era * 400i64
+    let doy = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp = (5i64 * doy + 2i64) / 153i64
+    let day = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let month = if mp < 10i64 { mp + 3i64 } else { mp - 9i64 }
+    let year = if month <= 2i64 { y + 1i64 } else { y }
+
+    Hal.raw_store_u16(out_tf, year.to_u16())
+    Hal.raw_store_u16(out_tf + 2u64, month.to_u16())
+    Hal.raw_store_u16(out_tf + 4u64, day.to_u16())
+    Hal.raw_store_u16(out_tf + 6u64, hour)
+    Hal.raw_store_u16(out_tf + 8u64, minute)
+    Hal.raw_store_u16(out_tf + 10u64, sec)
+    Hal.raw_store_u16(out_tf + 12u64, ms)
+    Hal.raw_store_u16(out_tf + 14u64, weekday)
+}
+
+@export("nb_fast_RtlTimeFieldsToTime")
+@overflow(wrap)
+pub fn nb_fast_rtl_time_fields_to_time(tf: u64, time_out: u64) -> u8 needs { Hal } {
+    let year = Hal.raw_load_u16(tf).to_i16().to_i64()
+    let month = Hal.raw_load_u16(tf + 2u64).to_i16().to_i64()
+    let day = Hal.raw_load_u16(tf + 4u64).to_i16().to_i64()
+    let hour = Hal.raw_load_u16(tf + 6u64).to_i16().to_i64()
+    let minute = Hal.raw_load_u16(tf + 8u64).to_i16().to_i64()
+    let sec = Hal.raw_load_u16(tf + 10u64).to_i16().to_i64()
+    let ms = Hal.raw_load_u16(tf + 12u64).to_i16().to_i64()
+    if year < 1601i64 || month < 1i64 || month > 12i64 { return 0u8 }
+    if day < 1i64 || day > days_in_month(year, month) { return 0u8 }
+    if hour < 0i64 || hour > 23i64 || minute < 0i64 || minute > 59i64 { return 0u8 }
+    if sec < 0i64 || sec > 59i64 || ms < 0i64 || ms > 999i64 { return 0u8 }
+    let days = days_since_1601(year, month, day)
+    let ticks = days.to_u64() * 864_000_000_000u64
+        + hour.to_u64() * 36_000_000_000u64
+        + minute.to_u64() * 600_000_000u64
+        + sec.to_u64() * 10_000_000u64
+        + ms.to_u64() * 10_000u64
+    Hal.raw_store_u64(time_out, ticks)
+    1u8
+}

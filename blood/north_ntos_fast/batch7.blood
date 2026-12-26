@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-7 WDK leaf exports (zero global RVAs):
+//   - RTL_GENERIC_TABLE / RTL_AVL_TABLE element count & emptiness
+//   - RtlInitializeRangeList, RtlFreeNonVolatileToken
+//   - KeGetCurrentIrql (CR8), KeSignalCallDpcDone, KeCountSetBitsGroupAffinity, KeQueryTypeEvent
+//   - ExSizeOfAutoExpandPushLock, FsRtlResetBaseMcb, MmQuerySystemSize, MmGetMaximumFileSectionSize
+// (Official Microsoft WDK wdm.h / ntddk.h / ntifs.h contracts.)
+
+namespace north_ntos_fast
+
+pub const MM_LARGE_SYSTEM: u32 = 2u32
+pub const MM_MAX_FILE_SECTION_SIZE_X64: u64 = 0x0040_0000_0000_0000u64
+
+@export("nb_fast_RtlNumberGenericTableElements")
+@overflow(wrap)
+pub fn nb_fast_rtl_num_generic_table_elements(tbl: u64) -> u32 needs { Hal } {
+    // RTL_GENERIC_TABLE.NumberGenericTableElements at x64 offset 0x24.
+    Hal.raw_load_u32(tbl + 0x24u64)
+}
+
+@export("nb_fast_RtlNumberGenericTableElementsAvl")
+@overflow(wrap)
+pub fn nb_fast_rtl_num_generic_table_elements_avl(tbl: u64) -> u32 needs { Hal } {
+    // RTL_AVL_TABLE.NumberGenericTableElements at x64 offset 0x2C.
+    Hal.raw_load_u32(tbl + 0x2Cu64)
+}
+
+@export("nb_fast_RtlIsGenericTableEmpty")
+@overflow(wrap)
+pub fn nb_fast_rtl_is_generic_table_empty(tbl: u64) -> u8 needs { Hal } {
+    if Hal.raw_load_u64(tbl) == 0u64 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_RtlIsGenericTableEmptyAvl")
+@overflow(wrap)
+pub fn nb_fast_rtl_is_generic_table_empty_avl(tbl: u64) -> u8 needs { Hal } {
+    if Hal.raw_load_u32(tbl + 0x2Cu64) == 0u32 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_RtlInitializeRangeList")
+@overflow(wrap)
+pub fn nb_fast_rtl_initialize_range_list(rl: u64) needs { Hal } {
+    // RTL_RANGE_LIST x64: +0 LIST_ENTRY, +0x10 u32 Flags, +0x14 u32 Count, +0x18 u32 Stamp.
+    Hal.raw_store_u64(rl, rl)
+    Hal.raw_store_u64(rl + 8u64, rl)
+    Hal.raw_store_u64(rl + 16u64, 0u64)
+    Hal.raw_store_u32(rl + 24u64, 0u32)
+}
+
+@export("nb_fast_RtlFreeNonVolatileToken")
+@overflow(wrap)
+pub fn nb_fast_rtl_free_non_volatile_token(nv_token: u64) -> u32 {
+    if (nv_token & 1u64) != 0u64 {
+        STATUS_SUCCESS
+    } else {
+        STATUS_INVALID_PARAMETER
+    }
+}
+
+@export("nb_fast_KeGetCurrentIrql")
+@overflow(wrap)
+pub fn nb_fast_ke_get_current_irql() -> u8 needs { Hal } {
+    Hal.read_cr8().to_u8()
+}
+
+@export("nb_fast_KeSignalCallDpcDone")
+@overflow(wrap)
+pub fn nb_fast_ke_signal_call_dpc_done(barrier: u64) needs { Hal } {
+    let _ = Hal.atomic_xadd_u32(barrier, 0xFFFF_FFFFu32)
+}
+
+@export("nb_fast_KeCountSetBitsGroupAffinity")
+@overflow(wrap)
+pub fn nb_fast_ke_count_set_bits_group_affinity(aff: u64) -> u32 needs { Hal } {
+    popcount64(Hal.raw_load_u64(aff))
+}
+
+@export("nb_fast_KeQueryTypeEvent")
+@overflow(wrap)
+pub fn nb_fast_ke_query_type_event(ev: u64) -> u32 needs { Hal } {
+    (Hal.raw_load_u8(ev) & 0x7Fu8).to_u32()
+}
+
+@export("nb_fast_ExSizeOfAutoExpandPushLock")
+pub fn nb_fast_ex_size_of_auto_expand_push_lock() -> u32 {
+    16u32
+}
+
+@export("nb_fast_FsRtlResetBaseMcb")
+@overflow(wrap)
+pub fn nb_fast_fsrtl_reset_base_mcb(mcb: u64) needs { Hal } {
+    // BASE_MCB.PairCount at offset +4.
+    Hal.raw_store_u32(mcb + 4u64, 0u32)
+}
+
+@export("nb_fast_MmQuerySystemSize")
+pub fn nb_fast_mm_query_system_size() -> u32 {
+    MM_LARGE_SYSTEM
+}
+
+@export("nb_fast_MmGetMaximumFileSectionSize")
+pub fn nb_fast_mm_get_max_file_section_size() -> u64 {
+    MM_MAX_FILE_SECTION_SIZE_X64
+}

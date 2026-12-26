@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-6 tiny WDK leaf exports:
+//   - RtlRunOnceInitialize, RtlUnsignedMultiplyHigh, RtlPrefetchMemoryNonTemporal
+//   - ExRundownCompleted, KeSetImportanceDpc
+// (Official Microsoft WDK wdm.h / ntddk.h / winnt.h contracts.)
+
+namespace north_ntos_fast
+
+@overflow(wrap)
+pub fn mulhu64(a: u64, b: u64) -> u64 {
+    let a0 = a & 0xFFFF_FFFFu64
+    let a1 = a >> 32u64
+    let b0 = b & 0xFFFF_FFFFu64
+    let b1 = b >> 32u64
+    let p00 = a0 * b0
+    let p01 = a0 * b1
+    let p10 = a1 * b0
+    let p11 = a1 * b1
+    let mid = (p00 >> 32u64) + (p01 & 0xFFFF_FFFFu64) + (p10 & 0xFFFF_FFFFu64)
+    p11 + (p01 >> 32u64) + (p10 >> 32u64) + (mid >> 32u64)
+}
+
+@export("nb_fast_RtlRunOnceInitialize")
+@overflow(wrap)
+pub fn nb_fast_rtl_run_once_initialize(ptr: u64) needs { Hal } {
+    Hal.raw_store_u64(ptr, 0u64)
+}
+
+@export("nb_fast_RtlUnsignedMultiplyHigh")
+@overflow(wrap)
+pub fn nb_fast_rtl_unsigned_multiply_high(a: u64, b: u64) -> u64 {
+    mulhu64(a, b)
+}
+
+@export("nb_fast_RtlPrefetchMemoryNonTemporal")
+pub fn nb_fast_rtl_prefetch_nt(_addr: u64, _len: u64) {
+}
+
+@export("nb_fast_ExRundownCompleted")
+@overflow(wrap)
+pub fn nb_fast_ex_rundown_completed(ref_ptr: u64) needs { Hal } {
+    let _ = Hal.atomic_xchg_u64(ref_ptr, 1u64) // EX_RUNDOWN_ACTIVE
+}
+
+@export("nb_fast_KeSetImportanceDpc")
+@overflow(wrap)
+pub fn nb_fast_ke_set_importance_dpc(dpc: u64, importance: u8) needs { Hal } {
+    Hal.raw_store_u8(dpc + 1u64, importance)
+}

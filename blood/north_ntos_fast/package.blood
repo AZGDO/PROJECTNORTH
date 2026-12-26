@@ -5,6 +5,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "flex_native_*",
+            "hal_flex_*",
             "nb_fast_*"
         ]
     }

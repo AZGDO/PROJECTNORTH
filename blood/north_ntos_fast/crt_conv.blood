@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood C/MSVC integer <-> string conversion exports
+// for Win11 ntoskrnl.exe (ISO C / Microsoft CRT documented contracts).
+
+namespace north_ntos_fast
+
+@overflow(wrap)
+priv fn digit_val_u32(c: u16) -> u32 {
+    if c >= 48u16 && c <= 57u16 { (c - 48u16).to_u32() }
+    else if c >= 65u16 && c <= 90u16 { (c - 55u16).to_u32() }
+    else if c >= 97u16 && c <= 122u16 { (c - 87u16).to_u32() }
+    else { 99u32 }
+}
+
+@overflow(wrap)
+priv fn digit_char_u8(d: u64, upper: bool) -> u8 {
+    if d < 10u64 { (48u64 + d).to_u8() }
+    else if upper { (55u64 + d).to_u8() }
+    else { (87u64 + d).to_u8() }
+}
+
+@overflow(wrap)
+priv fn parse_u64_impl(s: u64, wide: bool, base_in: i32, endptr: u64, max_val: u64) -> u64 needs { Hal } {
+    let i: u64 = 0u64
+    let step: u64 = if wide { 2u64 } else { 1u64 }
+    while true {
+        let c = if wide { Hal.raw_load_u16(s + i) } else { Hal.raw_load_u8(s + i).to_u16() }
+        if c == 32u16 || (c >= 9u16 && c <= 13u16) {
+            i = i + step
+        } else {
+            break
+        }
+    }
+    let neg = false
+    let c0 = if wide { Hal.raw_load_u16(s + i) } else { Hal.raw_load_u8(s + i).to_u16() }
+    if c0 == 45u16 { neg = true; i = i + step }
+    else if c0 == 43u16 { i = i + step }
+    let base = base_in
+    if base == 0i32 || base == 16i32 {
+        let h0 = if wide { Hal.raw_load_u16(s + i) } else { Hal.raw_load_u8(s + i).to_u16() }
+        let h1 = if h0 == 48u16 {
+            if wide { Hal.raw_load_u16(s + i + step) } else { Hal.raw_load_u8(s + i + step).to_u16() }
+        } else { 0u16 }
+        if h0 == 48u16 && (h1 == 120u16 || h1 == 88u16) {
+            base = 16i32
+            i = i + step + step
+        } else if base == 0i32 {
+            base = if h0 == 48u16 { 8i32 } else { 10i32 }
+        }
+    }
+    if base < 2i32 || base > 36i32 {
+        if endptr != 0u64 { Hal.raw_store_u64(endptr, s) }
+        return 0u64
+    }
+    let b = base.to_u64()
+    let cutoff = max_val / b
+    let cutlim = max_val % b
+    let acc: u64 = 0u64
+    let any = false
+    let ovf = false
+    let start_digits = i
+    while true {
+        let c = if wide { Hal.raw_load_u16(s + i) } else { Hal.raw_load_u8(s + i).to_u16() }
+        let d = digit_val_u32(c).to_u64()
+        if d >= b { break }
+        any = true
+        if ovf || acc > cutoff || (acc == cutoff && d > cutlim) {
+            ovf = true
+        } else {
+            acc = acc * b + d
+        }
+        i = i + step
+    }
+    if endptr != 0u64 {
+        Hal.raw_store_u64(endptr, if any { s + i } else { s })
+    }
+    let _ = start_digits
+    if ovf { return max_val }
+    if neg { (0u64 - acc) & max_val } else { acc }
+}
+
+@export("nb_fast__atoi64")
+@overflow(wrap)
+pub fn nb_fast_atoi64(s: u64) -> i64 needs { Hal } {
+    parse_u64_impl(s, false, 10i32, 0u64, 0xFFFF_FFFF_FFFF_FFFFu64).to_i64()
+}
+
+@export("nb_fast__wtoi")
+@overflow(wrap)
+pub fn nb_fast_wtoi(s: u64) -> i32 needs { Hal } {
+    parse_u64_impl(s, true, 10i32, 0u64, 0xFFFF_FFFF_FFFF_FFFFu64).to_i32()
+}
+
+@export("nb_fast__wtol")
+@overflow(wrap)
+pub fn nb_fast_wtol(s: u64) -> i32 needs { Hal } {
+    parse_u64_impl(s, true, 10i32, 0u64, 0xFFFF_FFFF_FFFF_FFFFu64).to_i32()
+}
+
+@export("nb_fast__strtoui64")
+@overflow(wrap)
+pub fn nb_fast_strtoui64(s: u64, endptr: u64, base: i32) -> u64 needs { Hal } {
+    parse_u64_impl(s, false, base, endptr, 0xFFFF_FFFF_FFFF_FFFFu64)
+}
+
+@export("nb_fast_wcstoul")
+@overflow(wrap)
+pub fn nb_fast_wcstoul(s: u64, endptr: u64, base: i32) -> u32 needs { Hal } {
+    parse_u64_impl(s, true, base, endptr, 0xFFFF_FFFFu64).to_u32()
+}
+
+@overflow(wrap)
+pub fn fmt_u64_to_buf(val: u64, neg: bool, radix: i32, dst: u64, cap: u64, wide: bool, upper: bool) -> u32 needs { Hal } {
+    if dst == 0u64 || cap == 0u64 { return CRT_EINVAL }
+    if radix < 2i32 || radix > 36i32 {
+        if wide { Hal.raw_store_u16(dst, 0u16) } else { Hal.raw_store_u8(dst, 0u8) }
+        return CRT_EINVAL
+    }
+    let tmp: [u8; 66] = [0u8; 66]
+    let len: u64 = 0u64
+    let r = radix.to_u64()
+    let x = val
+    if x == 0u64 {
+        tmp[len] = 48u8
+        len = len + 1u64
+    } else {
+        while x != 0u64 {
+            tmp[len] = digit_char_u8(x % r, upper)
+            x = x / r
+            len = len + 1u64
+        }
+    }
+    if neg {
+        tmp[len] = 45u8
+        len = len + 1u64
+    }
+    if len + 1u64 > cap {
+        if wide { Hal.raw_store_u16(dst, 0u16) } else { Hal.raw_store_u8(dst, 0u8) }
+        return CRT_ERANGE
+    }
+    let i: u64 = 0u64
+    while i < len {
+        let ch = tmp[len - 1u64 - i]
+        if wide {
+            Hal.raw_store_u16(dst + (i << 1u64), ch.to_u16())
+        } else {
+            Hal.raw_store_u8(dst + i, ch)
+        }
+        i = i + 1u64
+    }
+    if wide { Hal.raw_store_u16(dst + (len << 1u64), 0u16) } else { Hal.raw_store_u8(dst + len, 0u8) }
+    0u32
+}
+
+@export("nb_fast__itoa")
+@overflow(wrap)
+pub fn nb_fast_itoa(val: i32, dst: u64, radix: i32) -> u64 needs { Hal } {
+    let neg = radix == 10i32 && val < 0i32
+    let mag: u64 = if neg { (0u32 - val.to_u32()).to_u64() } else { val.to_u32().to_u64() }
+    let _ = fmt_u64_to_buf(mag, neg, radix, dst, 66u64, false, false)
+    dst
+}
+
+@export("nb_fast__itoa_s")
+@overflow(wrap)
+pub fn nb_fast_itoa_s(val: i32, dst: u64, cap: u64, radix: i32) -> u32 needs { Hal } {
+    let neg = radix == 10i32 && val < 0i32
+    let mag: u64 = if neg { (0u32 - val.to_u32()).to_u64() } else { val.to_u32().to_u64() }
+    fmt_u64_to_buf(mag, neg, radix, dst, cap, false, false)
+}
+
+@export("nb_fast__ultoa_s")
+@overflow(wrap)
+pub fn nb_fast_ultoa_s(val: u32, dst: u64, cap: u64, radix: i32) -> u32 needs { Hal } {
+    fmt_u64_to_buf(val.to_u64(), false, radix, dst, cap, false, false)
+}
+
+@export("nb_fast__i64toa_s")
+@overflow(wrap)
+pub fn nb_fast_i64toa_s(val: i64, dst: u64, cap: u64, radix: i32) -> u32 needs { Hal } {
+    let neg = radix == 10i32 && val < 0i64
+    let mag: u64 = if neg { 0u64 - val.to_u64() } else { val.to_u64() }
+    fmt_u64_to_buf(mag, neg, radix, dst, cap, false, false)
+}
+
+@export("nb_fast__ui64toa_s")
+@overflow(wrap)
+pub fn nb_fast_ui64toa_s(val: u64, dst: u64, cap: u64, radix: i32) -> u32 needs { Hal } {
+    fmt_u64_to_buf(val, false, radix, dst, cap, false, false)
+}
+
+@export("nb_fast__itow")
+@overflow(wrap)
+pub fn nb_fast_itow(val: i32, dst: u64, radix: i32) -> u64 needs { Hal } {
+    let neg = radix == 10i32 && val < 0i32
+    let mag: u64 = if neg { (0u32 - val.to_u32()).to_u64() } else { val.to_u32().to_u64() }
+    let _ = fmt_u64_to_buf(mag, neg, radix, dst, 66u64, true, false)
+    dst
+}
+
+@export("nb_fast__itow_s")
+@overflow(wrap)
+pub fn nb_fast_itow_s(val: i32, dst: u64, cap: u64, radix: i32) -> u32 needs { Hal } {
+    let neg = radix == 10i32 && val < 0i32
+    let mag: u64 = if neg { (0u32 - val.to_u32()).to_u64() } else { val.to_u32().to_u64() }
+    fmt_u64_to_buf(mag, neg, radix, dst, cap, true, false)
+}
+
+@export("nb_fast__ultow_s")
+@overflow(wrap)
+pub fn nb_fast_ultow_s(val: u32, dst: u64, cap: u64, radix: i32) -> u32 needs { Hal } {
+    fmt_u64_to_buf(val.to_u64(), false, radix, dst, cap, true, false)
+}
+
+@export("nb_fast__i64tow_s")
+@overflow(wrap)
+pub fn nb_fast_i64tow_s(val: i64, dst: u64, cap: u64, radix: i32) -> u32 needs { Hal } {
+    let neg = radix == 10i32 && val < 0i64
+    let mag: u64 = if neg { 0u64 - val.to_u64() } else { val.to_u64() }
+    fmt_u64_to_buf(mag, neg, radix, dst, cap, true, false)
+}
+
+@export("nb_fast__ui64tow_s")
+@overflow(wrap)
+pub fn nb_fast_ui64tow_s(val: u64, dst: u64, cap: u64, radix: i32) -> u32 needs { Hal } {
+    fmt_u64_to_buf(val, false, radix, dst, cap, true, false)
+}
